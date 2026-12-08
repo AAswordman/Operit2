@@ -794,7 +794,9 @@ impl GeminiProvider {
                 Err(AiServiceError::RequestCancelled) => return Err(AiServiceError::RequestCancelled),
                 Err(error) => {
                     let errorText = retry_error_text(&error);
-                    if !request.enable_retry {
+                    if !request.enable_retry
+                        || !super::LlmRetryPolicy::LlmRetryPolicy::isRetryable(&error)
+                    {
                         return Err(error);
                     }
                     let newRetryCount = retryCount + 1;
@@ -857,6 +859,7 @@ impl GeminiProvider {
                 }
                 Err(error) => {
                     if !request.enable_retry
+                        || !super::LlmRetryPolicy::LlmRetryPolicy::isRetryable(&error)
                         || retry_count >= super::LlmRetryPolicy::LlmRetryPolicy::MAX_RETRY_ATTEMPTS
                     {
                         return Err(error);
@@ -1407,6 +1410,11 @@ fn build_schema_from_structured(params: &[operit_model::ToolPrompt::ToolParamete
         property.insert("description".to_string(), json!(param.description));
         if let Some(default) = &param.default {
             property.insert("default".to_string(), json!(default));
+        }
+        if let Some(Value::Object(extra)) = &param.schema {
+            for (key, value) in extra {
+                property.insert(key.clone(), value.clone());
+            }
         }
         properties.insert(param.name.clone(), Value::Object(property));
         if param.required {

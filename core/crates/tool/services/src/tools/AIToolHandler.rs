@@ -1030,6 +1030,25 @@ impl AIToolHandler {
         )));
     }
 
+    /// Total wall-clock budget for one tool invocation so a single stalled tool cannot wedge a batch.
+    fn toolInvocationTimeoutMs(toolName: &str) -> u64 {
+        const DEFAULT_TIMEOUT_MS: u64 = 180_000;
+        const LONG_RUNNING_TIMEOUT_MS: u64 = 1_800_000;
+        static CONFIGURED_TIMEOUT_MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+        let configured = *CONFIGURED_TIMEOUT_MS.get_or_init(|| {
+            std::env::var("OPERIT_TOOL_INVOCATION_TIMEOUT_MS")
+                .ok()
+                .and_then(|raw| raw.trim().parse::<u64>().ok())
+                .filter(|value| *value >= 10_000)
+                .unwrap_or(DEFAULT_TIMEOUT_MS)
+        });
+        if toolName.ends_with("wait_agent") || toolName.ends_with("package_wait") {
+            return configured.max(LONG_RUNNING_TIMEOUT_MS);
+        }
+        configured
+    }
+
+
     /// Executes every caller through one pipeline, with hooks and permissions selected by native AI policy.
     #[allow(non_snake_case)]
     pub async fn executeToolInvocation(
@@ -1046,9 +1065,29 @@ impl AIToolHandler {
             }
         }
         let mut handler = self.clone();
-        operit_util::AppLogger::AppLogger::batch_future_file_writes(
+        let execution = operit_util::AppLogger::AppLogger::batch_future_file_writes(
             context.clone().scope(handler.executeInvocationInContext(request, policy, &context)),
-        ).await
+        );
+        let Some(scheduler) = self.getContext().hostRuntimeTaskSchedulerHost else {
+            return execution.await;
+        };
+        let timeoutMs = Self::toolInvocationTimeoutMs(&request.name);
+        let startedAt = std::time::Instant::now();
+        tokio::select! {
+            biased;
+            delay = scheduler.waitForHostRuntimeDelay(timeoutMs) => {
+                delay.map_err(|error| error.to_string())?;
+            }
+            result = execution => return result,
+        }
+        operit_util::AppLogger::AppLogger::w("AIToolHandler", &format!(
+            "tool.execute.timeout tool={} timeoutMs={} elapsedMs={} action=cancelled",
+            request.name, timeoutMs, startedAt.elapsed().as_millis(),
+        ));
+        Ok(vec![Self::failedInvocation(&request.toLegacyTool(), format!(
+            "TIMEOUT: tool {} did not return within {}ms; the invocation was cancelled",
+            request.name, timeoutMs,
+        ))])
     }
 
     /// Shares the runtime-owned execution registry across turns and handler clones.

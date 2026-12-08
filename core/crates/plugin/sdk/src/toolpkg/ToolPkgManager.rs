@@ -425,7 +425,10 @@ impl ToolPkgManager {
             *previous = revisions;
             revoked
         };
-        *self.containers.write().expect("toolpkg container runtime lock poisoned") = containers;
+        // Publish the source map and invalidate changed generations under the same
+        // container guard. Script readers take this guard before the engine registry.
+        let mut currentContainers = self.containers.write().expect("toolpkg container runtime lock poisoned");
+        *currentContainers = containers;
         *self.subpackageByPackageName.write().expect("toolpkg subpackage runtime lock poisoned") = subpackages;
         self.takeExecutionEnginesMatching(
             |entry| revoked.contains(&entry.containerPackageName),
@@ -1002,13 +1005,13 @@ impl ToolPkgManager {
     /// Shares the main source for one catalog generation and rejects publication after revocation.
     #[allow(non_snake_case)]
     fn readToolPkgMainScript(&self, runtime: &ToolPkgContainerRuntime) -> Option<String> {
-        let containers = self.containers.read().expect("toolpkg container runtime lock poisoned");
-        let registered = containers.get(&runtime.packageName)?;
-        if registered.sourceType != runtime.sourceType || registered.sourcePath != runtime.sourcePath
-            || registered.mainEntry != runtime.mainEntry {
-            return None;
-        }
+        let sourceMatches = |registered: &ToolPkgContainerRuntime| {
+            registered.sourceType == runtime.sourceType && registered.sourcePath == runtime.sourcePath
+                && registered.mainEntry == runtime.mainEntry
+        };
         let generation = {
+            let containers = self.containers.read().expect("toolpkg container runtime lock poisoned");
+            if !sourceMatches(containers.get(&runtime.packageName)?) { return None; }
             let mut registry = self.toolPkgExecutionEngines.lock().expect("toolpkg execution engine mutex poisoned");
             if registry.closed { return None; }
             if let Some(script) = registry.mainScripts.get(&runtime.packageName) {

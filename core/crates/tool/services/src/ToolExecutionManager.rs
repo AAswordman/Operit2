@@ -241,6 +241,7 @@ pub struct ToolExecutionBatch {
     pub results: Vec<ToolResult>,
     pub message: String,
     pub displayMessage: String,
+    pub blobHashes: Vec<Option<String>>,
     pub routeChangeIntent: Option<RouteChangeIntent>,
 }
 
@@ -251,7 +252,7 @@ impl ToolExecutionBatch {
         let displayMessage = results.iter()
             .map(|result| ConversationMarkupManager::formatToolResultForDisplay(result, None))
             .collect::<Vec<_>>().join("\n");
-        Self { results, message, displayMessage, routeChangeIntent }
+        Self { results, message, displayMessage, blobHashes: Vec::new(), routeChangeIntent }
     }
 }
 
@@ -352,6 +353,7 @@ impl ToolExecutionManager {
             extensionOwner,
             executionData,
         };
+        let extensionOwner = runtimeContext.extensionOwner.clone();
         runtimeContext.validateExecutionContext()?;
         Self::scopeToolRuntimeContext(runtimeContext, async move {
         let mut toolHandler = toolHandler.clone();
@@ -412,11 +414,21 @@ impl ToolExecutionManager {
             modelResults.push(modelResult);
         }
 
-        let message = ConversationMarkupManager::buildToolResultMessage(&modelResults);
-        let displayMessage = results.iter().zip(&modelResults).zip(&displays)
-            .map(|((result, modelResult), display)| ConversationMarkupManager::formatToolResultForDisplayWithModelResult(result, modelResult, display.as_ref()))
+        let blobHashes = results.iter().map(|result| {
+            let chatId = callerChatId.as_ref()?;
+            if result.toolName == "read_tool_result" { return None; }
+            let content = ConversationMarkupManager::toolResultPayload(result);
+            if content.is_empty() { return None; }
+            match toolHandler.runtimeSupport().stageToolResultBlob(chatId.clone(), callerParticipantId.clone(), extensionOwner.clone(), content) {
+                Ok(hash) => Some(hash),
+                Err(error) => { AppLogger::w(TAG, &format!("tool.execution.blob_stage_failed error={error}")); None }
+            }
+        }).collect::<Vec<Option<String>>>();
+        let message = ConversationMarkupManager::buildToolResultMessageWithBlobHashes(&modelResults, &blobHashes);
+        let displayMessage = results.iter().zip(&modelResults).zip(&displays).enumerate()
+            .map(|(index, ((result, modelResult), display))| ConversationMarkupManager::formatToolResultForDisplayWithModelResultAndBlobHash(result, modelResult, display.as_ref(), blobHashes[index].as_deref()))
             .collect::<Vec<_>>().join("\n");
-        let batch = ToolExecutionBatch { results, message, displayMessage, routeChangeIntent };
+        let batch = ToolExecutionBatch { results, message, displayMessage, blobHashes, routeChangeIntent };
         AppLogger::v_with_level(
             TAG,
             &format!(

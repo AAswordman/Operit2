@@ -18,6 +18,9 @@ pub struct ToolParameterSchema {
     pub required: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default: Option<String>,
+    /// Optional full JSON Schema override merged over type/description by builders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -784,6 +787,7 @@ fn param(
         description: description.to_string(),
         required,
         default: default.map(ToOwned::to_owned),
+        schema: None,
     }
 }
 
@@ -827,6 +831,11 @@ fn basic_tools_en() -> SystemToolPromptCategory {
                     None,
                 )],
             ),
+            tool("read_tool_result", "Read a slice of a previously externalized tool result by its content hash. offset is a zero-based character offset.", vec![
+                param("hash", "string", "64-character hash from the externalized result marker", true, None),
+                param("offset", "integer", "optional, character offset (default 0)", false, Some("0")),
+                param("limit", "integer", "optional, max characters (default 8192, max 65536)", false, Some("8192")),
+            ]),
         ],
     )
 }
@@ -859,6 +868,11 @@ fn basic_tools_cn() -> SystemToolPromptCategory {
                 "为当前设备空间内另一台当前可达的设备输出目标标记；本轮结束后，运行时先为目标设备下载当前聊天的同步文件，确认落盘后再切换执行；文件不可用则中止切换，保留原设备。外部挂载仍在来源设备。目标不是可达的空间成员时会返回失败。接受设备名、用户名、唯一 ID 前缀或 list_core_nodes 返回的完整 ID。",
                 vec![param("node_id", "string", "目标设备：list_core_nodes 返回的设备名或完整 ID，或唯一 ID 前缀", true, None)],
             ),
+            tool("read_tool_result", "按内容哈希读取此前外置的工具结果片段；offset 为从 0 开始的字符偏移。", vec![
+                param("hash", "string", "外置结果标记中的 64 位内容哈希", true, None),
+                param("offset", "integer", "可选，字符偏移量（默认 0）", false, Some("0")),
+                param("limit", "integer", "可选，最多返回字符数（默认 8192，最大 65536）", false, Some("8192")),
+            ]),
         ],
     )
 }

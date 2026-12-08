@@ -46,6 +46,14 @@ for (const [language, suffix] of [['En', 'en'], ['Cn', 'cn']]) {
     }
   });
 
+  test(`${language} externalized results have a public read-back schema`, () => {
+    const basic = declaration(publicPrompts, `basic_tools_${suffix}`);
+    assert.ok(toolNames(basic).includes('read_tool_result'));
+    assert.ok(!toolNames(declaration(internalPrompts, `internalToolCategories${language}Source`)).includes('read_tool_result'));
+    const read = basic.slice(basic.indexOf('tool("read_tool_result"'));
+    assert.deepEqual(Array.from(read.matchAll(/param\("([a-z_]+)"/g), match => match[1]), ['hash', 'offset', 'limit']);
+  });
+
   /** Keeps text writing AI-visible with its existing optional append contract. */
   test(`${language} write_file has one public schema including append`, () => {
     const files = declaration(publicPrompts, `file_system_tools_${suffix}`);

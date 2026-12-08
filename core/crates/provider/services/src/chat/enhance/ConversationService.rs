@@ -733,7 +733,9 @@ impl ConversationService {
         })
         .await?;
         let completedAtMs = currentTimeMillis();
-        let title = sanitizeConversationTitle(&removeThinkingContent(&title_content));
+        let title = sanitizeConversationTitle(&ChatMarkupRegex::remove_meta_tags(
+            &removeThinkingContent(&title_content),
+        ));
         let (input_tokens, cached_input_tokens, cache_write_tokens, reasoning_tokens, output_tokens, reportedUsage) = {
             let service = title_service.lock().await;
             (
@@ -829,9 +831,10 @@ impl ConversationService {
         let mut cursor = 0usize;
         for block in blocks {
             normalized.push_str(&content[cursor..block.start]);
-            if attr_value(&block.raw, "model_content").is_some() {
+            if attr_value(&block.raw, "model_content").is_some()
+                || attr_value(&block.raw, "blob_hash").is_some() {
                 let parts = operit_model::MessagePartCodec::MessagePartCodec::parseAssistantMarkupForHistory(&block.raw);
-                normalized.push_str(&operit_model::MessagePartCodec::MessagePartCodec::assistantMarkup(&parts));
+                normalized.push_str(&operit_model::MessagePartCodec::MessagePartCodec::assistantMarkupWithToolResultLimit(&parts, Some(4_000)));
                 cursor = block.end;
                 continue;
             }
@@ -1416,5 +1419,25 @@ mod relative_attachment_tests {
         let mut history = vec![PromptTurn::new(PromptTurnKind::ASSISTANT, content)];
         ConversationService::use_relative_attachment_paths(&mut history, "/app/workspaces/project");
         assert_eq!(history[0].content, content);
+    }
+}
+
+#[cfg(test)]
+mod nova_blob_history_tests {
+    use super::*;
+    #[test]
+    fn normalization_projects_old_addresses_even_when_new_results_have_none() {
+        let service = ConversationService::new(crate::chat::llmprovider::ProviderMediaTestSupport::test_runtime_context());
+        let payload="界".repeat(6000);
+        let addressed=format!("<tool_result name=\"read_file\" status=\"success\" blob_hash=\"{}\">{payload}</tool_result>","a".repeat(64));
+        let plain="<tool_result name=\"read_tool_result\" status=\"success\">requested slice</tool_result>";
+        let history=vec![PromptTurn::new(PromptTurnKind::TOOL_RESULT,addressed.clone()),PromptTurn::new(PromptTurnKind::TOOL_RESULT,plain)];
+        let normalized=service.normalize_conversation_history_for_model(&history);
+        assert!(normalized[0].content.contains("read_tool_result"));
+        assert!(!normalized[0].content.contains("blob_hash="));
+        assert!(!normalized[0].content.contains(&payload));
+        assert_eq!(normalized[1].content,plain);
+        assert_eq!(service.normalize_conversation_history_for_model(&normalized),normalized);
+        assert_eq!(history[0].content,addressed);
     }
 }

@@ -9186,4 +9186,10 @@ class AppLocalizationsFr extends AppLocalizations {
   ) {
     return '$description $versions';
   }
+
+  @override
+  String get workspaceCopyAll => 'Copier tout le texte';
+
+  @override
+  String get workspaceShareFile => 'Partager le fichier';
 }

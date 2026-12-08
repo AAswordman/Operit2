@@ -1,4 +1,5 @@
 use crate::tools::ToolExecutionLimits::ToolExecutionLimits;
+use operit_model::MessagePartCodec::{is_tool_result_blob_hash, MessagePartCodec};
 use operit_plugin_sdk::js_sdk::results::ToolResultData;
 use operit_util::ChatMarkupRegex::ChatMarkupRegex;
 use serde::{Deserialize, Serialize};
@@ -34,6 +35,15 @@ impl ConversationMarkupManager {
         Self::formatToolResultWithDetail(result, &result.result.toModelString())
     }
 
+    /// Formats one bounded result and records the address of its complete payload.
+    pub fn formatToolResultForMessageWithBlobHash(
+        result: &ToolResult,
+        blobHash: Option<&str>,
+    ) -> String {
+        let markup = Self::formatToolResultForMessage(result);
+        Self::withBlobHashAttribute(markup, blobHash)
+    }
+
     /// Applies the same status envelope and budget to either result projection.
     fn formatToolResultWithDetail(result: &ToolResult, detail: &str) -> String {
         if result.success {
@@ -56,12 +66,28 @@ impl ConversationMarkupManager {
         }
     }
 
+    /// Returns the exact full payload kept under a tool result's content address.
+    pub fn toolResultPayload(result: &ToolResult) -> String {
+        if result.success {
+            return result.result.toString();
+        }
+        let message = result.error.clone().unwrap_or_default().trim().to_string();
+        let detail = result.result.toString().trim().to_string();
+        if !message.is_empty() && !detail.is_empty() {
+            format!("{message}\n\n{detail}")
+        } else if !message.is_empty() {
+            message
+        } else {
+            detail
+        }
+    }
+
     /// Adds structured UI metadata without changing the text-only model result contract.
     pub fn formatToolResultForDisplay(
         result: &ToolResult,
         display: Option<&operit_plugin_sdk::js_sdk::tool_display::ToolDisplayDeclaration>,
     ) -> String {
-        Self::formatToolResultForDisplayWithModelResult(result, result, display)
+        Self::formatToolResultForDisplayWithModelResultAndBlobHash(result, result, display, None)
     }
 
     /// Persists both projections, including invocations that emitted multiple result steps.
@@ -69,6 +95,25 @@ impl ConversationMarkupManager {
         result: &ToolResult,
         modelResult: &ToolResult,
         display: Option<&operit_plugin_sdk::js_sdk::tool_display::ToolDisplayDeclaration>,
+    ) -> String {
+        Self::formatToolResultForDisplayWithModelResultAndBlobHash(result, modelResult, display, None)
+    }
+
+    /// Adds structured UI metadata and the complete payload's address to one bounded result.
+    pub fn formatToolResultForDisplayWithBlobHash(
+        result: &ToolResult,
+        display: Option<&operit_plugin_sdk::js_sdk::tool_display::ToolDisplayDeclaration>,
+        blobHash: Option<&str>,
+    ) -> String {
+        Self::formatToolResultForDisplayWithModelResultAndBlobHash(result, result, display, blobHash)
+    }
+
+    /// Persists both projections and the blob address in one bounded envelope.
+    pub fn formatToolResultForDisplayWithModelResultAndBlobHash(
+        result: &ToolResult,
+        modelResult: &ToolResult,
+        display: Option<&operit_plugin_sdk::js_sdk::tool_display::ToolDisplayDeclaration>,
+        blobHash: Option<&str>,
     ) -> String {
         let detail = result.result.toString();
         let mut markup = Self::formatToolResultWithDetail(result, &detail);
@@ -112,16 +157,47 @@ impl ConversationMarkupManager {
         if let Some(end) = markup.find('>') {
             markup.insert_str(end, &attributes);
         }
-        markup
+        Self::withBlobHashAttribute(markup, blobHash)
     }
 
     /// Bounds each result independently while preserving every result slot in invocation order.
     pub fn buildToolResultMessage(results: &[ToolResult]) -> String {
+        Self::buildToolResultMessageWithBlobHashes(results, &[])
+    }
+
+    /// Bounds each result and records the address of its complete payload.
+    pub fn buildToolResultMessageWithBlobHashes(
+        results: &[ToolResult],
+        blobHashes: &[Option<String>],
+    ) -> String {
         results
             .iter()
-            .map(Self::formatToolResultForMessage)
+            .enumerate()
+            .map(|(index, result)| {
+                Self::formatToolResultForMessageWithBlobHash(
+                    result,
+                    blobHashes.get(index).and_then(Option::as_deref),
+                )
+            })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    /// Replaces referenced oversized tool payloads with bounded read-back previews for the provider.
+    pub fn projectToolResultMessageForSend(
+        message: &str,
+        inlineLimit: Option<usize>,
+    ) -> Result<String, String> {
+        let Some(limit) = inlineLimit.filter(|limit| *limit > 0)
+        else {
+            return Ok(message.to_string());
+        };
+        let parts = MessagePartCodec::parseAssistantMarkup(message)
+            .map_err(|error| format!("Cannot project tool results for send: {error}"))?;
+        Ok(MessagePartCodec::assistantMarkupWithToolResultLimit(
+            &parts,
+            Some(limit),
+        ))
     }
 
     /// Creates the error message for an unavailable tool.
@@ -135,6 +211,19 @@ impl ConversationMarkupManager {
             }
         };
         Self::createToolErrorStatus(toolName, errorMessage)
+    }
+
+    /// Records a valid content address on the opening tag without touching the bounded payload.
+    fn withBlobHashAttribute(markup: String, blobHash: Option<&str>) -> String {
+        let Some(hash) = blobHash.filter(|hash| is_tool_result_blob_hash(hash)) else {
+            return markup;
+        };
+        let Some(end) = markup.find('>') else {
+            return markup;
+        };
+        let mut markup = markup;
+        markup.insert_str(end, &format!(" blob_hash=\"{hash}\""));
+        markup
     }
 
     /// Wraps a tool payload in one uniquely named result element.
@@ -280,6 +369,77 @@ mod tests {
         };
         assert!(ConversationMarkupManager::formatToolResultForMessage(&result).contains(source));
         assert!(!ConversationMarkupManager::formatToolResultForDisplay(&result, None).contains("model_content="));
+    }
+
+    #[test]
+    fn blob_hash_is_recorded_on_message_and_display_but_not_sent_to_provider() {
+        use operit_model::MessagePartCodec::MessagePartCodec;
+        let hash = "a".repeat(64);
+        let result = ToolResult {
+            toolName: "read_file".into(),
+            success: true,
+            error: None,
+            result: ToolResultData::StringResultData(StringResultData { value: "payload".into() }),
+        };
+        let markup = ConversationMarkupManager::formatToolResultForMessageWithBlobHash(
+            &result,
+            Some(&hash),
+        );
+        assert!(markup.contains(&format!("blob_hash=\"{hash}\"")));
+        let display = ConversationMarkupManager::formatToolResultForDisplayWithBlobHash(
+            &result,
+            None,
+            Some(&hash),
+        );
+        assert!(display.contains(&format!("blob_hash=\"{hash}\"")));
+        let parsed = MessagePartCodec::parseAssistantMarkup(&markup).unwrap();
+        let part = parsed
+            .iter()
+            .find(|part| part.kind == operit_model::MessagePart::MessagePartKind::ToolResult)
+            .unwrap();
+        assert_eq!(part.attributes.get("blob_hash").map(String::as_str), Some(hash.as_str()));
+        assert!(!MessagePartCodec::assistantMarkup(std::slice::from_ref(part)).contains("blob_hash="));
+
+        let invalid = ConversationMarkupManager::formatToolResultForMessageWithBlobHash(
+            &result,
+            Some("not-a-hash"),
+        );
+        assert!(!invalid.contains("blob_hash="));
+    }
+
+    #[test]
+    fn provider_projection_replaces_only_referenced_oversized_results() {
+        let hash = "b".repeat(64);
+        let content = "x".repeat(5_000);
+        let result = ToolResult {
+            toolName: "read_file".into(),
+            success: true,
+            error: None,
+            result: ToolResultData::StringResultData(StringResultData {
+                value: content.clone(),
+            }),
+        };
+        let message = ConversationMarkupManager::buildToolResultMessageWithBlobHashes(
+            std::slice::from_ref(&result),
+            &[Some(hash.clone())],
+        );
+        assert!(message.contains(&content));
+        let projected = ConversationMarkupManager::projectToolResultMessageForSend(
+            &message,
+            Some(500),
+        )
+        .unwrap();
+        assert!(!projected.contains(&content));
+        assert!(projected.contains("read_tool_result"));
+        assert!(!projected.contains("blob_hash="));
+        assert_eq!(
+            ConversationMarkupManager::projectToolResultMessageForSend(
+                &message,
+                None,
+            )
+            .unwrap(),
+            message
+        );
     }
 
     #[test]
@@ -589,5 +749,26 @@ mod tests {
                 assert!(blocks[0].body.ends_with(super::TOOL_RESULT_TRUNCATION_SUFFIX));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod nova_blob_projection_tests {
+    use super::*;
+    use operit_plugin_sdk::js_sdk::results::{StringResultData, ToolResultData};
+    #[test]
+    fn per_result_addresses_survive_later_batches_and_never_cross_associate() {
+        let result = |name: &str| ToolResult { toolName:name.into(),success:true,error:None,
+            result:ToolResultData::StringResultData(StringResultData {value:"界".repeat(6000)}) };
+        let mut message = ConversationMarkupManager::formatToolResultForMessageWithBlobHash(&result("first"),Some(&"a".repeat(64)));
+        message.push_str(&ConversationMarkupManager::formatToolResultForMessageWithBlobHash(&result("second"),Some(&"b".repeat(64))));
+        message.push_str(&ConversationMarkupManager::formatToolResultForMessage(&result("unaddressed")));
+        let projected = ConversationMarkupManager::projectToolResultMessageForSend(&message,Some(500)).unwrap();
+        let blocks=ChatMarkupRegex::tool_result_blocks(&projected);
+        assert_eq!(blocks.len(),3);
+        assert!(blocks[0].body.contains(&"a".repeat(64))); assert!(!blocks[0].body.contains(&"b".repeat(64)));
+        assert!(blocks[1].body.contains(&"b".repeat(64))); assert!(!blocks[1].body.contains(&"a".repeat(64)));
+        assert_eq!(blocks[2].body,"界".repeat(6000));
+        assert!(!projected.contains("blob_hash="));
     }
 }

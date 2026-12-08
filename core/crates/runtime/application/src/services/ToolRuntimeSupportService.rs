@@ -1169,7 +1169,9 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                         reported.totalInputTokens.unwrap_or(0),
                         reported.billed_output_tokens().unwrap_or(0),
                         reported.cachedInputTokens.unwrap_or(0),
-                    ).map_err(|error| error.to_string())?;
+                    ).unwrap_or_else(|error| {
+                        operit_util::AppLogger::AppLogger::w("ToolRuntimeSupport", &format!("Usage token update failed: {error}"));
+                    });
                 }
                 let totalDurationMs = (completedAtMs - startedAtMs).max(0);
                 let waitDurationMs = firstOutputAtMs
@@ -1185,7 +1187,8 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                     Some(cost) => cost,
                     None => (0.0, String::new()),
                 };
-                operit_store::repository::UsageStatisticsStore::UsageStatisticsStore::new(self.hostManager.runtimeStorageHost.clone().ok_or("Runtime storage is unavailable")?, self.hostManager.runtimeSqliteHost.clone().ok_or("Runtime SQLite is unavailable")?)
+                let recordResult = (|| -> Result<(), String> {
+                    operit_store::repository::UsageStatisticsStore::UsageStatisticsStore::new(self.hostManager.runtimeStorageHost.clone().ok_or("Runtime storage is unavailable")?, self.hostManager.runtimeSqliteHost.clone().ok_or("Runtime SQLite is unavailable")?)
                     .recordProviderModelRequestDetailed(
                         operit_store::repository::UsageStatisticsStore::UsageRequestCapture {
                             reportedUsage,
@@ -1214,6 +1217,11 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                         },
                     )
                     .map_err(|error| error.to_string())?;
+                    Ok(())
+                })();
+                if let Err(error) = recordResult {
+                    operit_util::AppLogger::AppLogger::w("ToolRuntimeSupport", &format!("Usage request record failed: {error}"));
+                }
             }
             Ok(output)
         })
@@ -1429,6 +1437,7 @@ fn providerParameterToModel(
         description: parameter.description,
         required: parameter.required,
         default: parameter.default,
+        schema: parameter.schema,
     }
 }
 

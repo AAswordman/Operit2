@@ -9,6 +9,10 @@ pub struct ToolParameterSchema {
     pub description: String,
     pub required: bool,
     pub default: Option<String>,
+    /// Optional full JSON Schema override for this parameter (e.g. nested object
+    /// properties). When present, schema builders merge it over type/description.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<serde_json::Value>,
 }
 
 impl ToolParameterSchema {
@@ -19,6 +23,7 @@ impl ToolParameterSchema {
             description,
             required: true,
             default: None,
+            schema: None,
         }
     }
 }

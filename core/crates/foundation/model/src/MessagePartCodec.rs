@@ -43,6 +43,13 @@ impl MessagePartCodec {
                     .and_then(|body| body.strip_suffix("</content>"))
                 {
                     part.content = body.to_string();
+                } else if payload.starts_with("<content ") && payload.ends_with("</content>") {
+                    if let Some((opening, body)) = payload.split_once('>') {
+                        if attr_value(opening, "encoding").as_deref() == Some("xml") {
+                            part.content = body.strip_suffix("</content>").unwrap().replace("&lt;", "<")
+                                .replace("&gt;", ">").replace("&amp;", "&");
+                        }
+                    }
                 }
             }
         }
@@ -51,6 +58,11 @@ impl MessagePartCodec {
 
     /// Serializes canonical parts for a text-only provider protocol boundary.
     pub fn assistantMarkup(parts: &[MessagePart]) -> String {
+        Self::assistantMarkupWithToolResultLimit(parts, None)
+    }
+
+    /// Projects only referenced large results; canonical parts and model-specific summaries stay intact.
+    pub fn assistantMarkupWithToolResultLimit(parts: &[MessagePart], limit: Option<usize>) -> String {
         let mut markup = String::new();
         for part in Self::orderedParts(parts) {
             match part.kind {
@@ -61,8 +73,22 @@ impl MessagePartCodec {
                     markup.push_str("</think>");
                 }
                 MessagePartKind::ToolCall => Self::appendToolCallMarkup(&mut markup, part),
-                MessagePartKind::ToolResult => Self::appendToolResultMarkup(&mut markup, part),
+                MessagePartKind::ToolResult => {
+                    let source = part.attributes.get("model_content").unwrap_or(&part.content);
+                    let preview = limit.filter(|limit| *limit > 0).and_then(|limit| {
+                        let hash = part.attributes.get("blob_hash")?;
+                        (is_tool_result_blob_hash(hash) && source.chars().count() > limit)
+                            .then(|| toolResultPreview(source, hash, limit))
+                    });
+                    if let Some(content) = preview {
+                        let mut projected = part.clone();
+                        projected.content = content;
+                        projected.attributes.remove("model_content");
+                        Self::appendToolResultMarkup(&mut markup, &projected);
+                    } else { Self::appendToolResultMarkup(&mut markup, part); }
+                },
                 MessagePartKind::Status => Self::appendStatusMarkup(&mut markup, part),
+                MessagePartKind::Meta => Self::appendMetaMarkup(&mut markup, part),
             }
         }
         markup
@@ -98,6 +124,18 @@ impl MessagePartCodec {
             sequence,
             Self::tagBody(raw, &tagName)?,
             Self::openingAttributes(raw, &["type"]),
+        ))
+    }
+
+    /// Parses one hidden provider-metadata tag into a semantic message part.
+    fn parseMeta(partId: String, sequence: i32, raw: &str) -> Result<MessagePart, String> {
+        let tagName = ChatMarkupRegex::extract_opening_tag_name(raw)
+            .ok_or_else(|| "meta is missing an opening tag name".to_string())?;
+        Ok(MessagePart::meta(
+            partId,
+            sequence,
+            Self::tagBody(raw, &tagName)?,
+            Self::openingAttributes(raw, &["provider"]),
         ))
     }
 
@@ -185,7 +223,7 @@ impl MessagePartCodec {
 
     /// Retains display data and the independent model projection across persistence and streaming.
     fn readToolResultMetadata(part: &mut MessagePart, raw: &str) {
-        for name in ["display", "result_data", "model_content"] {
+        for name in ["display", "result_data", "model_content", "blob_hash"] {
             if let Some(value) = attr_value(raw, name) {
                 let decoded = value.replace("&quot;", "\"")
                     .replace("&apos;", "'")
@@ -271,7 +309,7 @@ impl MessagePartCodec {
             markup.push('\"');
         }
         let providerAttributes = part.attributes.iter()
-            .filter(|(name, _)| !matches!(name.as_str(), "display" | "result_data" | "model_content"))
+            .filter(|(name, _)| !matches!(name.as_str(), "display" | "result_data" | "model_content" | "blob_hash"))
             .map(|(name, value)| (name.clone(), value.clone()))
             .collect();
         Self::appendAttributes(markup, &providerAttributes);
@@ -289,6 +327,15 @@ impl MessagePartCodec {
         markup.push_str("</status>");
     }
 
+    /// Appends hidden provider metadata so stateless protocol replay can restore it.
+    fn appendMetaMarkup(markup: &mut String, part: &MessagePart) {
+        markup.push_str("<meta");
+        Self::appendAttributes(markup, &part.attributes);
+        markup.push('>');
+        markup.push_str(&part.content);
+        markup.push_str("</meta>");
+    }
+
     /// Escapes a string used as an XML attribute value.
     fn escapeAttribute(value: &str) -> String {
         value
@@ -297,6 +344,103 @@ impl MessagePartCodec {
             .replace('<', "&lt;")
             .replace('>', "&gt;")
     }
+}
+
+/// Whether a pointer has the SHA-256 shape; content integrity is checked by the store.
+pub fn is_tool_result_blob_hash(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// Builds a deterministic send-view preview that keeps the head and tail of one externalized result.
+pub fn toolResultPreview(content: &str, hash: &str, inlineLimit: usize) -> String {
+    let totalChars = content.chars().count();
+    if totalChars <= inlineLimit {
+        return content.to_string();
+    }
+    let marker = format!("[外置 {totalChars} 字符 hash={hash}，用 read_tool_result 取回]");
+    let markerChars = marker.chars().count();
+    if markerChars >= inlineLimit {
+        return marker.chars().take(inlineLimit).collect();
+    }
+    let available = inlineLimit.saturating_sub(markerChars + 2);
+    let lines = content.lines().collect::<Vec<_>>();
+    let headCount = 20.min(lines.len());
+    let tailStart = headCount.max(lines.len().saturating_sub(10));
+    let headLines = &lines[..headCount];
+    let tailLines = &lines[tailStart..];
+    let selectedChars = headLines
+        .iter()
+        .chain(tailLines)
+        .map(|line| line.chars().count() + 1)
+        .sum::<usize>();
+    let (head, tail) = if selectedChars <= available {
+        (headLines.join("\n"), tailLines.join("\n"))
+    } else {
+        let headBudget = available * 2 / 3;
+        let tailBudget = available - headBudget;
+        (
+            previewHead(headLines, headBudget),
+            previewTail(&lines[lines.len().saturating_sub(10)..], tailBudget),
+        )
+    };
+    let mut sections = Vec::with_capacity(3);
+    if !head.is_empty() {
+        sections.push(head);
+    }
+    sections.push(marker);
+    if !tail.is_empty() {
+        sections.push(tail);
+    }
+    sections.join("\n")
+}
+
+fn previewHead(lines: &[&str], budget: usize) -> String {
+    let mut result = String::new();
+    let mut remaining = budget;
+    for line in lines {
+        if remaining == 0 {
+            break;
+        }
+        if !result.is_empty() {
+            result.push('\n');
+            remaining -= 1;
+        }
+        let count = line.chars().count().min(remaining);
+        result.extend(line.chars().take(count));
+        remaining -= count;
+        if count < line.chars().count() {
+            break;
+        }
+    }
+    result
+}
+
+fn previewTail(lines: &[&str], budget: usize) -> String {
+    let mut result = String::new();
+    let mut remaining = budget;
+    for line in lines.iter().rev() {
+        if remaining == 0 {
+            break;
+        }
+        let count = line.chars().count().min(remaining);
+        let suffix = line
+            .chars()
+            .skip(line.chars().count() - count)
+            .collect::<String>();
+        if result.is_empty() {
+            result = suffix;
+        } else {
+            result = format!("{suffix}\n{result}");
+        }
+        remaining -= count;
+        if !result.is_empty() && remaining > 0 {
+            remaining -= 1;
+        }
+        if count < line.chars().count() {
+            break;
+        }
+    }
+    result
 }
 
 /// Incrementally converts an assistant response stream into canonical message parts.
@@ -567,6 +711,10 @@ impl AssistantMarkupStreamState {
                             partId, sequence, raw[openEnd..].to_string(),
                             MessagePartCodec::openingAttributes(&openingTag, &["type"]),
                         ),
+                        "meta" => MessagePart::meta(
+                            partId, sequence, raw[openEnd..].to_string(),
+                            MessagePartCodec::openingAttributes(&openingTag, &["provider"]),
+                        ),
                         _ => unreachable!("unfinished semantic tags must match their parser"),
                     };
                     self.parts.push(part);
@@ -588,6 +736,7 @@ impl AssistantMarkupStreamState {
                 "tool" => MessagePartCodec::parseToolCall(partId, sequence, &raw),
                 "tool_result" => MessagePartCodec::parseToolResult(partId, sequence, &raw),
                 "status" => MessagePartCodec::parseStatus(partId, sequence, &raw),
+                "meta" => MessagePartCodec::parseMeta(partId, sequence, &raw),
                 _ => unreachable!("semantic tag classification must match its parser"),
             };
             let part = parsedPart?;
@@ -673,7 +822,7 @@ impl AssistantMarkupStreamState {
             return isSemanticTagName(&normalized);
         }
         isSemanticTagName(&normalized)
-            || ["think", "thinking", "tool", "tool_result", "status"]
+            || ["think", "thinking", "tool", "tool_result", "status", "meta"]
                 .iter()
                 .any(|name| name.starts_with(&normalized))
     }
@@ -704,7 +853,7 @@ fn isSemanticTagName(tagName: &str) -> bool {
 fn isSemanticTag(tagName: &str) -> bool {
     matches!(
         tagName,
-        "think" | "thinking" | "tool" | "tool_result" | "status"
+        "think" | "thinking" | "tool" | "tool_result" | "status" | "meta"
     )
 }
 
@@ -738,6 +887,58 @@ fn asciiCaseInsensitiveSuffixPrefixLength(content: &str, closingTag: &str) -> us
 #[cfg(test)]
 mod tests {
     use super::{AssistantMarkupStreamState, MessagePartCodec, MessagePartKind};
+
+    /// Provider continuation metadata is a semantic part: hidden from prose,
+    /// preserved byte-for-byte through storage and protocol replay.
+    #[test]
+    fn meta_tags_become_hidden_semantic_parts_with_lossless_round_trip() {
+        for source in [
+            "<meta provider=\"openai:responses_reasoning\">eyJyZWFzb25pbmciOiJ4In0=</meta>Answer",
+            "Before<meta provider=\"gemini:thought_signature\">c2ln</meta>After",
+            "Body<META provider=\"openai:responses_output_item\">e30=</META>Tail",
+            "Lead<meta provider=\"openai:responses_reasoning\">aGVsbG8=</meta><meta provider=\"gemini:thought_signature\">c2ln</meta>End",
+        ] {
+            let mut stream = AssistantMarkupStreamState::new();
+            for ch in source.chars() {
+                stream.push(&ch.to_string()).unwrap();
+            }
+            let parts = stream.finish().unwrap();
+            assert!(parts.iter().any(|part| part.kind == MessagePartKind::Meta), "{source}");
+            for part in parts.iter().filter(|part| part.kind == MessagePartKind::Meta) {
+                assert!(part.attributes.get("provider").is_some_and(|p| !p.is_empty()));
+                assert!(!part.content.contains('<'));
+            }
+            // Metadata never leaks into transcript text.
+            let visible = MessagePartCodec::visibleText(&parts);
+            assert!(!visible.contains("meta"), "{source}");
+            assert!(!visible.contains("eyJ"), "{source}");
+            // Storage round-trip and provider replay keep the payload intact.
+            let stored = serde_json::to_string(&parts).unwrap();
+            let restored: Vec<super::MessagePart> = serde_json::from_str(&stored).unwrap();
+            let markup = MessagePartCodec::assistantMarkup(&restored);
+            assert_eq!(MessagePartCodec::parseAssistantMarkup(&markup).unwrap(), parts);
+        }
+    }
+
+    /// An interrupted metadata tag finalizes as a hidden part, never as prose.
+    #[test]
+    fn unfinished_meta_never_leaks_payload_at_completion() {
+        let parts = MessagePartCodec::parseAssistantMarkup(
+            "Answer<meta provider=\"openai:responses_reasoning\">eyJpZCI6",
+        ).unwrap();
+        let meta = parts.iter().find(|part| part.kind == MessagePartKind::Meta).unwrap();
+        assert_eq!(meta.content, "eyJpZCI6");
+        assert_eq!(MessagePartCodec::visibleText(&parts), "Answer");
+    }
+
+    /// Historical import keeps interrupted metadata literal instead of failing.
+    #[test]
+    fn import_preserves_interrupted_meta_as_literal_markdown() {
+        let source = "旧正文<meta provider=\"openai:responses_reasoning\">eyJp";
+        let parts = MessagePartCodec::parseLegacyAssistantMarkupForImport(source);
+        assert!(parts.iter().all(|part| part.kind == MessagePartKind::Markdown));
+        assert_eq!(MessagePartCodec::assistantMarkup(&parts), source);
+    }
 
     #[test]
     fn tool_results_preserve_literal_tags_through_streaming_and_storage() {
@@ -1259,5 +1460,30 @@ mod tests {
         .expect("complete assistant markup must parse");
 
         assert_eq!(MessagePartCodec::visibleText(&parts), "Answercareful");
+    }
+}
+
+#[cfg(test)]
+mod nova_projection_tests {
+    use super::*;
+    #[test]
+    fn referenced_previews_are_bounded_and_keep_model_projection_and_private_attributes_separate() {
+        let mut part = MessagePart::toolResult("part".into(),0,Some("call".into()),"read_file".into(),"success".into(),"界".repeat(20_000));
+        part.attributes.insert("blob_hash".into(),"a".repeat(64));
+        let original = part.clone();
+        let preview = MessagePartCodec::assistantMarkupWithToolResultLimit(&[part.clone()],Some(4000));
+        assert!(preview.contains("read_tool_result"));assert!(!preview.contains("blob_hash="));
+        assert!(preview.chars().count() < 4200);assert_eq!(part,original);
+        part.attributes.insert("model_content".into(),"small model summary".into());
+        let view = MessagePartCodec::assistantMarkupWithToolResultLimit(&[part],Some(4000));
+        assert!(view.contains("small model summary"));assert!(!view.contains("read_tool_result"));
+        let content="界".repeat(5000);
+        for limit in 1..180 { assert!(toolResultPreview(&content,&"a".repeat(64),limit).chars().count() <= limit); }
+    }
+    #[test]
+    fn old_xml_encoded_blob_envelope_import_preserves_literal_entities() {
+        let source="<tool_result name=\"read_file\" status=\"success\"><content encoding=\"xml\">before &lt;/content&gt; &amp;quot; &amp;amp; after</content></tool_result>";
+        let parts=MessagePartCodec::parseLegacyAssistantMarkupForImport(source);
+        assert_eq!(parts.iter().find(|part|part.kind==MessagePartKind::ToolResult).unwrap().content,concat!("before </content> &", "quot; &", "amp; after"));
     }
 }

@@ -4,6 +4,7 @@ use super::ProviderHttp::KeyAuthentication;
 use async_trait::async_trait;
 use http::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
@@ -895,6 +896,23 @@ impl OpenAIProvider {
             preserve_think_in_history,
         )?;
         json_object.insert("messages".to_string(), messagesArray);
+        if self.provider_type == "OPENAI" && !self.use_responses_api && !json_object.contains_key("prompt_cache_key") {
+            // The leading system/developer instructions remain available after a real history
+            // compaction. Do not hash the first user message: compaction replaces that anchor.
+            let mut digest = Sha256::new();
+            digest.update(b"operit:chat-cache:v2"); digest.update(self.model_name.as_bytes());
+            if let Some(tools) = toolsJson { digest.update(tools.as_bytes()); }
+            if let Some(messages) = json_object.get("messages").and_then(Value::as_array) {
+                for message in messages {
+                    match message.get("role").and_then(Value::as_str) {
+                        Some("system" | "developer") => digest.update(message.to_string().as_bytes()),
+                        _ => break,
+                    }
+                }
+            }
+            let hash = format!("{:x}", digest.finalize());
+            json_object.insert("prompt_cache_key".into(), json!(format!("operit_chat_{}", &hash[..48])));
+        }
 
         Ok(request_object)
     }
@@ -2773,6 +2791,7 @@ impl OpenAIProvider {
                                         ),
                                     );
                                     if !enable_retry
+                                        || !super::LlmRetryPolicy::LlmRetryPolicy::isRetryable(&error)
                                         || retryCount
                                             > super::LlmRetryPolicy::LlmRetryPolicy::MAX_RETRY_ATTEMPTS
                                     {
@@ -2877,7 +2896,9 @@ impl OpenAIProvider {
                     }
                     Err(error) => {
                         let errorText = retry_error_text(&error);
-                        if !enable_retry {
+                        if !enable_retry
+                            || !super::LlmRetryPolicy::LlmRetryPolicy::isRetryable(&error)
+                        {
                             return Err(error);
                         }
                         let newRetryCount = retryCount + 1;

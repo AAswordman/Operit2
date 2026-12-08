@@ -491,3 +491,16 @@ async fn cancelled_and_successful_requests_do_not_report_terminal_failure() {
         assert_eq!(ensure_response_completed(&output), Ok(()));
     }
 }
+
+/// Compaction replaces the first user turn but keeps the stable instruction/cache affinity.
+#[test]
+fn official_chat_cache_key_survives_real_history_replacement_and_responses_stays_separate() {
+    let provider = OpenAIProvider::new("https://api.openai.com/v1/chat/completions".into(), String::new().into(), "test-model".into(), "OPENAI".into(), Vec::new(), true);
+    let body = |turns| provider.create_request_body(&sendRequest(turns)).unwrap();
+    let original = body(vec![PromptTurn::new(PromptTurnKind::SYSTEM,"stable instructions"), PromptTurn::new(PromptTurnKind::USER,"first question")]);
+    let compacted = body(vec![PromptTurn::new(PromptTurnKind::SYSTEM,"stable instructions"), PromptTurn::new(PromptTurnKind::SUMMARY,"compacted history"), PromptTurn::new(PromptTurnKind::USER,"new question")]);
+    assert!(original["prompt_cache_key"].as_str().unwrap().starts_with("operit_chat_"));
+    assert_eq!(original["prompt_cache_key"],compacted["prompt_cache_key"]);
+    assert!(testProvider().create_request_body(&sendRequest(Vec::new())).unwrap().get("prompt_cache_key").is_none());
+    assert!(provider.with_responses_api(true).create_request_body(&sendRequest(Vec::new())).unwrap().get("prompt_cache_key").is_none());
+}

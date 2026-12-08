@@ -15624,6 +15624,18 @@ abstract class AppLocalizations {
     String description,
     String versions,
   );
+
+  /// No description provided for @workspaceCopyAll.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy all text'**
+  String get workspaceCopyAll;
+
+  /// No description provided for @workspaceShareFile.
+  ///
+  /// In en, this message translates to:
+  /// **'Share file'**
+  String get workspaceShareFile;
 }
 
 class _AppLocalizationsDelegate

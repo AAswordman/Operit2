@@ -4586,5 +4586,7 @@
   "extensionDependencyInstalledVersion": "Installed v{version}",
   "@extensionDependencyInstalledVersion": {"placeholders": {"version": {"type": "String"}}},
   "extensionDependencyDescriptionWithVersions": "{description} {versions}",
-  "@extensionDependencyDescriptionWithVersions": {"placeholders": {"description": {"type": "String"}, "versions": {"type": "String"}}}
+  "@extensionDependencyDescriptionWithVersions": {"placeholders": {"description": {"type": "String"}, "versions": {"type": "String"}}},
+  "workspaceCopyAll": "Copy all text",
+  "workspaceShareFile": "Share file"
 }

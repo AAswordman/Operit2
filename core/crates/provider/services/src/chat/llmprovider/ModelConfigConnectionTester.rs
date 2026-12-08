@@ -437,6 +437,7 @@ impl ModelConfigConnectionTester {
             description: "Text to echo.".to_string(),
             required: true,
             default: None,
+            schema: None,
         }]);
         tool
     }

@@ -14,7 +14,7 @@ use operit_model::MessagePartCodec::MessagePartCodec;
 use operit_model::MessagePartEntity::MessagePartEntity;
 
 /// Current SQLite schema version expected by the runtime.
-pub const DATABASE_VERSION: i32 = 33;
+pub const DATABASE_VERSION: i32 = 34;
 
 #[derive(Debug, Error)]
 /// Error surface for opening and migrating the application database.
@@ -142,7 +142,7 @@ impl AppDatabase {
     fn openWithMigrations(&self) -> Result<(), AppDatabaseError> {
         let currentVersion = self.store.getUserVersion()?;
         if currentVersion == DATABASE_VERSION {
-            return Ok(());
+            return ensureForkCompatibilitySchema(&self.store).map_err(Into::into);
         }
         if currentVersion > DATABASE_VERSION {
             return Err(AppDatabaseError::DatabaseVersionTooNew {
@@ -189,6 +189,7 @@ impl AppDatabase {
             30 => MIGRATION_30_31(self)?,
             31 => MIGRATION_31_32(self)?,
             32 => MIGRATION_32_33(self)?,
+            33 => MIGRATION_33_34(self)?,
             version => {
                 return Err(AppDatabaseError::MissingMigration {
                     from: version,
@@ -214,6 +215,8 @@ impl AppDatabase {
             DROP TABLE IF EXISTS chats;
             DROP TABLE IF EXISTS usage_request_records;
             DROP TABLE IF EXISTS usage_reset_watermark;
+            DROP TABLE IF EXISTS pending_tool_result_blobs;
+            DROP TABLE IF EXISTS tool_result_blobs;
             DROP TABLE IF EXISTS token_usage_records;
             DROP TABLE IF EXISTS token_stats_models;
             DROP TABLE IF EXISTS sync_sql_versions;
@@ -1008,6 +1011,7 @@ fn legacyPartKindLabel(kind: &operit_model::MessagePart::MessagePartKind) -> &'s
         operit_model::MessagePart::MessagePartKind::ToolCall => "tool_call",
         operit_model::MessagePart::MessagePartKind::ToolResult => "tool_result",
         operit_model::MessagePart::MessagePartKind::Status => "status",
+        operit_model::MessagePart::MessagePartKind::Meta => "meta",
     }
 }
 
@@ -1128,6 +1132,7 @@ pub fn createAllTables(store: &SqliteStore) -> Result<(), SqliteStoreError> {
     createUsageRequestRecordsTable(store)?;
     createTokenStatisticsTables(store)?;
     createUsageResetTable(store)?;
+    createToolResultBlobTables(store)?;
     createSyncTables(store)
 }
 
@@ -1497,4 +1502,80 @@ fn MIGRATION_32_33(database: &AppDatabase) -> Result<(), SqliteStoreError> {
         transaction.execute("PRAGMA user_version = 33", sqliteParams![])?;
         Ok(())
     })
+}
+
+/// Reconciles databases stamped 33 by divergent builds: some shipped the usage-report column,
+/// others used version 33 for unrelated storage changes. Detects structure instead of trusting
+/// the stamp so either lineage converges without rewriting existing records.
+fn MIGRATION_33_34(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+    ensureForkCompatibilitySchema(database.store())?;
+    database.store.transaction(|transaction| {
+        transaction.execute("PRAGMA user_version = 34", sqliteParams![])?;
+        Ok(())
+    })
+}
+
+/// Preserves both historical DB33 lineages and DB34 before blob support, without relabeling data.
+fn ensureForkCompatibilitySchema(store: &SqliteStore) -> Result<(), SqliteStoreError> {
+    store.transaction(|transaction| {
+        let rows = transaction.queryRows("PRAGMA table_info(\"usage_request_records\")", Vec::new())?;
+        let existing: std::collections::HashSet<String> = rows
+            .into_iter()
+            .map(|row| row.get::<_, String>("name"))
+            .collect::<Result<_, _>>()?;
+        for (column, ddl) in [
+            ("cacheWriteTokens", "ALTER TABLE usage_request_records ADD COLUMN cacheWriteTokens INTEGER NOT NULL DEFAULT 0"),
+            ("reasoningTokens", "ALTER TABLE usage_request_records ADD COLUMN reasoningTokens INTEGER NOT NULL DEFAULT 0"),
+            ("waitDurationMs", "ALTER TABLE usage_request_records ADD COLUMN waitDurationMs INTEGER NOT NULL DEFAULT 0"),
+            ("outputDurationMs", "ALTER TABLE usage_request_records ADD COLUMN outputDurationMs INTEGER NOT NULL DEFAULT 0"),
+            ("totalDurationMs", "ALTER TABLE usage_request_records ADD COLUMN totalDurationMs INTEGER NOT NULL DEFAULT 0"),
+            ("status", "ALTER TABLE usage_request_records ADD COLUMN status TEXT NOT NULL DEFAULT 'COMPLETED'"),
+            ("originNodeId", "ALTER TABLE usage_request_records ADD COLUMN originNodeId TEXT NOT NULL DEFAULT ''"),
+            ("providerId", "ALTER TABLE usage_request_records ADD COLUMN providerId TEXT NOT NULL DEFAULT ''"),
+            ("keyId", "ALTER TABLE usage_request_records ADD COLUMN keyId TEXT NOT NULL DEFAULT ''"),
+            ("keyFingerprint", "ALTER TABLE usage_request_records ADD COLUMN keyFingerprint TEXT NOT NULL DEFAULT ''"),
+            ("estimatedCost", "ALTER TABLE usage_request_records ADD COLUMN estimatedCost REAL NOT NULL DEFAULT 0.0"),
+            ("currency", "ALTER TABLE usage_request_records ADD COLUMN currency TEXT NOT NULL DEFAULT ''"),
+            ("stream", "ALTER TABLE usage_request_records ADD COLUMN stream INTEGER NOT NULL DEFAULT 0"),
+        ] {
+            if !existing.contains(column) {
+                transaction.execute(ddl, Vec::new())?;
+            }
+        }
+        transaction.execute(
+            "CREATE INDEX IF NOT EXISTS index_usage_request_records_originNodeId ON usage_request_records(originNodeId)",
+            Vec::new(),
+        )?;
+        transaction.execute(
+            "CREATE INDEX IF NOT EXISTS index_usage_request_records_providerId ON usage_request_records(providerId)",
+            Vec::new(),
+        )?;
+        if !existing.contains("reportedUsage") {
+            transaction.execute("ALTER TABLE usage_request_records ADD COLUMN reportedUsage TEXT", Vec::new())?;
+        }
+        transaction.execute("CREATE TABLE IF NOT EXISTS usage_reset_watermark (id INTEGER PRIMARY KEY CHECK(id = 1), beforeMs INTEGER NOT NULL)", Vec::new())?;
+        for statement in TOOL_RESULT_BLOB_SCHEMA.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+            transaction.execute(statement, Vec::new())?;
+        }
+        Ok(())
+    })
+}
+
+/// Shared DDL keeps fresh and upgraded schemas byte-for-byte identical.
+const TOOL_RESULT_BLOB_SCHEMA: &str = r#"
+        CREATE TABLE IF NOT EXISTS tool_result_blobs (
+            chatId TEXT NOT NULL, hash TEXT NOT NULL, bytes INTEGER NOT NULL,
+            created_at INTEGER NOT NULL, content TEXT NOT NULL,
+            PRIMARY KEY(chatId, hash)
+        );
+        CREATE INDEX IF NOT EXISTS index_tool_result_blobs_chatId ON tool_result_blobs(chatId);
+        CREATE TABLE IF NOT EXISTS pending_tool_result_blobs (
+            chatId TEXT NOT NULL, hash TEXT NOT NULL, participantId TEXT,
+            participantKey TEXT NOT NULL, extensionOwner TEXT NOT NULL, created_at INTEGER NOT NULL,
+            PRIMARY KEY(chatId, hash, participantKey, extensionOwner)
+        );
+        CREATE INDEX IF NOT EXISTS index_pending_tool_result_blobs_created_at ON pending_tool_result_blobs(created_at);
+"#;
+fn createToolResultBlobTables(store: &SqliteStore) -> Result<(), SqliteStoreError> {
+    store.executeBatch(TOOL_RESULT_BLOB_SCHEMA)
 }

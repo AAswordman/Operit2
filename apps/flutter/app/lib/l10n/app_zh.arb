@@ -3968,5 +3968,7 @@
   "extensionDependencyMinVersion": "需要 ≥ {version}",
   "extensionDependencyMaxVersion": "需要 ≤ {version}",
   "extensionDependencyInstalledVersion": "当前 v{version}",
-  "extensionDependencyDescriptionWithVersions": "{description} {versions}"
+  "extensionDependencyDescriptionWithVersions": "{description} {versions}",
+  "workspaceCopyAll": "复制全文",
+  "workspaceShareFile": "分享文件"
 }

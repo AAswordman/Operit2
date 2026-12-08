@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
+import 'package:operit2/util/ChatMarkupRegex.dart';
 import 'package:operit2/ui/common/markdown/MarkdownNodeGrouper.dart';
 import 'package:operit2/ui/common/markdown/StreamMarkdownRendererState.dart';
 import 'package:operit2/ui/features/chat/components/part/CustomXmlRenderer.dart';
@@ -21,7 +22,8 @@ void main() {
     'keeps literal tags in result bodies and displays legacy errors',
     (tester) async {
       const source =
-          '<content>before</content>after</content><error>literal</error>';
+          '<content>before</content>after</content><error>literal</error>'
+          ' &lt; &amp; &quot; &gt; </tool_result> <meta>literal</meta>';
       await tester.pumpWidget(
         _messagePartApp(const <MessagePart>[
           MessagePart(
@@ -509,6 +511,102 @@ void main() {
       expect(find.text('已完成 (1min 15s) · 1 次思考 · 1 次调用'), findsOneWidget);
     },
   );
+
+  testWidgets('semantic meta parts never render provider metadata', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _messagePartApp(const <MessagePart>[
+        MessagePart(
+          partId: 'meta-1',
+          sequence: 0,
+          kind: MessagePartKind.meta,
+          content: 'eyJyZWFzb25pbmdfaWQiOiJyczEifQ==',
+          toolCallId: null,
+          toolName: null,
+          attributes: <String, String>{
+            'provider': 'openai:responses_reasoning',
+          },
+        ),
+        MessagePart(
+          partId: 'markdown-1',
+          sequence: 1,
+          kind: MessagePartKind.markdown,
+          content: 'Visible answer',
+          toolCallId: null,
+          toolName: null,
+          attributes: <String, String>{},
+        ),
+      ], nodeGrouper: const NoopMarkdownNodeGrouper()),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Visible answer', findRichText: true), findsOneWidget);
+    expect(find.textContaining('eyJ'), findsNothing);
+    expect(find.textContaining('<meta'), findsNothing);
+  });
+
+  testWidgets('historical markdown strips provider meta before XML parsing', (
+    tester,
+  ) async {
+    // A tool-result body with literal tags precedes the metadata, mirroring
+    // the reported leak where broken XML parsing exposed the raw payload.
+    await tester.pumpWidget(
+      _messagePartApp(const <MessagePart>[
+        MessagePart(
+          partId: 'markdown-1',
+          sequence: 0,
+          kind: MessagePartKind.markdown,
+          content:
+              'Answer<meta provider="openai:responses_reasoning">'
+              'eyJyZWFzb25pbmdfaWQiOiJyczEifQ==</meta> tail'
+              '<meta provider="gemini:thought_signature">c2ln</meta>',
+          toolCallId: null,
+          toolName: null,
+          attributes: <String, String>{},
+        ),
+      ], nodeGrouper: const NoopMarkdownNodeGrouper()),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('eyJ'), findsNothing);
+    expect(find.textContaining('<meta'), findsNothing);
+    expect(find.textContaining('c2ln'), findsNothing);
+  });
+
+  group('ChatMarkupRegex.removeProviderMetaTags', () {
+    test('strips only whitelisted providers including interrupted payloads', () {
+      expect(
+        ChatMarkupRegex.removeProviderMetaTags(
+          'before<meta provider="openai:responses_reasoning">PAYLOAD</meta>after',
+        ),
+        'beforeafter',
+      );
+      expect(
+        ChatMarkupRegex.removeProviderMetaTags(
+          'before<META PROVIDER="Gemini:Thought_Signature">SIG</META>after',
+        ),
+        'beforeafter',
+      );
+      // Interrupted metadata drops its unclosed payload to the end.
+      expect(
+        ChatMarkupRegex.removeProviderMetaTags(
+          'before<meta provider="openai:responses_output_item">eyJp',
+        ),
+        'before',
+      );
+    });
+
+    test('keeps user prose and unknown providers untouched', () {
+      const prose = 'Use <meta charset="utf-8"> in HTML.';
+      expect(ChatMarkupRegex.removeProviderMetaTags(prose), prose);
+      const unknown =
+          'x<meta provider="custom:thing">data</meta>y';
+      expect(ChatMarkupRegex.removeProviderMetaTags(unknown), unknown);
+      const metadata = '<metadata>keep</metadata>';
+      expect(ChatMarkupRegex.removeProviderMetaTags(metadata), metadata);
+    });
+  });
 }
 
 /// Wraps structured parts in the localized Material test surface.

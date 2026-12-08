@@ -14,6 +14,7 @@ import 'core/application/CoreApplicationService.dart';
 import 'core/application/OperitBuildIdentity.dart';
 import 'core/bridge/PlatformCoreProxy.dart';
 import 'ui/rescue/DataRescueApp.dart';
+import 'ui/common/components/VisibleErrorWidget.dart';
 import 'core/errors/UnhandledErrorReporter.dart';
 import 'core/logging/ClientLogger.dart';
 import 'core/notifications/NotificationActivationService.dart';
@@ -278,6 +279,10 @@ void _installClientLogHooks() {
     );
     FlutterError.presentError(details);
   };
+
+  // Release builds otherwise paint failed subtrees as an opaque grey box;
+  // keep the failure readable and copyable on the device itself.
+  installVisibleErrorWidget();
 
   PlatformDispatcher.instance.onError = (error, stackTrace) {
     ClientLogger.e(

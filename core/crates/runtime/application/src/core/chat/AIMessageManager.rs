@@ -713,8 +713,10 @@ impl AIMessageManager {
     pub fn getMemoryFromMessages(
         messages: Vec<ChatMessage>, configuration: &ChatConfigurationResult,
     ) -> Result<Vec<PromptTurn>, AiServiceError> {
-        let lastSummaryIndex = messages.iter().rposition(|message| message.sender == "summary");
-        let relevantMessages = match lastSummaryIndex { Some(index) => &messages[index..], None => messages.as_slice() };
+        let checkpoints = messages.iter().enumerate().filter(|(_, message)| message.sender == "summary")
+            .map(|(index, _)| index).collect::<Vec<_>>();
+        let start = checkpoints.get(checkpoints.len().saturating_sub(2)).copied().unwrap_or(0);
+        let relevantMessages = &messages[start..];
         let mut turns = Vec::new();
         for message in relevantMessages {
             match message.sender.as_str() {
@@ -782,7 +784,7 @@ impl AIMessageManager {
         let mut assistantMarkup = String::new();
         for part in MessagePartCodec::orderedParts(&message.parts) {
             match part.kind {
-                MessagePartKind::Markdown | MessagePartKind::Thinking | MessagePartKind::Status => {
+                MessagePartKind::Markdown | MessagePartKind::Thinking | MessagePartKind::Status | MessagePartKind::Meta => {
                     assistantMarkup.push_str(&Self::assistantMarkupForPart(part));
                 }
                 MessagePartKind::ToolCall => {
@@ -829,7 +831,7 @@ impl AIMessageManager {
     /// Serializes one assistant message part into provider protocol markup.
     #[allow(non_snake_case)]
     fn assistantMarkupForPart(part: &MessagePart) -> String {
-        MessagePartCodec::assistantMarkup(&[part.clone()])
+        MessagePartCodec::assistantMarkupWithToolResultLimit(&[part.clone()], Some(4_000))
     }
 
     /// Builds display-only reply markup without selecting an execution identity.
@@ -1358,7 +1360,7 @@ fn condenseAssistantMessageForReview(message: &ChatMessage) -> String {
                 let condensed = condense_head_tail(&cleaned, 120, 48);
                 (!condensed.trim().is_empty()).then_some(condensed)
             }
-            MessagePartKind::Thinking => None,
+            MessagePartKind::Thinking | MessagePartKind::Meta => None,
             MessagePartKind::ToolCall => {
                 let tool_label = match &part.toolName {
                     Some(name) => format!("工具: {name}"),
@@ -1586,6 +1588,27 @@ mod tests {
         })).unwrap();
         configuration.extensionOwner = "configuration-owner".into();
         configuration
+    }
+
+    /// Deferred compaction retains two summary generations and previews referenced results only.
+    #[test]
+    fn nova_history_keeps_two_checkpoints_and_result_addresses_without_changing_canonical_parts() {
+        let messages = [(5,"user"),(10,"summary"),(15,"user"),(20,"summary"),(25,"user"),(30,"summary"),(35,"user")]
+            .into_iter().map(|(time,sender)| ChatMessage::new_with_markdown_timestamp(sender.into(),time.to_string(),time)).collect();
+        let config = historyConfiguration(false,false);
+        let turns = AIMessageManager::getMemoryFromMessages(messages,&config).unwrap();
+        assert_eq!(turns.iter().map(|turn|turn.content.as_str()).collect::<Vec<_>>(),["20","25","30","35"]);
+        let mut part = MessagePart::toolResult("part".into(),0,Some("call".into()),"read_file".into(),"success".into(),"界".repeat(6000));
+        part.attributes.insert("blob_hash".into(),"a".repeat(64));
+        let original=part.clone();
+        let message=ChatMessage::new_with_parts("ai".into(),vec![part]);
+        let turns=AIMessageManager::getMemoryFromMessages(vec![message.clone()],&config).unwrap();
+        assert_eq!(turns[0].kind,PromptTurnKind::TOOL_RESULT);
+        assert!(turns[0].content.contains("read_tool_result"));
+        assert!(turns[0].content.contains(&"a".repeat(64)));
+        assert!(!turns[0].content.contains("blob_hash="));
+        assert!(turns[0].content.chars().count()<4200);
+        assert_eq!(message.parts[0],original);
     }
 
     /// Refuses to bind an in-flight request to a background checkpoint or edited source.

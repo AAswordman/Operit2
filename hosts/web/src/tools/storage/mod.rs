@@ -38,9 +38,11 @@ impl WebRuntimeStorageHost {
 }
 
 impl RuntimeStorageHost for WebRuntimeStorageHost {
-    /// Keeps device-specific terminal launch profiles outside portable application snapshots.
+    /// Keeps device-specific terminal launch profiles and the sync journal identity
+    /// outside portable application snapshots.
     fn isSnapshotExcludedPath(&self, path: &str) -> bool {
         path == operit_host_api::RuntimeStorageLayout::TERMINAL_PROFILES_PATH
+            || path == operit_host_api::RuntimeStorageLayout::RUNTIME_SYNC_LOCAL_DEVICE_ID_PATH
     }
 
     fn openWriteSession(&self, path: &str) -> HostResult<Option<Box<dyn operit_host_api::RuntimeStorageWriteSession>>> {

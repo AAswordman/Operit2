@@ -1715,9 +1715,9 @@ mod tests {
         assert_eq!(parsed.entries[1].listing_state, None);
     }
 
-    #[test]
+    #[tokio::test]
     #[ignore = "hits api.operit.app"]
-    fn online_market_v2_manifest_list_and_shard_are_readable() {
+    async fn online_market_v2_manifest_list_and_shard_are_readable() {
         setDefaultHttpHost(Arc::new(ReqwestTestHttpHost));
         struct Anonymous;
         impl GitHubTokenSource for Anonymous {
@@ -1725,12 +1725,12 @@ mod tests {
             fn current_access_token(&self) -> Result<Option<String>, String> { Ok(None) }
         }
         let api = MarketStatsApiService::new(Arc::new(Anonymous), Arc::new(ReqwestTestHttpHost));
-        let manifest = api.get_manifest().expect("manifest should load");
+        let manifest = api.get_manifest().await.expect("manifest should load");
         assert_eq!(manifest.market_version, 2);
 
         let list = api
             .get_list_page("updated", 1)
-            .expect("updated list page should load");
+            .await.expect("updated list page should load");
         assert!(list.total > 0, "updated list should not be empty");
         let first = list
             .items
@@ -1739,7 +1739,7 @@ mod tests {
 
         let entry = api
             .get_entry_by_id(&first.id)
-            .expect("entry shard lookup should load first list item");
+            .await.expect("entry shard lookup should load first list item");
         assert_eq!(entry.id, first.id);
     }
 }

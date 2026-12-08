@@ -11,6 +11,8 @@ pub enum MessagePartKind {
     ToolCall,
     ToolResult,
     Status,
+    /// Hidden provider continuation metadata (reasoning ids, thought signatures).
+    Meta,
 }
 
 /// Stores one semantic unit of a chat message without embedding protocol markup in text.
@@ -45,6 +47,18 @@ impl MessagePart {
         attributes: BTreeMap<String, String>,
     ) -> Self {
         let mut part = Self::new(partId, sequence, MessagePartKind::Status, content);
+        part.attributes = attributes;
+        part
+    }
+
+    /// Creates a hidden provider-metadata part with its XML attributes as fields.
+    pub fn meta(
+        partId: String,
+        sequence: i32,
+        content: String,
+        attributes: BTreeMap<String, String>,
+    ) -> Self {
+        let mut part = Self::new(partId, sequence, MessagePartKind::Meta, content);
         part.attributes = attributes;
         part
     }

@@ -8540,4 +8540,10 @@ class AppLocalizationsZh extends AppLocalizations {
   ) {
     return '$description $versions';
   }
+
+  @override
+  String get workspaceCopyAll => '复制全文';
+
+  @override
+  String get workspaceShareFile => '分享文件';
 }

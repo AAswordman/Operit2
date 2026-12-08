@@ -421,33 +421,35 @@ impl ClaudeProvider {
         }
     }
 
-    /// Adds the same three stable breakpoints as Kotlin, without replacing caller policies.
+    /// Adds tools/system and two recent-message anchors within the four-breakpoint budget.
+    /// Existing caller policies retain their exact values and consume slots first.
     pub fn apply_stable_cache_breakpoints(&self, request_object: &mut Map<String, Value>) {
-        for field in ["tools", "system"] {
-            if let Some(block) = request_object
-                .get_mut(field)
-                .and_then(Value::as_array_mut)
-                .and_then(|blocks| blocks.last_mut())
-                .and_then(Value::as_object_mut)
-            {
-                block
-                    .entry("cache_control")
-                    .or_insert_with(|| self.cache_control_object());
+        fn count(value: &Value) -> usize {
+            match value {
+                Value::Object(map) => usize::from(map.contains_key("cache_control")) + map.values().map(count).sum::<usize>(),
+                Value::Array(values) => values.iter().map(count).sum(),
+                _ => 0,
             }
         }
-        if let Some(messages) = request_object
-            .get_mut("messages")
-            .and_then(Value::as_array_mut)
-        {
+        let mut remaining = 4usize.saturating_sub(request_object.values().map(count).sum::<usize>());
+        for field in ["tools", "system"] {
+            if let Some(block) = request_object.get_mut(field).and_then(Value::as_array_mut)
+                .and_then(|blocks| blocks.last_mut()).and_then(Value::as_object_mut) {
+                if !block.contains_key("cache_control") && remaining > 0 {
+                    block.insert("cache_control".into(), self.cache_control_object()); remaining -= 1;
+                }
+            }
+        }
+        if let Some(messages) = request_object.get_mut("messages").and_then(Value::as_array_mut) {
+            let mut selected = 0;
             for message in messages.iter_mut().rev() {
-                let Some(content) = message.get_mut("content").and_then(Value::as_array_mut) else {
-                    continue;
-                };
+                let Some(content) = message.get_mut("content").and_then(Value::as_array_mut) else { continue; };
                 if let Some(block) = content.iter_mut().rev().find_map(Value::as_object_mut) {
-                    block
-                        .entry("cache_control")
-                        .or_insert_with(|| self.cache_control_object());
-                    break;
+                    if !block.contains_key("cache_control") && remaining > 0 {
+                        block.insert("cache_control".into(), self.cache_control_object()); remaining -= 1;
+                    }
+                    selected += 1;
+                    if selected == 2 { break; }
                 }
             }
         }
@@ -1031,6 +1033,7 @@ impl ClaudeProvider {
                 }
                 Err(error) => {
                     if !request.enable_retry
+                        || !super::LlmRetryPolicy::LlmRetryPolicy::isRetryable(&error)
                         || retry_count >= super::LlmRetryPolicy::LlmRetryPolicy::MAX_RETRY_ATTEMPTS
                     {
                         return Err(error);
@@ -1084,7 +1087,9 @@ impl ClaudeProvider {
                 }
                 Err(error) => {
                     let errorText = retry_error_text(&error);
-                    if !request.enable_retry {
+                    if !request.enable_retry
+                        || !super::LlmRetryPolicy::LlmRetryPolicy::isRetryable(&error)
+                    {
                         return Err(error);
                     }
                     let newRetryCount = retryCount + 1;

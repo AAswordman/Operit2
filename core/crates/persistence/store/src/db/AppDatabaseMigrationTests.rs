@@ -227,12 +227,14 @@ fn opening_version27_atomically_upgrades_records_and_reopens_current_version() {
     let database = AppDatabase::getDatabaseWithStorage(crate::RuntimeStorageHost::defaultRuntimeSqliteHost(), paths.clone()).unwrap();
     assert_eq!(database.store.getUserVersion().unwrap(), DATABASE_VERSION);
     expected.insert("usage_reset_watermark".into(), Vec::new());
+    expected.insert("tool_result_blobs".into(), Vec::new());
+    expected.insert("pending_tool_result_blobs".into(), Vec::new());
     assert_eq!(tableRows(&database.store), expected);
     assert_eq!(
         database
             .store
             .queryRows(
-                "SELECT name,tbl_name,sql FROM sqlite_master WHERE type='index' AND name NOT IN ('index_sync_sql_deletions_chat_lifecycle','index_usage_request_records_originNodeId','index_usage_request_records_providerId') ORDER BY name",
+                "SELECT name,tbl_name,sql FROM sqlite_master WHERE type='index' AND name NOT IN ('index_sync_sql_deletions_chat_lifecycle','index_usage_request_records_originNodeId','index_usage_request_records_providerId') AND tbl_name NOT IN ('tool_result_blobs','pending_tool_result_blobs') ORDER BY name",
                 Vec::new()
             )
             .unwrap(),
@@ -550,5 +552,76 @@ fn legacy_message_parts_preserve_content_tag_literals_and_revision_identity() {
         assert_eq!(part.chatId, "old-chat");
         assert_eq!(part.messageTimestamp, 123);
         assert_eq!(part.variantIndex, variant);
+    }
+}
+
+/// A database stamped 33 by a divergent build (usage columns present, no reportedUsage) must
+/// converge through the structure-detecting 33→34 migration without losing records.
+#[test]
+fn version33_divergent_stamp_gains_reported_usage_via_33_34() {
+    let _guard = DATABASE_MUTEX.lock().unwrap();
+    let (_, database) = version27Database("database-v33-divergent-stamp");
+    MIGRATION_27_28(&database).unwrap();
+    MIGRATION_28_29(&database).unwrap();
+    MIGRATION_29_30(&database).unwrap();
+    MIGRATION_30_31(&database).unwrap();
+    MIGRATION_31_32(&database).unwrap();
+    // Simulate the divergent lineage: stamp 33 without ever adding reportedUsage.
+    database.store.execute("PRAGMA user_version = 33", Vec::new()).unwrap();
+    let before = database.store.queryRows("SELECT id, inputTokens, outputTokens, cachedInputTokens FROM usage_request_records ORDER BY id", Vec::new()).unwrap();
+    MIGRATION_33_34(&database).unwrap();
+    assert_eq!(database.store.getUserVersion().unwrap(), 34);
+    assert_eq!(database.store.queryRows("SELECT id, inputTokens, outputTokens, cachedInputTokens FROM usage_request_records ORDER BY id", Vec::new()).unwrap(), before);
+    assert_eq!(database.store.queryScalar::<i64>("SELECT COUNT(*) FROM usage_request_records WHERE reportedUsage IS NOT NULL", Vec::new()).unwrap(), 0);
+}
+
+/// The canonical upstream lineage (32→33 already added reportedUsage) stays intact and idempotent.
+#[test]
+fn version33_canonical_lineage_passes_33_34_idempotently() {
+    let _guard = DATABASE_MUTEX.lock().unwrap();
+    let (_, database) = version27Database("database-v33-canonical-lineage");
+    MIGRATION_27_28(&database).unwrap();
+    MIGRATION_28_29(&database).unwrap();
+    MIGRATION_29_30(&database).unwrap();
+    MIGRATION_30_31(&database).unwrap();
+    MIGRATION_31_32(&database).unwrap();
+    MIGRATION_32_33(&database).unwrap();
+    let before = database.store.queryRows("SELECT id, reportedUsage FROM usage_request_records ORDER BY id", Vec::new()).unwrap();
+    MIGRATION_33_34(&database).unwrap();
+    MIGRATION_33_34(&database).unwrap();
+    assert_eq!(database.store.getUserVersion().unwrap(), 34);
+    assert_eq!(database.store.queryRows("SELECT id, reportedUsage FROM usage_request_records ORDER BY id", Vec::new()).unwrap(), before);
+}
+
+/// DB34 files shipped before blob support must gain the additive tables on reopen.
+#[test]
+fn version34_without_blob_tables_is_reconciled_without_record_changes() {
+    let _guard = DATABASE_MUTEX.lock().unwrap();
+    let (_, database, _) = openTestStore("database-v34-before-blobs");
+    database.store.executeBatch("DROP TABLE pending_tool_result_blobs; DROP TABLE tool_result_blobs").unwrap();
+    let mut before = tableRows(&database.store);
+    database.openWithMigrations().unwrap();
+    before.insert("tool_result_blobs".into(), Vec::new());
+    before.insert("pending_tool_result_blobs".into(), Vec::new());
+    assert_eq!(tableRows(&database.store), before);
+    assert_eq!(database.store.getUserVersion().unwrap(), 34);
+}
+
+/// A legacy fork stamped 31 before usage expansion must retain rows and acquire every column.
+#[test]
+fn legacy_version31_blob_stamp_gets_usage_columns_backfilled() {
+    let _guard = DATABASE_MUTEX.lock().unwrap();
+    let (_, database) = version27Database("database-legacy31-blob-stamp");
+    MIGRATION_27_28(&database).unwrap(); MIGRATION_28_29(&database).unwrap();
+    MIGRATION_29_30(&database).unwrap();
+    createToolResultBlobTables(database.store()).unwrap();
+    database.store.executeBatch("PRAGMA user_version = 31; INSERT INTO tool_result_blobs VALUES ('legacy-chat','legacy-hash',7,1,'payload')").unwrap();
+    let before = database.store.queryRows("SELECT id,inputTokens,outputTokens,cachedInputTokens FROM usage_request_records ORDER BY id", Vec::new()).unwrap();
+    database.openWithMigrations().unwrap();
+    assert_eq!(database.store.getUserVersion().unwrap(), 34);
+    assert_eq!(database.store.queryRows("SELECT id,inputTokens,outputTokens,cachedInputTokens FROM usage_request_records ORDER BY id", Vec::new()).unwrap(), before);
+    assert_eq!(database.store.queryScalar::<String>("SELECT content FROM tool_result_blobs", Vec::new()).unwrap(), "payload");
+    for column in ["cacheWriteTokens", "reasoningTokens", "waitDurationMs", "outputDurationMs", "totalDurationMs", "status", "originNodeId", "providerId", "keyId", "keyFingerprint", "estimatedCost", "currency", "stream", "reportedUsage"] {
+        assert!(database.store.queryRows("PRAGMA table_info(usage_request_records)", Vec::new()).unwrap().iter().any(|row| row.get::<_, String>("name").unwrap() == column));
     }
 }

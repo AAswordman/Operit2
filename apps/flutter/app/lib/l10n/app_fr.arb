@@ -4076,5 +4076,7 @@
   "extensionDependencyMinVersion": "Version requise ≥ {version}",
   "extensionDependencyMaxVersion": "Version requise ≤ {version}",
   "extensionDependencyInstalledVersion": "Version installée : v{version}",
-  "extensionDependencyDescriptionWithVersions": "{description} {versions}"
+  "extensionDependencyDescriptionWithVersions": "{description} {versions}",
+  "workspaceCopyAll": "Copier tout le texte",
+  "workspaceShareFile": "Partager le fichier"
 }

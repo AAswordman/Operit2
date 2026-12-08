@@ -137,6 +137,8 @@ impl CommandProgressRenderer {
                             }
                             text.push_str(&format!(" {}\n", part.content));
                         }
+                        // Hidden provider continuation metadata never enters command output.
+                        MessagePartKind::Meta => {}
                     }
                 }
                 Ok(text)

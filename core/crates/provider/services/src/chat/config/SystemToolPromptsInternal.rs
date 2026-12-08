@@ -961,7 +961,8 @@ fn internalToolCategoriesEnSource() -> Vec<SystemToolPromptCategory> {
                     ],
                     "",
                     "",
-                )
+                ),
+
             ],
             "",
         ),
@@ -2231,7 +2232,8 @@ fn internalToolCategoriesCnSource() -> Vec<SystemToolPromptCategory> {
                     ],
                     "",
                     "",
-                )
+                ),
+
             ],
             "",
         ),
@@ -2627,5 +2629,6 @@ fn param(
         description: description.to_string(),
         required,
         default,
+        schema: None,
     }
 }

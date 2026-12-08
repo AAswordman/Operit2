@@ -22,7 +22,7 @@ fn context_summary_lookup_runs_once_for_long_histories() {
             connection.execute("UPDATE messages SET sender='summary' WHERE chatId='long-chat' AND timestamp IN (2000,8000)", []).unwrap();
         }
         for (sql, upper, before, expectedStart, expectedEnd) in [
-            (RUNTIME_CHAT_MESSAGES_SQL, None, None, if summaries { 8000 } else { 1 }, 10000),
+            (RUNTIME_CHAT_MESSAGES_SQL, None, None, if summaries { 2000 } else { 1 }, 10000),
             (RUNTIME_CHAT_MESSAGES_UP_TO_SQL, Some(6000), None, if summaries { 2000 } else { 1 }, 6000),
             (RUNTIME_CHAT_MESSAGES_UP_TO_SQL, Some(2000), None, if summaries { 2000 } else { 1 }, 2000),
             (MESSAGES_AFTER_SUMMARY_IN_RANGE_SQL, Some(4000), Some(6000), if summaries { 2001 } else { 1 }, 4000),
@@ -992,7 +992,7 @@ fn message_snapshots_preserve_paging_and_summary_boundaries() {
             .iter()
             .map(|message| message.timestamp)
             .collect::<Vec<_>>(),
-        [400, 500]
+        [200, 300, 400, 500]
     );
     for (before, through, expected) in [
         (Some(400), None, vec![300]),
@@ -1068,4 +1068,19 @@ fn cached_token_totals_aggregate_and_clamp_per_chat() {
 
     assert_eq!(manager.getChatCachedTokenTotals("recent").unwrap(), (1500, 1150));
     assert_eq!(manager.getChatCachedTokenTotals("older").unwrap(), (400, 100));
+}
+
+/// Two checkpoint generations survive actual persistence reload and historical cutoffs.
+#[test]
+fn deferred_compaction_survives_store_reload_and_historical_cutoffs() {
+    let _guard = DATABASE_MUTEX.lock().unwrap();
+    let (manager, _) = chatOrderFixture("deferred-compaction-reload");
+    for (time, sender) in [(5,"user"),(10,"summary"),(15,"user"),(20,"summary"),(25,"user"),(30,"summary"),(35,"user")] {
+        manager.addMessage("older".into(), ChatMessage::new_with_markdown_timestamp(sender.into(), time.to_string(), time)).unwrap();
+    }
+    let times = |messages: Vec<ChatMessage>| messages.into_iter().map(|message| message.timestamp).collect::<Vec<_>>();
+    assert_eq!(times(manager.loadRuntimeChatMessages("older".into()).unwrap()), [20,25,30,35]);
+    assert_eq!(times(manager.loadRuntimeChatMessagesUpTo("older".into(),25).unwrap()), [10,15,20,25]);
+    assert_eq!(times(manager.loadRuntimeChatMessagesUpTo("older".into(),15).unwrap()), [10,15]);
+    assert_eq!(times(manager.loadRuntimeChatMessagesUpTo("older".into(),5).unwrap()), [5]);
 }

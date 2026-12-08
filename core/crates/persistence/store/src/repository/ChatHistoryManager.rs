@@ -55,7 +55,7 @@ const MESSAGES_AFTER_SUMMARY_IN_RANGE_SQL: &str = r#"
 
 const RUNTIME_CHAT_MESSAGES_SQL: &str = r#"
             WITH latest AS (
-                SELECT MAX(timestamp) AS timestamp FROM messages WHERE chatId = ?1 AND sender = 'summary'
+                SELECT MIN(timestamp) AS timestamp FROM (SELECT timestamp FROM messages WHERE chatId = ?1 AND sender = 'summary' ORDER BY timestamp DESC LIMIT 2)
             )
             SELECT messages.* FROM latest CROSS JOIN messages
             WHERE chatId = ?1 AND (latest.timestamp IS NULL OR messages.timestamp >= latest.timestamp)
@@ -64,8 +64,8 @@ const RUNTIME_CHAT_MESSAGES_SQL: &str = r#"
 
 const RUNTIME_CHAT_MESSAGES_UP_TO_SQL: &str = r#"
             WITH latest AS (
-                SELECT MAX(timestamp) AS timestamp FROM messages
-                WHERE chatId = ?1 AND sender = 'summary' AND timestamp <= ?2
+                SELECT MIN(timestamp) AS timestamp FROM (SELECT timestamp FROM messages
+                WHERE chatId = ?1 AND sender = 'summary' AND timestamp <= ?2 ORDER BY timestamp DESC LIMIT 2)
             )
             SELECT messages.* FROM latest CROSS JOIN messages
             WHERE chatId = ?1
@@ -958,6 +958,48 @@ impl ChatHistoryManager {
             Ok(())
         })?;
         Ok(messageToPersist)
+    }
+
+    /// Stages one tool payload for the participant that produced it before its part is persisted.
+    pub fn stageToolResultBlob(
+        &self,
+        chatId: String,
+        participantId: Option<String>,
+        extensionOwner: String,
+        content: String,
+    ) -> ChatHistoryManagerResult<String> {
+        Ok(self
+            .database
+            .messagePartDao()
+            .stageToolResultBlob(&chatId, participantId.as_deref(), &extensionOwner, &content)?)
+    }
+
+    /// Reads one slice of an addressed tool payload that is still owned by this chat.
+    pub fn readToolResultBlob(
+        &self,
+        chatId: String,
+        participantId: Option<String>,
+        extensionOwner: String,
+        hash: String,
+        offset: usize,
+        limit: usize,
+    ) -> ChatHistoryManagerResult<String> {
+        Ok(self
+            .database
+            .messagePartDao()
+            .readToolResultBlob(
+                &chatId,
+                participantId.as_deref(),
+                &extensionOwner,
+                &hash,
+                offset,
+                limit,
+            )?)
+    }
+
+    /// Reclaims staged tool payloads that never reached a message part.
+    pub fn purgeExpiredToolResultBlobs(&self) -> ChatHistoryManagerResult<usize> {
+        Ok(self.database.messagePartDao().purgeExpiredToolResultBlobs()?)
     }
 
     /// Resolves an anchored message timestamp against the current stored neighbors.

@@ -1,10 +1,13 @@
 // ignore_for_file: file_names
 
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../../../../../core/host/AppToastController.dart';
+import '../../../../../../core/host/FileShareService.dart';
 import '../../../../../../l10n/generated/app_localizations.dart';
 import '../../../../../common/components/RetainedPage.dart';
 import '../../../../../common/markdown/StreamMarkdownRenderer.dart';
@@ -207,6 +210,36 @@ class _WorkspaceTextPreviewState extends State<WorkspaceTextPreview> {
     _editableState.requestKeyboard();
   }
 
+  /// Copies the whole document without relying on editor selection gestures.
+  Future<void> _copyAll() async {
+    final l10n = AppLocalizations.of(context)!;
+    await Clipboard.setData(ClipboardData(text: _controller.text));
+    if (!mounted) return;
+    AppToastController.instance.show(l10n.attachmentCopied);
+  }
+
+  /// Hands the current text to the system share sheet, bypassing text selection.
+  Future<void> _shareFile() async {
+    final l10n = AppLocalizations.of(context)!;
+    final path = widget.tab.filePath ?? widget.tab.absolutePath ?? 'file.txt';
+    final name = path.split('/').last;
+    final box = context.findRenderObject() as RenderBox?;
+    final origin = box != null && box.hasSize
+        ? box.localToGlobal(Offset.zero) & box.size
+        : Rect.zero;
+    try {
+      await FileShareService.shareBytes(
+        bytes: Uint8List.fromList(utf8.encode(_controller.text)),
+        name: name,
+        mimeType: 'text/plain',
+        sharePositionOrigin: origin,
+      );
+    } catch (_) {
+      if (!mounted) return;
+      AppToastController.instance.show(l10n.chatShareFailed);
+    }
+  }
+
   /// Fixes toolbar geometry without padded tap targets or inherited density.
   Widget _buildToolbarButton({
     required String tooltip,
@@ -248,6 +281,16 @@ class _WorkspaceTextPreviewState extends State<WorkspaceTextPreview> {
               tooltip: l10n.workspaceRedo,
               onPressed: !_showMarkdown && history.canRedo ? _redo : null,
               icon: Icons.redo,
+            ),
+            _buildToolbarButton(
+              tooltip: l10n.workspaceCopyAll,
+              onPressed: _copyAll,
+              icon: Icons.copy_all_outlined,
+            ),
+            _buildToolbarButton(
+              tooltip: l10n.workspaceShareFile,
+              onPressed: _shareFile,
+              icon: Icons.ios_share,
             ),
             const Spacer(),
             if (isMarkdown)

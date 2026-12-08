@@ -354,6 +354,15 @@ pub trait ToolRuntimeSupport: Send + Sync {
         Err("Chat history is unavailable in this runtime".into())
     }
 
+    /// Stages a complete tool payload under this runtime's chat/participant owner.
+    fn stageToolResultBlob(&self, chatId: String, participantId: Option<String>, extensionOwner: String, content: String) -> Result<String, String> {
+        self.chatHistoryManager()?.stageToolResultBlob(chatId, participantId, extensionOwner, content).map_err(|e| e.to_string())
+    }
+    /// Reads only content still referenced by this chat or pending for the authenticated caller.
+    fn readToolResultBlob(&self, chatId: String, participantId: Option<String>, extensionOwner: String, hash: String, offset: usize, limit: usize) -> Result<String, String> {
+        self.chatHistoryManager()?.readToolResultBlob(chatId, participantId, extensionOwner, hash, offset, limit).map_err(|e| e.to_string())
+    }
+
     /// Handles an approval presentation command after native plugin authentication.
     fn toolPermissionCommand(&self, _payload: serde_json::Value) -> Result<serde_json::Value, String> {
         Err("Tool permission presentation is unavailable".into())
