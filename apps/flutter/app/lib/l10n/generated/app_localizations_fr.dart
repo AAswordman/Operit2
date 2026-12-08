@@ -5743,6 +5743,17 @@ class AppLocalizationsFr extends AppLocalizations {
   String get workspaceMountFolder => 'Monter un dossier';
 
   @override
+  String get workspaceUnmountFolder => 'Démonter le dossier';
+
+  @override
+  String get workspaceKeepOneFolder => 'Conserver au moins un dossier';
+
+  @override
+  String workspaceUnmountFolderConfirmation(String folderName) {
+    return 'Retirer « $folderName » de cet espace de travail ? Le dossier et ses fichiers seront conservés. Toutes les discussions de cet espace de travail sont concernées.';
+  }
+
+  @override
   String get workspaceMountStorageHint =>
       'Ce dossier synchronisé convient à quelques documents et pièces jointes. Placez les fichiers volumineux et les projets dans un dossier monté.';
 

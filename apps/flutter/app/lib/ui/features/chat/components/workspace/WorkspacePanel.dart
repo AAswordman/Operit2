@@ -1384,6 +1384,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
       onOpenWorkspaceFile: widget.onOpenWorkspaceFile,
       onOpenFile: _openFileTab,
       onOpenFolder: _openMountedFolder,
+      onUnmountFolder: _showUnmountFolderDialog,
       onAddFolder: _openWorkspaceBindingPickerTab,
       filesListingRevision: _filesListingRevision,
       terminalSessionsListenable: _terminalSessionsNotifier,
@@ -1883,6 +1884,62 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     }
   }
 
+  /// Confirms removing a folder and closes views that depend on its workspace paths.
+  Future<void> _showUnmountFolderDialog(WorkspaceMountedFolder folder) async {
+    final chatId = widget.currentChatId;
+    if (chatId == null) return;
+    final workspacePath = widget.workspacePath;
+    final session = _session;
+    final path = folder.relativePath;
+    bool affected(WorkspaceTab tab) {
+      final file = tab.filePath;
+      return file == path || file?.startsWith('$path/') == true;
+    }
+
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => WorkspaceUnbindDialog(
+        folderName: folder.name,
+        onUnbindWorkspace: () async {
+          final l10n = AppLocalizations.of(context)!;
+          if (!mounted ||
+              widget.currentChatId != chatId ||
+              widget.workspacePath != workspacePath ||
+              !identical(_session, session)) {
+            throw StateError(l10n.workspaceUnbindChanged);
+          }
+          if ([...session.tabs, ...session.secondaryTabs]
+              .where(affected)
+              .any(
+                (tab) =>
+                    session.dirtyPluginFiles.contains(tab) ||
+                    tab.textDocument?.isDirty == true ||
+                    tab.textDocument?.isSaving == true,
+              )) {
+            throw StateError(l10n.workspacePluginUnsavedChanges);
+          }
+          await widget.chatCore.unmountChatWorkspaceFolder(
+            chatId: chatId,
+            folderName: folder.name,
+            folderPath: folder.path,
+          );
+          if (!mounted ||
+              !identical(_session, session) ||
+              widget.currentChatId != chatId) {
+            return;
+          }
+          setState(() {
+            _removeWorkspaceFileTabs(affected);
+            _fileClipboard.value = null;
+            _filesListingRevision++;
+          });
+          await _refreshWorkspaceOverviewMountedFolders();
+        },
+      ),
+    );
+  }
+
   /// Keeps open documents on their new path and removes previews of deleted files.
   Future<void> _mutateWorkspaceFile(
     WorkspaceFileOperation operation,
@@ -1930,29 +1987,38 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     }
     if (!mounted || widget.currentChatId != chatId) return;
     setState(() {
+      if (operation == WorkspaceFileOperation.delete) {
+        _removeWorkspaceFileTabs(affected);
+        return;
+      }
       for (var pane = 0; pane < 2; pane++) {
         final tabs = _tabsForPane(pane);
         for (var index = tabs.length - 1; index >= 0; index--) {
           final tab = tabs[index];
           if (!affected(tab)) continue;
-          if (operation == WorkspaceFileOperation.delete) {
-            final selected = _selectedIndexForPane(pane);
-            tabs.removeAt(index);
-            if (selected >= index) _setSelectedIndexForPane(pane, selected - 1);
-          } else {
-            final suffix = tab.filePath!.substring(path.length);
-            final newPath = '$destination$suffix';
-            tabs[index] = tab.withFileLocation(
-              newPath,
-              destinationEntry == null
-                  ? null
-                  : '${destinationEntry.path}$suffix',
-            );
-          }
+          final suffix = tab.filePath!.substring(path.length);
+          tabs[index] = tab.withFileLocation(
+            '$destination$suffix',
+            destinationEntry == null ? null : '${destinationEntry.path}$suffix',
+          );
         }
       }
       _collapseEmptyPane();
     });
+  }
+
+  /// Removes matching tabs from both panes and keeps selection within bounds.
+  void _removeWorkspaceFileTabs(bool Function(WorkspaceTab) affected) {
+    for (var pane = 0; pane < 2; pane++) {
+      final tabs = _tabsForPane(pane);
+      for (var index = tabs.length - 1; index >= 0; index--) {
+        if (!affected(tabs[index])) continue;
+        final selected = _selectedIndexForPane(pane);
+        tabs.removeAt(index);
+        if (selected >= index) _setSelectedIndexForPane(pane, selected - 1);
+      }
+    }
+    _collapseEmptyPane();
   }
 
   /// Opens the file tree for one mounted workspace folder.

@@ -2023,6 +2023,41 @@ impl ChatHistoryDelegate {
         Ok(())
     }
 
+    /// Removes one mounted folder and refreshes every chat that shares its workspace.
+    pub fn unmountWorkspaceFolder(
+        &mut self,
+        chatId: String,
+        folderName: String,
+        folderPath: String,
+    ) -> Result<(), String> {
+        let workspace = self
+            .chatHistoryManager
+            .getWorkspaceForChat(&chatId)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| "Chat has no workspace".to_string())?;
+        let folder = workspace
+            .folderByName(&folderName)
+            .ok_or_else(|| format!("workspace folder not found: {folderName}"))?;
+        if folder.path != folderPath {
+            return Err("The workspace folder has changed".to_string());
+        }
+        let workspace = self
+            .chatHistoryManager
+            .removeWorkspaceFolder(workspace.id, folderName)
+            .map_err(|error| error.to_string())?;
+        let chats = self
+            .chatHistoryManager
+            .loadChatHistories()
+            .map_err(|error| error.to_string())?;
+        for chat in chats
+            .iter()
+            .filter(|chat| chat.workspaceId.as_deref() == Some(workspace.id.as_str()))
+        {
+            self.notifyChatWorkspaceChanged(&chat.id);
+        }
+        Ok(())
+    }
+
     #[allow(non_snake_case)]
     /// Updates a chat title and emits metadata changes.
     pub fn updateChatTitle(&mut self, chatId: String, title: String) {
