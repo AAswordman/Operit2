@@ -47,6 +47,20 @@ records the upstream URL and SHA-256 for each fixed source archive:
 | Fedora WSL | 43 | FedoraLinux-43 distribution | commands in this document |
 
 `fetch_sources.ps1` is the source of truth for the fixed archive checksums.
+Each source request has a 45-second timeout. If the official BusyBox download
+fails at the transport layer, the script tries the matching archive at
+`https://sources.buildroot.net/busybox/busybox-1.38.0.tar.bz2` once. Both sources
+must match the same pinned SHA-256; a checksum mismatch immediately fails the
+build. Downloads are staged in a temporary file and verified before replacing
+an archive or extracting sources. Failed downloads and extraction errors stop
+the build.
+
+Run the isolated transport and integrity regression with PowerShell on PATH:
+
+```sh
+python3 -B tools/tests/test_android_source_fetch.py
+```
+
 The Alpine rootfs script uses the `v3.23` branch at
 `https://dl-cdn.alpinelinux.org/alpine` and reads the release version, archive
 name, and SHA-256 from that branch's `latest-releases.yaml` for each target

@@ -44,6 +44,9 @@ jobs:
             unzip \
             xz-utils
 
+      - name: Verify Android source download guards
+        run: python3 -B tools/tests/test_android_source_fetch.py
+
       - name: Fetch Android runtime sources
         shell: pwsh
         run: pwsh -NoProfile -File tools/runtime/android/fetch_sources.ps1

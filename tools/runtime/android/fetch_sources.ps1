@@ -11,6 +11,7 @@ $items = @(
     @{
         Name = "busybox-1.38.0"
         Url = "https://busybox.net/downloads/busybox-1.38.0.tar.bz2"
+        FallbackUrls = @("https://sources.buildroot.net/busybox/busybox-1.38.0.tar.bz2")
         Archive = "busybox-1.38.0.tar.bz2"
         Sha256 = "34F9EA6FF8636F2C9241153B9114EEFA9E65674A45318AE1EF95BB5F31C53BB2"
         Extracted = "busybox-1.38.0"
@@ -40,12 +41,36 @@ $items = @(
 
 foreach ($item in $items) {
     $archivePath = Join-Path $downloadsDir $item.Archive
-    Write-Host "Downloading $($item.Name)"
-    Invoke-WebRequest -Uri $item.Url -OutFile $archivePath
+    $temporaryPath = "$archivePath.download"
+    $urls = @($item.Url)
+    if ($item.FallbackUrls) { $urls += $item.FallbackUrls }
+    $downloaded = $false
+    foreach ($url in $urls) {
+        Remove-Item -LiteralPath $temporaryPath -Force -ErrorAction SilentlyContinue
+        Write-Host "Downloading $($item.Name) from $url"
+        try {
+            Invoke-WebRequest -Uri $url -OutFile $temporaryPath -TimeoutSec 45
+            $downloaded = $true
+            break
+        } catch {
+            Remove-Item -LiteralPath $temporaryPath -Force -ErrorAction SilentlyContinue
+            Write-Warning "Download failed for $url : $($_.Exception.Message)"
+        }
+    }
+    if (-not $downloaded) {
+        throw "All source downloads failed for $($item.Name)"
+    }
 
-    $actualSha256 = (Get-FileHash -Algorithm SHA256 -Path $archivePath).Hash.ToUpperInvariant()
-    if ($actualSha256 -ne $item.Sha256) {
-        throw "$($item.Archive) SHA256 mismatch: $actualSha256"
+    # Only transport failures use the fallback. A checksum mismatch always stops
+    # the build, and unverified/partial bytes never replace the pinned archive.
+    try {
+        $actualSha256 = (Get-FileHash -Algorithm SHA256 -Path $temporaryPath).Hash.ToUpperInvariant()
+        if ($actualSha256 -ne $item.Sha256) {
+            throw "$($item.Archive) SHA256 mismatch: $actualSha256"
+        }
+        Move-Item -LiteralPath $temporaryPath -Destination $archivePath -Force
+    } finally {
+        Remove-Item -LiteralPath $temporaryPath -Force -ErrorAction SilentlyContinue
     }
 
     $extractPath = Join-Path $sourcesDir $item.Extracted
@@ -54,4 +79,7 @@ foreach ($item in $items) {
     }
 
     tar -xf $archivePath -C $sourcesDir
+    if ($LASTEXITCODE -ne 0) {
+        throw "$($item.Archive) extraction failed with exit code $LASTEXITCODE"
+    }
 }
