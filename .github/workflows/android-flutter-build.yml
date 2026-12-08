@@ -87,9 +87,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Run Nova release guard regressions
+      - name: Verify Nova release guard regressions
         shell: pwsh
-        run: python tools/tests/test_nova_release.py
+        run: |
+          python tools/tests/test_nova_release.py
+          python tools/tests/test_android_source_fetch.py
 
       - name: Download Android terminal runtime
         uses: actions/download-artifact@v4
@@ -201,9 +203,6 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-android-v8-${{ hashFiles('tools/build_scripts/prepare_android_v8.py', 'apps/flutter/native/operit-flutter-bridge/Cargo.lock') }}
 
       - name: Build and package Android app
-        env:
-          ORG_GRADLE_PROJECT_operitApplicationId: app.operit.test
-          ORG_GRADLE_PROJECT_operitDebuggableRelease: "true"
         shell: pwsh
         run: |
           $version = (Select-String -Path apps/flutter/app/pubspec.yaml -Pattern '^version:\s*(\d+\.\d+\.\d+)\+(\d+)\s*$').Matches

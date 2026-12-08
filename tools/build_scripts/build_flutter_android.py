@@ -97,6 +97,41 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def flutter_android_project_args(args: argparse.Namespace) -> list[str]:
+    """Pass case-sensitive Gradle project names through Flutter's CLI, not Windows env."""
+    options = []
+    if args.nova_release:
+        options.extend([
+            "--android-project-arg=operitApplicationId=app.operit.test",
+            "--android-project-arg=operitDebuggableRelease=true",
+        ])
+    if args.impeller_backend:
+        options.append(f"--android-project-arg=operitImpellerBackend={args.impeller_backend}")
+    return options
+
+
+def flutter_android_build_command(flutter: str, args: argparse.Namespace) -> list[str]:
+    """Build the Flutter CLI invocation, including case-sensitive Nova Gradle properties."""
+    command = [
+        flutter,
+        "build",
+        "apk",
+        "--release",
+        "--target-platform",
+        "android-arm64",
+        "--android-project-arg=operitRuntime=app",
+    ]
+    if not args.nova_release:
+        command.append("--split-per-abi")
+    command.extend(flutter_build_options(args))
+    command.extend(flutter_android_project_args(args))
+    if args.build_name:
+        command.extend(["--build-name", args.build_name])
+    if args.build_number:
+        command.extend(["--build-number", args.build_number])
+    return command
+
+
 # Rejects release APKs whose terminal assets do not match the requested ABI.
 def verify_android_runtime_assets(apk_path: Path, abi: str) -> None:
     prefix = "assets/android-runtime/"
@@ -198,28 +233,8 @@ def main() -> int:
     # for release mode, dropping dev-only plugins (integration_test) that
     # `flutter pub get` leaves in. Gradle excludes dev-dependency modules from release
     # builds, so a registrant written by pub get alone cannot resolve those classes.
-    command = [
-        flutter,
-        "build",
-        "apk",
-        "--release",
-        "--target-platform",
-        "android-arm64",
-        "--android-project-arg=operitRuntime=app",
-    ]
-    if not args.nova_release:
-        command.append("--split-per-abi")
-    command.extend(flutter_build_options(args))
-    if args.build_name:
-        command.extend(["--build-name", args.build_name])
-    if args.build_number:
-        command.extend(["--build-number", args.build_number])
-    build_env = None
-    if args.impeller_backend:
-        # Gradle project properties also arrive through ORG_GRADLE_PROJECT_*
-        # environment variables, so the flutter CLI needs no extra flag.
-        build_env = {"ORG_GRADLE_PROJECT_operitImpellerBackend": args.impeller_backend}
-    run(command, cwd=FLUTTER_APP_DIR, env=build_env)
+    command = flutter_android_build_command(flutter, args)
+    run(command, cwd=FLUTTER_APP_DIR)
 
     apk_dir = FLUTTER_APP_DIR / "build" / "app" / "outputs" / "flutter-apk"
     apk_path = apk_dir / ("app-release.apk" if args.nova_release else "app-arm64-v8a-release.apk")

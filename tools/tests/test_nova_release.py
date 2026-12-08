@@ -185,6 +185,26 @@ class NovaReleaseTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "Invalid Android APK signature"):
                         android.verify_android_release_signatures(apk, fingerprint)
 
+    def test_nova_build_passes_case_sensitive_gradle_properties_as_flutter_args(self):
+        with patch.object(sys, "argv", [
+            "build_flutter_android.py", "--nova-release", "--impeller-backend", "vulkan",
+        ]):
+            args = android.parse_args()
+        command = android.flutter_android_build_command("flutter", args)
+        self.assertEqual(command, [
+            "flutter", "build", "apk", "--release", "--target-platform", "android-arm64",
+            "--android-project-arg=operitRuntime=app", "--dart-define=OPERIT_CHAT_MESSAGE_PROJECTION=false",
+            "--android-project-arg=operitApplicationId=app.operit.test",
+            "--android-project-arg=operitDebuggableRelease=true",
+            "--android-project-arg=operitImpellerBackend=vulkan",
+        ])
+        self.assertNotIn("--split-per-abi", command)
+        args.nova_release = False
+        ordinary = android.flutter_android_build_command("flutter", args)
+        self.assertNotIn("--android-project-arg=operitDebuggableRelease=true", ordinary)
+        self.assertIn("--android-project-arg=operitImpellerBackend=vulkan", ordinary)
+        self.assertIn("--split-per-abi", ordinary)
+
     def test_nova_cannot_skip_signing(self):
         with patch.object(sys, "argv", ["build_flutter_android.py", "--nova-release", "--skip-signing"]):
             with self.assertRaisesRegex(ValueError, "cannot bypass"):
