@@ -2263,7 +2263,9 @@ _ToolResultRenderState _extractToolResult(_ParsedXml parsed) {
   final toolName = (parsed.attr('name') ?? '').trim();
   final status = (parsed.attr('status') ?? 'success').trim().toLowerCase();
   // Stored failures from older versions include one error envelope in the body.
-  final body = parsed.body;
+  // The envelope check must run on the unescaped body: StructuredMessagePartRenderer
+  // escapes `<` to `&lt;`, so a raw startsWith('<error>') test can never match.
+  final body = _unescapeToolResultBody(parsed.body);
   final resultContent =
       status != 'success' &&
           body.startsWith('<error>') &&
@@ -2273,7 +2275,7 @@ _ToolResultRenderState _extractToolResult(_ParsedXml parsed) {
   return _ToolResultRenderState(
     toolName: toolName.isEmpty ? 'Unknown tool' : toolName,
     isSuccess: status == 'success',
-    resultContent: _unescapeToolResultBody(resultContent),
+    resultContent: resultContent,
   );
 }
 
