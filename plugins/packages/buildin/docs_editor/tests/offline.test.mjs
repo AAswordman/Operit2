@@ -24,7 +24,8 @@ async function fixtures() {
     children: [new Paragraph({ text: 'Test title', heading: HeadingLevel.HEADING_1 }),
       new Paragraph({ children: [new TextRun({ text: paragraph, bold: true })] }),
       new Paragraph({ children: [new ImageRun({ type: 'png', data: png, transformation: { width: 20, height: 20 } })] }),
-      new Paragraph({ children: [new PageBreak(), new TextRun('Second page')] })],
+      ...Array.from({ length: 39 }, (_, index) =>
+        new Paragraph({ children: [new PageBreak(), new TextRun(`Fixture page ${index + 2}.`)] }))],
   }] });
   const deck = new PptxGen();
   deck.addSlide().addText('Slide body', { x: 1, y: 1, w: 4, h: 1 });
@@ -42,12 +43,19 @@ test('bundled Office tool metadata and registered resources', async () => {
   const metadata = strFromU8(archive['dist/tools.js']).match(/\/\* METADATA\s*([\s\S]*?)\*\//);
   const tools = JSON.parse(metadata[1]);
   assert.equal(tools.enabled_by_default, true);
-  assert.deepEqual(tools.tools.map(t => t.name), ['list', 'read', 'edit', 'save']);
+  assert.deepEqual(tools.tools.map(t => t.name), ['list', 'read', 'edit', 'script', 'save']);
   const load = (file, globals = {}) => {
     const module = { exports: {} };
     runInNewContext(strFromU8(archive[file]), { module, ...globals });
     return module.exports;
   };
+  const command = load('dist/tools.js', {
+    getChatId: () => 'chat',
+    ToolPkg: { ipc: { call: (channel, request) => structuredClone({ channel, request }) } },
+  }).script({ id: 'document', revision: 0, code: 'return 1;' });
+  assert.deepEqual(command, { channel: 'office.registry', request: {
+    kind: 'command', chatId: 'chat', id: 'document', command: { kind: 'script', revision: 0, script: 'return 1;' },
+  } });
   const screen = load('dist/screen.ui.js');
   const navigation = [];
   const main = load('dist/main.js', {
@@ -118,7 +126,7 @@ test('offline DOCX, PPTX and PDF editor/tool round trips', { skip: !require && '
       let stored = null;
       await page.route('**/*', route => {
         const url = route.request().url();
-        if (url.startsWith(`${origin}/`)) return route.continue();
+        if (url.startsWith(`${origin}/`) || url.startsWith(`blob:${origin}/`)) return route.continue();
         external.push(url);
         return route.abort();
       });
@@ -128,7 +136,8 @@ test('offline DOCX, PPTX and PDF editor/tool round trips', { skip: !require && '
       await page.addInitScript(({ format, data }) => {
         let buffer = '';
         window.OfficeHost = {
-          bootstrap: async () => ({ info: { format, id: 'test', path: `/test.${format}`, name: `test.${format}` }, locale: 'en', length: data.length, chunkSize: 1024 }),
+          bootstrap: async () => ({ info: { format, id: 'test', path: `/test.${format}`, name: `test.${format}` }, locale: 'en', length: data.length,
+            byteLength: Math.floor(data.length * 3 / 4) - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0), chunkSize: 1024 }),
           readPart: async offset => data.slice(offset, offset + 1024),
           editorReady: async () => true,
           dirty: async () => true,
@@ -221,7 +230,31 @@ test('offline DOCX, PPTX and PDF editor/tool round trips', { skip: !require && '
         await page.waitForFunction(() => document.querySelector('#editor').innerText.includes('Manually edited.'));
         const manual = await command({ kind: 'read' });
         assert.match(manual.data.text, /Manually edited\./);
-        saveRevision = manual.revision;
+        assert.ok(await page.locator('.superdoc-page').count() < 20, 'Word mounts a page window');
+        assert.equal(await page.locator('.superdoc-page[data-page-index="39"]').count(), 0);
+        const scripted = await command({ kind: 'script', revision: manual.revision, script: `
+          const match = await doc.query.match({ select: { type: 'text', pattern: 'Fixture page 40.', caseSensitive: true }, require: 'exactlyOne' });
+          const replaced = await doc.replace({ target: match.items[0].target, text: 'Edited far page.' }, { expectedRevision: match.evaluatedRevision });
+          if (!replaced.success) throw new Error(JSON.stringify(replaced));
+          const created = await doc.create.paragraph({ at: { kind: 'documentEnd' }, text: 'Added by the script.' });
+          if (!created.success) throw new Error(JSON.stringify(created));
+          return { changes: 2 };
+        ` });
+        assert.deepEqual(scripted.data, { changes: 2 });
+        assert.ok(scripted.revision > manual.revision);
+        assert.equal(stored, null, 'live script keeps edits in the open document');
+        await page.locator('#editor').evaluate(root => { root.scrollTop = root.scrollHeight; });
+        await page.locator('.superdoc-page').getByText('Edited far page.', { exact: true }).waitFor();
+        await page.locator('.superdoc-page').getByText('Added by the script.', { exact: true }).waitFor();
+        assert.ok(await page.locator('.superdoc-page').count() < 20, 'distant pages stay virtualized');
+        await command({ kind: 'script', revision: manual.revision, script: 'return 1;' }, true);
+        const inspected = await command({ kind: 'script', revision: scripted.revision, script: `
+          const { operations } = await doc.capabilities.get();
+          return operations['query.match'].available;
+        ` });
+        assert.equal(inspected.data, true);
+        assert.equal(inspected.revision, scripted.revision);
+        saveRevision = scripted.revision;
       }
       if (format === 'pdf') {
         const field = page.getByRole('textbox', { name: 'reviewer', exact: true });
@@ -239,6 +272,8 @@ test('offline DOCX, PPTX and PDF editor/tool round trips', { skip: !require && '
         const xml = strFromU8(unzipSync(stored)['word/document.xml']);
         assert.match(xml, /Updated live by the Office tool/);
         assert.match(xml, /Manually edited/);
+        assert.match(xml, /Edited far page/);
+        assert.match(xml, /Added by the script/);
         assert.match(xml, /<w:i(?:\s|\/|>)/);
       }
       if (format === 'pptx') assert.match(strFromU8(unzipSync(stored)['ppt/slides/slide1.xml']), /Updated slide/);
@@ -284,6 +319,7 @@ test('Office opens documents over 24 MiB and reports read failures separately fr
   file = { size, contentBase64: Buffer.alloc(size).toString('base64') };
   const info = await host.bootstrap();
   assert.equal(info.length, file.contentBase64.length);
+  assert.equal(info.byteLength, size);
   assert.equal(host.readPart([0]).length, info.chunkSize);
   file = { size: 129 * 1024 * 1024, contentBase64: 'AA==' };
   await assert.rejects(host.bootstrap(), /129\.0 MiB; the limit is 128 MiB/);

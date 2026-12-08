@@ -8,7 +8,7 @@ import { mountPdf } from './pdf';
 import { mountZoom } from './zoom';
 
 interface Host {
-  bootstrap(): Promise<{ info: DocumentInfo; locale: string; length: number; chunkSize: number }>;
+  bootstrap(): Promise<{ info: DocumentInfo; locale: string; length: number; byteLength: number; chunkSize: number }>;
   readPart(offset: number): Promise<string>;
   editorReady(): Promise<boolean>;
   beginSave(length: number): Promise<boolean>;
@@ -54,9 +54,10 @@ function showError(error: unknown) {
 
 function sync() {
   const dirty = revision !== saved;
-  status.textContent = saving ? phrase('Saving…', '保存中…')
+  const label = saving ? phrase('Saving…', '保存中…')
     : quoteNoticeTimer !== undefined ? phrase('No text selected', '未选中文本')
     : dirty ? phrase('Unsaved', '未保存') : phrase('Saved', '已保存');
+  if (status.textContent !== label) status.textContent = label;
   save.disabled = !editor || saving || running || !dirty;
   quote.disabled = !editor || quoting;
   if (dirty !== lastDirty) {
@@ -79,9 +80,12 @@ async function saveBytes(getBytes: () => Promise<Bytes>) {
     const bytes = await getBytes();
     if (!bytes.length || bytes.length > maxBytes) throw new Error(phrase('File is empty or exceeds the 128 MiB save limit', '文件为空或超过 128 MiB 保存限制'));
     if (revision !== version) throw new Error(phrase('The file changed while preparing the save. Try again.', '生成保存内容时文档发生了变化，请重试。'));
-    const encoded = base64(bytes);
-    await host.beginSave(encoded.length);
-    for (let offset = 0; offset < encoded.length; offset += chunkSize) await host.appendSave(encoded.slice(offset, offset + chunkSize));
+    const encodedLength = Math.ceil(bytes.length / 3) * 4;
+    const bytesPerChunk = Math.floor(chunkSize / 4) * 3;
+    await host.beginSave(encodedLength);
+    for (let offset = 0; offset < bytes.length; offset += bytesPerChunk) {
+      await host.appendSave(base64(bytes.subarray(offset, Math.min(offset + bytesPerChunk, bytes.length))));
+    }
     if (!await host.commitSave()) throw new Error(phrase('Could not save', '保存失败'));
     saved = version;
   } finally {
@@ -92,8 +96,8 @@ async function saveBytes(getBytes: () => Promise<Bytes>) {
 }
 
 async function execute(command: Command) {
-  const expected = command.revision;
-  const assertRevision = () => {
+  /** Checks the live revision before an operation touches the working copy. */
+  const assertRevision = (expected = command.revision) => {
     if (revision !== expected) throw new Error(`Stale document revision (current: ${revision}). Read the document again.`);
   };
   const version = revision;
@@ -108,6 +112,22 @@ async function execute(command: Command) {
       assertRevision();
       const data = await editor.edit(command.change, assertRevision);
       if (revision === version) changed();
+      return { id: info.id, revision, dirty: revision !== saved, data };
+    }
+    case 'script': {
+      if (!editor.script) throw new Error('Scripts are supported in Word documents (.docx)');
+      if (!command.script) throw new Error('Missing script');
+      assertRevision();
+      let scriptRevision = version;
+      const data = await editor.script(command.script, operation => {
+        assertRevision(scriptRevision);
+        try {
+          return operation();
+        } finally {
+          scriptRevision = revision;
+        }
+      });
+      assertRevision(scriptRevision);
       return { id: info.id, revision, dirty: revision !== saved, data };
     }
     case 'save':
@@ -135,19 +155,14 @@ async function bootstrap() {
   }
   createIcons({ icons: { Save, MessageSquareQuote } });
   status.textContent = phrase('Opening…', '正在打开…');
-  const chunks: Bytes[] = [];
-  let length = 0;
+  const bytes = new Uint8Array(init.byteLength);
+  let decodedLength = 0;
   for (let offset = 0; offset < init.length; offset += chunkSize) {
-    const part = Uint8Array.from(atob(await host.readPart(offset)), c => c.charCodeAt(0));
-    chunks.push(part);
-    length += part.length;
+    const part = atob(await host.readPart(offset));
+    if (decodedLength + part.length > bytes.length) throw new Error('The document transfer exceeded its declared length');
+    for (let index = 0; index < part.length; index++) bytes[decodedLength++] = part.charCodeAt(index);
   }
-  const bytes = new Uint8Array(length);
-  let index = 0;
-  for (const part of chunks) {
-    bytes.set(part, index);
-    index += part.length;
-  }
+  if (decodedLength !== bytes.length) throw new Error('The document transfer ended at an invalid base64 boundary');
   editor = await mount[info.format]({ bytes, info, chinese, root: document.querySelector('#editor')!, toolbar: document.querySelector('#toolbar')!, actions: document.querySelector('#actions')!, changed,
     saveBytes: data => saveBytes(() => Promise.resolve(data)).catch(error => { showError(error); throw error; }) });
   if (editor.zoom) mountZoom(document.querySelector('#editor')!, editor.zoom, info.format !== 'pdf');
@@ -156,13 +171,10 @@ async function bootstrap() {
       if (running || saving) return false;
       running = true;
       sync();
-      void execute(command).then<Reply, Reply>(value => ({ ok: true, value }), error => {
-        console.error(error?.stack ?? error);
-        return { ok: false, error: error instanceof Error ? error.message : String(error) };
-      }).then(reply => {
-        results.clear();
-        results.set(key, JSON.stringify(reply));
-      }).finally(() => { running = false; sync(); });
+      void execute(command).then(value => JSON.stringify({ ok: true, value } satisfies Reply))
+        .catch(error => JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) } satisfies Reply))
+        .then(reply => { results.clear(); results.set(key, reply); })
+        .finally(() => { running = false; sync(); });
       return true;
     },
     result(key) {

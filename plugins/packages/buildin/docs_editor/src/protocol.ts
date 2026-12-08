@@ -2,11 +2,12 @@ export type Format = "docx" | "pptx" | "pdf";
 export type FileInput = { path: string; relativePath: string; name: string; chatId: string | null };
 export type DocumentInfo = FileInput & { format: Format; id: string };
 export type Command = {
-  kind: "read" | "edit" | "save";
+  kind: "read" | "edit" | "script" | "save";
   section?: string;
   offset?: number;
   revision?: number;
   change?: Record<string, unknown>;
+  script?: string;
 };
 export type Reply = { ok: true; value: unknown } | { ok: false; error: string };
 export const channel = { registry: "office.registry", editor: "office.editor" };
