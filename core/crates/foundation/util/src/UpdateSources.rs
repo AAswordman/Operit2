@@ -10,26 +10,16 @@ use operit_host_api::{
 };
 use std::sync::{Arc, Mutex};
 
-// Shared with Operit 1's GithubReleaseUtil.kt. Availability is measured per artifact.
+// Originally imported from Operit 1. Availability is measured per artifact.
 const MIRRORS: &[&str] = &[
     "https://ghfast.top/",
-    "https://ghproxy.com/",
     "https://ghproxy.net/",
-    "https://mirror.ghproxy.com/",
     "https://gh-proxy.com/",
-    "https://hub.gitmirror.com/",
-    "https://github.moeyy.xyz/",
-    "https://github.abskoop.workers.dev/",
     "https://gh.h233.eu.org/",
     "https://ghproxy.1888866.xyz/",
-    "https://ghproxy.cfd/",
     "https://github.boki.moe/",
-    "https://gh-proxy.net/",
-    "https://gh.jasonzeng.dev/",
     "https://gh.monlor.com/",
     "https://fastgit.cc/",
-    "https://github.tbedu.top/",
-    "https://firewall.lxstd.org/",
     "https://github.ednovas.xyz/",
     "https://ghfile.geekertao.top/",
     "https://gh.chjina.com/",
@@ -38,14 +28,16 @@ const MIRRORS: &[&str] = &[
     "https://git.yylx.win/",
     "https://gitproxy.mrhjx.cn/",
     "https://ghproxy.cxkpro.top/",
-    "https://gh.xxooo.cf/",
-    "https://github.limoruirui.com/",
     "https://gh.llkk.cc/",
-    "https://down.npee.cn/?",
     "https://gh.nxnow.top/",
     "https://gh.zwy.one/",
     "https://ghproxy.monkeyray.net/",
-    "https://gh.xx9527.cn/",
+    "https://gh.dpik.top/",
+    "https://gh.shiina-rimo.cafe/",
+    "https://ghproxy.xzhouqd.com/",
+    "https://git.820828.xyz/",
+    "https://github.boringhex.top/",
+    "https://gitproxy.127731.xyz/",
 ];
 const SAMPLE_BYTES: usize = 64 * 1024;
 const UPDATE_PROBE_TIMEOUT_MS: u64 = 10_000;
