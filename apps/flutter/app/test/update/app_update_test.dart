@@ -763,6 +763,7 @@ void main() {
     (tester) async {
       final backend = Backend()..checking = Completer<AppUpdateRelease?>();
       final controller = AppUpdateController(backend: backend);
+      unawaited(controller.checkAtStartup());
       await tester.pumpWidget(updateApp(controller));
       await tester.pump();
       expect(find.byType(AppUpdateDialog), findsNothing);
@@ -818,6 +819,7 @@ void main() {
   ) async {
     final backend = Backend()..downloadPending = Completer<String>();
     final controller = AppUpdateController(backend: backend);
+    await controller.checkAtStartup();
     await tester.pumpWidget(updateApp(controller));
     await tester.pumpAndSettle();
     expect(backend.downloads, 0);
@@ -915,6 +917,7 @@ void main() {
           releaseNotes: List.filled(50, '改进使用体验，修复已知问题。').join('\n'),
         );
       final controller = AppUpdateController(backend: backend);
+      await controller.checkAtStartup();
       await tester.pumpWidget(updateApp(controller, textScale: textScale));
       await tester.pumpAndSettle();
       expect(find.text('立即更新').hitTestable(), findsOneWidget);
@@ -932,6 +935,7 @@ void main() {
     (tester) async {
       final backend = Backend()..checking = Completer<AppUpdateRelease?>();
       final controller = AppUpdateController(backend: backend);
+      unawaited(controller.checkAtStartup());
       await tester.pumpWidget(updateApp(controller));
       await tester.pump();
       await tester.pumpWidget(const SizedBox());
