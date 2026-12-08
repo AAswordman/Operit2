@@ -192,8 +192,27 @@ def node_bin_command(root: Path, name: str) -> Path:
 
 
 def unescape_java_properties_value(value: str) -> str:
-    """Decodes escaped characters in a Java properties value."""
-    return value.replace("\\\\", "\\").replace("\\:", ":").replace("\\=", "=").replace("\\n", "\n")
+    """Decode one Java-properties value once, preserving literal escaped backslashes."""
+    output = []
+    index = 0
+    escapes = {"n": "\n", "r": "\r", "t": "\t", "f": "\f"}
+    while index < len(value):
+        char = value[index]
+        index += 1
+        if char != "\\" or index == len(value):
+            output.append(char)
+            continue
+        char = value[index]
+        index += 1
+        if char == "u":
+            digits = value[index:index + 4]
+            if len(digits) != 4:
+                raise ValueError("Invalid Java properties Unicode escape")
+            output.append(chr(int(digits, 16)))
+            index += 4
+        else:
+            output.append(escapes.get(char, char))
+    return "".join(output)
 
 
 def read_properties(path: Path) -> dict[str, str]:
@@ -220,7 +239,10 @@ def write_properties(path: Path, values: dict[str, str]) -> None:
 
 
 def java_properties_value(value: str) -> str:
-    return str(value).replace("\\", "\\\\").replace("\n", "\\n")
+    """Escape whitespace and separators so Python and java.util.Properties agree."""
+    escapes = {"\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t", "\f": "\\f"}
+    return "".join(escapes.get(char, "\\u0020" if char == " " else "\\" + char if char in "=:#!" else char)
+                   for char in str(value))
 
 
 def ensure_node_and_npm() -> None:

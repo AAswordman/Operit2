@@ -325,7 +325,7 @@ class ReleaseArtifactTests(unittest.TestCase):
             with self.subTest(workflow=workflow, product=product):
                 text = (REPO_ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8")
                 name = release_artifacts.release_asset_name(product, platform, arch, extension)
-                patterns = re.findall(r"path: tools/release/dist/(\S+)", text)
+                patterns = re.findall(r"(?:path: |^\s+)tools/release/dist/(\S+)", text, re.M)
                 self.assertTrue(any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns))
 
 

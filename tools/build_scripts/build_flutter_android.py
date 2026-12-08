@@ -12,6 +12,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from android_native_pages import verify_apk
+from nova_release_support import prepare_nova_flutter_sdk, read_signing_configuration
 from common import (
     ANDROID_LOCAL_PROPERTIES,
     DIST_DIR,
@@ -32,11 +33,7 @@ from common import (
 
 # Configures Gradle signing and returns the certificate of the selected release key.
 def ensure_android_signing() -> str:
-    signing_properties = RELEASE_DIR / "secrets" / "android-signing.properties"
-    if not signing_properties.exists():
-        raise RuntimeError(f"Android signing properties not found: {signing_properties}")
-
-    signing = read_properties(signing_properties)
+    signing_properties, signing = read_signing_configuration()
     local = read_properties(ANDROID_LOCAL_PROPERTIES)
     local["RELEASE_STORE_FILE"] = str(android_release_store_file(signing, signing_properties))
     for key in (
@@ -89,6 +86,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--enforce-lockfile", action="store_true")
     parser.add_argument("--skip-proxy-generation", action="store_true")
     parser.add_argument("--skip-signing", action="store_true")
+    parser.add_argument("--nova-release", action="store_true", help="Audited single-ABI AOT release with the Nova rescue channel")
     parser.add_argument(
         "--impeller-backend",
         choices=["vulkan", "opengles"],
@@ -150,11 +148,25 @@ def verify_android_release_signatures(apk_path: Path, expected_signer: str) -> N
             )
             if result.returncode:
                 raise RuntimeError(f"Invalid Android APK signature in {apk.name}: {result.stderr.strip()}")
-            certificates = re.findall(
-                r"^Signer #\d+ certificate SHA-256 digest: ([a-f0-9]{64})$", result.stdout, re.M,
-            )
-            if certificates != [expected_signer]:
+            certificates = parse_apksigner_cert_digests(result.stdout)
+            if set(certificates) != {expected_signer.lower()}:
                 raise RuntimeError(f"Android APK signing certificate does not match the configured release key: {apk.name}")
+
+
+# Accept legacy and per-scheme certificate output, never public-key/SourceStamp lines.
+_APKSIGNER_CERT_LINE = re.compile(
+    r"^(?:Signer(?:\s+#\d+(?:\s+in\s+lineage)?)?|V[\d.]+\s+Signer(?::|\b))"
+    r"(?:\s*\([^)]*\))?:?\s+certificate\s+SHA-256\s+digest:\s*([0-9a-fA-F]{64})\s*$"
+)
+
+
+def parse_apksigner_cert_digests(output: str) -> list[str]:
+    digests = []
+    for line in output.splitlines():
+        match = _APKSIGNER_CERT_LINE.match(line.strip())
+        if match:
+            digests.append(match.group(1).lower())
+    return digests
 
 
 # Publishes the APK with the shared full release version in its filename.
@@ -168,10 +180,15 @@ def publish_android_apk(apk_path: Path, dist_dir: Path) -> Path:
 # Builds and verifies the ABI-specific Android release before publishing it.
 def main() -> int:
     args = parse_args()
+    if args.nova_release and args.skip_signing:
+        raise ValueError("Nova release cannot bypass release signing")
     apply_app_build_options(args)
     prepare_plugin_assets(flutter_assets=True)
     expected_signer = None if args.skip_signing else ensure_android_signing()
     flutter = flutter_command()
+    if args.nova_release:
+        patchHash = prepare_nova_flutter_sdk(flutter)
+        print(f"Nova audited Flutter AOT mode patch SHA-256: {patchHash}", flush=True)
     configure_android_flutter_sdk(flutter)
     require_command("cargo")
     if not args.skip_proxy_generation:
@@ -186,11 +203,12 @@ def main() -> int:
         "build",
         "apk",
         "--release",
-        "--split-per-abi",
         "--target-platform",
         "android-arm64",
         "--android-project-arg=operitRuntime=app",
     ]
+    if not args.nova_release:
+        command.append("--split-per-abi")
     command.extend(flutter_build_options(args))
     if args.build_name:
         command.extend(["--build-name", args.build_name])
@@ -204,7 +222,7 @@ def main() -> int:
     run(command, cwd=FLUTTER_APP_DIR, env=build_env)
 
     apk_dir = FLUTTER_APP_DIR / "build" / "app" / "outputs" / "flutter-apk"
-    apk_path = apk_dir / "app-arm64-v8a-release.apk"
+    apk_path = apk_dir / ("app-release.apk" if args.nova_release else "app-arm64-v8a-release.apk")
     verify_android_runtime_assets(apk_path, "arm64-v8a")
     verify_apk(apk_path)
     if expected_signer is not None:

@@ -143,6 +143,10 @@ val selectedOperitRustTargets = selectedOperitRustTargets(operitRustTargets)
 val operitRuntime = providers.gradleProperty("operitRuntime").getOrElse("app")
 require(operitRuntime in setOf("app", "module")) { "Unsupported operitRuntime=$operitRuntime" }
 val operitExternalRuntime = operitRuntime == "module"
+val operitApplicationId = if (operitExternalRuntime) "app.operit.module" else
+    providers.gradleProperty("operitApplicationId").getOrElse("app.operit.test")
+val operitDebuggableRelease = providers.gradleProperty("operitDebuggableRelease")
+    .map { it.toBooleanStrict() }.getOrElse(false)
 val operitModuleAndroid = layout.projectDirectory.dir("../../../../android-module/android")
 
 android {
@@ -173,8 +177,8 @@ android {
     }
 
     defaultConfig {
-        applicationId = if (operitExternalRuntime) "app.operit.module" else "app.operit"
-        manifestPlaceholders["operitAppLabel"] = if (operitExternalRuntime) "Operit2 (Module)" else "Operit2"
+        applicationId = operitApplicationId
+        manifestPlaceholders["operitAppLabel"] = if (operitExternalRuntime) "Operit2 (Module)" else "Operit Nova"
         manifestPlaceholders["operitShortcuts"] = if (operitExternalRuntime) "@xml/module_shortcuts" else "@xml/shortcuts"
         manifestPlaceholders["operitAccessibilityPackage"] = "app.operit.accessibility"
         buildConfigField("String", "OPERIT_ACCESSIBILITY_PACKAGE", "\"app.operit.accessibility\"")
@@ -224,6 +228,7 @@ android {
         }
 
         release {
+            isDebuggable = operitDebuggableRelease
             signingConfig = signingConfigs.getByName("release")
             proguardFiles("proguard-rules.pro")
             if (operitExternalRuntime) {

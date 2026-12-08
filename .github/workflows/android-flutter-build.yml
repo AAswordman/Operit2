@@ -1,10 +1,16 @@
-name: Android Flutter Build
+name: Operit Nova Prerelease
 
 on:
+  push:
+    branches: [fork/nova]
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
+
+concurrency:
+  group: nova-prerelease-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build-android-runtime:
@@ -94,11 +100,22 @@ jobs:
         with:
           node-version: 24
 
+      - name: Install Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 4.0.10
+          actions-cache-folder: emsdk-cache
+
+      - name: Install plugin build tools
+        shell: pwsh
+        run: |
+          npm install --prefix .ci-tools/typescript --no-audit --no-fund typescript@5.9.3
+
       - name: Install Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
 
       - name: Install FVM
         shell: pwsh
@@ -110,6 +127,34 @@ jobs:
         working-directory: apps/flutter/app
         shell: pwsh
         run: fvm install --skip-pub-get
+
+      - name: Install Android SDK cmake for boring-sys
+        shell: pwsh
+        run: |
+          $sdk = $env:ANDROID_HOME
+          if ([string]::IsNullOrWhiteSpace($sdk)) { $sdk = $env:ANDROID_SDK_ROOT }
+          if ([string]::IsNullOrWhiteSpace($sdk)) {
+            throw "ANDROID_HOME and ANDROID_SDK_ROOT are both unset on this runner"
+          }
+          $cmake = Join-Path $sdk "cmake/3.22.1/bin/cmake.exe"
+          if (Test-Path -LiteralPath $cmake) {
+            Write-Host "cmake 3.22.1 already present at $cmake"
+            exit 0
+          }
+          $sdkmanager = Get-ChildItem -Path (Join-Path $sdk "cmdline-tools") -Recurse -Filter "sdkmanager.bat" -ErrorAction SilentlyContinue |
+            Select-Object -First 1 -ExpandProperty FullName
+          if (-not $sdkmanager) {
+            throw "sdkmanager was not found under $(Join-Path $sdk 'cmdline-tools'); cannot install cmake;3.22.1"
+          }
+          Write-Host "Installing cmake;3.22.1 using $sdkmanager"
+          # boring-sys 5.6.1 builds BoringSSL with cmake and resolves it from the SDK path.
+          # Without this step the bridge crate fails with "is `cmake` not installed?" whenever
+          # the V8 source cache misses, so the failure looks intermittent but is deterministic.
+          "y`ny`ny`ny`ny`n" | & $sdkmanager "cmake;3.22.1"
+          if (-not (Test-Path -LiteralPath $cmake)) {
+            throw "cmake 3.22.1 was not installed at $cmake"
+          }
+          Write-Host "cmake 3.22.1 installed at $cmake"
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@master
@@ -140,27 +185,7 @@ jobs:
           ANDROID_RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_STORE_PASSWORD }}
           ANDROID_RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
           ANDROID_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
-        run: |
-          $required = @(
-            "ANDROID_RELEASE_KEYSTORE_BASE64",
-            "ANDROID_RELEASE_STORE_PASSWORD",
-            "ANDROID_RELEASE_KEY_ALIAS",
-            "ANDROID_RELEASE_KEY_PASSWORD"
-          )
-          $missing = $required | Where-Object { [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($_)) }
-          if ($missing.Count -gt 0) {
-            throw "Missing required GitHub Actions secrets: $($missing -join ', ')"
-          }
-          $secretsDir = "tools/release/secrets"
-          New-Item -ItemType Directory -Force -Path $secretsDir | Out-Null
-          $keystore = Join-Path $secretsDir "operit2-release.keystore"
-          [System.IO.File]::WriteAllBytes($keystore, [System.Convert]::FromBase64String($env:ANDROID_RELEASE_KEYSTORE_BASE64))
-          @"
-          RELEASE_STORE_FILE=operit2-release.keystore
-          RELEASE_STORE_PASSWORD=$env:ANDROID_RELEASE_STORE_PASSWORD
-          RELEASE_KEY_ALIAS=$env:ANDROID_RELEASE_KEY_ALIAS
-          RELEASE_KEY_PASSWORD=$env:ANDROID_RELEASE_KEY_PASSWORD
-          "@ | Set-Content -Path (Join-Path $secretsDir "android-signing.properties") -Encoding utf8
+        run: python tools/build_scripts/nova_release_support.py --restore-signing
 
       - name: Cache source-built Android V8
         uses: actions/cache@v4
@@ -169,27 +194,58 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-android-v8-${{ hashFiles('tools/build_scripts/prepare_android_v8.py', 'apps/flutter/native/operit-flutter-bridge/Cargo.lock') }}
 
       - name: Build and package Android app
+        env:
+          ORG_GRADLE_PROJECT_operitApplicationId: app.operit.test
+          ORG_GRADLE_PROJECT_operitDebuggableRelease: "true"
         shell: pwsh
         run: |
           $version = (Select-String -Path apps/flutter/app/pubspec.yaml -Pattern '^version:\s*(\d+\.\d+\.\d+)\+(\d+)\s*$').Matches
           if ($version.Count -ne 1) {
             throw "apps/flutter/app/pubspec.yaml must contain exactly one release version line"
           }
-          python tools/build_scripts/build_flutter_android.py --build-name $version[0].Groups[1].Value --build-number $version[0].Groups[2].Value --enforce-lockfile
+          python tools/build_scripts/build_flutter_android.py --build-name $version[0].Groups[1].Value --build-number $version[0].Groups[2].Value --enforce-lockfile --nova-release
 
-      - name: Build and package Android module
+      - name: Verify Nova package identity and save provenance
         shell: pwsh
-        run: python tools/build_scripts/build_android_module_release.py --enforce-lockfile
+        run: python tools/build_scripts/verify_nova_release.py --build-number 2080
+
+      - name: Run focused Flutter regressions
+        working-directory: apps/flutter/app
+        shell: pwsh
+        run: fvm flutter test test/structured_message_part_renderer_test.dart
 
       - name: Upload Android artifacts
         uses: actions/upload-artifact@v4
         with:
           name: operit2-android-${{ github.sha }}
-          path: tools/release/dist/operit2-app-android-arm64-v8a-*.apk
+          path: |
+            tools/release/dist/operit2-app-android-arm64-v8a-*.apk
+            tools/release/dist/nova-provenance.json
+            tools/release/dist/SHA256SUMS
           if-no-files-found: error
           retention-days: 14
 
+      - name: Publish Nova prerelease
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: nova-${{ github.sha }}
+          name: Operit Nova 2080 (${{ github.sha }})
+          target_commitish: ${{ github.sha }}
+          prerelease: true
+          fail_on_unmatched_files: true
+          body_path: tools/release/dist/nova-release-notes.md
+          files: |
+            tools/release/dist/operit2-app-android-arm64-v8a-*.apk
+            tools/release/dist/nova-provenance.json
+            tools/release/dist/SHA256SUMS
+
+      - name: Build and package Android module
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: python tools/build_scripts/build_android_module_release.py --enforce-lockfile
+
       - name: Upload Android module artifact
+        if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: operit2-android-module-${{ github.sha }}
