@@ -23,6 +23,9 @@ directly establishes the required behavior, use existing relevant tests, and sto
 when those checks pass. A failed scratch test is diagnosed before changing product
 behavior. Hypothetical scenarios do not justify new compatibility promises, larger
 test suites, repeated demonstrations, or additional execution environments.
+Known multi-step operations should run as one short terminal script, while unknown
+dependencies wait for evidence. Intermediate results and large logs stay in files;
+only concise conclusions return to the conversation.
 It can be cleared. Package usage is described by the host system prompt;
 platform and path guidance belongs to the terminal package's advice.
 Workspace instructions and the optional timeline locator

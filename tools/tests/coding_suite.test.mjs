@@ -272,3 +272,16 @@ test('Host clock overlap is serialized and message revisions have separate appen
   assert.equal(f.writes.length, 2);
   assert.match(f.writes[1].content, /revision 1/);
 });
+
+
+test('default coding prompt batches known multi-step operations without overriding custom prompts', async () => {
+  const f = fixture();
+  const result = await f.send();
+  assert.match(result.systemPrompt, /三步以上操作/);
+  assert.match(result.systemPrompt, /一次终端短脚本/);
+  assert.match(result.systemPrompt, /中间产物和大输出落文件/);
+  await f.main.settingsRequest({ action: 'save', prompt: 'Only my custom prompt', memoryEnabled: false });
+  const custom = await f.send();
+  assert.match(custom.systemPrompt, /^Only my custom prompt/);
+  assert.doesNotMatch(custom.systemPrompt, /三步以上操作/);
+});
