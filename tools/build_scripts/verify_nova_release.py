@@ -20,7 +20,7 @@ ANDROID = "{http://schemas.android.com/apk/res/android}"
 BASELINE = "b5b9ee9d61439addc249d92524a6c6a071cc9629"
 
 
-def inspect_manifest(text: str, build_number: int) -> dict:
+def inspect_manifest(text: str | bytes, build_number: int) -> dict:
     """Check compiled manifest fields rather than trusting workflow environment values."""
     root = ET.fromstring(text)
     app = root.find("application")
@@ -61,14 +61,15 @@ def main() -> int:
     analyzer = next(iter(Path(sdk).glob("cmdline-tools/latest/bin/apkanalyzer*")), None)
     if analyzer is None:
         raise ValueError("Android SDK apkanalyzer is unavailable")
+    # Keep XML bytes intact: Windows locale decoding can fail on manifest labels.
     result = subprocess.run([str(analyzer), "manifest", "print", str(apk)],
-                            capture_output=True, text=True, check=True)
+                            capture_output=True, check=True)
     identity = inspect_manifest(result.stdout, args.build_number)
     inspect_archive(apk)
     signer = ensure_android_signing()
     verify_android_release_signatures(apk, signer)
     flutterPatchHash = prepare_nova_flutter_sdk(str(REPO_ROOT / "apps/flutter/app/.fvm/flutter_sdk/bin/flutter"))
-    database = (REPO_ROOT / "core/crates/persistence/store/src/db/AppDatabase.rs").read_text()
+    database = (REPO_ROOT / "core/crates/persistence/store/src/db/AppDatabase.rs").read_text(encoding="utf-8")
     if not re.search(r"const DATABASE_VERSION: i32 = 34;", database):
         raise ValueError("Nova source must retain DB34 compatibility")
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, text=True).strip()
@@ -80,8 +81,8 @@ def main() -> int:
               "flutterVersion": FLUTTER_VERSION, "flutterGradleModePatchSha256": flutterPatchHash,
               "signatureVerification": "apksigner verified final APK and embedded accessibility against the configured release certificate",
               "runUrl": f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{os.environ.get('GITHUB_REPOSITORY', '')}/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}"}
-    (DIST_DIR / "nova-provenance.json").write_text(json.dumps(record, indent=2) + "\n")
-    (DIST_DIR / "SHA256SUMS").write_text(f"{digest}  {apk.name}\n")
+    (DIST_DIR / "nova-provenance.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    (DIST_DIR / "SHA256SUMS").write_text(f"{digest}  {apk.name}\n", encoding="utf-8")
     (DIST_DIR / "nova-release-notes.md").write_text(
         f"自用维护分支 `fork/nova` · build {args.build_number}\n\n"
         f"- Commit: `{sha}`\n- 上游固定基线: `{BASELINE}`\n"
@@ -89,7 +90,7 @@ def main() -> int:
         "- 保留 DB34、Dart AOT、Rust release 及 debuggable 自救通道。仅供自用预发布。\n"
         "- 已合入与待适配功能详见源码 `docs/fork/nova-integration.md`，不宣称所有历史优化均已完成。\n"
         f"- APK SHA256: `{digest}`\n- Release certificate SHA256: `{signer}`\n- CI: {record['runUrl']}\n\n"
-        "本次仅发布 APK，不自动覆盖当前安装；新包尚无装机压力测试结论。\n")
+        "本次仅发布 APK，不自动覆盖当前安装；新包尚无装机压力测试结论。\n", encoding="utf-8")
     print(json.dumps(record, indent=2))
     return 0
 

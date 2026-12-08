@@ -75,6 +75,71 @@ class NovaReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "debug Dart"):
                 verify.inspect_archive(apk)
 
+    def test_main_handles_unicode_manifest_and_writes_utf8_on_legacy_locale(self):
+        xml = ('<?xml version="1.0" encoding="UTF-8"?>'
+               '<manifest xmlns:android="http://schemas.android.com/apk/res/android" '
+               'package="app.operit.test" android:versionCode="2080" android:versionName="2.0.0">'
+               '<application android:debuggable="true" android:label="不丢数据"/></manifest>').encode("utf-8")
+        self.assertIn(b"\x8d", xml)
+        payload = xml
+        real_run = subprocess.run
+        real_write_text = Path.write_text
+        fingerprint = "a" * 64
+        commit = "b" * 40
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dist = root / "dist"
+            dist.mkdir()
+            apk = dist / "operit2-app-android-arm64-v8a-fixture.apk"
+            with zipfile.ZipFile(apk, "w") as archive:
+                for name in ("lib/arm64-v8a/libapp.so", "lib/arm64-v8a/liboperit_flutter_bridge.so"):
+                    archive.writestr(name, b"fixture")
+            analyzer = root / "cmdline-tools/latest/bin/apkanalyzer.bat"
+            analyzer.parent.mkdir(parents=True)
+            analyzer.touch()
+            database = root / "core/crates/persistence/store/src/db/AppDatabase.rs"
+            database.parent.mkdir(parents=True)
+            database.write_text("const DATABASE_VERSION: i32 = 34;\n", encoding="utf-8")
+
+            def run_analyzer(command, **kwargs):
+                self.assertEqual(command, [str(analyzer), "manifest", "print", str(apk)])
+                # Execute a real byte-producing process. Emulate Windows' legacy
+                # locale only when the caller requests implicit text decoding.
+                if kwargs.get("text") or kwargs.get("universal_newlines"):
+                    kwargs.setdefault("encoding", "cp1252")
+                return real_run([sys.executable, "-c", "import sys; sys.stdout.buffer.write(" + repr(payload) + ")"], **kwargs)
+
+            def write_with_legacy_default(path, text, encoding=None, **kwargs):
+                return real_write_text(path, text, encoding=encoding or "cp1252", **kwargs)
+
+            with (patch.object(sys, "argv", ["verify_nova_release.py", "--build-number", "2080"]),
+                  patch.dict(os.environ, {"ANDROID_HOME": str(root)}),
+                  patch.object(verify, "DIST_DIR", dist), patch.object(verify, "REPO_ROOT", root),
+                  patch.object(verify.subprocess, "run", side_effect=run_analyzer),
+                  patch.object(verify.subprocess, "check_output", return_value=commit + "\n"),
+                  patch.object(verify, "ensure_android_signing", return_value=fingerprint),
+                  patch.object(verify, "verify_android_release_signatures") as signatures,
+                  patch.object(verify, "prepare_nova_flutter_sdk", return_value="c" * 64),
+                  patch.object(Path, "write_text", new=write_with_legacy_default)):
+                self.assertEqual(verify.main(), 0)
+                signatures.assert_called_once_with(apk, fingerprint)
+                record = json.loads((dist / "nova-provenance.json").read_text(encoding="utf-8"))
+                self.assertEqual(record["commit"], commit)
+                self.assertEqual(record["applicationId"], "app.operit.test")
+                self.assertEqual(record["versionCode"], 2080)
+                self.assertEqual(record["sha256"], hashlib.sha256(apk.read_bytes()).hexdigest())
+                self.assertIn("自用维护分支", (dist / "nova-release-notes.md").read_text(encoding="utf-8"))
+                self.assertEqual((dist / "SHA256SUMS").read_text(encoding="utf-8"), record["sha256"] + "  " + apk.name + "\n")
+                for invalid in (xml.replace(b"2080", b"4080"), b"<manifest"):
+                    payload = invalid
+                    with self.subTest(manifest=invalid):
+                        with self.assertRaises((ValueError, verify.ET.ParseError)):
+                            verify.main()
+                with patch.object(verify.subprocess, "run", side_effect=subprocess.CalledProcessError(1, [str(analyzer)])):
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        verify.main()
+                self.assertEqual(signatures.call_count, 1)
+
     def test_certificate_parser_supports_legacy_and_scheme_formats(self):
         fingerprint = "a" * 64
         other = "b" * 64

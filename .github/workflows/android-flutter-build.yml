@@ -84,6 +84,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Run Nova release guard regressions
+        shell: pwsh
+        run: python tools/tests/test_nova_release.py
+
       - name: Download Android terminal runtime
         uses: actions/download-artifact@v4
         with:

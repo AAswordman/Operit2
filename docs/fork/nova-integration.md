@@ -29,7 +29,7 @@
 | 日志容量与可见错误；`e702ba204` / `da8bd2b77` | 每层32MiB、15代归档，保留新writer；profile/release错误卡片显示原文、展开堆栈、复制，debug保留默认红屏。 | logger26通过；错误卡片交互未装机验收。 |
 | 工作区复制全文/分享；`9139d48eb` | 编辑器当前文本一键复制和系统文件分享，异步返回检查mounted；en/fr/zh文案。 | 源码接口核对；本次无系统分享实机结论。 |
 | coding-suite脚本指导；`b6a7179f6` | 默认提示建议明确的三步以上操作写短脚本，大输出落文件；不覆写已经持久化的用户自定义提示。 | 真实TypeScript模块/Host边界fixture 12项通过。 |
-| 自用身份与发布；`9fa9ba384`及本次补丁 | 严格四个ANDROID_RELEASE_* secrets，签名JSON和Java-properties无损传递。固定Flutter operit.16源码hash校验后，仅Nova入口让release仍走Dart release；单arm64不split防2080被改成4080。实际APK必须过manifest/AOT/双包证书及16KiB校验。 | Nova脚本6、通用release15、native工具链3、native pages8通过；**单测不代表APK已构建或已发布**。 |
+| 自用身份与发布；`9fa9ba384`及本次补丁 | 严格四个ANDROID_RELEASE_* secrets，签名JSON和Java-properties无损传递。固定Flutter operit.16源码hash校验后，仅Nova入口让release仍走Dart release；单arm64不split防2080被改成4080。实际APK必须过manifest/AOT/双包证书及16KiB校验。 | Nova脚本7（含Windows cp1252环境的真实main入口红→绿回归）、通用release15、native工具链3、native pages8通过；实际CI已成功生成187.3MB APK，后续verifier因locale解码失败而停止，已修复为字节XML与显式UTF-8读写；**仍须新CI完成校验、Flutter测试和发布**。 |
 
 ## 采用上游（upstream-covered）
 
