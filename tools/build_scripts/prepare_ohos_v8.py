@@ -35,7 +35,8 @@ GN_OPTIONS = {
     "icu_use_data_file": False,
     "v8_enable_lite_mode": False, "v8_jitless": False, "v8_enable_webassembly": True,
     "v8_enable_temporal_support": False, "v8_enable_sandbox": False,
-    "v8_enable_pointer_compression": False, "cppgc_enable_caged_heap": False,
+    "v8_enable_pointer_compression": True, "cppgc_enable_caged_heap": False,
+    "v8_enable_drumbrake": True,
     "v8_enable_ohos_js_engine": False, "v8_enable_ohos_perf_jit": False,
     "v8_enable_restrace": False, "v8_enable_oom_repoter": False,
     "v8_ohos_enable_heapdump": False, "v8_enable_jitfort": True,
@@ -139,6 +140,15 @@ def dependencies(source: Path) -> None:
         if not match:
             raise RuntimeError(f"Missing pinned V8 dependency: {name}")
         checkout("https://chromium.googlesource.com" + match[1], match[2], source / "third_party" / name)
+    partition_revision = re.search(r"'partition_alloc_version':\s*'([a-f0-9]{40})'", deps)
+    if not partition_revision:
+        raise RuntimeError("Missing pinned partition allocator revision")
+    checkout("https://chromium.googlesource.com/chromium/src/base/allocator/partition_allocator.git",
+             partition_revision[1], source / "third_party/partition_alloc")
+    # OpenHarmony's musl SDK does not expose glibc's AArch64 IFUNC ABI.
+    replace_required(source / "third_party/partition_alloc/src/partition_alloc/aarch64_support.h",
+        "#if PA_BUILDFLAG(IS_ANDROID) || PA_BUILDFLAG(IS_LINUX)",
+        "#if (PA_BUILDFLAG(IS_ANDROID) || PA_BUILDFLAG(IS_LINUX)) && !defined(__OHOS__)")
     # This features file otherwise imports the complete browser product configuration.
     replace_required(arkweb / "build/features/features.gni",
         'if (is_arkweb_ext) {\n  import("//ohos_nweb_ex/config.gni")\n} else {\n  import("//ohos_nweb/config.gni")\n}',

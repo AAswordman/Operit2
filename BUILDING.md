@@ -958,8 +958,9 @@ set `OPERIT_OHOS_V8_WSL` to the build distribution and
 distribution is selected automatically. The source builder downloads the pinned
 V8, GN, Clang and engine dependencies into the per-user `Operit/ohos-v8` cache
 outside the repository. It compiles V8 and the C ABI with the same C++ standard
-library and embeds the startup snapshot. JIT, WebAssembly and JITFort are enabled;
-the app's JITFort capability must still be verified on a HarmonyOS device.
+library and embeds the startup snapshot. The OHOS Host starts V8 with `--jitless --wasm-jitless` and builds its WebAssembly
+interpreter to avoid requesting executable writable memory on phones. Verify plugin
+compatibility and engine initialization on a HarmonyOS device before distribution.
 
 Package a verified source build and its upstream notices with
 `package_v8_prebuilt.py`, upload the immutable archive and checksum to the

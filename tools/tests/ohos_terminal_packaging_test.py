@@ -63,13 +63,13 @@ class OhosTerminalPackagingTests(unittest.TestCase):
                 'libz.so': elf64(('libcompression.so', 'libc.so')),
                 'libcompression.so': elf64(('libc.so',)),
             }
-            names = ['harmonix-public.hnp', 'harmonix-private.hnp']
+            names = ['harmonix-private.hnp']
             for name in names:
                 self.write_hnp(directory / name, dependencies)
             hap = project / 'unsigned.hap'
             with zipfile.ZipFile(hap, 'w') as archive:
                 archive.writestr('module.json', json.dumps({
-                    'module': {'hnpPackages': [{'package': name} for name in names]}
+                    'module': {'hnpPackages': [{'package': name, 'type': 'private'} for name in names]}
                 }))
                 archive.writestr('libs/arm64-v8a/runtime.so', b'other native payload')
             with patch.object(build, 'OHOS_PROJECT_DIR', project):
@@ -96,7 +96,7 @@ class OhosTerminalPackagingTests(unittest.TestCase):
             project = Path(temporary)
             directory = project / 'entry/hnp/arm64-v8a'
             directory.mkdir(parents=True)
-            self.write_hnp(directory / 'harmonix-public.hnp', {
+            self.write_hnp(directory / 'harmonix-private.hnp', {
                 'libz.so': elf64(('libmissing.so', 'libc.so')),
             })
             hap = project / 'unsigned.hap'

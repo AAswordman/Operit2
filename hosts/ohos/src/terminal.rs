@@ -19,7 +19,6 @@ const PLATFORM: &str = "ohos";
 const NATIVE_TERMINAL: &str = "native";
 const QEMU_VROOT_TERMINAL: &str = "qemu-vroot";
 const SHELL_TERMINAL_TYPE: &str = "shell";
-const QEMU_VROOT_EXECUTABLE: &str = "/data/app/bin/qemu-harmonix-aarch64";
 const VROOT_ASSET_DIRECTORY: &str = "ohos-vroot";
 const VROOT_ROOTFS_DIRECTORY: &str = "alpine-3.23.6-aarch64";
 const VROOT_ROOTFS_ARCHIVE: &str = "alpine-minirootfs-3.23.6-aarch64.tar.gz";
@@ -57,7 +56,7 @@ impl OhosVrootRuntime {
 
     /// Returns the executable installed by the OpenHarmony HNP package.
     fn executablePath(&self) -> PathBuf {
-        PathBuf::from(QEMU_VROOT_EXECUTABLE)
+        self.libraryDirectory.parent().unwrap_or(&self.libraryDirectory).join("bin/qemu-harmonix-aarch64")
     }
 
     /// Returns the directory holding staged rootfs assets and installed rootfs data.

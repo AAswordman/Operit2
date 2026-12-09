@@ -399,6 +399,8 @@ Engine* ohjs_create(void* owner, Dispatch dispatch) {
   static std::once_flag initialized;
   static std::unique_ptr<v8::Platform> platform;
   std::call_once(initialized, [] {
+    // HarmonyOS phone distribution cannot request writable executable memory.
+    v8::V8::SetFlagsFromString("--jitless --wasm-jitless");
     if (!v8::V8::InitializeICU()) std::abort();
     platform = v8::platform::NewDefaultPlatform();
     v8::V8::InitializePlatform(platform.get()); v8::V8::Initialize();

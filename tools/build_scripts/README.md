@@ -197,7 +197,7 @@ private behind the three exported inference C functions. Packaging includes both
 
 The entry module enables `compressNativeLibs` so the HAP stores shared libraries
 with compression. Before signing, terminal packaging keeps `qemu-harmonix-aarch64`,
-its transitive `DT_NEEDED` libraries and the HNP metadata in both declared packages.
+its transitive `DT_NEEDED` libraries and the HNP metadata in the application-private package.
 The dependency check excludes the OS-provided `libc.so` and rejects missing or
 bundled libraries whose ELF architecture differs from the selected target. Full-system emulators, x86 guest programs and libraries
 unreferenced by QEMU-vroot are excluded from the HAP. The offline Alpine tool

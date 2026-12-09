@@ -4,10 +4,6 @@
 #include <chrono>
 #include <cstdlib>
 
-#ifdef V8_JITLESS
-#error "The OHOS release contract requires JIT support"
-#endif
-
 namespace {
 // Stops immediately on a contract violation, including in release builds.
 void require(bool condition, const char* message) {
@@ -77,7 +73,7 @@ int main() {
   check(e, "factory('return value+2')(5)===7");
   check(e, "(()=>{try{factory('function {')}catch(error){return error instanceof SyntaxError}return false})()");
   check(e, "factory('return value*2')(8)===16");
-  check(e, "new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0])) instanceof WebAssembly.Module");
+  check(e, "new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,0,1,127,3,2,1,0,7,10,1,6,97,110,115,119,101,114,0,0,10,6,1,4,0,65,42,11]))).exports.answer()===42");
   execute(e, "var answer=null;submit('first',{value:1}).then(value=>answer=value);");
   Value answer; answer.kind=2; answer.number=42;
   require(ohjs_settle(e, host.promise, &answer, false), "settle Promise");

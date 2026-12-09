@@ -366,7 +366,7 @@ def ohos_terminal_hnp_payload(path: Path, target: OhosTargetPlatform = OhosTarge
 def package_ohos_terminal_hnp(target: OhosTargetPlatform, unsigned_hap: Path, mode: str) -> None:
     """Validates and packs the terminal packages declared by this application variant."""
     directory = OHOS_PROJECT_DIR / "entry" / "hnp" / target.abi
-    names = ("harmonix-private.hnp",) if mode == "debug" else ("harmonix-public.hnp", "harmonix-private.hnp")
+    names = ("harmonix-private.hnp",)
     payloads: dict[str, bytes] = {}
     for name in names:
         path = directory / name
@@ -378,8 +378,8 @@ def package_ohos_terminal_hnp(target: OhosTargetPlatform, unsigned_hap: Path, mo
         declared = json.loads(hap.read("module.json"))["module"]["hnpPackages"]
         if {entry["package"] for entry in declared} != set(names):
             raise RuntimeError(f"Unexpected OpenHarmony {mode} HNP declarations: {declared}")
-        if mode == "debug" and any(entry["type"] != "private" for entry in declared):
-            raise RuntimeError("OpenHarmony Debug HNPs must be private to the application")
+        if any(entry["type"] != "private" for entry in declared):
+            raise RuntimeError("OpenHarmony HNPs must be private to the application")
         for name, payload in payloads.items():
             destination = f"hnp/{target.abi}/{name}"
             if destination in hap.namelist():
