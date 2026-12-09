@@ -935,8 +935,9 @@ Relative file paths resolve against the properties file.
 
 This builds the release HAP, includes the terminal packages, signs the HAP with
 the supplied Huawei Profile, and packages it with its generated `pack.info`
-using the SDK's `app_packing_tool.jar`. Upload the `.app` to the application's
-software-package manager or test-version form.
+using the SDK's `app_packing_tool.jar`, preserves the signed HAP, and signs the
+resulting `.app` with the same release certificate. Upload the `.app` to the
+application's software-package manager or test-version form.
 
 The OHOS JavaScript Host uses OpenHarmony's `chromium_v8` behind its own C ABI.
 Application builds use the matching prebuilt indexed in `v8_prebuilts.json`,

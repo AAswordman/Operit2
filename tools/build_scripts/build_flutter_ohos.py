@@ -201,7 +201,17 @@ def main() -> int:
         artifact = unsigned_hap
     copy_required_file(artifact, args.output)
     if args.app_output:
-        package_ohos_app(signed_hap, args.app_output)
+        args.app_output.resolve().parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="operit-ohos-sign-app-") as temporary:
+            unsigned_app = Path(temporary) / "unsigned.app"
+            package_ohos_app(signed_hap, unsigned_app)
+            sign_ohos_app(
+                ohos_sdk_toolchains_lib_dir() / "hap-sign-tool.jar",
+                OhosAppSigningConfig(**ohos_app_signing_options(signing, properties)),
+                ohos_required_signing_path(signing, "OHOS_PROFILE_FILE", properties),
+                unsigned_app,
+                args.app_output.resolve(),
+            )
     print(f"OpenHarmony HAP: {args.output}", flush=True)
     return 0
 
