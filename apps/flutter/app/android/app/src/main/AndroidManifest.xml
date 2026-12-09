@@ -204,9 +204,14 @@
         <meta-data
             android:name="io.flutter.embedding.android.ImpellerBackend"
             android:value="${operitImpellerBackend}" />
+        <!-- Disabled: Android partial repaint damage-region bugs cause torn
+             table scrolling and stalled expand animations (ui-jank-2068,
+             verified fix in builds 2070/2071). Full repaints match the old
+             operit.9.2 behavior. Keep false until the engine damage
+             calculation is fixed and re-verified on operit.16. -->
         <meta-data
             android:name="io.flutter.embedding.android.EnablePartialRepaint"
-            android:value="true" />
+            android:value="false" />
     </application>
     <!-- Required to query activities that can process text, see:
          https://developer.android.com/training/package-visibility and
