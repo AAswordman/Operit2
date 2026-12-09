@@ -3210,7 +3210,7 @@ mod tests {
     use futures_util::future::{ready, AbortHandle};
     use futures_util::FutureExt;
     use operit_model::InputProcessingState::InputProcessingState;
-    use operit_model::MessagePart::MessagePart;
+    use operit_model::MessagePart::{MessagePart, MessagePartKind};
     use operit_model::AiResponseStream::{AiResponseEvent, AiResponseState};
     use operit_model::MessagePartCodec::MessagePartCodec;
     use operit_plugin_sdk::js_sdk::results::{
@@ -3294,7 +3294,7 @@ mod tests {
                     chatId: "chat-a".into(),
                     turnId: 1,
                     aiMessage: Some(message),
-                    partialParts: vec![MessagePart::markdown("reply".into(), 0, source[..end].into())],
+                    partialParts: vec![MessagePart { incomplete: true, ..MessagePart::new("reply".into(), 0, MessagePartKind::ToolCall, source[..end].into()) }],
                     turnOptions: Default::default(),
                     tokenSnapshot: super::TurnTokenSnapshot {
                         inputTokens: 200, outputTokens: 37, cachedInputTokens: 80,
@@ -3307,6 +3307,9 @@ mod tests {
                 assert_eq!(partial.outputTokens, 37);
                 assert_eq!(partial.cachedInputTokens, 80);
                 assert_eq!(partial.timestamp, 42);
+                assert_eq!(partial.parts[0].content, source[..end]);
+                assert!(partial.parts[0].incomplete);
+                assert_eq!(partial.parts.len(), 1);
                 let encoded = serde_json::to_string(&partial).unwrap();
                 let restored: operit_model::ChatMessage::ChatMessage = serde_json::from_str(&encoded).unwrap();
                 assert_eq!(restored.parts, partial.parts);

@@ -1236,8 +1236,11 @@ fn condenseAssistantMessageForReview(message: &ChatMessage) -> String {
                     Some(name) => format!("工具: {name}"),
                     None => "工具".to_string(),
                 };
-                let params = part.toolParameters()
-                    .iter()
+                let params = match part.toolParameters() {
+                    Ok(params) => params,
+                    Err(error) => { segments.push(format!("[{tool_label}: {error}]")); continue; }
+                };
+                let params = params.iter()
                     .take(8)
                     .map(|(name, value)| {
                         format!(

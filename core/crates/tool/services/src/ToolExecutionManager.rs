@@ -275,14 +275,16 @@ impl ToolExecutionManager {
 
     /// Selects validated calls from canonical message parts without inspecting their text payloads.
     pub fn invocationsFromParts(parts: &[operit_model::MessagePart::MessagePart]) -> Result<Vec<ToolInvocation>, String> {
+        let mut seen = std::collections::HashSet::new();
         parts.iter().filter(|part| part.kind == operit_model::MessagePart::MessagePartKind::ToolCall).map(|part| {
             if part.incomplete { return Err("Cannot execute an incomplete tool call".into()); }
             let callId = part.toolCallId.clone().ok_or("Tool call has no identity")?;
-            let name = part.toolName.clone().ok_or("Tool call has no executable name")?;
+            let name = part.toolName.clone().filter(|name| !name.trim().is_empty()).ok_or("Tool call has no executable name")?;
+            if callId.is_empty() || !seen.insert(callId.clone()) { return Err("Tool call identity is empty or duplicated".into()); }
             if part.arguments.is_none() { return Err("Tool call requires typed arguments".into()); }
             Ok(ToolInvocation {
                 callId, partId: part.partId.clone(),
-                tool: AITool { name, parameters: part.toolParameters().into_iter().map(|(name, value)| ToolParameter { name, value }).collect() },
+                tool: AITool { name, parameters: part.toolParameters()?.into_iter().map(|(name, value)| ToolParameter { name, value }).collect() },
             })
         }).collect()
     }

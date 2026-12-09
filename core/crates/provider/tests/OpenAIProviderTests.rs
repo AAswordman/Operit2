@@ -38,6 +38,30 @@ fn native_argument_stream_publishes_only_new_fragments() {
     assert_eq!(parts.last().unwrap().arguments.as_ref().unwrap().string("content"), Some("中🌟text"));
 }
 
+/// Missing names, partial names and every JSON prefix stay persistable without executable calls.
+#[test]
+fn interrupted_native_calls_are_published_before_their_fields_are_complete() {
+    use operit_model::AiResponseStream::{AiResponseEvent, AiResponseState};
+    let provider = testProvider();
+    let raw = "{\"content\":\"中文🌙unfinished";
+    for (end, _) in raw.char_indices() {
+        let mut state = streamingState();
+        provider.processToolCallChunk(0, &json!({"id":"call"}), &mut state, None, false);
+        provider.processToolCallChunk(0, &json!({"function":{"name":"write_"}}), &mut state, None, false);
+        provider.processToolCallChunk(0, &json!({"function":{"name":"file"}}), &mut state, None, false);
+        for ch in raw[..end].chars() {
+            provider.processToolCallChunk(0, &json!({"function":{"arguments":ch.to_string()}}), &mut state, None, false);
+        }
+        let mut accepted = AiResponseState::default();
+        for event in &state.chunks { accepted.apply(event).unwrap(); }
+        assert_eq!(accepted.parts().last().unwrap().content, raw[..end]);
+        assert!(accepted.parts().last().unwrap().incomplete);
+        provider.closeToolCallIfOpen(0, &mut state);
+        assert!(state.decodingError.is_some());
+        assert!(accepted.apply(&AiResponseEvent::RoundCommitted).is_err());
+    }
+}
+
 /// Creates isolated state for one OpenAI-compatible streaming response.
 fn streamingState() -> StreamingState {
     StreamingState {

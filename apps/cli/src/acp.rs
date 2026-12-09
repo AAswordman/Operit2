@@ -932,7 +932,10 @@ fn push_chunk(
 
 /// The ACP tool-call id for one message part.
 fn part_tool_call_id(part: &MessagePart) -> String {
-    part.toolCallId.as_ref().expect("semantic tool parts require a call identity").clone()
+    match &part.toolCallId {
+        Some(id) => id.clone(),
+        None => part.partId.clone(), // Incomplete progress is identified by its part, never executed.
+    }
 }
 
 /// Maps the Operit tool vocabulary onto ACP tool kinds.
@@ -987,8 +990,7 @@ fn tool_status_from_attributes(part: &MessagePart) -> Option<acp::ToolCallStatus
 fn tool_call_title(part: &MessagePart) -> String {
     match &part.toolName {
         Some(name) => name.clone(),
-        None if part.incomplete => "…".into(),
-        None => panic!("complete semantic calls require a tool name"),
+        None => "…".into(),
     }
 }
 

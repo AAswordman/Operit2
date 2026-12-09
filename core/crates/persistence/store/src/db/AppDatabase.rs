@@ -1510,10 +1510,19 @@ fn MIGRATION_32_33(database: &AppDatabase) -> Result<(), SqliteStoreError> {
 #[allow(non_snake_case)]
 fn MIGRATION_33_34(database: &AppDatabase) -> Result<(), SqliteStoreError> {
     use base64::Engine;
-    use operit_model::MessagePartCodec::MessagePartCodec;
+    use operit_model::MessagePartData::{MessageProviderData, ToolArgumentValue, ToolCallArguments};
     use operit_util::ChatMarkupRegex::{attr_value, tag_body, tag_ranges};
-    use serde_json::{Map, Value};
+    use serde_json::Value;
     use std::collections::{BTreeMap, HashMap, VecDeque};
+
+    /// Tracks actual old identities without inventing results or pairing ambiguous records.
+    struct LegacyCall {
+        row: i64,
+        oldId: Option<String>,
+        name: Option<String>,
+        id: String,
+        incomplete: bool,
+    }
 
     database.store.transaction(|transaction| {
         for table in ["message_parts", "sync_sql_message_part_rows"] {
@@ -1522,71 +1531,96 @@ fn MIGRATION_33_34(database: &AppDatabase) -> Result<(), SqliteStoreError> {
             transaction.execute(&format!("ALTER TABLE {table} ADD COLUMN incomplete INTEGER NOT NULL DEFAULT 0"), sqliteParams![])?;
             let op = if table == "message_parts" { "''" } else { "opId" };
             let rows = transaction.queryRows(&format!("SELECT rowid AS rowKey, *, {op} AS operationId FROM {table} ORDER BY operationId, chatId, messageTimestamp, variantIndex, sequence"), sqliteParams![])?;
-            let mut pending = HashMap::<String, VecDeque<(String, String)>>::new();
-            let mut callIds = HashMap::<(String, String), String>::new();
+            let mut pending = HashMap::<String, VecDeque<LegacyCall>>::new();
             for row in rows {
+                let rowKey = row.get::<_, i64>("rowKey")?;
                 let group = serde_json::to_string(&(row.get::<_, String>("operationId")?, row.get::<_, String>("chatId")?, row.get::<_, i64>("messageTimestamp")?, row.get::<_, i32>("variantIndex")?))
                     .map_err(|error| SqliteStoreError::Message(error.to_string()))?;
-                let kind: String = row.get("kind")?;
+                let mut kind: String = row.get("kind")?;
                 let mut content: String = row.get("content")?;
                 let name: Option<String> = row.get("toolName")?;
                 let mut id: Option<String> = row.get("toolCallId")?;
-                let mut attributes: BTreeMap<String, String> = serde_json::from_str(&row.get::<_, String>("attributesJson")?)
-                    .map_err(|error| SqliteStoreError::Message(error.to_string()))?;
+                let rawAttributes: String = row.get("attributesJson")?;
+                let parsedAttributes = serde_json::from_str::<BTreeMap<String, String>>(&rawAttributes);
+                let invalidAttributes = parsedAttributes.is_err();
+                let mut attributes = match parsedAttributes {
+                    Ok(attributes) => attributes,
+                    Err(_) => {
+                        if !content.is_empty() && !rawAttributes.is_empty() { content.push('\n'); }
+                        content.push_str(&rawAttributes);
+                        BTreeMap::new()
+                    }
+                };
                 let mut arguments = None;
-                let mut data = operit_model::MessagePartData::MessageProviderData::default();
-                let incomplete = kind == "tool_call" && !content.is_empty();
+                let mut data = MessageProviderData::default();
+                let mut incomplete = kind == "tool_call" && !content.is_empty();
                 if kind == "tool_call" {
-                    let mut values: Map<String, Value> = attributes.iter().map(|(key, value)| (key.clone(), Value::String(MessagePartCodec::decodeProtocolText(value)))).collect();
-                    if name.as_deref() == Some("package_proxy") {
-                        if let Some(Value::String(raw)) = values.get("params") {
-                            let value = serde_json::from_str(raw).map_err(|error| SqliteStoreError::Message(format!("Invalid historical package proxy arguments: {error}")))?;
-                            values.insert("params".into(), value);
+                    incomplete |= invalidAttributes || name.as_ref().is_none_or(|name| name.trim().is_empty());
+                    let mut values = ToolCallArguments { values: attributes.iter().map(|(key, value)| (key.clone(), ToolArgumentValue::String { text: MessagePartCodec::decodeProtocolText(value) })).collect() };
+                    if !incomplete && name.as_deref() == Some("package_proxy") {
+                        let parsed = values.string("params").ok_or("Missing historical package arguments".to_string())
+                            .and_then(|raw| serde_json::from_str::<Value>(raw).map_err(|error| error.to_string()))
+                            .and_then(ToolCallArguments::from_provider);
+                        match parsed {
+                            Ok(fields) => { values.values.insert("params".into(), ToolArgumentValue::Object { fields }); }
+                            Err(_) => incomplete = true,
                         }
                     }
-                    let executable = if name.as_deref() == Some("package_proxy") {
-                        values.get("tool_name").and_then(Value::as_str).unwrap_or("").to_string()
-                    } else { name.clone().unwrap_or_default() };
+                    let executable = if name.as_deref() == Some("package_proxy") { values.string("tool_name").map(str::to_string) } else { name.clone() };
+                    if executable.as_ref().is_none_or(|name| name.trim().is_empty()) {
+                        incomplete = true;
+                    }
                     let identity = serde_json::to_string(&(row.get::<_, String>("chatId")?, row.get::<_, i64>("messageTimestamp")?, row.get::<_, i32>("variantIndex")?, row.get::<_, String>("partId")?))
                         .map_err(|error| SqliteStoreError::Message(error.to_string()))?;
                     let next = format!("legacy:{identity}");
-                    if let Some(old) = id { callIds.insert((group.clone(), old), next.clone()); }
-                    pending.entry(group.clone()).or_default().push_back((executable, next.clone()));
+                    pending.entry(group).or_default().push_back(LegacyCall { row: rowKey, oldId: id.clone(), name: executable, id: next.clone(), incomplete });
                     id = Some(next);
-                    arguments = Some(operit_model::MessagePartData::ToolCallArguments::from_provider(Value::Object(values)).map_err(SqliteStoreError::Message)?);
+                    arguments = Some(values);
                     attributes.clear();
                 } else if kind == "tool_result" {
-                    let queue = pending.entry(group.clone()).or_default();
-                    let matched = match id.as_ref() {
-                        Some(old) => callIds.get(&(group.clone(), old.clone())).and_then(|next| queue.iter().position(|(_, candidate)| candidate == next)),
-                        // Pre-ID storage associated results by executable name and occurrence order.
-                        None => queue.iter().position(|(candidate, _)| Some(candidate) == name.as_ref()),
-                    };
-                    if let Some(index) = matched { id = Some(queue.remove(index).expect("matched legacy call exists").1); }
+                    let queue = pending.entry(group).or_default();
+                    let candidates: Vec<_> = queue.iter().enumerate().filter(|(_, call)| match &id {
+                        Some(id) => call.oldId.as_ref() == Some(id),
+                        None => name.is_some() && call.name == name,
+                    }).map(|(index, _)| index).collect();
+                    if candidates.len() == 1 {
+                        let call = queue.remove(candidates[0]).expect("matched legacy call exists");
+                        id = Some(call.id);
+                        incomplete = call.incomplete || invalidAttributes;
+                        if incomplete { transaction.execute(&format!("UPDATE {table} SET incomplete=1 WHERE rowid=?1"), sqliteParams![call.row])?; }
+                    } else {
+                        incomplete = true;
+                    }
                 } else if kind == "markdown" {
                     for (start, end) in tag_ranges(&content, "meta").into_iter().rev() {
                         let tag = &content[start..end];
                         let Some(provider) = attr_value(tag, "provider") else { continue; };
                         if !matches!(provider.as_str(), "openai:responses_reasoning" | "openai:responses_output_item" | "gemini:thought_signature") { continue; }
-                        let raw = tag_body(tag, "meta").ok_or_else(|| SqliteStoreError::Message("Historical provider metadata has no body".into()))?;
-                        let decoded = base64::engine::general_purpose::STANDARD.decode(raw.trim()).map_err(|error| SqliteStoreError::Message(error.to_string()))?;
-                        match provider.as_str() {
-                            "gemini:thought_signature" => {
-                                if data.geminiThoughtSignature.is_some() { return Err(SqliteStoreError::Message("Historical Gemini part has multiple thought signatures".into())); }
-                                data.geminiThoughtSignature = Some(String::from_utf8(decoded).map_err(|error| SqliteStoreError::Message(error.to_string()))?);
+                        let decoded = tag_body(tag, "meta").ok_or("Historical provider metadata has no body".to_string())
+                            .and_then(|raw| base64::engine::general_purpose::STANDARD.decode(raw.trim()).map_err(|error| error.to_string()));
+                        let converted = decoded.and_then(|decoded| {
+                            match provider.as_str() {
+                                "gemini:thought_signature" if data.geminiThoughtSignature.is_none() => data.geminiThoughtSignature = Some(String::from_utf8(decoded).map_err(|error| error.to_string())?),
+                                "gemini:thought_signature" => return Err("Multiple historical thought signatures".into()),
+                                "openai:responses_reasoning" => data.responsesReasoning.insert(0, serde_json::from_slice(&decoded).map_err(|error| error.to_string())?),
+                                "openai:responses_output_item" => data.responsesOutputItems.insert(0, serde_json::from_slice(&decoded).map_err(|error| error.to_string())?),
+                                _ => unreachable!("provider metadata was selected above"),
                             }
-                            "openai:responses_reasoning" => data.responsesReasoning.insert(0, serde_json::from_slice(&decoded).map_err(|error| SqliteStoreError::Message(error.to_string()))?),
-                            "openai:responses_output_item" => data.responsesOutputItems.insert(0, serde_json::from_slice(&decoded).map_err(|error| SqliteStoreError::Message(error.to_string()))?),
-                            _ => unreachable!("provider metadata was selected above"),
-                        }
-                        content.replace_range(start..end, "");
+                            Ok(())
+                        });
+                        if converted.is_ok() { content.replace_range(start..end, ""); }
                     }
+                } else if !matches!(kind.as_str(), "thinking" | "status") {
+                    kind = "markdown".into();
                 }
-                transaction.execute(&format!("UPDATE {table} SET content=?2, toolCallId=?3, attributesJson=?4, argumentsJson=?5, providerDataJson=?6, incomplete=?7 WHERE rowid=?1"), sqliteParams![
-                    row.get::<_, i64>("rowKey")?, content, id,
+                transaction.execute(&format!("UPDATE {table} SET kind=?2, content=?3, toolCallId=?4, attributesJson=?5, argumentsJson=?6, providerDataJson=?7, incomplete=?8 WHERE rowid=?1"), sqliteParams![
+                    rowKey, kind, content, id,
                     serde_json::to_string(&attributes).map_err(|error| SqliteStoreError::Message(error.to_string()))?,
                     arguments.as_ref().map(serde_json::to_string).transpose().map_err(|error| SqliteStoreError::Message(error.to_string()))?, serde_json::to_string(&data).map_err(|error| SqliteStoreError::Message(error.to_string()))?, incomplete,
                 ])?;
+            }
+            for call in pending.values().flatten() {
+                transaction.execute(&format!("UPDATE {table} SET incomplete=1 WHERE rowid=?1"), sqliteParams![call.row])?;
             }
         }
         transaction.execute("UPDATE sync_sql_operations SET schemaVersion=9 WHERE domain='chat' AND schemaVersion IN (7,8)", sqliteParams![])?;

@@ -274,6 +274,11 @@ class _StreamingStructuredMessageRendererState
     final nodes = <MarkdownNodeStable>[];
     for (final part in _parts) {
       final key = ValueKey<String>(part.partId);
+      final toolCallComplete =
+          !part.incomplete &&
+          part.arguments != null &&
+          part.toolName?.isNotEmpty == true &&
+          part.toolCallId?.isNotEmpty == true;
       final streaming = _source != null && !_done && !widget.isComplete;
       switch (part.kind) {
         case core_proxy.MessagePartKind.markdown:
@@ -324,7 +329,7 @@ class _StreamingStructuredMessageRendererState
             result?.attributes ?? part.attributes,
           );
           final arguments = part.arguments;
-          final presentation = !part.incomplete
+          final presentation = toolCallComplete
               ? ToolPresentation.fromStructuredCall(
                   part.toolName!,
                   arguments!,
@@ -391,7 +396,9 @@ class _StreamingStructuredMessageRendererState
             core_proxy.MessagePartKind.markdown => null,
           },
           xmlAttributes: {if (part.toolName != null) 'name': part.toolName!},
-          xmlIsClosed: !part.incomplete,
+          xmlIsClosed: part.kind == core_proxy.MessagePartKind.toolCall
+              ? toolCallComplete
+              : !part.incomplete,
         ),
       );
     }

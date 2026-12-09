@@ -779,7 +779,11 @@ extension ChatMessagePresentation on core_proxy.ChatMessage {
             ..write(part.content)
             ..write('</think>');
         case core_proxy.MessagePartKind.toolCall:
-          if (part.content.isNotEmpty) {
+          if (part.incomplete ||
+              part.content.isNotEmpty ||
+              part.toolName == null ||
+              part.toolCallId == null ||
+              part.arguments == null) {
             markup.write(part.content);
             continue;
           }

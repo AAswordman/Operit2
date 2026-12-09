@@ -294,3 +294,45 @@ fn explicit_export_round_trips_typed_arguments() {
     assert_eq!(result.arguments, call.arguments);
     assert_eq!(result.toolCallId, call.toolCallId);
 }
+
+/// Every interrupted text-tool prefix remains observable and serializable even after transport failure.
+#[tokio::test]
+async fn cancelled_tool_prefixes_are_preserved_before_validation() {
+    use operit_providers::chat::llmprovider::ProviderResponse::normalize_text_protocol;
+    let source = "before<tool name=package_proxy><param name=tool_name>pkg:write</param><param name=params type=json>{&quot;text&quot;:&quot;中文🌙&quot;}</param></tool>";
+    for (end, _) in source.char_indices().skip(1) {
+        let prefix = &source[..end];
+        let producer = SharedAiResponseStream::new();
+        for ch in prefix.chars() { producer.emit(AiResponseEvent::text(ch.to_string())); }
+        producer.set_terminal_failure("cancelled".into());
+        producer.close();
+        let mut stream = normalize_text_protocol(Box::new(producer), Vec::new());
+        let mut state = AiResponseState::default();
+        stream.collect(&mut |event| state.apply(&event).unwrap()).await;
+        assert_eq!(stream.terminal_failure().as_deref(), Some("cancelled"));
+        let retained: String = state.parts().iter().map(|part| part.content.as_str()).collect();
+        assert_eq!(retained, prefix, "cut={end}");
+        assert!(state.parts().iter().filter(|part| part.kind == MessagePartKind::ToolCall).all(|part| part.incomplete));
+        let saved = serde_json::to_string(state.parts()).unwrap();
+        assert_eq!(serde_json::from_str::<Vec<MessagePart>>(&saved).unwrap(), state.parts());
+    }
+}
+
+/// Invalid old relationships do not block the next request or mutate stored history.
+#[test]
+fn history_recovery_never_fabricates_executable_tool_pairs() {
+    use operit_providers::chat::llmprovider::ProviderResponse::prepare_history;
+    let call = MessagePart::nativeToolCall("call".into(), "same-id".into(), "read".into(), Default::default());
+    let mut history = vec![PromptTurn::from_parts(PromptTurnKind::ASSISTANT, vec![
+        call.clone(), call,
+        MessagePart::toolResult("result".into(), 2, Some("same-id".into()), "read".into(), "success".into(), "kept".into()),
+        MessagePart::toolResult("orphan".into(), 3, None, "read".into(), "error".into(), "orphan text".into()),
+    ])];
+    let original = history.clone();
+    prepare_history(&mut history);
+    validate_history(&history).unwrap();
+    assert!(history[0].parts.iter().all(|part| part.incomplete));
+    assert!(!original[0].parts[0].incomplete);
+    assert_eq!(history[0].parts[3].content, "orphan text");
+    assert_eq!(StructuredToolCallBridge::buildMessagesValueForProvider(&history, true, true), json!([]));
+}

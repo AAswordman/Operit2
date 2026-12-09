@@ -401,6 +401,29 @@ void main() {
     },
   );
 
+  testWidgets('renders tool fragments with no name identity or arguments', (
+    tester,
+  ) async {
+    for (final fragment in ['', '<tool na', '{"text":"中文🌙']) {
+      await tester.pumpWidget(
+        _messagePartApp([
+          MessagePart(
+            partId: 'fragment',
+            sequence: 0,
+            kind: MessagePartKind.toolCall,
+            content: fragment,
+            toolCallId: null,
+            toolName: null,
+            attributes: const {},
+          ),
+        ], nodeGrouper: const NoopMarkdownNodeGrouper()),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.byType(ToolCallRow), findsOneWidget);
+    }
+  });
+
   testWidgets(
     'replays persisted display and typed results without a tool registry',
     (tester) async {

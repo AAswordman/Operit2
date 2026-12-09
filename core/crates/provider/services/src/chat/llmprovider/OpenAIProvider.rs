@@ -1081,15 +1081,16 @@ impl OpenAIProvider {
                 }
                 for data in decoder.push(&bytes)? {
                     let emitted_before = state.chunks.len();
-                    self.process_streaming_line(&format!("data: {data}"), &mut state, on_tool_invocation)?;
+                    let processed = self.process_streaming_line(&format!("data: {data}"), &mut state, on_tool_invocation);
                     if state.hasModelOutput {
                         first_output.mark_output();
                     }
-                    if let Some(error) = state.decodingError.take() { return Err(AiServiceError::RequestFailed(error)); }
                     for event in state.chunks[emitted_before..].iter().cloned() {
                         if let AiResponseEvent::Text { text, .. } = &event { emitter.emit_chunk(text); }
                         output.emit(event);
                     }
+                    processed?;
+                    if let Some(error) = state.decodingError.take() { return Err(AiServiceError::RequestFailed(error)); }
                     // Keep completion accounting available when this stream is interrupted.
                     self.set_estimated_output_tokens(&emitter.received_content);
                     if state.streamEndReceived {
@@ -1191,13 +1192,16 @@ impl OpenAIProvider {
         on_tool_invocation: Option<&Arc<dyn Fn(String) + Send + Sync>>, snapshot: bool,
     ) {
         let call = state.accumulatedToolCalls.entry(index).or_default();
-        if let Some(id) = deltaCall.get("id").and_then(Value::as_str).filter(|id| !id.is_empty()) { id.clone_into(&mut call.id); }
-        let Some(function) = deltaCall.get("function") else { return; };
-        if let Some(name) = function.get("name").and_then(Value::as_str).filter(|name| !name.is_empty()) {
-            name.clone_into(&mut call.name);
+        let mut metadataChanged = false;
+        if let Some(id) = deltaCall.get("id").and_then(Value::as_str).filter(|id| !id.is_empty()) { metadataChanged |= id != call.id; id.clone_into(&mut call.id); }
+        let function = deltaCall.get("function");
+        if let Some(name) = function.and_then(|function| function.get("name")).and_then(Value::as_str).filter(|name| !name.is_empty()) {
+            metadataChanged |= !snapshot || name != call.name;
+            if snapshot { call.name.clear(); }
+            call.name.push_str(name);
             state.hasModelOutput = true;
         }
-        let arguments = function.get("arguments").and_then(Value::as_str);
+        let arguments = function.and_then(|function| function.get("arguments")).and_then(Value::as_str);
         let previousLength = call.arguments.len();
         let replaced = snapshot && arguments.is_some_and(|value| value != call.arguments);
         if let Some(arguments) = arguments {
@@ -1205,15 +1209,14 @@ impl OpenAIProvider {
             if !snapshot || replaced { call.arguments.push_str(arguments); }
             state.hasModelOutput |= !arguments.is_empty();
         }
-        if call.name.is_empty() { return; }
         let partId = format!("native-tool-{index}");
-        if !call.published || replaced {
-            if !call.published {
+        if !call.published || replaced || metadataChanged {
+            if !call.published && !call.name.is_empty() {
                 if let Some(callback) = on_tool_invocation { callback(call.name.clone()); }
             }
             let mut part = operit_model::MessagePart::MessagePart::new(partId, 0, operit_model::MessagePart::MessagePartKind::ToolCall, call.arguments.clone());
-            part.toolCallId = Some(call.id.clone());
-            part.toolName = Some(call.name.clone());
+            part.toolCallId = (!call.id.is_empty()).then(|| call.id.clone());
+            part.toolName = (!call.name.is_empty()).then(|| call.name.clone());
             part.incomplete = true;
             state.chunks.push(AiResponseEvent::Part(part));
             call.published = true;

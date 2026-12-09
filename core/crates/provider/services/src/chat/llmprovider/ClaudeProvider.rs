@@ -118,11 +118,14 @@ impl ClaudeToolBlocks {
     }
 
     /// Routes an argument fragment to its open tool block.
-    fn delta(&mut self, index: Option<u64>, partial_json: &str) -> bool {
+    fn delta(&mut self, index: Option<u64>, partial_json: &str, chunks: &mut Vec<AiResponseEvent>) -> bool {
         let Some(block) = self.open_block(index) else {
             return false;
         };
         block.arguments.push_str(partial_json);
+        if !partial_json.is_empty() {
+            chunks.push(AiResponseEvent::TextDelta { partId: block.partId.clone(), kind: operit_model::MessagePart::MessagePartKind::ToolCall, text: partial_json.into() });
+        }
         !partial_json.is_empty()
     }
 
@@ -984,20 +987,16 @@ impl ClaudeProvider {
                 break;
             };
             for data in decoder.push(&item?)? {
-                let has_output = self.process_streaming_event(
+                let processed = self.process_streaming_event(
                     &data,
                     &mut chunks,
                     &mut accumulated_usage,
                     &mut tool_blocks,
                     &mut is_in_thinking_block,
                     &mut completed,
-                )?;
-                if has_output {
-                    first_output.mark_output();
-                }
-                for chunk in chunks.drain(..) {
-                    output.emit(chunk);
-                }
+                );
+                for chunk in chunks.drain(..) { output.emit(chunk); }
+                if processed? { first_output.mark_output(); }
                 if completed {
                     tool_blocks.finish(&mut chunks)?;
                     for chunk in chunks.drain(..) {
@@ -1081,7 +1080,7 @@ impl ClaudeProvider {
                             .get("name")
                             .and_then(Value::as_str)
                             .unwrap_or("");
-                        if !tool_name.is_empty() {
+                        {
                             has_output =
                                 tool_blocks.start(block_index, content_block.get("id").and_then(Value::as_str).unwrap_or(""), tool_name, content_block.get("input"));
                             if has_output {
@@ -1140,7 +1139,7 @@ impl ClaudeProvider {
                     block["signature"] = Value::String(format!("{previous}{signature}"));
                 } else if self.enable_tool_call && delta_type == "input_json_delta" {
                     if let Some(partial_json) = delta.get("partial_json").and_then(Value::as_str) {
-                        has_output = tool_blocks.delta(block_index, partial_json);
+                        has_output = tool_blocks.delta(block_index, partial_json, chunks);
                     }
                 }
             }
@@ -1181,11 +1180,11 @@ impl ClaudeProvider {
                 }
                 "redacted_thinking" => events.push(super::ProviderResponse::provider_data(MessageProviderData { anthropicRedactedThinking: Some(super::ProviderResponse::decode_metadata(&block.clone())?), ..Default::default() })),
                 "tool_use" if self.enable_tool_call => {
-                    events.push(super::ProviderResponse::native_tool_call(
+                    events.push(super::ProviderResponse::received_tool_call(
                         block.get("id").and_then(Value::as_str).unwrap_or(""),
                         block.get("name").and_then(Value::as_str).unwrap_or(""),
-                        block.get("input").cloned().unwrap_or_else(|| json!({})),
-                    )?);
+                        block.get("input"),
+                    ));
                 }
                 _ => {}
             }

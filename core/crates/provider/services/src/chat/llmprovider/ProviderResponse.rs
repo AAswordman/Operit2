@@ -76,6 +76,54 @@ pub fn validate_history(
     Ok(())
 }
 
+/// Excludes only invalid tool relationships from the provider copy, preserving stored historical records.
+pub fn prepare_history(history: &mut [operit_model::PromptTurn::PromptTurn]) {
+    use operit_model::PromptTurn::PromptTurnKind;
+    let mut calls = HashMap::<String, (usize, usize)>::new();
+    let mut paired = std::collections::HashSet::<((usize, usize), (usize, usize), String)>::new();
+    let mut invalid = std::collections::HashSet::new();
+    let mut seen = std::collections::HashSet::new();
+    for turnIndex in 0..history.len() {
+        if history[turnIndex].parts.is_empty() && matches!(history[turnIndex].kind, PromptTurnKind::TOOL_CALL | PromptTurnKind::TOOL_RESULT) {
+            history[turnIndex].kind = PromptTurnKind::ASSISTANT;
+        }
+        if matches!(history[turnIndex].kind, PromptTurnKind::USER | PromptTurnKind::SYSTEM) {
+            invalid.extend(calls.drain().map(|(_, index)| index));
+        }
+        for partIndex in 0..history[turnIndex].parts.len() {
+            let part = &history[turnIndex].parts[partIndex];
+            let index = (turnIndex, partIndex);
+            match part.kind {
+                MessagePartKind::ToolCall => {
+                    if part.incomplete || part.arguments.is_none() || part.toolName.as_ref().is_none_or(|name| name.trim().is_empty()) {
+                        invalid.insert(index);
+                        continue;
+                    }
+                    if let Some(id) = part.toolCallId.as_ref().filter(|id| !id.is_empty()) {
+                        if !seen.insert(id.clone()) {
+                            invalid.insert(index);
+                            if let Some(previous) = calls.remove(id) { invalid.insert(previous); }
+                            for (call, result, callId) in &paired { if callId == id { invalid.insert(*call); invalid.insert(*result); } }
+                        } else { calls.insert(id.clone(), index); }
+                    } else { invalid.insert(index); }
+                }
+                MessagePartKind::ToolResult => {
+                    if !part.incomplete {
+                        if let Some((id, call)) = part.toolCallId.as_ref().and_then(|id| calls.remove(id).map(|call| (id, call))) {
+                            paired.insert((call, index, id.clone()));
+                            continue;
+                        }
+                    }
+                    invalid.insert(index);
+                }
+                _ => {}
+            }
+        }
+    }
+    invalid.extend(calls.into_values());
+    for (turn, part) in invalid { history[turn].parts[part].incomplete = true; }
+}
+
 /// Namespaces part identities once at the concrete provider boundary so rounds cannot overwrite each other.
 pub fn scope_response(mut source: Box<dyn AiResponseStream>) -> Box<dyn AiResponseStream> {
     let prefix = uuid::Uuid::new_v4().simple().to_string();
@@ -146,6 +194,26 @@ pub fn native_tool_call(
     )))
 }
 
+/// Preserves a received native payload as an unexecutable part when its completed arguments are invalid.
+pub fn received_tool_call(id: &str, name: &str, raw: Option<&Value>) -> AiResponseEvent {
+    let decoded = match raw {
+        Some(Value::String(raw)) => serde_json::from_str(raw).map_err(|error| AiServiceError::RequestFailed(error.to_string())),
+        Some(raw) => Ok(raw.clone()),
+        None => Err(AiServiceError::RequestFailed("Tool arguments are missing".into())),
+    };
+    match decoded.and_then(|arguments| native_tool_call(id, name, arguments)) {
+        Ok(event) => event,
+        Err(_) => {
+            let content = match raw { Some(Value::String(raw)) => raw.clone(), Some(raw) => raw.to_string(), None => String::new() };
+            let mut part = MessagePart::new(format!("invalid-tool-{}", uuid::Uuid::new_v4().simple()), 0, MessagePartKind::ToolCall, content);
+            part.toolCallId = (!id.is_empty()).then(|| id.into());
+            part.toolName = (!name.is_empty()).then(|| name.into());
+            part.incomplete = true;
+            AiResponseEvent::Part(part)
+        }
+    }
+}
+
 /// Preserves protocol-only fields separately from visible model text.
 pub fn provider_data(data: MessageProviderData) -> AiResponseEvent {
     let mut part = MessagePart::markdown(
@@ -173,19 +241,12 @@ pub fn native_tool_calls(calls: &[Value]) -> Result<Vec<AiResponseEvent>, AiServ
                 .get("arguments")
                 .or_else(|| function.get("args"))
                 .or_else(|| function.get("input"));
-            let arguments = match raw {
-                Some(Value::String(text)) => serde_json::from_str(text).map_err(|error| {
-                    AiServiceError::RequestFailed(format!("Invalid tool arguments: {error}"))
-                })?,
-                Some(value) => value.clone(),
-                None => Value::Object(Default::default()),
-            };
             let id = call
                 .get("call_id")
                 .or_else(|| call.get("id"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            native_tool_call(id, name, arguments)
+            Ok(received_tool_call(id, name, raw))
         })
         .collect()
 }
@@ -240,7 +301,7 @@ pub fn normalize_text_protocol(
                     error = result.err();
                 })
                 .await;
-            if error.is_none() && source.terminal_failure().is_none() {
+            if error.is_none() {
                 error = decoder.finish(emit).err();
             }
             if let Some(error) = source.terminal_failure().or(error) {
@@ -276,7 +337,22 @@ impl TextProtocolDecoder {
     /// Converts each received source byte once and publishes changed semantic parts.
     fn push(&mut self, text: &str, emit: &mut dyn FnMut(AiResponseEvent)) -> Result<(), String> {
         self.parser.push(text)?;
-        self.publish(emit)
+        self.publish(emit)?;
+        if let Some(raw) = self.parser.pendingToolSource() {
+            let index = self.parser.parts().len();
+            let accepted = self.textBytes.entry(index).or_default();
+            let partId = format!("{}-part-{index}", self.prefix);
+            if *accepted == 0 {
+                let mut part = MessagePart::new(partId, index as i32, MessagePartKind::ToolCall, raw.into());
+                part.incomplete = true;
+                part.toolCallId = Some(part.partId.clone());
+                emit(AiResponseEvent::Part(part));
+            } else if raw.len() > *accepted {
+                emit(AiResponseEvent::TextDelta { partId, kind: MessagePartKind::ToolCall, text: raw[*accepted..].into() });
+            }
+            *accepted = raw.len();
+        }
+        Ok(())
     }
 
     /// Resolves the final buffered delimiter without accepting incomplete executable calls.
@@ -317,6 +393,7 @@ impl TextProtocolDecoder {
                 }
                 if part.kind == MessagePartKind::ToolCall {
                     part.toolCallId = Some(part.partId.clone());
+                    let validation = (|| -> Result<(), String> {
                     if !part.incomplete {
                         if let Some(schema) = self
                             .tools
@@ -327,7 +404,7 @@ impl TextProtocolDecoder {
                             let arguments = part
                                 .arguments
                                 .as_mut()
-                                .expect("text tool arguments exist");
+                                .ok_or("Text tool arguments are missing")?;
                             for parameter in schema {
                                 if parameter.r#type == "string" {
                                     continue;
@@ -355,6 +432,14 @@ impl TextProtocolDecoder {
                                 }
                             }
                         }
+                    }
+                    Ok(())
+                    })();
+                    if let Err(error) = validation {
+                        part.incomplete = true;
+                        part.content = self.parser.toolSource(&original.partId).ok_or("Invalid text tool source is missing")?.to_string();
+                        emit(AiResponseEvent::Part(part));
+                        return Err(error);
                     }
                 }
                 emit(AiResponseEvent::Part(part));

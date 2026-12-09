@@ -241,27 +241,23 @@ impl MessagePartCodec {
 
     /// Appends one structured tool call as protocol markup.
     fn appendToolCallMarkup(markup: &mut String, part: &MessagePart) {
-        if !part.content.is_empty() {
+        if part.incomplete || !part.content.is_empty() {
             markup.push_str(&part.content);
             return;
         }
+        let (Some(toolName), Some(callId), Ok(parameters)) = (&part.toolName, &part.toolCallId, part.toolParameters()) else {
+            markup.push_str(&part.content);
+            return;
+        };
         markup.push_str("<tool name=\"");
-        markup.push_str(&Self::escapeAttribute(
-            part.toolName
-                .as_deref()
-                .expect("tool-call parts require a tool name"),
-        ));
+        markup.push_str(&Self::escapeAttribute(toolName));
         markup.push_str("\" call_id=\"");
-        markup.push_str(&Self::escapeAttribute(
-            part.toolCallId
-                .as_deref()
-                .expect("tool-call parts require a tool-call id"),
-        ));
+        markup.push_str(&Self::escapeAttribute(callId));
         markup.push_str("\">");
-        for (name, value) in &part.toolParameters() {
+        for (name, value) in &parameters {
             markup.push_str("<param name=\"");
             markup.push_str(&Self::escapeAttribute(name));
-            if part.arguments.as_ref().expect("tool arguments exist").string(name).is_none() {
+            if part.arguments.as_ref().and_then(|arguments| arguments.string(name)).is_none() {
                 markup.push_str("\" type=\"json");
             }
             markup.push_str("\">");
@@ -328,6 +324,7 @@ pub struct AssistantMarkupStreamState {
     parts: Vec<MessagePart>,
     activeThinkingCloseTag: Option<String>,
     preserveUnsupportedTags: bool,
+    toolSources: BTreeMap<String, String>,
 }
 
 impl Default for AssistantMarkupStreamState {
@@ -342,6 +339,7 @@ impl Default for AssistantMarkupStreamState {
             )],
             activeThinkingCloseTag: None,
             preserveUnsupportedTags: false,
+            toolSources: BTreeMap::new(),
         }
     }
 }
@@ -361,6 +359,17 @@ impl AssistantMarkupStreamState {
     /// Returns the canonical parts accumulated from the response stream so far.
     pub fn parts(&self) -> &[MessagePart] {
         &self.parts
+    }
+
+    /// Exposes pending tool bytes for semantic progress without parsing unfinished arguments.
+    pub fn pendingToolSource(&self) -> Option<&str> {
+        let name = ChatMarkupRegex::extract_opening_tag_name(&self.pending)?;
+        ChatMarkupRegex::is_tool_tag_name(Some(&name)).then_some(self.pending.as_str())
+    }
+
+    /// Returns the original completed tool source for validation-error persistence.
+    pub fn toolSource(&self, partId: &str) -> Option<&str> {
+        self.toolSources.get(partId).map(String::as_str)
     }
 
     /// Finalizes semantic parts without requiring interrupted output to close its tags.
@@ -457,9 +466,13 @@ impl AssistantMarkupStreamState {
                     self.pending = self.pending[openEnd..].to_string();
                     continue;
                 }
-                return Err(format!(
-                    "assistant semantic tag cannot be self-closing: {tagName}"
-                ));
+                if normalizedTagName == "tool" {
+                    let sequence = self.parts.len() as i32;
+                    self.parts.push(MessagePartCodec::parseUnfinishedToolCall(MessagePartCodec::partId(sequence), sequence, &openingTag));
+                    self.pending = self.pending[openEnd..].to_string();
+                    continue;
+                }
+                return Err(format!("assistant semantic tag cannot be self-closing: {tagName}"));
             }
             if normalizedTagName == "think" || normalizedTagName == "thinking" {
                 let sequence = self.parts.len() as i32;
@@ -513,7 +526,12 @@ impl AssistantMarkupStreamState {
                 "status" => MessagePartCodec::parseStatus(partId, sequence, &raw),
                 _ => unreachable!("semantic tag classification must match its parser"),
             };
-            let part = parsedPart?;
+            let part = match parsedPart {
+                Ok(part) => part,
+                Err(_) if normalizedTagName == "tool" => MessagePartCodec::parseUnfinishedToolCall(MessagePartCodec::partId(sequence), sequence, &raw),
+                Err(error) => return Err(error),
+            };
+            if part.kind == MessagePartKind::ToolCall { self.toolSources.insert(part.partId.clone(), raw); }
             self.parts.push(part);
             self.pending = self.pending[rawEnd..].to_string();
         }
@@ -760,13 +778,14 @@ mod tests {
         );
     }
 
-    /// Leniency at the import boundary must not change validation of live output.
+    /// Invalid live output remains persistable while round validation blocks execution.
     #[test]
     fn import_does_not_relax_live_assistant_markup_validation() {
         let source = "<tool_NtfY/>";
-        assert!(MessagePartCodec::parseAssistantMarkup(source).is_err());
+        let live = MessagePartCodec::parseAssistantMarkup(source).unwrap();
+        assert!(live.iter().any(|part| part.kind == MessagePartKind::ToolCall && part.incomplete));
         let mut stream = AssistantMarkupStreamState::new();
-        assert!(stream.push(source).is_err());
+        stream.push(source).unwrap();
         let parts = MessagePartCodec::parseAssistantMarkupForHistory(source);
         assert_eq!(MessagePartCodec::assistantMarkup(&parts), source);
     }
@@ -1089,14 +1108,20 @@ mod tests {
         assert_eq!(parts[1].content, "careful");
     }
 
-    /// Completed malformed tool markup still reports invalid fields.
+    /// Malformed calls retain their exact source and cannot commit an executable response round.
     #[test]
-    fn rejects_malformed_completed_tool_markup() {
-        for content in [
+    fn malformed_completed_tool_markup_is_preserved_without_execution() {
+        for source in [
             "Before<tool name=\"search\"><param name=\"various_search</param></tool>After",
             "Before<tool><param name=path>a.txt</param></tool>After",
-            "Before<tool_result name=\"search\">PRIVATE-RESULT</tool_result>",
-        ] { assert!(MessagePartCodec::parseAssistantMarkup(content).is_err(), "{content}"); }
+        ] {
+            let parts = MessagePartCodec::parseAssistantMarkup(source).unwrap();
+            assert_eq!(MessagePartCodec::assistantMarkup(&parts), source);
+            let mut state = crate::AiResponseStream::AiResponseState::default();
+            for part in parts { state.apply(&crate::AiResponseStream::AiResponseEvent::Part(part)).unwrap(); }
+            assert!(state.apply(&crate::AiResponseStream::AiResponseEvent::RoundCommitted).is_err());
+        }
+        assert!(MessagePartCodec::parseAssistantMarkup("<tool_result name=search>PRIVATE-RESULT</tool_result>").is_err());
     }
 
     /// Verifies that visible text excludes internal thinking and tool protocol payloads.

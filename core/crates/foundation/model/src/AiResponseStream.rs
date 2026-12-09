@@ -85,6 +85,10 @@ impl AiResponseState {
                 }
             }
             AiResponseEvent::Part(part) => {
+                let mut accepted = part.clone();
+                if accepted.kind == MessagePartKind::ToolCall && !accepted.isValidatedToolCall() { accepted.incomplete = true; }
+                if accepted.kind == MessagePartKind::ToolResult && accepted.toolCallId.as_ref().is_none_or(|id| id.is_empty()) { accepted.incomplete = true; }
+                let part = &accepted;
                 if let Some(existing) = self
                     .parts
                     .iter_mut()

@@ -137,13 +137,11 @@ fn render_message_part_range(
             MessagePartKind::ToolCall => {
                 let name = match part.toolName.as_deref() {
                     Some(name) => name,
-                    None if part.incomplete => "…",
-                    None => panic!("complete semantic calls require a tool name"),
+                    None => "…",
                 };
-                let params = if part.incomplete {
-                    Vec::new()
-                } else {
-                    part.toolParameters().into_iter().collect()
+                let params = match part.toolParameters() {
+                    Ok(params) if !part.incomplete => params.into_iter().collect(),
+                    _ => vec![("fragment".into(), part.content.clone())],
                 };
                 let result = parts.get(index + 1).filter(|result| {
                     result.kind == MessagePartKind::ToolResult

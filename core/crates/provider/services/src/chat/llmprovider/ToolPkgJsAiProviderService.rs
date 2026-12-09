@@ -49,6 +49,7 @@ struct ToolPkgProviderTokenCounts {
 #[derive(Default)]
 struct ToolPkgToolCallStreamState {
     calls: BTreeMap<i64, ToolPkgToolCallAccumulator>,
+    progress: Vec<AiResponseEvent>,
 }
 
 #[derive(Default)]
@@ -57,6 +58,7 @@ struct ToolPkgToolCallAccumulator {
     name: String,
     arguments: String,
     complete: bool,
+    published: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -275,10 +277,9 @@ impl ToolPkgJsAiProviderService {
                         }
                     }
                     if enable_tool_call {
-                        tool_call_state_for_callback
-                            .lock()
-                            .expect("ToolPkg tool-call mutex poisoned")
-                            .record_intermediate(&decoded, on_tool_invocation.as_ref());
+                        let mut state = tool_call_state_for_callback.lock().expect("ToolPkg tool-call mutex poisoned");
+                        state.record_intermediate(&decoded, on_tool_invocation.as_ref());
+                        for event in state.progress.drain(..) { stream_for_intermediate.emit(event); }
                     }
                 })),
             )
@@ -385,23 +386,21 @@ impl ToolPkgToolCallStreamState {
                 }
             }
         }
-        if let Some(arguments) = function
-            .and_then(|function| function.get("arguments"))
-            .and_then(Value::as_str)
-        {
-            if !arguments.is_empty() {
-                // A completed array entry carries the full arguments. Earlier
-                // intermediate events can carry fragments or cumulative snapshots.
-                if matches!(update, ToolPkgToolCallUpdate::Complete)
-                    || arguments.starts_with(&call.arguments)
-                {
-                    arguments.clone_into(&mut call.arguments);
-                } else {
-                    call.arguments.push_str(arguments);
-                }
-            }
-        } else if let Some(delta) = raw.get("argumentsDelta").and_then(Value::as_str) {
-            call.arguments.push_str(delta);
+        let snapshot = function.and_then(|function| function.get("arguments"));
+        let delta = raw.get("argumentsDelta").and_then(Value::as_str);
+        if let Some(arguments) = snapshot {
+            call.arguments = match arguments { Value::String(arguments) => arguments.clone(), arguments => arguments.to_string() };
+        } else if let Some(delta) = delta { call.arguments.push_str(delta); }
+        let partId = format!("plugin-tool-{index}");
+        if !call.published || snapshot.is_some() {
+            let mut part = operit_model::MessagePart::MessagePart::new(partId, index as i32, operit_model::MessagePart::MessagePartKind::ToolCall, call.arguments.clone());
+            part.toolCallId = Some(call.id.clone());
+            part.toolName = (!call.name.is_empty()).then(|| call.name.clone());
+            part.incomplete = true;
+            self.progress.push(AiResponseEvent::Part(part));
+            call.published = true;
+        } else if let Some(delta) = delta {
+            self.progress.push(AiResponseEvent::TextDelta { partId, kind: operit_model::MessagePart::MessagePartKind::ToolCall, text: delta.into() });
         }
         call.complete |= matches!(
             update,
@@ -409,15 +408,15 @@ impl ToolPkgToolCallStreamState {
         );
     }
 
-    /// Publishes typed calls and rejects incomplete or invalid native argument payloads.
+    /// Publishes valid calls or retains incomplete payloads without parsing them as successful calls.
     fn into_events(self) -> Result<Vec<AiResponseEvent>, AiServiceError> {
         self.calls.into_iter().map(|(index, call)| {
-            if !call.complete { return Err(AiServiceError::RequestFailed("Plugin returned an incomplete tool call".into())); }
-            let arguments = if call.arguments.is_empty() { serde_json::json!({}) } else {
-                serde_json::from_str(&call.arguments).map_err(|error| AiServiceError::RequestFailed(format!("Plugin returned invalid tool arguments: {error}")))?
-            };
-            let mut event = super::ProviderResponse::native_tool_call(&call.id, &call.name, arguments)?;
-            if let AiResponseEvent::Part(part) = &mut event { part.partId = format!("plugin-tool-{index}"); }
+            let raw = Value::String(call.arguments.clone());
+            let mut event = super::ProviderResponse::received_tool_call(&call.id, &call.name, Some(&raw));
+            if let AiResponseEvent::Part(part) = &mut event {
+                part.partId = format!("plugin-tool-{index}");
+                if !call.complete { part.incomplete = true; part.content = call.arguments; }
+            }
             Ok(event)
         }).collect()
     }
@@ -979,6 +978,23 @@ fn nonBlankOr(value: &str, text: &str) -> String {
 #[cfg(test)]
 mod usage_tests {
     use super::*;
+
+    /// Hook cancellation cannot discard argument bytes that were already received.
+    #[test]
+    fn plugin_tool_fragments_are_published_before_hook_completion() {
+        let mut state = ToolPkgToolCallStreamState::default();
+        let raw = "{\"text\":\"中文🌙partial";
+        let mut observed = operit_model::AiResponseStream::AiResponseState::default();
+        for ch in raw.chars() {
+            state.record_intermediate(&serde_json::json!({"toolCall":{"index":0,"name":"write_file","argumentsDelta":ch.to_string()}}), None);
+            for event in state.progress.drain(..) { observed.apply(&event).unwrap(); }
+        }
+        assert_eq!(observed.parts().last().unwrap().content, raw);
+        assert!(observed.parts().last().unwrap().incomplete);
+        for event in state.into_events().unwrap() { observed.apply(&event).unwrap(); }
+        assert_eq!(observed.parts().last().unwrap().content, raw);
+        assert!(observed.apply(&AiResponseEvent::RoundCommitted).is_err());
+    }
 
     /// Streaming usage updates preserve omitted counters and release the mutex before text delivery.
     #[test]

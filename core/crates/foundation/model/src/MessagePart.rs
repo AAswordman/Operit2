@@ -116,16 +116,26 @@ impl MessagePart {
         part
     }
 
+    /// Requires complete typed arguments and identity before a call can enter execution.
+    pub fn isValidatedToolCall(&self) -> bool {
+        self.kind == MessagePartKind::ToolCall && !self.incomplete && self.arguments.is_some()
+            && self.toolCallId.as_ref().is_some_and(|id| !id.is_empty())
+            && self.toolName.as_ref().is_some_and(|name| !name.trim().is_empty())
+    }
+
     /// Projects typed arguments into the string-valued tool execution API.
-    pub fn toolParameters(&self) -> BTreeMap<String, String> {
-        self.arguments.as_ref().expect("validated tool calls require typed arguments").values
+    pub fn toolParameters(&self) -> Result<BTreeMap<String, String>, String> {
+        Ok(self.arguments.as_ref().ok_or("Tool arguments have not been validated")?.values
             .iter().map(|(name, value)| {
                 (name.clone(), match value { ToolArgumentValue::String { text } => text.clone(), value => value.to_provider().to_string() })
-            }).collect()
+            }).collect())
     }
 
     /// Records the actual interrupted lifecycle for complete calls whose execution result was not observed.
     pub fn settleInterruptedCalls(parts: &mut Vec<Self>, reason: &str) {
+        for call in parts.iter_mut().filter(|part| part.kind == MessagePartKind::ToolCall) {
+            if !call.isValidatedToolCall() { call.incomplete = true; }
+        }
         let interrupted: Vec<_> = parts.iter().filter(|part| part.kind == MessagePartKind::ToolCall && !part.incomplete)
             .filter(|call| !parts.iter().any(|result| result.kind == MessagePartKind::ToolResult && result.toolCallId == call.toolCallId))
             .map(|call| Self::toolResult(

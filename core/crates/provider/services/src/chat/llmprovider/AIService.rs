@@ -252,7 +252,8 @@ pub trait AIService: Send + Sync {
     fn uses_text_tool_protocol(&self) -> bool { false }
 
     /// Sends a request and normalizes model-authored tool markup only inside AIService.
-    async fn send_message(&mut self, request: SendMessageRequest) -> Result<Box<dyn AiResponseStream>, AiServiceError> {
+    async fn send_message(&mut self, mut request: SendMessageRequest) -> Result<Box<dyn AiResponseStream>, AiServiceError> {
+        super::ProviderResponse::prepare_history(&mut request.chat_history);
         super::ProviderResponse::validate_history(&request.chat_history)?;
         let text_protocol = self.uses_text_tool_protocol();
         let tools = request.available_tools.clone();

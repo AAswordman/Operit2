@@ -32,7 +32,8 @@ impl StructuredToolCallBridge {
             });
             for original in &turn.parts {
                 let mut part = original.clone();
-                if part.incomplete && matches!(part.kind, MessagePartKind::ToolCall | MessagePartKind::ToolResult) { continue; }
+                if part.kind == MessagePartKind::ToolCall && !part.isValidatedToolCall() { continue; }
+                if part.kind == MessagePartKind::ToolResult && (part.incomplete || part.toolCallId.as_ref().is_none_or(|id| id.is_empty())) { continue; }
                 if native && part.kind == MessagePartKind::ToolCall && !part.incomplete {
                     if let Some(id) = &part.toolCallId { callNames.insert(id.clone(), Self::toolFunction(&part).0); }
                 }

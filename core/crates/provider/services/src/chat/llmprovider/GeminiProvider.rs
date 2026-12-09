@@ -661,11 +661,11 @@ impl GeminiProvider {
         if let Some(parts) = response.pointer("/candidates/0/content/parts").and_then(Value::as_array) {
             for (index, part) in parts.iter().enumerate() {
                 if let Some(call) = part.get("functionCall").filter(|_| self.enable_tool_call) {
-                    let mut event = super::ProviderResponse::native_tool_call(
+                    let mut event = super::ProviderResponse::received_tool_call(
                         call.get("id").and_then(Value::as_str).unwrap_or(""),
                         call.get("name").and_then(Value::as_str).unwrap_or(""),
-                        call.get("args").cloned().unwrap_or_else(|| json!({})),
-                    )?;
+                        call.get("args"),
+                    );
                     if let AiResponseEvent::Part(tool) = &mut event {
                         if let Some(signature) = opt_gemini_thought_signature(part) {
                             tool.providerData.geminiThoughtSignature = Some(signature);
