@@ -2,9 +2,8 @@
 
 #[cfg(feature = "javascript")]
 mod javascript_engine;
-#[cfg(feature = "javascript")]
 mod javascript_interrupt;
-#[cfg(feature = "javascript")]
+pub use javascript_interrupt::JavaScriptInterrupt;
 mod javascript_runtime;
 #[cfg(feature = "javascript")]
 mod javascript_values;
@@ -15,7 +14,8 @@ mod task_poll_monitor;
 mod terminal_command;
 
 #[cfg(feature = "javascript")]
-pub use javascript_runtime::NativeHostJavaScriptRuntimeHost;
+pub use javascript_runtime::JavaScriptRuntimeHost as NativeHostJavaScriptRuntimeHost;
+pub use javascript_runtime::{HostJavaScriptRuntimeFactory, JavaScriptRuntimeHost};
 pub use runtime_event_scheduler::NativeHostRuntimeEventSchedulerHost;
 pub use runtime_task_scheduler::NativeHostRuntimeTaskSchedulerHost;
 pub use terminal_command::{runTerminalCommandSynchronously, waitForTerminalPrompt};

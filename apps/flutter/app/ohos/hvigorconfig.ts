@@ -29,7 +29,7 @@ interface FlutterPluginsDependencies {
   }
 }
 
-const STAGED_OHOS_PLUGINS_DIR = '.flutter_ohos_plugins'
+const STAGED_OHOS_PLUGINS_DIR = '.flutter_ohos_plugins_staging'
 
 /** Returns a POSIX-style path for Hvigor module descriptors. */
 function toHvigorPath(value: string): string {

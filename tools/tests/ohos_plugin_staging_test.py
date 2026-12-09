@@ -55,7 +55,7 @@ class OhosPluginStagingTests(unittest.TestCase):
                 patch.object(build, 'OHOS_ENTRY_PACKAGE', entry),
             ):
                 names = build.stage_ohos_flutter_plugins()
-                build.write_ohos_package_dependencies(names)
+                build.write_ohos_package_dependencies(names, 'release')
             self.assertEqual(names, ['video_backend'])
             config = json.loads(root_package.read_text(encoding='utf-8'))
             module = project / config['dependencies']['video_backend'].removeprefix('file:')

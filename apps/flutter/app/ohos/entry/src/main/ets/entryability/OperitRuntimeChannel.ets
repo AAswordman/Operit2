@@ -5,7 +5,6 @@ import wantAgent from '@ohos.app.ability.wantAgent';
 import abilityAccessCtrl, { Permissions } from '@ohos.abilityAccessCtrl';
 import wantConstant from '@ohos.ability.wantConstant';
 import bundle from '@ohos.bundle';
-import bundleState from '@ohos.bundleState';
 import settings from '@ohos.settings';
 import bluetoothManager from '@ohos.bluetoothManager';
 import batteryInfo from '@ohos.batteryInfo';
@@ -126,6 +125,7 @@ interface JsonPayload {
   readCharacteristicUuid?: string;
   success?: boolean;
   operationType?: string;
+  installState?: string;
   details?: string;
   includesSystemApps?: boolean;
   packages?: Array<string>;
@@ -1386,38 +1386,7 @@ export class OperitRuntimeChannel {
     if (sinceHours <= 0 || limit <= 0) {
       throw new Error('since_hours and limit must be greater than 0');
     }
-    const endTime = Date.now();
-    const startTime = endTime - sinceHours * 60 * 60 * 1000;
-    // Aggregate foreground milliseconds, never event counts. This system API
-    // requires BUNDLE_ACTIVE_INFO; ordinary applications receive the OS error.
-    const stats = await bundleState.queryBundleStateInfos(startTime, endTime);
-    const applications = await bundle.getAllApplicationInfo(0) as Array<OhosApplicationInfo>;
-    const entries: Array<JsonPayload> = [];
-    Object.keys(stats).forEach((key: string) => {
-      const stat = stats[key];
-      const name = stat.bundleName ?? key;
-      if (packageName.length > 0 && name !== packageName) { return; }
-      const app = applications.find((entry: OhosApplicationInfo) => entry.name === name);
-      if (app === undefined || (!includeSystemApps && app.systemApp)) { return; }
-      entries.push({
-        packageName: name,
-        appName: name,
-        totalForegroundTimeMs: stat.abilityInFgTotalTime ?? 0,
-        lastTimeUsed: stat.abilityPrevAccessTime ?? 0,
-        isSystemApp: app.systemApp ?? false
-      });
-    });
-    entries.sort((left: JsonPayload, right: JsonPayload) =>
-      Number(right['totalForegroundTimeMs']) - Number(left['totalForegroundTimeMs']));
-    return {
-      startTime: startTime,
-      endTime: endTime,
-      sinceHours: sinceHours,
-      requestedPackageName: packageName.length === 0 ? null : packageName,
-      includesSystemApps: includeSystemApps,
-      totalEntries: entries.length,
-      entries: entries.slice(0, limit)
-    };
+    throw new Error('OpenHarmony SDK does not expose an application usage statistics API to this application');
   }
 
   /// Reads the current OpenHarmony device location.

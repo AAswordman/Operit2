@@ -20,7 +20,7 @@ def configuration_key(configuration):
     return hashlib.sha256(encoded).hexdigest()
 
 
-def install_prebuilt(directory, configuration, validate, index_path=INDEX_PATH):
+def install_prebuilt(directory, configuration, validate, index_path=INDEX_PATH, artifacts=ARTIFACTS):
     """Download, authenticate and validate a bundle before replacing cached artifacts."""
     index = json.loads(index_path.read_text(encoding="utf-8"))
     entry = index["artifacts"].get(configuration_key(configuration))
@@ -61,8 +61,9 @@ def install_prebuilt(directory, configuration, validate, index_path=INDEX_PATH):
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 with bundle.extractfile(member) as source, destination.open("wb") as output:
                     shutil.copyfileobj(source, output, 1024 * 1024)
-        if not set(ARTIFACTS).issubset(seen) or not validate(payload, configuration):
+        if not set(artifacts).issubset(seen) or not validate(payload, configuration):
             raise RuntimeError("V8 prebuilt library, bindings or GN configuration failed verification")
         directory.mkdir(parents=True, exist_ok=True)
-        for name in ARTIFACTS:
+        for name in artifacts:
+            (directory / name).parent.mkdir(parents=True, exist_ok=True)
             (payload / name).replace(directory / name)

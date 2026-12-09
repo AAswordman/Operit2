@@ -137,7 +137,7 @@ export class WebViewDownloads implements MethodCallHandler {
 
   /** Emits byte counts and file metadata from the same original engine operation. */
   private publish(id: string, record: DownloadRecord, state: string, error: string = ''): void {
-    const event = new Map<string, ESObject>()
+    const event: Map<string, ESObject> = new Map<string, ESObject>()
       .set('identifier', record.identifier).set('id', id)
       .set('url', record.item.getUrl()).set('fileName', record.name)
       .set('state', state).set('receivedBytes', record.item.getReceivedBytes())

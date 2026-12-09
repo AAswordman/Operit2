@@ -5,6 +5,7 @@
 **/build
 /.hvigor
 /.flutter_ohos_plugins
+/.flutter_ohos_plugins_staging
 .cxx
 /.clangd
 /.clang-format

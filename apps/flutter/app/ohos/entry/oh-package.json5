@@ -9,14 +9,15 @@
     "@ohos/flutter_ohos": "file:../har/flutter_embedding_release.har",
     "flutter_native_arm64_v8a": "file:../har/arm64_v8a_release.har",
     "flutter_native_x86_64": "file:../har/x86_64_release.har",
-    "file_selector_ohos": "file:../.flutter_ohos_plugins/file_selector_ohos/ohos",
-    "fvp": "file:../.flutter_ohos_plugins/fvp/ohos",
-    "image_picker_ohos": "file:../.flutter_ohos_plugins/image_picker_ohos/ohos",
-    "integration_test": "file:../.flutter_ohos_plugins/integration_test/ohos",
-    "operit_keep_alive": "file:../.flutter_ohos_plugins/operit_keep_alive/ohos",
-    "path_provider_ohos": "file:../.flutter_ohos_plugins/path_provider_ohos/ohos",
-    "record_ohos": "file:../.flutter_ohos_plugins/record_ohos/ohos",
-    "url_launcher_ohos": "file:../.flutter_ohos_plugins/url_launcher_ohos/ohos",
-    "webview_all_ohos": "file:../.flutter_ohos_plugins/webview_all_ohos/ohos"
+    "file_selector_ohos": "file:../.flutter_ohos_plugins_staging/file_selector_ohos/ohos",
+    "fvp": "file:../.flutter_ohos_plugins_staging/fvp/ohos",
+    "image_picker_ohos": "file:../.flutter_ohos_plugins_staging/image_picker_ohos/ohos",
+    "integration_test": "file:../.flutter_ohos_plugins_staging/integration_test/ohos",
+    "operit_keep_alive": "file:../.flutter_ohos_plugins_staging/operit_keep_alive/ohos",
+    "operit_system_fonts": "file:../.flutter_ohos_plugins_staging/operit_system_fonts/ohos",
+    "path_provider_ohos": "file:../.flutter_ohos_plugins_staging/path_provider_ohos/ohos",
+    "record_ohos": "file:../.flutter_ohos_plugins_staging/record_ohos/ohos",
+    "url_launcher_ohos": "file:../.flutter_ohos_plugins_staging/url_launcher_ohos/ohos",
+    "webview_all_ohos": "file:../.flutter_ohos_plugins_staging/webview_all_ohos/ohos"
   }
 }

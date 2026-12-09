@@ -915,6 +915,61 @@ The signed build output is copied to:
 tools/release/dist/operit2-app-ohos-arm64-<release-version>.hap
 ```
 
+### Huawei developer-center upload
+
+The registered HarmonyOS application uses `app.operit.hm` (APP ID
+`6917623922565826197`). The developer center requires an `.app` bundle for
+invitation testing and store submission. Use a Huawei-issued release certificate
+and release Profile for this bundle name; the locally issued OpenHarmony
+Profile above is for OpenHarmony distribution.
+
+Keep the Huawei signing properties outside git. They take the same
+`OHOS_APP_STORE_FILE`, `OHOS_APP_STORE_PASSWORD`, `OHOS_APP_KEY_ALIAS`,
+`OHOS_APP_KEY_PASSWORD`, and `OHOS_APP_CERT_FILE` properties as developer
+signing, plus `OHOS_PROFILE_FILE` pointing to the Huawei release `.p7b`.
+Relative file paths resolve against the properties file.
+
+```powershell
+.\.venv\Scripts\python.exe tools\build_scripts\build_flutter_ohos.py --enforce-lockfile --release-signing-properties tools\release\secrets\harmonyos-signing\harmonyos-signing.properties --app-output tools\release\dist\operit2-harmonyos-upload.app
+```
+
+This builds the release HAP, includes the terminal packages, signs the HAP with
+the supplied Huawei Profile, and packages it with its generated `pack.info`
+using the SDK's `app_packing_tool.jar`. Upload the `.app` to the application's
+software-package manager or test-version form.
+
+The OHOS JavaScript Host uses OpenHarmony's `chromium_v8` behind its own C ABI.
+Application builds use the matching prebuilt indexed in `v8_prebuilts.json`,
+from `AAswordman/OperitNativePrebuilts`. The downloader checks the configuration,
+compressed size, SHA-256 and both static archives before exposing them to Cargo.
+An unpublished configuration stops the build explicitly.
+
+Maintainers can compile an updated engine with:
+
+```sh
+python tools/build_scripts/prepare_ohos_v8.py --target arm64 --from-source
+```
+
+Source builds use a Linux host with Python, Git, Ninja and the OHOS native SDK
+5.1.0.107. On Linux, set `OHOS_NATIVE_HOME` to its `native` directory. On Windows,
+set `OPERIT_OHOS_V8_WSL` to the build distribution and
+`OPERIT_OHOS_V8_LINUX_SDK` to that SDK's Linux path. A single installed Linux
+distribution is selected automatically. The source builder downloads the pinned
+V8, GN, Clang and engine dependencies into the per-user `Operit/ohos-v8` cache
+outside the repository. It compiles V8 and the C ABI with the same C++ standard
+library and embeds the startup snapshot. JIT, WebAssembly and JITFort are enabled;
+the app's JITFort capability must still be verified on a HarmonyOS device.
+
+Package a verified source build and its upstream notices with
+`package_v8_prebuilt.py`, upload the immutable archive and checksum to the
+prebuilt repository, and add its generated index entry to `v8_prebuilts.json`.
+`OPERIT_OHOS_V8_BUILD` names the prepared build directory for direct Cargo use;
+the application build script sets it automatically.
+
+No V8 submodule or V8 source copy is kept under `core/thirdparty`.
+`core/thirdparty/webrtc-util` remains the sole vendored dependency because its
+Unix manifest needs the OHOS-compatible `nix` version and feature selection.
+
 If the Flutter command reports `Can't load Kernel binary`, clear stale FVM or
 Flutter snapshot state for this app, run `fvm install --skip-pub-get` from
 `apps/flutter/app`, and run the OpenHarmony build script again from the

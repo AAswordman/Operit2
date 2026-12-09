@@ -4,7 +4,6 @@ use operit_host_api::{
     HostJavaScriptInterruptSubscription, HostResult, HostRuntimeTaskSchedulerHost,
 };
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
 
 #[derive(Default)]
 struct Execution {
@@ -13,8 +12,9 @@ struct Execution {
     subscriptions: Vec<HostJavaScriptInterruptSubscription>,
 }
 
-pub(super) struct JavaScriptInterrupt {
-    isolate: v8::IsolateHandle,
+pub struct JavaScriptInterrupt {
+    terminate: Arc<dyn Fn() + Send + Sync>,
+    resume: Arc<dyn Fn() + Send + Sync>,
     active: Arc<Mutex<usize>>,
     execution: Mutex<Execution>,
     changed: tokio::sync::watch::Sender<Option<u128>>,
@@ -23,10 +23,13 @@ pub(super) struct JavaScriptInterrupt {
 }
 
 impl JavaScriptInterrupt {
-    pub(super) fn new(isolate: v8::IsolateHandle, active: Arc<Mutex<usize>>) -> HostResult<Arc<Self>> {
+    /// Connects event-driven cancellation to the platform engine's thread-safe interrupt calls.
+    pub fn new(terminate: Arc<dyn Fn() + Send + Sync>, resume: Arc<dyn Fn() + Send + Sync>,
+        active: Arc<Mutex<usize>>) -> HostResult<Arc<Self>> {
         let (changed, updates) = tokio::sync::watch::channel(None);
         let interrupt = Arc::new_cyclic(|owner| Self {
-            isolate,
+            terminate,
+            resume,
             active,
             execution: Mutex::new(Execution::default()),
             changed,
@@ -47,22 +50,25 @@ impl JavaScriptInterrupt {
         let execution = self.execution.lock().expect("V8 execution scope poisoned");
         let active = self.active.lock().expect("V8 worker ownership poisoned");
         if execution.generation == generation && *active == self.owner.as_ptr() as usize {
-            self.isolate.terminate_execution();
+            (self.terminate)();
         }
     }
 
-    pub(super) fn enter(&self) -> ExecutionEntry<'_> {
+    /// Marks this realm as the worker owner until its execution guard is dropped.
+    pub fn enter(&self) -> ExecutionEntry<'_> {
         *self.active.lock().expect("V8 worker ownership poisoned") = self.owner.as_ptr() as usize;
         let tokens = self.execution.lock().expect("V8 execution scope poisoned").tokens.clone();
         self.replace(tokens);
         ExecutionEntry(self)
     }
 
-    pub(super) fn capture_panic(&self, panic: Box<dyn std::any::Any + Send>) {
+    /// Defers unwinding until the native engine callback has returned.
+    pub fn capture_panic(&self, panic: Box<dyn std::any::Any + Send>) {
         *self.panic.lock().expect("V8 panic state mutex poisoned") = Some(panic);
     }
 
-    pub(super) fn take_panic(&self) -> Option<Box<dyn std::any::Any + Send>> {
+    /// Returns a panic captured at the native engine boundary.
+    pub fn take_panic(&self) -> Option<Box<dyn std::any::Any + Send>> {
         self.panic
             .lock()
             .expect("V8 panic state mutex poisoned")
@@ -70,13 +76,13 @@ impl JavaScriptInterrupt {
     }
 }
 
-pub(super) struct ExecutionEntry<'a>(&'a JavaScriptInterrupt);
+pub struct ExecutionEntry<'a>(&'a JavaScriptInterrupt);
 
 impl Drop for ExecutionEntry<'_> {
     fn drop(&mut self) {
         let mut active = self.0.active.lock().expect("V8 worker ownership poisoned");
         *active = 0;
-        self.0.isolate.cancel_terminate_execution();
+        (self.0.resume)();
     }
 }
 
@@ -87,7 +93,7 @@ impl HostJavaScriptInterruptController for JavaScriptInterrupt {
             execution.generation += 1;
             execution.tokens = tokens.clone();
             let active = self.active.lock().expect("V8 worker ownership poisoned");
-            if *active == self.owner.as_ptr() as usize { self.isolate.cancel_terminate_execution(); }
+            if *active == self.owner.as_ptr() as usize { (self.resume)(); }
             (
                 execution.generation,
                 std::mem::take(&mut execution.subscriptions),
@@ -153,7 +159,7 @@ async fn deadlines(
                     deadline.saturating_sub(operit_host_api::TimeUtils::currentTimeMillisU128());
                 tokio::select! {
                     update = updates.changed() => if update.is_err() { return; },
-                    _ = tokio::time::sleep(Duration::from_millis(remaining.min(u128::from(u64::MAX)) as u64)) => {
+                    _ = crate::NativeHostRuntimeTaskSchedulerHost::new().waitForHostRuntimeDelay(remaining.min(u128::from(u64::MAX)) as u64) => {
                         let Some(interrupt) = owner.upgrade() else { return; };
                         let tokens = interrupt.execution.lock().expect("V8 execution scope poisoned").tokens.clone();
                         drop(interrupt);

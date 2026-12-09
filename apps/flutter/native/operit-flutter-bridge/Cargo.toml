@@ -8,6 +8,10 @@ publish = false
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[patch.crates-io]
+# Restrict WebRTC interface discovery to Unix APIs supported by OpenHarmony.
+webrtc-util = { path = "../../../../core/thirdparty/webrtc-util" }
+
 [features]
 android-module-app = []
 desktop-cli = ["dep:operit-cli"]
