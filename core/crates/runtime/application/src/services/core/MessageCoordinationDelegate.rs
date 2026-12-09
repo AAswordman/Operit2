@@ -790,7 +790,7 @@ impl MessageCoordinationDelegate {
             &turnOptions,
             !isContinuation && !isAutoContinuation && !isResume,
             isBackgroundSend,
-        )?;
+        ).await?;
         let runtimeChatHistory = match chatHistoryOverride {
             Some(history) => history,
             None => self
@@ -862,7 +862,7 @@ impl MessageCoordinationDelegate {
 
     /// Starts snapshot compaction without delaying dispatch and retains the tool-round token guard.
     #[allow(clippy::too_many_arguments)]
-    fn prepareSummaryForSend(
+    async fn prepareSummaryForSend(
         &mut self,
         enhancedAiService: &EnhancedAIService,
         configuration: &ChatConfigurationResult,
