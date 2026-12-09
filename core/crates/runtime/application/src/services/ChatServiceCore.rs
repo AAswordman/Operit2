@@ -585,13 +585,15 @@ impl ChatServiceCore {
     }
 
     /// Initializes shared history synchronously before capturing an independent operation.
+    /// Only successful initialization is retained; a failed attempt must stay retryable so a
+    /// transient storage error cannot disable every chat entry point until the process restarts.
     fn initializeChatHistory(&mut self) -> Result<(), String> {
         if let Some(result) = &self.chatConfigurationInitialization {
             return result.clone();
         }
         let result = self.chatHistoryDelegate.initialize();
-        self.chatConfigurationInitialization = Some(result.clone());
         if result.is_ok() {
+            self.chatConfigurationInitialization = Some(result.clone());
             self.initialized = true;
             self.syncTokenStatisticsForCurrentChat();
         }
