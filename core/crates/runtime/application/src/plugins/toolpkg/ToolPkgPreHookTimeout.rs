@@ -1,8 +1,35 @@
+use std::collections::HashMap;
+
 use crate::data::preferences::ApiPreferences::ApiPreferences;
 use operit_host_api::TimeUtils::currentTimeMillis;
 use operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager;
 
-/// Tracks the single total deadline shared by one ToolPkg pre-hook dispatch chain.
+/// Tracks independent deadlines for each plugin in one pre-hook dispatch chain.
+pub struct ToolPkgPreHookBudgets {
+    timeoutSeconds: i32,
+    budgets: HashMap<String, ToolPkgPreHookTimeout>,
+}
+
+impl ToolPkgPreHookBudgets {
+    /// Creates an empty per-plugin budget set with a bounded configured duration.
+    #[allow(non_snake_case)]
+    pub fn fromSeconds(timeoutSeconds: i32) -> Self {
+        Self {
+            timeoutSeconds: timeoutSeconds.clamp(1, 60),
+            budgets: HashMap::new(),
+        }
+    }
+
+    /// Starts a plugin's budget on first use and reuses it for its remaining hooks.
+    #[allow(non_snake_case)]
+    pub(crate) fn forPackage(&mut self, packageName: &str) -> &ToolPkgPreHookTimeout {
+        self.budgets
+            .entry(packageName.to_string())
+            .or_insert_with(|| ToolPkgPreHookTimeout::fromSeconds(self.timeoutSeconds))
+    }
+}
+
+/// Tracks one plugin's deadline shared by its hooks in a pre-hook dispatch chain.
 pub struct ToolPkgPreHookTimeout {
     deadlineMillis: i64,
 }
@@ -24,7 +51,7 @@ impl ToolPkgPreHookTimeout {
         }
     }
 
-    /// Reports whether a hook stage runs under the shared before-hook deadline policy.
+    /// Reports whether this plugin's budget applies to a pre-action hook stage.
     fn stageCreatesDeadline(stage: &str) -> bool {
         matches!(
             stage,
@@ -45,7 +72,8 @@ impl ToolPkgPreHookTimeout {
     /// Creates a deadline only for explicitly declared pre-action hook stages.
     pub fn forStage(stage: &str, manager: &RuntimePackageManager) -> Result<Option<Self>, String> {
         if Self::stageCreatesDeadline(stage) {
-            Self::fromPreferences(manager).map(Some)
+            let budget = ToolPkgPreHookTimeout::fromPreferences(manager)?;
+            Ok(Some(budget))
         } else {
             Ok(None)
         }
@@ -105,7 +133,7 @@ impl ToolPkgPreHookTimeout {
         }
     }
 
-    /// Returns the timeout milliseconds derived from the remaining shared deadline.
+    /// Returns the timeout milliseconds remaining for this plugin.
     #[allow(non_snake_case)]
     pub fn remainingTimeoutMillis(&self) -> Option<u64> {
         let remainingMillis = self.deadlineMillis - currentTimeMillis();
@@ -117,7 +145,7 @@ impl ToolPkgPreHookTimeout {
         Some(millis)
     }
 
-    /// Reports an exhausted before-hook chain before declining to start another handler.
+    /// Reports an exhausted plugin budget before declining to start another handler.
     #[allow(non_snake_case)]
     pub fn remainingForHook(
         &self,
@@ -130,7 +158,7 @@ impl ToolPkgPreHookTimeout {
             .ok_or_else(|| manager.reportToolPkgHookTimeout(packageName, hookId, event))
     }
 
-    /// Reports whether the shared pre-hook deadline has elapsed.
+    /// Reports whether this plugin's pre-hook deadline has elapsed.
     #[allow(non_snake_case)]
     pub fn hasExpired(&self) -> bool {
         currentTimeMillis() >= self.deadlineMillis
@@ -142,7 +170,7 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
-    use super::ToolPkgPreHookTimeout;
+    use super::{ToolPkgPreHookBudgets, ToolPkgPreHookTimeout};
 
     /// Keeps after-event notifications and custom notification stages outside the before-hook deadline policy.
     #[test]
@@ -162,7 +190,30 @@ mod tests {
         }
     }
 
-    /// Verifies a shared deadline cannot be renewed between hook invocations.
+    /// Verifies separate plugins get independent budgets and each plugin reuses its budget.
+    #[test]
+    fn budgets_are_independent_per_package() {
+        let mut budgets = ToolPkgPreHookBudgets::fromSeconds(1);
+        let firstDeadline = budgets.forPackage("first").deadlineMillis;
+        thread::sleep(Duration::from_millis(20));
+        let secondDeadline = budgets.forPackage("second").deadlineMillis;
+        let firstAgain = budgets.forPackage("first").deadlineMillis;
+
+        assert_eq!(firstAgain, firstDeadline);
+        assert!(secondDeadline > firstDeadline);
+        assert!(budgets.forPackage("second").remainingTimeoutMillis().is_some());
+    }
+
+    /// Verifies the configured duration is clamped before creating each package budget.
+    #[test]
+    fn per_package_timeout_is_clamped() {
+        let mut budgets = ToolPkgPreHookBudgets::fromSeconds(0);
+        let timeout = budgets.forPackage("plugin").remainingTimeoutMillis().unwrap();
+        assert!(timeout <= 1000);
+        assert!(timeout > 0);
+    }
+
+    /// Verifies a plugin cannot renew its budget between hook invocations.
     #[test]
     fn shared_deadline_expires_for_all_remaining_hooks() {
         let budget = ToolPkgPreHookTimeout::fromSeconds(1);
