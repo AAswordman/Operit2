@@ -137,6 +137,102 @@ fn journal_scalar(fixture: &Fixture, sql: &str) -> i64 {
         .query(sql, vec![]).unwrap()[0].valueAt(0).unwrap().asI64().unwrap()
 }
 
+/// Reads one text column from the production database.
+fn journal_text(fixture: &Fixture, sql: &str) -> String {
+    fixture.host.openTransactionDatabase(&format!("{ROOT}/transactions.sqlite")).unwrap()
+        .query(sql, vec![]).unwrap()[0].valueAt(0).unwrap().asString().unwrap()
+}
+
+/// Simulates a fingerprint written by a build that serialized the payload with a
+/// different object key order: same content, different bytes.
+fn fabricate_fingerprint_drift(fixture: &Fixture, id: &str) {
+    fixture.host.openTransactionDatabase(&format!("{ROOT}/transactions.sqlite")).unwrap()
+        .execute("UPDATE originals SET fingerprint='fabricated-dialect-fingerprint' WHERE id=?1",
+            vec![SqliteValue::Text(id.to_string())]).unwrap();
+}
+
+/// Cross-build redeliveries serialize equal payloads with different object key orders
+/// (serialization dialect). A redelivery that is logically equal must heal the stored
+/// row instead of wedging every later exchange with "Conflicting immutable operation".
+#[test]
+fn logically_equal_redelivery_heals_a_completed_row_across_fingerprint_drift() {
+    let fixture = Fixture::new();
+    let journal = fixture.journal();
+    let op = operation("peer", 1);
+    journal.receiveOperations(&[op.clone()]).unwrap();
+    journal.completeOperations(&[op.clone()]).unwrap();
+    fabricate_fingerprint_drift(&fixture, &op.opId);
+    journal.receiveOperations(&[op.clone()]).unwrap();
+    let fingerprint = journal_text(&fixture, "SELECT fingerprint FROM originals WHERE id='peer:1'");
+    assert_ne!(fingerprint, "fabricated-dialect-fingerprint");
+    assert_eq!(journal_scalar(&fixture, "SELECT pending FROM originals WHERE id='peer:1'"), 0);
+    assert_eq!(journal.pendingOperations().unwrap(), Vec::<SyncOperation>::new());
+    // The healed row is stable: an immediate repeat no longer needs the tolerance path.
+    journal.receiveOperations(&[op]).unwrap();
+}
+
+/// The same drift on a pending row must not block application: completion recomputes
+/// the fingerprint from the delivered payload and accepts the logically equal drift.
+#[test]
+fn logically_equal_pending_row_completes_across_fingerprint_drift() {
+    let fixture = Fixture::new();
+    let journal = fixture.journal();
+    let op = operation("peer", 2);
+    journal.receiveOperations(&[op.clone()]).unwrap();
+    fabricate_fingerprint_drift(&fixture, &op.opId);
+    journal.completeOperations(&[op]).unwrap();
+    assert!(journal.pendingOperations().unwrap().is_empty());
+}
+
+/// Tolerance covers serialization differences only. A payload that actually changed
+/// keeps failing receipt and application exactly as before.
+#[test]
+fn fingerprint_tolerance_never_accepts_changed_payloads() {
+    let fixture = Fixture::new();
+    let journal = fixture.journal();
+    let op = operation("peer", 3);
+    journal.receiveOperations(&[op.clone()]).unwrap();
+    fabricate_fingerprint_drift(&fixture, &op.opId);
+    let mut tampered = op.clone();
+    tampered.payload = json!({"value":"replaced content"});
+    assert!(journal.receiveOperations(&[tampered.clone()]).is_err());
+    assert!(journal.completeOperations(&[tampered]).is_err());
+    // The stored row is untouched by the rejected attempts.
+    assert_eq!(journal_scalar(&fixture, "SELECT pending FROM originals WHERE id='peer:3'"), 1);
+    assert_eq!(journal.pendingOperations().unwrap(), vec![op]);
+}
+
+/// Regression for the 2026-12-09 fleet incident: one delivery serialized
+/// `{"command":{...},"commandId":...}` and its redelivery arrived as
+/// `{"commandId":...,"command":{...}}`. Under order-preserving builds those bytes
+/// differ; under ordered-map builds they collapse to the same value. Either way the
+/// redelivery must be accepted and the row must converge.
+#[test]
+fn incident_regression_same_command_in_two_key_orders_is_accepted() {
+    let fixture = Fixture::new();
+    let journal = fixture.journal();
+    let first_delivery: SyncOperation = serde_json::from_str(r#"{
+        "opId":"peer:4","originDeviceId":"peer","sequence":4,"domain":"network_control",
+        "entityType":"command","entityId":"control-review-example","operation":"apply",
+        "semantics":"transaction",
+        "payload":{"commandId":"control-review-example","spaceId":"space-example",
+            "issuerNodeId":"peer","command":{"admit_space":{"sourceSpaceId":"space-old",
+            "identities":{"device-a":"user"}}}},
+        "createdAt":100,"schemaVersion":1}"#).unwrap();
+    let redelivery: SyncOperation = serde_json::from_str(r#"{
+        "opId":"peer:4","originDeviceId":"peer","sequence":4,"domain":"network_control",
+        "entityType":"command","entityId":"control-review-example","operation":"apply",
+        "semantics":"transaction",
+        "payload":{"command":{"admit_space":{"identities":{"device-a":"user"},
+            "sourceSpaceId":"space-old"}},"commandId":"control-review-example",
+            "issuerNodeId":"peer","spaceId":"space-example"},
+        "createdAt":100,"schemaVersion":1}"#).unwrap();
+    journal.receiveOperations(&[first_delivery]).unwrap();
+    fabricate_fingerprint_drift(&fixture, "peer:4");
+    journal.receiveOperations(&[redelivery]).unwrap();
+    assert_ne!(journal_text(&fixture, "SELECT fingerprint FROM originals WHERE id='peer:4'"), "fabricated-dialect-fingerprint");
+}
+
 /// Existing installations release obsolete commit IDs while retaining sparse pending receipts.
 #[test]
 fn disk_upgrade_reclaims_unused_commit_history_and_preserves_pending() {

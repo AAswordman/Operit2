@@ -1593,7 +1593,7 @@ fn encryptedPreferenceSyncOperation(operation: &SyncOperation) -> bool {
 
 /// Reports whether one stored operation payload is an encrypted sync envelope.
 #[allow(non_snake_case)]
-fn storedEncryptedSyncPayload(payload: &Value) -> bool {
+pub(crate) fn storedEncryptedSyncPayload(payload: &Value) -> bool {
     payload.get("format").and_then(Value::as_str) == Some(ENCRYPTED_SYNC_PAYLOAD_FORMAT)
 }
 

@@ -38,7 +38,64 @@ pub(crate) fn operation_digest(operation:&crate::SyncOperationStore::SyncOperati
     if let Some(reference)=crate::SyncBlobIo::transaction_reference(operation)? {
         return Ok(reference.contentHash);
     }
-    digest(operation)
+    serialized_digest(&canonical_view(operation)).map(|(hash, _)| hash)
+}
+
+/// One-shot probe: does this build's `serde_json::Map` preserve insertion order?
+/// Builds that unify `serde_json/preserve_order` serialize parsed payloads in wire
+/// order; default builds normalize to alphabetical order. Fingerprints and stored
+/// bytes must not depend on that build detail, so payloads are canonicalized to
+/// alphabetical key order before hashing whenever the probe detects an
+/// order-preserving build. Ordered-map builds take a zero-cost borrowed path.
+pub(crate) fn payloadKeyOrderIsCanonical() -> bool {
+    use std::sync::OnceLock;
+    static PROBE: OnceLock<bool> = OnceLock::new();
+    *PROBE.get_or_init(|| {
+        let mut map = serde_json::Map::new();
+        map.insert("b".to_owned(), serde_json::Value::Null);
+        map.insert("a".to_owned(), serde_json::Value::Null);
+        let mut keys = map.keys();
+        keys.next().is_some_and(|first| first != "b")
+    })
+}
+
+/// Rebuilds object entries in alphabetical key order, recursing through arrays and
+/// nested objects. Arrays keep their element order: only object membership is
+/// order-free, and that is the part serialization dialects disagree on.
+pub(crate) fn canonicalize_payload(value: &mut serde_json::Value) {
+    if payloadKeyOrderIsCanonical() { return; }
+    match value {
+        serde_json::Value::Object(map) => {
+            for child in map.values_mut() { canonicalize_payload(child); }
+            let mut entries: Vec<(String, serde_json::Value)> = std::mem::take(map).into_iter().collect();
+            entries.sort_by(|left, right| left.0.cmp(&right.0));
+            for (key, item) in entries { map.insert(key, item); }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items { canonicalize_payload(item); }
+        }
+        _ => {}
+    }
+}
+
+/// Borrowing view of an operation whose payload is in canonical (alphabetical) key
+/// order. Ordered-map builds borrow; order-preserving builds clone and sort.
+pub(crate) fn canonical_view(operation:&crate::SyncOperationStore::SyncOperation)->std::borrow::Cow<'_, crate::SyncOperationStore::SyncOperation> {
+    if payloadKeyOrderIsCanonical() {
+        std::borrow::Cow::Borrowed(operation)
+    } else {
+        let mut owned = operation.clone();
+        canonicalize_payload(&mut owned.payload);
+        std::borrow::Cow::Owned(owned)
+    }
+}
+
+/// True when the payload is a plain value whose serialization bytes are comparable
+/// across deliveries. Blob envelopes are fingerprinted by content hash and encrypted
+/// payloads are opaque, so neither participates in serialization-dialect tolerance.
+pub(crate) fn hasPlainComparablePayload(operation:&crate::SyncOperationStore::SyncOperation)->bool {
+    if !crate::SyncBlobIo::transaction_reference(operation).map_or(false, |reference| reference.is_none()) { return false; }
+    !crate::SyncOperationStore::storedEncryptedSyncPayload(&operation.payload)
 }
 
 /// Immutable identity union followed by business ordering, preserving each author's sequence.
@@ -1841,5 +1898,95 @@ impl Rule {
         staged.apply_rule(self)?;
         *form = staged;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod canonical_payload_tests {
+    use super::*;
+
+    fn sorted_expectation(value: &serde_json::Value) -> serde_json::Value {
+        match value {
+            serde_json::Value::Object(map) => {
+                let mut entries: Vec<(String, serde_json::Value)> =
+                    map.iter().map(|(key, item)| (key.clone(), sorted_expectation(item))).collect();
+                entries.sort_by(|left, right| left.0.cmp(&right.0));
+                let mut out = serde_json::Map::new();
+                for (key, item) in entries { out.insert(key, item); }
+                serde_json::Value::Object(out)
+            }
+            serde_json::Value::Array(items) => serde_json::Value::Array(items.iter().map(sorted_expectation).collect()),
+            other => other.clone(),
+        }
+    }
+
+    fn plain_operation(payload: serde_json::Value) -> crate::SyncOperationStore::SyncOperation {
+        crate::SyncOperationStore::SyncOperation {
+            opId: "peer:1".into(), originDeviceId: "peer".into(), sequence: 1,
+            domain: "network_control".into(), entityType: "command".into(), entityId: "control-example".into(),
+            operation: "apply".into(), semantics: crate::SyncOperationStore::SyncOperationSemantics::Transaction,
+            payload, createdAt: 1, schemaVersion: 1,
+        }
+    }
+
+    /// Canonical form equals the independently sorted rebuild of the same payload.
+    /// On order-preserving builds this exercises the clone-and-sort path; on
+    /// ordered-map builds the parse is already sorted and canonicalization must be a
+    /// no-op that still matches the expectation.
+    #[test]
+    fn canonical_payload_alphabetizes_object_keys() {
+        let wire = r#"{"zeta":1,"nested":{"b":2,"a":{"deep":true,"alpha":0}},"alpha":[3,{"k2":1,"k1":2}]}"#;
+        let parsed: serde_json::Value = serde_json::from_str(wire).unwrap();
+        let mut payload = parsed.clone();
+        canonicalize_payload(&mut payload);
+        assert_eq!(payload, sorted_expectation(&parsed));
+        let mut again = payload.clone();
+        canonicalize_payload(&mut again);
+        assert_eq!(payload, again, "canonicalization must be idempotent");
+    }
+
+    /// Equal payloads serialized in different key orders (the 2026-12-09 fleet
+    /// incident) must produce one fingerprint regardless of build dialect.
+    #[test]
+    fn operation_digest_is_identical_across_key_orders() {
+        let wire_a = r#"{"command":{"admit_space":{"sourceSpaceId":"space-old","identities":{"device-a":"user"}}},"commandId":"control-review-example","issuerNodeId":"peer","spaceId":"space-example"}"#;
+        let wire_b = r#"{"commandId":"control-review-example","issuerNodeId":"peer","spaceId":"space-example","command":{"admit_space":{"identities":{"device-a":"user"},"sourceSpaceId":"space-old"}}}"#;
+        let digest_a = operation_digest(&plain_operation(serde_json::from_str(wire_a).unwrap())).unwrap();
+        let digest_b = operation_digest(&plain_operation(serde_json::from_str(wire_b).unwrap())).unwrap();
+        assert_eq!(digest_a, digest_b);
+    }
+
+    /// Blob-transported operations keep their content-hash fingerprint contract.
+    #[test]
+    fn blob_envelopes_still_fingerprint_by_content_hash() {
+        let content_hash = "ab".repeat(32);
+        let envelope = plain_operation(serde_json::json!({
+            "transactionBlob": {"contentHash": content_hash, "size": 42}
+        }));
+        assert_eq!(operation_digest(&envelope).unwrap(), content_hash);
+    }
+
+    /// Prints the canonicalization overhead on a representative payload. Run
+    /// explicitly: cargo test -p operit-store --lib canonicalization_cost -- --ignored --nocapture
+    #[test]
+    #[ignore = "benchmark: run with --ignored --nocapture"]
+    fn canonicalization_cost() {
+        let wire = r#"{"commandId":"control-review-example","issuerNodeId":"peer","spaceId":"space-example",
+            "command":{"admit_space":{"sourceSpaceId":"space-old","identities":{"device-a":"user","device-b":"admin","device-c":"user","device-d":"user","device-e":"admin"}},
+            "notes":{"zeta":1,"nested":{"beta":2,"alpha":{"deep":true,"gamma":3}}},"items":[4,3,2,1,{"k2":1,"k1":2,"k0":3}]}}"#;
+        let operation = plain_operation(serde_json::from_str(wire).unwrap());
+        let rounds = 5000u32;
+        let healthy_start = std::time::Instant::now();
+        for _ in 0..rounds { let _ = serialized_digest(&operation); }
+        let healthy = healthy_start.elapsed().as_secs_f64() / f64::from(rounds) * 1e6;
+        let flipped_start = std::time::Instant::now();
+        for _ in 0..rounds {
+            let mut canonical_view_copy = operation.clone();
+            canonicalize_payload(&mut canonical_view_copy.payload);
+            let _ = serialized_digest(&canonical_view_copy);
+        }
+        let flipped = flipped_start.elapsed().as_secs_f64() / f64::from(rounds) * 1e6;
+        println!("FINGERPRINT_BENCH build_is_canonical={} digest_us_per_op={healthy:.2} canonicalized_digest_us_per_op={flipped:.2} payload_bytes={}",
+            payloadKeyOrderIsCanonical(), serde_json::to_vec(&operation.payload).map(|bytes| bytes.len()).unwrap_or(0));
     }
 }

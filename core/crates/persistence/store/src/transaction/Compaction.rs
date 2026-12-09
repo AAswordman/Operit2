@@ -53,6 +53,8 @@ impl Initialization {
         let mut payload = serde_json::json!({"storagePath":self.data.owner.path,"schemaVersion":self.data.owner.format,
             "encrypted":encrypted,"initialization":self});
         payload["initialization"]["data"]["values"] = serde_json::Value::Object(values.into_iter().collect());
+        // The derived identity must not depend on the build's object key order.
+        crate::Transaction::canonicalize_payload(&mut payload);
         let origin = format!("~init:{}", digest(&(domain, &payload))?);
         Ok(SyncOperation {
             opId: format!("{origin}:1"),

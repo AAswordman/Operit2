@@ -82,21 +82,40 @@ impl Journal {
         }
         if super::compaction::retired(tx,original)? { return Ok(()); }
         if !tx.query("SELECT 1 FROM _operit_initialization_coverage WHERE id=?1",vec![text(&original.opId)])?.is_empty() { return Ok(()); }
-        let fingerprint = crate::Transaction::operation_digest(original).map_err(Error::Message)?;
-        let previous = tx.query("SELECT fingerprint FROM originals WHERE id=?1 UNION ALL SELECT fingerprint FROM legacy_fingerprints WHERE id=?1", vec![text(&original.opId)])?;
+        let blob_reference = crate::SyncBlobIo::transaction_reference(original).map_err(|error| Error::Message(error))?;
+        let canonical = crate::Transaction::canonical_view(original);
+        let fingerprint = match blob_reference {
+            Some(reference) => reference.contentHash,
+            None => crate::Transaction::serialized_digest(&canonical).map_err(Error::Message)?.0,
+        };
+        let previous = tx.query("SELECT fingerprint,original FROM originals WHERE id=?1 UNION ALL SELECT fingerprint,NULL FROM legacy_fingerprints WHERE id=?1", vec![text(&original.opId)])?;
         for row in &previous {
-            if row.valueAt(0)?.asString()? != fingerprint {
+            if row.valueAt(0)?.asString()? == fingerprint { continue; }
+            // The same immutable identity may arrive in a different serialization dialect:
+            // object key order inside the payload differs across build vintages, so equal
+            // payloads hash differently. A redelivery that is logically equal heals the
+            // stored row below instead of wedging the exchange; anything else stays tampering.
+            let stored_json = row.valueAt(1)?;
+            let tolerant = !stored_json.isNull()
+                && serde_json::from_str::<SyncOperation>(&stored_json.asString()?)
+                    .ok()
+                    .is_some_and(|row_original| {
+                        crate::Transaction::hasPlainComparablePayload(&row_original) && row_original == *original
+                    });
+            if !tolerant {
                 return Err(Error::Message(format!("Conflicting immutable operation {}", original.opId)));
             }
         }
         // A completed legacy receipt may have no retained payload. A matching redelivery restores it.
         let completed = !pending || !tx.query("SELECT 1 FROM legacy_receipts WHERE origin=?1 AND first<=?2 AND last>=?2", vec![text(&original.originDeviceId), SqliteValue::Integer(original.sequence)])?.is_empty();
-        let header = JournalRecord::parse(&serde_json::to_vec(original)?, 0)?;
+        let header = JournalRecord::parse(&serde_json::to_vec(&canonical)?, 0)?;
+        let canonical_stored = crate::Transaction::canonical_view(stored);
         let _changed = tx.execute("INSERT INTO originals(id,origin,sequence,domain,header,original,fingerprint,pending,business_time,target,format_version)
             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11) ON CONFLICT(id) DO UPDATE SET domain=excluded.domain,header=excluded.header,original=excluded.original,
-                business_time=excluded.business_time,target=excluded.target,format_version=excluded.format_version WHERE originals.pending=1 AND originals.original<>excluded.original", vec![
+                fingerprint=excluded.fingerprint,business_time=excluded.business_time,target=excluded.target,format_version=excluded.format_version
+                WHERE (originals.pending=1 AND originals.original<>excluded.original) OR originals.fingerprint<>excluded.fingerprint", vec![
             text(&original.opId), text(&original.originDeviceId), SqliteValue::Integer(original.sequence), text(&original.domain),
-            text(&serde_json::to_string(&header)?), text(&serde_json::to_string(stored)?), text(&fingerprint), SqliteValue::Integer(i64::from(!completed)),
+            text(&serde_json::to_string(&header)?), text(&serde_json::to_string(&canonical_stored)?), text(&fingerprint), SqliteValue::Integer(i64::from(!completed)),
             SqliteValue::Integer(crate::Transaction::Revision::fromOperation(original).createdAt),
             text(original.payload.get("storagePath").and_then(serde_json::Value::as_str).unwrap_or(&original.entityId)),
             SqliteValue::Integer(original.payload.get("schemaVersion").and_then(serde_json::Value::as_i64).unwrap_or(0)),
@@ -178,11 +197,23 @@ impl Journal {
                 // Blob-transported operations carry the content hash as their fingerprint,
                 // matching the reception fingerprint instead of the transport envelope bytes.
                 let fingerprint = crate::Transaction::operation_digest(operation).map_err(Error::Message)?;
-                let rows = tx.query("SELECT fingerprint FROM originals WHERE id=?1", vec![text(&operation.opId)])?;
+                let rows = tx.query("SELECT fingerprint,original FROM originals WHERE id=?1", vec![text(&operation.opId)])?;
                 if rows.is_empty() && (super::compaction::retired(tx,operation)? || !tx.query("SELECT 1 FROM _operit_initialization_coverage WHERE id=?1",vec![text(&operation.opId)])?.is_empty()) { continue; }
                 let row = rows.first().ok_or_else(|| Error::Message(format!("Unreceived operation {}", operation.opId)))?;
                 if row.valueAt(0)?.asString()? != fingerprint {
-                    return Err(Error::Message(format!("Conflicting immutable operation {}", operation.opId)));
+                    // Same identity, different serialization dialect (see put): accept the
+                    // application when the stored payload is logically equal, otherwise the
+                    // content was replaced and stays a hard conflict.
+                    let stored_json = row.valueAt(1)?;
+                    let tolerant = !stored_json.isNull()
+                        && serde_json::from_str::<SyncOperation>(&stored_json.asString()?)
+                            .ok()
+                            .is_some_and(|row_original| {
+                                crate::Transaction::hasPlainComparablePayload(&row_original) && row_original == *operation
+                            });
+                    if !tolerant {
+                        return Err(Error::Message(format!("Conflicting immutable operation {}", operation.opId)));
+                    }
                 }
                 tx.execute("UPDATE originals SET pending=0 WHERE id=?1", vec![text(&operation.opId)])?;
                 #[cfg(feature = "full")]
