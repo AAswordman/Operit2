@@ -141,6 +141,44 @@ void main() {
   });
 
   group('ThinkToolsXmlNodeGrouper.group', () {
+    test('starts a separate group when a new thinking call follows tools', () {
+      final items = const ThinkToolsXmlNodeGrouper(showThinkingProcess: true)
+          .group(<MarkdownNodeStable>[
+            _xml('<think>first plan</think>'),
+            _xml('<tool name="read_file"></tool>'),
+            _xml('<tool_result name="read_file">done</tool_result>'),
+            _xml('<think>second plan</think>'),
+            _xml('<tool name="grep_code"></tool>'),
+          ], 'renderer');
+
+      expect(items, hasLength(2));
+      final first = items[0] as MarkdownGroupItem;
+      final second = items[1] as MarkdownGroupItem;
+      expect((first.startIndex, first.endIndexInclusive), (0, 2));
+      expect((second.startIndex, second.endIndexInclusive), (3, 4));
+    });
+
+    test('uses the starting stream node key instead of its mutable index', () {
+      const firstChain = MarkdownNodeStable(
+        type: MarkdownNodeType.xmlBlock,
+        content: '<think>plan</think>',
+        isStreaming: true,
+        stableKey: 'block-41',
+        xmlTagName: 'think',
+      );
+      final nodes = <MarkdownNodeStable>[
+        _xml('<plain>before</plain>'),
+        firstChain,
+        _xml('<tool name="read_file"></tool>'),
+      ];
+      final items = const ThinkToolsXmlNodeGrouper(showThinkingProcess: true)
+          .group(nodes, 'renderer');
+      final group = items.last as MarkdownGroupItem;
+
+      expect(group.startIndex, 1);
+      expect(group.stableKey, 'think-tools-block-41');
+    });
+
     test('collapses a thinking block with two tool calls', () {
       final items = const ThinkToolsXmlNodeGrouper(showThinkingProcess: true)
           .group(<MarkdownNodeStable>[
