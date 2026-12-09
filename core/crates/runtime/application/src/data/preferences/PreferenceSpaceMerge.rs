@@ -725,7 +725,7 @@ mod tests {
         .unwrap();
         assert!(operations
             .iter()
-            .all(|operation| operation.payload["schemaVersion"] == 2));
+            .all(|operation| operation.payload["schemaVersion"] == 3));
         for _ in 0..2 {
             let outcomes = applyIndependentOperations(
                 target.host.clone(),
@@ -753,6 +753,26 @@ mod tests {
         }
     }
 
+    /// Old business originals cannot overwrite leased topology already imported by live projection.
+    #[test]
+    fn historical_topology_is_receipted_without_replay_or_file_correction() {
+        let fixture = Fixture::new();
+        let path = format!("{}/old-peer.preferences.json", RuntimeStorageLayout::RUNTIME_SPACE_TOPOLOGY_DIR_PATH);
+        let bytes = serde_json::to_vec(&json!({"__operit_preferences_schema_version":3,
+            "record":{"nodeId":"old-peer","peers":[],"links":[],"updatedAt":20}})).unwrap();
+        fixture.host.writeBytesAtomically(&path, &bytes).unwrap();
+        let operation = historical(&path, "record", json!({"nodeId":"old-peer","updatedAt":1}), 0, false, 1);
+        let journal = operit_store::SyncOperationStore::SyncOperationStore::new(
+            fixture.host.clone(), RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH);
+        journal.receiveOperations(std::slice::from_ref(&operation)).unwrap();
+        assert!(prepare(fixture.host.clone()).is_empty());
+        assert_eq!(journal.pendingOperationCount().unwrap(), 0);
+        assert!(operit_store::SyncOperationStore::SyncOperationKnowledge::containsSequence(
+            &journal.receipt().unwrap(), &operation.originDeviceId, operation.sequence));
+        assert_eq!(fixture.host.readBytes(&path).unwrap(), bytes);
+        assert!(schema().owner(&path).unwrap().is_none());
+    }
+
     /// Released Space journals omitted schemaVersion and stored record as encoded JSON.
     #[test]
     fn historical_space_records_stay_typed_after_replay_and_reopen() {
@@ -765,7 +785,6 @@ mod tests {
             RuntimeStorageLayout::RUNTIME_SPACE_MEMBERS_DIR_PATH,
             RuntimeStorageLayout::RUNTIME_SPACE_DEVICE_PROFILES_DIR_PATH,
             RuntimeStorageLayout::RUNTIME_SPACE_DEVICE_PRESENCE_DIR_PATH,
-            RuntimeStorageLayout::RUNTIME_SPACE_TOPOLOGY_DIR_PATH,
         ]
         .iter()
         .enumerate()
@@ -1142,7 +1161,7 @@ mod tests {
         let source = Fixture::new();
         let incoming = retired_extension_operations(&source);
         let target = Fixture::new();
-        let broken = &format!("{}/package-broken.json", operit_store::ExtensionStore::SPACE_EXTENSION_RECORDS);
+        let broken = &format!("{}/package-{}.json", operit_store::ExtensionStore::SPACE_EXTENSION_RECORDS, "a".repeat(64));
         target
             .host
             .writeBytesAtomically(broken, b"invalid record")

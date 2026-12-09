@@ -179,6 +179,24 @@ fn typed_core_value_conversion_preserves_native_bytes() {
     assert_eq!(fromCoreValue::<TypedValue>(value).unwrap(), source);
 }
 
+/// Frozen replies decode into their declared types while binary fields retain snapshot ownership.
+#[test]
+fn frozen_typed_values_preserve_native_bytes_and_shared_ownership() {
+    let source = TypedValue { title: "frame".into(), payload: vec![127; 8192], count: u64::MAX };
+    let value = toCoreValue(&source).unwrap().freeze().unwrap();
+    assert_eq!(fromCoreValue::<TypedValue>(value.clone()).unwrap(), source);
+    #[derive(Deserialize)]
+    struct SharedValue { payload: operit_link::CoreBuffer }
+    let CoreValue::Snapshot(snapshot) = &value else { panic!("Frozen value expected") };
+    let address = snapshot.bytes.as_ptr() as usize;
+    let end = address + snapshot.bytes.len();
+    let shared = fromCoreValue::<SharedValue>(value).unwrap();
+    let encoded = toCoreValue(shared.payload).unwrap();
+    let CoreValue::Bytes(payload) = encoded else { panic!("Shared binary expected") };
+    assert!((address..end).contains(&(payload.as_ptr() as usize)));
+    assert_eq!(payload.as_ref(),source.payload);
+}
+
 /// Verifies CoreValue map ordering is deterministic for encoded protocol values.
 #[test]
 fn core_value_map_encoding_is_deterministic() {

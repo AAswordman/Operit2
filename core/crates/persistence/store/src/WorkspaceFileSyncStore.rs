@@ -218,6 +218,20 @@ impl WorkspaceFileSyncStore {
         self.scanUnlocked()
     }
 
+    /// Publishes received bodies during receipt refresh without traversing local directories.
+    pub fn materializeDeferred(&self) -> Result<(), String> {
+        let _guard = self.lock.scan.lock().map_err(|e| e.to_string())?;
+        let revision = self.lock.revision.load(Ordering::Acquire);
+        let mut state = self.load()?;
+        let dirty = {
+            let _mutation = self.lock.mutation.lock().map_err(|e| e.to_string())?;
+            if self.lock.revision.load(Ordering::Acquire) != revision { return Ok(()); }
+            self.recoverPending(&mut state)?;
+            self.dirtyScopes()?
+        };
+        self.materializeDeferredUnlocked(&mut state, &dirty, revision, &mut ScanSkips::default())
+    }
+
     /// Joining a Space makes old local operation logs unexportable. Retain local
     /// files, but inventory them again so files unique to this device are not stranded.
     pub fn prepareSpaceJoin(&self) -> Result<(), String> {
@@ -328,36 +342,16 @@ impl WorkspaceFileSyncStore {
         };
         let mut changes = 0;
         // Incompatible names are outside sync scope, including old recovery state.
-        self.operations().ignoreNonPortableFileOperations().map_err(|e| e.to_string())?;
         let previousCounts = (state.files.len(), state.references.len(), state.deferred.len());
         state.files.retain(|path, _| FileUtils::isPortableFilePath(path));
         state.references.retain(|path, _| FileUtils::isPortableFilePath(path));
         state.deferred.retain(|path, _| FileUtils::isPortableFilePath(path));
         if previousCounts != (state.files.len(), state.references.len(), state.deferred.len()) { self.save(&state)?; }
-        // Received states outside the current policy remain durable. Re-enabling
-        // a path restores the latest received version instead of losing it.
         let mut skipped = ScanSkips::default();
-        for (path, next) in state.deferred.clone() {
-            // Explicit edits supersede deferred values; a policy edit alone does not.
-            if isSkipped(&path, &dirty) { continue; }
-            let _mutation = self.lock.mutation.lock().map_err(|e| e.to_string())?;
-            if self.lock.revision.load(Ordering::Acquire) != revision { return Ok(changes); }
-            if self.scanRead(self.acceptsForScan(&path, next.as_ref(), Some(&state)), &path, &mut skipped)?.unwrap_or(false) {
-                if let Some(snapshot) = &next {
-                    if !self.files().hasBlob(&snapshot.reference)? { continue; }
-                }
-                let content = next.as_ref().map(|s| self.files().readBlob(&s.reference)).transpose()?;
-                state.deferred.remove(&path);
-                state.pending = Some((path.clone(), next));
-                self.lock.recovered.store(false, Ordering::Release);
-                self.save(&state)?;
-                self.finishPending(&mut state, content.as_deref(), true)?;
-                self.lock.recovered.store(true, Ordering::Release);
-                if state.deferred.contains_key(&path) { skipped.paths.insert(path); }
-            }
-        }
+        self.materializeDeferredUnlocked(&mut state, &dirty, revision, &mut skipped)?;
         let mut current = Inventory::new();
         let mut large = Inventory::new();
+        let mut subscriptions = self.subscribedRoots()?;
         for (_, root) in MANAGED_FILE_ROOTS {
             let Some(exists) = self.scanRead(self.host.exists(root), root, &mut skipped)? else { continue; };
             if !exists {
@@ -384,9 +378,12 @@ impl WorkspaceFileSyncStore {
                 // Locally authored files and existing offline copies retain automatic
                 // sync. Merely preparing .operit/sync.json while reading chat metadata
                 // must never opt a remote workspace into downloading its contents.
-                if !state.deferred.keys().any(|path| path.starts_with(&format!("{}/", entry.path)))
+                if !subscriptions.contains(&entry.path)
+                    && !state.deferred.range(format!("{}/", entry.path)..).next()
+                        .is_some_and(|(path, _)| path.starts_with(&format!("{}/", entry.path)))
                     && candidates.keys().any(|path| !isControl(&entry.path, path)) {
                     self.subscribe(&[entry.path.clone()])?;
+                    subscriptions.insert(entry.path.clone());
                 }
                 let mut total = 0u64;
                 for (path, stamp) in candidates {
@@ -463,7 +460,7 @@ impl WorkspaceFileSyncStore {
                     changes += 1;
                 }
                 files.recordSnapshot(path, &bytes, false)?;
-                if localDeferred { state.deferred.remove(path); }
+                state.deferred.remove(path);
                 changes += 1;
             }
         }
@@ -509,6 +506,29 @@ impl WorkspaceFileSyncStore {
             else { self.host.writeBytesAtomically(&self.dirtyPath(), &serde_json::to_vec(&remaining).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?; }
         }
         Ok(changes)
+    }
+
+    /// Reuses received-file recovery and policy checks in scanning and receipt refresh.
+    fn materializeDeferredUnlocked(&self, state: &mut ScanState, dirty: &BTreeSet<String>, revision: u64, skipped: &mut ScanSkips) -> Result<(), String> {
+        for (path, next) in state.deferred.clone() {
+            if !FileUtils::isPortableFilePath(&path) || isSkipped(&path, dirty) { continue; }
+            let _mutation = self.lock.mutation.lock().map_err(|e| e.to_string())?;
+            if self.lock.revision.load(Ordering::Acquire) != revision { return Ok(()); }
+            if self.scanRead(self.acceptsForScan(&path, next.as_ref(), Some(state)), &path, skipped)?.unwrap_or(false) {
+                if let Some(snapshot) = &next {
+                    if !self.files().hasBlob(&snapshot.reference)? { continue; }
+                }
+                let content = next.as_ref().map(|s| self.files().readBlob(&s.reference)).transpose()?;
+                state.deferred.remove(&path);
+                state.pending = Some((path.clone(), next));
+                self.lock.recovered.store(false, Ordering::Release);
+                self.save(state)?;
+                self.finishPending(state, content.as_deref(), true)?;
+                self.lock.recovered.store(true, Ordering::Release);
+                if state.deferred.contains_key(&path) { skipped.paths.insert(path); }
+            }
+        }
+        Ok(())
     }
 
     /// A bad policy is local to its tree. Never interpret uncertainty as deletion.
@@ -607,6 +627,11 @@ impl WorkspaceFileSyncStore {
 
     /// Excludes non-portable paths before validation and records only materialized versions.
     pub fn materializeOperations(&self, batch: &[&SyncOperation], bootstrap: bool) -> Result<Vec<bool>, String> {
+        self.materializeOutcomes(batch, bootstrap)?.into_iter().collect()
+    }
+
+    /// Scans and commits one page, retaining an independent result for every file.
+    pub fn materializeOutcomes(&self, batch: &[&SyncOperation], bootstrap: bool) -> Result<Vec<Result<bool, String>>, String> {
         if batch.is_empty() { return Ok(Vec::new()); }
         for operation in batch {
             if !Self::owns(operation) || operation.entityType != "file" { return Err("Invalid workspace operation".into()); }
@@ -615,7 +640,7 @@ impl WorkspaceFileSyncStore {
         // Repeated paths preserve their original ordered conflict and policy decisions.
         let mut paths = std::collections::BTreeSet::new();
         if batch.iter().any(|op| !paths.insert(&op.entityId)) {
-            return batch.iter().map(|op|self.materializeOperation(op, bootstrap)).collect();
+            return Ok(batch.iter().map(|op| self.materializeOperation(op, bootstrap)).collect());
         }
         self.scan()?;
         let _guard = self.lock.scan.lock().map_err(|e| e.to_string())?;
@@ -636,28 +661,32 @@ impl WorkspaceFileSyncStore {
             }
             decisions.push(apply);
         }
+        let mut outcomes = BTreeMap::new();
         if !state.pendingBatch.is_empty() {
             self.lock.recovered.store(false, Ordering::Release);
             self.save(&state)?;
-            self.finishBatch(&mut state, bootstrap)?;
+            outcomes = self.finishBatch(&mut state, bootstrap)?;
             self.lock.recovered.store(true, Ordering::Release);
         }
-        Ok(decisions)
+        Ok(batch.iter().zip(decisions).map(|(operation, apply)| {
+            if apply { outcomes.remove(&operation.opId).ok_or("Workspace batch lost its operation")?.map(|()| true) }
+            else { Ok(false) }
+        }).collect())
     }
 
     /// One durable intent covers the page; recovery replays it before any local scan.
-    fn finishBatch(&self, state: &mut ScanState, bootstrap: bool) -> Result<(), String> {
-        let mut errors = Vec::new();
+    fn finishBatch(&self, state: &mut ScanState, bootstrap: bool) -> Result<BTreeMap<String, Result<(), String>>, String> {
+        let mut outcomes = BTreeMap::new();
         let mut retry = Vec::new();
         let mut applied = Vec::new();
         for operation in state.pendingBatch.clone() {
             if !FileUtils::isPortableFilePath(&operation.entityId) { continue; }
             match self.applyToState(state, &operation.entityId, &operation.operation, operation.payload.clone(), false) {
-                Ok(()) => applied.push(operation),
+                Ok(()) => { outcomes.insert(operation.opId.clone(), Ok(())); applied.push(operation); },
                 Err(error) => {
                     // Missing blobs have not touched the destination and stay in the journal.
+                    outcomes.insert(operation.opId.clone(), Err(error));
                     if state.pending.is_some() { retry.push(operation); }
-                    errors.push(error);
                 }
             }
             state.pending = None;
@@ -674,7 +703,7 @@ impl WorkspaceFileSyncStore {
         state.pendingBatch = retry;
         self.save(state)?;
         if indexed.iter().any(|(_, reference)| reference.is_some()) { self.publishMaterialization(); }
-        if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
+        Ok(outcomes)
     }
 
     /// Low-level file materialization used by RuntimeFileSyncStore callers.
@@ -834,7 +863,10 @@ impl WorkspaceFileSyncStore {
     /// Completes an interrupted incoming write before any scan can publish local changes.
     fn recoverPending(&self, state: &mut ScanState) -> Result<(), String> {
         self.lock.recovered.store(false, Ordering::Release);
-        if !state.pendingBatch.is_empty() { self.finishBatch(state, false)?; }
+        if !state.pendingBatch.is_empty() {
+            let errors = self.finishBatch(state, false)?.into_values().filter_map(Result::err).collect::<Vec<_>>();
+            if !errors.is_empty() { return Err(errors.join("; ")); }
+        }
         if state.pending.as_ref().is_some_and(|(path, _)| !FileUtils::isPortableFilePath(path)) {
             state.pending = None;
             self.save(state)?;

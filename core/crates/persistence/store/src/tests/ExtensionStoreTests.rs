@@ -573,7 +573,7 @@ fn broken_mcp_record_does_not_break_skill_catalog() {
     let store = skill(&source);
     source
         .writeBytes(
-            "runtime/extensions/device/records/mcp-broken.json",
+            &crate::ExtensionStore::recordPath("mcp", "broken", "device").unwrap(),
             b"not json",
         )
         .unwrap();

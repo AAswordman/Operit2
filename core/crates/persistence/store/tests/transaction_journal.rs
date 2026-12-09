@@ -29,6 +29,59 @@ fn operation(origin: &str, sequence: i64) -> SyncOperation {
     }
 }
 
+/// Retained old originals upgrade their identity atomically, independently of JSON map features.
+#[test]
+fn insertion_order_fingerprints_upgrade_from_retained_originals() {
+    use sha2::{Digest, Sha256};
+    for completion in [false, true] {
+        let fixture = Fixture::new();
+        let mut original = operation("author", 242);
+        original.payload = serde_json::from_str(r#"{"commandId":"242","spaceId":"space","issuerNodeId":"author","command":{"z":2,"a":1}}"#).unwrap();
+        fixture.journal().appendUnobservedOperation(&original).unwrap();
+        let mut raw: SyncOperation<Box<serde_json::value::RawValue>> =
+            serde_json::from_str(&serde_json::to_string(&original).unwrap()).unwrap();
+        raw.payload = serde_json::value::RawValue::from_string(r#"{"commandId":"242","spaceId":"space","issuerNodeId":"author","command":{"z":2,"a":1}}"#.into()).unwrap();
+        let content = serde_json::to_string(&raw).unwrap();
+        let legacy = format!("{:x}", Sha256::digest(content.as_bytes()));
+        let sql = rusqlite::Connection::open(fixture.root.join("runtime/sync/transactions.sqlite")).unwrap();
+        sql.execute("UPDATE originals SET original=?1,fingerprint=?2,pending=1", rusqlite::params![content,legacy]).unwrap();
+        sql.execute("INSERT INTO legacy_fingerprints VALUES(?1,?2)",rusqlite::params![original.opId,legacy]).unwrap();
+        sql.execute("INSERT INTO _operit_compacted VALUES(?1,?2,?3,?4,?5,0)",
+            rusqlite::params![original.opId,original.originDeviceId,original.sequence,original.createdAt,legacy]).unwrap();
+        original.payload.sort_all_objects();
+        let journal = fixture.reopen();
+        if completion { journal.completeOperations(std::slice::from_ref(&original)).unwrap(); }
+        else { journal.appendUnobservedOperation(&original).unwrap(); }
+        journal.appendUnobservedOperation(&original).unwrap();
+        for table in ["originals","legacy_fingerprints","_operit_compacted"] {
+            let fingerprint: String = sql.query_row(&format!("SELECT fingerprint FROM {table} WHERE id=?1"),
+                [&original.opId], |row|row.get(0)).unwrap();
+            assert_eq!(fingerprint,operit_store::Transaction::digest(&original).unwrap());
+        }
+        let mut conflict = original.clone();
+        conflict.payload["command"]["a"] = json!(999);
+        assert!(journal.appendUnobservedOperation(&conflict).is_err());
+        assert_eq!(sql.query_row("SELECT count(*) FROM originals",[],|row|row.get::<_,i64>(0)).unwrap(),1);
+        drop(sql);
+    }
+}
+
+/// A damaged retained original cannot authorize replacing an immutable identity during upgrade.
+#[test]
+fn legacy_fingerprint_upgrade_rejects_corrupt_local_evidence() {
+    let fixture = Fixture::new();
+    let original = operation("author",1);
+    fixture.journal().appendUnobservedOperation(&original).unwrap();
+    let mut altered = original.clone();
+    altered.payload = json!({"z":2,"a":1});
+    let sql = rusqlite::Connection::open(fixture.root.join("runtime/sync/transactions.sqlite")).unwrap();
+    sql.execute("UPDATE originals SET original=?1",[serde_json::to_string(&altered).unwrap()]).unwrap();
+    assert!(fixture.reopen().appendUnobservedOperation(&altered).is_err());
+    let fingerprint: String = sql.query_row("SELECT fingerprint FROM originals",[],|row|row.get(0)).unwrap();
+    assert_eq!(fingerprint,operit_store::Transaction::digest(&original).unwrap());
+    drop(sql);
+}
+
 #[test]
 fn pending_and_sparse_receipts_survive_restart_without_a_file_ledger() {
     let fixture = Fixture::new();
@@ -46,6 +99,33 @@ fn pending_and_sparse_receipts_survive_restart_without_a_file_ledger() {
     assert!(!fixture.host.exists(&format!("{ROOT}/receive_state.json")).unwrap());
     assert!(!fixture.host.exists(&format!("{ROOT}/pending")).unwrap());
     assert!(!fixture.host.exists(&format!("{ROOT}/operations")).unwrap());
+}
+
+/// An old incompatible file retains its receipt and fingerprint when admission rules migrate.
+#[test]
+fn legacy_nonportable_files_retire_once_and_reject_conflicting_redelivery() {
+    let fixture = Fixture::new();
+    let journal = fixture.journal();
+    let mut original = operation("file-peer", 1);
+    original.domain = "runtime_file".into();
+    original.entityType = "file".into();
+    original.entityId = "workspaces/project/good.txt".into();
+    original.operation = "upsert".into();
+    original.semantics = SyncOperationSemantics::EntityState;
+    journal.receiveOperations(&[original.clone()]).unwrap();
+    original.entityId = "workspaces/project/old?.txt".into();
+    let sql = rusqlite::Connection::open(fixture.root.join("runtime/sync/transactions.sqlite")).unwrap();
+    sql.execute("UPDATE originals SET target=?1,original=?2,fingerprint=?3,header=json_set(header,'$.entity_id',?1)",
+        rusqlite::params![original.entityId, serde_json::to_string(&original).unwrap(), operit_store::Transaction::digest(&original).unwrap()]).unwrap();
+    sql.execute("DELETE FROM journal_meta WHERE key='portable_file_admission'", []).unwrap();
+    drop(sql);
+    let reopened = fixture.reopen();
+    assert!(reopened.pendingOperations().unwrap().is_empty());
+    assert!(reopened.receipt().unwrap().containsSequence("file-peer", 1));
+    reopened.receiveOperations(&[original.clone()]).unwrap();
+    original.payload = json!({"value":"conflict"});
+    assert!(reopened.receiveOperations(&[original]).is_err());
+    assert!(fixture.reopen().pendingOperations().unwrap().is_empty());
 }
 
 #[test]
@@ -137,6 +217,13 @@ fn journal_scalar(fixture: &Fixture, sql: &str) -> i64 {
         .query(sql, vec![]).unwrap()[0].valueAt(0).unwrap().asI64().unwrap()
 }
 
+/// Seeds the shared SQL rows retained by versions preceding direct owner reception.
+fn legacy_sql(fixture: &Fixture, journal: &SyncOperationStore, operations: &[SyncOperation]) {
+    journal.appendUnobservedOperations(operations).unwrap();
+    fixture.host.openTransactionDatabase(&format!("{ROOT}/transactions.sqlite")).unwrap()
+        .executeBatch("UPDATE originals SET pending=1 WHERE domain IN ('chat','plugin_storage')").unwrap();
+}
+
 /// Existing installations release obsolete commit IDs while retaining sparse pending receipts.
 #[test]
 fn disk_upgrade_reclaims_unused_commit_history_and_preserves_pending() {
@@ -183,7 +270,7 @@ fn disk_maintenance_shrinks_retired_payloads_across_repeated_sync_batches() {
             original.payload = json!({"content":"x".repeat(128 * 1024)});
             original
         }).collect::<Vec<_>>();
-        journal.receiveOperations(&originals).unwrap();
+        legacy_sql(&fixture,&journal,&originals);
         let file = fixture.root.join("runtime/sync/transactions.sqlite");
         let before = std::fs::metadata(&file).unwrap().len();
         journal.completeOperations(&originals).unwrap();
@@ -192,12 +279,12 @@ fn disk_maintenance_shrinks_retired_payloads_across_repeated_sync_batches() {
         println!("SYNC_DISK batch={batch} before={before} after={after}");
         assert!(after < before / 3, "retired payload space was not returned: {before} -> {after}");
         settled.push(after);
-        journal.receiveOperations(&originals).unwrap();
+        assert_eq!(journal.receiveOperations(&originals).unwrap().len(),originals.len()+1);
         assert_eq!(journal.pendingOperations().unwrap(), vec![pending.clone()]);
         assert!(journal.receipt().unwrap().containsSequence("peer:sql", (batch + 1) * 16));
         let mut conflict = originals[0].clone();
         conflict.payload = json!({"changed":true});
-        assert!(journal.receiveOperations(&[conflict]).is_err());
+        assert!(journal.appendUnobservedOperation(&conflict).is_err());
     }
     assert!(settled[2] < settled[0] + 128 * 1024, "retired batches accumulated on disk: {settled:?}");
     assert_eq!(journal_scalar(&fixture, "SELECT COUNT(*) FROM originals"), 1);
@@ -231,7 +318,7 @@ fn disk_maintenance_limits_each_pass_and_reuses_the_existing_throttle() {
         original.payload = json!({"content":"x".repeat(128 * 1024)});
         original
     }).collect::<Vec<_>>();
-    journal.receiveOperations(&originals).unwrap();
+    legacy_sql(&fixture,&journal,&originals);
     journal.completeOperations(&originals).unwrap();
     let file = fixture.root.join("runtime/sync/transactions.sqlite");
     let before = std::fs::metadata(&file).unwrap().len();

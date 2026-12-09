@@ -119,8 +119,8 @@ fn requireStorageProviders(space: &CoreSpaceStore, control: &NetworkControlStore
     origin: &str, target: &str, expectedSpace: Option<&str>) -> Result<(), CoreLinkError> {
     let profiles = [origin, target].map(|node| space.deviceProfile(node)
         .map(|profile| profile.and_then(|profile| profile.coreVersion).is_some()));
-    control.withCurrentSpaceState(|space, state| {
-        if expectedSpace.is_some_and(|expected| expected != space.spaceId) {
+    control.withCurrentSpaceIdState(|spaceId, state| {
+        if expectedSpace.is_some_and(|expected| expected != spaceId) {
             return Err(CoreLinkError::new("SPACE_STORAGE_PERMISSION_DENIED", "Storage stream belongs to a previous Space"));
         }
         for (node, profile) in [origin, target].into_iter().zip(profiles) {

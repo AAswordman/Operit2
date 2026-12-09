@@ -252,6 +252,56 @@ fn interrupted_file_copy_recovers_the_exact_file_and_its_baseline() {
     assert!(CoreSpaceStore::new(f.host.clone()).space().is_ok());
 }
 
+/// A received edit recovers after final publication fails using its durable journal original.
+#[test]
+fn received_increment_recovers_without_copying_its_original_into_the_file() {
+    let source = Fixture::new();
+    let target = Fixture::new();
+    let path = "runtime/plugin_data/space/com.operit.test/counter.preferences.json";
+    let key = stringPreferencesKey("counter");
+    let source_store = PreferencesDataStore::newWithStorage(source.host.clone(),path);
+    source_store.try_edit_result(|values|values.incrementInteger(&key,5)).unwrap();
+    let incoming = source.journal().preferenceHistory().unwrap().into_iter()
+        .filter(|operation|operation.payload["storagePath"] == path).collect::<Vec<_>>();
+    assert!(!incoming.is_empty());
+    let target_store = PreferencesDataStore::newWithStorage(target.host.clone(),path);
+    target_store.prepareSync().unwrap();
+    *target.host.watched.lock().unwrap() = path.into();
+    target.host.writes.store(0,Ordering::SeqCst);
+    target.host.fail_on_write.store(2,Ordering::SeqCst);
+    let schema = PreferenceMergeSchema::default();
+    let registry = PreferenceMerge::registry(target.host.clone(),&schema,&incoming,|_,_|true).unwrap();
+    assert!(!registry.receive(&incoming).unwrap().errors.is_empty());
+    let intent: Value = serde_json::from_slice(&target.host.readBytes(path).unwrap()).unwrap();
+    assert_eq!(intent["__operit_transaction_commit"]["originals"],json!([]));
+    assert!(!intent["__operit_transaction_commit"]["completed"].as_array().unwrap().is_empty());
+    let reopened = Arc::new(NativeRuntimeStorageHost::new(target.root.join("runtime"),target.root.join("workspaces")));
+    let recovered = PreferencesDataStore::newWithStorage(reopened.clone(),path).syncSnapshot().unwrap();
+    assert_eq!(recovered.data.values["counter"],json!(5));
+    let registry = PreferenceMerge::registry(reopened,&schema,&incoming,|_,_|true).unwrap();
+    assert!(registry.receive(&incoming).unwrap().errors.is_empty());
+    assert_eq!(target_store.syncSnapshot().unwrap().data.values["counter"],json!(5));
+}
+
+/// Replaying a file intent after its append transaction committed never adds the batch twice.
+#[test]
+fn interrupted_increment_publication_recovers_the_committed_batch_once() {
+    let f = Fixture::new();
+    let key = stringPreferencesKey("counter");
+    f.store().try_edit_result(|values| values.incrementInteger(&key, 10)).unwrap();
+    let before = f.store().syncSnapshot().unwrap();
+    f.host.fail_on_write.store(f.host.writes.load(Ordering::SeqCst) + 2, Ordering::SeqCst);
+    assert!(f.store().try_edit_result(|values| values.incrementInteger(&key, 5)).is_err());
+    let intent: Value = serde_json::from_slice(&f.host.readBytes(&f.path).unwrap()).unwrap();
+    assert_eq!(intent["__operit_transaction_commit"]["append_additions"], true);
+    let after = f.store().syncSnapshot().unwrap();
+    assert_eq!(after.data.values["counter"], json!(15));
+    assert_eq!(after.generation, before.generation + 1);
+    assert_eq!(after.data.additions.values().map(Vec::len).sum::<usize>(),
+        before.data.additions.values().map(Vec::len).sum::<usize>() + 1);
+    assert_eq!(f.store().syncSnapshot().unwrap(), after);
+}
+
 #[test]
 fn invalid_file_correction_leaves_the_current_file_and_checkpoint_untouched() {
     let f = Fixture::new();

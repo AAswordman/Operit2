@@ -357,7 +357,20 @@ impl NetworkControlStore {
 
     /// Reads the accepted projection without copying its collections or loading command history.
     pub fn withCurrentState<R>(&self, read: impl FnOnce(&NetworkControlState) -> R) -> Result<R, String> {
-        self.withCurrentSpaceState(|_, state| read(state))
+        self.withCurrentSpaceIdState(|_, state| read(state))
+    }
+
+    /// Checks live authorization against the local Space record and accepted immutable policy.
+    pub fn withCurrentSpaceIdState<R>(&self, read: impl FnOnce(&str, &NetworkControlState) -> R) -> Result<R, String> {
+        let spaceId = self.spaceStore.initializeSpaceId()?;
+        let model = self.syncOperationStore.networkControlReadModel(self.nodeLocalOnly).map_err(|error| error.to_string())?;
+        let state = lockControlReadModel(&model).map_err(|error| error.to_string())?.state(&spaceId)?;
+        Ok(read(&spaceId, &state))
+    }
+
+    /// Reads the requested member record through the same live Space ownership contract.
+    pub fn memberInSpace(&self, node: &str, spaceId: &str) -> Result<bool, String> {
+        self.spaceStore.containsInSpace(node, spaceId)
     }
 
     /// Uses one Space read and a shared immutable policy snapshot. Release the
@@ -409,16 +422,16 @@ impl NetworkControlStore {
     #[allow(non_snake_case)]
     pub fn routingPolicySnapshot(
         &self,
-    ) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
+    ) -> Result<(CoreSpace, BTreeSet<String>, BTreeSet<String>), String> {
         let space = self.spaceStore.initialize()?;
         let state = self.stateForSpace(&space.spaceId)?;
         let blockedNodeIds = state.disconnectedNodeIds.clone();
         let relayNodeIds = space
             .members
-            .into_iter()
+            .iter().cloned()
             .filter(|nodeId| hasCapability(&state, nodeId, "network.relay", None))
             .collect();
-        Ok((blockedNodeIds, relayNodeIds))
+        Ok((space, blockedNodeIds, relayNodeIds))
     }
 
     /// Defines one custom role after checking that the issuer can define every requested ability.
@@ -590,8 +603,7 @@ impl NetworkControlStore {
     /// Returns the current Space control commands in authorization order.
     #[allow(non_snake_case)]
     pub fn currentSpaceOperations(&self) -> Result<Vec<SyncOperation>, String> {
-        let space = self.spaceStore.initialize()?;
-        self.orderedCommands(&space.spaceId)
+        self.orderedCommands(&self.spaceStore.initializeSpaceId()?)
     }
 
     /// Looks up one review receipt without retaining the complete decoded log.

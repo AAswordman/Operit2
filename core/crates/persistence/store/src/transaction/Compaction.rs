@@ -53,6 +53,7 @@ impl Initialization {
         let mut payload = serde_json::json!({"storagePath":self.data.owner.path,"schemaVersion":self.data.owner.format,
             "encrypted":encrypted,"initialization":self});
         payload["initialization"]["data"]["values"] = serde_json::Value::Object(values.into_iter().collect());
+        payload.sort_all_objects();
         let origin = format!("~init:{}", digest(&(domain, &payload))?);
         Ok(SyncOperation {
             opId: format!("{origin}:1"),
@@ -77,7 +78,7 @@ impl Initialization {
         let Some(path) = data.get("owner").and_then(|v|v.get("path")).and_then(serde_json::Value::as_str) else { return Ok(false); };
         let Some(format) = data.get("owner").and_then(|v|v.get("format")).and_then(serde_json::Value::as_u64) else { return Ok(false); };
         let created = data.get("revision").and_then(|v|v.get("createdAt")).and_then(serde_json::Value::as_i64).unwrap_or(0);
-        let origin = format!("~init:{}", digest(&(&operation.domain, &operation.payload))?);
+        let origin = format!("~init:{}", digest(&(&operation.domain, super::CanonicalValue(&operation.payload)))?);
         Ok(payload.len() == 4 && payload.get("encrypted").is_some_and(serde_json::Value::is_boolean)
             && payload.get("storagePath").and_then(serde_json::Value::as_str) == Some(path)
             && payload.get("schemaVersion").and_then(serde_json::Value::as_u64) == Some(format)
@@ -324,11 +325,15 @@ pub(crate) fn retired(
         return Ok(false);
     };
     let fingerprint = row.valueAt(0)?.asString()?;
-    if !fingerprint.is_empty() && fingerprint != super::operation_digest(operation).map_err(error)? {
-        return Err(error(format!(
-            "Conflicting immutable operation {}",
-            operation.opId
-        )));
+    if !fingerprint.is_empty() {
+        let canonical = super::operation_digest(operation).map_err(error)?;
+        if fingerprint != canonical {
+            if fingerprint != super::digest(operation).map_err(error)? {
+                return Err(error(format!("Conflicting immutable operation {}", operation.opId)));
+            }
+            tx.execute("UPDATE _operit_compacted SET fingerprint=?1 WHERE id=?2",
+                vec![text(&canonical), text(&operation.opId)])?;
+        }
     }
     Ok(row.valueAt(1)?.asI64()? != 0)
 }

@@ -1481,6 +1481,11 @@ impl PartialEq for Preferences {
 impl Eq for Preferences {}
 
 impl Preferences {
+    /// Identifies an edit that can append contributions without loading historical increments.
+    pub(crate) fn onlyIntegerIncrements(&self) -> bool {
+        !self.pendingMutations.is_empty() && self.pendingMutations.values().all(|mutation| mutation.operation == "increment")
+    }
+
     pub(crate) fn setReplayContext(&mut self, source: &crate::Transaction::Data) {
         let mut context = crate::Transaction::Data::empty(source.owner.clone());
         context.revision = source.revision.clone();
@@ -2914,8 +2919,8 @@ impl PreferencesDataStore {
     pub(crate) fn syncSchemaVersion(&self) -> Result<u32, PreferencesDataStoreError> {
         let _transaction = self.lockTransaction();
         self.loadUnlocked()?;
-        let preferences = self.loadedPreferences().expect("dataset loaded");
-        let storedVersion = Self::readSchemaVersion(&preferences)?;
+        let loaded = self.sharedState.preferences.lock().expect("preferences cache mutex");
+        let storedVersion = Self::readSchemaVersion(&loaded.preferences)?;
         let Some(schema) = &self.schema else {
             return Ok(storedVersion);
         };
@@ -3000,7 +3005,7 @@ impl PreferencesDataStore {
 
     /// Loads the storage snapshot while the caller owns the shared transaction lock.
     pub(crate) fn loadUnlocked(&self) -> Result<(), PreferencesDataStoreError> {
-        if self.loadedPreferences().is_some() {
+        if self.sharedState.preferences.lock().expect("preferences cache mutex").loaded {
             return Ok(());
         }
         let preferences = self.readFromStorage()?;
@@ -3798,11 +3803,15 @@ impl PreferencesSyncedEntry {
 }
 
 impl PreferencesDataStore {
-    pub(crate) fn publishOutbox(&self, _journal: &SyncOperationStore) -> Result<(), PreferencesDataStoreError> {
+    /// Publishes unfinished commits and legacy baselines without loading committed replay history.
+    pub(crate) fn publishOutbox(&self, journal: &SyncOperationStore) -> Result<(), PreferencesDataStoreError> {
         let _lock = self.lockTransaction();
         self.loadUnlocked()?;
         let mut values = self.loadedPreferences().expect("loaded file");
-        crate::Transaction::preference::recover(self, &mut values)
+        if values.commit.is_some() || journal.withJournal(|journal| journal.has_legacy_preference_owner(&self.storagePath))? {
+            crate::Transaction::preference::recover(self, &mut values)?;
+        }
+        Ok(())
     }
     pub(crate) fn migrateSyncedEntries(&self, version: u32, baseline: &Preferences, entries: &mut Vec<PreferencesSyncedEntry>) -> Result<(), PreferencesDataStoreError> {
         crate::Transaction::preference::migrate_entries(self,version,baseline,entries)

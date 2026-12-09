@@ -209,11 +209,8 @@ impl CoreNodeBindingStore {
     /// Invalid records remain pending so their own owner reports the validation error.
     #[allow(non_snake_case)]
     pub fn prepareSyncedOperations(&self, operations: &[SyncOperation]) -> Result<(), String> {
-        let operations = operations.iter()
-            .filter(|operation| validateBindingOperation(operation).is_ok())
-            .cloned()
-            .collect::<Vec<_>>();
-        self.syncOperationStore.appendOperations(&operations).map_err(|error| error.to_string())
+        self.syncOperationStore.observeOperations(operations.iter()
+            .filter(|operation| validateBindingOperation(operation).is_ok())).map_err(|error|error.to_string())
     }
 
     /// Applies one synchronized Binding operation without creating another local operation.

@@ -228,6 +228,60 @@ fn operation(
     }
 }
 
+/// A mixed source page loads only selected originals and retains causal author order.
+#[test]
+fn planned_export_reads_only_the_global_page() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let mut first = operation(1,"transaction","one","commit",SyncOperationSemantics::Transaction,json!(1));
+    first.createdAt = 100;
+    let mut second = operation(2,"transaction","two","commit",SyncOperationSemantics::Transaction,json!(2));
+    second.createdAt = 1;
+    let mut other = first.clone();
+    other.opId = "device-b:1".into();
+    other.originDeviceId = "device-b".into();
+    other.createdAt = 50;
+    let planned = [second.clone(), first.clone(), other.clone()].into_iter().map(|operation| {
+        let reads = reads.clone();
+        PlannedSyncOperation { id: operation.opId.clone(), revision: crate::Transaction::Revision::fromOperation(&operation),
+            read: Box::new(move || { reads.fetch_add(1,Ordering::SeqCst); Ok(operation) }) }
+    }).collect();
+    let (page,errors) = readPlannedSyncOperations(planned,2,usize::MAX,Ok).unwrap();
+    assert!(errors.is_empty());
+    assert_eq!(page,vec![other,first]);
+    assert_eq!(reads.load(Ordering::SeqCst),2);
+}
+
+/// Duplicate candidates retain immutable identity validation and an oversized first record advances.
+#[test]
+fn planned_export_preserves_identity_checks_and_byte_progress() {
+    let original = operation(1,"transaction","one","commit",SyncOperationSemantics::Transaction,json!("large"));
+    let next = operation(2,"transaction","two","commit",SyncOperationSemantics::Transaction,json!(2));
+    let (page, errors) = readPlannedSyncOperations(vec![PlannedSyncOperation::ready(original.clone()),
+        PlannedSyncOperation::ready(original.clone()),PlannedSyncOperation::ready(next)],10,1,Ok).unwrap();
+    assert!(errors.is_empty());
+    assert_eq!(page,vec![original.clone()]);
+    let mut conflicting = original.clone();
+    conflicting.payload = json!("tampered");
+    assert!(readPlannedSyncOperations(vec![PlannedSyncOperation::ready(original),
+        PlannedSyncOperation::ready(conflicting)],10,usize::MAX,Ok).unwrap_err().contains("Conflicting immutable"));
+}
+
+/// Byte limits apply to the prepared wire representation while originals are checked first.
+#[test]
+fn planned_export_bounds_prepared_operations() {
+    let originals = (1..=3).map(|sequence| operation(sequence,"transaction","one","commit",
+        SyncOperationSemantics::Transaction,json!("x".repeat(128 * 1024)))).collect::<Vec<_>>();
+    let prepared = |mut operation: SyncOperation| {
+        operation.payload = json!({"reference":"blob"});
+        Ok(operation)
+    };
+    let (page, errors) = readPlannedSyncOperations(originals.into_iter().map(PlannedSyncOperation::ready).collect(),
+        3, 4096, prepared).unwrap();
+    assert!(errors.is_empty());
+    assert_eq!(page.len(), 3);
+    assert!(page.iter().all(|operation| operation.payload == json!({"reference":"blob"})));
+}
+
 /// Builds one replaceable entity-state fixture from a specific origin.
 fn operationFromOrigin(
     originDeviceId: &str,
@@ -1546,7 +1600,7 @@ fn receipt_ranges_preserve_gaps_and_merge_adjacent_intervals() {
 fn received_work_survives_restart_and_completion_keeps_sparse_receipts() {
     let host = Arc::new(MemoryStorageHost::default());
     let store = SyncOperationStore::new(host.clone(), "receive-test");
-    let earlier = operation(
+    let mut earlier = operation(
         101,
         "message",
         "first",
@@ -1554,7 +1608,7 @@ fn received_work_survives_restart_and_completion_keeps_sparse_receipts() {
         SyncOperationSemantics::EntityState,
         json!(1),
     );
-    let later = operation(
+    let mut later = operation(
         102,
         "message",
         "second",
@@ -1562,6 +1616,8 @@ fn received_work_survives_restart_and_completion_keeps_sparse_receipts() {
         SyncOperationSemantics::EntityState,
         json!(2),
     );
+    earlier.domain = "journal_test".into();
+    later.domain = "journal_test".into();
     store
         .receiveOperations(&[earlier.clone(), later.clone()])
         .unwrap();
@@ -1743,6 +1799,27 @@ fn pending_preferences_are_encrypted_at_rest() {
     assert!(!host.exists("encrypted-receive/receive_state.json").unwrap());
     let reopened = SyncOperationStore::new(Arc::new((*host).clone()), "encrypted-receive");
     assert_eq!(reopened.pendingOperations().unwrap(), vec![incoming]);
+}
+
+/// Legacy identity verification hashes authenticated plaintext bytes without exposing them in SQL.
+#[test]
+fn encrypted_legacy_fingerprints_preserve_payload_order_during_upgrade() {
+    let store = SyncOperationStore::new(Arc::new(MemoryStorageHost::default()), "encrypted-identity-upgrade");
+    let mut original = operation(1,"entry","secret","set",SyncOperationSemantics::Transaction,json!({}));
+    original.domain = "preferences".into();
+    let payload = serde_json::value::RawValue::from_string(
+        r#"{"storagePath":"runtime/config/preferences/secret.preferences.json","encrypted":true,"key":"token","value":{"z":2,"a":1}}"#.into()).unwrap();
+    let legacy = crate::Transaction::digest(&original.with_payload(&payload)).unwrap();
+    let encryption = PreferencesEncryption::load_or_create().unwrap();
+    let encrypted = encryption.encrypt(&encryptedPreferenceSyncPayloadAad(&original),payload.get().as_bytes()).unwrap();
+    let stored = original.with_payload(serde_json::to_value(StoredEncryptedSyncPayload {
+        format: ENCRYPTED_SYNC_PAYLOAD_FORMAT.into(), envelope: serde_json::from_slice(&encrypted).unwrap(),
+    }).unwrap());
+    original.payload = serde_json::from_str(payload.get()).unwrap();
+    original.payload.sort_all_objects();
+    let content = serde_json::to_string(&stored).unwrap();
+    assert_eq!(store.canonicalStoredFingerprint(&content,&legacy).unwrap(),crate::Transaction::operation_digest(&original).unwrap());
+    assert!(store.canonicalStoredFingerprint(&content,"corrupt").is_err());
 }
 
 /// Retired history cannot consume a page and hide later theme and role preferences.
@@ -2019,9 +2096,12 @@ fn journal_registry_releases_state_after_last_handle() {
 fn relay_pages_compact_archived_and_pending_records_together() {
     let host = Arc::new(MemoryStorageHost::default());
     let store = SyncOperationStore::new(host, "combined-export");
-    let first = operation(1, "message", "same", "upsert", SyncOperationSemantics::EntityState, json!(1));
-    let newer = operation(2, "message", "same", "upsert", SyncOperationSemantics::EntityState, json!(2));
-    let other = operation(3, "message", "other", "upsert", SyncOperationSemantics::EntityState, json!(3));
+    let mut first = operation(1, "message", "same", "upsert", SyncOperationSemantics::EntityState, json!(1));
+    let mut newer = operation(2, "message", "same", "upsert", SyncOperationSemantics::EntityState, json!(2));
+    let mut other = operation(3, "message", "other", "upsert", SyncOperationSemantics::EntityState, json!(3));
+    first.domain = "journal_test".into();
+    newer.domain = "journal_test".into();
+    other.domain = "journal_test".into();
     store.appendOperation(&first).unwrap();
     store.receiveOperations(&[newer.clone(), other]).unwrap();
     let mut inventory = BTreeSet::new();
@@ -2045,7 +2125,8 @@ fn receive_and_completion_keep_payloads_and_receipts_atomic() {
     let store = SyncOperationStore::new(host.clone(), "receive-atomic");
     assert_eq!(store.pendingOperationCount().unwrap(),0);
     let mut sql = host.openTransactionDatabase("receive-atomic/transactions.sqlite").unwrap();
-    let incoming = operation(1,"message","one","upsert",SyncOperationSemantics::EntityState,json!("data"));
+    let mut incoming = operation(1,"message","one","upsert",SyncOperationSemantics::EntityState,json!("data"));
+    incoming.domain = "journal_test".into();
     sql.executeBatch("CREATE TRIGGER reject_receive BEFORE INSERT ON originals BEGIN SELECT RAISE(ABORT,'receive failed'); END").unwrap();
     assert!(store.receiveOperations(&[incoming.clone()]).is_err());
     assert!(!store.receipt().unwrap().containsSequence("device-a",1));
@@ -2704,7 +2785,8 @@ fn direct_allocator_skips_reserved_preference_id() {
 fn initialization_blob_identity_and_header_checks_are_shared_by_lightweight_builds() {
     let host=Arc::new(MemoryStorageHost::default());
     let store=SyncOperationStore::new(host.clone(),"blob-compat");
-    let original=operation(1,"initialization","runtime/config/test.json","initialize",SyncOperationSemantics::Transaction,json!({"data":"中文\\\""}));
+    let mut original=operation(1,"initialization","runtime/config/test.json","initialize",SyncOperationSemantics::Transaction,json!({"data":"中文\\\""}));
+    original.domain = "journal_test".into();
     let bytes=serde_json::to_vec(&original).unwrap();
     let hash=crate::Transaction::digest(&original).unwrap();
     host.writeBytes(&format!("blob-compat/blobs/{hash}"),&bytes).unwrap();

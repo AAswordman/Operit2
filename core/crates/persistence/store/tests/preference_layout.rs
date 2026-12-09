@@ -17,7 +17,10 @@ const DIRECTORY: &str = "runtime/extensions/space/settings";
 
 struct Fixture { root: PathBuf, host: Arc<NativeRuntimeStorageHost> }
 impl Fixture {
+    /// Creates isolated storage with the scheduler used by runtime publication.
     fn new() -> Self {
+        operit_host_api::HostManager::setDefaultHostRuntimeTaskSchedulerHost(Arc::new(
+            operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new()));
         let root = std::env::temp_dir().join(format!("operit-preference-layout-{}", uuid::Uuid::new_v4()));
         let host = Arc::new(NativeRuntimeStorageHost::new(root.join("runtime"), root.join("workspaces")));
         Self { root, host }

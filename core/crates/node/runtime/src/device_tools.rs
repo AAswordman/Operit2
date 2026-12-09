@@ -10,15 +10,14 @@ impl CoreNodeRouter {
     }
 
     fn requireDeviceToolMember(&self, origin: &str) -> Result<(), CoreLinkError> {
-        let space = self.spaceStore.space().map_err(CoreLinkError::internal)?;
         let policy = RoutingPolicy::load(&self.networkControlStore)
             .map_err(CoreLinkError::internal)?;
         requireRouteMember(
-            &space, &policy, origin,
+            policy.space.members.iter().any(|node| node == origin), &policy.blocked, origin,
             RouteParticipant::Origin,
         )?;
         requireRouteMember(
-            &space, &policy, &self.localNodeId,
+            policy.space.members.contains(&self.localNodeId), &policy.blocked, &self.localNodeId,
             RouteParticipant::Target,
         )
     }

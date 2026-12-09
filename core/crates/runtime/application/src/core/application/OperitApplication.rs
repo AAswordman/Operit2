@@ -51,8 +51,8 @@ use operit_store::RuntimeStorageHost::{
 };
 use operit_store::RuntimeStorePaths::RuntimeStorePaths;
 use operit_store::SyncOperationStore::{
-    boundSyncOperationPage, compactSyncOperations, SyncOperation, SyncOperationKnowledge,
-    SyncOperationSemantics, SyncOperationStore, SyncReceipt, DEFAULT_SYNC_PAGE_BYTES,
+    compactSyncOperations, SyncOperation, SyncOperationKnowledge,
+    SyncOperationSemantics, SyncOperationStore, SyncReceipt,
 };
 use sha2::{Digest, Sha256};
 use operit_vfs::VfsPath;
@@ -1052,15 +1052,13 @@ impl OperitApplication {
         let mut errors = PreferenceSpaceMerge::prepare(storage);
         if let Err(error) = self
             .runtimeWorkspaceFileSyncStore()
-            .and_then(|store| store.scan())
+            .and_then(|store| store.materializeDeferred())
         {
-            errors.push(format!("workspace scan: {error}"));
+            errors.push(format!("workspace materialization: {error}"));
         }
         let store = self.runtimeSyncOperationStore()?;
         errors.extend(store.publishPreferenceOutboxes().map_err(|error| error.to_string())?);
-        let schema = PreferenceSpaceMerge::schema();
-        let pending_owners = store.pendingOperations().map_err(|e|e.to_string())?;
-        let registry = self.transactionRegistry(&schema,&pending_owners)?;
+        let registry = self.transactionSourceRegistry()?;
         let summary = store.synchronizationSummary(self.runtimeChatSyncStore().and_then(|store| store.localClock().map_err(|error| error.to_string()))).map_err(|e|e.to_string())?;
         let (receipt,failures) = registry.receipt()?;
         errors.extend(failures);
@@ -1162,23 +1160,19 @@ impl OperitApplication {
         let include_progress = clock.get("includeProgress").and_then(serde_json::Value::as_bool) == Some(true);
         let receipt: SyncReceipt = serde_json::from_value(clock).map_err(|e|e.to_string())?;
         receipt.validate()?;
-        let storage = self.hostManager.runtimeStorageHost.clone().ok_or("Runtime storage is unavailable")?;
-        let mut errors = PreferenceSpaceMerge::prepare(storage);
-        let journal = self.runtimeSyncOperationStore()?;
-        let schema = PreferenceSpaceMerge::schema();
-        let pending = journal.pendingOperations().map_err(|e|e.to_string())?;
-        let registry = self.transactionRegistry(&schema,&pending)?;
+        let registry = self.transactionSourceRegistry()?;
         let mut inventory = include_progress.then(Default::default);
-        let (operations,failures) = registry.export(&receipt,&domains,limit,inventory.as_mut())?;
-        errors.extend(failures);
+        let files = self.runtimeFileSyncStore()?;
+        let mut owners = BTreeMap::new();
+        let (operations,failures) = registry.export(&receipt,&domains,limit,inventory.as_mut(), |operation| {
+            owners.insert(operation.opId.clone(), registry.target(&operation)?);
+            files.prepareTransactionForTransport(operation)
+        })?;
+        let errors = failures;
         let (ids,progress_errors) = inventory.unwrap_or_default();
         let remaining = (include_progress && progress_errors.is_empty() && errors.is_empty()).then_some(ids.len());
-        let owners = operations.iter().map(|op|registry.target(op).map(|path|(op.opId.clone(),path)))
-            .collect::<Result<BTreeMap<_,_>,_>>()?;
-        let files = self.runtimeFileSyncStore()?;
-        let operations = operations.into_iter().map(|op|files.prepareTransactionForTransport(op)).collect::<Result<Vec<_>,_>>()?;
-        let operations = boundSyncOperationPage(operations,DEFAULT_SYNC_PAGE_BYTES).into_iter()
-            .map(SyncOperation::intoValue).collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
+        let operations = operations.into_iter().map(SyncOperation::intoValue)
+            .collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
         let mut report = serde_json::json!({"remaining":remaining,
             "progressErrors":progress_errors,"errors":errors,"owners":owners});
         report["operations"] = serde_json::Value::Array(operations);
@@ -1188,11 +1182,6 @@ impl OperitApplication {
     /// Durably receives originals and materializes independent owners without acknowledging failed application.
     #[allow(non_snake_case)]
     pub fn syncApplyOperations(&self, operations: serde_json::Value) -> Result<serde_json::Value,String> {
-        let scheduler = self.hostManager.hostRuntimeTaskSchedulerHost.as_ref()
-            .ok_or("Runtime scheduler is required for synchronization timing")?;
-        let started = scheduler.monotonicTimeMillis().map_err(|error| error.to_string())?;
-        let elapsed = || scheduler.monotonicTimeMillis()
-            .map(|now| now.saturating_sub(started)).map_err(|error| error.to_string());
         let operations: Vec<SyncOperation> = serde_json::from_value(operations).map_err(|e|e.to_string())?;
         let received = operations.len();
         let files = self.runtimeFileSyncStore()?;
@@ -1207,10 +1196,11 @@ impl OperitApplication {
         }).collect::<Vec<_>>();
         let journal = self.runtimeSyncOperationStore()?;
         let application = journal.lockApplication().map_err(|e|e.to_string())?;
-        let locked_ms = elapsed()?;
-        journal.receiveOperations(&operations).map_err(|e|e.to_string())?;
-        let received_ms = elapsed()?;
-        let pending = journal.pendingOperations().map_err(|e|e.to_string())?;
+        let pending = journal.receiveOperations(&operations).map_err(|e|e.to_string())?;
+        if pending.is_empty() {
+            return Ok(serde_json::json!({"received":received,"applied":0,"skipped":0,"pending":0,
+                "pendingOperationIds":[],"pendingOwners":[],"failedOperationIds":failedOperationIds,"errors":errors}));
+        }
         journal.observeOperations(pending.iter().filter(|op| op.domain == "preferences")).map_err(|e|e.to_string())?;
         files.prepareSyncedOperations(&pending)?;
         // Observe Binding clocks once per received/retry batch. Application and pending
@@ -1222,11 +1212,11 @@ impl OperitApplication {
         if let Err(error) = PreferenceSpaceMerge::prepareLayout(storage.clone()) { errors.push(format!("layout: {error}")); }
         let schema = PreferenceSpaceMerge::schema();
         let registry = self.transactionRegistry(&schema,&pending)?;
-        let prepared_ms = elapsed()?;
-        let mut report = registry.apply_pending()?;
-        let applied_ms = elapsed()?;
+        let pending_owners = pending.iter().map(|op| (op.opId.clone(), registry.target(op)))
+            .collect::<std::collections::BTreeMap<_,_>>();
+        let mut report = registry.apply_pending_with(pending)?;
         errors.append(&mut report.errors);
-        let pending_owners = pending.iter().filter(|op|report.pending.contains(&op.opId)).map(|op|registry.target(op))
+        let pending_owners = report.pending.iter().filter_map(|id|pending_owners.get(id).cloned())
             .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
         drop(application);
         operit_store::SyncAppliedChanges::publish(&storage,&report.applied);
@@ -1234,13 +1224,7 @@ impl OperitApplication {
         if let Err(error) = self.dispatchSynchronizedChatChanges(chats) {
             AppLogger::e("CoreSyncTrace", &format!("sync_apply.chat_refresh: {error}"));
         }
-        let total_ms = elapsed()?;
-        if total_ms >= 100 {
-            AppLogger::trace("CoreSyncTrace", &format!(
-                "sync_apply.stages received={received} pending={} lockHydrateMs={locked_ms} receiveMs={} prepareMs={} applyMs={} refreshMs={} totalMs={}",
-                pending.len(), received_ms-locked_ms, prepared_ms-received_ms, applied_ms-prepared_ms,
-                total_ms-applied_ms, total_ms));
-        }
+        failedOperationIds.extend(report.failed);
         Ok(serde_json::json!({"received":received,"applied":report.applied.len(),"skipped":report.skipped,"pending":report.pending.len(),
             "pendingOperationIds":report.pending,"pendingOwners":pending_owners,"failedOperationIds":failedOperationIds,"errors":errors}))
     }

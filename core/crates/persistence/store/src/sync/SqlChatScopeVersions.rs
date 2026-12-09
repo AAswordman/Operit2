@@ -49,9 +49,11 @@ pub(super) fn observe_payload(tx: &mut SqliteTransaction<'_>, operation: &SyncOp
     for chat in &payload.chatRows { save(tx, operation, DELETE_CHAT, &chat.id, None, None)?; }
     for message in &payload.messageRows { save(tx, operation, DELETE_MESSAGE, &message.chatId, Some(message.timestamp), None)?; }
     for variant in &payload.variantRows { save(tx, operation, DELETE_VARIANT, &variant.chatId, Some(variant.messageTimestamp), Some(variant.variantIndex))?; }
-    for part in &payload.partRows {
-        let (kind, index) = if part.variantIndex == 0 { (DELETE_MESSAGE, None) } else { (DELETE_VARIANT, Some(part.variantIndex)) };
-        save(tx, operation, kind, &part.chatId, Some(part.messageTimestamp), index)?;
+    let parts = payload.partRows.iter().map(|part| (&part.chatId, part.messageTimestamp, part.variantIndex))
+        .collect::<BTreeSet<_>>();
+    for (chat, timestamp, variant) in parts {
+        let (kind, index) = if variant == 0 { (DELETE_MESSAGE, None) } else { (DELETE_VARIANT, Some(variant)) };
+        save(tx, operation, kind, chat, Some(timestamp), index)?;
     }
     for deletion in &payload.deletions { save(tx, operation, &format!("delete:{}", deletion.tableName), &deletion.chatId, deletion.messageTimestamp, deletion.variantIndex)?; }
     Ok(())

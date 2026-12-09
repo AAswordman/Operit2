@@ -448,7 +448,7 @@ fn schema_first_record_write_never_publishes_an_empty_record() {
 fn space_preference_sync_publishes_only_complete_records() {
     use crate::CoreSpaceStore::CoreSpaceStore;
     use crate::PreferenceMerge::{applyIndependentOperations, PreferenceMergeSchema};
-    for directory in ["members", "device_profiles", "device_presence", "topology"] {
+    for directory in ["members", "device_profiles", "device_presence"] {
         let host = Arc::new(MemoryStorageHost::default());
         let path = format!("runtime/space/{directory}/peer.preferences.json");
         let snapshots = host.observeWrites(&path);
@@ -475,7 +475,7 @@ fn space_preference_sync_publishes_only_complete_records() {
 fn space_preference_sync_rejected_versions_leave_no_placeholder() {
     use crate::CoreSpaceStore::CoreSpaceStore;
     use crate::PreferenceMerge::{applyIndependentOperations, PreferenceMergeSchema};
-    for directory in ["members", "device_profiles", "device_presence", "topology"] {
+    for directory in ["members", "device_profiles", "device_presence"] {
         for version in [None, Some(2), Some(4)] {
             let host = Arc::new(MemoryStorageHost::default());
             let path = format!("runtime/space/{directory}/peer.preferences.json");

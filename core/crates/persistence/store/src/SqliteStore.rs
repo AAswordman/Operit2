@@ -74,6 +74,7 @@ impl SqliteStore {
     pub fn openWithHost(host: Arc<dyn operit_host_api::RuntimeSqliteHost>, storagePath: &str) -> Result<Self, SqliteStoreError> {
         let mut connection = host.openSqliteDatabase(storagePath)?;
         connection.execute("PRAGMA foreign_keys = ON", Vec::new())?;
+        connection.execute("PRAGMA recursive_triggers = ON", Vec::new())?;
         Ok(Self {
             path: PathBuf::from(storagePath),
             storagePath: storagePath.to_string(),
@@ -103,6 +104,7 @@ impl SqliteStore {
         let connection = self.sqliteHost.openSqliteDatabase(&self.storagePath)?;
         *guard = Some(connection);
         guard.as_mut().expect("reopened SQLite connection").execute("PRAGMA foreign_keys = ON", Vec::new())?;
+        guard.as_mut().expect("reopened SQLite connection").execute("PRAGMA recursive_triggers = ON", Vec::new())?;
         result
     }
 

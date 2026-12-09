@@ -308,24 +308,28 @@ where F: Fn(&str, &str) -> bool + Copy {
 pub fn registry<'a, 'op, F>(storage: Arc<dyn RuntimeStorageHost>, schema: &'a PreferenceMergeSchema,
     operations: impl IntoIterator<Item=&'op SyncOperation>, retain: F) -> Result<crate::Transaction::kernel::Registry<'a>,String>
 where F: Fn(&str,&str)->bool + Copy + 'a {
+    registryForPath(storage, schema, operations, retain, None)
+}
+
+/// Opens the same participants while limiting a single-owner request to its target path.
+pub fn registryForPath<'a, 'op, F>(storage: Arc<dyn RuntimeStorageHost>, schema: &'a PreferenceMergeSchema,
+    operations: impl IntoIterator<Item=&'op SyncOperation>, retain: F, target: Option<&str>) -> Result<crate::Transaction::kernel::Registry<'a>,String>
+where F: Fn(&str,&str)->bool + Copy + 'a {
     use crate::Transaction::kernel::{ApplyError,Registry,Participant};
     validateSchema(schema)?;
     let operations = operations.into_iter().collect::<Vec<_>>();
-    let routes = crate::PreferenceLayout::routes(storage.clone())?;
-    let journal = crate::SyncOperationStore::SyncOperationStore::new(storage.clone(),operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH);
+    let mut registry = sourceRegistry(storage.clone())?;
     let mut paths = schema.stores.iter().map(|owner|owner.path.clone()).collect::<BTreeSet<_>>();
-    paths.extend(journal.preferenceDatasets().map_err(|e|e.to_string())?.into_keys());
-    for path in journal.preferenceOwnerPaths().map_err(|e|e.to_string())? {
-        paths.insert(crate::Transaction::Migrations::resolve_path(&routes,&path)?);
+    paths.extend(registry.journal.preferenceDatasets().map_err(|e|e.to_string())?.into_keys());
+    for path in registry.journal.preferenceOwnerPaths().map_err(|e|e.to_string())? {
+        paths.insert(crate::Transaction::Migrations::resolve_path(&registry.routes,&path)?);
     }
     for path in operations.iter().filter_map(|op| PreferencesSyncedEntry::operationPath(op).ok()) {
-        paths.insert(crate::Transaction::Migrations::resolve_path(&routes,&path)?);
+        paths.insert(crate::Transaction::Migrations::resolve_path(&registry.routes,&path)?);
     }
-    let retired = crate::PreferenceLayout::retirements(storage.clone())?;
-    let mut registry = Registry { journal,domains: BTreeSet::from(["preferences".into()]),owners: BTreeMap::new(),sources: vec![],routes,retired,
-        locate: Box::new(|op| PreferencesSyncedEntry::operationPath(op).map_err(|e|e.to_string())) };
     let mut owners = Vec::new();
     for path in paths {
+        if target.is_some_and(|target| path != target) { continue; }
         if registry.is_retired(&path) { continue; }
         let Some(owner) = schema.owner(&path)? else {
             registry.journal.ignoreFileOperations("preferences", &path).map_err(|e|e.to_string())?;
@@ -333,6 +337,7 @@ where F: Fn(&str,&str)->bool + Copy + 'a {
         };
         owners.push(owner);
     }
+    if owners.is_empty() { return Ok(registry); }
     let metadata = registry.journal.preferenceMergeHistory().map_err(|e|e.to_string())?;
     for owner in owners {
         let path = owner.path.clone();
@@ -359,7 +364,7 @@ where F: Fn(&str,&str)->bool + Copy + 'a {
             if changed && safe && (storage.exists(&path).map_err(|error| error.to_string())?
                 || !registry.journal.archivedPreferenceHistory(&path).map_err(|error| error.to_string())?.is_empty()) {
                 // Upgrade/reindex existing data without creating a missing owner before file repair.
-                if let Err(error) = applyDeclaredOperations(&store,schema,&[],&BTreeMap::new(),retain) {
+                if let Err(error) = applyDeclaredOperations(&store,schema,&[],&BTreeMap::new(),retain,true) {
                     contract_error = Some(error.into());
                 }
             }
@@ -370,6 +375,7 @@ where F: Fn(&str,&str)->bool + Copy + 'a {
         let projection = (owner.merge.catalog.is_some() || !owner.merge.references.is_empty() || metadata.iter()
             .chain(operations.iter().copied().filter(|op| isMergeMetadata(op))).any(|op| registry.target(op).as_ref() == Ok(&path))).then(|| store.clone());
         let snapshot = store.clone();
+        let manifest = store.clone();
         let coverage = store.clone();
         let repair = store;
         registry.register(Participant { validate: Some(Box::new(move |operation| {
@@ -390,17 +396,29 @@ where F: Fn(&str,&str)->bool + Copy + 'a {
                 if let Some(error) = &contract_error { return Err(error.clone()); }
                 preparation.syncSchemaVersion().map(|_|()).map_err(ApplyError::from)
             }),
-            apply: Box::new(move |operations, aliases| applyDeclaredOperations(&application,schema,operations,aliases,retain).map_err(Into::into)),
-            project: projection.map(|projection| Box::new(move |aliases: &BTreeMap<String,String>| applyDeclaredOperations(&projection,schema,&[],aliases,retain).map(drop).map_err(|e|e.to_string()))
+            apply: Box::new(move |operations, aliases| applyDeclaredOperations(&application,schema,operations,aliases,retain,false).map_err(Into::into)),
+            project: projection.map(|projection| Box::new(move |aliases: &BTreeMap<String,String>| applyDeclaredOperations(&projection,schema,&[],aliases,retain,false).map(drop).map_err(|e|e.to_string()))
                 as Box<dyn Fn(&BTreeMap<String,String>)->Result<(),String> + 'a>),
             snapshot: Some(Box::new(move || snapshot.syncSnapshot().map_err(|e|e.to_string()))),
+            manifest: Some(Box::new(move || manifest.syncSnapshot().map_err(|e|e.to_string())?.manifest())),
             definition: None,
-            coverage: Box::new(move || coverage.syncSnapshot().map(|snapshot|snapshot.covered).map_err(|e|e.to_string())),
+            coverage: Box::new(move || crate::Transaction::preference::coverage(&coverage).map_err(|e|e.to_string())),
             content_summary: crate::Transaction::Snapshot::content_summary,
             repair: Some(Box::new(move |expected, source, file, _| crate::Transaction::preference::repair_file(&repair,expected,source,file).map_err(|e|e.to_string()))),
         })?;
     }
     Ok(registry)
+}
+
+/// Creates journal routing for receipt/export without opening business owners.
+pub fn sourceRegistry<'a>(storage: Arc<dyn RuntimeStorageHost>) -> Result<crate::Transaction::kernel::Registry<'a>, String> {
+    Ok(crate::Transaction::kernel::Registry {
+        journal: crate::SyncOperationStore::SyncOperationStore::new(storage.clone(),operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH),
+        domains: BTreeSet::from(["preferences".into()]), owners: BTreeMap::new(), sources: vec![],
+        routes: crate::PreferenceLayout::routes(storage.clone())?,
+        retired: crate::PreferenceLayout::retirements(storage)?,
+        locate: Box::new(|op| PreferencesSyncedEntry::operationPath(op).map_err(|e|e.to_string())),
+    })
 }
 
 /// Applies all requested datasets while preserving a separate durable commit for each owner.
@@ -465,7 +483,7 @@ fn declaredAliases(
 /// Replays one dataset and commits its business state, original identities and archive intent together.
 pub(crate) fn applyDeclaredOperations<F>(
     store: &PreferencesDataStore, schema: &PreferenceMergeSchema,
-    incoming: &[SyncOperation], externalAliases: &BTreeMap<String,String>, retain: F,
+    incoming: &[SyncOperation], externalAliases: &BTreeMap<String,String>, retain: F, reindex: bool,
 ) -> Result<BTreeMap<String,String>,PreferencesDataStoreError>
 where F: Fn(&str,&str)->bool {
     let path = store.path().to_str().ok_or_else(||PreferencesDataStoreError::Message("Invalid preference path".into()))?;
@@ -496,7 +514,7 @@ where F: Fn(&str,&str)->bool {
     }
     let encrypted = schema.owner(path).map_err(PreferencesDataStoreError::Message)?.ok_or_else(||PreferencesDataStoreError::Message("Preference owner is not registered".into()))?.encrypted;
     let version = store.syncSchemaVersion()?;
-    crate::Transaction::preference::apply(store, incoming,
+    crate::Transaction::preference::apply(store, incoming, reindex,
         |preferences, originals| {
         let mut owner = PreferenceMergeSchema { stores: schema.stores.iter().filter(|store| store.path == path).cloned().collect() };
         if let Some(value) = preferences.get(&stringPreferencesKey(PLUGIN_MERGE_DECLARATION_KEY)) {
@@ -567,7 +585,19 @@ where F: Fn(&str,&str)->bool {
             }
         }
         let compact = independentHistory(store, &schema.stores);
-        let retired = PreferencesSyncedEntry::replay(&entries, preferences, compact)?;
+        let mut retired = PreferencesSyncedEntry::replay(&entries, preferences, compact)?;
+        if compact {
+            let journal = crate::SyncOperationStore::SyncOperationStore::new(store.storageHost.clone(), operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH);
+            let mut candidates = journal.archivedPreferenceEdits(path)?.iter().map(PreferencesSyncedEntry::fromOperation)
+                .collect::<Result<Vec<_>, _>>()?;
+            candidates.extend(entries.iter().cloned());
+            let transactions = candidates.iter().map(PreferencesSyncedEntry::transaction).collect::<Result<Vec<_>, _>>()?
+                .into_iter().map(|transaction| (transaction.id.clone(), transaction)).collect::<BTreeMap<_, _>>();
+            retired.extend(crate::Transaction::compaction::superseded(transactions.values().filter(|transaction|
+                !transaction.id.starts_with("~import:") && transaction.edits.iter().all(|edit|
+                    !crate::PluginPreferenceSchema::reserved(edit.key()) && edit.key() != PLUGIN_MERGE_DECLARATION_KEY)))
+                .map_err(PreferencesDataStoreError::Message)?);
+        }
         // Contract resolution is independent of business LWW order, including
         // schema-only checkpoints whose originals are already covered.
         if let Some(contract) = &contract {

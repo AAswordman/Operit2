@@ -1,0 +1,115 @@
+//! Storage migrations and incremental SQL writes through the production preference lifecycle.
+use operit_host_api::{HostManager, RuntimeStorageHost};
+use operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost;
+use operit_host_native_storage::NativeRuntimeStorageHost;
+use operit_store::{
+    PreferenceMerge::{self, PreferenceMergeSchema, PreferenceMergeStore},
+    PreferencesDataStore::{stringPreferencesKey, PreferencesDataStore},
+};
+use serde_json::json;
+use std::{path::PathBuf, sync::Arc};
+
+const PATH: &str = "runtime/config/preferences/relational.preferences.json";
+
+struct Fixture { root: PathBuf, host: Arc<NativeRuntimeStorageHost> }
+impl Fixture {
+    /// Creates isolated native storage with the production task scheduler.
+    fn new() -> Self {
+        HostManager::setDefaultHostRuntimeTaskSchedulerHost(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
+        let root = std::env::temp_dir().join(format!("operit-relational-state-{}", uuid::Uuid::new_v4()));
+        let host = Arc::new(NativeRuntimeStorageHost::new(root.join("runtime"), root.join("workspaces")));
+        Self { root, host }
+    }
+    /// Opens the same owner with its declared schema.
+    fn store(&self) -> PreferencesDataStore {
+        PreferencesDataStore::newWithStorage(self.host.clone(), PATH).withMigration(1, |_, _| Ok(()))
+    }
+    /// Accesses SQL directly only to simulate old installations and instrument writes.
+    fn sql(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self.root.join("runtime/sync/transactions.sqlite")).unwrap()
+    }
+    /// Recreates the native host to discard in-process preference caches.
+    fn reopen(&mut self) {
+        self.host = Arc::new(NativeRuntimeStorageHost::new(self.root.join("runtime"), self.root.join("workspaces")));
+    }
+}
+impl Drop for Fixture {
+    /// Removes only this test's unique temporary profile.
+    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.root); }
+}
+
+/// Imports old complete owner JSON once without changing identities, order or business contents.
+#[test]
+fn legacy_owner_import_preserves_snapshot_and_reopens_with_bounded_header() {
+    let mut f = Fixture::new();
+    let store = f.store();
+    store.try_edit_result(|values| values.incrementInteger(&stringPreferencesKey("counter"), 10)).unwrap();
+    store.try_edit_result(|values| values.incrementInteger(&stringPreferencesKey("counter"), 20)).unwrap();
+    let snapshot = store.syncSnapshot().unwrap();
+    let legacy = json!({"current":snapshot,"format_progress":1,"layout_progress":1});
+    let sql = f.sql();
+    sql.execute("DELETE FROM transaction_owners WHERE path=?1", [PATH]).unwrap();
+    sql.execute("INSERT INTO transaction_owners VALUES(?1,?2)", rusqlite::params![PATH, legacy.to_string()]).unwrap();
+    f.reopen();
+    assert_eq!(f.store().syncSnapshot().unwrap(), snapshot);
+    let header: String = sql.query_row("SELECT state FROM transaction_owners WHERE path=?1", [PATH], |row| row.get(0)).unwrap();
+    let header: serde_json::Value = serde_json::from_str(&header).unwrap();
+    assert_eq!(header["current"]["data"]["values"], json!({}));
+    assert_eq!(header["current"]["data"]["additions"], json!({}));
+    assert_eq!(sql.query_row("SELECT count(*) FROM preference_additions WHERE path=?1", [PATH], |row| row.get::<_, i64>(0)).unwrap(), 2);
+    f.reopen();
+    assert_eq!(f.store().syncSnapshot().unwrap(), snapshot);
+}
+
+/// Updating another field performs no writes to retained increments; a new increment appends one row.
+#[test]
+fn commits_write_only_changed_relational_records() {
+    let f = Fixture::new();
+    let store = f.store();
+    let key = stringPreferencesKey("counter");
+    for _ in 0..12 { store.try_edit_result(|values| values.incrementInteger(&key, 1)).unwrap(); }
+    let sql = f.sql();
+    sql.execute_batch("CREATE TABLE observed_writes(kind TEXT);
+        CREATE TRIGGER count_addition_insert AFTER INSERT ON preference_additions BEGIN INSERT INTO observed_writes VALUES('insert'); END;
+        CREATE TRIGGER count_addition_update AFTER UPDATE ON preference_additions BEGIN INSERT INTO observed_writes VALUES('update'); END;
+        CREATE TRIGGER count_addition_delete AFTER DELETE ON preference_additions BEGIN INSERT INTO observed_writes VALUES('delete'); END;").unwrap();
+    store.edit(|values| values.set(&stringPreferencesKey("other"), true)).unwrap();
+    assert_eq!(sql.query_row("SELECT count(*) FROM observed_writes", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+    store.try_edit_result(|values| values.incrementInteger(&key, 1)).unwrap();
+    assert_eq!(sql.query_row("SELECT group_concat(kind) FROM observed_writes", [], |row| row.get::<_, String>(0)).unwrap(), "insert");
+    assert_eq!(store.data().unwrap().get(&key), Some(&json!(13)));
+}
+
+/// A failed relational commit rolls back every table and can recover its file intent exactly once.
+#[test]
+fn interrupted_commit_recovers_all_relational_tables_without_duplicate_increments() {
+    let mut f = Fixture::new();
+    f.store().try_edit_result(|values| values.incrementInteger(&stringPreferencesKey("counter"), 10)).unwrap();
+    let before = f.store().syncSnapshot().unwrap();
+    let sql = f.sql();
+    sql.execute_batch("CREATE TRIGGER reject_increment BEFORE INSERT ON preference_additions BEGIN SELECT RAISE(ABORT,'interrupted relational commit'); END;").unwrap();
+    assert!(f.store().try_edit_result(|values| values.incrementInteger(&stringPreferencesKey("counter"), 5)).is_err());
+    assert_eq!(sql.query_row("SELECT count(*) FROM preference_additions", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+    sql.execute_batch("DROP TRIGGER reject_increment").unwrap();
+    f.reopen();
+    let after = f.store().syncSnapshot().unwrap();
+    assert_eq!(after.data.values["counter"], json!(15));
+    assert_eq!(after.generation, before.generation + 1);
+    assert_eq!(sql.query_row("SELECT count(*) FROM preference_additions", [], |row| row.get::<_, i64>(0)).unwrap(), 2);
+    f.reopen();
+    assert_eq!(f.store().syncSnapshot().unwrap(), after);
+}
+
+/// Coverage is an independent committed index and does not parse unrelated business payloads.
+#[test]
+fn coverage_query_does_not_materialize_owner_values() {
+    let f = Fixture::new();
+    f.store().edit(|values| values.set(&stringPreferencesKey("value"), true)).unwrap();
+    let schema = PreferenceMergeSchema { stores: vec![PreferenceMergeStore::values(PATH, false, |host, path| {
+        PreferencesDataStore::newWithStorage(host, path).withMigration(1, |_, _| Ok(()))
+    })] };
+    let registry = PreferenceMerge::registry(f.host.clone(), &schema, [], |_, _| true).unwrap();
+    let covered = f.store().syncSnapshot().unwrap().covered;
+    f.sql().execute("UPDATE preference_values SET value='invalid-json' WHERE path=?1", [PATH]).unwrap();
+    assert_eq!((registry.owners[PATH].coverage)().unwrap(), covered);
+}

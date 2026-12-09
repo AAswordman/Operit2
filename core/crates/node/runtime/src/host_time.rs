@@ -7,18 +7,22 @@ pub(crate) async fn timeout<F: Future>(duration: Duration, operation: F) -> Host
     withScheduler(scheduler.as_ref(), duration, operation).await
 }
 
-pub(crate) async fn withScheduler<F: Future>(
-    scheduler: &dyn operit_host_api::HostRuntimeTaskSchedulerHost,
+/// Keeps the caller's operation on the heap before nesting the deadline state machine.
+pub(crate) fn withScheduler<'a, F: Future + 'a>(
+    scheduler: &'a dyn operit_host_api::HostRuntimeTaskSchedulerHost,
     duration: Duration,
     operation: F,
-) -> HostResult<F::Output> {
-    let delay = scheduler.waitForHostRuntimeDelay(
-        duration
-            .as_millis()
-            .try_into()
-            .map_err(|_| HostError::new("Peer timeout exceeds u64 milliseconds"))?,
-    );
-    timeoutWithDelay(operation, delay).await
+) -> impl Future<Output = HostResult<F::Output>> + 'a {
+    let operation = Box::pin(operation);
+    async move {
+        let delay = scheduler.waitForHostRuntimeDelay(
+            duration
+                .as_millis()
+                .try_into()
+                .map_err(|_| HostError::new("Peer timeout exceeds u64 milliseconds"))?,
+        );
+        timeoutWithDelay(operation, delay).await
+    }
 }
 
 async fn timeoutWithDelay<F: Future>(

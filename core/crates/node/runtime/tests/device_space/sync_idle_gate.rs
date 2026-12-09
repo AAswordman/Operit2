@@ -734,6 +734,14 @@ struct CorrectionRaceApplication {
 impl operit_link::CoreLinkSharedClient for CorrectionRaceApplication {
     async fn call(&self, request: operit_link::CoreCallRequest) -> operit_link::CoreCallResponse {
         let result = match request.methodName.as_str() {
+            "syncClock" if self.fault == "metadata-relay" => {
+                operit_link::toCoreValue(serde_json::json!({
+                    "ranges": self.inner.gateClock().unwrap().ranges,
+                    "stateSummary": format!("digest:{}", self.inner.gateSummary().unwrap()),
+                    "pending": 0, "errors": [],
+                    "pendingBlobs": [{"contentHash": "a".repeat(64), "size": 1}],
+                })).map_err(|error| operit_link::CoreLinkError::internal(error.to_string()))
+            }
             "syncConsistency" => {
                 let mut snapshot = self.snapshot.lock().unwrap();
                 let report = self.reports.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -774,7 +782,7 @@ impl operit_link::CoreLinkSharedClient for CorrectionRaceApplication {
             }
             "syncBlobExists" => {
                 let args: serde_json::Value = operit_link::fromCoreValue(request.args).unwrap();
-                operit_link::toCoreValue(vec![Ok::<_,String>(true);args["references"].as_array().unwrap().len()])
+                operit_link::toCoreValue(vec![Ok::<_,String>(self.fault != "metadata-relay");args["references"].as_array().unwrap().len()])
             }
                 .map_err(|error| operit_link::CoreLinkError::internal(error.to_string())),
             "syncRepairSnapshot" => {
@@ -863,6 +871,41 @@ async fn snapshot_changes_finish_in_the_same_pass_and_storage_errors_do_not_retr
         assert_eq!(synchronizedMethodCount(&peers[1], "syncConsistency"), before, "a completed correction must idle: {fault}");
         assert!(observer.progressFlow().value().is_empty(), "{fault}");
     }
+}
+
+/// A metadata relay can settle its exchange while another Space member holds the requested body.
+#[tokio::test]
+async fn metadata_relays_do_not_claim_missing_bodies_or_repeat_business_exchange() {
+    use operit_store::Transaction::{Backend, Data, Owner, Snapshot};
+    let _guard = routeTestGlobalLock().lock().await;
+    installTestRuntimeScheduler();
+    let (mut routers, access, peers, _) = gateMesh("sync-body-relay");
+    for router in &mut routers {
+        let snapshot = Snapshot { damage: None, node: router.localNodeId(),
+            data: Data::empty(Owner { backend: Backend::DataStore, path: "files.preferences.json".into(), format: 1, layout: 1 }),
+            covered: BTreeSet::new(), generation: 0 };
+        router.installTestApplicationClient(Arc::new(CorrectionRaceApplication {
+            inner: GateTestApplicationClient { control: router.networkControlStore.clone(),
+                storage: router.localCore.runtimeStorageHost(), pendingFailure: Arc::new(false.into()) },
+            snapshot: Arc::new(StdMutex::new(snapshot.clone())), authority: Arc::new(StdMutex::new(snapshot)),
+            fault: "metadata-relay", reports: 0.into(), faultPending: false.into(),
+        }));
+    }
+    peers[0].link(&routers[1]);
+    peers[1].link(&routers[0]);
+    let workers = routers.iter().map(idleObserver).collect::<Vec<_>>();
+    for worker in &workers { worker.synchronizeOnce().await.unwrap(); }
+    let before = fullPassMarkers(&peers[1]);
+    assert!(before > 0);
+    for _ in 0..2 {
+        for worker in &workers { worker.synchronizeOnce().await.unwrap(); }
+    }
+    assert_eq!(fullPassMarkers(&peers[1]), before);
+    assert!(workers.iter().all(|worker| worker.progressFlow().value().is_empty()));
+    access[0].updateDeviceSpacePolicy("sync.body_relay".into(), "edit".into()).unwrap();
+    workers[1].synchronizeOnce().await.unwrap();
+    assert!(fullPassMarkers(&peers[1]) > before);
+    assert!(workers[1].progressFlow().value().is_empty());
 }
 
 

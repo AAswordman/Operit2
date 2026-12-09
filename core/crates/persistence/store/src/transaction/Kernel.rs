@@ -1,7 +1,7 @@
 //! One production lifecycle for receipt, routing, replay, owner commits and reconciliation.
 use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
-use crate::SyncOperationStore::{SyncOperation, SyncOperationStore, SyncReceipt};
+use crate::SyncOperationStore::{PlannedSyncOperation, SyncOperation, SyncOperationStore, SyncReceipt};
 use super::{Snapshot, Owner, Revision};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -29,6 +29,9 @@ pub struct FileCommit {
     pub versions: BTreeMap<String, Revision>,
     #[serde(default)]
     pub additions: BTreeMap<String, Vec<super::Addition>>,
+    /// New contributions append to relational state; older file intents contain a complete list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub append_additions: bool,
     pub generation: u64,
     #[serde(default, rename = "reset_baseline", skip_serializing_if = "std::ops::Not::not")]
     pub legacy_reset: bool,
@@ -44,6 +47,7 @@ pub struct ApplyReport {
     pub errors: Vec<String>,
     pub aliases: BTreeMap<String, String>,
     pub pending: Vec<String>,
+    pub failed: Vec<String>,
     pub outcomes: BTreeMap<String, Result<BTreeMap<String,String>,String>>,
 }
 
@@ -78,6 +82,8 @@ pub struct Participant<'a> {
     pub apply: Box<dyn Fn(&[SyncOperation], &BTreeMap<String, String>) -> Result<BTreeMap<String, String>, ApplyError> + 'a>,
     pub project: Option<Box<dyn Fn(&BTreeMap<String,String>) -> Result<(),String> + 'a>>,
     pub snapshot: Option<Box<dyn Fn() -> Result<Snapshot, String> + 'a>>,
+    /// Reads the current state index independently of transferable snapshot construction.
+    pub manifest: Option<Box<dyn Fn() -> Result<super::Manifest, String> + 'a>>,
     /// Owner-specific metadata required to reconstruct a database from its snapshot.
     pub definition: Option<Box<dyn Fn() -> Result<serde_json::Value, String> + 'a>>,
     pub coverage: Box<dyn Fn() -> Result<BTreeSet<String>, String> + 'a>,
@@ -90,7 +96,7 @@ pub struct Participant<'a> {
 /// Transport pagination and blobs remain outside the owner lifecycle.
 pub struct Source<'a> {
     pub receipt: Box<dyn Fn() -> Result<(SyncReceipt, Vec<String>), String> + 'a>,
-    pub export: Box<dyn Fn(&SyncReceipt, &[String], usize, usize) -> Result<(Vec<SyncOperation>, Vec<String>), String> + 'a>,
+    pub export: Box<dyn Fn(&SyncReceipt, &[String], usize) -> Result<(Vec<PlannedSyncOperation>, Vec<String>), String> + 'a>,
     pub inventory: Box<dyn Fn(&SyncReceipt, &[String]) -> Result<(BTreeSet<String>, Vec<String>), String> + 'a>,
 }
 
@@ -139,6 +145,11 @@ impl<'a> Registry<'a> {
 
     fn pending_groups(&self, report: &mut ApplyReport) -> Result<BTreeMap<String, Vec<SyncOperation>>, String> {
         let pending = self.journal.applicationOperations().map_err(|e|e.to_string())?;
+        self.pending_groups_from(pending, report)
+    }
+
+    /// Routes and orders the pending originals already loaded by the application.
+    fn pending_groups_from(&self, pending: Vec<SyncOperation>, report: &mut ApplyReport) -> Result<BTreeMap<String, Vec<SyncOperation>>, String> {
         let mut groups = BTreeMap::<String, Vec<SyncOperation>>::new();
         for operation in super::ordered(pending.into_iter().filter(|op|self.domains.contains(&op.domain)), |op| &op.opId, Revision::fromOperation)? {
             match self.target(&operation) {
@@ -167,7 +178,12 @@ impl<'a> Registry<'a> {
     }
 
     fn failure(&self, path: &str, operations: &[SyncOperation], error: ApplyError, report: &mut ApplyReport) -> Result<(), String> {
-        if operations.is_empty() || matches!(error, ApplyError::Retry(_)) {
+        if operations.iter().any(SyncOperation::isSqlOwned) {
+            // Legacy pending SQL is parked for correction. New inputs have no shared row.
+            self.journal.skipOperations(operations).map_err(|e|e.to_string())?;
+            report.failed.extend(operations.iter().filter(|operation| operation.isSqlOwned()).map(|operation| operation.opId.clone()));
+            report.errors.push(format!("{path}: {error}"));
+        } else if operations.is_empty() || matches!(error, ApplyError::Retry(_)) {
             report.errors.push(format!("{path}: {error}"));
         } else {
             self.journal.skipOperations(operations).map_err(|e|e.to_string())?;
@@ -181,9 +197,10 @@ impl<'a> Registry<'a> {
 
     /// Receives originals once before applying their durable pending work.
     pub fn receive(&self, incoming: &[SyncOperation]) -> Result<ApplyReport, String> {
-        self.journal.receiveOperations(incoming).map_err(|e| e.to_string())?;
-        let mut report = self.apply_pending()?;
-        for operation in incoming.iter().filter(|op| !report.pending.contains(&op.opId)) {
+        let pending = self.journal.receiveOperations(incoming).map_err(|e| e.to_string())?;
+        let mut report = self.apply_pending_with(pending)?;
+        let pending = report.pending.iter().collect::<BTreeSet<_>>();
+        for operation in incoming.iter().filter(|op| !pending.contains(&op.opId)) {
             if let Ok(path) = self.target(operation) { report.outcomes.entry(path).or_insert_with(|| Ok(BTreeMap::new())); }
         }
         Ok(report)
@@ -191,8 +208,14 @@ impl<'a> Registry<'a> {
 
     /// Retries originals already received before owner discovery and layout preparation.
     pub fn apply_pending(&self) -> Result<ApplyReport, String> {
+        let pending = self.journal.applicationOperations().map_err(|e| e.to_string())?;
+        self.apply_pending_with(pending)
+    }
+
+    /// Applies a caller-provided pending set without reading the journal a second time.
+    pub fn apply_pending_with(&self, pending: Vec<SyncOperation>) -> Result<ApplyReport, String> {
         let mut report = ApplyReport::default();
-        let groups = self.pending_groups(&mut report)?;
+        let groups = self.pending_groups_from(pending, &mut report)?;
         let mut skipped = self.skipped()?;
         for (path, operations) in &skipped {
             if self.is_retired(path) {
@@ -222,9 +245,12 @@ impl<'a> Registry<'a> {
                 report.skipped += operations.len();
                 continue;
             }
-            if let Err(error) = self.discard_covered(&path,&mut operations) {
-                self.failure(&path, &operations, ApplyError::Capability(error), &mut report)?;
-                continue;
+            // SQL owners validate repeated identities in the same transaction as their receipts.
+            if !operations[0].isSqlOwned() {
+                if let Err(error) = self.discard_covered(&path,&mut operations) {
+                    self.failure(&path, &operations, ApplyError::Capability(error), &mut report)?;
+                    continue;
+                }
             }
             if operations.is_empty() { continue; }
             #[cfg(feature = "full")]
@@ -234,9 +260,7 @@ impl<'a> Registry<'a> {
             if skipped.contains_key(&path) && !completeFileStates
                 && !operations.iter().any(|operation|
                 operation.operation == "initialize" && operation.entityType == "initialization") {
-                self.journal.skipOperations(&operations).map_err(|e|e.to_string())?;
-                report.skipped += operations.len();
-                report.outcomes.insert(path, Err("Incremental apply skipped until file correction".into()));
+                self.failure(&path, &operations, ApplyError::Capability("Incremental apply skipped until file correction".into()), &mut report)?;
                 continue;
             }
             let Some(owner) = self.owners.get(&path) else {
@@ -252,23 +276,13 @@ impl<'a> Registry<'a> {
                 owner.validate.as_ref()?.as_ref()(operation).err().map(|error|(index,error)));
             let count = invalid.as_ref().map_or(operations.len(), |(index,_)|*index);
             if count > 0 {
-                let scheduler = operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost();
-                let started = scheduler.monotonicTimeMillis().map_err(|error| error.to_string())?;
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
                     (owner.apply)(&operations[..count], &report.aliases)))
                     .unwrap_or_else(|_| Err(ApplyError::Capability(format!("Owner panicked: {path}"))));
-                let apply_ms = scheduler.monotonicTimeMillis()
-                    .map_err(|error| error.to_string())?.saturating_sub(started);
                 match result {
                     Ok(aliases) => {
                         report.aliases.extend(aliases.clone());
                         report.outcomes.insert(path.clone(), Ok(aliases));
-                        let total_ms = scheduler.monotonicTimeMillis()
-                            .map_err(|error| error.to_string())?.saturating_sub(started);
-                        if total_ms >= 100 {
-                            operit_util::AppLogger::AppLogger::trace("CoreSyncTrace", &format!(
-                                "sync_owner.stages owner={path} operations={count} applyMs={apply_ms} totalMs={total_ms}"));
-                        }
                     }
                     Err(error) => {
                         self.failure(&path, &operations, error, &mut report)?;
@@ -281,8 +295,7 @@ impl<'a> Registry<'a> {
             }
             report.applied.extend(operations.into_iter().take(count));
         }
-        // Business commits are already durable. One journal commit acknowledges only
-        // successful owners; a crash before it leaves their originals safe to replay.
+        // File commits need a journal receipt; SQL owners commit business data and receipt atomically.
         if !report.applied.is_empty() { self.journal.completeOperations(&report.applied).map_err(|e|e.to_string())?; }
         if !report.aliases.is_empty() {
             let skipped = self.skipped()?;
@@ -294,6 +307,7 @@ impl<'a> Registry<'a> {
             }
         }
         report.pending = self.journal.applicationOperations().map_err(|e|e.to_string())?.into_iter().filter(|op|self.domains.contains(&op.domain)).map(|op|op.opId).collect();
+        report.pending.extend(report.failed.iter().cloned());
         Ok(report)
     }
 
@@ -307,13 +321,14 @@ impl<'a> Registry<'a> {
     }
 
     /// Plans the journal page and optional inventory together without decoding unselected payloads.
-    pub fn export(&self, receipt: &SyncReceipt, domains: &[String], limit: usize, mut inventory: Option<&mut (BTreeSet<String>, Vec<String>)>) -> Result<(Vec<SyncOperation>, Vec<String>), String> {
+    pub fn export(&self, receipt: &SyncReceipt, domains: &[String], limit: usize, mut inventory: Option<&mut (BTreeSet<String>, Vec<String>)>,
+        prepare: impl FnMut(SyncOperation) -> Result<SyncOperation, String>) -> Result<(Vec<SyncOperation>, Vec<String>), String> {
         let budget = crate::SyncOperationStore::DEFAULT_SYNC_PAGE_BYTES;
-        let mut operations = self.journal.operationsSinceWithInventory(receipt, domains, limit, budget,
-            inventory.as_deref_mut().map(|(ids,_)| ids), None).map_err(|e| e.to_string())?;
+        let mut operations = self.journal.planOperationsSinceWithInventory(receipt, domains, limit,
+            inventory.as_deref_mut().map(|(ids,_)| ids)).map_err(|e| e.to_string())?;
         let mut errors = self.prepare();
         for source in &self.sources {
-            match (source.export)(receipt, domains, limit, budget) { Ok((page, failures)) => { operations.extend(page); errors.extend(failures); }, Err(error) => errors.push(error) }
+            match (source.export)(receipt, domains, limit) { Ok((page, failures)) => { operations.extend(page); errors.extend(failures); }, Err(error) => errors.push(error) }
             if let Some((ids,failures)) = inventory.as_deref_mut() {
                 match (source.inventory)(receipt,domains) {
                     Ok((more,errors)) => { ids.extend(more); failures.extend(errors); },
@@ -321,8 +336,9 @@ impl<'a> Registry<'a> {
                 }
             }
         }
-        let operations = super::ordered(operations, |op| &op.opId, Revision::fromOperation)?;
-        Ok((crate::SyncOperationStore::boundSyncOperationPage(operations.into_iter().take(limit).collect(), budget), errors))
+        let (operations, failures) = crate::SyncOperationStore::readPlannedSyncOperations(operations, limit, budget, prepare)?;
+        errors.extend(failures);
+        Ok((operations, errors))
     }
 
     pub fn snapshots(&self) -> Result<(Vec<Snapshot>, BTreeSet<String>, Vec<String>), String> {
@@ -342,21 +358,11 @@ impl<'a> Registry<'a> {
         let pending = self.pending_owners()?;
         let mut errors = self.prepare();
         let mut manifests = Vec::new();
-        // A report retains metadata only. Release each owner's contents before opening the next.
         for (path, owner) in &self.owners {
-            let Some(capture) = &owner.snapshot else { continue; };
-            let snapshot = match capture() {
-                Ok(snapshot) => snapshot,
+            let Some(read) = &owner.manifest else { continue; };
+            let manifest = match read() {
+                Ok(manifest) => manifest,
                 Err(error) => { errors.push(format!("{path}: {error}")); continue; }
-            };
-            let manifest = match (owner.content_summary)(&snapshot) {
-                Ok(content) => snapshot.manifest_with_content(content)?,
-                Err(error) => {
-                    let mut manifest = snapshot.manifest()?;
-                    manifest.damaged = true;
-                    operit_util::AppLogger::AppLogger::w("TransactionSync", &format!("sync_consistency.damaged owner={} error={error}", snapshot.data.owner.path));
-                    manifest
-                },
             };
             manifests.push(manifest);
         }

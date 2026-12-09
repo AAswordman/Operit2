@@ -9,7 +9,7 @@ impl Data {
         }
         let mut merged = Data::empty(self.owner.clone());
         let mut effects = BTreeMap::<Revision, Vec<Edit>>::new();
-        let mut contributions = BTreeMap::<(String, Revision), Vec<i64>>::new();
+        let mut contributions = BTreeMap::<&str, BTreeMap<&Revision, Vec<i64>>>::new();
         for source in [self as &Data, other] {
             let mut base = source.values.clone();
             // The snapshot total already includes these increments. Recover the
@@ -17,32 +17,35 @@ impl Data {
             for (encoded, additions) in &source.additions {
                 let (key, path): (String, Vec<Path>) =
                     serde_json::from_str(encoded).map_err(|e| e.to_string())?;
-                for addition in additions.iter().rev() {
-                    let previous = nested_value(base.get(&key), &path)
-                        .and_then(Value::as_i64)
-                        .and_then(|value| value.checked_sub(addition.delta))
+                if !additions.is_empty() {
+                    let total = nested_value(base.get(&key), &path).and_then(Value::as_i64);
+                    let previous = total
+                        .and_then(|total| {
+                            additions.iter().rev().try_fold(total, |value, addition| {
+                                value.checked_sub(addition.delta)
+                            })
+                        })
                         .ok_or("Invalid checkpoint increment")?;
                     Edit::Set {
-                        key: key.clone(),
-                        path: path.clone(),
+                        key,
+                        path,
                         value: previous.into(),
                     }
                     .apply(&mut base)?;
                 }
-                let mut by_revision = BTreeMap::<Revision, Vec<i64>>::new();
+                let mut by_revision = BTreeMap::<&Revision, Vec<i64>>::new();
                 for addition in additions {
                     by_revision
-                        .entry(addition.revision.clone())
+                        .entry(&addition.revision)
                         .or_default()
                         .push(addition.delta);
                 }
+                let shared = contributions.entry(encoded).or_default();
                 for (revision, deltas) in by_revision {
-                    if contributions
-                        .insert((encoded.clone(), revision), deltas.clone())
-                        .is_some_and(|previous| previous != deltas)
-                    {
+                    if shared.get(revision).is_some_and(|previous| previous != &deltas) {
                         return Err("Conflicting checkpoint increment identity".into());
                     }
+                    shared.insert(revision, deltas);
                 }
             }
             let mut roots = BTreeSet::new();
@@ -113,17 +116,18 @@ impl Data {
                 )
             });
         }
-        for ((encoded, revision), deltas) in contributions {
+        for (encoded, revisions) in contributions {
             let (key, path): (String, Vec<Path>) =
-                serde_json::from_str(&encoded).map_err(|e| e.to_string())?;
-            effects
-                .entry(revision)
-                .or_default()
-                .extend(deltas.into_iter().map(|delta| Edit::Increment {
-                    key: key.clone(),
-                    path: path.clone(),
-                    delta,
-                }));
+                serde_json::from_str(encoded).map_err(|e| e.to_string())?;
+            for (revision, deltas) in revisions {
+                effects.entry(revision.clone()).or_default().extend(
+                    deltas.into_iter().map(|delta| Edit::Increment {
+                        key: key.clone(),
+                        path: path.clone(),
+                        delta,
+                    }),
+                );
+            }
         }
         let transactions = effects.into_iter().map(|(revision, edits)| Transaction {
             id: format!("{}:{}", revision.originDeviceId, revision.sequence),
@@ -131,13 +135,12 @@ impl Data {
             target: Target::Data(merged.owner.clone()),
             edits,
         });
-        for transaction in ordered(
+        let transactions = ordered(
             transactions,
             |transaction| &transaction.id,
             |transaction| transaction.revision.clone(),
-        )? {
-            merged.apply(&transaction)?;
-        }
+        )?;
+        let mut merged = merged.into_applied_batch(&transactions)?;
         for revision in self.revision.iter().chain(&other.revision) {
             if merged
                 .revision

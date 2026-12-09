@@ -44,6 +44,7 @@ impl Journal {
             CREATE INDEX IF NOT EXISTS originals_target ON originals(target,pending,business_time);
             CREATE TABLE IF NOT EXISTS journal_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);")?;
         connection.executeBatch(super::compaction::SCHEMA)?;
+        connection.executeBatch(super::preference_state::SCHEMA)?;
         connection.executeBatch("CREATE TABLE IF NOT EXISTS preference_compaction_policy(path TEXT PRIMARY KEY,format INTEGER NOT NULL,safe INTEGER NOT NULL)")?;
         #[cfg(feature = "full")]
         connection.executeBatch(super::file_index::SCHEMA)?;
@@ -75,23 +76,23 @@ impl Journal {
     }
 
     /// Validation and publication share a SQL transaction, including duplicate IDs in a batch.
-    pub(crate) fn put(tx: &mut dyn RuntimeSqliteTransaction, original: &SyncOperation, stored: &SyncOperation, pending: bool) -> Result<(), Error> {
-        if original.originDeviceId.is_empty() || original.originDeviceId.len() > 256 || original.sequence <= 0
-            || original.opId != format!("{}:{}", original.originDeviceId, original.sequence) {
-            return Err(Error::Message("Invalid transaction identity".into()));
-        }
+    pub(crate) fn put(tx: &mut dyn RuntimeSqliteTransaction, original: &SyncOperation, stored: &SyncOperation, pending: bool,
+        mut canonical_stored: impl FnMut(&str, &str) -> Result<String, Error>,
+    ) -> Result<(), Error> {
+        original.validateIdentity()?;
+        let fingerprint = Self::verify_fingerprint(tx, original, &mut canonical_stored)?;
         if super::compaction::retired(tx,original)? { return Ok(()); }
         if !tx.query("SELECT 1 FROM _operit_initialization_coverage WHERE id=?1",vec![text(&original.opId)])?.is_empty() { return Ok(()); }
-        let fingerprint = crate::Transaction::operation_digest(original).map_err(Error::Message)?;
-        let previous = tx.query("SELECT fingerprint FROM originals WHERE id=?1 UNION ALL SELECT fingerprint FROM legacy_fingerprints WHERE id=?1", vec![text(&original.opId)])?;
-        for row in &previous {
-            if row.valueAt(0)?.asString()? != fingerprint {
-                return Err(Error::Message(format!("Conflicting immutable operation {}", original.opId)));
-            }
+        #[cfg(feature = "full")]
+        if original.domain == crate::RuntimeFileSyncStore::RUNTIME_FILE_SYNC_DOMAIN
+            && !operit_util::FileUtils::FileUtils::isPortableFilePath(&original.entityId) {
+            super::compaction::seal_identity(tx, &original.opId, &original.originDeviceId,
+                original.sequence, super::Revision::fromOperation(original).createdAt, &fingerprint)?;
+            return Ok(());
         }
         // A completed legacy receipt may have no retained payload. A matching redelivery restores it.
         let completed = !pending || !tx.query("SELECT 1 FROM legacy_receipts WHERE origin=?1 AND first<=?2 AND last>=?2", vec![text(&original.originDeviceId), SqliteValue::Integer(original.sequence)])?.is_empty();
-        let header = JournalRecord::parse(&serde_json::to_vec(original)?, 0)?;
+        let header = JournalRecord::from_operation(original);
         let _changed = tx.execute("INSERT INTO originals(id,origin,sequence,domain,header,original,fingerprint,pending,business_time,target,format_version)
             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11) ON CONFLICT(id) DO UPDATE SET domain=excluded.domain,header=excluded.header,original=excluded.original,
                 business_time=excluded.business_time,target=excluded.target,format_version=excluded.format_version WHERE originals.pending=1 AND originals.original<>excluded.original", vec![
@@ -106,17 +107,54 @@ impl Journal {
         Ok(())
     }
 
+    /// Admission and completion share verified, atomic upgrades of retained legacy identities.
+    fn verify_fingerprint(tx: &mut dyn RuntimeSqliteTransaction, original: &SyncOperation,
+        canonical_stored: &mut impl FnMut(&str, &str) -> Result<String, Error>,
+    ) -> Result<String, Error> {
+        let fingerprint = crate::Transaction::operation_digest(original).map_err(Error::Message)?;
+        let previous = tx.query("SELECT fingerprint FROM originals WHERE id=?1
+            UNION ALL SELECT fingerprint FROM legacy_fingerprints WHERE id=?1", vec![text(&original.opId)])?;
+        for row in &previous {
+            let expected = row.valueAt(0)?.asString()?;
+            if expected == fingerprint { continue; }
+            let retained = tx.query("SELECT original FROM originals WHERE id=?1", vec![text(&original.opId)])?;
+            let verified = match retained.first() {
+                Some(row) => canonical_stored(&row.valueAt(0)?.asString()?, &expected)? == fingerprint,
+                None => crate::Transaction::digest(original).map_err(Error::Message)? == expected,
+            };
+            if !verified { return Err(Error::Message(format!("Conflicting immutable operation {}", original.opId))); }
+            for table in ["originals", "legacy_fingerprints", "_operit_compacted"] {
+                tx.execute(&format!("UPDATE {table} SET fingerprint=?1 WHERE id=?2 AND fingerprint=?3"),
+                    vec![text(&fingerprint), text(&original.opId), text(&expected)])?;
+            }
+        }
+        Ok(fingerprint)
+    }
+
     pub(crate) fn get(&mut self, id: &str) -> Result<Option<SyncOperation>, Error> {
         self.0.query("SELECT original FROM originals WHERE id=?1", vec![text(id)])?.first()
             .map(|row| Ok(serde_json::from_str(&row.valueAt(0)?.asString()?)?)).transpose()
     }
 
     /// Replay reads only completed originals for this owner through originals_target.
-    pub(crate) fn preference_originals(&mut self, path: &str) -> Result<Vec<SyncOperation>, Error> {
+    pub(crate) fn preference_originals(&mut self, path: &str, initializations: bool) -> Result<Vec<SyncOperation>, Error> {
         self.0.query(
-            "SELECT original FROM originals WHERE target=?1 AND pending=0 AND domain='preferences' ORDER BY origin,sequence",
-            vec![text(path)],
+            "SELECT original FROM originals WHERE target=?1 AND pending=0 AND domain='preferences'
+                AND (?2 OR json_extract(header,'$.operation')<>'initialize') ORDER BY origin,sequence",
+            vec![text(path), SqliteValue::Integer(i64::from(initializations))],
         )?.into_iter().map(|row| Ok(serde_json::from_str(&row.valueAt(0)?.asString()?)?)).collect()
+    }
+
+    /// Reads archived preference identities and their business order from journal metadata.
+    pub(crate) fn preference_revisions(&mut self, path: &str) -> Result<Vec<(String, super::Revision)>, Error> {
+        self.0.query(
+            "SELECT id,business_time,origin,sequence FROM originals WHERE target=?1 AND pending=0 AND domain='preferences'",
+            vec![text(path)],
+        )?.iter().map(|row| Ok((row.valueAt(0)?.asString()?, super::Revision {
+            createdAt: row.valueAt(1)?.asI64()?,
+            originDeviceId: row.valueAt(2)?.asString()?,
+            sequence: row.valueAt(3)?.asI64()?,
+        }))).collect()
     }
 
     /// Small headers are enough for export planning; business payloads are read only after selection.
@@ -132,28 +170,46 @@ impl Journal {
     pub(crate) fn headers_since<K: crate::SyncOperationStore::SyncOperationKnowledge>(
         &mut self, clock: &K, domains: &[String], projection: &str, export: bool, floors: &BTreeMap<String,i64>,
     ) -> Result<Vec<JournalRecord>, Error> {
-        let mut headers = Vec::new();
-        let domains = serde_json::to_string(domains)?;
-        let sql = format!("SELECT header FROM originals WHERE origin=?1 AND sequence>=?2
-            AND (?3 OR pending=0) AND (?4='[]' OR domain IN (SELECT value FROM json_each(?4)))
-            AND ({projection}) AND NOT EXISTS (SELECT 1 FROM json_each(?5) r
-                WHERE sequence BETWEEN json_extract(r.value,'$[0]') AND json_extract(r.value,'$[1]'))
-            ORDER BY sequence");
+        let mut bounds = Vec::new();
         for row in self.0.query("SELECT origin,MAX(sequence) FROM originals GROUP BY origin", vec![])? {
             let origin = row.valueAt(0)?.asString()?;
             let Some(next) = clock.nextMissingSequence(&origin, floors.get(&origin).copied().unwrap_or(0)) else { continue; };
-            if next > row.valueAt(1)?.asI64()? { continue; }
-            for row in self.0.query(&sql, vec![text(&origin),SqliteValue::Integer(next),
-                SqliteValue::Integer(i64::from(export)),text(&domains),text(&serde_json::to_string(&clock.knownRanges(&origin))?)])? {
-                headers.push(serde_json::from_str(&row.valueAt(0)?.asString()?)?);
+            let maximum = row.valueAt(1)?.asI64()?;
+            if next > maximum { continue; }
+            let mut cursor = Some(next);
+            for [first, last] in clock.knownRanges(&origin) {
+                let Some(missing) = cursor else { break; };
+                if first > maximum { break; }
+                if last < missing { continue; }
+                if first > missing { bounds.push((origin.clone(), missing, first - 1)); }
+                cursor = last.checked_add(1);
+            }
+            if let Some(missing) = cursor.filter(|next| *next <= maximum) {
+                bounds.push((origin, missing, maximum));
             }
         }
-        Ok(headers)
+        if bounds.is_empty() { return Ok(Vec::new()); }
+        let sql = format!("SELECT o.header FROM json_each(?1) b JOIN originals o
+            ON o.origin=json_extract(b.value,'$[0]')
+                AND o.sequence BETWEEN json_extract(b.value,'$[1]') AND json_extract(b.value,'$[2]')
+            WHERE (?2 OR o.pending=0) AND (?3='[]' OR o.domain IN (SELECT value FROM json_each(?3)))
+            AND ({projection})
+            ORDER BY o.origin,o.sequence");
+        self.0.query(&sql, vec![text(&serde_json::to_string(&bounds)?),
+            SqliteValue::Integer(i64::from(export)),text(&serde_json::to_string(domains)?)])?.into_iter()
+            .map(|row| Ok(serde_json::from_str(&row.valueAt(0)?.asString()?)?)).collect()
     }
 
     pub(crate) fn pending_ids(&mut self) -> Result<Vec<String>, Error> {
         self.0.query("SELECT id FROM originals WHERE pending=1 ORDER BY id", vec![])?.into_iter()
             .map(|row| Ok(row.valueAt(0)?.asString()?)).collect()
+    }
+
+    /// Reads a status partition in one indexed query, retaining the historical ID order.
+    pub(crate) fn operations_with_status(&mut self, pending: i64, domain: Option<&str>) -> Result<Vec<SyncOperation>, Error> {
+        self.0.query("SELECT original FROM originals WHERE pending=?1 AND (?2 IS NULL OR domain=?2) ORDER BY id",
+            vec![SqliteValue::Integer(pending), domain.map(text).unwrap_or(SqliteValue::Null)])?.into_iter()
+            .map(|row| Ok(serde_json::from_str(&row.valueAt(0)?.asString()?)?)).collect()
     }
 
     // 0 = applied, 1 = retryable, 2 = skipped until file correction. All retain their receipts.
@@ -172,25 +228,27 @@ impl Journal {
             .map(|row| Ok(row.valueAt(0)?.asString()?)).collect()
     }
 
-    pub(crate) fn complete(&mut self, operations: &[SyncOperation]) -> Result<(), Error> {
+    pub(crate) fn complete(&mut self, operations: &[SyncOperation],
+        mut canonical_stored: impl FnMut(&str, &str) -> Result<String, Error>,
+    ) -> Result<(), Error> {
         self.transaction(|tx| {
             for operation in operations {
+                let rows = tx.query("SELECT fingerprint,pending FROM originals WHERE id=?1", vec![text(&operation.opId)])?;
+                // New SQL inputs are acknowledged by their owner; legacy rows retain identity checks.
+                if operation.isSqlOwned() && rows.is_empty() { continue; }
+                if let Some(row)=rows.first() { if row.valueAt(1)?.asI64()? == 0 { continue; } }
                 // Blob-transported operations carry the content hash as their fingerprint,
                 // matching the reception fingerprint instead of the transport envelope bytes.
                 let fingerprint = crate::Transaction::operation_digest(operation).map_err(Error::Message)?;
-                let rows = tx.query("SELECT fingerprint FROM originals WHERE id=?1", vec![text(&operation.opId)])?;
                 if rows.is_empty() && (super::compaction::retired(tx,operation)? || !tx.query("SELECT 1 FROM _operit_initialization_coverage WHERE id=?1",vec![text(&operation.opId)])?.is_empty()) { continue; }
                 let row = rows.first().ok_or_else(|| Error::Message(format!("Unreceived operation {}", operation.opId)))?;
                 if row.valueAt(0)?.asString()? != fingerprint {
-                    return Err(Error::Message(format!("Conflicting immutable operation {}", operation.opId)));
+                    Self::verify_fingerprint(tx, operation, &mut canonical_stored)?;
                 }
                 tx.execute("UPDATE originals SET pending=0 WHERE id=?1", vec![text(&operation.opId)])?;
                 #[cfg(feature = "full")]
                 Self::compact_file(tx, operation)?;
-                // SQL owners export through their own source; this journal only carries pending reception.
-                if matches!(operation.domain.as_str(), "chat" | "plugin_storage") {
-                    Self::retire_ids(tx,std::iter::once(operation.opId.clone()))?;
-                }
+                if operation.isSqlOwned() { Self::retire_ids(tx,std::iter::once(operation.opId.clone()))?; }
             }
             Ok(())
         })
@@ -291,14 +349,51 @@ pub(crate) struct LegacyReceiveState {
 }
 
 impl Journal {
-    pub(crate) fn owner_state(&mut self, path: &str) -> Result<Option<super::kernel::OwnerState>, Error> {
-        self.0.query("SELECT state FROM transaction_owners WHERE path=?1", vec![text(path)])?.first()
-            .map(|row| Ok(serde_json::from_str(&row.valueAt(0)?.asString()?)?)).transpose()
+    /// Checks the prepared owner format from its bounded header.
+    pub(crate) fn prepared_owner_format(&mut self, path: &str) -> Result<Option<i64>, Error> {
+        self.0.query("SELECT json_extract(state,'$.current.data.owner.format') FROM transaction_owners
+            JOIN preference_state_layout USING(path) WHERE path=?1", vec![text(path)])?
+            .first().map(|row| Ok(row.valueAt(0)?.asI64()?)).transpose()
     }
 
+    /// Identifies a legacy owner whose baseline may still need publication.
+    pub(crate) fn has_legacy_preference_owner(&mut self, path: &str) -> Result<bool, Error> {
+        Ok(!self.0.query("SELECT 1 FROM transaction_owners WHERE path=?1
+            AND NOT EXISTS(SELECT 1 FROM preference_state_layout WHERE path=?1)", vec![text(path)])?.is_empty())
+    }
+
+    pub(crate) fn owner_state(&mut self, path: &str) -> Result<Option<super::kernel::OwnerState>, Error> {
+        self.owner_state_for_write(path, true)
+    }
+
+    /// Increment batches need current totals and versions, independently of retained contributions.
+    pub(crate) fn owner_state_for_write(&mut self, path: &str, additions: bool) -> Result<Option<super::kernel::OwnerState>, Error> {
+        self.transaction(|tx| {
+            super::preference_state::migrate(tx, path)?;
+            super::preference_state::load(tx, path, additions)
+        })
+    }
+
+    /// Reads the committed proof independently of the materialized preference snapshot.
+    pub(crate) fn owner_coverage(&mut self, path: &str) -> Result<std::collections::BTreeSet<String>, Error> {
+        self.transaction(|tx| super::preference_state::coverage(tx, path))
+    }
+
+    /// Detects archived input not yet represented by the committed owner without reading payloads.
+    pub(crate) fn owner_has_unapplied_history(&mut self, path: &str, owner: &str) -> Result<bool, Error> {
+        Ok(!self.0.query("SELECT 1 FROM originals o WHERE target=?1 AND pending=0 AND domain='preferences'
+            AND NOT EXISTS(SELECT 1 FROM preference_coverage c WHERE c.path=?2 AND c.id=o.id) LIMIT 1",
+            vec![text(path), text(owner)])?.is_empty())
+    }
+
+    /// Persists field-level state changes atomically with the journal's completion records.
     pub(crate) fn save_owner(tx: &mut dyn RuntimeSqliteTransaction, state: &super::kernel::OwnerState) -> Result<(), Error> {
-        tx.execute("INSERT INTO transaction_owners(path,state) VALUES(?1,?2) ON CONFLICT(path) DO UPDATE SET state=excluded.state",
-            vec![text(&state.current.data.owner.path), text(&serde_json::to_string(state)?)])?;
+        Self::save_owner_batch(tx, state, false)
+    }
+
+    /// Commits either a complete state transition or a new, idempotent increment batch.
+    pub(crate) fn save_owner_batch(tx: &mut dyn RuntimeSqliteTransaction, state: &super::kernel::OwnerState, append: bool) -> Result<(), Error> {
+        super::preference_state::save(tx, state, append)?;
         #[cfg(feature = "full")]
         Self::index_owner_blobs(tx, &state.current.data.owner.path)?;
         Ok(())

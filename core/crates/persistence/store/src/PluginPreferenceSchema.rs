@@ -1,6 +1,7 @@
 //! Portable plugin format rules share native migration and deterministic contract resolution.
 use operit_host_api::PluginStorage::{StoragePreferencesSchema, StoragePreferencesMigrationRule as Step};
 use crate::{PreferencesDataStore::{PreferencesDataStore, PreferencesDataStoreError as Error, stringPreferencesKey}, Transaction::{Rule, Form}};
+use crate::{SyncOperationStore::SyncOperation, Transaction::compaction::Initialization};
 
 pub(crate) const KEY: &str = "__operit_preferences_schema";
 
@@ -93,7 +94,7 @@ pub(crate) fn declare(store: &PreferencesDataStore, schema: StoragePreferencesSc
     let store = configure(store.clone(),schema.clone())?;
     let value = serde_json::to_value(&schema)?;
     if store.syncOperationStore.is_some() {
-        crate::PreferenceMerge::applyDeclaredOperations(&store, &Default::default(), &[], &Default::default(), |_, _| true)?;
+        crate::PreferenceMerge::applyDeclaredOperations(&store, &Default::default(), &[], &Default::default(), |_, _| true, false)?;
         crate::Transaction::preference::declare_format(&store,KEY,value)
     } else {
         store.edit(|preferences| preferences.set(&stringPreferencesKey(KEY),value.clone()))?;
@@ -102,15 +103,24 @@ pub(crate) fn declare(store: &PreferencesDataStore, schema: StoragePreferencesSc
 }
 
 /// A peer can prepare an unopened plugin owner from the contract carried with its originals.
-pub(crate) fn contract<'a>(operations: impl IntoIterator<Item=&'a crate::SyncOperationStore::SyncOperation>)
+pub(crate) fn contract<'a>(operations: impl IntoIterator<Item = &'a SyncOperation>)
     -> Result<Option<StoragePreferencesSchema>,Error> {
+    contract_with_initializations(operations, |_, _| {})
+}
+
+/// Resolves schema declarations and passes validated initializations to the caller for replay.
+pub(crate) fn contract_with_initializations<'a>(
+    operations: impl IntoIterator<Item = &'a SyncOperation>,
+    mut on_initialization: impl FnMut(&'a SyncOperation, Initialization),
+) -> Result<Option<StoragePreferencesSchema>, Error> {
     use crate::PreferencesDataStore::PreferencesSyncedEntry;
     let mut result = None;
     for operation in operations {
         if operation.domain != "preferences" { continue; }
         let mut found = None;
-        if let Some(initialization) = crate::Transaction::compaction::Initialization::decode(operation).map_err(failure)? {
+        if let Some(initialization) = Initialization::decode(operation).map_err(failure)? {
             found = initialization.data.values.get(KEY).cloned();
+            on_initialization(operation, initialization);
         } else {
             let mut entry = PreferencesSyncedEntry::fromOperation(operation)?;
             if !entry.keys().contains(&KEY) { continue; }

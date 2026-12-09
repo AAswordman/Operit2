@@ -2,6 +2,30 @@ use std::collections::{BTreeMap, BTreeSet};
 use operit_store::Transaction::*;
 use serde_json::{json, Value};
 
+/// A ready-source merge retains historical ordering when one author's clock goes backwards.
+#[test]
+fn ordering_preserves_source_sequences_and_cross_source_ties() {
+    let revisions = vec![
+        Revision { createdAt: 30, originDeviceId: "a".into(), sequence: 1 },
+        Revision { createdAt: 5, originDeviceId: "a".into(), sequence: 2 },
+        Revision { createdAt: 20, originDeviceId: "b".into(), sequence: 1 },
+        Revision { createdAt: 30, originDeviceId: "b".into(), sequence: 2 },
+        Revision { createdAt: 30, originDeviceId: "c".into(), sequence: 1 },
+    ];
+    let items = revisions.iter().map(|revision| (format!("{}:{}", revision.originDeviceId, revision.sequence), revision.clone())).collect::<Vec<_>>();
+    let expected = ["b:1", "a:1", "a:2", "b:2", "c:1"];
+    for rotated in 0..items.len() {
+        let mut incoming = items.clone();
+        incoming.rotate_left(rotated);
+        incoming.push(items[0].clone());
+        let actual = ordered(incoming, |item| &item.0, |item| item.1.clone()).unwrap();
+        assert_eq!(actual.iter().map(|item| item.0.as_str()).collect::<Vec<_>>(), expected);
+    }
+    let mut conflict = items[0].clone();
+    conflict.0 = "different-id-at-a:1".into();
+    assert!(ordered(items.into_iter().chain([conflict]), |item| &item.0, |item| item.1.clone()).is_err());
+}
+
 fn owner(backend: Backend, version: u32, path: &str) -> Owner {
     Owner { backend, path: path.into(), format: version, layout: 1 }
 }

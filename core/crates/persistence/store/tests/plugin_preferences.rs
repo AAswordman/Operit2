@@ -249,6 +249,42 @@ fn declared_content_identity_coalesces_ids_and_rewrites_selection_without_changi
     first.dispose();second.dispose();receiver.dispose();
 }
 
+/// Replaying earlier records must not apply alias decisions learned from later pages.
+#[test]
+fn catalog_record_metadata_is_independent_of_delivery_pages() {
+    let source = Fixture::new("space");
+    let open = json!({"op":"open_preferences","path":source.path,"merge":descriptor(&source.path)});
+    let handle = source.call(open).unwrap()["handle"].as_str().unwrap().to_owned();
+    let declaration = source.history();
+    source.edit(&handle, json!([set("unrelated", json!(true))]));
+    let earlier = source.history();
+    source.edit(&handle, json!([
+        set("card_a", json!({"id":"a","name":"Same","updatedAt":1})),
+        set("card_z", json!({"id":"z","name":"Same","updatedAt":2}))
+    ]));
+    let history = source.history();
+    let later = declaration.into_iter().chain(history.iter()
+        .filter(|operation| !earlier.contains(operation)).cloned()).collect::<Vec<_>>();
+    let schema = PreferenceMergeSchema::default();
+    for pages in [vec![history.clone()], vec![later, earlier]] {
+        let receiver = Fixture::new("space");
+        for page in pages {
+            PreferenceMerge::applyOperations(receiver.host.clone(), &schema, &[], &page, |_, _| true).unwrap();
+            let received = receiver.open();
+            let values = receiver.data(&received)["values"].clone();
+            assert_eq!(values["card_a"]["updatedAt"], 1);
+            assert!(values.get("card_z").is_none());
+        }
+        let received = receiver.open();
+        let values = receiver.data(&received)["values"].clone();
+        assert_eq!(values["card_a"], json!({"id":"a","name":"Same","updatedAt":1}));
+        assert!(values.get("card_z").is_none());
+        assert_eq!(values["unrelated"], true);
+        receiver.dispose();
+    }
+    source.dispose();
+}
+
 /// Retires an already materialized source identity when an explicit alias arrives later.
 #[test]
 fn aliases_retire_existing_catalog_sources_on_every_peer() {
@@ -855,8 +891,13 @@ fn character_merge_extension_preserves_old_data_and_rejects_changed_rules() {
     incomplete.data.revision.as_mut().unwrap().sequence += 1;
     let checkpoints = [&complete, &incomplete].map(|snapshot| operit_store::Transaction::compaction::Initialization::from_snapshot(snapshot).operation("preferences", false).unwrap());
     SyncOperationStore::new(receiver.host.clone(), "runtime/sync").appendOperations(&checkpoints).unwrap();
-    rusqlite::Connection::open(receiver.root.join("runtime/sync/transactions.sqlite")).unwrap().execute(
-        "UPDATE transaction_owners SET state=json_set(state,'$.current.data',json(?1),'$.current.covered',json('[]')) WHERE path=?2", rusqlite::params![serde_json::to_string(&incomplete.data).unwrap(), receiver.path]).unwrap();
+    let mut sql = rusqlite::Connection::open(receiver.root.join("runtime/sync/transactions.sqlite")).unwrap();
+    let tx = sql.transaction().unwrap();
+    tx.execute("DELETE FROM transaction_owners WHERE path=?1", [&receiver.path]).unwrap();
+    tx.execute("INSERT INTO transaction_owners(path,state) VALUES(?1,?2)", rusqlite::params![receiver.path,
+        json!({"current":incomplete,"format_progress":incomplete.data.owner.format,"layout_progress":incomplete.data.owner.layout}).to_string()]).unwrap();
+    tx.commit().unwrap();
+    drop(sql);
     incomplete.data.values.insert("__operit_preferences_schema_version".into(), json!(1));
     receiver.host.writeBytes(&receiver.path, &serde_json::to_vec(&incomplete.data.values).unwrap()).unwrap();
     receiver.host = Arc::new(NativeRuntimeStorageHost::new(receiver.root.join("runtime"), receiver.root.join("workspaces")));

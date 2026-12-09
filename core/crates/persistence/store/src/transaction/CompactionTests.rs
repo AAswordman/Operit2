@@ -728,7 +728,7 @@ fn disk_initializers_preserve_bytes_migrate_old_text_and_reject_changed_envelope
         journal.receiveOperations(&[forged]).unwrap();
         files.writeBlob(&reference,&bytes).unwrap();
         journal.receiveOperations(&[wire.clone()]).unwrap();
-        assert_eq!(journal.pendingOperations().unwrap(),vec![wire.clone()]);
+        assert!(journal.pendingOperations().unwrap().is_empty(), "SQL owners retain their own received originals");
         if checkpoint {
             fixture.store.executeBatch("CREATE TABLE _operit_transaction_checkpoint(id INTEGER PRIMARY KEY,snapshot TEXT)").unwrap();
             fixture.store.execute("INSERT INTO _operit_transaction_checkpoint VALUES(1,?1)",vec![text(&serde_json::to_string(&eager).unwrap())]).unwrap();
@@ -745,4 +745,19 @@ fn disk_initializers_preserve_bytes_migrate_old_text_and_reject_changed_envelope
         drop(snapshot);
         assert!(fixture.store.storage.as_ref().unwrap().list("runtime/sync/staging").unwrap().is_empty());
     }
+}
+/// Dependency-selected JSON map storage cannot change immutable operation fingerprints.
+#[test]
+fn object_field_order_preserves_transaction_identity() {
+    let operation: crate::SyncOperationStore::SyncOperation = serde_json::from_str(r#"{
+        "opId":"writer:1","originDeviceId":"writer","sequence":1,"domain":"preferences",
+        "entityType":"entry","entityId":"file","operation":"set","semantics":"transaction",
+        "payload":{"z":{"second":2,"first":1},"a":[{"z":0,"a":1}]},"createdAt":1,"schemaVersion":1
+    }"#).unwrap();
+    let mut sorted = operation.clone();
+    sorted.payload.sort_all_objects();
+    assert_eq!(super::super::operation_digest(&operation).unwrap(),super::super::operation_digest(&sorted).unwrap());
+    assert_eq!(super::super::operation_digest(&operation).unwrap(),digest(&sorted).unwrap());
+    sorted.payload["a"][0]["z"] = json!(2);
+    assert_ne!(super::super::operation_digest(&operation).unwrap(),super::super::operation_digest(&sorted).unwrap());
 }

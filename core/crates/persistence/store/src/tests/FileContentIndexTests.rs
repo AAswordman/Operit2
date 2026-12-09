@@ -5,6 +5,38 @@ use operit_host_native_storage::NativeRuntimeStorageHost;
 const ROOT: &str = "runtime/sync";
 const FILE: &str = "runtime/plugin_data/space/com.operit.workflow/workflows.json";
 
+/// Repeated exports renew the lease without rewriting an already published immutable blob.
+#[test]
+fn immutable_json_blobs_are_published_once() {
+    let node = Node::new();
+    let host = node.host();
+    let files = RuntimeFileSyncStore::new(host.clone(), ROOT);
+    let value = serde_json::json!({"value":"same bytes".repeat(8192)});
+    let reference = files.storeJsonBlob(&value).unwrap();
+    let path = files.blobStoragePath(&reference).unwrap();
+    host.setModifiedAt(&path, 1_000_000).unwrap();
+    assert_eq!(files.storeJsonBlob(&value).unwrap(), reference);
+    assert_eq!(host.modifiedAt(&path).unwrap(), 1_000_000);
+    assert_eq!(files.readJsonBlob::<serde_json::Value>(&reference).unwrap(), value);
+}
+
+/// An active transfer lease needs only a read lock, while expired leases are renewed durably.
+#[test]
+fn active_blob_lease_does_not_compete_for_a_database_write_lock() {
+    let node = Node::new();
+    let host = node.host();
+    let files = RuntimeFileSyncStore::new(host.clone(), ROOT);
+    let reference = files.storeBlob(b"leased bytes").unwrap();
+    files.blobStoragePath(&reference).unwrap();
+    let mut connection = host.openTransactionDatabase("runtime/sync/transactions.sqlite").unwrap();
+    connection.executeBatch("BEGIN IMMEDIATE").unwrap();
+    assert!(files.hasBlob(&reference).unwrap());
+    connection.executeBatch("ROLLBACK; UPDATE sync_blob_leases SET expires_ms=0").unwrap();
+    assert!(files.hasBlob(&reference).unwrap());
+    let rows = connection.query("SELECT expires_ms FROM sync_blob_leases", vec![]).unwrap();
+    assert!(rows[0].valueAt(0).unwrap().asI64().unwrap() > operit_host_api::TimeUtils::tryCurrentTimeMillis().unwrap());
+}
+
 struct Node(std::path::PathBuf);
 impl Node {
     fn new() -> Self { Self(std::env::temp_dir().join(format!("operit-file-index-{}", uuid::Uuid::new_v4()))) }

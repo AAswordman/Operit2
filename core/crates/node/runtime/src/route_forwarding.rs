@@ -1,12 +1,10 @@
 //! One forwarding loop for source and relay requests, independent of local execution.
 use super::CoreNodeRouter;
-use crate::space_policy::RoutingPolicy;
 use crate::RuntimePeerService::RuntimePeerService;
 use operit_link::{
     CoreCallRequest, CoreCallResponse, CoreEvent, CoreEventStream, CoreLinkError,
     CoreLinkPushSession, CorePushRequest, CoreWatchRequest, RoutedCoreRequest,
 };
-use operit_store::CoreSpaceStore::CoreSpace;
 use operit_tools::tools::DeviceTools::DEVICE_TOOL_TARGET;
 use std::{collections::BTreeSet, future::Future, sync::Arc};
 
@@ -17,8 +15,8 @@ pub(super) enum RouteParticipant {
 }
 
 pub(super) fn requireRouteMember(
-    space: &CoreSpace,
-    policy: &RoutingPolicy,
+    member: bool,
+    blocked: &BTreeSet<String>,
     node: &str,
     role: RouteParticipant,
 ) -> Result<(), CoreLinkError> {
@@ -35,13 +33,13 @@ pub(super) fn requireRouteMember(
         ),
         RouteParticipant::Target => ("CoreNode", "CORE_NODE_NOT_IN_SPACE", "CORE_NODE_REVOKED"),
     };
-    if !space.members.iter().any(|member| member == node) {
+    if !member {
         return Err(CoreLinkError::new(
             missing,
             format!("{label} is not a Space member: {node}"),
         ));
     }
-    if policy.blocked.contains(node) {
+    if blocked.contains(node) {
         return Err(CoreLinkError::new(
             revoked,
             format!("{label} is revoked from routing: {node}"),

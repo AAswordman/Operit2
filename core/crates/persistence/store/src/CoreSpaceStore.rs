@@ -213,6 +213,19 @@ impl CoreSpaceStore {
         coreSpaceFromRecords(self.memberRecords()?, &identity.nodeId)
     }
 
+    /// Reads the local Space identity without enumerating other members during authorization.
+    pub fn initializeSpaceId(&self) -> Result<String, String> {
+        let identity = CoreNodeIdentityStore::new(self.storage.clone()).initialize()?;
+        let path = format!("{RUNTIME_SPACE_MEMBERS_DIR_PATH}/{}.preferences.json", identity.nodeId);
+        if !self.storage.exists(&path).map_err(|error|error.to_string())? {
+            return self.initialize().map(|space| space.spaceId);
+        }
+        let record = self.readRecord::<CoreSpaceMemberRecord>(&path)?;
+        validateMemberRecord(&record)?;
+        if record.nodeId != identity.nodeId { return Err("record node id does not match its file".into()); }
+        Ok(record.spaceId)
+    }
+
     /// Joins an explicitly selected peer Space while preserving the peer identity.
     pub fn merge(&self, peerSpace: CoreSpace) -> Result<CoreSpace, String> {
         let merged = self.mergedProjection(peerSpace)?;
@@ -456,6 +469,16 @@ impl CoreSpaceStore {
     pub fn contains(&self, nodeId: String) -> Result<bool, String> {
         validateNodeId(&nodeId)?;
         Ok(self.space()?.members.iter().any(|member| member == &nodeId))
+    }
+
+    /// Checks one persisted member's Space without reading unrelated membership records.
+    pub fn containsInSpace(&self, nodeId: &str, spaceId: &str) -> Result<bool, String> {
+        validateNodeId(nodeId)?;
+        let path = format!("{RUNTIME_SPACE_MEMBERS_DIR_PATH}/{nodeId}.preferences.json");
+        if !self.storage.exists(&path).map_err(|error|error.to_string())? { return Ok(false); }
+        let record = self.readRecord::<CoreSpaceMemberRecord>(&path)?;
+        validateMemberRecord(&record)?;
+        Ok(record.nodeId == nodeId && record.spaceId == spaceId)
     }
 
     /// Ejects one remote member from the current Space. The ejected device's
@@ -1065,17 +1088,28 @@ impl CoreSpaceStore {
         directPeerNodeIds: BTreeSet<String>,
         transitNodeIds: BTreeSet<String>,
     ) -> Result<Option<CoreSpaceRoutePlan>, String> {
+        self.routePlanInSpace(&self.space()?, targetNodeId, directPeerNodeIds, transitNodeIds)
+    }
+
+    /// Resolves a route using the membership snapshot already checked by the caller's policy.
+    pub fn routePlanInSpace(
+        &self,
+        space: &CoreSpace,
+        targetNodeId: String,
+        directPeerNodeIds: BTreeSet<String>,
+        transitNodeIds: BTreeSet<String>,
+    ) -> Result<Option<CoreSpaceRoutePlan>, String> {
         validateNodeId(&targetNodeId)?;
         let identity = CoreNodeIdentityStore::new(self.storage.clone()).initialize()?;
         if identity.nodeId == targetNodeId {
             return Err("The route target is the current device".to_string());
         }
-        if !self.contains(targetNodeId.clone())? {
+        let members = space.members.iter().cloned().collect::<BTreeSet<_>>();
+        if !members.contains(&targetNodeId) {
             return Err(format!(
                 "Device is not a member of the current device space: {targetNodeId}"
             ));
         }
-        let members = self.space()?.members.into_iter().collect::<BTreeSet<_>>();
         let topology = self.topologyRecords()?;
         let now = currentTimeMillis();
         let mut distances = BTreeMap::<String, u64>::new();
@@ -1453,8 +1487,9 @@ impl CoreSpaceStore {
     /// Declares the codec for complete records owned by Space, including archived string values.
     pub fn preferenceSyncStore(path: &str) -> Option<crate::PreferenceMerge::PreferenceMergeStore> {
         let (directory, name) = path.rsplit_once('/')?;
+        // Leased topology is exchanged by Space projections, independently of durable business history.
         if ![RUNTIME_SPACE_MEMBERS_DIR_PATH, RUNTIME_SPACE_DEVICE_PROFILES_DIR_PATH,
-            RUNTIME_SPACE_DEVICE_PRESENCE_DIR_PATH, RUNTIME_SPACE_TOPOLOGY_DIR_PATH].contains(&directory) {
+            RUNTIME_SPACE_DEVICE_PRESENCE_DIR_PATH].contains(&directory) {
             return None;
         }
         let node = name.strip_suffix(".preferences.json")?;
@@ -1825,6 +1860,28 @@ mod tests {
         failedDeletes: Arc<Mutex<BTreeSet<String>>>,
         writeLimit: Arc<Mutex<Option<usize>>>,
         failDelete: Arc<Mutex<Option<String>>>,
+    }
+
+    /// Authorization reads the live local membership without listing unrelated members.
+    #[test]
+    fn policy_reads_use_local_space_identity_and_observe_space_changes() {
+        let host = Arc::new(MemoryStorageHost::default());
+        let space = CoreSpaceStore::new(host.clone());
+        let initial = space.initialize().unwrap();
+        let control = NetworkControlStore::new(host.clone()).unwrap();
+        let expected = control.currentState().unwrap();
+        host.failedLists.lock().unwrap().insert(RUNTIME_SPACE_MEMBERS_DIR_PATH.into());
+        assert_eq!(space.initializeSpaceId().unwrap(), initial.spaceId);
+        let local = CoreNodeIdentityStore::new(host.clone()).initialize().unwrap().nodeId;
+        assert!(space.containsInSpace(&local, &initial.spaceId).unwrap());
+        assert!(!space.containsInSpace("missing", &initial.spaceId).unwrap());
+        assert!(!space.containsInSpace(&local, "other-space").unwrap());
+        assert_eq!(control.currentState().unwrap(), expected);
+        host.failedLists.lock().unwrap().clear();
+        let next = space.leave().unwrap();
+        assert_ne!(next.spaceId, initial.spaceId);
+        assert_eq!(space.initializeSpaceId().unwrap(), next.spaceId);
+        assert!(control.withCurrentSpaceIdState(|id, _| id == next.spaceId).unwrap());
     }
 
     impl RuntimeStorageHost for MemoryStorageHost {
@@ -2477,6 +2534,9 @@ mod tests {
         // The same outbox flush used by synchronization must see no topology operation.
         let before = syncStore.localClock().expect("local clock must read");
         assert_eq!(before, beforePublication, "leased topology must not advance durable business clocks");
+        assert!(CoreSpaceStore::preferenceSyncStore(&format!(
+            "{RUNTIME_SPACE_TOPOLOGY_DIR_PATH}/{localNodeId}.preferences.json")).is_none(),
+            "leased topology must stay outside business replay and final file correction");
         assert!(
             !before.sequences.is_empty(),
             "Space membership bootstrap must establish the durable baseline"

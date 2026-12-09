@@ -137,7 +137,15 @@ fn correctionPlans<'a>(local: &'a Report, remote: &'a Report, failed: &BTreeMap<
     for manifest in &local.manifests { files.entry((&manifest.owner.path,&manifest.owner.backend)).or_insert((None,None)).0 = Some(manifest); }
     for manifest in &remote.manifests { files.entry((&manifest.owner.path,&manifest.owner.backend)).or_insert((None,None)).1 = Some(manifest); }
     for path in failed.keys().chain(&local.pendingOwners).chain(&remote.pendingOwners).chain(local.skipped.keys()).chain(remote.skipped.keys()) {
-        if !files.keys().any(|(owner,_)| *owner == path) { return Err(format!("No complete synchronized file for failed owner: {path}")); }
+        if !files.keys().any(|(owner,_)| *owner == path) {
+            operit_util::AppLogger::AppLogger::e("CoreSyncTrace", &format!(
+                "sync_consistency.missing_owner path={path} failed={} localPending={} remotePending={} localSkipped={} remoteSkipped={} localManifest={} remoteManifest={}",
+                failed.contains_key(path), local.pendingOwners.contains(path), remote.pendingOwners.contains(path),
+                local.skipped.contains_key(path), remote.skipped.contains_key(path),
+                local.manifests.iter().any(|manifest|manifest.owner.path==*path),
+                remote.manifests.iter().any(|manifest|manifest.owner.path==*path)));
+            return Err(format!("No complete synchronized file for failed owner: {path}"));
+        }
     }
     let mut plans = Vec::new();
     for ((path,_),(a,b)) in files {

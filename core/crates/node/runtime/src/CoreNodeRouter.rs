@@ -689,10 +689,6 @@ impl CoreNodeRouter {
         payload: T,
         originNodeId: String,
     ) -> Result<RoutedCoreRequest<T>, CoreLinkError> {
-        let space = self
-            .spaceStore
-            .initialize()
-            .map_err(CoreLinkError::internal)?;
         if targetNodeId == self.localNodeId {
             return Err(CoreLinkError::new(
                 "CORE_NODE_TARGET_LOCAL",
@@ -700,8 +696,9 @@ impl CoreNodeRouter {
             ));
         }
         let policy = RoutingPolicy::load(&self.networkControlStore).map_err(CoreLinkError::internal)?;
-        requireRouteMember(&space, &policy, &targetNodeId, RouteParticipant::Target)?;
-        let ttl = routeTtl(&space)?;
+        let space = &policy.space;
+        requireRouteMember(space.members.contains(&targetNodeId), &policy.blocked, &targetNodeId, RouteParticipant::Target)?;
+        let ttl = routeTtl(space)?;
         Ok(RoutedCoreRequest {
             spaceId: space.spaceId.clone(),
             originNodeId,
@@ -732,9 +729,10 @@ impl CoreNodeRouter {
         excludedPeerNodeIds: &BTreeSet<String>,
         mut request: RoutedCoreRequest<T>,
     ) -> Result<(Arc<dyn RuntimePeerService>, String, RoutedCoreRequest<T>), CoreLinkError> {
-        let space = self.requireRouteSpace(&request.spaceId)?;
         let policy = RoutingPolicy::load(&self.networkControlStore).map_err(CoreLinkError::internal)?;
-        requireRouteMember(&space, &policy, &request.targetNodeId, RouteParticipant::Target)?;
+        Self::requireRouteSpace(&request.spaceId, &policy.space.spaceId)?;
+        requireRouteMember(policy.space.members.contains(&request.targetNodeId), &policy.blocked,
+            &request.targetNodeId, RouteParticipant::Target)?;
         if request.ttl == 0 {
             return Err(CoreLinkError::new(
                 "CORE_NODE_ROUTE_TTL_EXHAUSTED",
@@ -790,15 +788,15 @@ impl CoreNodeRouter {
         })
     }
 
-    fn requireRouteSpace(&self, spaceId: &str) -> Result<CoreSpace, CoreLinkError> {
-        let space = self.spaceStore.initialize().map_err(CoreLinkError::internal)?;
-        if spaceId != space.spaceId {
+    /// Checks the envelope against the current local Space identity.
+    fn requireRouteSpace(spaceId: &str, currentSpaceId: &str) -> Result<(), CoreLinkError> {
+        if spaceId != currentSpaceId {
             return Err(CoreLinkError::new(
                 "SPACE_ID_MISMATCH",
-                format!("Routed request targets Space {spaceId}, local Space is {}", space.spaceId),
+                format!("Routed request targets Space {spaceId}, local Space is {currentSpaceId}"),
             ));
         }
-        Ok(space)
+        Ok(())
     }
 
     /// Validates an incoming routed envelope and reports whether this CoreNode is the target.
@@ -807,16 +805,18 @@ impl CoreNodeRouter {
         previousNodeId: &str,
         request: &RoutedCoreRequest<T>,
     ) -> Result<bool, CoreLinkError> {
-        let space = self.requireRouteSpace(&request.spaceId)?;
-        let policy = RoutingPolicy::load(&self.networkControlStore).map_err(CoreLinkError::internal)?;
-        for (node, role) in [
-            (previousNodeId, RouteParticipant::Previous),
-            (request.originNodeId.as_str(), RouteParticipant::Origin),
-            (request.targetNodeId.as_str(), RouteParticipant::Target),
-        ] {
-            requireRouteMember(&space, &policy, node, role)?;
-        }
-        Ok(request.targetNodeId == self.localNodeId)
+        self.networkControlStore.withCurrentSpaceIdState(|spaceId, policy| {
+            Self::requireRouteSpace(&request.spaceId, spaceId)?;
+            for (node, role) in [
+                (previousNodeId, RouteParticipant::Previous),
+                (request.originNodeId.as_str(), RouteParticipant::Origin),
+                (request.targetNodeId.as_str(), RouteParticipant::Target),
+            ] {
+                let member = self.spaceStore.containsInSpace(node, spaceId).map_err(CoreLinkError::internal)?;
+                requireRouteMember(member, &policy.disconnectedNodeIds, node, role)?;
+            }
+            Ok(request.targetNodeId == self.localNodeId)
+        }).map_err(CoreLinkError::internal)?
     }
 
     /// Executes one call on an explicit target CoreNode.
@@ -831,8 +831,8 @@ impl CoreNodeRouter {
             if let Err(error) = self.requireSpaceProtocolPeer(&targetNodeId, &request.methodName) {
                 return CoreCallResponse::err(requestId, error);
             }
-            let space = match self.spaceStore.initialize() {
-                Ok(space) => space,
+            let spaceId = match self.spaceStore.initializeSpaceId() {
+                Ok(spaceId) => spaceId,
                 Err(error) => return CoreCallResponse::err(requestId, CoreLinkError::internal(error)),
             };
             let peers = match self.nodeServices() {
@@ -840,7 +840,7 @@ impl CoreNodeRouter {
                 Err(error) => return CoreCallResponse::err(requestId, CoreLinkError::internal(error)),
             };
             return peers.call(&targetNodeId, RoutedCoreRequest {
-                spaceId: space.spaceId,
+                spaceId,
                 originNodeId: self.localNodeId.clone(),
                 targetNodeId: targetNodeId.clone(),
                 ttl: 0,
@@ -1978,6 +1978,18 @@ impl CoreNodeRouter {
                             self.localCore.clone(), self.clone(), self.spaceStore.clone());
                         let status = service.synchronizeRequestedPeer(request.originNodeId, args.limit, args.force).await?;
                         operit_link::toCoreValue(status).map_err(|e|CoreLinkError::internal(e.to_string()))
+                    }.await;
+                    return CoreCallResponse { requestId, result };
+                }
+                Ok((true, PeerSyncMethod::SyncSendBlobs)) => {
+                    let result = async {
+                        let args: crate::PeerSync::SendBlobs = operit_link::fromCoreValue(request.payload.args)
+                            .map_err(|e| CoreLinkError::internal(e.to_string()))?;
+                        let service = crate::SpacePersistenceSyncService::SpacePersistenceSyncService::new(
+                            self.localCore.clone(), self.clone(), self.spaceStore.clone());
+                        service.sendBlobsTo(&request.originNodeId, &args.references).await
+                            .map_err(CoreLinkError::internal)?;
+                        Ok(CoreValue::Null)
                     }.await;
                     return CoreCallResponse { requestId, result };
                 }

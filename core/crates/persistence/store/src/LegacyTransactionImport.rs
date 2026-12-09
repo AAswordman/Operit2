@@ -314,6 +314,30 @@ pub(crate) struct JournalRecord {
 
 impl JournalRecord {
 
+    /// Builds indexed SQL routing metadata directly from an already decoded operation.
+    pub(crate) fn from_operation(operation: &crate::SyncOperationStore::SyncOperation) -> Self {
+        let payload = &operation.payload;
+        let merge_key = |value: &serde_json::Value| value.as_str()
+            .is_some_and(|key| [PLUGIN_MERGE_DECLARATION_KEY, crate::PluginPreferenceSchema::KEY].contains(&key));
+        Self {
+            offset: 0, length: 0,
+            op_id: operation.opId.clone(), origin_device_id: operation.originDeviceId.clone(),
+            sequence: operation.sequence, domain: operation.domain.clone(),
+            entity_type: operation.entityType.clone(), entity_id: operation.entityId.clone(),
+            operation: operation.operation.clone(), semantics: operation.semantics,
+            route: PayloadRoute {
+                encrypted: payload["format"].as_str() == Some(ENCRYPTED_FORMAT),
+                storage_path: payload["storagePath"].as_str().map(str::to_owned),
+                merge_metadata: merge_key(&payload["key"]) || payload["entries"].as_array()
+                    .is_some_and(|entries| entries.iter().any(|entry| merge_key(&entry["key"]))),
+                contract_version: payload["contractVersion"].as_u64(),
+                logical_time: payload["logicalTime"].as_i64(),
+                initial: payload["initial"] == serde_json::Value::Bool(true),
+            },
+            created_at: operation.createdAt,
+        }
+    }
+
     pub(crate) fn parse(bytes: &[u8], offset: u64) -> Result<Self, serde_json::Error> {
         let fields: RecordFields<'_> = serde_json::from_slice(bytes)?;
         // Validate in the enclosing operation so payload recursion has exactly
@@ -353,4 +377,28 @@ impl JournalRecord {
         })
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// SQL headers preserve legacy routing and business order without rescanning payload contents.
+    #[test]
+    fn decoded_operation_headers_match_legacy_routing() {
+        for payload in [serde_json::json!({"storagePath":"runtime/config/test.preferences.json",
+            "contractVersion":1,"logicalTime":9,"entries":[{"key":PLUGIN_MERGE_DECLARATION_KEY}]}),
+            serde_json::json!({"format":ENCRYPTED_FORMAT,"initial":true}), serde_json::json!(null)] {
+            let operation = crate::SyncOperationStore::SyncOperation {
+                opId:"source:1".into(),originDeviceId:"source".into(),sequence:1,domain:"preferences".into(),
+                entityType:"transaction".into(),entityId:"test".into(),operation:"commit".into(),
+                semantics:SyncOperationSemantics::Transaction,payload,createdAt:3,schemaVersion:1,
+            };
+            let legacy = JournalRecord::parse(&serde_json::to_vec(&operation).unwrap(),0).unwrap();
+            let current = JournalRecord::from_operation(&operation);
+            let mut legacy = serde_json::to_value(legacy).unwrap();
+            legacy["length"] = serde_json::json!(0);
+            assert_eq!(serde_json::to_value(current).unwrap(),legacy);
+        }
+    }
 }

@@ -13,6 +13,19 @@ impl HostRuntimeTaskSchedulerHost for ElapsedScheduler {
     fn waitForHostRuntimeDelay(&self, _: u64) -> HostRuntimeTurnFuture { Box::pin(async { Ok(()) }) }
 }
 struct SilentPeer { endpoint: PeerEndpoint, transport: PeerTransport, blockedSend: bool }
+
+/// Deadline wrappers must not embed another complete copy of an already large operation future.
+#[test]
+fn peer_deadline_keeps_the_operation_out_of_the_enclosing_future() {
+    let scheduler = ElapsedScheduler;
+    let payload = [7u8; 64 * 1024];
+    let operation = async move { std::future::pending::<()>().await; payload };
+    let operation_bytes = std::mem::size_of_val(&operation);
+    let timed = crate::host_time::withScheduler(&scheduler, std::time::Duration::from_secs(10), operation);
+    let wrapper_bytes = std::mem::size_of_val(&timed);
+    assert!(wrapper_bytes < operation_bytes, "deadline embedded the operation: wrapper={wrapper_bytes} operation={operation_bytes}");
+}
+
 #[async_trait]
 impl PeerConnection for SilentPeer {
     fn source(&self) -> &PeerEndpoint { &self.endpoint }

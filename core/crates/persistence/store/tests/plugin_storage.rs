@@ -5,7 +5,8 @@ use operit_store::{
     PluginStorage::{self, PluginStorageSession},
     RuntimeFileSyncStore::RuntimeFileSyncStore,
     SqliteStore::SqliteStore,
-    SyncOperationStore::{SyncClock, SyncOperation, SyncOperationStore},
+    SyncOperationStore::{SyncClock, SyncOperation, SyncOperationKnowledge, SyncOperationStore},
+    SqliteRowGet,
 };
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
@@ -97,6 +98,145 @@ impl Fixture {
 /// Constructs an unconditional key mutation without confusing null with deletion.
 fn put(key: &str, value: Value) -> Value {
     json!({"collection":"keys","key":key,"value":value,"deleted":false,"checkVersion":false,"expectedVersion":null})
+}
+
+/// Routes originals through the production lifecycle and the actual plugin SQL owner.
+fn sql_registry(fixture: &Fixture, operations: &[SyncOperation]) -> operit_store::Transaction::kernel::Registry<'static> {
+    use operit_store::Transaction::{kernel::{Participant, Registry, Source}, Snapshot};
+    operit_host_api::HostManager::setDefaultHostRuntimeTaskSchedulerHost(Arc::new(
+        operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new()));
+    let mut registry = Registry {
+        journal: SyncOperationStore::new(fixture.host.clone(), "runtime/sync"),
+        domains: ["plugin_storage".to_owned()].into(),
+        owners: Default::default(), sources: vec![], routes: Default::default(), retired: Default::default(),
+        locate: Box::new(|operation|PluginStorage::syncDatasetPath(operation).map_err(|error|error.to_string())),
+    };
+    let host = fixture.host.clone();
+    registry.sources.push(Source {
+        receipt: Box::new(move ||PluginStorage::receipt(host.clone()).map_err(|error|error.to_string())),
+        export: Box::new(|_,_,_|Ok((vec![],vec![]))),
+        inventory: Box::new(|_,_|Ok((Default::default(),vec![]))),
+    });
+    let paths = operations.iter().map(|operation|PluginStorage::syncDatasetPath(operation).unwrap())
+        .collect::<std::collections::BTreeSet<_>>();
+    for path in paths {
+        let host = fixture.host.clone();
+        registry.register(Participant {
+            path, prepare: Box::new(||Ok(())), validate: None,
+            apply: Box::new(move |operations,aliases| {
+                PluginStorage::applyOperations(host.clone(),host.clone(),operations,aliases)?;
+                Ok(Default::default())
+            }),
+            coverage: Box::new(||Err("SQL identity validation must run in its owner".into())),
+            project: None, snapshot: None, manifest: None, definition: None, repair: None,
+            content_summary: Snapshot::content_summary,
+        }).unwrap();
+    }
+    registry
+}
+
+/// Writes the retired receive-state format before opening its one-time production importer.
+fn legacy_pending(fixture: &Fixture, operations: &[SyncOperation]) {
+    let pending = operations.iter().map(|operation|(operation.opId.clone(),operation)).collect::<std::collections::BTreeMap<_,_>>();
+    fixture.host.writeBytesAtomically("runtime/sync/receive_state.json",
+        &serde_json::to_vec(&json!({"format_version":2,"receipt":{"ranges":{}},"pending":pending})).unwrap()).unwrap();
+}
+
+/// Direct SQL reception commits exactly once without a shared original or shared identity seal.
+#[test]
+fn sql_reception_uses_only_the_business_database_and_checks_redelivery() {
+    let source = Fixture::new("direct-source");
+    let handle = source.open("objects");
+    source.call(json!({"op":"commit","handle":handle,"mutations":[put("a",json!(1))]})).unwrap();
+    let operations = source.export();
+    let target = Fixture::new("direct-target");
+    let registry = sql_registry(&target,&operations);
+    let report = registry.receive(&operations).unwrap();
+    assert!(report.errors.is_empty() && report.pending.is_empty());
+    assert_eq!(report.applied.len(),operations.len());
+    // Simulate a lost response after the owner commit and reopen the lifecycle.
+    drop(registry);
+    let registry = sql_registry(&target,&operations);
+    assert!(registry.receive(&operations).unwrap().errors.is_empty());
+    let (receipt,errors) = registry.receipt().unwrap();
+    assert!(errors.is_empty());
+    for operation in &operations { assert!(receipt.containsSequence(&operation.originDeviceId,operation.sequence)); }
+    let shared = SqliteStore::openWithHost(target.host.clone(),"runtime/sync/transactions.sqlite").unwrap();
+    for table in ["originals","_operit_compacted"] {
+        assert_eq!(shared.queryRows(&format!("SELECT COUNT(*) FROM {table}"),vec![])
+            .unwrap()[0].get::<_,i64>(0).unwrap(),0);
+    }
+    let mut conflicting = operations[0].clone();
+    conflicting.payload["tampered"] = json!(true);
+    let report = registry.receive(&[conflicting]).unwrap();
+    assert!(!report.errors.is_empty());
+    assert_eq!(report.failed,vec![operations[0].opId.clone()]);
+    assert!(registry.journal.pendingOperations().unwrap().is_empty());
+    assert_eq!(target.get(&target.open("objects"),"a")["value"],json!(1));
+    drop(shared);
+    drop(registry);
+    source.dispose();
+    target.dispose();
+}
+
+/// A failing SQL owner runs once, preserves other commits and leaves no automatic replay work.
+#[test]
+fn sql_failure_does_not_replay_or_block_independent_owners() {
+    use operit_store::Transaction::kernel::ApplyError;
+    use std::sync::atomic::{AtomicUsize,Ordering};
+    for legacy in [false,true] {
+        let mut source = Fixture::new("failed-source");
+        let failed_path = source.path.clone();
+        let handle = source.open("objects");
+        source.call(json!({"op":"commit","handle":handle,"mutations":[put("failed",json!(1))]})).unwrap();
+        source.path = format!("{}.healthy.sqlite",source.path);
+        let handle = source.open("objects");
+        source.call(json!({"op":"commit","handle":handle,"mutations":[put("healthy",json!(2))]})).unwrap();
+        let operations = source.export();
+        let target = Fixture::new("failed-target");
+        if legacy { legacy_pending(&target,&operations); }
+        let mut registry = sql_registry(&target,&operations);
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let calls = attempts.clone();
+        registry.owners.get_mut(&failed_path).unwrap().apply = Box::new(move |_,_| {
+            calls.fetch_add(1,Ordering::SeqCst);
+            Err(ApplyError::Retry("injected owner failure".into()))
+        });
+        let report = registry.receive(&operations).unwrap();
+        assert!(!report.errors.is_empty() && !report.failed.is_empty());
+        assert!(report.applied.iter().all(|operation|PluginStorage::syncDatasetPath(operation).unwrap()!=failed_path));
+        assert!(!report.applied.is_empty());
+        assert_eq!(attempts.load(Ordering::SeqCst),1);
+        assert!(registry.journal.pendingOperations().unwrap().is_empty());
+        assert!(registry.apply_pending().unwrap().applied.is_empty());
+        assert_eq!(attempts.load(Ordering::SeqCst),1);
+        assert_eq!(registry.journal.skippedOperations().unwrap().is_empty(),!legacy);
+        let handle = target.call(json!({"op":"open","path":source.path,"kind":"objects"})).unwrap()["handle"].as_str().unwrap().to_owned();
+        assert_eq!(target.get(&handle,"healthy")["value"],json!(2));
+        drop(registry);
+        source.dispose();
+        target.dispose();
+    }
+}
+
+/// Legacy pending SQL is consumed once and retired after the business database commits.
+#[test]
+fn legacy_pending_sql_commits_through_the_direct_owner() {
+    let source = Fixture::new("legacy-source");
+    let handle = source.open("objects");
+    source.call(json!({"op":"commit","handle":handle,"mutations":[put("legacy",json!(3))]})).unwrap();
+    let operations = source.export();
+    let target = Fixture::new("legacy-target");
+    legacy_pending(&target,&operations);
+    let registry = sql_registry(&target,&operations);
+    assert!(!registry.journal.pendingOperations().unwrap().is_empty());
+    assert!(registry.apply_pending().unwrap().errors.is_empty());
+    assert!(registry.journal.pendingOperations().unwrap().is_empty());
+    assert!(registry.apply_pending().unwrap().applied.is_empty());
+    assert_eq!(target.get(&target.open("objects"),"legacy")["value"],json!(3));
+    drop(registry);
+    source.dispose();
+    target.dispose();
 }
 
 /// Derives record replication from directory ownership for every storage kind while preserving local changes.
@@ -503,6 +643,31 @@ fn key_sync_resolves_conflicts_and_forwards_original_transactions() {
         .is_err()
     );
     assert_eq!(b.get(&bh, "key")["value"], json!({"latest":true}));
+    a.dispose();
+    b.dispose();
+}
+
+/// Rolls back a new original when a later immutable identity conflicts in the same batch.
+#[test]
+fn received_batch_rolls_back_earlier_originals_when_a_later_identity_conflicts() {
+    let a = Fixture::new("batch-source");
+    let b = Fixture::new("batch-target");
+    let handle = a.open("objects");
+    a.call(json!({"op":"commit","handle":handle,"mutations":[put("existing",json!(1))]})).unwrap();
+    let existing = a.export()[0].clone();
+    b.replay(std::slice::from_ref(&existing));
+    a.call(json!({"op":"commit","handle":handle,"mutations":[put("new",json!(2))]})).unwrap();
+    let next = a.export().into_iter().find(|operation| operation.opId != existing.opId).unwrap();
+    let mut conflict = existing.clone();
+    conflict.payload["changes"][0]["value"] = json!("conflicting");
+    assert!(PluginStorage::applyOperations(b.host.clone(), b.host.clone(),
+        &[next.clone(), conflict], &Default::default()).is_err());
+    let target = b.open("objects");
+    assert_eq!(b.get(&target, "new"), Value::Null);
+    assert_eq!(b.get(&target, "existing")["value"], json!(1));
+    assert!(b.export().iter().all(|operation| operation.opId != next.opId));
+    b.replay(&[next]);
+    assert_eq!(b.get(&target, "new")["value"], json!(2));
     a.dispose();
     b.dispose();
 }
@@ -2097,6 +2262,9 @@ fn merge_alias_chain_depth_is_not_business_content() {
         decoded.data = serde_json::from_slice(&serde_json::to_vec(&decoded.data).unwrap()).unwrap();
         let content = PluginStorage::snapshotContentSummary(&snapshot).unwrap();
         assert_eq!(content, PluginStorage::snapshotContentSummary(&decoded).unwrap());
+        let indexed = PluginStorage::syncManifest(fixture.host.clone(), &fixture.path, fixture.device).unwrap();
+        assert_eq!((&indexed.digest, indexed.contentBytes), (&content.0, content.1));
+        assert_eq!(indexed.token, snapshot.token().unwrap());
         content
     };
     // One peer rewrites `x -> b -> z` into `x -> z`; another re-declares `x -> b`. Both mean the same.

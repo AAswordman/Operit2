@@ -12,7 +12,11 @@ CREATE INDEX IF NOT EXISTS sync_file_hash ON sync_file_sources(hash);
 CREATE TABLE IF NOT EXISTS sync_file_garbage(hash TEXT PRIMARY KEY, after_ms INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sync_blob_references(hash TEXT NOT NULL, operation_id TEXT NOT NULL, PRIMARY KEY(hash,operation_id));
 CREATE INDEX IF NOT EXISTS sync_blob_operations ON sync_blob_references(operation_id);
-CREATE TABLE IF NOT EXISTS sync_owner_blob_references(hash TEXT NOT NULL,path TEXT NOT NULL,PRIMARY KEY(hash,path));";
+CREATE TABLE IF NOT EXISTS sync_owner_blob_references(hash TEXT NOT NULL,path TEXT NOT NULL,PRIMARY KEY(hash,path));
+CREATE TABLE IF NOT EXISTS preference_value_blobs(path TEXT NOT NULL,key TEXT NOT NULL,hash TEXT NOT NULL,PRIMARY KEY(path,key,hash));
+CREATE TRIGGER IF NOT EXISTS preference_value_blobs_delete AFTER DELETE ON transaction_owners BEGIN
+ DELETE FROM preference_value_blobs WHERE path=old.path;
+END;";
 // Allow a page already exported to finish transferring before its old source is collected.
 const TRANSFER_GRACE_MS: i64 = 10 * 60 * 1000;
 
@@ -34,6 +38,26 @@ impl FileSource {
 }
 
 impl Journal {
+    /// Retires legacy incompatible paths once; new originals are classified at insertion.
+    pub(crate) fn retire_nonportable_files(&mut self) -> Result<(), Error> {
+        if !self.0.query("SELECT 1 FROM journal_meta WHERE key='portable_file_admission'", vec![])?.is_empty() { return Ok(()); }
+        self.transaction(|tx| {
+            let paths = tx.query("SELECT DISTINCT target FROM originals WHERE domain='runtime_file'", vec![])?;
+            for row in paths {
+                let path = row.valueAt(0)?.asString()?;
+                if operit_util::FileUtils::FileUtils::isPortableFilePath(&path) { continue; }
+                let ids = tx.query("SELECT id FROM originals WHERE domain='runtime_file' AND target=?1", vec![text(&path)])?
+                    .iter().map(|row| row.valueAt(0)?.asString()).collect::<Result<Vec<_>, _>>()?;
+                Self::retire_ids(tx, ids)?;
+                for table in ["transaction_files", "transaction_owners", "sync_file_sources", "sync_owner_blob_references"] {
+                    tx.execute(&format!("DELETE FROM {table} WHERE path=?1"), vec![text(&path)])?;
+                }
+            }
+            tx.execute("INSERT INTO journal_meta VALUES('portable_file_admission','1')", vec![])?;
+            Ok(())
+        })
+    }
+
     pub(crate) fn file_sources(&mut self, hash: &str) -> Result<Vec<FileSource>, Error> {
         self.0.query("SELECT path,size,modified_at FROM sync_file_sources WHERE hash=?1", vec![text(hash)])?
             .iter().map(|row| Ok(FileSource { path: row.valueAt(0)?.asString()?,
@@ -87,6 +111,7 @@ impl Journal {
                 WHERE j.key='contentHash' AND j.type='text' AND length(j.value)=64", vec![])?;
             tx.execute("INSERT OR IGNORE INTO sync_owner_blob_references SELECT j.value,o.path FROM transaction_owners o,json_tree(o.state) j
                 WHERE j.key='contentHash' AND j.type='text' AND length(j.value)=64", vec![])?;
+            tx.execute("INSERT OR IGNORE INTO sync_owner_blob_references SELECT hash,path FROM preference_value_blobs", vec![])?;
             tx.execute("INSERT OR IGNORE INTO sync_file_garbage SELECT json_extract(original,'$.payload.contentHash'),0 FROM originals
                 WHERE domain='runtime_file' AND json_type(original,'$.payload.contentHash')='text'", vec![])?;
             Ok(())
@@ -188,6 +213,8 @@ impl Journal {
 
     pub(crate) fn lease_blob(&mut self, hash: &str) -> Result<(), Error> {
         let expires = operit_host_api::TimeUtils::tryCurrentTimeMillis().map_err(Error::Message)? + TRANSFER_GRACE_MS;
+        if !self.0.query("SELECT 1 FROM sync_blob_leases WHERE hash=?1 AND expires_ms>=?2",
+            vec![text(hash),SqliteValue::Integer(expires-60000)])?.is_empty() { return Ok(()); }
         self.0.execute("INSERT INTO sync_blob_leases VALUES(?1,?2) ON CONFLICT(hash) DO UPDATE SET expires_ms=excluded.expires_ms WHERE expires_ms<?2-60000",
             vec![text(hash),SqliteValue::Integer(expires)])?;
         Ok(())
@@ -200,10 +227,18 @@ impl Journal {
         Ok(())
     }
 
+    /// Updates blob evidence only for the business value changed by this transaction.
+    pub(crate) fn index_preference_value(tx: &mut dyn RuntimeSqliteTransaction, path: &str, key: &str) -> Result<(), Error> {
+        tx.execute("DELETE FROM preference_value_blobs WHERE path=?1 AND key=?2", vec![text(path), text(key)])?;
+        tx.execute("INSERT OR IGNORE INTO preference_value_blobs SELECT v.path,v.key,j.value FROM preference_values v,json_tree(v.value) j
+            WHERE v.path=?1 AND v.key=?2 AND j.key='contentHash' AND j.type='text' AND length(j.value)=64", vec![text(path), text(key)])?;
+        Ok(())
+    }
+
+    /// Publishes the owner's reference set from its relational value index.
     pub(crate) fn index_owner_blobs(tx: &mut dyn RuntimeSqliteTransaction, path: &str) -> Result<(), Error> {
         tx.execute("DELETE FROM sync_owner_blob_references WHERE path=?1", vec![text(path)])?;
-        tx.execute("INSERT OR IGNORE INTO sync_owner_blob_references SELECT j.value,o.path FROM transaction_owners o,json_tree(o.state) j
-            WHERE o.path=?1 AND j.key='contentHash' AND j.type='text' AND length(j.value)=64", vec![text(path)])?;
+        tx.execute("INSERT OR IGNORE INTO sync_owner_blob_references SELECT hash,path FROM preference_value_blobs WHERE path=?1", vec![text(path)])?;
         Ok(())
     }
 

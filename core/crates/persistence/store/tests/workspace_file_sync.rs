@@ -1118,7 +1118,7 @@ fn pending_excluded_originals_are_retired_and_cannot_be_requeued() {
         envelope.payload = serde_json::json!({"transactionBlob": reference});
         // The receiver intentionally never downloads the envelope blob.
         target.log().receiveOperations(&[envelope.clone(), normal.clone()]).unwrap();
-        assert_eq!(target.log().pendingOperationCount().unwrap(), 2);
+        assert_eq!(target.log().pendingOperationIds().unwrap(), vec![normal.opId.clone()]);
         target.workspace().scan().unwrap();
         assert_eq!(target.log().pendingOperationIds().unwrap(), vec![normal.opId.clone()]);
         assert_eq!(target.log().applicationOperations().unwrap(), vec![normal.clone()]);
@@ -1213,6 +1213,55 @@ fn local_file_operation(node: &Node, path: &str) -> SyncOperation {
         .into_iter()
         .find(|op| op.originDeviceId == device && op.entityId == path)
         .expect("local file operation was published")
+}
+
+/// An externally authored replacement supersedes a missing deferred body across restarts.
+#[test]
+fn external_replacement_clears_the_superseded_body_request() {
+    let source = Node::new();
+    let target = Node::new();
+    let path = "workspaces/project/report.txt";
+    let roots = vec!["workspaces/project".to_string()];
+    source.write(path, b"remote body not downloaded");
+    source.workspace().scan().unwrap();
+    let operation = source.ops().into_iter().find(|operation| operation.entityId == path).unwrap();
+    target.workspace().subscribe(&roots).unwrap();
+    target.workspace().applyOperation(&operation, false).unwrap();
+    assert_eq!(target.workspace().deferredBlobs().unwrap().len(), 1);
+
+    // A shell write has no application dirty intent and must still author a new complete state.
+    target.write(path, b"new locally authored replacement");
+    target.workspace().scan().unwrap();
+    assert!(target.workspace().deferredBlobs().unwrap().is_empty());
+    assert_eq!(target.workspace().pendingFileCount(&roots).unwrap(), 0);
+    let fresh = Arc::new(NativeRuntimeStorageHost::new(target.root.join("runtime"), target.root.join("workspaces")));
+    let reopened = WorkspaceFileSyncStore::new(fresh, SYNC);
+    assert!(reopened.deferredBlobs().unwrap().is_empty());
+    target.workspace().scan().unwrap();
+    assert_eq!(target.host.readBytes(path).unwrap(), b"new locally authored replacement");
+}
+
+/// Receiving a body from another member changes the advertised source availability boundary.
+#[test]
+fn materialized_body_reopens_peer_gates_without_authoring_a_file_edit() {
+    let source = Node::new();
+    let target = Node::new();
+    let path = "workspaces/project/report.txt";
+    source.write(path, b"body held by a third member");
+    source.workspace().scan().unwrap();
+    let operation = source.ops().into_iter().find(|operation| operation.entityId == path).unwrap();
+    target.workspace().subscribe(&["workspaces/project".into()]).unwrap();
+    target.workspace().applyOperation(&operation, false).unwrap();
+    let clock = target.log().localClock().unwrap();
+    let before = target.log().synchronizationSummary(Ok(Default::default())).unwrap();
+    let reference = RuntimeFileSyncStore::requiredBlob(&operation).unwrap().unwrap();
+    let files = RuntimeFileSyncStore::new(target.host.clone(), SYNC);
+    files.writeBlob(&reference, b"body held by a third member").unwrap();
+    target.workspace().scan().unwrap();
+    assert_eq!(target.host.readBytes(path).unwrap(), b"body held by a third member");
+    assert_eq!(target.log().localClock().unwrap(), clock);
+    assert_ne!(target.log().synchronizationSummary(Ok(Default::default())).unwrap(), before);
+    assert_eq!(target.workspace().scan().unwrap(), 0);
 }
 
 /// A peer ten minutes ahead must not outrank every later local edit forever:
