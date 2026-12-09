@@ -12,6 +12,11 @@ set(APPLICATION_ID "com.ai.assistance.operit2")
 # Explicitly opt in to modern CMake behaviors to avoid warnings with recent
 # versions of CMake.
 cmake_policy(SET CMP0063 NEW)
+# install(CODE)/install(SCRIPT) must expand generator expressions such as
+# $<TARGET_FILE:...>; without this the literal string reaches the installer.
+if(POLICY CMP0087)
+  cmake_policy(SET CMP0087 NEW)
+endif()
 
 # Load bundled libraries from the lib/ directory relative to the binary.
 set(CMAKE_INSTALL_RPATH "$ORIGIN/lib")
