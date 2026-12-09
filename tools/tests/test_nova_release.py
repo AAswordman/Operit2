@@ -116,7 +116,9 @@ class NovaReleaseTests(unittest.TestCase):
                   patch.dict(os.environ, {"ANDROID_HOME": str(root)}),
                   patch.object(verify, "DIST_DIR", dist), patch.object(verify, "REPO_ROOT", root),
                   patch.object(verify.subprocess, "run", side_effect=run_analyzer),
-                  patch.object(verify.subprocess, "check_output", return_value=commit + "\n"),
+                  patch.object(verify.subprocess, "check_output", side_effect=[
+                      commit + "\n",
+                      "fix: fixture subject\n\n## Changelog\n\nFixture change summary.\n"]),
                   patch.object(verify, "ensure_android_signing", return_value=fingerprint),
                   patch.object(verify, "verify_android_release_signatures") as signatures,
                   patch.object(verify, "prepare_nova_flutter_sdk", return_value="c" * 64),
@@ -129,6 +131,7 @@ class NovaReleaseTests(unittest.TestCase):
                 self.assertEqual(record["versionCode"], 2080)
                 self.assertEqual(record["sha256"], hashlib.sha256(apk.read_bytes()).hexdigest())
                 self.assertIn("自用维护分支", (dist / "nova-release-notes.md").read_text(encoding="utf-8"))
+                self.assertIn("Fixture change summary.", (dist / "nova-release-notes.md").read_text(encoding="utf-8"))
                 self.assertEqual((dist / "SHA256SUMS").read_text(encoding="utf-8"), record["sha256"] + "  " + apk.name + "\n")
                 for invalid in (xml.replace(b"2080", b"4080"), b"<manifest"):
                     payload = invalid

@@ -73,6 +73,19 @@ def main() -> int:
     if not re.search(r"const DATABASE_VERSION: i32 = 34;", database):
         raise ValueError("Nova source must retain DB34 compatibility")
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, text=True).strip()
+    # Surface the commit's Changelog section in the release body so users see
+    # what changed without opening the commit page.
+    changelog = ""
+    try:
+        message = subprocess.check_output(
+            ["git", "log", "-1", "--format=%B", "HEAD"], cwd=REPO_ROOT, text=True,
+            encoding="utf-8", errors="replace")
+        match = re.search(r"^##?\s*Changelog\s*\n(.*)", message,
+                          re.MULTILINE | re.DOTALL | re.IGNORECASE)
+        if match:
+            changelog = match.group(1).strip()
+    except (subprocess.CalledProcessError, OSError):
+        pass  # Release notes must still publish when the message is unavailable.
     with apk.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
     record = {**identity, "databaseVersion": 34, "commit": sha, "upstreamBaseline": BASELINE,
@@ -90,7 +103,8 @@ def main() -> int:
         "- 保留 DB34、Dart AOT、Rust release 及 debuggable 自救通道。仅供自用预发布。\n"
         "- 已合入与待适配功能详见源码 `docs/fork/nova-integration.md`，不宣称所有历史优化均已完成。\n"
         f"- APK SHA256: `{digest}`\n- Release certificate SHA256: `{signer}`\n- CI: {record['runUrl']}\n\n"
-        "本次仅发布 APK，不自动覆盖当前安装；新包尚无装机压力测试结论。\n", encoding="utf-8")
+        + (f"## 本次更新\n\n{changelog}\n\n" if changelog else "")
+        + "本次仅发布 APK，不自动覆盖当前安装；新包尚无装机压力测试结论。\n", encoding="utf-8")
     print(json.dumps(record, indent=2))
     return 0
 
