@@ -421,6 +421,9 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
           if (!confirmed) return;
           _subscribeOperit1ImportProgress();
           final result = await session.commitOperit1();
+          await widget.clients.application
+              .packageManager()
+              .loadAvailablePackages();
           if (mounted) {
             _showMessage(
               l10n.settingsDataOperit1ImportResult(

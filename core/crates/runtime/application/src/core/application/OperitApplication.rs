@@ -474,6 +474,12 @@ impl OperitApplication {
 
     /// Claims and schedules the owning initial load task that publishes canonical registry readiness.
     fn dispatchPluginLoading(&self) -> Result<(), String> {
+        crate::data::preferences::BuiltinPluginPreferences::initialize(
+            self.hostManager
+                .runtimeStorageHost
+                .clone()
+                .ok_or("Plugin startup requires runtime storage")?,
+        )?;
         let packageManager = self.toolHandler.getOrCreatePackageManager();
         let readiness = {
             let manager = packageManager.lock().map_err(|error| error.to_string())?;

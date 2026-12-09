@@ -88,3 +88,5 @@ pub(crate) mod SidebarDockPreferences;
 pub mod ProviderQuotaPreferences;
 #[path = "OnboardingPreferences.rs"]
 pub(crate) mod OnboardingPreferences;
+#[path = "BuiltinPluginPreferences.rs"]
+pub(crate) mod BuiltinPluginPreferences;

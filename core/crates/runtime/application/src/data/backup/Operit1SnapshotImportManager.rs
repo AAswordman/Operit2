@@ -473,6 +473,9 @@ impl Operit1SnapshotImportManager {
             importedWorkspaces: fileImportResult.importedWorkspaces,
             importedWorkspaceFiles: fileImportResult.importedWorkspaceFiles,
         };
+        crate::data::preferences::BuiltinPluginPreferences::enableImportedCharacters(
+            self.storageHost.clone(),
+        )?;
         publishOperit1SnapshotImportProgress(Operit1SnapshotImportProgress::completed(&result));
         Ok(result)
     }

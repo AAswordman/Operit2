@@ -14,7 +14,7 @@
     "en": "Create AI characters or put several in a group chat; each keeps its own memory library."
   },
   "logo": "package_logo",
-  "enabled_by_default": true,
+  "enabled_by_default": false,
   "subpackages": [
     {
       "id": "character_memory",

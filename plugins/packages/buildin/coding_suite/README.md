@@ -1,9 +1,10 @@
 # Coding Suite
 
-Enable `com.operit.coding_suite` in plugin management to use the coding environment.
-It is installed as a built-in plugin but disabled by default so ordinary character
-conversations keep their existing configuration. Activation applies to the current
-plugin installation scope, not just one conversation.
+New installations start with `com.operit.coding_suite` enabled and character cards
+disabled. Existing installations retain their package settings. A successful full
+Operit1 snapshot import enables character cards and disables Coding Suite; importing
+only model configuration does not change the environment. Activation applies to the
+current plugin installation scope, not just one conversation.
 
 While enabled, its manifest `suspends` declaration excludes
 `com.operit.character_cards` from the executable plugin graph. Required dependents,

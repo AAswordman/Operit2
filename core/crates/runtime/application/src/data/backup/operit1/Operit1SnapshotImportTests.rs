@@ -31,6 +31,70 @@ fn snapshotImportManager(root: &std::path::Path) -> (Operit1SnapshotImportManage
     (Operit1SnapshotImportManager::new(paths, host.clone(), host.clone(), host.clone()), host)
 }
 
+/// Confirms that a legacy character import selects characters and suspends the coding workspace.
+#[test]
+fn imported_characters_select_the_character_plugin_environment() {
+    let root = std::env::temp_dir().join(format!("operit1-plugin-state-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let (_manager, host) = snapshotImportManager(&root);
+    crate::data::preferences::BuiltinPluginPreferences::enableImportedCharacters(host.clone()).unwrap();
+    let records = operit_store::ExtensionStore::ExtensionStore::new(host.clone()).records("package").unwrap();
+    for (id, expectedEnabled) in [
+        ("com.operit.character_cards", true),
+        ("com.operit.coding_suite", false),
+    ] {
+        let settings = &records.iter().find(|record| record.id == id).unwrap().settings;
+        let enabled: Vec<String> = serde_json::from_value(settings["enabledNames"].clone()).unwrap();
+        let disabled: Vec<String> = serde_json::from_value(settings["disabledNames"].clone()).unwrap();
+        assert_eq!(enabled.iter().any(|name| name == id), expectedEnabled, "{id}");
+        assert_eq!(disabled.iter().any(|name| name == id), !expectedEnabled, "{id}");
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// Seeds new users with coding enabled while preserving installations that already have package settings.
+#[test]
+fn first_plugin_start_selects_coding_only_after_onboarding() {
+    use operit_store::PreferencesDataStore::{stringPreferencesKey, PreferencesDataStore};
+    for (completed, existingSettings, expectedRecords) in [(false, false, false), (true, false, true), (true, true, true)] {
+        let root = std::env::temp_dir().join(format!("new-user-plugin-state-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let (_manager, host) = snapshotImportManager(&root);
+        if completed {
+            let onboarding = crate::data::preferences::OnboardingPreferences::OnboardingPreferences::store(host.clone());
+            onboarding.edit(|preferences| {
+                preferences.set(&stringPreferencesKey("ai_setup_guide_seen"), true);
+            }).unwrap();
+        }
+        if existingSettings {
+            crate::data::preferences::BuiltinPluginPreferences::enableImportedCharacters(host.clone()).unwrap();
+        }
+        crate::data::preferences::BuiltinPluginPreferences::initialize(host.clone()).unwrap();
+        let records = operit_store::ExtensionStore::ExtensionStore::new(host.clone()).records("package").unwrap();
+        assert_eq!(
+            records.iter().any(|record| record.id == "com.operit.character_cards"),
+            expectedRecords,
+            "completed={completed}, existingSettings={existingSettings}",
+        );
+        if completed && !existingSettings {
+            let coding = records.iter().find(|record| record.id == "com.operit.coding_suite").unwrap();
+            let enabled: Vec<String> = serde_json::from_value(coding.settings["enabledNames"].clone()).unwrap();
+            assert!(enabled.iter().any(|name| name == "com.operit.coding_suite"));
+            let characters = records.iter().find(|record| record.id == "com.operit.character_cards").unwrap();
+            let disabled: Vec<String> = serde_json::from_value(characters.settings["disabledNames"].clone()).unwrap();
+            assert!(disabled.iter().any(|name| name == "com.operit.character_cards"));
+        } else if existingSettings {
+            let characters = records.iter().find(|record| record.id == "com.operit.character_cards").unwrap();
+            let enabled: Vec<String> = serde_json::from_value(characters.settings["enabledNames"].clone()).unwrap();
+            assert!(enabled.iter().any(|name| name == "com.operit.character_cards"));
+            let coding = records.iter().find(|record| record.id == "com.operit.coding_suite").unwrap();
+            let disabled: Vec<String> = serde_json::from_value(coding.settings["disabledNames"].clone()).unwrap();
+            assert!(disabled.iter().any(|name| name == "com.operit.coding_suite"));
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}
+
 /// Runs a supplied snapshot through the full importer and retains isolated output for plugin diagnostics.
 #[test]
 #[ignore]

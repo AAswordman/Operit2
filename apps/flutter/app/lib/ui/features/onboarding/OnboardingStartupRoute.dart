@@ -1181,6 +1181,9 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
       );
       _subscribeOperit1ImportProgress();
       final result = await session.commitOperit1();
+      await widget.clients.application
+          .packageManager()
+          .loadAvailablePackages();
       ClientLogger.i(
         'snapshot import completed chats=${result.importedChats} messages=${result.importedMessages} memories=${result.importedMemories} files=${result.importedFiles + result.importedExternalFiles + result.importedWorkspaceFiles}',
         tag: _operit1SnapshotImportLogTag,
