@@ -93,7 +93,7 @@ verify(!/chatConfigurationsFlow|\.resolve\(/.test(recordOpen) && /requireChatExi
 const coreStartup = section(core, "pub fn initializeChatConfiguration(", "fn syncTokenStatisticsForCurrentChat(");
 verify(/self\.chatHistoryDelegate\.initialize\(\)/.test(coreStartup) && !/enhancedAiService|initialize\([^)]*\)\.await/.test(coreStartup), "Core startup must call the synchronous history initializer without an AI runtime");
 verify(/std::future::ready\(self\.initializeChatHistory\(\)\)/.test(coreStartup), "The public initialization future must retain the synchronous history result");
-verify(/if let Some\(result\) = &self\.chatConfigurationInitialization/.test(coreStartup) && /Some\(result\.clone\(\)\)/.test(coreStartup), "Startup must retain its actual success or storage error without retry or error masking");
+verify(/if self\.initialized\s*\{\s*return Ok\(\(\)\);/.test(coreStartup) && /self\.chatHistoryDelegate\.initialize\(\)\?;\s*self\.initialized = true;/.test(coreStartup), "Startup must retain successful initialization and leave storage errors retryable");
 for (const [start, end] of [["pub async fn switchChat(", "pub async fn switchChatLocal("], ["pub async fn switchChatLocal(", "/// Resolves and publishes only generic display identity"]]) {
   const navigation = section(core, start, end);
   verify(/openChatHistory/.test(navigation) && !/enhancedAiService|switchConfiguredChat|\.resolve\(/.test(navigation), "Both public history switch routes must work without configuration or an AI runtime");

@@ -8,11 +8,10 @@ use operit_host_api::{
 use operit_host_native_filesystem::PosixFileSystemHost;
 use operit_host_native_storage::NativeRuntimeStorageHost;
 use operit_model::ChatEntity::ChatEntity;
+use operit_model::ChatMessage::ChatMessage;
 use operit_runtime::services::core::ChatHistoryDelegate::ChatSelectionMode;
 use operit_runtime::services::ChatServiceCore::ChatServiceCore;
 use operit_store::db::AppDatabase::AppDatabase;
-use operit_store::PreferencesDataStore::{stringPreferencesKey, PreferencesDataStore};
-use operit_store::RuntimeStorageHost::{setDefaultRuntimeSqliteHost, setDefaultRuntimeStorageHost};
 use operit_store::RuntimeStorePaths::RuntimeStorePaths;
 use operit_vfs::VisualFileSystem::VisualFileSystem;
 
@@ -45,52 +44,57 @@ impl HostRuntimeTaskSchedulerHost for RetryScheduler {
     }
 }
 
-/// A failed initialization stays retryable in the same process: repairing storage recovers the
-/// service without a restart, while an unexplained missing selection still reports its error.
+/// Retries real history read failures on the same core and clears stale startup selections.
 #[test]
 fn failed_history_initialization_is_retryable_after_storage_recovers() {
     let root = std::env::temp_dir().join(format!("operit-init-retry-{}", uuid::Uuid::new_v4()));
     let host = Arc::new(NativeRuntimeStorageHost::new(root.join("runtime"), root.join("workspaces")));
-    setDefaultRuntimeStorageHost(host.clone());
-    setDefaultRuntimeSqliteHost(host.clone());
     setDefaultHostRuntimeTaskSchedulerHost(Arc::new(RetryScheduler));
-    let paths = RuntimeStorePaths::default();
-    let database = AppDatabase::getDatabase(paths.clone()).unwrap();
+    let database = AppDatabase::getDatabaseWithStorage(host.clone(), RuntimeStorePaths::default()).unwrap();
     database.chatDao().insertChat(ChatEntity::new("live-chat".into(), "Recovered".into(), 1)).unwrap();
-
-    // Select a chat that has neither a business row nor a deletion tombstone.
-    let preferences = PreferencesDataStore::new(paths.current_chat_id_preferences_path());
-    preferences.edit(|values| {
-        values.set(&stringPreferencesKey("current_chat_id"), "missing-chat".to_string());
-    }).unwrap();
-
+    database.chatDao().insertChat(ChatEntity::new("later-chat".into(), "Later".into(), 2)).unwrap();
     let filesystem = Arc::new(
-        VisualFileSystem::fromStorage(Arc::new(PosixFileSystemHost::new()), host).unwrap(),
+        VisualFileSystem::fromStorage(Arc::new(PosixFileSystemHost::new()), host.clone()).unwrap(),
     );
-    let mut core = ChatServiceCore::new(ChatSelectionMode::FOLLOW_GLOBAL, filesystem);
+    let mut core = ChatServiceCore::new(
+        ChatSelectionMode::FOLLOW_GLOBAL, filesystem.clone(), host.clone(), host.clone(),
+    );
+    let manager = core.chatHistoryDelegate.chatHistoryManager.clone();
+    manager.addMessage("live-chat".into(), ChatMessage::new_with_markdown("ai".into(), "reply".into())).unwrap();
+    manager.setCurrentChatId("live-chat".into()).unwrap();
+    database.store().executeBatch("UPDATE message_parts SET kind = 'unrecognized' WHERE chatId = 'live-chat'").unwrap();
 
-    // The unexplained missing selection must still surface its exact error, repeatedly.
+    // An existing conversation with unreadable messages reports its real error on every attempt.
     assert_eq!(
         futures_util::FutureExt::now_or_never(core.initializeChatConfiguration()).unwrap().unwrap_err(),
-        "Chat does not exist: missing-chat",
+        "unknown message-part kind: unrecognized",
     );
     assert!(!core.initialized);
     assert_eq!(
-        futures_util::FutureExt::now_or_never(core.initializeChatConfiguration()).unwrap().unwrap_err(),
-        "Chat does not exist: missing-chat",
+        futures_util::FutureExt::now_or_never(core.currentChatIdFlow()).unwrap().err().unwrap(),
+        "unknown message-part kind: unrecognized",
     );
     assert!(!core.initialized);
+    assert!(!core.chatHistoryDelegate.isInitialized);
 
-    // Repair the underlying storage while the process keeps running, then retry the same core.
-    database.chatDao().insertChat(ChatEntity::new("missing-chat".into(), "Restored row".into(), 2)).unwrap();
-    futures_util::FutureExt::now_or_never(core.initializeChatConfiguration()).unwrap().unwrap();
+    // Repair storage without replacing the core; the public selection entry must recover.
+    database.store().executeBatch("UPDATE message_parts SET kind = 'markdown' WHERE chatId = 'live-chat'").unwrap();
+    let selection = futures_util::FutureExt::now_or_never(core.currentChatIdFlow()).unwrap().unwrap();
     assert!(core.initialized);
-    assert_eq!(core.chatHistoryDelegate.currentChatIdFlow().value().as_deref(), Some("missing-chat"));
+    assert_eq!(selection.value().as_deref(), Some("live-chat"));
+    assert_eq!(core.chatHistoryDelegate.currentChatMessagesSnapshot().len(), 1);
 
     // Success stays cached: later selection changes must not reopen a settled initialization.
-    database.chatDao().insertChat(ChatEntity::new("later-chat".into(), "Later".into(), 3)).unwrap();
-    core.chatHistoryDelegate.chatHistoryManager.setCurrentChatId("later-chat".into()).unwrap();
+    manager.setCurrentChatId("later-chat".into()).unwrap();
     futures_util::FutureExt::now_or_never(core.initializeChatConfiguration()).unwrap().unwrap();
     assert!(core.initialized);
-    assert_eq!(core.chatHistoryDelegate.currentChatIdFlow().value().as_deref(), Some("missing-chat"));
+    assert_eq!(selection.value().as_deref(), Some("live-chat"));
+
+    // A stale selection is cleared by the current startup contract, not treated as a read error.
+    manager.setCurrentChatId("missing-chat".into()).unwrap();
+    let mut restarted = ChatServiceCore::new(ChatSelectionMode::FOLLOW_GLOBAL, filesystem, host.clone(), host);
+    futures_util::FutureExt::now_or_never(restarted.initializeChatConfiguration()).unwrap().unwrap();
+    assert!(restarted.initialized);
+    assert!(manager.currentChatIdFlow().unwrap().is_none());
+    assert!(restarted.chatHistoryDelegate.currentChatIdFlow().value().is_none());
 }

@@ -258,7 +258,6 @@ pub struct ChatServiceCore {
     pub chatHistoryDelegate: ChatHistoryDelegate,
     pub messageCoordinationDelegate: Option<MessageCoordinationDelegate>,
     pub initialized: bool,
-    chatConfigurationInitialization: Option<Result<(), String>>,
     pub onEnhancedAiServiceReady: Option<fn(&EnhancedAIService)>,
     pub additionalOnTurnComplete: Option<fn(Option<String>, i32, i32, i32)>,
     pub uiBridge: EmptyChatServiceUiBridge,
@@ -428,7 +427,6 @@ impl ChatServiceCore {
             chatHistoryDelegate: ChatHistoryDelegate::withStorage(selectionMode, storageHost, sqliteHost),
             messageCoordinationDelegate: None,
             initialized: false,
-            chatConfigurationInitialization: None,
             onEnhancedAiServiceReady: None,
             additionalOnTurnComplete: None,
             uiBridge: EmptyChatServiceUiBridge,
@@ -584,20 +582,15 @@ impl ChatServiceCore {
         std::future::ready(self.initializeChatHistory())
     }
 
-    /// Initializes shared history synchronously before capturing an independent operation.
-    /// Only successful initialization is retained; a failed attempt must stay retryable so a
-    /// transient storage error cannot disable every chat entry point until the process restarts.
+    /// Initializes history once after success and leaves storage failures retryable.
     fn initializeChatHistory(&mut self) -> Result<(), String> {
-        if let Some(result) = &self.chatConfigurationInitialization {
-            return result.clone();
+        if self.initialized {
+            return Ok(());
         }
-        let result = self.chatHistoryDelegate.initialize();
-        if result.is_ok() {
-            self.chatConfigurationInitialization = Some(result.clone());
-            self.initialized = true;
-            self.syncTokenStatisticsForCurrentChat();
-        }
-        result
+        self.chatHistoryDelegate.initialize()?;
+        self.initialized = true;
+        self.syncTokenStatisticsForCurrentChat();
+        Ok(())
     }
 
     #[allow(non_snake_case)]
