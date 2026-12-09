@@ -621,6 +621,12 @@ impl NativeMarkdownSplitter {
         MarkdownSession::new(Self::get_block_plugins())
     }
 
+    /// Parses canonical message text without granting XML tags structural meaning.
+    pub fn create_literal_block_session() -> MarkdownSession {
+        MarkdownSession::new(Self::get_block_plugins().into_iter()
+            .filter(|plugin| plugin.tag != MarkdownProcessorType::XmlBlock).collect())
+    }
+
     /// Creates the inline Markdown parser session.
     pub fn create_inline_session() -> MarkdownInlineStream {
         MarkdownInlineStream::default()
@@ -689,6 +695,14 @@ impl NativeMarkdownSplitter {
 
     pub fn native_markdown_split_by_block(content: &str) -> Vec<MarkdownNodeStable> {
         let mut session = Self::create_block_session();
+        let mut segments = session.push(content);
+        segments.extend(session.finish());
+        Self::segments_to_stable_nodes(content, segments, true)
+    }
+
+    /// Splits authored Markdown without interpreting XML-looking text as semantic parts.
+    pub fn split_literal_markdown(content: &str) -> Vec<MarkdownNodeStable> {
+        let mut session = Self::create_literal_block_session();
         let mut segments = session.push(content);
         segments.extend(session.finish());
         Self::segments_to_stable_nodes(content, segments, true)

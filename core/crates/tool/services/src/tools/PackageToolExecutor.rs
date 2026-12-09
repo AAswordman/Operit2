@@ -142,7 +142,6 @@ mod tests {
     /// Accepts an explicit presentation from any package without inspecting names or business types.
     #[test]
     fn package_presentation_keeps_display_model_and_forwarding_contract() {
-        use operit_model::MessagePartCodec::MessagePartCodec;
         use crate::ConversationMarkupManager::ConversationMarkupManager;
         let value = json!({"$operitToolResult": {
             "display": {"path":"/third-party/file", "diffContent":"+private source"},
@@ -159,13 +158,11 @@ mod tests {
             result_renderer: operit_plugin_sdk::js_sdk::tool_display::ToolResultRenderer::FileDiff,
             ..Default::default()
         };
-        let display = ConversationMarkupManager::formatToolResultForDisplay(&result, Some(&renderer));
-        assert!(display.contains("private source"));
-        let parts = MessagePartCodec::parseAssistantMarkup(&display).unwrap();
-        let toolPart = parts.iter().find(|part| part.kind == operit_model::MessagePart::MessagePartKind::ToolResult).unwrap();
-        let displayed: serde_json::Value = serde_json::from_str(&toolPart.attributes["result_data"]).unwrap();
+        let part = ConversationMarkupManager::toolResultPart("id".into(), &result, &result, Some(&renderer));
+        assert!(part.content.contains("private source"));
+        let displayed: serde_json::Value = serde_json::from_str(&part.attributes["result_data"]).unwrap();
         assert_eq!(displayed, value["$operitToolResult"]["display"]);
-        let model = MessagePartCodec::assistantMarkup(&parts);
+        let model = &part.attributes["model_content"];
         assert!(model.contains("Updated file: +1 line"));
         assert!(!model.contains("private source"));
         assert!(!model.contains("$operitToolResult"));

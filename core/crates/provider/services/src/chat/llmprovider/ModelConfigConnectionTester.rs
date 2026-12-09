@@ -14,7 +14,7 @@ use operit_model::ModelConfigData::{ApiProviderType, ModelCapabilities, Resolved
 use operit_model::ModelParameter::{ModelParameter, ParameterCategory, ParameterValueType};
 use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
 use operit_model::ToolPrompt::{ToolParameterSchema, ToolPrompt};
-use operit_util::stream::RevisableTextStream::RevisableTextStreamLike;
+use operit_model::AiResponseStream::AiResponseStream;
 use operit_util::ChatMarkupRegex::ChatMarkupRegex;
 use operit_util::ImagePoolManager::ImagePoolManager;
 use operit_util::MediaLinkBuilder::MediaLinkBuilder;
@@ -319,26 +319,15 @@ impl ModelConfigConnectionTester {
             },
         )
         .await?;
-        let (_, calls) = StructuredToolCallBridge::parseXmlToolCalls(&response);
-        let calls = calls.ok_or("Tool call test failed: the model did not call echo.")?;
-        if calls.len() != 1
-            || calls[0].pointer("/function/name").and_then(Value::as_str) != Some("echo")
-        {
-            return Err("Tool call test failed: expected exactly one echo call.".to_string());
+        let calls: Vec<_> = response.iter().filter(|part| part.kind == operit_model::MessagePart::MessagePartKind::ToolCall).collect();
+        if calls.len() != 1 || calls[0].toolName.as_deref() != Some("echo") || calls[0].arguments.as_ref().and_then(|arguments| arguments.string("text")) != Some("ping") || calls[0].incomplete {
+            return Err("Tool call test failed: expected exactly one completed echo call with text ping.".into());
         }
-        let arguments = calls[0]
-            .pointer("/function/arguments")
-            .and_then(Value::as_str)
-            .and_then(|value| serde_json::from_str::<Value>(value).ok());
-        if arguments != Some(json!({"text": "ping"})) {
-            return Err("Tool call test failed: expected echo with text \"ping\".".to_string());
-        }
-        history.push(PromptTurn::new(PromptTurnKind::ASSISTANT, response));
-        let resultTag = ChatMarkupRegex::generate_random_tool_result_tag_name();
-        history.push(PromptTurn::new(
-            PromptTurnKind::TOOL_RESULT,
-            format!("<{resultTag} name=\"echo\" status=\"success\">ping</{resultTag}>"),
-        ));
+        let callId = calls[0].toolCallId.clone().ok_or("Tool call test returned no call ID")?;
+        history.push(PromptTurn::from_parts(PromptTurnKind::ASSISTANT, response));
+        history.push(PromptTurn::from_parts(PromptTurnKind::TOOL_RESULT, vec![operit_model::MessagePart::MessagePart::toolResult(
+            "echo-result".into(), 0, Some(callId), "echo".into(), "success".into(), "ping".into(),
+        )]));
         Self::executeTestRequest(
             service,
             SendMessageRequest {
@@ -368,7 +357,7 @@ impl ModelConfigConnectionTester {
     async fn collectTestResponse(
         service: &mut Box<dyn AIService>,
         mut request: SendMessageRequest,
-    ) -> Result<String, String> {
+    ) -> Result<Vec<operit_model::MessagePart::MessagePart>, String> {
         let stream_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let error_sink = stream_error.clone();
         request.on_non_fatal_error = Some(Arc::new(move |error| {
@@ -389,8 +378,8 @@ impl ModelConfigConnectionTester {
     }
 
     /// Consumes the complete response before accepting its authoritative terminal state.
-    async fn verifyTestResponse(stream: Box<dyn RevisableTextStreamLike>) -> Result<String, String> {
-        collect_response_text(stream).await.map_err(|error| error.to_string())
+    async fn verifyTestResponse(stream: Box<dyn AiResponseStream>) -> Result<Vec<operit_model::MessagePart::MessagePart>, String> {
+        operit_model::AiResponseStream::collect_response_parts(stream).await
     }
 
     async fn runCase<F, Fut>(

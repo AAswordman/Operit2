@@ -74,55 +74,6 @@ fn exhaustive_alternation_and_chunk_partitions_match_reference() {
     }
 }
 
-/// Keeps tool/status markup byte-identical while streaming text and reasoning independently.
-#[test]
-fn semantic_stream_preserves_original_markup_at_every_split() {
-    let program = std::sync::Arc::new(
-        CompiledTextTransformProgram::compile(&TextTransformProgram {
-            rules: vec![TextTransformRule {
-                pattern: "secret".into(),
-                replacement: "public".into(),
-                flags: "g".into(),
-                kinds: vec!["markdown".into(), "thinking".into()],
-                trimStrings: vec![],
-            }],
-        })
-        .unwrap(),
-    );
-    for (source, expected) in [
-        ("正文 secret<ThInKiNg data='secret'>secret</ThInKiNg>secret", "正文 public<ThInKiNg data='secret'>public</ThInKiNg>public"),
-        ("secret<tool name='secret'><param name='q'>secret</param></tool>secret", "public<tool name='secret'><param name='q'>secret</param></tool>public"),
-        ("<tool_result name='secret'>secret</tool_result><status type='secret'>secret</status>secret", "<tool_result name='secret'>secret</tool_result><status type='secret'>secret</status>public"),
-        ("sec<think>ret</think>ret", "sec<think>ret</think>ret"),
-        ("secret<tool name='secret'>secret", "public<tool name='secret'>secret"),
-        ("secret<think>secret</thi", "public<think>public</thi"),
-        ("secret<tool name='secret'", "public<tool name='secret'"),
-        ("secret<status type='secret'/>secret", "public<status type='secret'/>public"),
-        ("<private>secret</private>", "<private>public</private>"),
-    ] {
-        for split in source.char_indices().map(|(i, _)| i).chain(std::iter::once(source.len())) {
-            let mut stream = NativeDisplayStream::new(program.clone());
-            let mut actual = stream.push(&source[..split]).unwrap();
-            actual.push_str(&stream.push(&source[split..]).unwrap());
-            actual.push_str(&stream.finish().unwrap());
-            assert_eq!(actual, expected, "source={source} split={split}");
-        }
-        let mut stream = NativeDisplayStream::new(program.clone());
-        let mut actual = String::new();
-        for ch in source.chars() { actual.push_str(&stream.push(&ch.to_string()).unwrap()); }
-        actual.push_str(&stream.finish().unwrap());
-        assert_eq!(actual, expected);
-    }
-    let mut stream = NativeDisplayStream::new(program);
-    assert_eq!(
-        stream.push("<tool name='secret'>").unwrap(),
-        "<tool name='secret'>"
-    );
-    for _ in 0..1000 {
-        assert_eq!(stream.push("secret payload ").unwrap(), "secret payload ");
-    }
-}
-
 /// Restores unresolved captures and semantic boundaries, sharing compiled automata across revisions.
 #[test]
 fn savepoints_restore_pending_matches_and_pipeline_order() {
@@ -141,15 +92,15 @@ fn savepoints_restore_pending_matches_and_pipeline_order() {
         ..rules.rules[0].clone()
     });
     let compiled = std::sync::Arc::new(CompiledTextTransformProgram::compile(&rules).unwrap());
-    let mut stream = NativeDisplayStream::new(compiled);
-    assert_eq!(stream.push("sec").unwrap(), "");
+    let mut stream = compiled.stream("markdown");
+    assert_eq!(stream.push("sec"), "");
     let saved = stream.clone();
-    let mut speculative = stream.push("ret!").unwrap();
-    speculative.push_str(&stream.push(" next").unwrap());
+    let mut speculative = stream.push("ret!");
+    speculative.push_str(&stream.push(" next"));
     assert_eq!(speculative, "shown! next");
     stream = saved;
-    assert_eq!(stream.push("ond!").unwrap(), "second!");
-    assert_eq!(stream.finish().unwrap(), "");
+    assert_eq!(stream.push("ond!"), "second!");
+    assert_eq!(stream.finish(), "");
 }
 
 /// Rejects unsupported programs before rendering begins instead of silently changing execution modes.

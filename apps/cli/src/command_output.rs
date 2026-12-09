@@ -160,6 +160,9 @@ pub(crate) fn appended_content<'a>(old: &MessagePart, part: &'a MessagePart) -> 
         && old.toolCallId == part.toolCallId
         && old.toolName == part.toolName
         && old.attributes == part.attributes
+        && old.arguments == part.arguments
+        && old.providerData == part.providerData
+        && old.incomplete == part.incomplete
     {
         part.content.strip_prefix(&old.content)
     } else {

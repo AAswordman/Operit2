@@ -67,13 +67,10 @@ fn shared_responses_history_images_and_encrypted_reasoning_are_preserved() {
         "encrypted_content": "encrypted-reasoning",
         "summary": []
     }))
-    .unwrap();
+    .unwrap().unwrap();
     let mut request = send_request(vec![
         PromptTurn::new(PromptTurnKind::USER, format!("user text{}", image.link())),
-        PromptTurn::new(
-            PromptTurnKind::ASSISTANT,
-            format!("assistant text{}\n{metadata}", image.link()),
-        ),
+        PromptTurn::from_parts(PromptTurnKind::ASSISTANT, crate::chat::llmprovider::ProviderResponse::response_parts(vec![operit_model::AiResponseStream::AiResponseEvent::text(format!("assistant text{}", image.link())), metadata])),
     ]);
     request.thinking = RequestThinking {
         spec: ModelThinkingSpec {

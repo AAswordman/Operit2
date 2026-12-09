@@ -35,13 +35,10 @@ fn replay(events: &[Value]) -> String {
             )
             .unwrap();
         if completed {
-            tool_blocks.finish(&mut chunks);
-            if in_thinking {
-                chunks.push("</think>\n".to_string());
-            }
+            tool_blocks.finish(&mut chunks).unwrap();
         }
     }
-    chunks.join("")
+    operit_model::MessagePartCodec::MessagePartCodec::assistantMarkup(&crate::chat::llmprovider::ProviderResponse::response_parts(chunks))
 }
 
 fn tool_start(index: i64, name: &str) -> Value {
@@ -186,21 +183,15 @@ fn blocks_without_index_still_stream() {
     assert!(calls[0].1.contains("README.md"));
 }
 
-/// Truncated arguments must not publish tool markup or hide valid sibling calls.
+/// Malformed native arguments fail the response instead of publishing a partial successful batch.
 #[test]
 fn truncated_arguments_are_not_published() {
-    let markup = replay(&[
-        tool_start(0, "incomplete"),
-        tool_delta(0, r#"{"path":"a.txt","content":"half"#),
-        tool_start(1, "complete"),
-        tool_delta(1, r#"{"query":"ready"}"#),
-        tool_start(2, "placeholder"),
-        message_stop(),
-    ]);
-    let calls = parsed_calls(&markup);
-    assert_eq!(calls.len(), 1, "{markup}");
-    assert_eq!(calls[0].0, "complete");
-    assert!(!markup.contains("incomplete") && !markup.contains("placeholder"));
+    let mut blocks = ClaudeToolBlocks::default();
+    blocks.start(Some(0), "id", "incomplete", None);
+    blocks.delta(Some(0), r#"{"path":"half"#);
+    let mut events = Vec::new();
+    assert!(blocks.finish(&mut events).is_err());
+    assert!(events.is_empty());
 }
 
 /// Duplicate starts cannot overwrite active arguments or replay emitted calls.

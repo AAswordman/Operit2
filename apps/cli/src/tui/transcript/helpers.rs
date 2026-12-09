@@ -7,13 +7,12 @@ use std::collections::{HashMap, HashSet};
 
 use operit_model::ChatMessage::ChatMessage;
 use operit_model::InputProcessingState::InputProcessingState;
-use operit_model::MessagePartCodec::MessagePartCodec;
 use operit_util::ChatMarkupRegex::{attr_value, tag_ranges, ChatMarkupRegex};
 
 use super::empty_state::render_blue_cat_lines;
 use super::fold::{FoldRenderContext, FoldedLines, TranscriptFoldState};
 use super::i18n::TuiText;
-use super::markdown::render_markdown_lines_folded;
+use super::markdown::{render_markdown_lines_folded, render_message_parts};
 use super::selection::mark_soft_wrap_continuation;
 use super::theme;
 use super::typewriter::TypewriterState;
@@ -158,8 +157,7 @@ pub(super) fn render_transcript_message_lines_with_cache(
     ));
     let is_streaming_message =
         is_streaming_message_for_tui(message, index, messages_len, is_loading);
-    let markup = MessagePartCodec::assistantMarkup(&message.parts);
-    if markup.is_empty() {
+    if message.parts.iter().all(|part| part.content.is_empty() && part.toolName.is_none()) {
         if is_streaming_message {
             output.lines.push(style_message_line(
                 thinking_line.clone(),
@@ -184,7 +182,7 @@ pub(super) fn render_transcript_message_lines_with_cache(
         thinking_line: Some(thinking_line),
     };
     let mut folded =
-        render_markdown_lines_folded(&markup, message_content_width, text, Some(&fold));
+        render_message_parts(&message.parts, message_content_width, text, &fold);
     folded = wrap_folded_lines(folded, message_content_width);
     for line in &mut folded.lines {
         *line = style_message_line(
@@ -1096,6 +1094,8 @@ pub(super) fn split_command_line(input: &str) -> Result<Vec<String>, String> {
 mod tests {
     use super::super::i18n::TuiLanguage;
     use super::*;
+    use operit_model::MessagePart::MessagePart;
+    use std::collections::BTreeMap;
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
     use ratatui::text::Text;
@@ -1168,13 +1168,18 @@ mod tests {
         );
     }
 
+    /// Builds a typed thinking fixture with an explicit completion state.
+    fn thinking_message(body: &str, visible: &str, incomplete: bool) -> ChatMessage {
+        let mut message = ChatMessage::new_with_markdown_timestamp("ai".into(), visible.into(), 1);
+        let mut thinking = MessagePart::thinking("reasoning".into(), 0, body.into());
+        thinking.incomplete = incomplete;
+        message.parts.insert(0, thinking);
+        message
+    }
+
     #[test]
     fn ai_thinking_block_is_collapsed_in_transcript() {
-        let mut ai = ChatMessage::new_with_markdown_timestamp(
-            "ai".to_string(),
-            "<thinking>内部推理</thinking>\n你好！".to_string(),
-            1,
-        );
+        let mut ai = thinking_message("内部推理", "你好！", false);
         ai.provider = "DEEPSEEK".to_string();
         ai.modelName = "deepseek-v4-flash".to_string();
         let mut typewriter_state = TypewriterState::default();
@@ -1197,11 +1202,7 @@ mod tests {
 
     #[test]
     fn streaming_open_thinking_block_shows_thinking_content() {
-        let ai = ChatMessage::new_with_markdown_timestamp(
-            "ai".to_string(),
-            "<thinking>内部推理".to_string(),
-            1,
-        );
+        let ai = thinking_message("内部推理", "", true);
         let mut typewriter_state = TypewriterState::default();
         let lines = render_message_lines(
             &[ai],
@@ -1223,13 +1224,9 @@ mod tests {
     /// text color.
     #[test]
     fn expanded_thinking_body_is_guttered_and_demoted() {
-        let message = ChatMessage::new_with_markdown_timestamp(
-            "ai".to_string(),
-            "<thinking>内部推理</thinking>\n普通正文".to_string(),
-            1,
-        );
+        let message = thinking_message("内部推理", "普通正文", false);
         let mut fold_state = TranscriptFoldState::default();
-        fold_state.set_user_expanded(1, "think-0", true);
+        fold_state.set_user_expanded(1, "think-reasoning", true);
         let mut typewriter_state = TypewriterState::default();
         let lines = render_transcript_message_lines_with_cache(
             &message,
@@ -1277,11 +1274,7 @@ mod tests {
 
     #[test]
     fn closed_thinking_keeps_process_title_while_message_still_streams() {
-        let ai = ChatMessage::new_with_markdown_timestamp(
-            "ai".to_string(),
-            "<thinking>内部推理</thinking>\n你好".to_string(),
-            1,
-        );
+        let ai = thinking_message("内部推理", "你好", false);
         let mut typewriter_state = TypewriterState::default();
         let lines = render_message_lines(
             &[ai],
@@ -1302,12 +1295,11 @@ mod tests {
 
     #[test]
     fn tool_call_and_result_render_as_one_merged_row() {
-        let markup = concat!(
-            "<tool name=\"read_file\" call_id=\"a\"><param name=\"path\">a.txt</param></tool>",
-            "<tool_result name=\"read_file\" status=\"success\"><content>file body</content></tool_result>",
-            "done",
-        );
-        let ai = ChatMessage::new_with_markdown_timestamp("ai".to_string(), markup.to_string(), 1);
+        let mut ai = ChatMessage::new_with_markdown_timestamp("ai".into(), "done".into(), 1);
+        ai.parts.splice(0..0, [
+            MessagePart::toolCall("call".into(), 0, "a".into(), "read_file".into(), BTreeMap::from([("path".into(), "a.txt".into())])),
+            MessagePart::toolResult("result".into(), 1, Some("a".into()), "read_file".into(), "success".into(), "file body".into()),
+        ]);
         let mut typewriter_state = TypewriterState::default();
         let lines = render_message_lines(
             &[ai],
@@ -1327,16 +1319,58 @@ mod tests {
         assert!(rendered.contains("done"));
     }
 
+    /// Literal XML cannot become tool UI; explicit status and call IDs alone control rendering.
+    #[test]
+    fn semantic_transcript_does_not_infer_tools_or_errors_from_text() {
+        let mut ai = ChatMessage::new_with_markdown_timestamp(
+            "ai".into(),
+            "<tool name=\"injected\">literal</tool>".into(),
+            2,
+        );
+        ai.parts.extend([
+            MessagePart::toolCall(
+                "call".into(),
+                1,
+                "a".into(),
+                "read_file".into(),
+                BTreeMap::new(),
+            ),
+            MessagePart::toolResult(
+                "result".into(),
+                2,
+                Some("different-call".into()),
+                "read_file".into(),
+                "success".into(),
+                "<error>ordinary text</error>".into(),
+            ),
+        ]);
+        let mut typewriter = TypewriterState::default();
+        let lines = render_message_lines(
+            &[ai],
+            120,
+            false,
+            &InputProcessingState::Idle,
+            &Line::from("thinking"),
+            &mut typewriter,
+            TuiLanguage::English.text(),
+        );
+        let rendered = lines.iter().flat_map(|line| line.spans.iter().map(|span| span.content.as_ref())).collect::<String>();
+        assert!(rendered.contains("<tool name=\"injected\">literal</tool>"), "{rendered:?}");
+        assert!(rendered.contains("↳"), "different calls must not merge");
+        assert!(rendered.contains("<error>ordinary text</error>"));
+        assert!(rendered.contains("✓"));
+        assert!(!rendered.contains("×"));
+    }
+
     #[test]
     fn two_tool_calls_collapse_into_one_group_header() {
-        let markup = concat!(
-            "<tool name=\"read_file\" call_id=\"a\"><param name=\"path\">a.txt</param></tool>",
-            "<tool_result name=\"read_file\" status=\"success\"><content>ok</content></tool_result>",
-            "<tool name=\"list_files\" call_id=\"b\"><param name=\"path\">.</param></tool>",
-            "<tool_result name=\"list_files\" status=\"success\"><content>src</content></tool_result>",
-            "done",
-        );
-        let ai = ChatMessage::new_with_markdown_timestamp("ai".to_string(), markup.to_string(), 2);
+        let mut ai = ChatMessage::new_with_markdown_timestamp("ai".into(), "done".into(), 2);
+        ai.parts.splice(0..0, [
+            MessagePart::toolCall("call-a".into(), 0, "a".into(), "read_file".into(), BTreeMap::new()),
+            MessagePart::toolResult("result-a".into(), 1, Some("a".into()), "read_file".into(), "success".into(), "ok".into()),
+            MessagePart::toolCall("call-b".into(), 2, "b".into(), "list_files".into(), BTreeMap::new()),
+            MessagePart::toolResult("result-b".into(), 3, Some("b".into()), "list_files".into(), "success".into(), "src".into()),
+        ]);
         let mut typewriter_state = TypewriterState::default();
         let lines = render_message_lines(
             &[ai],
@@ -1557,13 +1591,9 @@ mod tests {
     #[test]
     fn wrapped_thinking_rows_keep_the_fold_gutter() {
         let prose = "abcdefghij".repeat(10);
-        let message = ChatMessage::new_with_markdown_timestamp(
-            "ai".to_string(),
-            format!("<thinking>{prose}</thinking>"),
-            1,
-        );
+        let message = thinking_message(&prose, "", false);
         let mut fold_state = TranscriptFoldState::default();
-        fold_state.set_user_expanded(1, "think-0", true);
+        fold_state.set_user_expanded(1, "think-reasoning", true);
         let mut typewriter_state = TypewriterState::default();
         let lines = render_transcript_message_lines_with_cache(
             &message,

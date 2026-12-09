@@ -1031,7 +1031,7 @@ fn parsePromptTurn(index: usize, value: &Value) -> Result<PromptTurn, String> {
             .collect(),
         Some(_) => return Err(format!("turns[{index}].metadata must be an object")),
     };
-    Ok(PromptTurn {
+    Ok(PromptTurn { parts: Vec::new(),
         kind,
         content: content.to_string(),
         tool_name: toolName,

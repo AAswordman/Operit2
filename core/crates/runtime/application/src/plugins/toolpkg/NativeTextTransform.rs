@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use operit_model::{MessagePart::MessagePartKind, MessagePartCodec::AssistantMarkupStreamState};
 pub use operit_plugin_sdk::js_sdk::toolpkg::{
     ToolPkgTextTransformBatch as TextTransformBatch,
     ToolPkgTextTransformProgram as TextTransformProgram,
@@ -135,74 +134,6 @@ impl CompiledTextTransformProgram {
             }));
         }
         Ok(CompiledTextTransformProgram { rules })
-    }
-}
-
-/// Classifies canonical markup incrementally and edits only semantic text, never tool payloads.
-#[derive(Clone)]
-pub struct NativeDisplayStream {
-    program: Arc<CompiledTextTransformProgram>,
-    markup: AssistantMarkupStreamState,
-    active: Option<(MessagePartKind, NativeTextTransformStream)>,
-}
-
-impl NativeDisplayStream {
-    /// Creates independent observer state sharing only immutable compiled rules.
-    pub fn new(program: Arc<CompiledTextTransformProgram>) -> Self {
-        Self {
-            program,
-            markup: AssistantMarkupStreamState::forSegments(),
-            active: None,
-        }
-    }
-
-    /// Consumes one physical provider chunk without reparsing emitted source.
-    pub fn push(&mut self, chunk: &str) -> Result<String, String> {
-        if self.program.is_empty() {
-            return Ok(chunk.into());
-        }
-        self.markup.push(chunk)?;
-        Ok(self.drain())
-    }
-
-    /// Settles pending regexes before the existing Markdown renderer completes.
-    pub fn finish(&mut self) -> Result<String, String> {
-        if self.program.is_empty() {
-            return Ok(String::new());
-        }
-        self.markup.complete()?;
-        let mut output = self.drain();
-        if let Some((_, mut stream)) = self.active.take() {
-            output.push_str(&stream.finish());
-        }
-        Ok(output)
-    }
-
-    /// Flushes at semantic boundaries while preserving original tag spelling and byte order.
-    fn drain(&mut self) -> String {
-        let mut output = String::new();
-        for segment in self.markup.takeSegments() {
-            if self.active.as_ref().map(|(kind, _)| kind) != segment.kind.as_ref() {
-                if let Some((_, mut stream)) = self.active.take() {
-                    output.push_str(&stream.finish());
-                }
-            }
-            match segment.kind {
-                Some(kind) => {
-                    let (_, stream) = self.active.get_or_insert_with(|| {
-                        let scope = if kind == MessagePartKind::Thinking {
-                            "thinking"
-                        } else {
-                            "markdown"
-                        };
-                        (kind, self.program.stream(scope))
-                    });
-                    output.push_str(&stream.push(&segment.content));
-                }
-                None => output.push_str(&segment.content),
-            }
-        }
-        output
     }
 }
 

@@ -1,3 +1,5 @@
+use operit_model::MessagePart::{MessagePart, MessagePartKind};
+use crate::chat::llmprovider::ProviderResponse::response_parts;
 use super::GeminiProvider;
 use crate::chat::llmprovider::MediaLinkBuilder::MediaLinkBuilder;
 use operit_model::ModelConfigData::ModelBuiltinTool;
@@ -27,18 +29,17 @@ fn signed_function_call_response_round_trips_into_continuation() {
         let mut call_part = json!({"functionCall": {"name": "echo", "args": {"text": "ping"}}});
         call_part[signature_key] = json!("opaque-signature+/=");
         let response = json!({"candidates": [{"content": {"parts": [call_part]}}]});
-        let (content, _) = provider.extract_content_from_json(&response).unwrap();
-        let history = vec![
-            PromptTurn::new(PromptTurnKind::USER, "Call echo with ping."),
-            PromptTurn::new(PromptTurnKind::ASSISTANT, content),
-            PromptTurn::new(PromptTurnKind::TOOL_RESULT, "<tool_result name=\"echo\" status=\"success\">ping</tool_result>"),
-        ];
+        let (events, _) = provider.extract_content_from_json(&response).unwrap();
+        let parts = response_parts(events);
+        let id = parts.iter().find(|part| part.kind == MessagePartKind::ToolCall).unwrap().toolCallId.clone().unwrap();
+        let history = vec![PromptTurn::from_parts(PromptTurnKind::ASSISTANT, parts), PromptTurn::from_parts(PromptTurnKind::TOOL_RESULT,
+            vec![MessagePart::toolResult("result".into(), 0, Some(id), "echo".into(), "success".into(), "ping".into())])];
         let (contents, _, _) = provider.build_contents_and_count_tokens(&history, None, false).unwrap();
-        assert_eq!(contents[1]["role"], "model");
-        assert_eq!(contents[1]["parts"][0]["functionCall"], json!({"name": "echo", "args": {"text": "ping"}}));
-        assert_eq!(contents[1]["parts"][0]["thought_signature"], "opaque-signature+/=");
-        assert_eq!(contents[2]["parts"][0]["functionResponse"]["name"], "echo");
-        assert_eq!(contents[2]["parts"][0]["functionResponse"]["response"]["result"], "ping");
+        assert_eq!(contents[0]["role"], "model");
+        assert_eq!(contents[0]["parts"][0]["functionCall"]["args"], json!({"text":"ping"}));
+        assert_eq!(contents[0]["parts"][0]["thoughtSignature"], "opaque-signature+/=");
+        assert_eq!(contents[1]["parts"][0]["functionResponse"]["name"], "echo");
+        assert_eq!(contents[1]["parts"][0]["functionResponse"]["response"]["result"], "ping");
     }
 }
 
@@ -83,25 +84,8 @@ fn packageProxyResultMatchesGeminiFunctionCall() {
     let provider = test_provider();
     let image_id = ImagePoolManager::add_image_bytes(include_bytes!("fixtures/pixel.png"), Some("image/png"), None);
     let expected_image = ImagePoolManager::get_image(&image_id).unwrap().base64;
-    let history = vec![
-        PromptTurn::new(
-            PromptTurnKind::ASSISTANT,
-            [
-                r#"<tool name="package_proxy">"#,
-                r#"<param name="tool_name">daily_life:get_current_date</param>"#,
-                r#"<param name="params">{}</param>"#,
-                r#"</tool>"#,
-            ]
-            .join("\n"),
-        ),
-        PromptTurn::new(
-            PromptTurnKind::TOOL_RESULT,
-            format!(
-                "<tool_result name=\"daily_life:get_current_date\">2026-09-12{}</tool_result>",
-                MediaLinkBuilder::image(&image_id),
-            ),
-        ),
-    ];
+    let history = vec![PromptTurn::from_parts(PromptTurnKind::ASSISTANT, vec![MessagePart::nativeToolCall("call".into(), "id".into(), "package_proxy".into(), operit_model::MessagePartData::ToolCallArguments::from_provider(serde_json::json!({"tool_name":"daily_life:get_current_date","params":{}})).unwrap())]),
+        PromptTurn::from_parts(PromptTurnKind::TOOL_RESULT, vec![MessagePart::toolResult("result".into(), 0, Some("id".into()), "daily_life:get_current_date".into(), "success".into(), format!("2026-09-12{}", MediaLinkBuilder::image(&image_id)))])];
 
     let (contents, _, _) = provider
         .build_contents_and_count_tokens(&history, None, true)
@@ -153,31 +137,18 @@ fn audioAndVideoLinksBecomeGeminiInlineDataParts() {
 
 /// Verifies overlapping think/thinking ranges cannot invert the slice cursor.
 #[test]
-fn removeThinkingContentToleratesOverlappingThinkRanges() {
-    use super::remove_thinking_content;
-
-    assert_eq!(
-        remove_thinking_content("<think>a<thinking>b</thinking>c</think>tail"),
-        "tail"
-    );
-    assert_eq!(
-        remove_thinking_content("<think>abc<thinking>def</thinking>tail"),
-        ""
-    );
-    assert_eq!(
-        remove_thinking_content("visible<think>hidden</think>after"),
-        "visibleafter"
-    );
+fn native_prose_keeps_thinking_tags_literal() {
+    let literal = "<think>a<thinking>b</thinking>c</think>tail";
+    let (contents, _, _) = test_provider().build_contents_and_count_tokens(&[PromptTurn::new(PromptTurnKind::ASSISTANT, literal)], None, false).unwrap();
+    assert_eq!(contents[0]["parts"][0]["text"], literal);
 }
 
 #[test]
 fn tool_results_keep_literal_content_tags() {
     let provider = test_provider();
     for payload in ["before</content>after", "<content>literal</content>tail"] {
-        let history = vec![
-            PromptTurn::new(PromptTurnKind::ASSISTANT, "<tool name=\"read_file\"></tool>"),
-            PromptTurn::new(PromptTurnKind::TOOL_RESULT, format!("<tool_result_T4g name=\"read_file\" status=\"success\">{payload}</tool_result_T4g>")),
-        ];
+        let history = vec![PromptTurn::from_parts(PromptTurnKind::ASSISTANT, vec![MessagePart::nativeToolCall("call".into(), "id".into(), "read_file".into(), operit_model::MessagePartData::ToolCallArguments::from_provider(serde_json::json!({})).unwrap())]),
+            PromptTurn::from_parts(PromptTurnKind::TOOL_RESULT, vec![MessagePart::toolResult("result".into(), 0, Some("id".into()), "read_file".into(), "success".into(), payload.into())])];
         let (contents, _, _) = provider.build_contents_and_count_tokens(&history, None, true).unwrap();
         assert_eq!(contents[1]["parts"][0]["functionResponse"]["response"]["result"], payload);
     }

@@ -43,6 +43,9 @@ impl PromptTurnKind {
 pub struct PromptTurn {
     pub kind: PromptTurnKind,
     pub content: String,
+    /// Canonical semantic history; content is reserved for explicitly authored prompt text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<crate::MessagePart::MessagePart>,
     #[serde(rename = "toolName", skip_serializing_if = "Option::is_none")]
     pub tool_name: Option<String>,
     #[serde(default)]
@@ -54,6 +57,7 @@ impl PromptTurn {
         Self {
             kind,
             content: content.into(),
+            parts: Vec::new(),
             tool_name: None,
             metadata: HashMap::new(),
         }
@@ -68,6 +72,7 @@ impl PromptTurn {
         Self {
             kind: PromptTurnKind::from_role(role.as_ref()),
             content: content.into(),
+            parts: Vec::new(),
             tool_name,
             metadata,
         }
@@ -77,6 +82,11 @@ impl PromptTurn {
         self.kind.role()
     }
 
+    /// Builds a provider-neutral history turn without flattening semantic fields into markup.
+    pub fn from_parts(kind: PromptTurnKind, parts: Vec<crate::MessagePart::MessagePart>) -> Self {
+        Self { kind, content: String::new(), parts, tool_name: None, metadata: HashMap::new() }
+    }
+
     pub fn with_content(&self, new_content: impl Into<String>) -> Self {
         let new_content = new_content.into();
         if new_content == self.content {
@@ -84,6 +94,7 @@ impl PromptTurn {
         } else {
             let mut copied = self.clone();
             copied.content = new_content;
+            copied.parts.clear();
             copied
         }
     }
@@ -138,7 +149,7 @@ where
     for turn in turns {
         let last_index = merged.len().checked_sub(1);
         match last_index {
-            Some(index) if should_merge(&merged[index], turn) => {
+            Some(index) if merged[index].parts.is_empty() && turn.parts.is_empty() && should_merge(&merged[index], turn) => {
                 let mut previous = merged[index].clone();
                 previous.content = format!("{}\n{}", previous.content, turn.content);
                 if !turn.metadata.is_empty() {

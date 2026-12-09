@@ -299,12 +299,11 @@ mod tests {
         )
     }
 
+    /// Builds the structured thinking fixture used by transcript hit testing.
     fn open_thinking_message() -> ChatMessage {
-        ChatMessage::new_with_markdown_timestamp(
-            "ai".to_string(),
-            "<thinking>内部推理</thinking>\n你好！".to_string(),
-            1,
-        )
+        let mut message = ChatMessage::new_with_markdown_timestamp("ai".into(), "你好！".into(), 1);
+        message.parts.insert(0, operit_model::MessagePart::MessagePart::thinking("reasoning".into(), 0, "内部推理".into()));
+        message
     }
 
     /// An expanded fold is one click target: clicking the body text collapses
@@ -313,7 +312,7 @@ mod tests {
     fn clicking_an_expanded_fold_body_collapses_it() {
         let message = open_thinking_message();
         let mut cache = TranscriptRenderCache::default();
-        cache.fold_state.set_user_expanded(1, "think-0", true);
+        cache.fold_state.set_user_expanded(1, "think-reasoning", true);
 
         let expanded = render_message(&message, &mut cache, false);
         let body_line = expanded

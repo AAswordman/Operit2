@@ -41,7 +41,6 @@ pub use operit_host_api::RuntimeStorageLayout;
 pub mod RuntimeStoreRoot;
 pub mod SerializationSetup;
 pub mod SkillRepoZipPoolManager;
-pub mod StreamingJsonXmlConverter;
 pub mod StructuredAssistantContentParser;
 pub mod TextSegmenter;
 #[cfg(feature = "full")]

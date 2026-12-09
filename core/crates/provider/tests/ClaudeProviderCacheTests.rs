@@ -298,7 +298,7 @@ fn anthropic_usage_includes_cache_creation_and_reads_in_total_input() {
 fn streaming_output_only_usage_preserves_input_and_cache_counts() {
     let mut provider = provider(false);
     let mut accumulated_usage = serde_json::Map::new();
-    let mut chunks: Vec<String> = Vec::new();
+    let mut chunks = Vec::new();
     let mut tool_blocks = Default::default();
     let mut in_thinking = false;
     let mut completed = false;
@@ -370,7 +370,7 @@ fn absent_or_unrecognized_usage_does_not_erase_estimates_or_measured_usage() {
 fn compatible_streaming_usage_input_alias_is_total_not_native_anthropic_input() {
     let mut provider = provider(false);
     let mut accumulated_usage = serde_json::Map::new();
-    let mut chunks: Vec<String> = Vec::new();
+    let mut chunks = Vec::new();
     let mut tool_blocks = Default::default();
     let mut in_thinking = false;
     let mut completed = false;

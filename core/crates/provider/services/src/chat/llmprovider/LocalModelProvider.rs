@@ -6,7 +6,7 @@ use super::ThinkingDialect::ThinkingDialect;
 use crate::runtime_support::ProviderRuntimeContext;
 use async_trait::async_trait;
 use operit_model::ModelConfigData::LocalModelRuntimeSettings;
-use operit_util::stream::RevisableTextStream::RevisableTextStreamLike;
+use operit_model::AiResponseStream::AiResponseStream;
 
 /// Runs an installed LLM through runtime Binding routes, including same-device calls.
 pub struct LocalChatAIProvider {
@@ -68,10 +68,13 @@ impl AIService for LocalChatAIProvider {
         self.outputTokens = 0;
         self.reportedUsage = None;
     }
-    async fn send_message(
+    /// Local models use the shared text protocol decoder inside AIService.
+    fn uses_text_tool_protocol(&self) -> bool { true }
+
+    async fn send_provider_message(
         &mut self,
         request: SendMessageRequest,
-    ) -> Result<Box<dyn RevisableTextStreamLike>, AiServiceError> {
+    ) -> Result<Box<dyn AiResponseStream>, AiServiceError> {
         let mut body = self
             .serializer
             .create_request_body_without_thinking(&request)?;

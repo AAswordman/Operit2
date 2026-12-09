@@ -5,19 +5,15 @@ use operit_model::ModelParameter::ModelParameter;
 use operit_model::OpenAIModels::ModelOption;
 use operit_model::PromptTurn::PromptTurn;
 use operit_model::ToolPrompt::ToolPrompt;
-use operit_util::stream::RevisableTextStream::{
-    collect_revised_text, collect_revised_text_observed, empty_revisable_event_channel,
-    with_event_channel, DelegatingRevisableSharedTextStream, RevisableTextStreamLike,
-};
-use operit_util::stream::Stream::VecStream;
+pub use operit_model::AiResponseStream::{AiResponseEvent, AiResponseStream, SharedAiResponseStream};
+use operit_model::AiResponseStream::{AiResponseState, ColdAiResponseStream, TerminalFailureState};
+use operit_model::MessagePart::MessagePartKind;
+use operit_util::stream::Stream::{Stream, VecStream};
 
 use super::ThinkingDialect::RequestThinking;
 
 use serde_json::Value;
 use thiserror::Error;
-
-/// Shared provider response stream used by runtime generation coordination.
-pub type SharedAiResponseStream = DelegatingRevisableSharedTextStream;
 
 /// Complete request payload passed to an AI provider service.
 pub struct SendMessageRequest {
@@ -114,35 +110,50 @@ pub enum AiServiceError {
     TokenCalculationFailed(String),
 }
 
-/// Creates a revisable response stream from already collected chunks.
-pub fn response_stream_from_chunks(chunks: Vec<String>) -> Box<dyn RevisableTextStreamLike> {
-    let event_channel = empty_revisable_event_channel();
-    event_channel.close();
-    Box::new(with_event_channel(VecStream::new(chunks), event_channel))
+/// Creates a closed semantic response from decoded provider events.
+pub fn response_stream_from_events(events: Vec<AiResponseEvent>) -> Box<dyn AiResponseStream> {
+    Box::new(ColdAiResponseStream::new(VecStream::new(events), TerminalFailureState::new()))
+}
+
+/// Creates literal text output at a provider boundary.
+pub fn response_stream_from_chunks(chunks: Vec<String>) -> Box<dyn AiResponseStream> {
+    response_stream_from_events(chunks.into_iter().map(AiResponseEvent::text).collect())
 }
 
 /// Creates an empty closed response stream.
-pub fn empty_response_stream() -> Box<dyn RevisableTextStreamLike> {
-    response_stream_from_chunks(Vec::new())
+pub fn empty_response_stream() -> Box<dyn AiResponseStream> {
+    response_stream_from_events(Vec::new())
 }
 
-/// Collects the accepted response, applying retries before exposing its final text.
-pub async fn collect_response_text(mut stream: Box<dyn RevisableTextStreamLike>) -> Result<String, AiServiceError> {
-    collect_revised_text(stream.as_mut()).await.map_err(AiServiceError::RequestFailed)
+/// Projects accepted assistant text for text-only consumers such as titles and summaries.
+pub async fn collect_response_text(stream: Box<dyn AiResponseStream>) -> Result<String, AiServiceError> {
+    collect_response_text_observed(stream, || {}).await
 }
 
-/// Collects the accepted response, reporting the first accepted chunk through `on_first_text`.
+/// Collects semantic output and reports the first model content without interpreting text as markup.
 pub async fn collect_response_text_observed(
-    mut stream: Box<dyn RevisableTextStreamLike>,
-    on_first_text: impl FnMut(),
+    mut stream: Box<dyn AiResponseStream>,
+    mut on_first_text: impl FnMut(),
 ) -> Result<String, AiServiceError> {
-    collect_revised_text_observed(stream.as_mut(), on_first_text)
-        .await
-        .map_err(AiServiceError::RequestFailed)
+    let mut state = AiResponseState::default();
+    let mut failure = None;
+    let mut reported = false;
+    stream.collect(&mut |event| {
+        if !reported && matches!(&event, AiResponseEvent::Text { text, .. } | AiResponseEvent::TextDelta { text, .. } if !text.is_empty()) {
+            reported = true;
+            on_first_text();
+        }
+        if failure.is_none() { failure = state.apply(&event).err(); }
+    }).await;
+    if let Some(error) = stream.terminal_failure().or(failure) { return Err(AiServiceError::RequestFailed(error)); }
+    if state.parts().iter().any(|part| part.kind == MessagePartKind::ToolCall) {
+        return Err(AiServiceError::RequestFailed("Text-only response attempted to call a tool".into()));
+    }
+    Ok(state.parts().iter().filter(|part| part.kind == MessagePartKind::Markdown).map(|part| part.content.as_str()).collect())
 }
 
-/// Rejects a failed producer before interpreting any received text as a completed model round.
-pub fn ensure_response_completed(stream: &dyn RevisableTextStreamLike) -> Result<(), AiServiceError> {
+/// Rejects failed producers before interpreting a response as a completed model round.
+pub fn ensure_response_completed(stream: &dyn AiResponseStream) -> Result<(), AiServiceError> {
     match stream.terminal_failure() {
         Some(error) => Err(AiServiceError::RequestFailed(error)),
         None => Ok(()),
@@ -237,11 +248,27 @@ pub trait AIService: Send + Sync {
         ))
     }
 
-    /// Sends a chat request and returns a revisable text stream.
-    async fn send_message(
+    /// Returns whether this concrete provider uses a model-authored text tool protocol.
+    fn uses_text_tool_protocol(&self) -> bool { false }
+
+    /// Sends a request and normalizes model-authored tool markup only inside AIService.
+    async fn send_message(&mut self, request: SendMessageRequest) -> Result<Box<dyn AiResponseStream>, AiServiceError> {
+        super::ProviderResponse::validate_history(&request.chat_history)?;
+        let text_protocol = self.uses_text_tool_protocol();
+        let tools = request.available_tools.clone();
+        let stream = super::ProviderResponse::scope_response(self.send_provider_message(request).await?);
+        if text_protocol {
+            Ok(super::ProviderResponse::normalize_text_protocol(stream, tools))
+        } else {
+            Ok(stream)
+        }
+    }
+
+    /// Decodes the vendor protocol into semantic events before exposing provider output.
+    async fn send_provider_message(
         &mut self,
         _request: SendMessageRequest,
-    ) -> Result<Box<dyn RevisableTextStreamLike>, AiServiceError> {
+    ) -> Result<Box<dyn AiResponseStream>, AiServiceError> {
         Err(AiServiceError::ProviderNotImplemented(
             self.provider_model(),
         ))

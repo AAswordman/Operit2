@@ -524,11 +524,14 @@ pub(super) fn parse_tool_merge_node(node: &MarkdownNodeStable) -> Option<ToolMer
     }
     if tag == "tool" {
         let match_tool_name = resolve_proxy_target_tool_name(&tool_name, &node.content)?;
+        let (tool_name, params) = super::markdown::normalize_tool_display_for_strict_proxy(
+            &tool_name, &extract_param_pairs(xml_inner_body(&node.content)),
+        );
         return Some(ToolMergeNode {
             kind: ToolMergeKind::Call,
             tool_name,
             match_tool_name,
-            params: extract_param_pairs(xml_inner_body(&node.content)),
+            params,
             result_text: String::new(),
             is_success: false,
         });

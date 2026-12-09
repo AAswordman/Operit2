@@ -5,7 +5,7 @@ use serde_json::Value;
 use super::OpenRouterProvider::OpenRouterProvider;
 use crate::chat::llmprovider::AIService::{AIService, AiServiceError, SendMessageRequest};
 use crate::runtime_support::ProviderRuntimeContext;
-use operit_util::stream::RevisableTextStream::RevisableTextStreamLike;
+use operit_model::AiResponseStream::AiResponseStream;
 
 pub struct NousPortalProvider {
     inner: OpenRouterProvider,
@@ -85,7 +85,7 @@ impl AIService for NousPortalProvider {
     async fn send_message(
         &mut self,
         request: SendMessageRequest,
-    ) -> Result<Box<dyn RevisableTextStreamLike>, AiServiceError> {
+    ) -> Result<Box<dyn AiResponseStream>, AiServiceError> {
         self.inner.send_message(request).await
     }
     async fn calculate_input_tokens(

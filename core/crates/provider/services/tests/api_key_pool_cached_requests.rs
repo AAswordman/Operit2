@@ -60,7 +60,7 @@ async fn key_pool_cached_chat_and_discovery_share_affinity() {
     let catalog = operit_model::ModelCatalog::ModelCatalog::provider("ANTHROPIC_GENERIC").unwrap();
     operit_providers::chat::llmprovider::ModelListFetcher::ModelListFetcher::fetch(
         &provider, &catalog, session,
-    )
+    ).await
     .unwrap();
     assert_eq!(
         host.header_values("x-api-key"),

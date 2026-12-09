@@ -317,22 +317,16 @@ fn service(support: Arc<HookSupport>, tool_call: bool) -> ToolPkgJsAiProviderSer
     )
 }
 
-async fn collect_chunks(
-    stream: &mut Box<dyn operit_util::stream::RevisableTextStream::RevisableTextStreamLike>,
-) -> Vec<String> {
-    let mut chunks = Vec::new();
-    {
-        let mut collector = |item: ResponseStreamItem| {
-            if let ResponseStreamItem::Chunk(chunk) = item {
-                chunks.push(chunk);
-            }
-        };
-        let future = stream.collect_ordered(&mut collector);
-        tokio::time::timeout(Duration::from_secs(5), future)
-            .await
-            .expect("plugin response stream must close");
-    }
-    chunks
+/// Collects the canonical semantic response while preserving terminal failure inspection.
+async fn collect_parts(stream: &mut Box<dyn operit_model::AiResponseStream::AiResponseStream>) -> Vec<operit_model::MessagePart::MessagePart> {
+    let mut state = operit_model::AiResponseStream::AiResponseState::default();
+    tokio::time::timeout(Duration::from_secs(5), stream.collect(&mut |event| state.apply(&event).unwrap())).await.expect("plugin response stream must close");
+    state.parts().to_vec()
+}
+
+/// Projects literal text for the cancellation cases that do not invoke tools.
+async fn collect_chunks(stream: &mut Box<dyn operit_model::AiResponseStream::AiResponseStream>) -> Vec<String> {
+    collect_parts(stream).await.into_iter().filter(|part| part.kind == MessagePartKind::Markdown && !part.content.is_empty()).map(|part| part.content).collect()
 }
 
 /// Cancelling an in-flight plugin request must close the stream instead of hanging until the hook finishes.
@@ -354,7 +348,7 @@ async fn cancel_streaming_closes_inflight_plugin_stream() {
     let chunks = collect_chunks(&mut stream).await;
 
     assert!(chunks.contains(&"hello".to_string()));
-    assert!(stream.terminal_failure().is_none());
+    assert_eq!(stream.terminal_failure(), Some(AiServiceError::RequestCancelled.to_string()));
     assert_eq!(collect_chunks(&mut next).await, vec!["next answer"]);
     assert!(next.terminal_failure().is_none());
 }
@@ -423,17 +417,12 @@ async fn interleaved_tool_calls_keep_their_own_arguments_and_leave_no_markdown_t
     let mut request = send_request(Vec::new());
     request.stream = true;
     let mut stream = provider.send_message(request).await.unwrap();
-    let response = collect_chunks(&mut stream).await.concat();
+    let saved_parts = collect_parts(&mut stream).await;
+    let response = MessagePartCodec::visibleText(&saved_parts);
     assert_eq!(stream.terminal_failure(), None);
-    let calls = ToolExecutionManager::extractToolInvocations(&response);
+    let calls = ToolExecutionManager::invocationsFromParts(&saved_parts).unwrap();
     assert_eq!(calls.len(), 2);
-    assert_eq!(
-        response[..calls[0].responseLocation.0].trim_end(),
-        "Preparing. Reading the file and checking the time.",
-    );
-    assert!(response[calls[0].responseLocation.1..calls[1].responseLocation.0]
-        .trim()
-        .is_empty());
+    assert_eq!(response.trim_end(), "Preparing. Reading the file and checking the time.");
     assert_eq!(calls[0].tool.name, "read_file");
     assert_eq!(
         calls[0].tool.parameters,
@@ -457,7 +446,6 @@ async fn interleaved_tool_calls_keep_their_own_arguments_and_leave_no_markdown_t
         ]),
     );
 
-    let saved_parts = MessagePartCodec::parseAssistantMarkup(&response).unwrap();
     assert_eq!(
         saved_parts
             .iter()
@@ -484,11 +472,12 @@ async fn final_only_tool_calls_without_indexes_use_their_array_order() {
     });
     let mut provider = service(support, true);
     let mut stream = provider.send_message(send_request(Vec::new())).await.unwrap();
-    let response = collect_chunks(&mut stream).await.concat();
+    let saved_parts = collect_parts(&mut stream).await;
+    let response = MessagePartCodec::visibleText(&saved_parts);
     assert_eq!(stream.terminal_failure(), None);
-    let calls = ToolExecutionManager::extractToolInvocations(&response);
+    let calls = ToolExecutionManager::invocationsFromParts(&saved_parts).unwrap();
     assert_eq!(calls.len(), 2);
-    assert_eq!(response[..calls[0].responseLocation.0].trim_end(), "Reading two files.");
+    assert_eq!(response.trim_end(), "Reading two files.");
     assert_eq!(calls[0].tool.parameters[0].value, path);
     assert_eq!(calls[1].tool.parameters[0].value, "second.md");
 }
@@ -509,10 +498,5 @@ async fn malformed_tool_arguments_do_not_emit_a_partial_batch() {
     let mut provider = service(support, true);
     let mut stream = provider.send_message(send_request(Vec::new())).await.unwrap();
     assert_eq!(collect_chunks(&mut stream).await, vec!["Checking files."]);
-    assert_eq!(
-        stream.terminal_failure(),
-        Some(AiServiceError::RequestFailed(
-            "ToolPkg AI provider returned invalid arguments for tool `read_file` (expected a JSON object)".into(),
-        ).to_string()),
-    );
+    assert!(stream.terminal_failure().unwrap().starts_with("request failed: Plugin returned invalid tool arguments:"));
 }

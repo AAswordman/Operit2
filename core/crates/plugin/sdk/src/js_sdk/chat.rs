@@ -1,5 +1,6 @@
 //! Chat service controls and conversation-management types exposed to plugins.
 use super::core::JsonObject;
+use operit_model::MessagePartData::{MessageProviderData, ToolCallArguments};
 use super::results::*;
 use super::{JsAsyncIterable, JsDate, JsFuture, JsNullable, JsOptional};
 use serde::{Deserialize, Serialize};
@@ -290,6 +291,12 @@ pub struct ChatMessagePart {
     pub toolCallId: JsNullable<String>,
     pub toolName: JsNullable<String>,
     pub attributes: BTreeMap<String, String>,
+    #[serde(default)]
+    pub arguments: Option<ToolCallArguments>,
+    #[serde(default)]
+    pub providerData: MessageProviderData,
+    #[serde(default)]
+    pub incomplete: bool,
 }
 
 /// Identifies semantic content without requiring plugins to parse provider markup.

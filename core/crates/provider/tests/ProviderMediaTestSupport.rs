@@ -64,18 +64,10 @@ pub(crate) fn send_request(chat_history: Vec<PromptTurn>) -> SendMessageRequest 
 }
 
 pub(crate) fn tool_image_request(image: &TestImage) -> SendMessageRequest {
+    use operit_model::MessagePart::MessagePart;
     let mut request = send_request(vec![
-        PromptTurn::new(
-            PromptTurnKind::TOOL_CALL,
-            "<tool name=\"read_file\"><param name=\"path\">/tmp/image.png</param></tool>",
-        ),
-        PromptTurn::new(
-            PromptTurnKind::TOOL_RESULT,
-            format!(
-                "<tool_result name=\"read_file\">tool text{}</tool_result>",
-                image.link()
-            ),
-        ),
+        PromptTurn::from_parts(PromptTurnKind::ASSISTANT, vec![MessagePart::nativeToolCall("call".into(), "call-id".into(), "read_file".into(), operit_model::MessagePartData::ToolCallArguments::from_provider(serde_json::json!({"path":"/tmp/image.png"})).unwrap())]),
+        PromptTurn::from_parts(PromptTurnKind::TOOL_RESULT, vec![MessagePart::toolResult("result".into(), 0, Some("call-id".into()), "read_file".into(), "success".into(), format!("tool text{}", image.link()))]),
     ]);
     request.available_tools = vec![ToolPrompt::new(
         "read_file".to_string(),

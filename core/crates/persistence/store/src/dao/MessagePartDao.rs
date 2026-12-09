@@ -6,7 +6,7 @@ use operit_model::MessagePartEntity::MessagePartEntity;
 
 const SELECT_PART_COLUMNS: &str = r#"
     SELECT chatId, messageTimestamp, variantIndex, partId, sequence, kind, content,
-        toolCallId, toolName, attributesJson
+        toolCallId, toolName, attributesJson, argumentsJson, providerDataJson, incomplete
     FROM message_parts
 "#;
 
@@ -118,9 +118,9 @@ impl MessagePartDao {
                 r#"
                 INSERT INTO message_parts (
                     chatId, messageTimestamp, variantIndex, partId, sequence, kind, content,
-                    toolCallId, toolName, attributesJson
+                    toolCallId, toolName, attributesJson, argumentsJson, providerDataJson, incomplete
                 )
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                 "#,
                 partParams(&part)?,
             )?;
@@ -139,11 +139,11 @@ impl MessagePartDao {
             r#"
             INSERT INTO message_parts (
                 chatId, messageTimestamp, variantIndex, partId, sequence, kind, content,
-                toolCallId, toolName, attributesJson
+                toolCallId, toolName, attributesJson, argumentsJson, providerDataJson, incomplete
             )
             SELECT
                 ?2, messageTimestamp, variantIndex, partId, sequence, kind, content,
-                toolCallId, toolName, attributesJson
+                toolCallId, toolName, attributesJson, argumentsJson, providerDataJson, incomplete
             FROM message_parts
             WHERE chatId = ?1 AND (?3 IS NULL OR messageTimestamp <= ?3)
             "#,
@@ -229,6 +229,9 @@ pub(crate) fn mapMessagePartEntity(row: &SqliteRow) -> Result<MessagePartEntity,
         content: row.get("content")?,
         toolCallId: row.get("toolCallId")?,
         toolName: row.get("toolName")?,
+        arguments: row.get::<_, Option<String>>("argumentsJson")?.map(|json| serde_json::from_str(&json)).transpose().map_err(|error| SqliteStoreError::Message(error.to_string()))?,
+        providerData: serde_json::from_str(&row.get::<_, String>("providerDataJson")?).map_err(|error| SqliteStoreError::Message(error.to_string()))?,
+        incomplete: row.get::<_, i64>("incomplete")? != 0,
         attributes: serde_json::from_str(&attributesJson).map_err(|error| {
             SqliteStoreError::Message(format!("invalid message-part attributes JSON: {error}"))
         })?,
@@ -253,6 +256,9 @@ pub(crate) fn partParams(
         part.toolCallId,
         part.toolName,
         attributesJson,
+        part.arguments.as_ref().map(serde_json::to_string).transpose().map_err(|error| SqliteStoreError::Message(error.to_string()))?,
+        serde_json::to_string(&part.providerData).map_err(|error| SqliteStoreError::Message(error.to_string()))?,
+        part.incomplete,
     ])
 }
 

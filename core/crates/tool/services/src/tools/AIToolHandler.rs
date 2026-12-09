@@ -3875,7 +3875,7 @@ mod tests {
         let invocations = (0..3).map(|index| crate::ToolExecutionManager::ToolInvocation {
             tool: AITool { name: "pipeline_probe".into(), parameters: vec![ToolParameter {
                 name: "index".into(), value: index.to_string(),
-            }] }, rawText: String::new(), responseLocation: (0, 0),
+            }] }, callId: "test-call".into(), partId: "test-part".into(),
         }).collect::<Vec<_>>();
         let mut batch = Box::pin(ToolExecutionManager::executeInvocations(
             &invocations, &mut fixture.handler, None, Some("chat".into()), None,
@@ -3931,7 +3931,7 @@ mod tests {
                 ToolParameter { name: "tool_name".into(), value: "fixture:ordered".into() },
                 ToolParameter { name: "params".into(), value: json!({"label": label}).to_string() },
                 ToolParameter { name: "timeout_ms".into(), value: timeout.into() },
-            ] }, rawText: String::new(), responseLocation: (0, 0),
+            ] }, callId: "test-call".into(), partId: "test-part".into(),
         };
         let first = hostTimeout(5_000, ToolExecutionManager::executeInvocations(
             &[invocation("a0", "0"), invocation("a1", "20000")], &fixture.handler,
@@ -3951,7 +3951,7 @@ mod tests {
         let wait = crate::ToolExecutionManager::ToolInvocation {
             tool: AITool { name: "package_wait".into(), parameters: vec![ToolParameter {
                 name: "execution_id".into(), value: running["execution_id"].as_str().unwrap().into(),
-            }] }, rawText: String::new(), responseLocation: (0, 0),
+            }] }, callId: "test-call".into(), partId: "test-part".into(),
         };
         let finalBatch = hostTimeout(5_000, ToolExecutionManager::executeInvocations(
             &[wait], &fixture.handler,
@@ -4067,7 +4067,7 @@ mod tests {
         let invocations = |group: &str| (0..2).map(|index| crate::ToolExecutionManager::ToolInvocation {
             tool: AITool { name: "parallel_probe:run".into(), parameters: vec![ToolParameter {
                 name: "label".into(), value: format!("{group}{index}"),
-            }] }, rawText: String::new(), responseLocation: (0, 0),
+            }] }, callId: "test-call".into(), partId: "test-part".into(),
         }).collect::<Vec<_>>();
         let first = invocations("a");
         let second = invocations("b");
@@ -4591,8 +4591,8 @@ mod tests {
                             ToolParameter { name: "params".into(), value: params },
                         ],
                     },
-                    rawText: String::new(),
-                    responseLocation: (0, 0),
+                    callId: "test-call".into(),
+                    partId: "test-part".into(),
                 }
             }).collect::<Vec<_>>();
             let batch = ToolExecutionManager::executeInvocations(
@@ -4607,8 +4607,8 @@ mod tests {
                 let error = result.error.as_deref().unwrap();
                 assert!(error.starts_with("Invalid tool invocation:"), "{error}");
             }
-            assert!(batch.message.contains("status=\"error\""));
-            assert!(batch.message.contains("Invalid tool invocation:"));
+            assert_eq!(batch.parts[0].attributes["status"], "error");
+            assert!(batch.parts[0].content.contains("Invalid tool invocation:"));
             assert!(batch.results[2].success);
             let result: Value = serde_json::from_str(&batch.results[2].result.toString()).unwrap();
             assert_eq!(result["parameters"]["command"], command);

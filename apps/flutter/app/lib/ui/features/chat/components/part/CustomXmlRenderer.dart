@@ -31,6 +31,61 @@ import 'ThinkingPreviewBuffer.dart';
 import 'ToolDisplayComponents.dart';
 import 'XmlCanvasBlockComponents.dart';
 
+/// Reuses the established thinking and status visuals directly from semantic fields.
+class SemanticMessagePart extends StatelessWidget {
+  const SemanticMessagePart({
+    super.key,
+    required this.part,
+    required this.textColor,
+    required this.isStreaming,
+    required this.splitMarkdownContent,
+    this.markdownEventStream,
+    this.initialThinkingExpanded = false,
+    this.allowExpandedThinkingFullHeight = false,
+  });
+
+  final core_proxy.MessagePart part;
+  final Color textColor;
+  final bool isStreaming;
+  final MarkdownContentSplitter splitMarkdownContent;
+  final Stream<Object>? markdownEventStream;
+  final bool initialThinkingExpanded;
+  final bool allowExpandedThinkingFullHeight;
+
+  /// Selects a renderer by the canonical kind; payload text never selects its own renderer.
+  @override
+  Widget build(BuildContext context) {
+    switch (part.kind) {
+      case core_proxy.MessagePartKind.thinking:
+        return _ThinkPanel(
+          text: part.content,
+          textColor: textColor,
+          isStreaming: isStreaming,
+          liveSource: null,
+          onBodyActive: (_) {},
+          markdownEventStream: markdownEventStream,
+          initiallyExpanded: initialThinkingExpanded,
+          fullHeight: allowExpandedThinkingFullHeight,
+          splitMarkdownContent: splitMarkdownContent,
+        );
+      case core_proxy.MessagePartKind.status:
+        return _StatusChip(
+          parsed: _ParsedXml(
+            tagName: 'status',
+            attributes: part.attributes,
+            body: part.content,
+          ),
+          textColor: textColor,
+          isStreaming: isStreaming,
+        );
+      default:
+        throw StateError(
+          'SemanticMessagePart requires thinking or status data',
+        );
+    }
+  }
+}
+
 class CustomXmlRenderer extends StatelessWidget {
   const CustomXmlRenderer({
     super.key,

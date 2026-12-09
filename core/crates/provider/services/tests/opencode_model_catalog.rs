@@ -77,8 +77,8 @@ impl HttpHost for CatalogHttpHost {
     }
 }
 
-#[test]
-fn settings_fetcher_preserves_opencode_routes_headers_and_model_ids() {
+#[tokio::test]
+async fn settings_fetcher_preserves_opencode_routes_headers_and_model_ids() {
     setDefaultHttpHost(Arc::new(CatalogHttpHost));
     let catalog = ModelCatalog::provider("OPENCODE").unwrap();
     for (basePath, expectedPath, apiKey) in [
@@ -132,7 +132,7 @@ fn settings_fetcher_preserves_opencode_routes_headers_and_model_ids() {
         provider.apiKey = apiKey.to_string();
         provider.customHeaders =
             r#"{"User-Agent":"wrong-client","X-Custom":"kept","Authorization":""}"#.to_string();
-        let result = ModelListFetcher::fetch(&provider, &catalog, provider.apiKey.clone().into());
+        let result = ModelListFetcher::fetch(&provider, &catalog, provider.apiKey.clone().into()).await;
         let request = server.join().unwrap();
         let models = result.unwrap();
         assert!(
@@ -168,9 +168,9 @@ fn settings_fetcher_preserves_opencode_routes_headers_and_model_ids() {
     }
 }
 
-#[test]
+#[tokio::test]
 #[ignore = "queries the public OpenCode Zen and Go model catalogs"]
-fn live_opencode_zen_and_go_catalogs_are_fetchable_without_api_keys() {
+async fn live_opencode_zen_and_go_catalogs_are_fetchable_without_api_keys() {
     setDefaultHttpHost(Arc::new(CatalogHttpHost));
     let catalog = ModelCatalog::provider("OPENCODE").unwrap();
     for endpoint in ["https://opencode.ai/zen", "https://opencode.ai/zen/go"] {
@@ -180,7 +180,7 @@ fn live_opencode_zen_and_go_catalogs_are_fetchable_without_api_keys() {
             ApiProviderType::OPENCODE,
             endpoint.to_string(),
         );
-        let models = ModelListFetcher::fetch(&provider, &catalog, provider.apiKey.clone().into()).unwrap();
+        let models = ModelListFetcher::fetch(&provider, &catalog, provider.apiKey.clone().into()).await.unwrap();
         assert!(!models.is_empty(), "{endpoint} should list models");
         println!(
             "{endpoint}: {} models; first = {}",

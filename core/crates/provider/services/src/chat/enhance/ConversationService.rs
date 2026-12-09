@@ -168,7 +168,7 @@ impl ConversationService {
                 &request.user_preferences_text,
                 request.disable_user_preference_description,
             );
-            prepared_history.push(PromptTurn {
+            prepared_history.push(PromptTurn { parts: Vec::new(),
                 kind: PromptTurnKind::SYSTEM,
                 content: replace_prompt_placeholders(&final_system_prompt, &request.ai_name),
                 tool_name: None,
@@ -176,22 +176,7 @@ impl ConversationService {
             });
         }
 
-        for turn in &effective_chat_history {
-            match turn.kind {
-                PromptTurnKind::ASSISTANT => {
-                    prepared_history.push(turn.clone());
-                }
-                PromptTurnKind::TOOL_RESULT => {
-                    prepared_history.push(PromptTurn {
-                        kind: PromptTurnKind::TOOL_RESULT,
-                        content: self.normalize_tool_result_markup_for_model(&turn.content),
-                        tool_name: turn.tool_name.clone(),
-                        metadata: turn.metadata.clone(),
-                    });
-                }
-                _ => prepared_history.push(turn.clone()),
-            }
-        }
+        prepared_history.extend(effective_chat_history.iter().cloned());
         let after_context = history_hooks
             .dispatch_prompt_history_hooks(HistoryHookContext {
                 stage: "after_prepare_history".to_string(),
@@ -211,8 +196,10 @@ impl ConversationService {
         ).expect("attachment attribute regex must compile"));
         for turn in history {
             if turn.kind != PromptTurnKind::USER { continue; }
-            let mut content = turn.content.clone();
-            for (start, end) in ChatMarkupRegex::attachment_ranges(&turn.content).into_iter().rev() {
+            for source in std::iter::once(&mut turn.content).chain(turn.parts.iter_mut()
+                .filter(|part| part.kind == operit_model::MessagePart::MessagePartKind::Markdown).map(|part| &mut part.content)) {
+            let mut content = source.clone();
+            for (start, end) in ChatMarkupRegex::attachment_ranges(source).into_iter().rev() {
                 let Some(openEnd) = content[start..end].find('>') else { continue; };
                 let end = start + openEnd;
                 let opening = &content[start..end];
@@ -247,185 +234,12 @@ impl ConversationService {
                     content.replace_range(bodyStart..bodyEnd, &relative);
                 }
             }
-            turn.content = content;
+            *source = content;
+            }
         }
     }
 
-    /// Splits mixed text and XML-like assistant output into ordered tag segments.
-    pub fn split_xml_tag(&self, content: &str) -> Vec<Vec<String>> {
-        let mut tags = Vec::new();
-        let mut cursor = 0;
-        while let Some(open_offset) = content[cursor..].find('<') {
-            let open_start = cursor + open_offset;
-            let text = &content[cursor..open_start];
-            if !text.trim().is_empty() {
-                tags.push(vec!["text".to_string(), text.to_string()]);
-            }
-            let open_end = match content[open_start..].find('>') {
-                Some(value) => open_start + value,
-                None => break,
-            };
-            let tag_name = content[open_start + 1..open_end]
-                .split_whitespace()
-                .next()
-                .unwrap_or("")
-                .trim_start_matches('/')
-                .to_string();
-            if tag_name.is_empty() {
-                cursor = open_end + 1;
-                continue;
-            }
-            let close_tag = format!("</{}>", tag_name);
-            let body_start = open_end + 1;
-            if let Some(close_offset) = content[body_start..].find(&close_tag) {
-                let body_end = body_start + close_offset;
-                let end = body_end + close_tag.len();
-                tags.push(vec![tag_name, content[open_start..end].to_string()]);
-                cursor = end;
-            } else {
-                cursor = open_end + 1;
-            }
-        }
-        let tail = &content[cursor..];
-        if !tail.trim().is_empty() {
-            tags.push(vec!["text".to_string(), tail.to_string()]);
-        }
-        tags
-    }
-
-    /// Normalizes assistant and tool turns before sending them to a model provider.
-    pub fn normalize_conversation_history_for_model(
-        &self,
-        chat_history: &[PromptTurn],
-    ) -> Vec<PromptTurn> {
-        chat_history
-            .iter()
-            .map(|turn| match turn.kind {
-                PromptTurnKind::ASSISTANT
-                | PromptTurnKind::TOOL_CALL
-                | PromptTurnKind::TOOL_RESULT => PromptTurn {
-                    kind: turn.kind.clone(),
-                    content: self.normalize_tool_result_markup_for_model(&turn.content),
-                    tool_name: turn.tool_name.clone(),
-                    metadata: turn.metadata.clone(),
-                },
-                _ => turn.clone(),
-            })
-            .collect()
-    }
-
-    /// Rewrites assistant output containing tool markup into assistant, tool-call, and status turns.
-    pub fn process_chat_message_with_tools(
-        &self,
-        content: &str,
-        xml_tags: &[Vec<String>],
-        prepared_history: &mut Vec<PromptTurn>,
-        _index: usize,
-        _history_size: usize,
-    ) {
-        if xml_tags.is_empty() {
-            prepared_history.push(PromptTurn {
-                kind: PromptTurnKind::ASSISTANT,
-                content: content.to_string(),
-                tool_name: None,
-                metadata: Default::default(),
-            });
-            return;
-        }
-
-        let mut segments = Vec::new();
-        for tag in xml_tags {
-            let tag_name = tag.get(0).cloned().unwrap_or_default();
-            let normalized_tag_name =
-                ChatMarkupRegex::normalize_tool_like_tag_name(Some(&tag_name))
-                    .unwrap_or_else(|| tag_name.clone());
-            let tag_content = tag.get(1).cloned().unwrap_or_default();
-
-            match normalized_tag_name.as_str() {
-                "text" => {
-                    if !tag_content.trim().is_empty() {
-                        segments.push(PromptTurn::new(PromptTurnKind::ASSISTANT, tag_content));
-                    }
-                }
-                "think" | "thinking" => {
-                    segments.push(PromptTurn::new(PromptTurnKind::ASSISTANT, tag_content));
-                }
-                "status" => {
-                    let kind = if tag_content.contains("type=\"complete\"")
-                        || tag_content.contains("type=\"wait_for_user_need\"")
-                    {
-                        PromptTurnKind::ASSISTANT
-                    } else {
-                        PromptTurnKind::USER
-                    };
-                    segments.push(PromptTurn::new(kind, tag_content));
-                }
-                "tool_result" => {
-                    segments.push(PromptTurn::new(
-                        PromptTurnKind::TOOL_RESULT,
-                        self.normalize_tool_result_markup_for_model(&tag_content),
-                    ));
-                }
-                "tool" => {
-                    segments.push(PromptTurn::new(PromptTurnKind::TOOL_CALL, tag_content));
-                }
-                _ => {
-                    segments.push(PromptTurn::new(PromptTurnKind::ASSISTANT, tag_content));
-                }
-            }
-        }
-
-        let mut merged_segments = Vec::new();
-        let mut current_kind: Option<PromptTurnKind> = None;
-        let mut current_content = String::new();
-        let mut current_tool_name: Option<String> = None;
-        let mut current_metadata: HashMap<String, Value> = HashMap::new();
-
-        for segment in segments {
-            let should_merge_current = current_kind
-                .as_ref()
-                .map(|kind| {
-                    *kind == segment.kind
-                        && segment.kind != PromptTurnKind::TOOL_CALL
-                        && segment.kind != PromptTurnKind::TOOL_RESULT
-                })
-                .unwrap_or(false);
-            if should_merge_current {
-                current_content.push('\n');
-                current_content.push_str(&segment.content);
-            } else {
-                if !current_content.is_empty() {
-                    if let Some(kind) = current_kind.clone() {
-                        merged_segments.push(PromptTurn {
-                            kind,
-                            content: current_content.trim().to_string(),
-                            tool_name: current_tool_name.clone(),
-                            metadata: current_metadata.clone(),
-                        });
-                    }
-                    current_content.clear();
-                }
-                current_kind = Some(segment.kind.clone());
-                current_tool_name = segment.tool_name.clone();
-                current_metadata = segment.metadata.clone();
-                current_content.push_str(&segment.content);
-            }
-        }
-
-        if !current_content.is_empty() {
-            if let Some(kind) = current_kind {
-                merged_segments.push(PromptTurn {
-                    kind,
-                    content: current_content.trim().to_string(),
-                    tool_name: current_tool_name,
-                    metadata: current_metadata,
-                });
-            }
-        }
-
-        prepared_history.extend(merged_segments);
-    }
-
+    /// Builds the explicit user preference prompt text.
     pub fn build_preferences_text(&self, profile_items: &[(String, String)]) -> String {
         profile_items
             .iter()
@@ -571,10 +385,7 @@ impl ConversationService {
         })
         .await?;
         let completedAtMs = currentTimeMillis();
-        if !ToolExecutionManager::extractToolInvocations(&content).is_empty() {
-            return Err(AiServiceError::RequestFailed("Conversation summary attempted to call a tool".into()));
-        }
-        let mut summaryContent = ChatMarkupRegex::remove_meta_tags(&removeThinkingContent(content.trim()));
+        let mut summaryContent = content.trim().to_string();
         let (usage, cacheWriteTokens, reasoningTokens, reportedUsage) = {
             let service = summaryService.lock().await;
             (
@@ -818,65 +629,6 @@ impl ConversationService {
         build_media_intent_prompt("video", video_path, user_intent)
     }
 
-    /// Selects persisted model projections and imports legacy file-mutation summaries.
-    fn normalize_tool_result_markup_for_model(&self, content: &str) -> String {
-        let blocks = ChatMarkupRegex::tool_result_blocks(content);
-        if blocks.is_empty() {
-            return content.to_string();
-        }
-
-        let mut normalized = String::new();
-        let mut cursor = 0usize;
-        for block in blocks {
-            normalized.push_str(&content[cursor..block.start]);
-            if attr_value(&block.raw, "model_content").is_some() {
-                let parts = operit_model::MessagePartCodec::MessagePartCodec::parseAssistantMarkupForHistory(&block.raw);
-                normalized.push_str(&operit_model::MessagePartCodec::MessagePartCodec::assistantMarkup(&parts));
-                cursor = block.end;
-                continue;
-            }
-            let tool_name = attr_value(&block.raw, "name").unwrap_or_default();
-            if !FILE_MUTATION_TOOL_NAMES.iter().any(|name| tool_name.eq_ignore_ascii_case(name)) {
-                normalized.push_str(&block.raw);
-                cursor = block.end;
-                continue;
-            }
-
-            let Some(request_content) = self.extract_file_mutation_request_content(&block.body) else {
-                normalized.push_str(&block.raw);
-                cursor = block.end;
-                continue;
-            };
-
-            let opening_end = block.raw.find('>').unwrap_or(block.raw.len());
-            let opening_tag = &block.raw[..=opening_end];
-            normalized.push_str(opening_tag);
-            normalized.push_str(&request_content);
-            normalized.push_str("</");
-            normalized.push_str(&block.tag_name);
-            normalized.push('>');
-            cursor = block.end;
-        }
-        normalized.push_str(&content[cursor..]);
-        normalized
-    }
-
-    /// Reads the explicit request summary from historical file-mutation display markup.
-    fn extract_file_mutation_request_content(&self, tool_result_body: &str) -> Option<String> {
-        let content_body = extract_xml_tag_body_case_insensitive(tool_result_body, "content")
-            .unwrap_or(tool_result_body);
-        let file_request_content_regex = Regex::new(
-            r#"(?is)<file-request-content\b[^>]*><!\[CDATA\[(.*?)\]\]></file-request-content>"#,
-        )
-        .expect("file request content regex must compile");
-        file_request_content_regex
-            .captures(content_body)
-            .and_then(|captures| {
-                captures
-                    .get(1)
-                    .map(|value| value.as_str().trim().to_string())
-            })
-    }
 }
 
 fn extract_xml_tag_body_case_insensitive<'a>(content: &'a str, tag_name: &str) -> Option<&'a str> {
@@ -1117,43 +869,19 @@ mod summary_tests {
     use super::*;
     use crate::chat::hooks::SummaryHookRegistry::{applySummaryHookMutation, SummaryHookMutation};
 
-    /// Projects both historical mutation markup and persisted explicit model content on replay.
+    /// Keeps mutation display data separate from the compact provider-facing result.
     #[test]
     fn file_mutation_history_preserves_reasoning_and_ordinary_reads() {
-        use crate::chat::llmprovider::ProviderMediaTestSupport::test_runtime_context;
+        use crate::chat::llmprovider::StructuredToolCallBridge::StructuredToolCallBridge;
         use operit_tools::ConversationMarkupManager::{ConversationMarkupManager, ToolResult};
         use operit_plugin_sdk::js_sdk::results::{FileApplyResultData, FileOperationData, ToolResultData};
-        let service = ConversationService::new(test_runtime_context());
-        let data = FileApplyResultData {
-            operation: FileOperationData {
-                operation: "write".into(), path: "/a".into(), successful: true,
-                details: "Updated /a".into(),
-            },
-            diffContent: Some("+private_source".into()), aiDiffInstructions: String::new(),
-        };
-        for name in FILE_MUTATION_TOOL_NAMES {
-            let historical = format!("<tool_result name=\"{name}\" status=\"success\">{}</tool_result>", data.toString());
-            let projected = service.normalize_tool_result_markup_for_model(&historical);
-            assert!(projected.contains("Changes: +1 -0 lines"));
-            assert!(!projected.contains("private_source"));
-        }
-        let result = ToolResult {
-            toolName: "custom:edit".into(), success: true, error: None,
-            result: ToolResultData::FileApplyResultData(data.clone()),
-        };
-        let display = ConversationMarkupManager::formatToolResultForDisplay(&result, None);
-        let read = format!("<tool_result name=\"read_file\" status=\"success\">{}</tool_result>", data.toString());
-        let reasoning = "<think>retained reasoning</think>";
-        let turns = vec![
-            PromptTurn::new(PromptTurnKind::ASSISTANT, format!("{reasoning}{display}{read}")),
-            PromptTurn::new(PromptTurnKind::USER, display.clone()),
-        ];
-        let projected = service.normalize_conversation_history_for_model(&turns);
-        assert!(projected[0].content.starts_with(reasoning));
-        assert!(projected[0].content.ends_with(&read));
-        assert_eq!(projected[0].content.matches("private_source").count(), 1);
-        assert_eq!(projected[1].content, display);
-        assert_eq!(service.normalize_conversation_history_for_model(&projected)[0].content, projected[0].content);
+        let data = FileApplyResultData { operation: FileOperationData { operation: "write".into(), path: "/a".into(), successful: true, details: "Updated /a".into() }, diffContent: Some("+private_source".into()), aiDiffInstructions: String::new() };
+        let result = ToolResult { toolName: "write_file".into(), success: true, error: None, result: ToolResultData::FileApplyResultData(data) };
+        let part = ConversationMarkupManager::toolResultPart("call".into(), &result, &result, None);
+        assert!(part.attributes["model_content"].contains("Changes: +1 -0 lines"));
+        let projected = StructuredToolCallBridge::compileHistoryForProvider(&[PromptTurn::from_parts(PromptTurnKind::TOOL_RESULT, vec![part])], true);
+        assert!(!projected[0].parts[0].content.contains("private_source"));
+        assert!(!projected[0].parts[0].attributes.contains_key("display"));
     }
 
     /// Keeps both trigger names and the derived ratio stable across plugin metadata edits.

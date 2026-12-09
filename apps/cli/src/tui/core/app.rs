@@ -29,7 +29,7 @@ use operit_model::ChatTurnOptions::ChatTurnOptions;
 use operit_model::FunctionType::FunctionType;
 use operit_model::InputProcessingState::InputProcessingState;
 use operit_model::MessagePart::MessagePart;
-use operit_model::MessagePartCodec::AssistantMarkupStreamState;
+use operit_model::AiResponseStream::{AiResponseEvent, AiResponseState};
 use operit_model::PromptFunctionType::PromptFunctionType;
 use operit_node_runtime::NodeServices::{
     DiscoveredPeer, PairedPeer, PairingPrompt, PeerTransport, PendingPairing,
@@ -45,7 +45,6 @@ use crate::core_proxy::CliCoreBackend;
 use operit_runtime::services::ChatServiceCore::ChatState;
 use operit_runtime::services::RuntimeHostInteractionService::RuntimeHostInteractionToolPermissionRequest;
 use operit_tools::tools::ToolPermissionSystem::AiPermissionMode;
-use operit_util::stream::TextStreamRevisionTracker::TextStreamRevisionTracker;
 use operit_util::AppLogger::AppLogger;
 use operit_util::GithubReleaseUtil::{
     FullUpdateProgressEvent, FullUpdateStage, ReleaseInfo,
@@ -295,10 +294,11 @@ pub(super) struct OperitTui {
     pub(super) should_quit: bool,
 }
 
+#[derive(Default)]
 struct TuiMessageContentStreamState {
     eventCount: u64,
-    revisionTracker: TextStreamRevisionTracker,
-    partStream: AssistantMarkupStreamState,
+    response: AiResponseState,
+    dirty: bool,
 }
 
 #[derive(Deserialize)]
@@ -368,56 +368,6 @@ async fn load_plugin_command_specs(
             }
         })
         .collect())
-}
-
-impl TuiMessageContentStreamState {
-    /// Creates an empty semantic projection for one embedded AI content stream.
-    fn new() -> Self {
-        Self {
-            eventCount: 0,
-            revisionTracker: TextStreamRevisionTracker::new(""),
-            partStream: AssistantMarkupStreamState::new(),
-        }
-    }
-
-    /// Starts a self-contained stream snapshot.
-    fn reset(&mut self) {
-        self.revisionTracker.replace("");
-        self.partStream = AssistantMarkupStreamState::new();
-    }
-
-    /// Appends one raw provider chunk and updates semantic message parts.
-    fn pushChunk(&mut self, chunk: &str) -> Result<Vec<MessagePart>, String> {
-        self.revisionTracker.append(chunk);
-        self.partStream.push(chunk)?;
-        Ok(self.partStream.parts().to_vec())
-    }
-
-    /// Records a named text revision point.
-    fn savepoint(&mut self, id: &str) {
-        self.revisionTracker.savepoint(id);
-    }
-
-    /// Restores a named revision point and rebuilds semantic message parts.
-    fn rollback(&mut self, id: &str) -> Result<Vec<MessagePart>, String> {
-        let content = self
-            .revisionTracker
-            .rollback(id)
-            .ok_or_else(|| format!("TUI content stream rollback point is missing: {id}"))?
-            .to_string();
-        self.partStream.resetToSnapshot(&content)?;
-        Ok(self.partStream.parts().to_vec())
-    }
-
-    /// Finalizes semantic message parts after the embedded stream completes.
-    fn finish(&mut self) -> Result<Vec<MessagePart>, String> {
-        self.partStream.finish()
-    }
-
-    /// Returns the current semantic message parts without mutating stream state.
-    fn currentParts(&self) -> Vec<MessagePart> {
-        self.partStream.parts().to_vec()
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -6100,7 +6050,7 @@ impl OperitTui {
             .chatMessagesFlowSnapshot(chat_id)
             .await
             .map_err(|error| error.to_string())?;
-        self.apply_existing_content_stream_parts_to_cache();
+        self.apply_existing_content_stream_parts_to_cache(true);
         self.sync_content_stream_watches().await?;
         Ok(())
     }
@@ -6163,7 +6113,7 @@ impl OperitTui {
                                 ),
                             );
                             self.current_messages_cache = value;
-                            self.apply_existing_content_stream_parts_to_cache();
+                            self.apply_existing_content_stream_parts_to_cache(true);
                             should_sync_content_streams = true;
                         }
                     }
@@ -6213,6 +6163,7 @@ impl OperitTui {
         if should_sync_content_streams {
             self.sync_content_stream_watches().await?;
         }
+        self.apply_existing_content_stream_parts_to_cache(false);
         Ok(())
     }
 
@@ -6225,11 +6176,11 @@ impl OperitTui {
         let activeStreamIds = self.core.activeMainChatContentStreamIds();
         self.content_stream_states
             .retain(|streamId, _| activeStreamIds.contains(streamId));
-        self.apply_existing_content_stream_parts_to_cache();
+        self.apply_existing_content_stream_parts_to_cache(true);
         Ok(())
     }
 
-    /// Applies one embedded Markdown stream event to the matching cached chat message.
+    /// Applies semantic events once and ignores the separate Markdown syntax projection.
     fn apply_content_stream_event(
         &mut self,
         info: TuiContentStreamEventInfo,
@@ -6237,14 +6188,22 @@ impl OperitTui {
     ) -> Result<(), String> {
         let markdown: MarkdownStreamEvent =
             operit_link::fromCoreValue(event.value).map_err(|error| error.to_string())?;
-        // The projector emits every chunk twice inside semantic blocks: once
-        // as the root raw chunk and once flattened from the block's child
-        // projector. The TUI rebuilds raw text from root events only, exactly
-        // like the plain-content path, so child events must not re-enter the
-        // state or every thinking chunk would be appended twice.
-        if !is_root_markdown_stream_event(&markdown) {
+        if markdown.eventType != "messageEvent" {
             return Ok(());
         }
+        let semantic: AiResponseEvent = serde_json::from_str(
+            markdown
+                .value
+                .as_deref()
+                .ok_or("TUI message event is missing its semantic payload")?,
+        )
+        .map_err(|error| error.to_string())?;
+        let boundary = matches!(
+            semantic,
+            AiResponseEvent::Checkpoint(_)
+                | AiResponseEvent::Restore(_)
+                | AiResponseEvent::RoundCommitted
+        );
         let eventKind = event.kind.clone();
         let streamId = info.streamId.clone();
         let messageTimestamp = info.messageTimestamp;
@@ -6261,40 +6220,12 @@ impl OperitTui {
         let state = self
             .content_stream_states
             .entry(streamId.clone())
-            .or_insert_with(TuiMessageContentStreamState::new);
+            .or_default();
         state.eventCount += 1;
         let eventSequence = state.eventCount;
-        let parts = match markdown.eventType.as_str() {
-            "reset" => {
-                state.reset();
-                None
-            }
-            "chunk" => {
-                let chunk = markdown
-                    .value
-                    .ok_or_else(|| "TUI content stream chunk event is missing value".to_string())?;
-                Some(state.pushChunk(&chunk)?)
-            }
-            "savepoint" => {
-                let id = markdown.id.ok_or_else(|| {
-                    "TUI content stream savepoint event is missing id".to_string()
-                })?;
-                state.savepoint(&id);
-                None
-            }
-            "rollback" => {
-                let id = markdown
-                    .id
-                    .ok_or_else(|| "TUI content stream rollback event is missing id".to_string())?;
-                Some(state.rollback(&id)?)
-            }
-            "completed" => Some(state.finish()?),
-            _ => None,
-        };
-        let partCount = parts.as_ref().map(Vec::len);
-        if let Some(parts) = parts {
-            self.update_cached_content_stream_message(messageTimestamp, parts);
-        }
+        state.response.apply(&semantic)?;
+        state.dirty = true;
+        let partCount = state.response.parts().len();
         if let Some(fingerprint) = traceFingerprint {
             AppLogger::trace(
                 "TuiSyncMeasure",
@@ -6304,7 +6235,7 @@ impl OperitTui {
                 ),
             );
         }
-        if is_content_stream_boundary_event(&markdown.eventType) {
+        if boundary {
             AppLogger::trace(
                 "TuiStreamTrace",
                 &format!(
@@ -6313,7 +6244,7 @@ impl OperitTui {
                     messageTimestamp,
                     eventKind,
                     markdown.eventType,
-                    partCount.map(|count| count.to_string()).unwrap_or_else(|| "unchanged".to_string()),
+                    partCount,
                     self.current_messages_cache.len()
                 ),
             );
@@ -6321,31 +6252,22 @@ impl OperitTui {
         Ok(())
     }
 
-    /// Restores active embedded stream projections after message Flow snapshots arrive.
-    fn apply_existing_content_stream_parts_to_cache(&mut self) {
+    /// Copies changed stream snapshots once per event batch or after a message Flow replacement.
+    fn apply_existing_content_stream_parts_to_cache(&mut self, refresh: bool) {
         for message in &mut self.current_messages_cache {
             let Some(stream) = message.contentStream.as_ref() else {
                 continue;
             };
-            let Some(state) = self.content_stream_states.get(&stream.descriptor.streamId) else {
+            let Some(state) = self
+                .content_stream_states
+                .get_mut(&stream.descriptor.streamId)
+            else {
                 continue;
             };
-            message.parts = state.currentParts();
-        }
-    }
-
-    /// Replaces the semantic parts for one cached message updated by an embedded stream.
-    fn update_cached_content_stream_message(
-        &mut self,
-        messageTimestamp: i64,
-        parts: Vec<MessagePart>,
-    ) {
-        if let Some(message) = self
-            .current_messages_cache
-            .iter_mut()
-            .find(|message| message.timestamp == messageTimestamp)
-        {
-            message.parts = parts;
+            if refresh || state.dirty {
+                message.parts = state.response.parts().to_vec();
+                state.dirty = false;
+            }
         }
     }
 
@@ -8062,24 +7984,10 @@ impl OperitTui {
     }
 }
 
-/// Returns whether a Markdown stream event should be logged as a lifecycle boundary.
-fn is_content_stream_boundary_event(eventType: &str) -> bool {
-    matches!(eventType, "reset" | "savepoint" | "rollback" | "completed")
-}
-
 /// Enables explicit per-event synchronization measurements without logging message content.
 fn tui_sync_trace_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var("OPERIT_TUI_SYNC_TRACE").as_deref() == Ok("1"))
-}
-
-/// Returns whether one Markdown stream event belongs to the root raw text
-/// stream the TUI reconstructs. Child-projector events (parentBlockId set)
-/// replay block-scoped content — text inside a `<think>` block arrives both
-/// as the root raw chunk and flattened from the block's child projector, so
-/// consuming both would append every thinking chunk twice.
-fn is_root_markdown_stream_event(event: &MarkdownStreamEvent) -> bool {
-    event.parentBlockId.is_none()
 }
 
 /// The approval levels the picker offers, mirroring the Flutter tool
@@ -8570,61 +8478,6 @@ mod tests {
     use operit_node_runtime::SpaceDoctor::JoinHealth;
     use std::collections::BTreeSet;
 
-    /// Builds one Markdown stream event with the given root/child placement.
-    fn stream_event(eventType: &str, parentBlockId: Option<u64>, value: Option<&str>) -> MarkdownStreamEvent {
-        MarkdownStreamEvent {
-            chatId: "chat".to_string(),
-            eventType: eventType.to_string(),
-            value: value.map(str::to_string),
-            id: None,
-            blockId: None,
-            inlineId: None,
-            parentBlockId,
-            nodeType: None,
-            headerLevel: None,
-            xml: None,
-        }
-    }
-
-    /// Thinking blocks emit their body twice on the wire — once as the root
-    /// raw chunk and once flattened from the block's child projector. The
-    /// TUI must consume only the root stream or the thinking chain shows
-    /// every chunk doubled.
-    #[test]
-    fn thinking_child_events_do_not_double_stream_content() {
-        assert!(is_root_markdown_stream_event(&stream_event("chunk", None, Some("思0"))));
-        assert!(!is_root_markdown_stream_event(&stream_event("chunk", Some(1), Some("思0"))));
-
-        let mut state = TuiMessageContentStreamState::new();
-        let mut apply = |state: &mut TuiMessageContentStreamState,
-                         event: &MarkdownStreamEvent| {
-            if !is_root_markdown_stream_event(event) {
-                return;
-            }
-            if event.eventType == "chunk" {
-                let _ = state.pushChunk(event.value.as_deref().unwrap_or_default());
-            }
-        };
-        apply(&mut state, &stream_event("chunk", None, Some("<think>")));
-        for index in 0..5 {
-            let body = format!("思{index}");
-            // The wire carries both shapes for every thinking chunk.
-            apply(&mut state, &stream_event("chunk", None, Some(&body)));
-            apply(&mut state, &stream_event("chunk", Some(1), Some(&body)));
-        }
-        apply(&mut state, &stream_event("chunk", None, Some("</think>")));
-        apply(&mut state, &stream_event("completed", None, None));
-
-        let thinking: String = state
-            .partStream
-            .parts()
-            .iter()
-            .filter(|part| part.kind == MessagePartKind::Thinking)
-            .map(|part| part.content.clone())
-            .collect();
-        assert_eq!(thinking, "思0思1思2思3思4");
-    }
-
     /// The OSC 52 payload is standard padded base64 of the UTF-8 bytes, so
     /// any terminal decodes exactly what the TUI copied.
     #[test]
@@ -8841,70 +8694,55 @@ mod tests {
         assert!(OperitTui::parse_new_chat_args(&["input".into()]).is_err());
     }
 
-    /// Verifies TUI embedded stream projection preserves split tool markup.
+    /// Semantic deltas retain literal tags and restore exactly one shared checkpoint.
     #[test]
-    fn tui_content_stream_state_projects_split_tool_markup() {
-        let mut state = TuiMessageContentStreamState::new();
-
-        state
-            .pushChunk("before <tool name=\"switch_core\" call_id=\"part-1\"><param name=\"node_id\">core-a")
-            .expect("first embedded stream chunk must project");
-        let parts = state
-            .pushChunk("</param></tool> after")
-            .expect("second embedded stream chunk must project");
-
-        assert_eq!(parts.len(), 3);
-        assert_eq!(parts[0].kind, MessagePartKind::Markdown);
-        assert_eq!(parts[0].content, "before ");
-        assert_eq!(parts[1].kind, MessagePartKind::ToolCall);
-        assert_eq!(parts[1].toolName.as_deref(), Some("switch_core"));
+    fn tui_content_stream_state_preserves_typed_parts_and_revisions() {
+        let mut state = TuiMessageContentStreamState::default();
+        let response = &mut state.response;
+        response
+            .apply(&AiResponseEvent::Text {
+                kind: MessagePartKind::Markdown,
+                text: "<tool>literal</tool>".into(),
+            })
+            .unwrap();
+        response
+            .apply(&AiResponseEvent::Text {
+                kind: MessagePartKind::Thinking,
+                text: "internal".into(),
+            })
+            .unwrap();
+        response
+            .apply(&AiResponseEvent::Checkpoint("retry".into()))
+            .unwrap();
+        response
+            .apply(&AiResponseEvent::Text {
+                kind: MessagePartKind::Thinking,
+                text: "discarded".into(),
+            })
+            .unwrap();
+        response
+            .apply(&AiResponseEvent::Restore("retry".into()))
+            .unwrap();
+        response
+            .apply(&AiResponseEvent::Part(MessagePart::toolCall(
+                "tool".into(),
+                2,
+                "call-1".into(),
+                "switch_core".into(),
+                std::collections::BTreeMap::from([("node_id".into(), "core-a".into())]),
+            )))
+            .unwrap();
+        assert_eq!(response.parts().len(), 3);
+        assert_eq!(response.parts()[0].content, "<tool>literal</tool>");
+        assert_eq!(response.parts()[1].content, "internal");
         assert_eq!(
-            parts[1].attributes.get("node_id").map(String::as_str),
+            response.parts()[2]
+                .arguments
+                .as_ref()
+                .unwrap()
+                .string("node_id"),
             Some("core-a")
         );
-        assert_eq!(parts[2].kind, MessagePartKind::Markdown);
-        assert_eq!(parts[2].content, " after");
-    }
-
-    /// Verifies TUI embedded stream projection can restore a provider revision.
-    #[test]
-    fn tui_content_stream_state_projects_revision_rollback() {
-        let mut state = TuiMessageContentStreamState::new();
-
-        state
-            .pushChunk("stable ")
-            .expect("initial embedded stream chunk must project");
-        state.savepoint("retry");
-        state
-            .pushChunk("discarded")
-            .expect("discarded embedded stream chunk must project");
-        let parts = state
-            .rollback("retry")
-            .expect("embedded stream rollback must project");
-        assert_eq!(MessagePartCodec::visibleText(&parts), "stable ");
-
-        let parts = state
-            .pushChunk("final")
-            .expect("final embedded stream chunk must project");
-        assert_eq!(MessagePartCodec::visibleText(&parts), "stable final");
-    }
-
-    /// Verifies TUI embedded stream projection keeps thinking content out of visible text.
-    #[test]
-    fn tui_content_stream_state_hides_thinking_markup() {
-        let mut state = TuiMessageContentStreamState::new();
-
-        state
-            .pushChunk("<think>internal")
-            .expect("thinking opening chunk must project");
-        let parts = state
-            .pushChunk("</think>visible")
-            .expect("thinking closing chunk must project");
-
-        assert!(parts
-            .iter()
-            .any(|part| part.kind == MessagePartKind::Thinking));
-        assert_eq!(MessagePartCodec::visibleText(&parts), "visible");
     }
 
     fn pending_pairing(pairing_id: &str, display_name: &str) -> PendingPairing {

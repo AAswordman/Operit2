@@ -932,10 +932,7 @@ fn push_chunk(
 
 /// The ACP tool-call id for one message part.
 fn part_tool_call_id(part: &MessagePart) -> String {
-    match &part.toolCallId {
-        Some(id) if !id.is_empty() => id.clone(),
-        _ => format!("part-{}", part.partId),
-    }
+    part.toolCallId.as_ref().expect("semantic tool parts require a call identity").clone()
 }
 
 /// Maps the Operit tool vocabulary onto ACP tool kinds.
@@ -978,31 +975,26 @@ fn tool_status_from_attributes(part: &MessagePart) -> Option<acp::ToolCallStatus
     match part.attributes.get("status").map(String::as_str) {
         Some("pending") => Some(acp::ToolCallStatus::Pending),
         Some("running") | Some("in_progress") => Some(acp::ToolCallStatus::InProgress),
-        Some("done") | Some("completed") | Some("complete") => {
+        Some("success") | Some("done") | Some("completed") | Some("complete") => {
             Some(acp::ToolCallStatus::Completed)
         }
-        Some("failed") | Some("error") => Some(acp::ToolCallStatus::Failed),
+        Some("failed") | Some("error") | Some("interrupted") => Some(acp::ToolCallStatus::Failed),
         _ => None,
     }
 }
 
 /// Builds the human title shown for one tool call.
 fn tool_call_title(part: &MessagePart) -> String {
-    let name = part.toolName.as_deref().unwrap_or("tool");
-    if part.content.is_empty() {
-        name.to_string()
-    } else {
-        let mut title = format!("{name}: {}", part.content);
-        title.truncate(160);
-        title
+    match &part.toolName {
+        Some(name) => name.clone(),
+        None if part.incomplete => "…".into(),
+        None => panic!("complete semantic calls require a tool name"),
     }
 }
 
-/// The raw tool input payload when the part content is a JSON object.
+/// Projects canonical typed arguments only at the ACP protocol boundary.
 fn tool_raw_input(part: &MessagePart) -> Option<serde_json::Value> {
-    serde_json::from_str::<serde_json::Value>(&part.content)
-        .ok()
-        .filter(serde_json::Value::is_object)
+    part.arguments.as_ref().map(|arguments| arguments.to_provider())
 }
 
 /// Emits a tool call update, or a delta update when only its state advanced.
@@ -1032,8 +1024,11 @@ fn push_tool_call(updates: &mut Vec<acp::SessionUpdate>, old: Option<&MessagePar
                 }
                 changed = true;
             }
-            if !part.content.starts_with(old.content.as_str()) {
+            if old.toolName != part.toolName {
                 fields = fields.title(tool_call_title(part));
+                changed = true;
+            }
+            if old.arguments != part.arguments {
                 if let Some(raw) = tool_raw_input(part) {
                     fields = fields.raw_input(raw);
                 }
@@ -1057,7 +1052,8 @@ fn push_tool_result(updates: &mut Vec<acp::SessionUpdate>, old: Option<&MessageP
     if text.is_empty() && old.is_some() {
         return;
     }
-    let mut fields = acp::ToolCallUpdateFields::new().status(acp::ToolCallStatus::Completed);
+    let mut fields = acp::ToolCallUpdateFields::new();
+    if let Some(status) = tool_status_from_attributes(part) { fields = fields.status(status); }
     if !text.is_empty() {
         fields = fields.content(vec![acp::ToolCallContent::Content(acp::Content::new(
             acp::ContentBlock::Text(acp::TextContent::new(text)),
@@ -1432,6 +1428,7 @@ mod tests {
             content.into(),
         );
         part.toolCallId = Some(tool_call_id.into());
+        part.attributes.insert("status".into(), "success".into());
         part
     }
 
@@ -1454,6 +1451,39 @@ mod tests {
             panic!("expected a tool call update");
         };
         assert_eq!(update.fields.status, Some(acp::ToolCallStatus::Completed));
+    }
+
+    /// Completing a streamed call publishes its typed arguments even when its text is unchanged.
+    #[test]
+    fn typed_arguments_are_published_without_parsing_content() {
+        use operit_model::MessagePartData::ToolCallArguments;
+        let mut pending = tool_part(
+            "t",
+            "call-1",
+            "run_command",
+            "running",
+            "<tool>literal</tool>",
+        );
+        pending.incomplete = true;
+        let mut done = pending.clone();
+        done.incomplete = false;
+        done.arguments = Some(
+            ToolCallArguments::from_provider(
+                serde_json::json!({"command": "echo 🌙", "timeout": 4}),
+            )
+            .unwrap(),
+        );
+        let mut updates = Vec::new();
+        push_tool_call(&mut updates, Some(&pending), &done);
+        let [acp::SessionUpdate::ToolCallUpdate(update)] = updates.as_slice() else {
+            panic!("expected one argument update")
+        };
+        assert_eq!(
+            update.fields.raw_input,
+            Some(serde_json::json!({"command": "echo 🌙", "timeout": 4}))
+        );
+        assert_eq!(update.tool_call_id.0.as_ref(), "call-1");
+        assert!(update.fields.title.is_none());
     }
 
     /// Tool results complete their call and carry the output text.

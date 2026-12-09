@@ -1,5 +1,5 @@
 use operit_model::PromptTurn::PromptTurn;
-use operit_util::stream::HotStream::MutableSharedStreamImpl;
+use operit_model::AiResponseStream::SharedAiResponseStream;
 
 pub struct MessageProcessingHookParams {
     pub chat_id: Option<String>,
@@ -16,5 +16,5 @@ pub trait MessageProcessingController {
 
 pub struct MessageProcessingExecution<TController> {
     pub controller: TController,
-    pub stream: MutableSharedStreamImpl<String>,
+    pub stream: SharedAiResponseStream,
 }

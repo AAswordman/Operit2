@@ -16,7 +16,7 @@ use operit_plugin_sdk::toolpkg::ToolPkgHooks::{
 use operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgContainerRuntime;
 use operit_tools::tools::AIToolHandler::AIToolHandler;
 use operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager;
-use operit_util::stream::HotStream::MutableSharedStreamImpl;
+use operit_model::AiResponseStream::{AiResponseEvent, SharedAiResponseStream};
 use operit_util::ChainLogger::{self, PLUGIN_CHAIN};
 
 /// One message-processing state per assembled application runtime, keyed by its tool handler.
@@ -144,7 +144,7 @@ impl ToolPkgMessageProcessingBridge {
                     Value::String(executionId.clone()),
                 );
             }
-            let stream = MutableSharedStreamImpl::new(usize::MAX);
+            let stream = SharedAiResponseStream::new();
             let stream_for_intermediate = stream.clone();
             let stream_for_final = stream.clone();
             let hook_for_worker = hook.clone();
@@ -202,7 +202,7 @@ impl ToolPkgMessageProcessingBridge {
                                         if !chunk.is_empty() {
                                             emittedAnyForIntermediate
                                                 .store(true, Ordering::Relaxed);
-                                            stream_for_intermediate.emit(chunk);
+                                            stream_for_intermediate.emit(AiResponseEvent::text(chunk));
                                         }
                                     }
                                 })),
@@ -215,7 +215,7 @@ impl ToolPkgMessageProcessingBridge {
                                     for chunk in parsed.chunks {
                                         if !chunk.is_empty() {
                                             emittedChunkCount += 1;
-                                            stream_for_final.emit(chunk);
+                                            stream_for_final.emit(AiResponseEvent::text(chunk));
                                         }
                                     }
                                 }
@@ -266,6 +266,7 @@ fn buildMessageEventPayload(params: &MessageProcessingHookParams, probeOnly: boo
             serde_json::json!({
                 "kind": turn.kind,
                 "content": turn.content,
+                "parts": turn.parts,
                 "toolName": turn.tool_name,
                 "metadata": turn.metadata,
             })

@@ -4172,6 +4172,7 @@ dependencies = [
  "chrono",
  "json5",
  "operit-host-api",
+ "operit-model",
  "operit-plugin-sdk-codegen",
  "operit-plugin-sdk-macros",
  "operit-plugin-theme",

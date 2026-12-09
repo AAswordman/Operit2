@@ -64,7 +64,7 @@ impl HttpStreamHost for StreamingHost {
         onClosed: HttpStreamClosedCallback,
     ) -> HostResult<()> {
         if request.method == "POST" {
-            let response = self.executeHttpRequest(request)?;
+            let response = futures_util::FutureExt::now_or_never(self.executeHttpRequest(request)).expect("scripted POST completes synchronously")?;
             head(HttpResponseHead {
                 finalUrl: response.finalUrl,
                 statusCode: response.statusCode,

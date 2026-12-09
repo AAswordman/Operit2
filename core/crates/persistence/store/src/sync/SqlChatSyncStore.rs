@@ -26,7 +26,7 @@ use operit_model::MessageVariantEntity::MessageVariantEntity;
 /// Sync domain used for SQL-backed chat history operations.
 pub const CHAT_SYNC_DOMAIN: &str = "chat";
 
-const CHAT_SYNC_OPERATION_SCHEMA_VERSION: i32 = 8;
+const CHAT_SYNC_OPERATION_SCHEMA_VERSION: i32 = 9;
 
 const EXPORT_OPERATIONS_SQL: &str = "SELECT opId, originDeviceId, sequence, domain, entityType, entityId, operation, semantics, createdAt, schemaVersion FROM sync_sql_operations AS original WHERE domain=?1 AND originDeviceId=?2 AND sequence>=?3 AND (semantics!='entity_state' OR NOT EXISTS (SELECT 1 FROM sync_sql_operations AS newer WHERE newer.originDeviceId=original.originDeviceId AND newer.domain=original.domain AND newer.entityType=original.entityType AND newer.entityId=original.entityId AND newer.semantics='entity_state' AND newer.sequence>original.sequence)) ORDER BY sequence LIMIT ?4";
 
@@ -1018,7 +1018,7 @@ fn readPartRows(
     query(
             r#"
             SELECT chatId, messageTimestamp, variantIndex, partId, sequence, kind, content,
-                toolCallId, toolName, attributesJson
+                toolCallId, toolName, attributesJson, argumentsJson, providerDataJson, incomplete
             FROM sync_sql_message_part_rows
             WHERE opId = ?1
             ORDER BY chatId, messageTimestamp, variantIndex, sequence
@@ -1039,6 +1039,9 @@ fn readPartRows(
                 content: row.get(6)?,
                 toolCallId: row.get(7)?,
                 toolName: row.get(8)?,
+                arguments: row.get::<_, Option<String>>(10)?.map(|json| serde_json::from_str(&json)).transpose().map_err(|error| SqliteStoreError::Message(error.to_string()))?,
+                providerData: serde_json::from_str(&row.get::<_, String>(11)?).map_err(|error| SqliteStoreError::Message(error.to_string()))?,
+                incomplete: row.get::<_, i64>(12)? != 0,
                 attributes: serde_json::from_str(&attributesJson).map_err(|error| {
                     SqliteStoreError::Message(format!(
                         "invalid sync message-part attributes JSON: {error}"
@@ -1244,10 +1247,10 @@ fn insertMessageSyncRow(
 fn insertPartRows(
     transaction: &mut SqliteTransaction<'_>, parts: &[&MessagePartEntity], opId: Option<&str>,
 ) -> Result<(), SqliteStoreError> {
-    let columns = "chatId,messageTimestamp,variantIndex,partId,sequence,kind,content,toolCallId,toolName,attributesJson";
+    let columns = "chatId,messageTimestamp,variantIndex,partId,sequence,kind,content,toolCallId,toolName,attributesJson,argumentsJson,providerDataJson,incomplete";
     let (table, prefix, placeholders) = match opId {
-        Some(_) => ("sync_sql_message_part_rows", "opId,", "(?,?,?,?,?,?,?,?,?,?,?)"),
-        None => ("message_parts", "", "(?,?,?,?,?,?,?,?,?,?)"),
+        Some(_) => ("sync_sql_message_part_rows", "opId,", "(?,?,?,?,?,?,?,?,?,?,?,?,?,?)"),
+        None => ("message_parts", "", "(?,?,?,?,?,?,?,?,?,?,?,?,?)"),
     };
     // Sixty-four rows keep each statement below 999 parameters.
     for batch in parts.chunks(64) {
@@ -1258,7 +1261,9 @@ fn insertPartRows(
                 .map_err(|error| SqliteStoreError::Message(error.to_string()))?;
             params.extend(sqliteParams![part.chatId, part.messageTimestamp, part.variantIndex,
                 part.partId, part.sequence, messagePartKindLabel(&part.kind), part.content,
-                part.toolCallId, part.toolName, attributes]);
+                part.toolCallId, part.toolName, attributes,
+                part.arguments.as_ref().map(serde_json::to_string).transpose().map_err(|error| SqliteStoreError::Message(error.to_string()))?,
+                serde_json::to_string(&part.providerData).map_err(|error| SqliteStoreError::Message(error.to_string()))?, part.incomplete]);
         }
         let values = vec![placeholders; batch.len()].join(",");
         transaction.execute(&format!("INSERT INTO {table}({prefix}{columns}) VALUES {values}"), params)?;

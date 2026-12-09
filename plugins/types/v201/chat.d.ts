@@ -223,6 +223,9 @@ export namespace Chat {
     toolCallId: string | null;
     toolName: string | null;
     attributes: Record<string, string>;
+    arguments?: ToolCallArguments;
+    providerData: MessageProviderData;
+    incomplete: boolean;
   }
 
   /**
@@ -528,4 +531,160 @@ export namespace Chat {
     continuation?: SendContinuation;
   }
 
+}
+
+/**
+ * Stores schema-defined tool parameters without accepting arbitrary non-object call payloads.
+ */
+export interface ToolCallArguments {
+  values: Record<string, ToolArgumentValue>;
+}
+
+/**
+ * Preserves the concrete value kind of each dynamically declared tool parameter.
+ */
+export type ToolArgumentValue = { kind: "string"; text: string; } | { kind: "number"; number: number; } | { kind: "boolean"; enabled: boolean; } | { kind: "array"; items: ToolArgumentValue[]; } | { kind: "object"; fields: ToolCallArguments; } | { kind: "null"; };
+
+/**
+ * Retains protocol state through named fields rather than provider-keyed JSON bags.
+ */
+export interface MessageProviderData {
+  providerCallId?: string;
+  geminiThoughtSignature?: string;
+  anthropicThinking?: AnthropicThinking;
+  anthropicRedactedThinking?: AnthropicRedactedThinking;
+  responsesReasoning: ResponseReasoning[];
+  responsesOutputItems: ResponseOutputItem[];
+  geminiGrounding?: GeminiGrounding;
+  search?: MessageSearchResult;
+}
+
+/**
+ * Retains signed Anthropic thinking required for native history replay.
+ */
+export interface AnthropicThinking {
+  thinking: string;
+  signature?: string;
+}
+
+/**
+ * Retains an Anthropic redacted thinking payload without displaying its contents.
+ */
+export interface AnthropicRedactedThinking {
+  data: string;
+}
+
+/**
+ * Carries one typed text block in reasoning, summaries, or commentary.
+ */
+export interface ResponseText {
+  type: string;
+  text: string;
+}
+
+/**
+ * Carries OpenAI encrypted reasoning or DeepSeek plaintext reasoning for replay.
+ */
+export interface ResponseReasoning {
+  reasoning_id: string;
+  encrypted_content?: string;
+  summary: ResponseText[];
+  content: ResponseText[];
+}
+
+/**
+ * Describes a cited source without requiring consumers to inspect vendor objects.
+ */
+export interface SearchSource {
+  url: string;
+  title?: string;
+  type?: string;
+  start_index?: number;
+  end_index?: number;
+}
+
+/**
+ * Retains the official search action and its provider-specific extension fields.
+ */
+export interface ResponseSearchAction {
+  type: string;
+  query?: string;
+  queries: string[];
+  sources: SearchSource[];
+  url?: string;
+  pattern?: string;
+}
+
+/**
+ * Retains search and commentary output fields needed by stateless Responses replay.
+ */
+export interface ResponseOutputItem {
+  type: string;
+  id?: string;
+  status?: string;
+  action?: ResponseSearchAction;
+  role?: string;
+  phase?: string;
+  content: ResponseText[];
+}
+
+/**
+ * Supplies the user-facing search result independently from native replay records.
+ */
+export interface MessageSearchResult {
+  queries: string[];
+  sources: SearchSource[];
+  items: ResponseOutputItem[];
+}
+
+/**
+ * Retains Gemini grounding records independently from visible response text.
+ */
+export interface GeminiGrounding {
+  webSearchQueries: string[];
+  groundingChunks: GroundingChunk[];
+  groundingSupports: GroundingSupport[];
+  searchEntryPoint?: GroundingSearchEntry;
+}
+
+/**
+ * Identifies one web or retrieved source used to ground a Gemini response.
+ */
+export interface GroundingChunk {
+  web?: GroundingSource;
+  retrievedContext?: GroundingSource;
+}
+
+/**
+ * Describes one grounding source with its URI, title, and optional retrieved text.
+ */
+export interface GroundingSource {
+  uri: string;
+  title?: string;
+  text?: string;
+}
+
+/**
+ * Associates one response segment with its grounding source indexes.
+ */
+export interface GroundingSupport {
+  segment: GroundingSegment;
+  groundingChunkIndices: number[];
+}
+
+/**
+ * Locates a grounded segment in the provider response.
+ */
+export interface GroundingSegment {
+  startIndex?: number;
+  endIndex?: number;
+  text: string;
+}
+
+/**
+ * Retains the provider-authored search entry presentation.
+ */
+export interface GroundingSearchEntry {
+  renderedContent?: string;
+  sdkBlob?: string;
 }

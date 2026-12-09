@@ -542,13 +542,9 @@ impl MessageCoordinationDelegate {
         defaultHostRuntimeTaskSchedulerHost().scheduleHostRuntimeAsyncTask(
             "message-variant-collection",
             Box::new(move || Box::pin(async move {
-                let mut content = String::new();
-                contentStream
-                    .collect(&mut |chunk| {
-                        content.push_str(&chunk);
-                    })
-                    .await;
-                variantMessage.parts = MessagePartCodec::parseAssistantMarkupForHistory(&content);
+                contentStream.collect(&mut |_| {}).await;
+                if contentStream.terminal_failure().is_some() { return; }
+                variantMessage.parts = contentStream.current_parts();
                 variantMessage.isVariantPreview = false;
                 history.addMessageVariant(targetMessage.timestamp, variantMessage, Some(chatId));
             })),

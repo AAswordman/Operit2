@@ -8,7 +8,7 @@ use crate::chat::llmprovider::SlidingWindowRateLimiter::SlidingWindowRateLimiter
 use operit_model::OpenAIModels::ModelOption;
 use operit_model::PromptTurn::PromptTurn;
 use operit_model::ToolPrompt::ToolPrompt;
-use operit_util::stream::RevisableTextStream::RevisableTextStreamLike;
+use operit_model::AiResponseStream::AiResponseStream;
 
 pub struct RateLimitedAIService {
     delegate: Box<dyn AIService>,
@@ -79,7 +79,7 @@ impl AIService for RateLimitedAIService {
     async fn send_message(
         &mut self,
         request: SendMessageRequest,
-    ) -> Result<Box<dyn RevisableTextStreamLike>, AiServiceError> {
+    ) -> Result<Box<dyn AiResponseStream>, AiServiceError> {
         if let Some(rateLimiter) = &self.rateLimiter {
             rateLimiter.acquire().await;
         }

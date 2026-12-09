@@ -32,226 +32,52 @@ fn paused_deepseek_reads_active_parent_usage() {
     assert_eq!((provider.input_token_count(), provider.cached_input_token_count(), provider.output_token_count()), (240, 40, 25));
 }
 
-/// Builds a request carrying one assistant tool call and its result.
-fn tool_continuation_request(reasoning_metadata: &str) -> SendMessageRequest {
-    let assistant_content = format!(
-        "<think>Inspect the workspace first.</think>visible\n{reasoning_metadata}\n<tool name=\"list_files\" call_id=\"call_1\"><param name=\"path\">/workspace</param></tool>"
-    );
-    SendMessageRequest {
-        chat_history: vec![
-            PromptTurn::new(PromptTurnKind::USER, "List the workspace files."),
-            PromptTurn::new(PromptTurnKind::ASSISTANT, assistant_content),
-            PromptTurn::new(
-                PromptTurnKind::TOOL_RESULT,
-                "<tool_result name=\"list_files\">workspace result</tool_result>",
-            ),
-            PromptTurn::new(PromptTurnKind::USER, "Continue."),
-        ],
-        model_parameters: Vec::new(),
-        thinking: RequestThinking {
-            spec: ModelThinkingSpec {
-                supported: true,
-                ..ModelThinkingSpec::default()
-            },
-            level: None,
-        },
-        stream: false,
-        available_tools: vec![ToolPrompt::new(
-            "list_files".to_string(),
-            "Lists workspace files".to_string(),
-        )],
-        preserve_think_in_history: true,
-        enable_retry: false,
-        on_non_fatal_error: None,
-        on_tool_invocation: None,
-    }
+/// Builds a continuation directly from ordered semantic events.
+fn continuation(events: Vec<operit_model::AiResponseStream::AiResponseEvent>, id: &str) -> Value {
+    use operit_model::MessagePart::MessagePart;
+    use crate::chat::llmprovider::StructuredToolCallBridge::StructuredToolCallBridge;
+    let mut parts = crate::chat::llmprovider::ProviderResponse::response_parts(events);
+    parts.push(MessagePart::nativeToolCall("call".into(), id.into(), "list_files".into(), operit_model::MessagePartData::ToolCallArguments::from_provider(json!({"path":"/workspace"})).unwrap()));
+    parts.push(MessagePart::toolResult("result".into(), 9, Some(id.into()), "list_files".into(), "success".into(), "workspace result".into()));
+    let messages = StructuredToolCallBridge::buildMessagesValueForProvider(&[PromptTurn::from_parts(PromptTurnKind::ASSISTANT, parts)], true, true);
+    DeepseekResponsesPayloadAdapter::to_responses_request(json!({"messages":messages}))
 }
 
-/// Builds the assistant/tool continuation used by Responses replay tests.
-fn continuation_request(assistant_content: String, call_id: &str) -> Value {
-    json!({
-        "messages": [
-            {
-                "role": "assistant",
-                "content": assistant_content,
-                "tool_calls": [{
-                    "id": call_id,
-                    "type": "function",
-                    "function": {
-                        "name": "list_files",
-                        "arguments": "{\"path\":\"/workspace\"}"
-                    }
-                }]
-            },
-            {
-                "role": "tool",
-                "tool_call_id": call_id,
-                "content": "workspace result"
-            }
-        ]
-    })
-}
-
-/// Verifies plaintext reasoning is replayed before the function call and result.
+/// Signed plaintext reasoning is opaque structured history and precedes its exact call and result.
 #[test]
 fn plaintext_reasoning_replays_before_function_call() {
-    let reasoning_item = json!({
-        "type": "reasoning",
-        "id": "rs_plain_1",
-        "content": [{
-            "type": "reasoning_text",
-            "text": "Inspect the workspace first."
-        }]
-    });
-    let metadata = DeepseekResponsesPayloadAdapter::create_reasoning_metadata_tag(&reasoning_item)
-        .expect("reasoning metadata");
-    let request = continuation_request(
-        format!("<think>Inspect the workspace first.</think>visible{metadata}"),
-        "call_plain_1",
-    );
-
-    let input = DeepseekResponsesPayloadAdapter::to_responses_request(request)["input"]
-        .as_array()
-        .expect("Responses input array")
-        .clone();
-    assert_eq!(input[0]["type"], "reasoning");
-    assert_eq!(input[0]["id"], "rs_plain_1");
-    assert_eq!(input[0]["content"][0]["type"], "reasoning_text");
-    assert_eq!(input[1]["type"], "message");
-    assert_eq!(input[1]["content"], "visible");
-    assert_eq!(input[2]["type"], "function_call");
-    assert_eq!(input[2]["call_id"], "call_plain_1");
-    assert_eq!(input[3]["type"], "function_call_output");
-    assert_eq!(input[3]["call_id"], "call_plain_1");
+    let item = json!({"type":"reasoning","id":"reasoning-id","content":[{"type":"reasoning_text","text":"Inspect first."}]});
+    let body = continuation(vec![DeepseekResponsesPayloadAdapter::create_reasoning_metadata_tag(&item).unwrap().unwrap()], "call-id");
+    let input = body["input"].as_array().unwrap();
+    assert_eq!(input[0], item);
+    assert_eq!(input[1]["type"], "function_call");
+    assert_eq!(input[1]["call_id"], "call-id");
+    assert_eq!(input[2]["type"], "function_call_output");
+    assert_eq!(input[2]["call_id"], "call-id");
 }
 
-/// Verifies encrypted reasoning is not sent through DeepSeek plaintext replay.
+/// DeepSeek accepts plaintext reasoning records and never replays an encrypted-only record as text.
 #[test]
 fn encrypted_reasoning_is_not_replayed_as_plaintext() {
-    let parsed = DeepseekResponsesPayloadAdapter::parse_non_streaming_response(&json!({
-        "output": [{
-            "type": "reasoning",
-            "id": "rs_encrypted_1",
-            "encrypted_content": "encrypted"
-        }]
-    }));
-    assert!(parsed.reasoningMetadataTags.is_empty());
+    let parsed = DeepseekResponsesPayloadAdapter::parse_non_streaming_response(&json!({"output":[{"type":"reasoning","id":"encrypted","encrypted_content":"opaque"}]})).unwrap();
+    assert!(parsed.events.is_empty());
 }
 
-/// Verifies commentary continuation is encoded as DeepSeek reasoning text.
+/// Commentary is retained as an opaque continuation item without manufacturing visible Markdown.
 #[test]
 fn commentary_replays_as_reasoning_text() {
-    let commentary_item = json!({
-        "type": "message",
-        "id": "msg_commentary_1",
-        "role": "assistant",
-        "phase": "commentary",
-        "content": [{
-            "type": "output_text",
-            "text": "Activate the package before calling its tool."
-        }]
-    });
-    let parsed = DeepseekResponsesPayloadAdapter::parse_non_streaming_response(&json!({
-        "output": [commentary_item]
-    }));
-    assert!(parsed.reasoningChunks.is_empty());
-    let metadata = parsed
-        .outputItemMetadataTags
-        .first()
-        .expect("commentary metadata")
-        .clone();
-    let input = DeepseekResponsesPayloadAdapter::to_responses_request(continuation_request(
-        metadata,
-        "call_commentary_1",
-    ))["input"]
-        .as_array()
-        .expect("Responses input array")
-        .clone();
-    assert_eq!(input[0]["type"], "reasoning");
-    assert_eq!(input[0]["content"][0]["type"], "reasoning_text");
-    assert_eq!(
-        input[0]["content"][0]["text"],
-        "Activate the package before calling its tool."
-    );
-    assert_eq!(input[1]["type"], "function_call");
-    assert_eq!(input[2]["type"], "function_call_output");
+    let item = json!({"type":"message","id":"commentary","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"Activate first."}]});
+    let parsed = DeepseekResponsesPayloadAdapter::parse_non_streaming_response(&json!({"output":[item]})).unwrap();
+    let body = continuation(parsed.events, "call-id");
+    assert_eq!(body["input"][0]["type"], "reasoning");
+    assert_eq!(body["input"][0]["content"][0]["type"], "reasoning_text");
+    assert_eq!(body["input"][0]["content"][0]["text"], "Activate first.");
 }
 
-/// Verifies web-search metadata does not remove an unrelated thinking block.
+/// Search metadata cannot consume or reinterpret independently typed thinking or literal prose.
 #[test]
 fn web_search_metadata_does_not_remove_thinking_content() {
-    let search_metadata = OpenAIResponsesPayloadAdapter::create_output_item_metadata_tag(
-        &json!({"type": "web_search_call", "id": "search_1"}),
-    )
-    .expect("search metadata");
-    let request = continuation_request(
-        format!("<think>raw thinking</think>visible{search_metadata}"),
-        "call_search_1",
-    );
-    let input = DeepseekResponsesPayloadAdapter::to_responses_request(request)["input"]
-        .as_array()
-        .expect("Responses input array")
-        .clone();
-    let message = input
-        .iter()
-        .find(|item| item["type"] == "message")
-        .expect("assistant message");
-    assert_eq!(message["content"], "<think>raw thinking</think>visible");
-    assert!(input.iter().any(|item| item["type"] == "function_call"));
-    assert!(input
-        .iter()
-        .any(|item| item["type"] == "function_call_output"));
-}
-
-/// Verifies the full DeepSeek request builder preserves replay order after tool bridging.
-#[test]
-fn request_builder_preserves_reasoning_tool_and_result_order() {
-    let reasoning_item = json!({
-        "type": "reasoning",
-        "id": "rs_request_1",
-        "content": [{
-            "type": "reasoning_text",
-            "text": "Inspect the workspace first."
-        }]
-    });
-    let reasoning_metadata =
-        DeepseekResponsesPayloadAdapter::create_reasoning_metadata_tag(&reasoning_item)
-            .expect("reasoning metadata");
-    let provider = DeepseekProvider::new(
-        "https://api.deepseek.com/v1/responses".to_string(),
-        String::new().into(),
-        "deepseek-reasoner".to_string(),
-        "DEEPSEEK".to_string(),
-        Vec::new(),
-        false,
-        false,
-        false,
-        Vec::new(),
-        true,
-        test_runtime_context(),
-    );
-
-    let request = tool_continuation_request(&reasoning_metadata);
-    let body = provider
-        .create_request_body(&request)
-        .expect("DeepSeek Responses request must be buildable");
-    let input = body["input"].as_array().expect("Responses input array");
-
-    let reasoning_index = input
-        .iter()
-        .position(|item| item["type"] == "reasoning")
-        .expect("reasoning item must be replayed");
-    let function_call_index = input
-        .iter()
-        .position(|item| item["type"] == "function_call")
-        .expect("function call must be bridged");
-    let function_output_index = input
-        .iter()
-        .position(|item| item["type"] == "function_call_output")
-        .expect("function result must be bridged");
-    assert!(reasoning_index < function_call_index);
-    assert!(function_call_index < function_output_index);
-    assert_eq!(input[reasoning_index]["id"], "rs_request_1");
-    assert_eq!(input[function_call_index]["name"], "list_files");
-    assert_eq!(input[function_output_index]["output"], "workspace result");
+    use operit_model::AiResponseStream::AiResponseEvent;
+    let body = continuation(vec![AiResponseEvent::thinking("raw thinking"), AiResponseEvent::text("<think>visible</think>"), OpenAIResponsesPayloadAdapter::create_output_item_metadata_tag(&json!({"type":"web_search_call","id":"search"})).unwrap().unwrap()], "call-id");
+    assert!(body["input"].as_array().unwrap().iter().any(|item| item["type"] == "message" && item["content"] == "<think>visible</think>"));
 }

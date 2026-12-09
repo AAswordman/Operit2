@@ -1206,7 +1206,7 @@ impl ChatServiceCore {
 
     /// Splits markdown content into stable render events for the client.
     pub fn splitMarkdownContent(&self, content: String) -> Vec<MarkdownStreamEvent> {
-        let mut events = MarkdownRenderEventStream::fromContent(content);
+        let mut events = MarkdownRenderEventStream::fromLiteralContent(content);
         let handler = self.runtimeToolHandler();
         for event in &mut events { handler.decorateToolDisplayEvent(event); }
         events
@@ -3946,7 +3946,7 @@ mod chat_deletion_tests {
         let mut streams = Vec::new();
         let observer = core.messageProcessingDelegate.clone_for_core();
         for id in ["deleted-chat", "live-chat"] {
-            let stream = SharedAiResponseStream::new_ordered(mutable_shared_stream(usize::MAX), mutable_shared_stream(usize::MAX));
+            let stream = SharedAiResponseStream::new();
             let mut runtime = ChatRuntime::new();
             runtime.activeTurnId = 7;
             runtime.responseStream = Some(stream.clone());
@@ -3981,8 +3981,8 @@ mod chat_deletion_tests {
         assert_eq!(runtimes["deleted-chat"].activeTurnId, 8);
         assert!(runtimes["deleted-chat"].responseStream.is_none());
         assert_eq!(runtimes["live-chat"].activeTurnId, 7);
-        assert!(streams[1].upstream.try_emit("still live".into()));
-        assert!(!streams[0].upstream.try_emit("must be closed".into()));
+        assert!(streams[1].try_emit(operit_model::AiResponseStream::AiResponseEvent::text("still live")));
+        assert!(!streams[0].try_emit(operit_model::AiResponseStream::AiResponseEvent::text("must be closed")));
         assert!(deletedFlow.value().is_empty());
         assert_eq!(core.chatHistoryDelegate.currentChatIdFlow.value().as_deref(), Some("live-chat"));
         assert_eq!(core.chatHistoryDelegate.chatHistoryManager.currentChatIdFlow().unwrap().as_deref(), Some("live-chat"));
@@ -4108,7 +4108,7 @@ mod chat_deletion_tests {
         // through partial persistence, including a persistence failure.
         for failSettlement in [false, true] {
             let lease = database.store().beginChatExecution("route-chat").unwrap();
-            let response = SharedAiResponseStream::new_ordered(mutable_shared_stream(usize::MAX), mutable_shared_stream(usize::MAX));
+            let response = SharedAiResponseStream::new();
             let mut turn = ChatRuntime::new();
             turn.activeTurnId = 20;
             turn.executionLease = Some(lease);
@@ -4132,7 +4132,7 @@ mod chat_deletion_tests {
                 assert_eq!(processing.currentTurnToolInvocationCountByChatIdFlow().value()["route-chat"], 1);
                 processing.setChatExecutionStateForTest("observer-chat".into(), ChatExecutionState::idle());
                 assert!(cancellationDatabase.store().beginChatExecution("route-chat").is_err());
-                assert!(!response.upstream.try_emit("late output".into()));
+                assert!(!response.try_emit(operit_model::AiResponseStream::AiResponseEvent::text("late output")));
                 observedSettlement.store(true, std::sync::atomic::Ordering::SeqCst);
                 if failSettlement { Err("partial persistence failed".into()) } else { result }
             });

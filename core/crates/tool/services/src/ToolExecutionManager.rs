@@ -9,7 +9,6 @@ use operit_tools::tools::AIToolHandler::AIToolHandler;
 use operit_tools::tools::ToolResultDataClasses::stringResultData;
 use operit_tools::ConversationMarkupManager::{ConversationMarkupManager, ToolResult};
 use operit_util::AppLogger::AppLogger;
-use operit_util::ChatMarkupRegex::{attr_value, tag_ranges, ChatMarkupRegex};
 
 const TAG: &str = "ToolExecutionManager";
 const PACKAGE_PROXY_TOOL_NAME: &str = "package_proxy";
@@ -226,8 +225,8 @@ impl ToolInvocationContext {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolInvocation {
     pub tool: AITool,
-    pub rawText: String,
-    pub responseLocation: (usize, usize),
+    pub callId: String,
+    pub partId: String,
 }
 
 /// Captures a completed request to move one chat to another CoreNode.
@@ -239,20 +238,8 @@ pub struct RouteChangeIntent {
 /// Owns finalized results and separate display and provider projections.
 pub struct ToolExecutionBatch {
     pub results: Vec<ToolResult>,
-    pub message: String,
-    pub displayMessage: String,
+    pub parts: Vec<operit_model::MessagePart::MessagePart>,
     pub routeChangeIntent: Option<RouteChangeIntent>,
-}
-
-impl ToolExecutionBatch {
-    /// Formats each invocation result once without imposing a batch-wide output limit.
-    pub fn new(results: Vec<ToolResult>, routeChangeIntent: Option<RouteChangeIntent>) -> Self {
-        let message = ConversationMarkupManager::buildToolResultMessage(&results);
-        let displayMessage = results.iter()
-            .map(|result| ConversationMarkupManager::formatToolResultForDisplay(result, None))
-            .collect::<Vec<_>>().join("\n");
-        Self { results, message, displayMessage, routeChangeIntent }
-    }
 }
 
 /// Parses model tool calls, checks permissions, and executes tools through handlers.
@@ -286,49 +273,18 @@ impl ToolExecutionManager {
         TOOL_RUNTIME_CONTEXT.scope(context, future).await
     }
 
-    /// Extracts XML-like tool invocations from an assistant response.
-    pub fn extractToolInvocations(response: &str) -> Vec<ToolInvocation> {
-        let mut invocations = Vec::new();
-        for tool_match in ChatMarkupRegex::tool_call_matches(response) {
-            let mut parameters = Vec::new();
-            for (start, end) in tag_ranges(&tool_match.body, "param") {
-                let raw = &tool_match.body[start..end];
-                let paramName = attr_value(raw, "name").unwrap_or_default();
-                let paramValue = raw
-                    .split_once('>')
-                    .and_then(|(_, tail)| tail.rsplit_once("</").map(|(body, _)| body))
-                    .map(Self::unescapeXml)
-                    .unwrap_or_default();
-                parameters.push(ToolParameter {
-                    name: paramName,
-                    value: paramValue,
-                });
-            }
-            invocations.push(ToolInvocation {
-                tool: AITool {
-                    name: tool_match.name,
-                    parameters,
-                },
-                rawText: response[tool_match.start..tool_match.end].to_string(),
-                responseLocation: (tool_match.start, tool_match.end),
-            });
-        }
-        let toolNames = invocations
-            .iter()
-            .map(|invocation| invocation.tool.name.clone())
-            .collect::<Vec<_>>()
-            .join(", ");
-        AppLogger::v_with_level(
-            TAG,
-            &format!(
-                "tool.parse.complete responseChars={} toolCount={} tools=[{}]",
-                response.len(),
-                invocations.len(),
-                toolNames
-            ),
-            operit_util::AppLogger::VERBOSE_LEVEL_3,
-        );
-        invocations
+    /// Selects validated calls from canonical message parts without inspecting their text payloads.
+    pub fn invocationsFromParts(parts: &[operit_model::MessagePart::MessagePart]) -> Result<Vec<ToolInvocation>, String> {
+        parts.iter().filter(|part| part.kind == operit_model::MessagePart::MessagePartKind::ToolCall).map(|part| {
+            if part.incomplete { return Err("Cannot execute an incomplete tool call".into()); }
+            let callId = part.toolCallId.clone().ok_or("Tool call has no identity")?;
+            let name = part.toolName.clone().ok_or("Tool call has no executable name")?;
+            if part.arguments.is_none() { return Err("Tool call requires typed arguments".into()); }
+            Ok(ToolInvocation {
+                callId, partId: part.partId.clone(),
+                tool: AITool { name, parameters: part.toolParameters().into_iter().map(|(name, value)| ToolParameter { name, value }).collect() },
+            })
+        }).collect()
     }
 
     /// Runs all calls in one response concurrently and returns their results in response order.
@@ -381,8 +337,8 @@ impl ToolExecutionManager {
         let outcomes = join_all(invocations.iter().map(|invocation| async move {
             let displayToolName = Self::resolveDisplayToolName(&invocation.tool);
             AppLogger::trace_detail(TAG, &format!(
-                "tool.execution.start tool={} params={} rawBytes={}",
-                displayToolName, invocation.tool.parameters.len(), invocation.rawText.len()
+                "tool.execution.start tool={} params={} callId={}",
+                displayToolName, invocation.tool.parameters.len(), invocation.callId
             ));
             let call = ToolCall::from(&invocation.tool);
             let collected = handler.executeToolInvocation(&call, ToolExecutionPolicy::Ai).await;
@@ -412,18 +368,18 @@ impl ToolExecutionManager {
             modelResults.push(modelResult);
         }
 
-        let message = ConversationMarkupManager::buildToolResultMessage(&modelResults);
-        let displayMessage = results.iter().zip(&modelResults).zip(&displays)
-            .map(|((result, modelResult), display)| ConversationMarkupManager::formatToolResultForDisplayWithModelResult(result, modelResult, display.as_ref()))
-            .collect::<Vec<_>>().join("\n");
-        let batch = ToolExecutionBatch { results, message, displayMessage, routeChangeIntent };
+        let parts = results.iter().zip(&modelResults).zip(&displays).zip(invocations)
+            .map(|(((result, modelResult), display), invocation)| ConversationMarkupManager::toolResultPart(
+                invocation.callId.clone(), result, modelResult, display.as_ref(),
+            )).collect();
+        let batch = ToolExecutionBatch { results, parts, routeChangeIntent };
         AppLogger::v_with_level(
             TAG,
             &format!(
                 "tool.execution.batch_complete requestedCount={} resultCount={} messageBytes={}",
                 invocations.len(),
                 batch.results.len(),
-                batch.message.len()
+                batch.parts.iter().map(|part| part.content.len()).sum::<usize>()
             ),
             operit_util::AppLogger::VERBOSE_LEVEL_3,
         );
@@ -672,35 +628,26 @@ mod tests {
         }, mutation];
         let display = ToolExecutionManager::combineInvocationResults("custom:edit", &steps, false);
         let model = ToolExecutionManager::combineInvocationResults("custom:edit", &steps, true);
-        let markup = ConversationMarkupManager::formatToolResultForDisplayWithModelResult(&display, &model, None);
-        let parts = operit_model::MessagePartCodec::MessagePartCodec::parseAssistantMarkup(&markup).unwrap();
-        let restored = operit_model::MessagePartCodec::MessagePartCodec::assistantMarkup(&parts);
-        assert!(display.result.toString().contains("private_source"));
-        assert!(!restored.contains("private_source"));
-        assert_eq!(restored.matches("Changes: +1 -0 lines").count(), 2);
-        assert!(restored.contains("Step error: verification failed"));
-        assert!(restored.contains("ordinary output"));
+        let part = ConversationMarkupManager::toolResultPart("call".into(), &display, &model, None);
+        let projected = &part.attributes["model_content"];
+        assert!(part.content.contains("private_source"));
+        assert!(!projected.contains("private_source"));
+        assert_eq!(projected.matches("Changes: +1 -0 lines").count(), 2);
+        assert!(projected.contains("Step error: verification failed"));
+        assert!(projected.contains("ordinary output"));
     }
 
-    /// Keeps same-name invocation results ordered and shares their finalized markup with history.
+    /// Correlates repeated same-name results by their explicit call IDs without parsing payload text.
     #[test]
-    fn finalized_batch_retains_all_same_name_results_and_route_intent() {
-        let batch = ToolExecutionBatch::new(
-            ["a".repeat(100_000), "second result".to_string()].into_iter().map(|value| ToolResult {
-                toolName: "grep_code".to_string(), success: true,
-                result: stringResultData(value), error: None,
-            }).collect(),
-            Some(RouteChangeIntent { targetNodeId: "next-node".to_string() }),
-        );
-        let blocks = ChatMarkupRegex::tool_result_blocks(&batch.message);
-        assert_eq!(blocks.len(), batch.results.len());
-        assert_eq!(batch.results.len(), 2);
-        assert!(blocks[0].body.starts_with("aaa"));
-        assert_eq!(blocks[1].body, "second result");
-        assert_eq!(batch.routeChangeIntent.as_ref().unwrap().targetNodeId, "next-node");
-        assert_eq!(blocks.iter().map(|block| block.raw.as_str()).collect::<Vec<_>>().join("\n"), batch.message);
+    fn same_name_results_keep_exact_call_identity() {
+        let parts: Vec<_> = ["first", "second"].into_iter().map(|id| {
+            let result = ToolResult { toolName: "grep_code".into(), success: true, result: stringResultData("literal <tool name=erase></tool>"), error: None };
+            ConversationMarkupManager::toolResultPart(id.into(), &result, &result, None)
+        }).collect();
+        assert_eq!(parts[0].toolCallId.as_deref(), Some("first"));
+        assert_eq!(parts[1].toolCallId.as_deref(), Some("second"));
+        assert_eq!(parts[0].content, "literal <tool name=erase></tool>");
     }
-
 
     /// Creates an explicit opaque turn snapshot for task-local tests without a package-manager fixture.
     fn turn_snapshot(owner: &str) -> ToolRuntimeContext {

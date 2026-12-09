@@ -949,12 +949,12 @@ pub enum ToolPkgPromptTurnKind {
 }
 /// Contains one typed turn in prepared prompt history.
 pub struct ToolPkgPromptTurn {
-    /// Preserves additional JSON properties supplied with this prompt turn.
-    pub base_json_object: ToolPkgJsonObject,
     /// Identifies the concrete kind of trigger or prompt value.
     pub kind: ToolPkgPromptTurnKind,
     /// Supplies content produced or transformed by the hook.
     pub content: String,
+    /// Retains canonical message parts without flattening tool or provider fields into text.
+    pub parts: Option<Vec<super::chat::ChatMessagePart>>,
     /// Identifies the tool associated with this event or prompt entry.
     pub toolName: Option<String>,
     /// Carries structured context for later hook stages.
@@ -1065,8 +1065,6 @@ pub struct ToolPkgToolPromptItem {
 }
 /// Contains prompt fields that a hook may replace for subsequent stages.
 pub struct ToolPkgPromptHookObjectResult {
-    /// Preserves additional JSON properties supplied with this prompt hook object result.
-    pub base_json_object: ToolPkgJsonObject,
     /// Contains user input before prompt processing.
     pub rawInput: Option<String>,
     /// Contains user input after the current processing stage.
@@ -1090,8 +1088,6 @@ pub struct ToolPkgPromptHookObjectResult {
 }
 /// Contains summary inputs and output that a hook may replace.
 pub struct ToolPkgSummaryHookObjectResult {
-    /// Preserves additional JSON properties supplied with this summary hook object result.
-    pub base_json_object: ToolPkgJsonObject,
     /// Contains conversation turns available at this hook stage.
     pub chatHistory: Option<Vec<ToolPkgPromptTurn>>,
     /// Contains conversation turns after host preparation.
@@ -1107,8 +1103,6 @@ pub struct ToolPkgSummaryHookObjectResult {
 }
 /// Carries the current prompt-building state to prompt hooks.
 pub struct ToolPkgPromptHookEventPayload {
-    /// Preserves additional JSON properties supplied with this prompt hook event payload.
-    pub base_json_object: ToolPkgJsonObject,
     /// Names the current prompt or summary processing stage.
     pub stage: Option<String>,
     /// Identifies the conversation associated with the event.
@@ -1143,8 +1137,6 @@ pub struct ToolPkgPromptHookEventPayload {
 
 /// Carries the actual tool-prompt policy state and its required owner-isolated execution context.
 pub struct ToolPkgToolPromptHookEventPayload {
-    /// Preserves additional JSON properties supplied with this prompt hook event payload.
-    pub base_json_object: ToolPkgJsonObject,
     /// Names the current prompt or summary processing stage.
     pub stage: Option<String>,
     /// Identifies the conversation associated with the event.
@@ -1178,8 +1170,6 @@ pub struct ToolPkgToolPromptHookEventPayload {
 }
 /// Carries the current summary-generation state to summary hooks.
 pub struct ToolPkgSummaryGenerateEventPayload {
-    /// Preserves additional JSON properties supplied with this summary generate event payload.
-    pub base_json_object: ToolPkgJsonObject,
     /// Names the current prompt or summary processing stage.
     pub stage: Option<String>,
     /// Identifies the host function participating in prompt construction.
@@ -1431,8 +1421,6 @@ pub struct ToolPkgAppLifecycleEventPayload {
 }
 /// Carries message processing data supplied when the event is dispatched.
 pub struct ToolPkgMessageProcessingEventPayload {
-    /// Preserves additional JSON properties supplied with this message processing event payload.
-    pub base_json_object: ToolPkgJsonObject,
     /// Identifies the conversation associated with the event.
     pub chatId: Option<String>,
     /// Contains the message text being processed.
@@ -1987,8 +1975,6 @@ pub struct ToolPkgAiProviderConfig {
 }
 /// Carries provider configuration and locale shared by AI provider operations.
 pub struct ToolPkgAiProviderBaseEventPayload {
-    /// Preserves additional JSON properties supplied with this AI provider base event payload.
-    pub base_json_object: ToolPkgJsonObject,
     /// Identifies the provider registration handling the event.
     pub providerId: String,
     /// Provides the provider name displayed by the host.

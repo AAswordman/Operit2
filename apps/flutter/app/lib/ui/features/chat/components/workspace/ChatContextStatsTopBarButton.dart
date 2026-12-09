@@ -289,8 +289,16 @@ class _ChatContextStatsTopBarButtonState
         _loading = false;
         _loadFailed = false;
       });
-    } catch (_) {
+    } catch (error, stackTrace) {
       if (!mounted || epoch != _requestEpoch) return;
+      if (!_loadFailed) {
+        ClientLogger.e(
+          'Failed to load chat context summary chatId=${widget.currentChatId}',
+          tag: 'ChatContextStats',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
       // Keep the last snapshot; the panel displays the refresh error alongside it.
       setState(() {
         _loading = false;

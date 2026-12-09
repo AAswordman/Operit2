@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/common/markdown/MarkdownNodeGrouper.dart';
+import 'package:operit2/ui/common/markdown/StreamMarkdownRenderer.dart';
 import 'package:operit2/ui/common/markdown/StreamMarkdownRendererState.dart';
 import 'package:operit2/ui/features/chat/components/part/CustomXmlRenderer.dart';
 import 'package:operit2/ui/features/chat/components/part/FileDiffDisplay.dart';
@@ -18,12 +19,139 @@ import 'package:operit2/ui/features/chat/components/part/ToolDisplayComponents.d
 /// Verifies semantic message parts keep the established XML render behavior.
 void main() {
   testWidgets(
+    'semantic retries remove abandoned calls and keep XML-looking prose literal',
+    (tester) async {
+      final source = StreamController<MarkdownStreamEvent>();
+      addTearDown(source.close);
+      await tester.pumpWidget(
+        _messagePartApp(
+          const [],
+          nodeGrouper: const NoopMarkdownNodeGrouper(),
+          contentStream: source.stream,
+        ),
+      );
+      await tester.pumpAndSettle();
+      source.add(
+        _semanticEvent('text_delta', {
+          'partId': 'text',
+          'kind': 'markdown',
+          'text': '<tool name="erase">literal</tool>',
+        }),
+      );
+      for (final type in [
+        'reset',
+        'markdownBlockStart',
+        'markdownBlockChunk',
+        'markdownBlockEnd',
+      ]) {
+        source.add(
+          MarkdownStreamEvent.fromJson({
+            ..._markdownEvent(
+              type,
+              value: type == 'markdownBlockChunk'
+                  ? '<tool name="erase">literal</tool>'
+                  : null,
+              blockId: 1,
+            ).toJson(),
+            'chatId': 'text',
+          }),
+        );
+      }
+      source.add(_semanticEvent('checkpoint', 'retry'));
+      source.add(
+        _semanticEvent(
+          'part',
+          MessagePart(
+            partId: 'call',
+            sequence: 1,
+            kind: MessagePartKind.toolCall,
+            content: '',
+            toolCallId: 'call-id',
+            toolName: 'read_file',
+            attributes: {},
+            arguments: ToolCallArguments(
+              values: {'path': ToolArgumentValue.string(text: 'README.md')},
+            ),
+          ).toJson(),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(markdownStreamRenderInterval);
+      expect(find.byType(ToolCallRow), findsOneWidget);
+      expect(
+        tester
+            .widget<ToolCallRow>(find.byType(ToolCallRow))
+            .presentation
+            .parameters!
+            .values['path']!
+            .text,
+        'README.md',
+      );
+      source.add(_semanticEvent('restore', 'retry'));
+      await tester.pump();
+      await tester.pump(markdownStreamRenderInterval);
+      expect(find.byType(ToolCallRow), findsNothing);
+      expect(tester.takeException(), isNull);
+      source.add(_markdownEvent('completed'));
+      await tester.pump(markdownStreamRenderInterval);
+    },
+  );
+
+  testWidgets(
+    'buffers delta bursts across checkpoints and flushes on completion',
+    (tester) async {
+      final source = StreamController<MarkdownStreamEvent>();
+      addTearDown(source.close);
+      await tester.pumpWidget(
+        _messagePartApp(
+          const [],
+          nodeGrouper: const NoopMarkdownNodeGrouper(),
+          contentStream: source.stream,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      /// Sends one independently framed semantic delta to the real renderer subscription.
+      void delta(String text) => source.add(
+        _semanticEvent('text_delta', {
+          'partId': 'buffered',
+          'kind': 'markdown',
+          'text': text,
+        }),
+      );
+      final prefix = List.filled(256, '中🌟').join();
+      for (var index = 0; index < 256; index++) {
+        delta('中🌟');
+      }
+      source.add(_semanticEvent('checkpoint', 'saved'));
+      delta('abandoned');
+      source.add(_semanticEvent('restore', 'saved'));
+      delta('kept');
+      await tester.pump();
+      await tester.pump(markdownStreamRenderInterval);
+      final surface = find.byKey(const ValueKey<String>('buffered'));
+      expect(
+        tester.widget<StreamMarkdownRenderer>(surface).content,
+        '${prefix}kept',
+      );
+      delta('final');
+      await tester.runAsync(() => source.close());
+      await tester.pump();
+      expect(
+        tester.widget<StreamMarkdownRenderer>(surface).content,
+        '${prefix}keptfinal',
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'keeps literal tags in result bodies and displays legacy errors',
     (tester) async {
       const source =
           '<content>before</content>after</content><error>literal</error>';
       await tester.pumpWidget(
-        _messagePartApp(const <MessagePart>[
+        _messagePartApp(<MessagePart>[
           MessagePart(
             partId: 'literal-result',
             sequence: 0,
@@ -49,7 +177,7 @@ void main() {
           .widgetList<ToolCallRow>(find.byType(ToolCallRow))
           .toList();
       expect(rows[0].presentation.result, source);
-      expect(rows[1].presentation.result, 'before</error>after');
+      expect(rows[1].presentation.result, '<error>before</error>after</error>');
     },
   );
 
@@ -62,7 +190,7 @@ void main() {
         supportedLocales: AppLocalizations.supportedLocales,
         home: Scaffold(
           body: StreamingStructuredMessageRenderer(
-            parts: const <MessagePart>[
+            parts: <MessagePart>[
               MessagePart(
                 partId: 'thinking',
                 sequence: 0,
@@ -86,7 +214,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.byType(CustomXmlRenderer), findsOneWidget);
+    expect(find.byType(SemanticMessagePart), findsOneWidget);
     expect(find.byType(ExpansionTile), findsNothing);
   });
 
@@ -152,7 +280,7 @@ void main() {
     tester,
   ) async {
     await tester.pumpWidget(
-      _messagePartApp(const <MessagePart>[
+      _messagePartApp(<MessagePart>[
         MessagePart(
           partId: 'status',
           sequence: 0,
@@ -173,7 +301,7 @@ void main() {
     tester,
   ) async {
     await tester.pumpWidget(
-      _messagePartApp(const <MessagePart>[
+      _messagePartApp(<MessagePart>[
         MessagePart(
           partId: 'tool-call',
           sequence: 0,
@@ -181,7 +309,10 @@ void main() {
           content: '',
           toolCallId: 'call-1',
           toolName: 'read_file',
-          attributes: <String, String>{'path': 'README.md'},
+          attributes: <String, String>{},
+          arguments: ToolCallArguments(
+            values: {'path': ToolArgumentValue.string(text: 'README.md')},
+          ),
         ),
       ], nodeGrouper: const NoopMarkdownNodeGrouper()),
     );
@@ -191,6 +322,11 @@ void main() {
     expect(find.text('read_file'), findsOneWidget);
     await tester.tap(find.text('read_file'));
     await tester.pumpAndSettle();
+    final parameters = tester.widget<ToolInlineDetailSurface>(
+      find.byType(ToolInlineDetailSurface),
+    );
+    await tester.tap(find.text(parameters.title));
+    await tester.pumpAndSettle();
     expect(find.textContaining('path: README.md'), findsOneWidget);
   });
 
@@ -198,7 +334,7 @@ void main() {
     tester,
   ) async {
     await tester.pumpWidget(
-      _messagePartApp(const <MessagePart>[
+      _messagePartApp(<MessagePart>[
         MessagePart(
           partId: 'tool-result-error',
           sequence: 0,
@@ -241,21 +377,21 @@ void main() {
     'renders an interrupted tool call through the partial XML renderer',
     (tester) async {
       await tester.pumpWidget(
-        _messagePartApp(
-          const <MessagePart>[
-            MessagePart(
-              partId: 'interrupted-tool',
-              sequence: 0,
-              kind: MessagePartKind.toolCall,
-              content: '<tool name="read_file"><param name="path">README.md',
-              toolCallId: 'call-1',
-              toolName: 'read_file',
-              attributes: <String, String>{'path': 'README.md'},
+        _messagePartApp(<MessagePart>[
+          MessagePart(
+            partId: 'interrupted-tool',
+            sequence: 0,
+            kind: MessagePartKind.toolCall,
+            incomplete: true,
+            content: '<tool name="read_file"><param name="path">README.md',
+            toolCallId: 'call-1',
+            toolName: 'read_file',
+            attributes: <String, String>{},
+            arguments: ToolCallArguments(
+              values: {'path': ToolArgumentValue.string(text: 'README.md')},
             ),
-          ],
-          nodeGrouper: const NoopMarkdownNodeGrouper(),
-          splitMarkdownContent: _splitInterruptedToolContent,
-        ),
+          ),
+        ], nodeGrouper: const NoopMarkdownNodeGrouper()),
       );
       await tester.pumpAndSettle();
 
@@ -309,7 +445,7 @@ void main() {
   ) async {
     await tester.pumpWidget(
       _messagePartApp(
-        const <MessagePart>[
+        <MessagePart>[
           MessagePart(
             partId: 'thinking-1',
             sequence: 0,
@@ -323,6 +459,7 @@ void main() {
             partId: 'tool-call-1',
             sequence: 1,
             kind: MessagePartKind.toolCall,
+            arguments: const ToolCallArguments(values: {}),
             content: '',
             toolCallId: 'call-1',
             toolName: 'daily_life:get_current_time',
@@ -366,7 +503,7 @@ void main() {
   ) async {
     await tester.pumpWidget(
       _messagePartApp(
-        const <MessagePart>[
+        <MessagePart>[
           MessagePart(
             partId: 'thinking-1',
             sequence: 0,
@@ -380,6 +517,7 @@ void main() {
             partId: 'tool-call-1',
             sequence: 1,
             kind: MessagePartKind.toolCall,
+            arguments: const ToolCallArguments(values: {}),
             content: '',
             toolCallId: 'call-1',
             toolName: 'read_file',
@@ -419,6 +557,7 @@ void main() {
             partId: 'tool-call-2',
             sequence: 5,
             kind: MessagePartKind.toolCall,
+            arguments: const ToolCallArguments(values: {}),
             content: '',
             toolCallId: 'call-2',
             toolName: 'grep_code',
@@ -491,6 +630,7 @@ void main() {
               partId: 'call-1',
               sequence: 1,
               kind: MessagePartKind.toolCall,
+              arguments: const ToolCallArguments(values: {}),
               content: '',
               toolCallId: 'call-1',
               toolName: 'daily_life:get_current_time',
@@ -515,6 +655,7 @@ void main() {
 Widget _messagePartApp(
   List<MessagePart> parts, {
   Locale? locale,
+  Stream<Object>? contentStream,
   required MarkdownNodeGrouper nodeGrouper,
   Future<List<MarkdownStreamEvent>> Function(String) splitMarkdownContent =
       _splitMarkdownContent,
@@ -526,7 +667,7 @@ Widget _messagePartApp(
     home: Scaffold(
       body: StreamingStructuredMessageRenderer(
         parts: parts,
-        contentStream: null,
+        contentStream: contentStream,
         textColor: Colors.black,
         backgroundColor: Colors.white,
         showThinkingProcess: true,
@@ -541,39 +682,6 @@ Widget _messagePartApp(
 /// Produces a complete plain Markdown event sequence for renderer tests.
 Future<List<MarkdownStreamEvent>> _splitMarkdownContent(String content) =>
     splitMarkdownEventFixture(content);
-
-/// Supplies Core's unfinished XML metadata while asserting that serialization retained the source.
-Future<List<MarkdownStreamEvent>> _splitInterruptedToolContent(
-  String content,
-) async {
-  expect(content, '<tool name="read_file"><param name="path">README.md');
-  return [
-    for (final type in [
-      'markdownBlockStart',
-      'markdownBlockChunk',
-      'markdownBlockEnd',
-    ])
-      MarkdownStreamEvent(
-        chatId: 'test',
-        eventType: type,
-        value: type == 'markdownBlockChunk' ? content : null,
-        id: null,
-        blockId: 1,
-        inlineId: null,
-        parentBlockId: null,
-        nodeType: 'XmlBlock',
-        headerLevel: null,
-        xml: const MarkdownXmlStreamEvent(
-          tagName: 'tool',
-          attributes: {'name': 'read_file'},
-          bodyChunk: null,
-          children: [],
-          isClosed: false,
-        ),
-      ),
-    _markdownEvent('completed'),
-  ];
-}
 
 /// Creates a generated Markdown stream event for renderer tests.
 MarkdownStreamEvent _markdownEvent(String type, {String? value, int? blockId}) {
@@ -590,3 +698,9 @@ MarkdownStreamEvent _markdownEvent(String type, {String? value, int? blockId}) {
     xml: null,
   );
 }
+
+/// Creates the semantic payload envelope sent by the existing Core transport.
+MarkdownStreamEvent _semanticEvent(String type, Object data) => _markdownEvent(
+  'messageEvent',
+  value: jsonEncode({'type': type, 'data': data}),
+);

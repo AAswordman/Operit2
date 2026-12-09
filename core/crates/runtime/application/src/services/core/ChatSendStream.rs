@@ -60,10 +60,7 @@ impl ChatOutputObserver for ChatSendObservation {
     fn snapshot(&self, messageTimestamp: i64, parts: &[MessagePart]) {
         if self.detached.load(Ordering::Acquire) { return; }
         let size = parts.iter().fold(256usize, |size, part| {
-            let attributes = part.attributes.iter().fold(0usize, |bytes, (key, value)| bytes.saturating_add(128).saturating_add(key.len()).saturating_add(value.len()));
-            size.saturating_add(256).saturating_add(part.partId.len()).saturating_add(part.content.len())
-                .saturating_add(part.toolCallId.as_ref().map_or(0, String::len))
-                .saturating_add(part.toolName.as_ref().map_or(0, String::len)).saturating_add(attributes)
+            size.saturating_add(serde_json::to_vec(part).expect("message part serializes").len())
         });
         // Bound memory before copying user-controlled model output into the observation mailbox.
         if size > MAX_CHAT_SNAPSHOT_BYTES { self.failed("Chat semantic observation exceeded its 8 MiB snapshot limit".to_string()); return; }
@@ -77,6 +74,8 @@ impl ChatOutputObserver for ChatSendObservation {
                 MessagePartKind::Status => ChatMessagePartKind::Status,
             },
             content: part.content.clone(), toolCallId: JsNullable::from_option(part.toolCallId.clone()), toolName: JsNullable::from_option(part.toolName.clone()), attributes: part.attributes.clone(),
+            arguments: part.arguments.clone(),
+            providerData: part.providerData.clone(), incomplete: part.incomplete,
         }).collect::<Vec<_>>();
         self.state.send_modify(|state| {
             if state.closed || state.error.is_some() { return; }

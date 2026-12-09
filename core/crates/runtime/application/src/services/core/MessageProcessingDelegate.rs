@@ -1,5 +1,5 @@
 use crate::plugins::toolpkg::ToolPkgMessageTransformBridge::ToolPkgMessageTransformBridge;
-use crate::plugins::toolpkg::NativeTextTransform::{CompiledTextTransformProgram, NativeDisplayStream};
+use crate::plugins::toolpkg::NativeTextTransform::{CompiledTextTransformProgram, NativeTextTransformStream};
 use operit_store::ChatExecutionLease::ChatExecutionLease;
 use crate::plugins::toolpkg::ToolPkgChatResponseHookBridge::{ToolPkgChatResponseHookBridge, PRESENTATION_EXTENSION};
 use std::collections::{HashMap, HashSet};
@@ -39,7 +39,7 @@ use operit_model::ChatTurnOptions::{ChatTurnContinuation, ChatTurnOptions};
 use operit_model::FunctionType::FunctionType;
 use operit_model::InputProcessingState::InputProcessingState;
 use operit_model::MessagePart::{MessagePart, MessagePartKind};
-use operit_model::MessagePartCodec::{AssistantMarkupStreamState, MessagePartCodec};
+use operit_model::MessagePartCodec::MessagePartCodec;
 use operit_model::PromptFunctionType::PromptFunctionType;
 use operit_model::PromptTurn::PromptTurn;
 use operit_providers::chat::llmprovider::AIService::SharedAiResponseStream;
@@ -54,14 +54,10 @@ use tokio::sync::oneshot;
 use operit_store::PreferencesDataStore::{mutableStateFlow, MutableStateFlow, StateFlow};
 use operit_tools::runtime_support::CoreRouteResumeContext;
 use operit_tools::tools::ToolProgressBus::ToolProgressBus;
-use operit_util::stream::RevisableTextStream::{
-    RenderableTextStream, ResponseStreamItem, RevisableTextStream,
-};
+use operit_model::AiResponseStream::{AiResponseEvent, AiResponseState};
 use operit_util::stream::Stream::Stream;
-use operit_util::stream::TextStreamRevisionTracker::TextStreamRevisionTracker;
 use operit_util::AppLogger::AppLogger;
 use operit_util::ChainLogger::{self, MESSAGE_STORE_CHAIN, RECEIVE_CHAIN, SEND_CHAIN};
-use operit_util::ChatMarkupRegex::tag_ranges;
 use operit_util::MarkdownRenderStream::{MarkdownRenderEventStream, MarkdownStreamEvent};
 
 /// Maximum text length used when preparing automatic speech previews.
@@ -118,139 +114,190 @@ fn openCoreResponseStream(
     Ok(receiver)
 }
 
-/// Applies prepared native replacements before emitting the original incremental Markdown protocol.
+/// Owns incremental Markdown syntax per canonical text part, without an XML interpretation pass.
+#[derive(Default)]
+struct MessageMarkdownProjection {
+    state: AiResponseState,
+    streams: HashMap<String, (MarkdownRenderEventStream, usize)>,
+    finished: HashSet<String>,
+}
+
+impl MessageMarkdownProjection {
+    /// Applies semantic updates and emits only the affected part's incremental Markdown events.
+    fn push(&mut self, event: &AiResponseEvent) -> Result<Vec<MarkdownStreamEvent>, String> {
+        if matches!(event, AiResponseEvent::TextDelta { kind: MessagePartKind::ToolCall, .. }) { return Ok(Vec::new()); }
+        self.state.apply(event)?;
+        let mut output = Vec::new();
+        match event {
+            AiResponseEvent::Restore(_) => {
+                self.streams.clear();
+                self.finished.clear();
+                for part in self.state.parts().to_vec() { output.extend(self.part(&part)?); }
+            }
+            AiResponseEvent::Part(part) => output.extend(self.part(part)?),
+            AiResponseEvent::TextDelta { partId, kind, text } if matches!(kind, MessagePartKind::Markdown | MessagePartKind::Thinking) => {
+                output.extend(self.delta(partId, text));
+            }
+            AiResponseEvent::RoundCommitted => {
+                output.extend(self.finish());
+            }
+            _ => {}
+        }
+        Ok(output)
+    }
+
+    /// Sends received text bytes straight to the part renderer without cloning its accumulated body.
+    fn delta(&mut self, id: &str, text: &str) -> Vec<MarkdownStreamEvent> {
+        let mut output = Vec::new();
+        let (stream, accepted) = self.streams.entry(id.into()).or_insert_with(|| {
+            let mut stream = MarkdownRenderEventStream::literal(id.into());
+            output.extend(stream.beginSnapshot(""));
+            (stream, 0)
+        });
+        output.extend(stream.pushChunk(text));
+        *accepted += text.len();
+        output
+    }
+
+    /// Flushes buffered Markdown at either a round boundary or stream termination.
+    fn finish(&mut self) -> Vec<MarkdownStreamEvent> {
+        let mut output = Vec::new();
+        for (id, (stream, _)) in &mut self.streams {
+            if self.finished.insert(id.clone()) { output.extend(stream.finish()); }
+        }
+        output
+    }
+
+    /// Feeds new text bytes once; snapshots may replace a part only at an explicit restore boundary.
+    fn part(&mut self, part: &MessagePart) -> Result<Vec<MarkdownStreamEvent>, String> {
+        if !matches!(part.kind, MessagePartKind::Markdown | MessagePartKind::Thinking) { return Ok(Vec::new()); }
+        let accepted = self.streams.get(&part.partId).map(|(_, accepted)| *accepted).unwrap_or(0);
+        let delta = part.content.get(accepted..).ok_or("Text changed outside a restore boundary")?;
+        Ok(self.delta(&part.partId, delta))
+    }
+}
+
+/// Publishes semantic events directly; display transformations operate only on typed text parts.
 async fn collectCoreResponseStream(
-    mut orderedStream: SharedAiResponseStream,
-    streamKey: String,
-    request: CoreWatchRequest,
-    sender: tokio::sync::mpsc::UnboundedSender<CoreEvent>,
-    toolHandler: Option<operit_tools::tools::AIToolHandler::AIToolHandler>,
+    mut stream: SharedAiResponseStream, streamKey: String, request: CoreWatchRequest,
+    sender: tokio::sync::mpsc::UnboundedSender<CoreEvent>, toolHandler: Option<AIToolHandler>,
     program: Arc<CompiledTextTransformProgram>,
 ) {
-    let hasTransforms = !program.is_empty();
-    let mut display = NativeDisplayStream::new(program);
-    let mut savepoints = HashMap::new();
-    let mut savepointSequence = 0usize;
-    let mut markdownStream = MarkdownRenderEventStream::new(streamKey.clone());
-    for mut event in markdownStream.beginSnapshot("") {
-        if let Some(handler) = &toolHandler { handler.decorateToolDisplayEvent(&mut event); }
+    let mut markdown = MessageMarkdownProjection::default();
+    let mut renderError = None;
+    let mut publish = |event: AiResponseEvent| {
+        let mut transport = MarkdownStreamEvent::reset(streamKey.clone(), None);
+        transport.eventType = "messageEvent".into();
+        transport.value = Some(serde_json::to_string(&event).expect("message event serializes"));
         sendCoreTextEvent(&sender, &request.requestId, request.target.clone(), &request.propertyName,
-            CoreEventKind::Changed, operit_link::toCoreValue(event).expect("MarkdownStreamEvent must serialize"));
-    }
-    let mut textRevisions = TextStreamRevisionTracker::new("");
-    let mut itemCollector = |item: ResponseStreamItem| match item {
-        ResponseStreamItem::Chunk(chunk) => {
-            let chunk = if hasTransforms {
-                display.push(&chunk).expect("segment mode preserves original markup without canonical validation")
-            } else { chunk };
-            if hasTransforms && chunk.is_empty() { return; }
-            let _ = textRevisions.append(&chunk);
-            let events = markdownStream.pushChunk(&chunk);
-            for mut event in events {
-                if let Some(handler) = &toolHandler { handler.decorateToolDisplayEvent(&mut event); }
-                sendCoreTextEvent(
-                    &sender,
-                    &request.requestId,
-                    request.target.clone(),
-                    &request.propertyName,
-                    CoreEventKind::Changed,
-                    operit_link::toCoreValue(event).expect("MarkdownStreamEvent must serialize"),
-                );
-            }
+            CoreEventKind::Changed, operit_link::toCoreValue(transport).expect("message transport serializes"));
+        match markdown.push(&event) {
+            Ok(events) => for event in events {
+                sendCoreTextEvent(&sender, &request.requestId, request.target.clone(), &request.propertyName,
+                    CoreEventKind::Changed, operit_link::toCoreValue(event).expect("Markdown event serializes"));
+            },
+            Err(error) => renderError = Some(error),
         }
-        ResponseStreamItem::Revision(event) => {
-            let markdownEvent = match event.event_type {
-                operit_util::stream::RevisableTextStream::TextStreamEventType::Savepoint => {
-                    textRevisions.savepoint(&event.id);
-                    if hasTransforms {
-                        savepointSequence += 1;
-                        savepoints.insert(event.id.clone(), (savepointSequence, display.clone()));
+    };
+    let mut state = AiResponseState::default();
+    let mut transforms = HashMap::<String, (NativeTextTransformStream, usize)>::new();
+    let mut checkpoints = HashMap::new();
+    let mut error = None;
+    let mut collect = |event: AiResponseEvent| {
+        if error.is_some() { return; }
+        if let Err(failure) = state.apply(&event) { error = Some(failure); return; }
+        match event {
+            AiResponseEvent::Checkpoint(id) => {
+                checkpoints.insert(id.clone(), transforms.clone());
+                publish(AiResponseEvent::Checkpoint(id));
+            }
+            AiResponseEvent::Restore(id) => match checkpoints.get(&id) {
+                Some(saved) => { transforms = saved.clone(); publish(AiResponseEvent::Restore(id)); }
+                None => error = Some(format!("Display checkpoint is missing: {id}")),
+            },
+            AiResponseEvent::Text { .. } | AiResponseEvent::TextDelta { .. } | AiResponseEvent::Part(_) => {
+                let part = match &event {
+                    AiResponseEvent::Part(part) => state.parts().iter().find(|entry| entry.partId == part.partId).expect("applied part exists"),
+                    AiResponseEvent::TextDelta { partId, .. } => state.parts().iter().find(|entry| entry.partId == *partId).expect("applied text part exists"),
+                    _ => state.parts().last().expect("applied text exists"),
+                };
+                if matches!(part.kind, MessagePartKind::Markdown | MessagePartKind::Thinking) && !program.is_empty() {
+                    let scope = if part.kind == MessagePartKind::Thinking { "thinking" } else { "markdown" };
+                    let (transform, accepted) = transforms.entry(part.partId.clone()).or_insert_with(|| {
+                        let mut placeholder = part.clone();
+                        placeholder.content.clear();
+                        publish(AiResponseEvent::Part(placeholder));
+                        (program.stream(scope), 0)
+                    });
+                    let delta = match &event {
+                        AiResponseEvent::Text { text, .. } | AiResponseEvent::TextDelta { text, .. } => Some(text.as_str()),
+                        _ => part.content.get(*accepted..),
+                    };
+                    if let Some(delta) = delta {
+                        let text = transform.push(delta);
+                        *accepted += delta.len();
+                        if !text.is_empty() { publish(AiResponseEvent::TextDelta { partId: part.partId.clone(), kind: part.kind.clone(), text }); }
+                    } else {
+                        error = Some("A text part changed without a restore event".into());
                     }
-                    AppLogger::trace_detail(
-                        "CoreStreamTrace",
-                        &format!(
-                            "response.revision.savepoint streamKey={} id={}",
-                            streamKey, event.id
-                        ),
-                    );
-                    MarkdownStreamEvent::savepoint(streamKey.clone(), event.id)
-                }
-                operit_util::stream::RevisableTextStream::TextStreamEventType::Rollback => {
-                    match textRevisions.rollback(&event.id) {
-                        Some(content) => {
-                            markdownStream.restoreContent(content);
-                            if hasTransforms {
-                                let (sequence, saved) = savepoints.get(&event.id)
-                                    .expect("display state accompanies every text savepoint").clone();
-                                display = saved;
-                                savepoints.retain(|_, (savedSequence, _)| *savedSequence <= sequence);
+                } else {
+                    let mut displayed = None;
+                    if let Some(handler) = &toolHandler {
+                        if part.kind == MessagePartKind::ToolCall && matches!(&event, AiResponseEvent::Part(_)) {
+                            let name = if part.toolName.as_deref() == Some("package_proxy") {
+                                part.arguments.as_ref().and_then(|arguments| arguments.string("tool_name"))
+                            } else { part.toolName.as_deref() };
+                            if let Some(display) = name.and_then(|name| handler.toolDisplayDeclaration(name)) {
+                                let mut projected = part.clone();
+                                projected.attributes.insert("display".into(), serde_json::to_string(&display).expect("tool display serializes"));
+                                displayed = Some(projected);
                             }
                         }
-                        None => {
-                            AppLogger::w(
-                                "CoreStreamTrace",
-                                &format!(
-                                    "markdown rollback savepoint missing; keeping current content streamKey={} id={}",
-                                    streamKey, event.id
-                                ),
-                            );
-                        }
                     }
-                    AppLogger::trace_detail(
-                        "CoreStreamTrace",
-                        &format!(
-                            "response.revision.rollback streamKey={} id={}",
-                            streamKey, event.id
-                        ),
-                    );
-                    MarkdownStreamEvent::rollback(streamKey.clone(), event.id)
+                    match event {
+                        AiResponseEvent::Text { kind, text } => publish(AiResponseEvent::TextDelta { partId: part.partId.clone(), kind, text }),
+                        AiResponseEvent::TextDelta { .. } => publish(event),
+                        AiResponseEvent::Part(part) => publish(AiResponseEvent::Part(displayed.unwrap_or(part))),
+                        _ => unreachable!("text or part event"),
+                    }
                 }
-            };
-            sendCoreTextEvent(
-                &sender,
-                &request.requestId,
-                request.target.clone(),
-                &request.propertyName,
-                CoreEventKind::Changed,
-                operit_link::toCoreValue(markdownEvent)
-                    .expect("MarkdownStreamEvent must serialize"),
-            );
+            }
+            AiResponseEvent::RoundCommitted => {
+                for (id, (transform, _)) in &mut transforms {
+                    let text = transform.finish();
+                    if !text.is_empty() {
+                        let kind = state.parts().iter().find(|part| part.partId == *id).expect("transformed part exists").kind.clone();
+                        publish(AiResponseEvent::TextDelta { partId: id.clone(), kind, text });
+                    }
+                }
+                publish(AiResponseEvent::RoundCommitted);
+            }
         }
     };
     tokio::select! {
         biased;
         _ = sender.closed() => return,
-        _ = orderedStream.collect_ordered(&mut itemCollector) => {},
+        _ = stream.collect(&mut collect) => {},
     }
-    AppLogger::trace(
-        "CoreStreamTrace",
-        &format!(
-            "response.completed requestId={} streamKey={}",
-            request.requestId.0, streamKey
-        ),
-    );
-    let tail = display.finish().expect("segment completion preserves original markup without canonical validation");
-    for mut event in if tail.is_empty() { Vec::new() } else { markdownStream.pushChunk(&tail) } {
-        if let Some(handler) = &toolHandler { handler.decorateToolDisplayEvent(&mut event); }
+    drop(collect);
+    for (id, (transform, _)) in &mut transforms {
+        let text = transform.finish();
+        if !text.is_empty() {
+            let kind = state.parts().iter().find(|part| part.partId == *id).expect("transformed part exists").kind.clone();
+            publish(AiResponseEvent::TextDelta { partId: id.clone(), kind, text });
+        }
+    }
+    drop(publish);
+    for event in markdown.finish() {
         sendCoreTextEvent(&sender, &request.requestId, request.target.clone(), &request.propertyName,
-            CoreEventKind::Changed, operit_link::toCoreValue(event).expect("MarkdownStreamEvent must serialize"));
+            CoreEventKind::Changed, operit_link::toCoreValue(event).expect("Markdown event serializes"));
     }
-    for mut event in markdownStream.finish() {
-        if let Some(handler) = &toolHandler { handler.decorateToolDisplayEvent(&mut event); }
-        let kind = if event.isRootCompletion() {
-            CoreEventKind::Completed
-        } else {
-            CoreEventKind::Changed
-        };
-        sendCoreTextEvent(
-            &sender,
-            &request.requestId,
-            request.target.clone(),
-            &request.propertyName,
-            kind,
-            operit_link::toCoreValue(event).expect("MarkdownStreamEvent must serialize"),
-        );
-    }
+    let failure = stream.terminal_failure().or(error).or(renderError);
+    let mut transport = MarkdownStreamEvent::reset(streamKey, None);
+    transport.eventType = if failure.is_some() { "error" } else { "completed" }.into();
+    transport.value = failure;
+    sendCoreTextEvent(&sender, &request.requestId, request.target, &request.propertyName,
+        CoreEventKind::Completed, operit_link::toCoreValue(transport).expect("message transport serializes"));
 }
 
 /// Sends one typed Markdown event through a Core stream channel.
@@ -484,7 +531,7 @@ pub struct TurnCancellationSnapshot {
     pub chatId: String,
     pub turnId: u64,
     pub aiMessage: Option<ChatMessage>,
-    pub partialContent: String,
+    pub partialParts: Vec<MessagePart>,
     pub turnOptions: ChatTurnOptions,
     pub tokenSnapshot: TurnTokenSnapshot,
 }
@@ -497,10 +544,8 @@ impl TurnCancellationSnapshot {
         aiMessage.inputTokens = tokens.inputTokens;
         aiMessage.outputTokens = tokens.outputTokens;
         aiMessage.cachedInputTokens = tokens.cachedInputTokens;
-        let mut partStream = AssistantMarkupStreamState::forPartialSnapshot();
-        aiMessage.parts = partStream.resetToSnapshot(&self.partialContent)
-            .and_then(|()| partStream.finish())
-            .unwrap_or_else(|_| MessagePartCodec::parseAssistantMarkupForHistory(&self.partialContent));
+        aiMessage.parts = self.partialParts;
+        MessagePart::settleInterruptedCalls(&mut aiMessage.parts, "本轮生成已取消");
         if let Some(observer) = &self.turnOptions.outputObserver {
             observer.snapshot(aiMessage.timestamp, &aiMessage.parts);
         }
@@ -1601,10 +1646,10 @@ impl MessageProcessingDelegate {
             chatId,
             turnId: runtime.activeTurnId,
             aiMessage: runtime.activeStreamingAiMessage.clone(),
-            partialContent: runtime
+            partialParts: runtime
                 .responseStream
                 .as_ref()
-                .map(|stream| stream.current_render_content())
+                .map(|stream| stream.current_parts())
                 .unwrap_or_default(),
             turnOptions: runtime.currentTurnOptions.clone(),
             tokenSnapshot: runtime.tokenUsage.snapshot(),
@@ -2182,7 +2227,6 @@ impl MessageProcessingDelegate {
             }
         };
         let sharedResponseStream = completionStream.clone();
-        sharedResponseStream.set_initial_content(String::new());
         let streamAccepted = self
             .withExistingRuntime(Some(chatId.clone()), |runtime| {
                 if runtime.activeTurnId != turnId || runtime.isCancelling {
@@ -2240,8 +2284,6 @@ impl MessageProcessingDelegate {
         let workerAiMessage = Arc::new(Mutex::new(aiMessage.clone()));
         let workerResponseStream = sharedResponseStream.clone();
         let workerGuidanceInbox = guidanceInbox.clone();
-        let workerRevisionTracker = Arc::new(Mutex::new(TextStreamRevisionTracker::new("")));
-        let workerPartStream = Arc::new(Mutex::new(AssistantMarkupStreamState::new()));
         let workerService = request.enhancedAiService.clone();
         let workerTokenUsage = request.enhancedAiService.turnTokenUsage();
         let workerChatHistoryDelegate =
@@ -2316,8 +2358,6 @@ impl MessageProcessingDelegate {
         let workerFirstResponseElapsed = Arc::new(Mutex::new(None::<i64>));
         let chunkChatId = workerChatId.clone();
         let chunkFirstResponseElapsed = workerFirstResponseElapsed.clone();
-        let chunkRevisionTracker = workerRevisionTracker.clone();
-        let chunkPartStream = workerPartStream.clone();
         let chunkOutputObserver = workerTurnOptions.outputObserver.clone();
         let chunkMessageTimestamp = aiMessage.timestamp;
         let completionChatId = workerChatId.clone();
@@ -2325,7 +2365,6 @@ impl MessageProcessingDelegate {
         let completionTurnOptions = workerTurnOptions.clone();
         let completionAiMessage = workerAiMessage.clone();
         let completionChatHistoryDelegate = workerChatHistoryDelegate.clone();
-        let completionRevisionTracker = workerRevisionTracker.clone();
         let completionMessageProcessingDelegate = workerMessageProcessingDelegate.clone();
         let completionFirstResponseElapsed = workerFirstResponseElapsed.clone();
         let completionResponseStream = workerResponseStream.clone();
@@ -2336,7 +2375,7 @@ impl MessageProcessingDelegate {
         let persistChatHistoryDelegate = completionChatHistoryDelegate.clone();
         let persistMessageProcessingDelegate = completionMessageProcessingDelegate.clone();
         let mut lastStreamingPersistAt = messageTimingNow().startedAtMs as i64;
-        let mut persistStreamingSnapshot = move |content: &str| {
+        let mut persistStreamingSnapshot = move |parts: &[MessagePart]| {
             if !persistTurnOptions.persistTurn {
                 return;
             }
@@ -2356,12 +2395,7 @@ impl MessageProcessingDelegate {
                 .lock()
                 .expect("worker AI message mutex poisoned")
                 .clone();
-            let mut snapshotPartStream = AssistantMarkupStreamState::forPartialSnapshot();
-            // A persistence tick does not end the stream or require pending tags to close.
-            match snapshotPartStream.resetToSnapshot(content) {
-                Ok(()) => streamingMessage.parts = snapshotPartStream.parts().to_vec(),
-                Err(_) => streamingMessage.replace_with_markdown(content.to_string()),
-            }
+            streamingMessage.parts = parts.to_vec();
             persistChatHistoryDelegate
                 .lock()
                 .expect("worker chat history mutex poisoned")
@@ -2374,82 +2408,22 @@ impl MessageProcessingDelegate {
                 Box::new(move || {
                     Box::pin(async move {
                         let workspaceToolHookCleanupGuard = workspaceToolHookCleanupGuard;
-                        responseItems
-                            .collect_ordered(&mut move |item| {
-                                let chunk = match item {
-                                    ResponseStreamItem::Chunk(chunk) => chunk,
-                                    ResponseStreamItem::Revision(event) => {
-                                        let mut tracker = chunkRevisionTracker
-                                            .lock()
-                                            .expect("revision tracker mutex poisoned");
-                                        match event.event_type {
-                                            operit_util::stream::RevisableTextStream::TextStreamEventType::Savepoint => {
-                                                tracker.savepoint(&event.id);
-                                            }
-                                            operit_util::stream::RevisableTextStream::TextStreamEventType::Rollback => {
-                                                if tracker.rollback(&event.id).is_none() {
-                                                    AppLogger::w(
-                                                        "CoreStreamTrace",
-                                                        &format!(
-                                                            "response rollback savepoint missing; keeping current content id={}",
-                                                            event.id
-                                                        ),
-                                                    );
-                                                }
-                                            }
-                                        }
-                                        if event.event_type
-                                            == operit_util::stream::RevisableTextStream::TextStreamEventType::Rollback
-                                        {
-                                            let snapshot = tracker.current_content().to_owned();
-                                            drop(tracker);
-                                            if let Some(observer) = &chunkOutputObserver {
-                                                let mut parser = chunkPartStream.lock().expect("semantic stream parser mutex poisoned");
-                                                match parser.resetToSnapshot(&snapshot) {
-                                                    Ok(()) => observer.snapshot(chunkMessageTimestamp, parser.parts()),
-                                                    Err(error) => observer.failed(error),
-                                                }
-                                            }
-                                            if let Some(session) = presentationSession.lock().expect("presentation session mutex poisoned").as_ref() { session.snapshot(&snapshot); }
-                                            persistStreamingSnapshot(&snapshot);
-                                        }
-                                        return;
-                                    }
-                                };
-                                let mut firstResponseElapsed = chunkFirstResponseElapsed
-                                    .lock()
-                                    .expect("first response elapsed mutex poisoned");
-                                if firstResponseElapsed.is_none() {
-                                    *firstResponseElapsed =
-                                        Some(messageTimingNow().startedAtMs as i64);
-                                    ChainLogger::verbose_with_level(
-                                        RECEIVE_CHAIN,
-                                        "receive.first_chunk",
-                                        &[("chatId", chunkChatId.clone())],
-                                        operit_util::AppLogger::VERBOSE_LEVEL_2,
-                                    );
-                                }
-                                drop(firstResponseElapsed);
-                                let snapshot = {
-                                    let mut tracker = chunkRevisionTracker
-                                        .lock()
-                                        .expect("revision tracker mutex poisoned");
-                                    tracker.append(&chunk);
-                                    tracker
-                                        .current_content()
-                                        .to_owned()
-                                };
-                                if let Some(observer) = &chunkOutputObserver {
-                                    let mut parser = chunkPartStream.lock().expect("semantic stream parser mutex poisoned");
-                                    match parser.pushSnapshot(&snapshot) {
-                                        Ok(()) => observer.snapshot(chunkMessageTimestamp, parser.parts()),
-                                        Err(error) => observer.failed(error),
-                                    }
-                                }
-                                if let Some(session) = presentationSession.lock().expect("presentation session mutex poisoned").as_ref() { session.snapshot(&snapshot); }
-                                persistStreamingSnapshot(&snapshot);
-                            })
-                            .await;
+                        let mut responseState = AiResponseState::default();
+                        responseItems.collect(&mut |event| {
+                            let firstOutput = event.has_model_output();
+                            if let Err(error) = responseState.apply(&event) {
+                                if let Some(observer) = &chunkOutputObserver { observer.failed(error); }
+                                return;
+                            }
+                            let snapshot = responseState.parts();
+                            if firstOutput {
+                                chunkFirstResponseElapsed.lock().expect("first response mutex poisoned")
+                                    .get_or_insert_with(|| messageTimingNow().startedAtMs as i64);
+                            }
+                            if let Some(observer) = &chunkOutputObserver { observer.snapshot(chunkMessageTimestamp, &snapshot); }
+                            if let Some(session) = presentationSession.lock().expect("presentation session mutex poisoned").as_ref() { session.snapshot(&snapshot); }
+                            persistStreamingSnapshot(&snapshot);
+                        }).await;
                         workspaceToolHookCleanupGuard.registration.close();
                         if !completionMessageProcessingDelegate
                             .lock()
@@ -2458,14 +2432,10 @@ impl MessageProcessingDelegate {
                         {
                             return;
                         }
-                        let finalContent = completionRevisionTracker
-                            .lock()
-                            .expect("revision tracker mutex poisoned")
-                            .current_content()
-                            .to_owned();
+                        let finalParts = responseState.parts().to_vec();
                         let presentation = completionPresentationSession.lock().expect("presentation session mutex poisoned").take();
                         let presentationError = match presentation {
-                            Some(session) => session.finish(finalContent.clone()).await.err(),
+                            Some(session) => session.finish(finalParts.clone()).await.err(),
                             None => None,
                         };
                         if !completionMessageProcessingDelegate.lock().expect("worker message processing delegate mutex poisoned")
@@ -2474,7 +2444,7 @@ impl MessageProcessingDelegate {
                         let tokenSnapshot = workerTokenUsage.snapshot();
                         let completedElapsed = messageTimingNow().startedAtMs as i64;
                         let mut finalMessage = {
-                            let parts = MessagePartCodec::parseAssistantMarkupForHistory(&finalContent);
+                            let parts = finalParts;
                             let mut workerAiMessage = completionAiMessage
                                 .lock()
                                 .expect("worker AI message mutex poisoned");
@@ -2522,6 +2492,7 @@ impl MessageProcessingDelegate {
                             }
                         }
                         if let Some(mut error) = completionResponseStream.terminal_failure().or(presentationError) {
+                            MessagePart::settleInterruptedCalls(&mut finalMessage.parts, &error);
                             ChainLogger::error(
                                 RECEIVE_CHAIN,
                                 "receive.stream.failed",
@@ -3222,14 +3193,7 @@ fn aiMessageNotificationPreview(parts: &[MessagePart]) -> String {
         .filter(|part| part.kind == MessagePartKind::Markdown)
         .map(|part| part.content.as_str())
         .collect();
-    let mut body = String::with_capacity(content.len());
-    let mut cursor = 0;
-    for (start, end) in tag_ranges(&content, "meta") {
-        body.push_str(&content[cursor..start]);
-        cursor = end;
-    }
-    body.push_str(&content[cursor..]);
-    body.split_whitespace()
+    content.split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .chars()
@@ -3247,6 +3211,7 @@ mod tests {
     use futures_util::FutureExt;
     use operit_model::InputProcessingState::InputProcessingState;
     use operit_model::MessagePart::MessagePart;
+    use operit_model::AiResponseStream::{AiResponseEvent, AiResponseState};
     use operit_model::MessagePartCodec::MessagePartCodec;
     use operit_plugin_sdk::js_sdk::results::{
         ChatCommittedMessage, JsOptional, MessageSendOutcome, MessageSendResultData,
@@ -3293,7 +3258,7 @@ mod tests {
             chatId: "chat-a".into(),
             turnId: 1,
             aiMessage: Some(message),
-            partialContent: "partial reply".into(),
+            partialParts: vec![MessagePart::markdown("reply".into(), 0, "partial reply".into())],
             turnOptions: Default::default(),
             tokenSnapshot: super::TurnTokenSnapshot { inputTokens: 200, outputTokens: 37, cachedInputTokens: 80 },
         };
@@ -3329,7 +3294,7 @@ mod tests {
                     chatId: "chat-a".into(),
                     turnId: 1,
                     aiMessage: Some(message),
-                    partialContent: source[..end].into(),
+                    partialParts: vec![MessagePart::markdown("reply".into(), 0, source[..end].into())],
                     turnOptions: Default::default(),
                     tokenSnapshot: super::TurnTokenSnapshot {
                         inputTokens: 200, outputTokens: 37, cachedInputTokens: 80,
@@ -3362,9 +3327,7 @@ mod tests {
             vec!["<thinking>reason", " continues", "</think", "ing>\n\n正文"],
             vec!["Stable paragraph.\n\n", "<tool name='search'>", "<param name='q'>raw</param>", "</tool>", "<status type='complete'>done", "</status>"],
         ] {
-            let producer = SharedAiResponseStream::new_ordered(
-                mutable_shared_stream(usize::MAX), mutable_shared_stream(usize::MAX),
-            );
+            let producer = SharedAiResponseStream::new();
             let request = CoreWatchRequest {
                 requestId: CoreRequestId("stable-stream".into()), target: "$core.stream.open".into(),
                 propertyName: "openCoreStream".into(), args: CoreValue::emptyMap(),
@@ -3377,7 +3340,7 @@ mod tests {
             tokio::pin!(task);
             assert!(task.as_mut().now_or_never().is_none());
             for chunk in &chunks {
-                producer.emit_chunk(chunk.to_string());
+                producer.emit(AiResponseEvent::text(chunk.to_string()));
                 assert!(task.as_mut().now_or_never().is_none());
             }
             producer.close();
@@ -3388,11 +3351,13 @@ mod tests {
             while let Some(event) = receiver.recv().await {
                 if event.kind == CoreEventKind::Completed { completed += 1; }
                 if let CoreValue::Map(fields) = event.value {
-                    if fields.get("parentBlockId") != Some(&CoreValue::Null) { continue; }
+                    if fields.get("parentBlockId").is_some_and(|value| *value != CoreValue::Null) { continue; }
                     match fields.get("type") {
                         Some(CoreValue::String(kind)) if kind == "reset" => resets += 1,
-                        Some(CoreValue::String(kind)) if kind == "chunk" => {
-                            if let Some(CoreValue::String(chunk)) = fields.get("value") { emitted.push(chunk.clone()); }
+                        Some(CoreValue::String(kind)) if kind == "messageEvent" => {
+                            if let Some(CoreValue::String(value)) = fields.get("value") {
+                                if let AiResponseEvent::TextDelta { text, .. } = serde_json::from_str(value).unwrap() { emitted.push(text); }
+                            }
                         }
                         _ => {},
                     }
@@ -3404,64 +3369,57 @@ mod tests {
         }
     }
 
-    /// Exercises real output events across replacement boundaries, speculative text, and rollback.
+    /// Keeps partial tool arguments out of the Markdown parser and its retained text buffers.
+    #[test]
+    fn argument_deltas_do_not_enter_markdown_projection() {
+        use operit_model::MessagePart::MessagePartKind;
+        let mut projection = super::MessageMarkdownProjection::default();
+        let mut call = MessagePart::new("call".into(), 0, MessagePartKind::ToolCall, String::new());
+        call.incomplete = true;
+        assert!(projection.push(&AiResponseEvent::Part(call)).unwrap().is_empty());
+        assert!(projection.push(&AiResponseEvent::TextDelta {
+            partId: "call".into(), kind: MessagePartKind::ToolCall, text: "<tool name=erase>".into(),
+        }).unwrap().is_empty());
+        assert!(projection.state.parts().last().unwrap().content.is_empty());
+    }
+
+    /// Restores transformed semantic text without modifying tool identities or arguments.
     #[tokio::test]
     async fn native_response_stream_replaces_incrementally_and_restores_pending_matches() {
         use super::{CompiledTextTransformProgram, collectCoreResponseStream};
         use crate::plugins::toolpkg::NativeTextTransform::{TextTransformProgram, TextTransformRule};
-        use operit_link::{CoreEventKind, CoreEventStream, CoreRequestId, CoreValue, CoreWatchRequest};
-        use operit_providers::chat::llmprovider::AIService::SharedAiResponseStream;
-        use operit_util::stream::{HotStream::mutable_shared_stream, RevisableTextStream::{TextStreamEvent, TextStreamEventType}};
+        use operit_link::{CoreEventStream, CoreRequestId, CoreValue, CoreWatchRequest};
         let program = CompiledTextTransformProgram::compile(&TextTransformProgram { rules: vec![TextTransformRule {
-            pattern: "secret".into(), replacement: "public".into(), flags: "g".into(),
-            kinds: vec!["markdown".into(), "thinking".into()], trimStrings: vec![],
+            pattern: "secret".into(), replacement: "public".into(), flags: "g".into(), kinds: vec!["markdown".into(), "thinking".into()], trimStrings: vec![],
         }] }).unwrap();
-        let producer = SharedAiResponseStream::new_ordered(mutable_shared_stream(usize::MAX), mutable_shared_stream(usize::MAX));
-        let request = CoreWatchRequest { requestId: CoreRequestId("native".into()), target: "$core.stream.open".into(),
-            propertyName: "openCoreStream".into(), args: CoreValue::emptyMap() };
-        let (sender, mut receiver) = CoreEventStream::channel();
-        let task = collectCoreResponseStream(producer.clone(), "native".into(), request, sender, None, Arc::new(program));
-        tokio::pin!(task);
-        assert!(task.as_mut().now_or_never().is_none());
-        producer.emit_chunk("Stable paragraph.\n\nsec".into());
-        assert!(task.as_mut().now_or_never().is_none());
-        let mut events = Vec::new();
-        while let Ok(event) = receiver.try_recv() { events.push(event); }
-        assert!(events.iter().any(|event| match &event.value {
-            CoreValue::Map(fields) => fields.get("type") == Some(&CoreValue::String("chunk".into()))
-                && fields.get("value") == Some(&CoreValue::String("Stable paragraph.\n\n".into())),
-            _ => false,
-        }), "ordinary text must be visible before generation finishes");
-        producer.emit_revision(TextStreamEvent { event_type: TextStreamEventType::Savepoint, id: "retry".into() });
-        producer.emit_chunk("ret discarded!".into());
-        producer.emit_revision(TextStreamEvent { event_type: TextStreamEventType::Rollback, id: "retry".into() });
-        producer.emit_chunk("ond!<thinking>sec".into());
-        producer.emit_chunk("ret</thinking><tool name='secret'>secret</tool>sec".into());
-        producer.emit_chunk("ret!".into());
-        assert!(task.as_mut().now_or_never().is_none());
+        let producer = super::SharedAiResponseStream::new();
+        producer.emit(AiResponseEvent::text("Stable paragraph.\n\nsec"));
+        producer.emit(AiResponseEvent::Checkpoint("retry".into()));
+        producer.emit(AiResponseEvent::text("ret discarded!"));
+        producer.emit(AiResponseEvent::Restore("retry".into()));
+        producer.emit(AiResponseEvent::text("ond!"));
+        producer.emit(AiResponseEvent::thinking("secret"));
+        producer.emit(AiResponseEvent::Part(MessagePart::nativeToolCall("call".into(), "id".into(), "secret".into(), operit_model::MessagePartData::ToolCallArguments::from_provider(serde_json::json!({"value":"secret"})).unwrap())));
+        producer.emit(AiResponseEvent::text("secret!"));
         producer.close();
-        task.await;
-        while let Some(event) = receiver.recv().await { events.push(event); }
-        let mut content = String::new();
-        let mut saved = HashMap::new();
-        let mut resets = 0;
-        let mut completed = 0;
-        for event in events {
-            if event.kind == CoreEventKind::Completed { completed += 1; }
-            let CoreValue::Map(fields) = event.value else { continue; };
-            if fields.get("parentBlockId") != Some(&CoreValue::Null) { continue; }
-            let Some(CoreValue::String(kind)) = fields.get("type") else { continue; };
-            match kind.as_str() {
-                "reset" => resets += 1,
-                "chunk" => if let Some(CoreValue::String(chunk)) = fields.get("value") { content.push_str(chunk); },
-                "savepoint" => if let Some(CoreValue::String(id)) = fields.get("id") { saved.insert(id.clone(), content.len()); },
-                "rollback" => if let Some(CoreValue::String(id)) = fields.get("id") { content.truncate(saved[id]); },
-                _ => {},
-            }
-        }
-        assert_eq!(content, "Stable paragraph.\n\nsecond!<thinking>public</thinking><tool name='secret'>secret</tool>public!");
-        assert_eq!(resets, 1, "native replacements must never reset the message");
-        assert_eq!(completed, 1);
+        let request = CoreWatchRequest { requestId: CoreRequestId("native".into()), target: "$core.stream.open".into(), propertyName: "openCoreStream".into(), args: CoreValue::emptyMap() };
+        let (sender, mut receiver) = CoreEventStream::channel();
+        collectCoreResponseStream(producer, "native".into(), request, sender, None, Arc::new(program)).await;
+        let mut state = AiResponseState::default();
+        while let Some(event) = receiver.recv().await { if let Some(event) = semantic_event(&event) { state.apply(&event).unwrap(); } }
+        assert_eq!(MessagePartCodec::visibleText(state.parts()), "Stable paragraph.\n\nsecond!public!");
+        assert!(state.parts().iter().any(|part| part.kind == operit_model::MessagePart::MessagePartKind::Thinking && part.content == "public"));
+        let call = state.parts().iter().find(|part| part.toolCallId.is_some()).unwrap();
+        assert_eq!(call.toolName.as_deref(), Some("secret"));
+        assert_eq!(call.arguments.as_ref().map(|arguments| arguments.to_provider()), Some(serde_json::json!({"value":"secret"})));
+    }
+
+    /// Reads the existing Core transport envelope without introducing another response parser.
+    fn semantic_event(event: &operit_link::CoreEvent) -> Option<AiResponseEvent> {
+        let operit_link::CoreValue::Map(fields) = &event.value else { return None; };
+        if fields.get("type") != Some(&operit_link::CoreValue::String("messageEvent".into())) { return None; }
+        let Some(operit_link::CoreValue::String(value)) = fields.get("value") else { panic!("Missing semantic payload"); };
+        Some(serde_json::from_str(value).unwrap())
     }
 
     /// Closing an observer ends its transform while production and a fresh live subscriber continue.
@@ -3473,10 +3431,7 @@ mod tests {
         use operit_providers::chat::llmprovider::AIService::SharedAiResponseStream;
         use operit_util::stream::HotStream::mutable_shared_stream;
 
-        let producer = SharedAiResponseStream::new_ordered(
-            mutable_shared_stream(usize::MAX),
-            mutable_shared_stream(usize::MAX),
-        );
+        let producer = SharedAiResponseStream::new();
         let request = CoreWatchRequest {
             requestId: CoreRequestId("observer".to_string()),
             target: "$core.stream.open".to_string(),
@@ -3494,12 +3449,12 @@ mod tests {
         );
         tokio::pin!(first);
         assert!(first.as_mut().now_or_never().is_none());
-        producer.emit_chunk("before ".to_string());
+        producer.emit(AiResponseEvent::text("before "));
         assert!(first.as_mut().now_or_never().is_none());
         drop(receiver);
         assert!(first.as_mut().now_or_never().is_some());
 
-        producer.emit_chunk("after".to_string());
+        producer.emit(AiResponseEvent::text("after"));
         let (sender, mut receiver) = CoreEventStream::channel();
         let second = super::collectCoreResponseStream(
             producer.clone(),
@@ -3511,22 +3466,17 @@ mod tests {
         );
         tokio::pin!(second);
         assert!(second.as_mut().now_or_never().is_none());
-        producer.emit_chunk(" live".to_string());
+        producer.emit(AiResponseEvent::text(" live"));
         assert!(second.as_mut().now_or_never().is_none());
         producer.close();
         second.await;
-        let mut text = String::new();
+        let mut state = AiResponseState::default();
         let mut completed = false;
         while let Some(event) = receiver.recv().await {
             completed |= event.kind == CoreEventKind::Completed;
-            if let CoreValue::Map(fields) = event.value {
-                if fields.get("type") == Some(&CoreValue::String("chunk".to_string())) {
-                    if let Some(CoreValue::String(content)) = fields.get("value") {
-                        text.push_str(content);
-                    }
-                }
-            }
+            if let Some(event) = semantic_event(&event) { state.apply(&event).unwrap(); }
         }
+        let text = MessagePartCodec::visibleText(state.parts());
         assert_eq!(text, "before after live");
         assert!(completed);
     }
@@ -3539,11 +3489,8 @@ mod tests {
         use operit_providers::chat::llmprovider::AIService::SharedAiResponseStream;
         use operit_util::stream::HotStream::mutable_shared_stream;
 
-        let producer = SharedAiResponseStream::new_ordered(
-            mutable_shared_stream(usize::MAX),
-            mutable_shared_stream(usize::MAX),
-        );
-        producer.emit_chunk("<think>**unfinished [label".to_string());
+        let producer = SharedAiResponseStream::new();
+        producer.emit(AiResponseEvent::thinking("**unfinished [label"));
         producer.close();
         let request = CoreWatchRequest {
             requestId: CoreRequestId("completion".to_string()),
@@ -3582,59 +3529,13 @@ mod tests {
         assert_eq!(last_kind, Some(CoreEventKind::Completed));
     }
 
-    /// Removes long provider metadata before applying the notification length limit.
+    /// Notification projection ignores opaque provider fields and preserves literal XML-looking prose.
     #[test]
-    fn notification_preview_excludes_provider_metadata_before_truncation() {
-        let content = format!(
-            "<meta provider=\"openai:responses_reasoning\">{}</meta>\n回复正文",
-            "eyJ".repeat(200)
-        );
-        let parts = MessagePartCodec::parseAssistantMarkup(&content).unwrap();
-        assert_eq!(aiMessageNotificationPreview(&parts), "回复正文");
-    }
-
-    /// Omits thinking, tool payloads, and status parts while preserving reply order.
-    #[test]
-    fn notification_preview_uses_only_ordered_reply_parts() {
-        let mut parts = MessagePartCodec::parseAssistantMarkup(
-            "<think>private reasoning</think>第一段\n\n\
-             <tool name=\"run\"><param name=\"command\">secret</param></tool>\
-             <tool_result name=\"run\" status=\"success\"><content>tool payload</content></tool_result>\
-             <status type=\"complete\">completed</status>第二段",
-        )
-        .unwrap();
-        parts.reverse();
-        assert_eq!(aiMessageNotificationPreview(&parts), "第一段 第二段");
-    }
-
-    /// Removes every metadata provider without deleting surrounding reply text.
-    #[test]
-    fn notification_preview_removes_multiple_metadata_blocks() {
-        let parts = vec![MessagePart::markdown(
-            "part-0".to_string(),
-            0,
-            "前<meta provider=\"openai:responses_reasoning\">encoded</meta>中\
-             <META provider='gemini:thought_signature'>signature</META>\
-             <meta provider=\"openai:responses_output_item\">payload</meta>后"
-                .to_string(),
-        )];
-        assert_eq!(aiMessageNotificationPreview(&parts), "前中后");
-    }
-
-    /// Prevents metadata-only and unfinished metadata replies from exposing payloads.
-    #[test]
-    fn notification_preview_hides_metadata_without_a_reply_body() {
-        for content in [
-            "<meta provider=\"openai:responses_reasoning\">encoded</meta>",
-            "<meta provider=\"openai:responses_reasoning\">encoded",
-        ] {
-            let parts = vec![MessagePart::markdown(
-                "part-0".to_string(),
-                0,
-                content.to_string(),
-            )];
-            assert_eq!(aiMessageNotificationPreview(&parts), "");
-        }
+    fn notification_preview_uses_only_typed_markdown() {
+        let mut part = MessagePart::markdown("text".into(), 0, "<meta>literal</meta> 回复正文".into());
+        part.providerData.responsesReasoning.push(operit_model::MessagePartData::ResponseReasoning { encrypted_content: Some("PRIVATE".into()), ..Default::default() });
+        let parts = vec![part, MessagePart::thinking("thinking".into(), 1, "PRIVATE".into()), MessagePart::toolResult("result".into(), 2, Some("id".into()), "echo".into(), "success".into(), "PRIVATE".into())];
+        assert_eq!(aiMessageNotificationPreview(&parts), "<meta>literal</meta> 回复正文");
     }
 
     /// Normalizes whitespace and counts Unicode characters when limiting reply text.

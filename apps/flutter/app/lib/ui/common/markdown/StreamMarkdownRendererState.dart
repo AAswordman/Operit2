@@ -251,8 +251,8 @@ class MarkdownEventNodeBuilder {
   final Map<int, int> _pendingBlockBreaks = <int, int>{};
   final Map<int, _ReplayStringStream> _xmlControllers =
       <int, _ReplayStringStream>{};
-  final Map<int, _ReplayObjectStream> _xmlMarkdownControllers =
-      <int, _ReplayObjectStream>{};
+  final Map<int, ReplayMarkdownEventStream> _xmlMarkdownControllers =
+      <int, ReplayMarkdownEventStream>{};
   final Map<int, int> _xmlMarkdownStreamOwners = <int, int>{};
   final Map<String, _MarkdownEventNodeBuilderSnapshot> _savepoints =
       <String, _MarkdownEventNodeBuilderSnapshot>{};
@@ -362,7 +362,7 @@ class MarkdownEventNodeBuilder {
     if (type == MarkdownNodeType.xmlBlock ||
         type == MarkdownNodeType.blockQuote) {
       final controller = _ReplayStringStream();
-      final markdownController = _ReplayObjectStream();
+      final markdownController = ReplayMarkdownEventStream();
       _xmlControllers[blockId] = controller;
       _xmlMarkdownControllers[blockId] = markdownController;
       _xmlMarkdownStreamOwners[blockId] = blockId;
@@ -833,10 +833,11 @@ class _ReplayStringStream {
   }
 }
 
-class _ReplayObjectStream {
-  _ReplayObjectStream();
+/// Replays native Markdown events for expanding or remounting semantic text surfaces.
+class ReplayMarkdownEventStream {
+  ReplayMarkdownEventStream();
 
-  _ReplayObjectStream.fromHistory(Iterable<Object> history) {
+  ReplayMarkdownEventStream.fromHistory(Iterable<Object> history) {
     _history.addAll(history);
   }
 
@@ -847,6 +848,9 @@ class _ReplayObjectStream {
   late final Stream<Object> stream = _buildStream();
 
   List<Object> get history => _history;
+
+  /// Reports whether this part has received its completion boundary.
+  bool get isClosed => _closed;
 
   Stream<Object> _buildStream() {
     return Stream<Object>.multi((controller) {
@@ -1066,7 +1070,7 @@ class _MarkdownEventNodeBuilderSnapshot {
       }
     }
     for (final entry in xmlMarkdownControllerHistories.entries) {
-      final controller = _ReplayObjectStream.fromHistory(entry.value);
+      final controller = ReplayMarkdownEventStream.fromHistory(entry.value);
       builder._xmlMarkdownControllers[entry.key] = controller;
       final streamIndex = xmlMarkdownStreamIndexes[entry.key];
       if (streamIndex != null) {

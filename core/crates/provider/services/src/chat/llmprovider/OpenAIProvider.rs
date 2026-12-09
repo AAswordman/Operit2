@@ -1,3 +1,4 @@
+use operit_model::AiResponseStream::{AiResponseStream, AiResponseEvent};
 use super::ApiKeyProvider::KeyGetter;
 use super::FirstOutputDeadline::FirstOutputDeadline;
 use super::ProviderHttp::KeyAuthentication;
@@ -11,7 +12,7 @@ use uuid::Uuid;
 
 use super::DeepseekProvider::DeepseekResponsesPayloadAdapter;
 use super::OpenAIResponsesProvider::{
-    build_responses_web_search_chunks, strip_responses_protocol_markup,
+    build_responses_web_search_chunks,
     OpenAIResponsesPayloadAdapter,
 };
 use super::StreamingResponseLines::SseDecoder;
@@ -32,7 +33,7 @@ use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
 use operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot;
 use operit_model::ToolPrompt::ToolPrompt;
 use operit_util::stream::RevisableTextStream::{
-    RevisableTextStreamLike, TextStreamEvent, TextStreamEventType,
+     TextStreamEvent, TextStreamEventType,
 };
 use operit_util::AppLogger::AppLogger;
 use operit_util::ChatMarkupRegex::ChatMarkupRegex;
@@ -101,7 +102,7 @@ impl Default for OpenAIProviderState {
 }
 
 pub struct StreamingState {
-    pub chunks: Vec<String>,
+    pub chunks: Vec<AiResponseEvent>,
     pub usage: TokenCounts,
     pub extendedUsage: ExtendedTokenCounts,
     pub chunkCount: i32,
@@ -117,8 +118,8 @@ pub struct StreamingState {
     pub regularContentDeltaCount: usize,
     pub regularContentBytes: usize,
     pub nativeToolCallDeltaCount: usize,
-    pub accumulatedToolCalls: HashMap<i32, Value>,
-    pub toolCallState: ToolCallState,
+    pub accumulatedToolCalls: HashMap<i32, NativeToolCallBuffer>,
+    pub decodingError: Option<String>,
     pub lastProcessedToolIndex: Option<i32>,
     pub responsesWebSearchItems: BTreeMap<i32, Value>,
     pub responsesOutputTextBuffers: HashMap<i32, String>,
@@ -161,10 +162,10 @@ impl StreamEmitter {
     pub fn emit_savepoint(&mut self, id: &str) {
         self.savepoints
             .insert(id.to_string(), self.received_content.len());
-        self.output.emit_revision(TextStreamEvent {
+        self.output.emit(AiResponseEvent::revision(TextStreamEvent {
             event_type: TextStreamEventType::Savepoint,
             id: id.to_string(),
-        });
+        }));
     }
 
     pub fn emit_rollback(&mut self, id: &str) -> bool {
@@ -174,323 +175,22 @@ impl StreamEmitter {
         if self.received_content.len() > savepoint_length {
             self.received_content.truncate(savepoint_length);
         }
-        self.output.emit_revision(TextStreamEvent {
+        self.output.emit(AiResponseEvent::revision(TextStreamEvent {
             event_type: TextStreamEventType::Rollback,
             id: id.to_string(),
-        });
+        }));
         true
     }
 }
 
 #[derive(Default)]
-pub struct ToolCallState {
-    pub emitted: HashMap<i32, bool>,
-    pub nameEmitted: HashMap<i32, bool>,
-    pub parser: HashMap<i32, StreamingJsonXmlConverter>,
-    pub closed: HashMap<i32, bool>,
-    pub fedLength: HashMap<i32, usize>,
-    pub tagNames: HashMap<i32, String>,
-}
-
-impl ToolCallState {
-    pub fn getParser(&mut self, index: i32) -> &mut StreamingJsonXmlConverter {
-        self.parser
-            .entry(index)
-            .or_insert_with(StreamingJsonXmlConverter::new)
-    }
-
-    pub fn getTagName(&mut self, index: i32) -> String {
-        self.tagNames
-            .entry(index)
-            .or_insert_with(ChatMarkupRegex::generate_random_tool_tag_name)
-            .clone()
-    }
-
-    pub fn clear(&mut self) {
-        self.emitted.clear();
-        self.nameEmitted.clear();
-        self.parser.clear();
-        self.closed.clear();
-        self.fedLength.clear();
-        self.tagNames.clear();
-    }
-}
-
-#[derive(Clone)]
-pub enum StreamingJsonXmlEvent {
-    Tag(String),
-    Content(String),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum StreamingJsonXmlState {
-    WAIT_BRACE,
-    WAIT_KEY_QUOTE,
-    READ_KEY,
-    WAIT_COLON,
-    WAIT_VALUE,
-    READ_STRING,
-    READ_PRIMITIVE,
-    ESCAPE,
-    UNICODE_ESCAPE,
-    WAIT_COMMA,
-}
-
-pub struct StreamingJsonXmlConverter {
-    state: StreamingJsonXmlState,
-    buffer: String,
-    unicodeCount: i32,
-    pendingHighSurrogate: Option<u16>,
-    primitiveNestingDepth: i32,
-    primitiveInString: bool,
-    primitiveEscape: bool,
-    keyEscape: bool,
-    readingComplexValue: bool,
-    hasOpenParam: bool,
-}
-
-impl Default for StreamingJsonXmlConverter {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl StreamingJsonXmlConverter {
-    /// Initializes the incremental JSON-to-XML parser for one tool invocation.
-    pub fn new() -> Self {
-        Self {
-            state: StreamingJsonXmlState::WAIT_BRACE,
-            buffer: String::new(),
-            unicodeCount: 0,
-            pendingHighSurrogate: None,
-            primitiveNestingDepth: 0,
-            primitiveInString: false,
-            primitiveEscape: false,
-            keyEscape: false,
-            readingComplexValue: false,
-            hasOpenParam: false,
-        }
-    }
-
-    fn resetPrimitiveTracking(&mut self) {
-        self.primitiveNestingDepth = 0;
-        self.primitiveInString = false;
-        self.primitiveEscape = false;
-        self.readingComplexValue = false;
-    }
-
-    fn emitPrimitiveParam(&mut self, events: &mut Vec<StreamingJsonXmlEvent>) {
-        events.push(StreamingJsonXmlEvent::Content(escapeXml(&self.buffer)));
-        events.push(StreamingJsonXmlEvent::Tag("</param>".to_string()));
-        self.hasOpenParam = false;
-        self.buffer.clear();
-        self.resetPrimitiveTracking();
-    }
-
-    fn canFinalizePrimitiveOnFlush(&self) -> bool {
-        if self.state != StreamingJsonXmlState::READ_PRIMITIVE || self.buffer.is_empty() {
-            return false;
-        }
-        if !self.readingComplexValue {
-            return true;
-        }
-        self.primitiveNestingDepth == 0 && !self.primitiveInString && !self.primitiveEscape
-    }
-
-    /// Reports whether the streaming JSON-to-XML converter has an open parameter tag.
-    pub fn hasUnfinishedParam(&self) -> bool {
-        self.hasOpenParam
-    }
-
-    /// Decodes a BMP escape or joins adjacent UTF-16 surrogate escapes into one scalar.
-    fn decodeUnicodeEscape(&mut self) -> Option<char> {
-        let high = self.pendingHighSurrogate.take();
-        let code = u16::from_str_radix(&self.buffer, 16).ok()?;
-        match (high, code) {
-            (None, 0xD800..=0xDBFF) => {
-                self.pendingHighSurrogate = Some(code);
-                None
-            }
-            (Some(high), 0xDC00..=0xDFFF) => char::from_u32(
-                0x10000 + ((u32::from(high) - 0xD800) << 10) + (u32::from(code) - 0xDC00),
-            ),
-            (None, _) => char::from_u32(u32::from(code)),
-            _ => None,
-        }
-    }
-
-    /// Converts each JSON fragment while retaining incomplete escapes between fragments.
-    pub fn feed(&mut self, chunk: &str) -> Vec<StreamingJsonXmlEvent> {
-        let mut events = Vec::new();
-
-        for c in chunk.chars() {
-            match self.state {
-                StreamingJsonXmlState::WAIT_BRACE => {
-                    if c == '{' {
-                        self.state = StreamingJsonXmlState::WAIT_KEY_QUOTE;
-                    }
-                }
-                StreamingJsonXmlState::WAIT_KEY_QUOTE => {
-                    if c == '"' {
-                        self.state = StreamingJsonXmlState::READ_KEY;
-                        self.keyEscape = false;
-                        self.buffer.clear();
-                    } else if c == '}' {
-                        self.state = StreamingJsonXmlState::WAIT_BRACE;
-                    }
-                }
-                StreamingJsonXmlState::READ_KEY => {
-                    if self.keyEscape {
-                        self.buffer.push(c);
-                        self.keyEscape = false;
-                    } else {
-                        match c {
-                            '\\' => self.keyEscape = true,
-                            '"' => {
-                                events.push(StreamingJsonXmlEvent::Tag(format!(
-                                    "\n  <param name=\"{}\">",
-                                    self.buffer
-                                )));
-                                self.hasOpenParam = true;
-                                self.state = StreamingJsonXmlState::WAIT_COLON;
-                            }
-                            _ => self.buffer.push(c),
-                        }
-                    }
-                }
-                StreamingJsonXmlState::WAIT_COLON => {
-                    if c == ':' {
-                        self.state = StreamingJsonXmlState::WAIT_VALUE;
-                    }
-                }
-                StreamingJsonXmlState::WAIT_VALUE => {
-                    if !c.is_whitespace() {
-                        if c == '"' {
-                            self.state = StreamingJsonXmlState::READ_STRING;
-                        } else {
-                            self.state = StreamingJsonXmlState::READ_PRIMITIVE;
-                            self.buffer.clear();
-                            self.buffer.push(c);
-                            self.readingComplexValue = c == '[' || c == '{';
-                            self.primitiveNestingDepth =
-                                if self.readingComplexValue { 1 } else { 0 };
-                            self.primitiveInString = false;
-                            self.primitiveEscape = false;
-                        }
-                    }
-                }
-                StreamingJsonXmlState::READ_STRING => {
-                    if c != '\\' {
-                        self.pendingHighSurrogate = None;
-                    }
-                    if c == '"' {
-                        self.state = StreamingJsonXmlState::WAIT_COMMA;
-                        events.push(StreamingJsonXmlEvent::Tag("</param>".to_string()));
-                        self.hasOpenParam = false;
-                    } else if c == '\\' {
-                        self.state = StreamingJsonXmlState::ESCAPE;
-                    } else {
-                        events.push(StreamingJsonXmlEvent::Content(escapeXml(&c.to_string())));
-                    }
-                }
-                StreamingJsonXmlState::ESCAPE => {
-                    if c == 'u' {
-                        self.state = StreamingJsonXmlState::UNICODE_ESCAPE;
-                        self.unicodeCount = 0;
-                        self.buffer.clear();
-                    } else {
-                        self.pendingHighSurrogate = None;
-                        let unescaped = match c {
-                            'n' => "\n".to_string(),
-                            'r' => "\r".to_string(),
-                            't' => "\t".to_string(),
-                            'b' => "\u{0008}".to_string(),
-                            'f' => "\u{000c}".to_string(),
-                            '"' => "\"".to_string(),
-                            '\\' => "\\".to_string(),
-                            '/' => "/".to_string(),
-                            _ => c.to_string(),
-                        };
-                        events.push(StreamingJsonXmlEvent::Content(escapeXml(&unescaped)));
-                        self.state = StreamingJsonXmlState::READ_STRING;
-                    }
-                }
-                StreamingJsonXmlState::UNICODE_ESCAPE => {
-                    self.buffer.push(c);
-                    self.unicodeCount += 1;
-                    if self.unicodeCount == 4 {
-                        if let Some(ch) = self.decodeUnicodeEscape() {
-                            events.push(StreamingJsonXmlEvent::Content(escapeXml(
-                                &ch.to_string(),
-                            )));
-                        }
-                        self.state = StreamingJsonXmlState::READ_STRING;
-                    }
-                }
-                StreamingJsonXmlState::READ_PRIMITIVE => {
-                    if self.readingComplexValue {
-                        if self.primitiveInString {
-                            self.buffer.push(c);
-                            if self.primitiveEscape {
-                                self.primitiveEscape = false;
-                            } else if c == '\\' {
-                                self.primitiveEscape = true;
-                            } else if c == '"' {
-                                self.primitiveInString = false;
-                            }
-                        } else {
-                            match c {
-                                '"' => {
-                                    self.primitiveInString = true;
-                                    self.buffer.push(c);
-                                }
-                                '[' | '{' => {
-                                    self.primitiveNestingDepth += 1;
-                                    self.buffer.push(c);
-                                }
-                                ']' | '}' => {
-                                    self.primitiveNestingDepth -= 1;
-                                    self.buffer.push(c);
-                                    if self.primitiveNestingDepth == 0 {
-                                        self.emitPrimitiveParam(&mut events);
-                                        self.state = StreamingJsonXmlState::WAIT_COMMA;
-                                    }
-                                }
-                                _ => self.buffer.push(c),
-                            }
-                        }
-                    } else if c == ',' || c == '}' || c.is_whitespace() {
-                        self.emitPrimitiveParam(&mut events);
-                        if c == ',' {
-                            self.state = StreamingJsonXmlState::WAIT_KEY_QUOTE;
-                        } else if c == '}' {
-                            self.state = StreamingJsonXmlState::WAIT_BRACE;
-                        } else {
-                            self.state = StreamingJsonXmlState::WAIT_COMMA;
-                        }
-                    } else {
-                        self.buffer.push(c);
-                    }
-                }
-                StreamingJsonXmlState::WAIT_COMMA => {
-                    if c == ',' {
-                        self.state = StreamingJsonXmlState::WAIT_KEY_QUOTE;
-                    } else if c == '}' {
-                        self.state = StreamingJsonXmlState::WAIT_BRACE;
-                    }
-                }
-            }
-        }
-        events
-    }
-
-    pub fn flush(&mut self) -> Vec<StreamingJsonXmlEvent> {
-        let mut events = Vec::new();
-        if self.canFinalizePrimitiveOnFlush() {
-            self.emitPrimitiveParam(&mut events);
-        }
-        events
-    }
+/// Owns one native call's growing argument buffer and publication lifecycle.
+pub struct NativeToolCallBuffer {
+    id: String,
+    name: String,
+    arguments: String,
+    published: bool,
+    closed: bool,
 }
 
 impl OpenAIProvider {
@@ -606,7 +306,7 @@ impl OpenAIProvider {
     }
 
     /// Creates provider-specific reasoning continuation metadata for one output item.
-    fn create_responses_reasoning_metadata_tag(&self, item: &Value) -> Option<String> {
+    fn create_responses_reasoning_metadata_tag(&self, item: &Value) -> Result<Option<AiResponseEvent>, AiServiceError> {
         match self.responsesProtocol {
             ResponsesStreamProtocol::OpenAi => {
                 OpenAIResponsesPayloadAdapter::create_reasoning_metadata_tag(item)
@@ -622,9 +322,9 @@ impl OpenAIProvider {
         &self,
         item: &Value,
         buffered_text: &str,
-    ) -> Option<String> {
+    ) -> Result<Option<AiResponseEvent>, AiServiceError> {
         if self.responsesProtocol != ResponsesStreamProtocol::Deepseek {
-            return None;
+            return Ok(None);
         }
         DeepseekResponsesPayloadAdapter::create_streaming_commentary_metadata_tag(
             item,
@@ -890,7 +590,7 @@ impl OpenAIProvider {
             request.preserve_think_in_history || self.preserve_reasoning_content;
         let (messagesArray, _) = self.build_messages_and_count_tokens(
             chat_history,
-            effectiveEnableToolCall,
+            self.enable_tool_call,
             toolsJson.as_deref(),
             preserve_think_in_history,
         )?;
@@ -915,33 +615,11 @@ impl OpenAIProvider {
         Ok(request_object)
     }
 
-    /// Moves assistant thinking markup into the provider reasoning field.
-    fn extract_opencode_reasoning_content(&self, request_object: &mut Value) {
-        let Some(messages) = request_object
-            .get_mut("messages")
-            .and_then(Value::as_array_mut)
-        else {
-            return;
-        };
-        for message in messages {
-            let Some(message_object) = message.as_object_mut() else {
-                continue;
-            };
-            if message_object.get("role").and_then(Value::as_str) != Some("assistant") {
-                continue;
-            }
-            match message_object.remove("content") {
-                Some(Value::String(content)) => {
-                    let (clean_content, reasoning) = ChatUtils::extract_thinking_content(&content);
-                    message_object.insert("reasoning_content".to_string(), json!(reasoning));
-                    message_object.insert("content".to_string(), json!(clean_content));
-                }
-                other => {
-                    message_object.insert("reasoning_content".to_string(), json!(""));
-                    if let Some(content) = other {
-                        message_object.insert("content".to_string(), content);
-                    }
-                }
+    /// Ensures providers requiring a reasoning field receive the already separated value.
+    fn extract_opencode_reasoning_content(&self, request: &mut Value) {
+        if let Some(messages) = request.get_mut("messages").and_then(Value::as_array_mut) {
+            for message in messages {
+                if message["role"] == "assistant" && message.get("reasoning_content").is_none() { message["reasoning_content"] = json!(""); }
             }
         }
     }
@@ -970,11 +648,8 @@ impl OpenAIProvider {
         turn: &PromptTurn,
         preserve_think_in_history: bool,
     ) -> String {
-        if !preserve_think_in_history && turn.kind == PromptTurnKind::ASSISTANT {
-            ChatUtils::remove_thinking_content(&turn.content)
-        } else {
-            turn.content.clone()
-        }
+        let parts: Vec<_> = turn.parts.iter().filter(|part| preserve_think_in_history || part.kind != operit_model::MessagePart::MessagePartKind::Thinking).collect();
+        format!("{}{}", turn.content, serde_json::to_string(&parts).expect("semantic history serializes"))
     }
 
     pub fn build_comparable_history(
@@ -1048,6 +723,11 @@ impl OpenAIProvider {
             preserve_think_in_history,
             use_tool_call,
         );
+        if !self.use_responses_api {
+            if let Some(messages) = messages_array.as_array_mut() {
+                for message in messages { message.as_object_mut().expect("message is an object").remove("operit_provider_data"); }
+            }
+        }
         self.rewrite_message_media_content(&mut messages_array);
         Ok((messages_array, token_count))
     }
@@ -1165,7 +845,7 @@ impl OpenAIProvider {
         if self.use_responses_api {
             text.to_string()
         } else {
-            strip_responses_protocol_markup(text)
+            text.to_string()
         }
     }
 
@@ -1354,7 +1034,7 @@ impl OpenAIProvider {
             regularContentBytes: 0,
             nativeToolCallDeltaCount: 0,
             accumulatedToolCalls: HashMap::new(),
-            toolCallState: ToolCallState::default(),
+            decodingError: None,
             lastProcessedToolIndex: None,
             responsesWebSearchItems: BTreeMap::new(),
             responsesOutputTextBuffers: HashMap::new(),
@@ -1405,9 +1085,10 @@ impl OpenAIProvider {
                     if state.hasModelOutput {
                         first_output.mark_output();
                     }
-                    for chunk in state.chunks[emitted_before..].iter().cloned() {
-                        output.emit_chunk(chunk.clone());
-                        emitter.emit_chunk(&chunk);
+                    if let Some(error) = state.decodingError.take() { return Err(AiServiceError::RequestFailed(error)); }
+                    for event in state.chunks[emitted_before..].iter().cloned() {
+                        if let AiResponseEvent::Text { text, .. } = &event { emitter.emit_chunk(text); }
+                        output.emit(event);
                     }
                     // Keep completion accounting available when this stream is interrupted.
                     self.set_estimated_output_tokens(&emitter.received_content);
@@ -1504,205 +1185,44 @@ impl OpenAIProvider {
         self.processResponseChunk(&json_response, state, on_tool_invocation)
     }
 
-    fn createToolCallAccumulator(index: i32) -> Value {
-        json!({
-            "index": index,
-            "id": "",
-            "type": "function",
-            "function": {
-                "name": "",
-                "arguments": ""
-            }
-        })
-    }
-
-    fn handleJsonEvents(&self, events: Vec<StreamingJsonXmlEvent>, state: &mut StreamingState) {
-        for event in events {
-            match event {
-                StreamingJsonXmlEvent::Tag(text) | StreamingJsonXmlEvent::Content(text) => {
-                    state.chunks.push(text)
-                }
-            }
-        }
-    }
-
-    fn handleToolSwitch(&self, prevIndex: i32, state: &mut StreamingState) {
-        if state.toolCallState.closed.get(&prevIndex).copied() != Some(true)
-            && state.toolCallState.nameEmitted.get(&prevIndex).copied() == Some(true)
-        {
-            self.closeToolCallIfOpen(prevIndex, state);
-        }
-    }
-
+    /// Appends native argument deltas in place and publishes only their new bytes.
     fn processToolCallChunk(
-        &self,
-        index: i32,
-        deltaCall: &Value,
-        state: &mut StreamingState,
-        on_tool_invocation: Option<&Arc<dyn Fn(String) + Send + Sync>>,
+        &self, index: i32, deltaCall: &Value, state: &mut StreamingState,
+        on_tool_invocation: Option<&Arc<dyn Fn(String) + Send + Sync>>, snapshot: bool,
     ) {
-        state
-            .accumulatedToolCalls
-            .entry(index)
-            .or_insert_with(|| Self::createToolCallAccumulator(index));
-
-        if let Some(id) = deltaCall
-            .get("id")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-        {
-            if let Some(accumulated) = state.accumulatedToolCalls.get_mut(&index) {
-                accumulated["id"] = json!(id);
-            }
-        }
-        if let Some(call_type) = deltaCall
-            .get("type")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-        {
-            if let Some(accumulated) = state.accumulatedToolCalls.get_mut(&index) {
-                accumulated["type"] = json!(call_type);
-            }
-        }
-
-        let Some(deltaFunction) = deltaCall.get("function").and_then(Value::as_object) else {
-            return;
-        };
-        let name = deltaFunction
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if !name.is_empty()
-            || deltaFunction
-                .get("arguments")
-                .and_then(Value::as_str)
-                .is_some_and(|arguments| !arguments.is_empty())
-        {
+        let call = state.accumulatedToolCalls.entry(index).or_default();
+        if let Some(id) = deltaCall.get("id").and_then(Value::as_str).filter(|id| !id.is_empty()) { id.clone_into(&mut call.id); }
+        let Some(function) = deltaCall.get("function") else { return; };
+        if let Some(name) = function.get("name").and_then(Value::as_str).filter(|name| !name.is_empty()) {
+            name.clone_into(&mut call.name);
             state.hasModelOutput = true;
         }
-        if !name.is_empty() {
-            if let Some(accumulated) = state.accumulatedToolCalls.get_mut(&index) {
-                accumulated["function"]["name"] = json!(name);
+        let arguments = function.get("arguments").and_then(Value::as_str);
+        let previousLength = call.arguments.len();
+        let replaced = snapshot && arguments.is_some_and(|value| value != call.arguments);
+        if let Some(arguments) = arguments {
+            if replaced { call.arguments.clear(); }
+            if !snapshot || replaced { call.arguments.push_str(arguments); }
+            state.hasModelOutput |= !arguments.is_empty();
+        }
+        if call.name.is_empty() { return; }
+        let partId = format!("native-tool-{index}");
+        if !call.published || replaced {
+            if !call.published {
+                if let Some(callback) = on_tool_invocation { callback(call.name.clone()); }
             }
-            if state.toolCallState.nameEmitted.get(&index).copied() != Some(true) {
-                AppLogger::v_with_level(
-                    PROVIDER_TRANSPORT_LOG_TAG,
-                    &format!(
-                        "provider.stream.tool_call.start providerModel={} index={} tool={} precedingContentDeltas={} precedingContentBytes={}",
-                        self.provider_model(),
-                        index,
-                        name,
-                        state.regularContentDeltaCount,
-                        state.regularContentBytes,
-                    ),
-                    operit_util::AppLogger::VERBOSE_LEVEL_3,
-                );
-                if let Some(callback) = on_tool_invocation {
-                    callback(name.to_string());
-                }
-                let toolTagName = state.toolCallState.getTagName(index);
-                let toolStartTag = if state.toolCallState.emitted.get(&index).copied() != Some(true)
-                {
-                    state.toolCallState.emitted.insert(index, true);
-                    format!("\n<{toolTagName} name=\"{name}\">")
-                } else {
-                    String::new()
-                };
-                if !toolStartTag.is_empty() {
-                    state.chunks.push(toolStartTag);
-                }
-                state.toolCallState.nameEmitted.insert(index, true);
-
-                let canonicalArgs = state
-                    .accumulatedToolCalls
-                    .get(&index)
-                    .and_then(|accumulated| accumulated.get("function"))
-                    .and_then(|function| function.get("arguments"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                if !canonicalArgs.is_empty() {
-                    self.feedParserFromCanonical(index, &canonicalArgs, state);
-                }
-            }
+            let mut part = operit_model::MessagePart::MessagePart::new(partId, 0, operit_model::MessagePart::MessagePartKind::ToolCall, call.arguments.clone());
+            part.toolCallId = Some(call.id.clone());
+            part.toolName = Some(call.name.clone());
+            part.incomplete = true;
+            state.chunks.push(AiResponseEvent::Part(part));
+            call.published = true;
+        } else if !snapshot && call.arguments.len() > previousLength {
+            state.chunks.push(AiResponseEvent::TextDelta {
+                partId, kind: operit_model::MessagePart::MessagePartKind::ToolCall,
+                text: call.arguments[previousLength..].to_owned(),
+            });
         }
-
-        let args = deltaFunction
-            .get("arguments")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if !args.is_empty() {
-            let currentArgs = state
-                .accumulatedToolCalls
-                .get(&index)
-                .and_then(|accumulated| accumulated.get("function"))
-                .and_then(|function| function.get("arguments"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let mergedArgs = self.mergeCanonicalArgs(&currentArgs, args);
-            let changed = mergedArgs != currentArgs;
-            if changed {
-                if let Some(accumulated) = state.accumulatedToolCalls.get_mut(&index) {
-                    accumulated["function"]["arguments"] = json!(mergedArgs.clone());
-                }
-                if state.toolCallState.nameEmitted.get(&index).copied() == Some(true) {
-                    self.feedParserFromCanonical(index, &mergedArgs, state);
-                }
-            }
-        }
-    }
-
-    fn mergeCanonicalArgs(&self, existing: &str, incoming: &str) -> String {
-        if incoming.is_empty() {
-            return existing.to_string();
-        }
-        if existing.is_empty() {
-            return incoming.to_string();
-        }
-        if incoming.starts_with(existing) {
-            incoming.to_string()
-        } else {
-            format!("{existing}{incoming}")
-        }
-    }
-
-    fn feedParserFromCanonical(
-        &self,
-        index: i32,
-        canonicalArgs: &str,
-        state: &mut StreamingState,
-    ) -> usize {
-        let previousFedLength = state
-            .toolCallState
-            .fedLength
-            .get(&index)
-            .copied()
-            .unwrap_or(0);
-        let safeFedLength = previousFedLength.min(canonicalArgs.len());
-        if safeFedLength == canonicalArgs.len() {
-            state.toolCallState.fedLength.insert(index, safeFedLength);
-            return 0;
-        }
-        let deltaToFeed = &canonicalArgs[safeFedLength..];
-        let events = state.toolCallState.getParser(index).feed(deltaToFeed);
-        self.handleJsonEvents(events, state);
-        state
-            .toolCallState
-            .fedLength
-            .insert(index, canonicalArgs.len());
-        deltaToFeed.len()
-    }
-
-    fn getAccumulatedToolArguments(&self, state: &StreamingState, index: i32) -> String {
-        state
-            .accumulatedToolCalls
-            .get(&index)
-            .and_then(|call| call.get("function"))
-            .and_then(|function| function.get("arguments"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string()
     }
 
     /// Starts the native function-call channel for the current provider response.
@@ -1725,54 +1245,32 @@ impl OpenAIProvider {
             if index < 0 {
                 continue;
             }
-            if let Some(prevIndex) = state.lastProcessedToolIndex {
-                if prevIndex != index {
-                    self.handleToolSwitch(prevIndex, state);
-                }
-            }
             state.lastProcessedToolIndex = Some(index);
-            self.processToolCallChunk(index, deltaCall, state, on_tool_invocation);
+            self.processToolCallChunk(index, deltaCall, state, on_tool_invocation, false);
         }
     }
 
+    /// Decodes one completed argument buffer exactly once into semantic parameter types.
     fn closeToolCallIfOpen(&self, index: i32, state: &mut StreamingState) {
-        if state.toolCallState.closed.get(&index).copied() == Some(true)
-            || state.toolCallState.nameEmitted.get(&index).copied() != Some(true)
-        {
-            return;
-        }
-
-        let accumulatedArgsBeforeFlush = self.getAccumulatedToolArguments(state, index);
-        let Some(toolTagName) = state.toolCallState.tagNames.get(&index).cloned() else {
-            return;
-        };
-        let parser = state.toolCallState.getParser(index);
-        let events = parser.flush();
-        let hasUnfinishedParam = parser.hasUnfinishedParam();
-        self.handleJsonEvents(events, state);
-
-        if hasUnfinishedParam {
-            let parsedAsJson = serde_json::from_str::<Value>(&accumulatedArgsBeforeFlush).is_ok();
-            if parsedAsJson {
-                state.chunks.push("</param>".to_string());
-                state.chunks.push(format!("\n</{toolTagName}>"));
-                state.toolCallState.closed.insert(index, true);
+        let Some(call) = state.accumulatedToolCalls.get_mut(&index) else { return; };
+        if call.closed { return; }
+        let event = serde_json::from_str(&call.arguments)
+            .map_err(|error| AiServiceError::RequestFailed(format!("Invalid native tool arguments: {error}")))
+            .and_then(|arguments| super::ProviderResponse::native_tool_call(&call.id, &call.name, arguments));
+        match event {
+            Ok(AiResponseEvent::Part(mut part)) => {
+                part.partId = format!("native-tool-{index}");
+                state.chunks.push(AiResponseEvent::Part(part));
+                call.closed = true;
             }
-            return;
+            Ok(_) => unreachable!("native tool calls produce semantic parts"),
+            Err(error) => state.decodingError = Some(error.to_string()),
         }
-
-        state.chunks.push(format!("\n</{toolTagName}>"));
-        state.toolCallState.closed.insert(index, true);
     }
 
+    /// Reports whether an announced native call still needs a completed argument object.
     fn hasOpenToolCalls(&self, state: &StreamingState) -> bool {
-        state
-            .toolCallState
-            .nameEmitted
-            .iter()
-            .any(|(index, emitted)| {
-                *emitted && state.toolCallState.closed.get(index).copied() != Some(true)
-            })
+        state.accumulatedToolCalls.values().any(|call| call.published && !call.closed)
     }
 
     fn closeAllOpenToolCalls(&self, state: &mut StreamingState) {
@@ -1805,50 +1303,21 @@ impl OpenAIProvider {
         self.closeAssistantReasoning(state);
     }
 
-    /// Closes an unfinished reasoning block before another response channel is emitted.
-    fn closeAssistantReasoning(&self, state: &mut StreamingState) {
-        if state.isInReasoningMode {
-            state.chunks.push("</think>".to_string());
-            state.isInReasoningMode = false;
-            state.hasEmittedThinkStart = false;
+    /// Ends the vendor reasoning channel without inserting delimiters into text.
+    fn closeAssistantReasoning(&self, state: &mut StreamingState) { state.isInReasoningMode = false; }
+
+    /// Preserves the source type of reasoning and literal assistant content.
+    fn processContentDelta(&self, reasoning: &str, content: &str, state: &mut StreamingState) {
+        if !reasoning.is_empty() && reasoning != "null" {
+            state.hasModelOutput = true;
+            state.chunks.push(AiResponseEvent::thinking(reasoning));
         }
-    }
-
-    /// Emits protocol text fields as literal assistant content.
-    fn processContentDelta(
-        &self,
-        reasoningContent: &str,
-        regularContent: &str,
-        state: &mut StreamingState,
-    ) {
-        let hasReasoning = !reasoningContent.is_empty() && reasoningContent != "null";
-        let hasRegular = !regularContent.is_empty() && regularContent != "null";
-        state.hasModelOutput |= hasReasoning || hasRegular;
-
-        if hasReasoning && !state.hasEmittedRegularContent {
-            if !state.isInReasoningMode {
-                state.isInReasoningMode = true;
-                if !state.hasEmittedThinkStart {
-                    state.chunks.push("<think>".to_string());
-                    state.hasEmittedThinkStart = true;
-                }
-            }
-            state.chunks.push(reasoningContent.to_string());
-        }
-
-        if hasRegular {
-            state.regularContentDeltaCount += 1;
-            state.regularContentBytes += regularContent.len();
-            if state.isInReasoningMode {
-                state.isInReasoningMode = false;
-                state.chunks.push("</think>".to_string());
-                state.hasEmittedThinkStart = false;
-            }
+        if !content.is_empty() && content != "null" {
+            state.hasModelOutput = true;
             state.hasEmittedRegularContent = true;
-            if state.isFirstResponse {
-                state.isFirstResponse = false;
-            }
-            state.chunks.push(regularContent.to_string());
+            state.regularContentDeltaCount += 1;
+            state.regularContentBytes += content.len();
+            state.chunks.push(AiResponseEvent::text(content));
         }
     }
 
@@ -2025,13 +1494,13 @@ impl OpenAIProvider {
                             &Value::Object(item.clone()),
                             outputIndex,
                             state,
-                        );
+                        )?;
                     }
                     return Ok(());
                 }
                 if itemType == "message" {
                     if eventType == "response.output_item.added" {
-                        self.emitResponsesWebSearch(normalized, state);
+                        self.emitResponsesWebSearch(normalized, state)?;
                         if self.responsesProtocol == ResponsesStreamProtocol::Deepseek
                             && outputIndex >= 0
                         {
@@ -2071,7 +1540,7 @@ impl OpenAIProvider {
                         if let Some(metadataTag) = self.create_responses_message_metadata_tag(
                             &Value::Object(item.clone()),
                             &bufferedText,
-                        ) {
+                        )? {
                             emitResponsesMetadataTag(state, &metadataTag);
                         }
                     }
@@ -2087,7 +1556,7 @@ impl OpenAIProvider {
                         );
                         self.closeAssistantReasoning(state);
                         if let Some(metadataTag) = self
-                            .create_responses_reasoning_metadata_tag(&Value::Object(item.clone()))
+                            .create_responses_reasoning_metadata_tag(&Value::Object(item.clone()))?
                         {
                             emitResponsesMetadataTag(state, &metadataTag);
                         }
@@ -2102,6 +1571,7 @@ impl OpenAIProvider {
                 if !name.is_empty() {
                     functionObj.insert("name".to_string(), json!(name));
                 }
+                if let Some(arguments) = item.get("arguments").and_then(Value::as_str) { functionObj.insert("arguments".into(), json!(arguments)); }
                 let mut deltaCall = Map::new();
                 deltaCall.insert("index".to_string(), json!(outputIndex));
                 let callId = item
@@ -2119,7 +1589,7 @@ impl OpenAIProvider {
                     outputIndex,
                     &Value::Object(deltaCall),
                     state,
-                    on_tool_invocation,
+                    on_tool_invocation, true,
                 );
                 state.lastProcessedToolIndex = Some(outputIndex);
             }
@@ -2152,7 +1622,7 @@ impl OpenAIProvider {
                     "function": Value::Object(functionObj),
                 });
                 self.beginNativeToolCall(state);
-                self.processToolCallChunk(outputIndex, &deltaCall, state, on_tool_invocation);
+                self.processToolCallChunk(outputIndex, &deltaCall, state, on_tool_invocation, false);
                 state.lastProcessedToolIndex = Some(outputIndex);
             }
             "response.function_call_arguments.done" => {
@@ -2178,8 +1648,8 @@ impl OpenAIProvider {
                     state.reasoningObserved = true;
                 }
                 self.closeAssistantReasoning(state);
-                self.emitResponsesOutputItemMetadataFromResponse(response, state);
-                self.emitResponsesWebSearch(response, state);
+                self.emitResponsesOutputItemMetadataFromResponse(response, state)?;
+                self.emitResponsesWebSearch(response, state)?;
                 self.closeAllOpenToolCalls(state);
                 if let Some(usage) = response.get("usage") {
                     self.apply_reported_usage(usage);
@@ -2258,14 +1728,15 @@ impl OpenAIProvider {
         &self,
         response: &Value,
         state: &mut StreamingState,
-    ) {
+    ) -> Result<(), AiServiceError> {
         for (outputIndex, item) in self.collectResponsesWebSearchItems(response, state) {
-            self.emitResponsesOutputItemMetadata(&item, outputIndex, state);
+            self.emitResponsesOutputItemMetadata(&item, outputIndex, state)?;
         }
+        Ok(())
     }
 
-    /// Emits accumulated server-side web-search records as one structured XML block.
-    fn emitResponsesWebSearch(&self, response: &Value, state: &mut StreamingState) {
+    /// Emits accumulated server-side web-search records as one typed status part.
+    fn emitResponsesWebSearch(&self, response: &Value, state: &mut StreamingState) -> Result<(), AiServiceError> {
         let collectedItems = self.collectResponsesWebSearchItems(response, state);
         let unseenItems = collectedItems
             .iter()
@@ -2276,11 +1747,11 @@ impl OpenAIProvider {
             .map(|(_, item)| item.clone())
             .collect::<Vec<_>>();
         if unseenItems.is_empty() {
-            return;
+            return Ok(());
         }
-        let chunks = build_responses_web_search_chunks(&unseenItems, response);
+        let chunks = build_responses_web_search_chunks(&unseenItems, response)?;
         if chunks.is_empty() {
-            return;
+            return Ok(());
         }
         for (outputIndex, item) in &collectedItems {
             state
@@ -2290,6 +1761,7 @@ impl OpenAIProvider {
         self.closeAssistantReasoning(state);
         state.chunks.extend(chunks);
         state.responsesWebSearchItems.clear();
+        Ok(())
     }
 
     /// Emits one completed Responses output item as hidden replay metadata.
@@ -2298,17 +1770,18 @@ impl OpenAIProvider {
         item: &Value,
         outputIndex: i32,
         state: &mut StreamingState,
-    ) {
+    ) -> Result<(), AiServiceError> {
         let Some(metadataTag) =
-            OpenAIResponsesPayloadAdapter::create_output_item_metadata_tag(item)
+            OpenAIResponsesPayloadAdapter::create_output_item_metadata_tag(item)?
         else {
-            return;
+            return Ok(());
         };
         let key = responsesOutputItemKey(item, outputIndex);
         if state.emittedResponsesOutputItemMetadataKeys.insert(key) {
             self.closeAssistantReasoning(state);
             emitResponsesMetadataTag(state, &metadataTag);
         }
+        Ok(())
     }
 
     /// Emits a Responses output-text delta only after its item identifies visible content.
@@ -2404,9 +1877,9 @@ impl OpenAIProvider {
                     .get("output_index")
                     .and_then(Value::as_i64)
                     .unwrap_or(0);
-                state.chunks.push(format!(
+                state.chunks.push(AiResponseEvent::text(format!(
                     "\n![openai_image_{outputIndex}](data:image/png;base64,{delta})\n"
-                ));
+                )));
             }
         }
         if let Some(completed) = jsonResponse.get("b64_json").and_then(Value::as_str) {
@@ -2416,9 +1889,9 @@ impl OpenAIProvider {
                     .get("output_index")
                     .and_then(Value::as_i64)
                     .unwrap_or(0);
-                state.chunks.push(format!(
+                state.chunks.push(AiResponseEvent::text(format!(
                     "\n![openai_image_{outputIndex}](data:image/png;base64,{completed})\n"
-                ));
+                )));
             }
         }
     }
@@ -2612,10 +2085,13 @@ impl AIService for OpenAIProvider {
         self.mark_cancelled();
     }
 
-    async fn send_message(
+    /// Selects the model-authored tool text parser only when native tools are disabled.
+    fn uses_text_tool_protocol(&self) -> bool { !self.enable_tool_call }
+
+    async fn send_provider_message(
         &mut self,
         request: SendMessageRequest,
-    ) -> Result<Box<dyn RevisableTextStreamLike>, AiServiceError> {
+    ) -> Result<Box<dyn AiResponseStream>, AiServiceError> {
         self.begin_request();
         self.reset_token_counts();
 
@@ -2658,7 +2134,7 @@ impl AIService for OpenAIProvider {
             .sum();
         let provider_ready_history = self.prepare_history_for_provider(
             chat_history,
-            self.enable_tool_call && !available_tools.is_empty(),
+            self.enable_tool_call,
         );
         let tools_json = if available_tools.is_empty() {
             None
@@ -2687,7 +2163,7 @@ impl OpenAIProvider {
         &mut self,
         request: SendMessageRequest,
         request_body: Value,
-    ) -> Result<Box<dyn RevisableTextStreamLike>, AiServiceError> {
+    ) -> Result<Box<dyn AiResponseStream>, AiServiceError> {
         {
             let mut state = self.state.lock().expect("OpenAIProvider state mutex poisoned");
             state.reportedUsage = None;
@@ -2699,10 +2175,7 @@ impl OpenAIProvider {
         }
         self.begin_request();
         if request.stream {
-            let output = SharedAiResponseStream::new_ordered(
-                operit_util::stream::HotStream::mutable_shared_stream(usize::MAX),
-                operit_util::stream::HotStream::mutable_shared_stream(usize::MAX),
-            );
+            let output = SharedAiResponseStream::new();
             let producer = output.clone();
             let provider = self.clone();
             let api_endpoint = self.api_endpoint.clone();
@@ -2795,10 +2268,7 @@ impl OpenAIProvider {
             return Ok(Box::new(output));
         }
 
-        let output = SharedAiResponseStream::new_ordered(
-            operit_util::stream::HotStream::mutable_shared_stream(usize::MAX),
-            operit_util::stream::HotStream::mutable_shared_stream(usize::MAX),
-        );
+        let output = SharedAiResponseStream::new();
         let producer = output.clone();
         let provider = self.clone();
         let api_endpoint = self.api_endpoint.clone();
@@ -2821,7 +2291,7 @@ impl OpenAIProvider {
                             .await
                             .map(|chunks| {
                                 for chunk in chunks {
-                                    producer.emit_chunk(chunk);
+                                    producer.emit(chunk);
                                 }
                             });
                         finish_response_stream(&producer, result);
@@ -2840,7 +2310,7 @@ impl OpenAIProvider {
         request_body: Value,
         enable_retry: bool,
         on_non_fatal_error: Option<Arc<dyn Fn(String) + Send + Sync>>,
-    ) -> Result<Vec<String>, AiServiceError> {
+    ) -> Result<Vec<AiResponseEvent>, AiServiceError> {
         let request_body_bytes = serde_json::to_vec(&request_body)
             .map_err(|error| AiServiceError::RequestFailed(error.to_string()))?;
         let json_response = {
@@ -2895,19 +2365,19 @@ impl OpenAIProvider {
             }
         };
         let mut chunks = Vec::new();
-        let nativeToolCallChunks = extract_tool_calls_xml_chunks(&json_response);
+        let nativeToolCallChunks = extract_native_tool_calls(&json_response)?;
         if let Some(reasoning) = extract_reasoning_chunk(&json_response) {
             if !reasoning.is_empty() {
-                chunks.push(format!("<think>{reasoning}</think>"));
+                chunks.push(AiResponseEvent::thinking(reasoning));
             }
         }
         if let Some(content) = extract_content_chunk(&json_response) {
             if !content.is_empty() {
-                chunks.push(content);
+                chunks.push(AiResponseEvent::text(content));
             }
         }
         chunks.extend(nativeToolCallChunks);
-        self.set_estimated_output_tokens(&chunks.concat());
+        self.set_estimated_output_tokens(&chunks.iter().filter_map(|event| match event { AiResponseEvent::Text { text, .. } => Some(text.as_str()), _ => None }).collect::<String>());
         Ok(chunks)
     }
 }
@@ -3018,10 +2488,8 @@ fn responsesOutputItemKey(item: &Value, outputIndex: i32) -> String {
 }
 
 /// Appends hidden Responses metadata with line boundaries preserved in the stream.
-fn emitResponsesMetadataTag(state: &mut StreamingState, tag: &str) {
-    state.chunks.push("\n".to_string());
-    state.chunks.push(tag.to_string());
-    state.chunks.push("\n".to_string());
+fn emitResponsesMetadataTag(state: &mut StreamingState, event: &AiResponseEvent) {
+    state.chunks.push(event.clone());
 }
 
 fn extract_content_chunk(value: &Value) -> Option<String> {
@@ -3041,42 +2509,17 @@ fn extract_reasoning_chunk(value: &Value) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-fn extract_tool_calls_xml_chunks(value: &Value) -> Vec<String> {
-    let Some(tool_calls) = value
-        .pointer("/choices/0/message/tool_calls")
-        .or_else(|| value.pointer("/choices/0/delta/tool_calls"))
-        .and_then(Value::as_array)
-    else {
-        return Vec::new();
-    };
-    tool_calls
-        .iter()
-        .map(|tool_call| {
-            StructuredToolCallBridge::convertToolCallPayloadToXml(&tool_call.to_string())
-        })
-        .filter(|content| operit_util::ChatMarkupRegex::ChatMarkupRegex::contains_tool_tag(content))
-        .collect()
-}
-
-fn emit_new_chunks(
-    state: &StreamingState,
-    before_len: usize,
-    callback: Option<&Arc<dyn Fn(String) + Send + Sync>>,
-) {
-    let Some(callback) = callback else {
-        return;
-    };
-    for chunk in state.chunks.iter().skip(before_len) {
-        callback(chunk.clone());
+/// Decodes buffered native calls using the same argument validation as streaming.
+fn extract_native_tool_calls(value: &Value) -> Result<Vec<AiResponseEvent>, AiServiceError> {
+    match value.pointer("/choices/0/message/tool_calls").or_else(|| value.pointer("/choices/0/delta/tool_calls")).and_then(Value::as_array) {
+        Some(calls) => super::ProviderResponse::native_tool_calls(calls),
+        None => Ok(Vec::new()),
     }
 }
 
 /// Records a final request failure before closing channels; cancellation remains a separate lifecycle.
 fn finish_response_stream(output: &SharedAiResponseStream, result: Result<(), AiServiceError>) {
-    match result {
-        Ok(()) | Err(AiServiceError::RequestCancelled) => {}
-        Err(error) => output.set_terminal_failure(error.to_string()),
-    }
+    if let Err(error) = result { output.set_terminal_failure(error.to_string()); }
     output.close();
 }
 
@@ -3087,7 +2530,3 @@ mod tests;
 #[cfg(test)]
 #[path = "../../../../tests/OpenAIProviderContentFieldTests.rs"]
 mod content_field_tests;
-
-#[cfg(test)]
-#[path = "../../../../tests/StreamingJsonXmlConverterTests.rs"]
-mod streaming_json_xml_tests;

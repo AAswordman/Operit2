@@ -15,7 +15,7 @@ use crate::runtime_support::ProviderRuntimeContext;
 use operit_model::ModelConfigData::{ApiProviderType, ModelBuiltinTool};
 use operit_model::ModelConfigData::ModelListedSpec;
 use operit_model::OpenAIModels::ModelOption;
-use operit_util::stream::RevisableTextStream::RevisableTextStreamLike;
+use operit_model::AiResponseStream::AiResponseStream;
 
 /// Routes OpenCode Zen and Go models to the protocol-specific provider used by the runtime.
 pub struct OpenCodeProvider {
@@ -452,7 +452,7 @@ impl AIService for OpenCodeProvider {
     async fn send_message(
         &mut self,
         request: SendMessageRequest,
-    ) -> Result<Box<dyn RevisableTextStreamLike>, AiServiceError> {
+    ) -> Result<Box<dyn AiResponseStream>, AiServiceError> {
         delegate_provider_method!(self, send_message, request).await
     }
 

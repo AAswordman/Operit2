@@ -731,7 +731,11 @@ fn parse_prompt_turns(values: &[Value]) -> Option<Vec<PromptTurn>> {
             .cloned()
             .map(|metadata| metadata.into_iter().collect())
             .unwrap_or_default();
-        turns.push(PromptTurn {
+        let parts = match object.get("parts") {
+            Some(value) => serde_json::from_value(value.clone()).ok()?,
+            None => Vec::new(),
+        };
+        turns.push(PromptTurn { parts,
             kind,
             content,
             tool_name,

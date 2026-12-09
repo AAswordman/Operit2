@@ -1,3 +1,7 @@
+use operit_model::MessagePartData::MessageProviderData;
+use operit_model::MessagePart::MessagePartKind;
+use operit_model::MessagePartCodec::MessagePartCodec;
+use operit_model::AiResponseStream::{AiResponseStream, AiResponseEvent};
 use super::ApiKeyProvider::KeyGetter;
 use super::FirstOutputDeadline::FirstOutputDeadline;
 use super::ProviderHttp::KeyAuthentication;
@@ -7,13 +11,11 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-use super::OpenAIProvider::{StreamingJsonXmlConverter, StreamingJsonXmlEvent};
-use super::OpenAIResponsesProvider::strip_responses_protocol_markup;
 use super::StreamingResponseLines::SseDecoder;
-use super::StructuredToolCallBridge::{OpenToolCall, StructuredToolCallBridge};
+use super::StructuredToolCallBridge::StructuredToolCallBridge;
 use super::ThinkingDialect::ThinkingDialect;
 use crate::chat::llmprovider::AIService::{
-    response_stream_from_chunks, retry_error_text, retry_message, AIService, AiServiceError,
+    response_stream_from_events, retry_error_text, retry_message, AIService, AiServiceError,
     SendMessageRequest, SharedAiResponseStream, TokenCounts,
 };
 use crate::chat::llmprovider::MediaLinkParser::MediaLinkParser;
@@ -22,11 +24,8 @@ use operit_host_api::HostRuntimeTaskSchedulerHost;
 use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
 use operit_model::ToolPrompt::ToolPrompt;
 use operit_util::stream::RevisableTextStream::{
-    empty_revisable_event_channel, with_event_channel_and_failure, RevisableTextStream,
-    RevisableTextStreamLike, TerminalFailureState, TextStreamEvent, TextStreamEventType,
+    TextStreamEvent, TextStreamEventType,
 };
-use operit_util::stream::Stream::FnStream;
-use operit_util::ChatMarkupRegex::ChatMarkupRegex;
 use operit_util::TokenCacheManager::TokenCacheManager;
 
 #[derive(Clone)]
@@ -57,6 +56,8 @@ struct ClaudeProviderState {
 
 /// Collects one Anthropic tool's arguments before publishing its tool markup.
 struct ClaudeToolBlock {
+    id: String,
+    partId: String,
     name: String,
     input: Option<Value>,
     arguments: String,
@@ -64,25 +65,17 @@ struct ClaudeToolBlock {
 }
 
 impl ClaudeToolBlock {
-    /// Emits a tool only once its argument payload is a complete JSON object.
-    fn emit(self, chunks: &mut Vec<String>) {
+    /// Publishes complete native arguments with their original call identity.
+    fn emit(self, chunks: &mut Vec<AiResponseEvent>) -> Result<(), AiServiceError> {
         let arguments = if self.arguments.is_empty() {
-            let Some(Value::Object(input)) = self.input else {
-                return;
-            };
-            if !self.stopped && input.is_empty() {
-                return;
-            }
-            Value::Object(input).to_string()
+            self.input.unwrap_or_else(|| Value::Object(Default::default()))
         } else {
-            if serde_json::from_str::<Map<String, Value>>(&self.arguments).is_err() {
-                return;
-            }
-            self.arguments
+            serde_json::from_str(&self.arguments).map_err(|error| AiServiceError::RequestFailed(format!("Invalid Anthropic tool arguments: {error}")))?
         };
-        let mut markup = String::new();
-        append_anthropic_tool_markup(&mut markup, &self.name, Some(&arguments));
-        chunks.push(markup);
+        let mut event = super::ProviderResponse::native_tool_call(&self.id, &self.name, arguments)?;
+        if let AiResponseEvent::Part(part) = &mut event { part.partId = self.partId; }
+        chunks.push(event);
+        Ok(())
     }
 }
 
@@ -91,17 +84,20 @@ impl ClaudeToolBlock {
 struct ClaudeToolBlocks {
     pending: BTreeMap<Option<u64>, ClaudeToolBlock>,
     seen: BTreeSet<u64>,
+    reasoning: Option<Value>,
 }
 
 impl ClaudeToolBlocks {
     /// Opens a block once, including after a previously emitted indexed block is replayed.
-    fn start(&mut self, index: Option<u64>, tool_name: &str, input: Option<&Value>) -> bool {
+    fn start(&mut self, index: Option<u64>, id: &str, tool_name: &str, input: Option<&Value>) -> bool {
         if index.is_some_and(|index| !self.seen.insert(index)) || self.pending.contains_key(&index) {
             return false;
         }
         self.pending.insert(
             index,
             ClaudeToolBlock {
+                id: id.into(),
+                partId: format!("claude-tool-{}", index.unwrap_or(0)),
                 name: tool_name.to_owned(),
                 input: input.cloned(),
                 arguments: String::new(),
@@ -131,43 +127,27 @@ impl ClaudeToolBlocks {
     }
 
     /// Releases stopped blocks from the front of the queue.
-    fn stop(&mut self, index: Option<u64>, chunks: &mut Vec<String>) -> bool {
+    fn stop(&mut self, index: Option<u64>, chunks: &mut Vec<AiResponseEvent>) -> Result<bool, AiServiceError> {
         let Some(block) = self.open_block(index) else {
-            return index.is_some_and(|index| self.seen.contains(&index));
+            return Ok(index.is_some_and(|index| self.seen.contains(&index)));
         };
         block.stopped = true;
         while let Some(entry) = self.pending.first_entry() {
             if !entry.get().stopped {
                 break;
             }
-            entry.remove().emit(chunks);
+            entry.remove().emit(chunks)?;
         }
-        true
+        Ok(true)
     }
 
     /// Releases complete calls from compatible streams that omit individual stop events.
-    fn finish(&mut self, chunks: &mut Vec<String>) {
+    fn finish(&mut self, chunks: &mut Vec<AiResponseEvent>) -> Result<(), AiServiceError> {
         for (_, block) in std::mem::take(&mut self.pending) {
-            block.emit(chunks);
+            block.emit(chunks)?;
         }
+        Ok(())
     }
-}
-
-/// Writes the shared Anthropic tool markup for a complete argument payload.
-fn append_anthropic_tool_markup(output: &mut String, tool_name: &str, arguments: Option<&str>) {
-    let tag = ChatMarkupRegex::generate_random_tool_tag_name();
-    output.push_str(&format!("\n<{tag} name=\"{tool_name}\">"));
-    if let Some(arguments) = arguments {
-        let mut parser = StreamingJsonXmlConverter::new();
-        for event in parser.feed(arguments).into_iter().chain(parser.flush()) {
-            match event {
-                StreamingJsonXmlEvent::Tag(text) | StreamingJsonXmlEvent::Content(text) => {
-                    output.push_str(&text);
-                }
-            }
-        }
-    }
-    output.push_str(&format!("\n</{tag}>\n"));
 }
 
 impl ClaudeProvider {
@@ -348,68 +328,53 @@ impl ClaudeProvider {
         Ok((system, messages))
     }
 
-    /// Serializes the history before adding any cache policy or counting tokens.
-    fn build_serialized_history(
-        &self,
-        chat_history: &[PromptTurn],
-    ) -> Result<(Value, Vec<Value>), AiServiceError> {
-        let mut system_parts = Vec::new();
+    /// Maps canonical parts to Anthropic blocks without an intermediate text or OpenAI protocol.
+    fn build_serialized_history(&self, history: &[PromptTurn]) -> Result<(Value, Vec<Value>), AiServiceError> {
+        let mut system = Vec::new();
         let mut messages = Vec::new();
-        let provider_ready_history = StructuredToolCallBridge::compileHistoryForProvider(
-            chat_history,
-            self.enable_tool_call,
-        );
-        let mut next_tool_use_ordinal = 0usize;
-        let mut open_tool_calls: Vec<OpenToolCall> = Vec::new();
-        for turn in provider_ready_history {
-            if turn.kind != PromptTurnKind::TOOL_RESULT && !open_tool_calls.is_empty() {
-                let content =
-                    Self::missing_tool_result_blocks(&mut open_tool_calls, "assistant_boundary");
-                messages.push(json!({"role": "user", "content": content}));
+        for turn in StructuredToolCallBridge::compileHistoryForProvider(history, self.enable_tool_call) {
+            if turn.kind == PromptTurnKind::SYSTEM {
+                let text = format!("{}{}", turn.content, MessagePartCodec::visibleText(&turn.parts));
+                if !text.trim().is_empty() { system.push(text); }
+                continue;
             }
-            match turn.kind {
-                PromptTurnKind::SYSTEM => {
-                    system_parts.push(strip_responses_protocol_markup(&turn.content))
-                }
-                PromptTurnKind::SUMMARY => messages.push(json!({
-                    "role": "user",
-                    "content": self.build_content_array(&turn.content),
-                })),
-                PromptTurnKind::USER => messages.push(
-                    json!({"role": "user", "content": self.build_content_array(&turn.content)}),
-                ),
-                PromptTurnKind::ASSISTANT | PromptTurnKind::TOOL_CALL => {
-                    let content = if self.enable_tool_call {
-                        self.build_assistant_content_blocks(
-                            &turn.content,
-                            &mut next_tool_use_ordinal,
-                            &mut open_tool_calls,
-                        )?
-                    } else {
-                        self.build_content_array(&turn.content)
-                    };
-                    messages.push(json!({"role": "assistant", "content": content}))
-                }
-                PromptTurnKind::TOOL_RESULT => {
-                    let content = if self.enable_tool_call {
-                        self.build_tool_result_blocks(&turn.content, &mut open_tool_calls)
-                    } else {
-                        self.build_content_array(&turn.content)
-                    };
-                    messages.push(json!({"role": "user", "content": content}))
+            let role = if matches!(turn.kind, PromptTurnKind::ASSISTANT | PromptTurnKind::TOOL_CALL) { "assistant" } else { "user" };
+            let mut blocks = Vec::new();
+            if !turn.content.is_empty() { blocks.extend(self.build_content_array(&turn.content).as_array().expect("content is an array").iter().cloned()); }
+            if !self.enable_tool_call {
+                let text = MessagePartCodec::assistantMarkup(&turn.parts);
+                if !text.is_empty() { blocks.extend(self.build_content_array(&text).as_array().expect("content is an array").iter().cloned()); }
+            } else {
+                for part in &turn.parts {
+                    if let Some(block) = &part.providerData.anthropicThinking {
+                        blocks.push(json!({"type":"thinking", "thinking":block.thinking, "signature":block.signature}));
+                    }
+                    if let Some(block) = &part.providerData.anthropicRedactedThinking {
+                        blocks.push(json!({"type":"redacted_thinking", "data":block.data}));
+                    }
+                    match part.kind {
+                        MessagePartKind::Markdown | MessagePartKind::Status if !part.content.is_empty() => {
+                            blocks.extend(self.build_content_array(&part.content).as_array().expect("content is an array").iter().cloned());
+                        }
+                        MessagePartKind::ToolCall if !part.incomplete => {
+                            let (name, input) = StructuredToolCallBridge::toolFunction(part);
+                            blocks.push(json!({"type": "tool_use", "id": sanitize_tool_call_id(part.toolCallId.as_deref().ok_or_else(|| AiServiceError::RequestFailed("Tool call has no ID".into()))?), "name": name, "input": input}));
+                        }
+                        MessagePartKind::ToolResult => blocks.push(json!({
+                            "type": "tool_result", "tool_use_id": sanitize_tool_call_id(part.toolCallId.as_deref().ok_or_else(|| AiServiceError::RequestFailed("Tool result has no call ID".into()))?),
+                            "content": self.build_content_array(&part.content), "is_error": part.attributes.get("status").is_some_and(|status| status != "success"),
+                        })),
+                        _ => {}
+                    }
                 }
             }
+            if !blocks.is_empty() {
+                if let Some(previous) = messages.last_mut().filter(|previous: &&mut Value| previous["role"] == role) {
+                    previous["content"].as_array_mut().expect("content is an array").extend(blocks);
+                } else { messages.push(json!({"role": role, "content": blocks})); }
+            }
         }
-        if !open_tool_calls.is_empty() {
-            let content = Self::missing_tool_result_blocks(&mut open_tool_calls, "history_end");
-            messages.push(json!({"role": "user", "content": content}));
-        }
-        let system_prompt = system_parts.join("\n\n");
-        let system = if system_prompt.trim().is_empty() {
-            Value::Null
-        } else {
-            json!([{"type": "text", "text": system_prompt}])
-        };
+        let system = if system.is_empty() { Value::Null } else { json!([{"type": "text", "text": system.join("\n\n")}]) };
         Ok((system, messages))
     }
 
@@ -577,102 +542,6 @@ impl ClaudeProvider {
             content_blocks.push(json!({"type": "text", "text": "[Empty]"}));
         }
         Value::Array(content_blocks)
-    }
-
-    fn build_assistant_content_blocks(
-        &self,
-        content: &str,
-        next_tool_use_ordinal: &mut usize,
-        open_tool_calls: &mut Vec<OpenToolCall>,
-    ) -> Result<Value, AiServiceError> {
-        let (text_content, calls) = StructuredToolCallBridge::parseXmlToolCalls(content);
-        let Some(calls) = calls.filter(|calls| !calls.is_empty()) else {
-            return Ok(self.build_content_array(content));
-        };
-        let mut blocks = Vec::new();
-        if !text_content.trim().is_empty() {
-            blocks.extend(
-                self.build_content_array(&text_content)
-                    .as_array()
-                    .unwrap()
-                    .clone(),
-            );
-        }
-        for call in calls {
-            let function = &call["function"];
-            let input: Value = serde_json::from_str(function["arguments"].as_str().unwrap_or("{}"))
-                .map_err(|error| AiServiceError::RequestFailed(error.to_string()))?;
-            let call_id = generated_tool_use_id(*next_tool_use_ordinal);
-            *next_tool_use_ordinal += 1;
-            open_tool_calls.push(OpenToolCall {
-                id: call_id.clone(),
-                function_name: function["name"].as_str().unwrap_or_default().to_string(),
-                matching_name: StructuredToolCallBridge::toolCallName(&call),
-            });
-            blocks.push(json!({
-                "type": "tool_use",
-                "id": call_id,
-                "name": function["name"],
-                "input": input,
-            }));
-        }
-        Ok(Value::Array(blocks))
-    }
-
-    /// Keeps every missing tool response attached to its original invocation ID.
-    fn missing_tool_result_blocks(
-        open_tool_calls: &mut Vec<OpenToolCall>,
-        reason: &str,
-    ) -> Vec<Value> {
-        open_tool_calls.drain(..).map(|call| json!({
-            "type": "tool_result",
-            "tool_use_id": call.id,
-            "is_error": true,
-            "content": StructuredToolCallBridge::unmatchedToolResultContent(reason, &call.matching_name),
-        })).collect()
-    }
-
-    fn build_tool_result_blocks(
-        &self,
-        content: &str,
-        open_tool_calls: &mut Vec<OpenToolCall>,
-    ) -> Value {
-        let blocks = ChatMarkupRegex::tool_result_blocks(content);
-        let result_names = blocks
-            .iter()
-            .map(|block| operit_util::ChatMarkupRegex::attr_value(&block.raw, "name"))
-            .collect::<Vec<_>>();
-        let matched =
-            StructuredToolCallBridge::consumeMatchingToolCalls(open_tool_calls, &result_names);
-        let mut text_content = content.to_string();
-        let mut result_blocks = Vec::new();
-        for matched_call in matched {
-            let block = &blocks[matched_call.result_index];
-            let result_content = &block.body;
-            result_blocks.push(json!({
-                "type": "tool_result",
-                "tool_use_id": matched_call.call.id,
-                "content": self.build_content_array(&result_content),
-            }));
-            // Unmatched markup remains text rather than becoming an orphan tool_result.
-            text_content = text_content.replacen(&block.raw, "", 1);
-        }
-        result_blocks.extend(Self::missing_tool_result_blocks(
-            open_tool_calls,
-            "tool_result_partial_batch",
-        ));
-        if !text_content.trim().is_empty() {
-            result_blocks.extend(
-                self.build_content_array(text_content.trim())
-                    .as_array()
-                    .unwrap()
-                    .clone(),
-            );
-        }
-        if result_blocks.is_empty() {
-            return self.build_content_array(content);
-        }
-        Value::Array(result_blocks)
     }
 
     fn add_parameters(
@@ -912,69 +781,35 @@ impl AIService for ClaudeProvider {
     }
 
     /// Sends a Claude request while preserving producer failures through the cold wrapper.
-    async fn send_message(
-        &mut self,
-        request: SendMessageRequest,
-    ) -> Result<Box<dyn RevisableTextStreamLike>, AiServiceError> {
+    /// Selects text protocol parsing explicitly from the provider configuration.
+    fn uses_text_tool_protocol(&self) -> bool { !self.enable_tool_call }
+
+    /// Runs both transport modes through the same semantic event channel.
+    async fn send_provider_message(&mut self, request: SendMessageRequest) -> Result<Box<dyn AiResponseStream>, AiServiceError> {
         self.set_cancelled(false);
         self.reset_token_counts();
-        if request.stream {
-            let output = SharedAiResponseStream::new_ordered(
-                operit_util::stream::HotStream::mutable_shared_stream(usize::MAX),
-                operit_util::stream::HotStream::mutable_shared_stream(usize::MAX),
-            );
-            let producer = output.clone();
-            let mut provider = self.clone();
-            defaultHostRuntimeTaskSchedulerHost()
-                .scheduleHostRuntimeAsyncTask(
-                    "claude-response-stream",
-                    Box::new(move || {
-                        Box::pin(async move {
-                            match provider.send_streaming_message(request, &producer).await {
-                                Ok(()) | Err(AiServiceError::RequestCancelled) => {}
-                                Err(error) => producer.set_terminal_failure(error.to_string()),
-                            }
-                            producer.close();
-                        })
-                    }),
-                )
-                .map_err(|error| AiServiceError::RequestFailed(error.to_string()))?;
-            return Ok(Box::new(output));
-        }
-        let event_channel = empty_revisable_event_channel();
-        let streamEventChannel = event_channel.clone();
-        let terminalFailure = TerminalFailureState::new();
-        let producerTerminalFailure = terminalFailure.clone();
-        let mut ownedProvider = Some(self.clone());
-        let mut ownedRequest = Some(request);
-        let coldStream = FnStream::new(move |emit| {
-            let request = ownedRequest
-                .take()
-                .expect("ClaudeProvider non-stream request must only be collected once");
-            let mut provider = ownedProvider
-                .take()
-                .expect("ClaudeProvider non-stream request must only be collected once");
-            let eventChannel = streamEventChannel.clone();
-            let producerTerminalFailure = producerTerminalFailure.clone();
-            Box::pin(async move {
-                match provider.send_non_streaming_message(request).await {
-                    Ok(mut responseStream) => {
-                        responseStream.collect(emit).await;
-                        if let Some(error) = responseStream.terminal_failure() {
-                            producerTerminalFailure.set(error);
+        let output = SharedAiResponseStream::new();
+        let producer = output.clone();
+        let mut provider = self.clone();
+        defaultHostRuntimeTaskSchedulerHost().scheduleHostRuntimeAsyncTask(
+            "claude-response",
+            Box::new(move || Box::pin(async move {
+                let result = if request.stream {
+                    provider.send_streaming_message(request, &producer).await
+                } else {
+                    match provider.send_non_streaming_message(request).await {
+                        Ok(mut response) => {
+                            response.collect(&mut |event| producer.emit(event)).await;
+                            response.terminal_failure().map_or(Ok(()), |error| Err(AiServiceError::RequestFailed(error)))
                         }
+                        Err(error) => Err(error),
                     }
-                    Err(AiServiceError::RequestCancelled) => {}
-                    Err(error) => producerTerminalFailure.set(error.to_string()),
-                }
-                eventChannel.close();
-            })
-        });
-        Ok(Box::new(with_event_channel_and_failure(
-            coldStream,
-            event_channel,
-            terminalFailure,
-        )))
+                };
+                if let Err(error) = result { producer.set_terminal_failure(error.to_string()); }
+                producer.close();
+            })),
+        ).map_err(|error| AiServiceError::RequestFailed(error.to_string()))?;
+        Ok(Box::new(output))
     }
 
     async fn calculate_input_tokens(
@@ -995,10 +830,10 @@ impl ClaudeProvider {
         output: &SharedAiResponseStream,
     ) -> Result<(), AiServiceError> {
         let savepoint = uuid::Uuid::new_v4().to_string();
-        output.emit_revision(TextStreamEvent {
+        output.emit(AiResponseEvent::revision(TextStreamEvent {
             event_type: TextStreamEventType::Savepoint,
             id: savepoint.clone(),
-        });
+        }));
         let mut retry_count = 0;
         loop {
             self.reset_token_counts();
@@ -1036,10 +871,10 @@ impl ClaudeProvider {
                         return Err(error);
                     }
                     retry_count += 1;
-                    output.emit_revision(TextStreamEvent {
+                    output.emit(AiResponseEvent::revision(TextStreamEvent {
                         event_type: TextStreamEventType::Rollback,
                         id: savepoint.clone(),
-                    });
+                    }));
                     self.reset_token_counts();
                     if let Some(callback) = &request.on_non_fatal_error {
                         callback(retry_message(&retry_error_text(&error), retry_count));
@@ -1054,7 +889,7 @@ impl ClaudeProvider {
     async fn send_non_streaming_message(
         &mut self,
         request: SendMessageRequest,
-    ) -> Result<Box<dyn RevisableTextStreamLike>, AiServiceError> {
+    ) -> Result<Box<dyn AiResponseStream>, AiServiceError> {
         let maxRetries = super::LlmRetryPolicy::LlmRetryPolicy::MAX_RETRY_ATTEMPTS;
         let mut retryCount = 0;
         loop {
@@ -1105,8 +940,7 @@ impl ClaudeProvider {
                 self.apply_usage(json_response.get("usage"))
             };
             let _ = token_counts;
-            let content = self.parse_anthropic_non_streaming(&json_response);
-            return Ok(response_stream_from_chunks(vec![content]));
+            return Ok(response_stream_from_events(self.parse_anthropic_non_streaming(&json_response)?));
         }
     }
 
@@ -1126,7 +960,7 @@ impl ClaudeProvider {
                 return Err(AiServiceError::RequestFailed(error.to_string()));
             }
             self.apply_usage_with_format(json.get("usage"), json.get("choices").is_some());
-            output.emit_chunk(self.parse_anthropic_non_streaming(&json));
+            for event in self.parse_anthropic_non_streaming(&json)? { output.emit(event); }
             return Ok(());
         }
         let mut chunks = Vec::new();
@@ -1162,15 +996,12 @@ impl ClaudeProvider {
                     first_output.mark_output();
                 }
                 for chunk in chunks.drain(..) {
-                    output.emit_chunk(chunk);
+                    output.emit(chunk);
                 }
                 if completed {
-                    tool_blocks.finish(&mut chunks);
-                    if is_in_thinking_block {
-                        chunks.push("</think>\n".to_string());
-                    }
+                    tool_blocks.finish(&mut chunks)?;
                     for chunk in chunks.drain(..) {
-                        output.emit_chunk(chunk);
+                        output.emit(chunk);
                     }
                     return Ok(());
                 }
@@ -1187,7 +1018,7 @@ impl ClaudeProvider {
     fn process_streaming_event(
         &mut self,
         data: &str,
-        chunks: &mut Vec<String>,
+        chunks: &mut Vec<AiResponseEvent>,
         accumulated_usage: &mut Map<String, Value>,
         tool_blocks: &mut ClaudeToolBlocks,
         is_in_thinking_block: &mut bool,
@@ -1220,7 +1051,7 @@ impl ClaudeProvider {
             {
                 if !content.is_empty() {
                     has_output = true;
-                    chunks.push(content.to_string());
+                    chunks.push(AiResponseEvent::text(content));
                 }
             }
             return Ok(has_output);
@@ -1239,6 +1070,12 @@ impl ClaudeProvider {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                 {
+                    "text" => {
+                        if let Some(text) = content_block.get("text").and_then(Value::as_str).filter(|text| !text.is_empty()) {
+                            has_output = true;
+                            chunks.push(AiResponseEvent::text(text));
+                        }
+                    }
                     "tool_use" if self.enable_tool_call => {
                         let tool_name = content_block
                             .get("name")
@@ -1246,21 +1083,29 @@ impl ClaudeProvider {
                             .unwrap_or("");
                         if !tool_name.is_empty() {
                             has_output =
-                                tool_blocks.start(block_index, tool_name, content_block.get("input"));
+                                tool_blocks.start(block_index, content_block.get("id").and_then(Value::as_str).unwrap_or(""), tool_name, content_block.get("input"));
+                            if has_output {
+                                let block = tool_blocks.pending.get(&block_index).expect("started tool block exists");
+                                let mut part = operit_model::MessagePart::MessagePart::nativeToolCall(block.partId.clone(), block.id.clone(), block.name.clone(), Default::default());
+                                part.arguments = None;
+                                part.incomplete = true;
+                                chunks.push(AiResponseEvent::Part(part));
+                            }
                         }
                     }
                     "thinking" => {
-                        chunks.push("\n<think>".to_string());
+                        tool_blocks.reasoning = Some(content_block.clone());
                         *is_in_thinking_block = true;
                         if let Some(thinking) =
                             content_block.get("thinking").and_then(Value::as_str)
                         {
                             if !thinking.is_empty() {
                                 has_output = true;
-                                chunks.push(thinking.to_string());
+                                chunks.push(AiResponseEvent::thinking(thinking));
                             }
                         }
                     }
+                    "redacted_thinking" => chunks.push(super::ProviderResponse::provider_data(MessageProviderData { anthropicRedactedThinking: Some(super::ProviderResponse::decode_metadata(&content_block.clone())?), ..Default::default() })),
                     _ => {}
                 }
             }
@@ -1272,7 +1117,7 @@ impl ClaudeProvider {
                     if let Some(content) = delta.get("text").and_then(Value::as_str) {
                         if !content.is_empty() {
                             has_output = true;
-                            chunks.push(content.to_string());
+                            chunks.push(AiResponseEvent::text(content));
                         }
                     }
                 } else if *is_in_thinking_block
@@ -1281,9 +1126,18 @@ impl ClaudeProvider {
                     if let Some(thinking) = delta.get("thinking").and_then(Value::as_str) {
                         if !thinking.is_empty() {
                             has_output = true;
-                            chunks.push(thinking.to_string());
+                            chunks.push(AiResponseEvent::thinking(thinking));
+                            if let Some(block) = &mut tool_blocks.reasoning {
+                                let previous = block["thinking"].as_str().unwrap_or("");
+                                block["thinking"] = Value::String(format!("{previous}{thinking}"));
+                            }
                         }
                     }
+                } else if delta_type == "signature_delta" {
+                    let signature = delta.get("signature").and_then(Value::as_str).ok_or_else(|| AiServiceError::RequestFailed("Anthropic signature delta has no signature".into()))?;
+                    let block = tool_blocks.reasoning.as_mut().ok_or_else(|| AiServiceError::RequestFailed("Anthropic signature has no thinking block".into()))?;
+                    let previous = block.get("signature").and_then(Value::as_str).unwrap_or("");
+                    block["signature"] = Value::String(format!("{previous}{signature}"));
                 } else if self.enable_tool_call && delta_type == "input_json_delta" {
                     if let Some(partial_json) = delta.get("partial_json").and_then(Value::as_str) {
                         has_output = tool_blocks.delta(block_index, partial_json);
@@ -1292,8 +1146,10 @@ impl ClaudeProvider {
             }
             "content_block_stop" => {
                 let block_index = json_response.get("index").and_then(Value::as_u64);
-                if !tool_blocks.stop(block_index, chunks) && *is_in_thinking_block {
-                    chunks.push("</think>\n".to_string());
+                if !tool_blocks.stop(block_index, chunks)? && *is_in_thinking_block {
+                    if let Some(block) = tool_blocks.reasoning.take() {
+                        chunks.push(super::ProviderResponse::provider_data(MessageProviderData { anthropicThinking: Some(super::ProviderResponse::decode_metadata(&block)?), ..Default::default() }));
+                    }
                     *is_in_thinking_block = false;
                 }
             }
@@ -1310,43 +1166,33 @@ impl ClaudeProvider {
         Ok(has_output)
     }
 
-    fn parse_anthropic_non_streaming(&self, json_response: &Value) -> String {
-        let mut full_text = String::new();
-        let Some(content) = json_response.get("content").and_then(Value::as_array) else {
-            return json_response
-                .pointer("/choices/0/message/content")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
+    /// Maps buffered vendor blocks to the same semantic events as SSE output.
+    fn parse_anthropic_non_streaming(&self, response: &Value) -> Result<Vec<AiResponseEvent>, AiServiceError> {
+        let Some(blocks) = response.get("content").and_then(Value::as_array) else {
+            return Ok(response.pointer("/choices/0/message/content").and_then(Value::as_str).map(|text| vec![AiResponseEvent::text(text)]).unwrap_or_default());
         };
-        for block in content {
+        let mut events = Vec::new();
+        for block in blocks {
             match block.get("type").and_then(Value::as_str).unwrap_or("") {
-                "text" => {
-                    if let Some(text) = block.get("text").and_then(Value::as_str) {
-                        full_text.push_str(text);
-                    }
-                }
+                "text" => if let Some(text) = block.get("text").and_then(Value::as_str) { events.push(AiResponseEvent::text(text)); },
                 "thinking" => {
-                    if let Some(thinking) = block.get("thinking").and_then(Value::as_str) {
-                        if !thinking.is_empty() {
-                            full_text.push_str("\n<think>");
-                            full_text.push_str(thinking);
-                            full_text.push_str("</think>\n");
-                        }
-                    }
+                    if let Some(text) = block.get("thinking").and_then(Value::as_str) { events.push(AiResponseEvent::thinking(text)); }
+                    events.push(super::ProviderResponse::provider_data(MessageProviderData { anthropicThinking: Some(super::ProviderResponse::decode_metadata(&block.clone())?), ..Default::default() }));
                 }
+                "redacted_thinking" => events.push(super::ProviderResponse::provider_data(MessageProviderData { anthropicRedactedThinking: Some(super::ProviderResponse::decode_metadata(&block.clone())?), ..Default::default() })),
                 "tool_use" if self.enable_tool_call => {
-                    let tool_name = block.get("name").and_then(Value::as_str).unwrap_or("");
-                    if !tool_name.is_empty() {
-                        let input = block.get("input").map(Value::to_string);
-                        append_anthropic_tool_markup(&mut full_text, tool_name, input.as_deref());
-                    }
+                    events.push(super::ProviderResponse::native_tool_call(
+                        block.get("id").and_then(Value::as_str).unwrap_or(""),
+                        block.get("name").and_then(Value::as_str).unwrap_or(""),
+                        block.get("input").cloned().unwrap_or_else(|| json!({})),
+                    )?);
                 }
                 _ => {}
             }
         }
-        full_text
+        Ok(events)
     }
+
 }
 
 /// `max_tokens` a request gets when the user sets none; a thinking budget comes on top.
@@ -1409,58 +1255,6 @@ fn sanitize_tool_call_id(raw: &str) -> String {
     } else {
         output
     }
-}
-
-fn sanitize_short_tool_call_id(raw: &str) -> String {
-    let cleaned = raw
-        .chars()
-        .filter(|ch| ch.is_ascii_alphanumeric())
-        .collect::<String>();
-    if cleaned.is_empty() {
-        return "call00000".to_string();
-    }
-    if cleaned.len() == 9 {
-        return cleaned;
-    }
-    if cleaned.len() > 9 {
-        return cleaned[cleaned.len() - 9..].to_string();
-    }
-    let filler = stable_id_hash_part(raw);
-    format!("{cleaned}{filler}000000000")
-        .chars()
-        .take(9)
-        .collect()
-}
-
-fn generated_tool_use_id(ordinal: usize) -> String {
-    let suffix = sanitize_short_tool_call_id(&format!(
-        "{}_{}",
-        stable_id_hash_part(&format!("tool_use:{ordinal}")),
-        ordinal
-    ));
-    format!("toolu_{suffix}")
-}
-
-fn stable_id_hash_part(raw: &str) -> String {
-    let mut hash: i32 = 0;
-    for unit in raw.encode_utf16() {
-        hash = hash.wrapping_mul(31).wrapping_add(unit as i32);
-    }
-    let positive = if hash == i32::MIN {
-        0
-    } else {
-        hash.abs() as u32
-    };
-    let mut value = positive;
-    let mut chars = Vec::new();
-    if value == 0 {
-        chars.push('0');
-    }
-    while value > 0 {
-        chars.push(std::char::from_digit(value % 36, 36).unwrap_or('0'));
-        value /= 36;
-    }
-    chars.iter().rev().collect()
 }
 
 #[cfg(test)]

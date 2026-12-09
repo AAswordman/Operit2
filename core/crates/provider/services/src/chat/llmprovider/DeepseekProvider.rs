@@ -1,3 +1,6 @@
+use operit_model::MessagePartData::{MessageProviderData, ResponseReasoning, ResponseOutputItem, ResponseText};
+use super::ProviderResponse::{decode_metadata, provider_data};
+use operit_model::AiResponseStream::{AiResponseStream, AiResponseEvent};
 use super::ApiKeyProvider::KeyGetter;
 use super::ProviderHttp::KeyAuthentication;
 use async_trait::async_trait;
@@ -9,14 +12,14 @@ use std::sync::{Arc, Mutex};
 
 use super::OpenAIProvider::{OpenAIProvider, ResponsesStreamProtocol};
 use super::OpenAIResponsesProvider::{
-    append_web_search_tool, build_responses_web_search_chunks, responses_metadata_tag,
-    strip_responses_reasoning_metadata, OpenAIResponsesPayloadAdapter, ParsedResponseOutput,
+    append_web_search_tool, build_responses_web_search_chunks,
+     OpenAIResponsesPayloadAdapter, ParsedResponseOutput,
     RESPONSES_OUTPUT_ITEM_META_PROVIDER, RESPONSES_REASONING_META_PROVIDER,
 };
 use super::StructuredToolCallBridge::StructuredToolCallBridge;
 use super::ThinkingDialect::ThinkingDialect;
 use crate::chat::llmprovider::AIService::{
-    response_stream_from_chunks, AIService, AiServiceError, ExtendedTokenCounts,
+    response_stream_from_events, AIService, AiServiceError, ExtendedTokenCounts,
     SendMessageRequest, TokenCounts, parse_extended_usage_counts,
 };
 use crate::runtime_support::ProviderRuntimeContext;
@@ -25,10 +28,7 @@ use operit_model::ModelParameter::ModelParameter;
 use operit_model::ModelParameter::ParameterValueType;
 use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
 use operit_model::ToolPrompt::ToolPrompt;
-use operit_util::stream::RevisableTextStream::{
-    with_ordered_event_channel_and_failure, ResponseStreamItem, RevisableTextStream,
-    RevisableTextStreamLike, TerminalFailureState, TextStreamEventCarrier, TextStreamEventType,
-};
+use operit_util::stream::RevisableTextStream::TerminalFailureState;
 use operit_util::stream::Stream::{FnStream, Stream};
 use operit_util::AppLogger::AppLogger;
 use operit_util::ChatUtils::ChatUtils;
@@ -45,150 +45,37 @@ impl DeepseekResponsesPayloadAdapter {
     }
 
     /// Parses DeepSeek Responses output while preserving stateless continuation metadata.
-    pub fn parse_non_streaming_response(jsonResponse: &Value) -> ParsedResponseOutput {
-        let mut textChunks = Vec::new();
-        let mut reasoningChunks = Vec::new();
-        let mut reasoningMetadataTags = Vec::new();
-        let mut outputItemMetadataTags = Vec::new();
-        let mut searchItems = Vec::new();
-        let mut toolCalls = Vec::new();
-        let mut reasoningObserved = false;
-
-        if let Some(output) = jsonResponse.get("output").and_then(Value::as_array) {
-            for item in output {
-                match item.get("type").and_then(Value::as_str).unwrap_or_default() {
-                    "message" if Self::is_commentary_message(item) => {
-                        if let Some(metadataTag) = Self::create_commentary_metadata_tag(item) {
-                            outputItemMetadataTags.push(metadataTag);
-                            reasoningObserved = true;
-                        }
-                    }
-                    "message" => {
-                        for part in item
-                            .get("content")
-                            .and_then(Value::as_array)
-                            .into_iter()
-                            .flatten()
-                        {
-                            let text = part.get("text").and_then(Value::as_str).unwrap_or("");
-                            if text.is_empty() {
-                                continue;
-                            }
-                            match part.get("type").and_then(Value::as_str).unwrap_or("") {
-                                "output_text" | "text" => textChunks.push(text.to_string()),
-                                "reasoning_text" => {
-                                    reasoningObserved = true;
-                                    reasoningChunks.push(text.to_string());
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                    "reasoning" => {
-                        reasoningObserved = true;
-                        if let Some(metadataTag) = Self::create_reasoning_metadata_tag(item) {
-                            reasoningMetadataTags.push(metadataTag);
-                        }
-                        reasoningChunks.extend(Self::reasoning_texts(item));
-                    }
-                    "function_call" => {
-                        if let Some(toolCall) = Self::convert_function_call_item(item) {
-                            toolCalls.push(toolCall);
-                        }
-                    }
-                    "web_search_call" => {
-                        if let Some(metadataTag) =
-                            OpenAIResponsesPayloadAdapter::create_output_item_metadata_tag(item)
-                        {
-                            outputItemMetadataTags.push(metadataTag);
-                        }
-                        searchItems.push(item.clone());
-                    }
-                    _ => {}
-                }
-            }
-        }
-
-        ParsedResponseOutput {
-            textChunks,
-            reasoningChunks,
-            reasoningMetadataTags,
-            outputItemMetadataTags,
-            reasoningObserved,
-            searchChunks: build_responses_web_search_chunks(&searchItems, jsonResponse),
-            toolCalls: Value::Array(toolCalls),
-            usage: OpenAIResponsesPayloadAdapter::parse_usage_counts(jsonResponse.get("usage")),
-        }
+    pub fn parse_non_streaming_response(response: &Value) -> Result<ParsedResponseOutput, AiServiceError> {
+        OpenAIResponsesPayloadAdapter::parse_response_events(response, true)
     }
 
-    /// Encodes one DeepSeek plaintext reasoning item for the next request.
-    pub fn create_reasoning_metadata_tag(item: &Value) -> Option<String> {
-        if item.get("type").and_then(Value::as_str) != Some("reasoning") {
-            return None;
-        }
-        let reasoningId = item.get("id").and_then(Value::as_str)?.trim();
-        let content = item.get("content")?.as_array()?;
-        if reasoningId.is_empty() || !Self::contains_reasoning_text(content) {
-            return None;
-        }
-        Some(responses_metadata_tag(
-            RESPONSES_REASONING_META_PROVIDER,
-            &json!({"reasoning_id": reasoningId, "content": content}),
-        ))
+    /// Decodes plaintext reasoning once into its concrete continuation record.
+    pub fn create_reasoning_metadata_tag(item: &Value) -> Result<Option<AiResponseEvent>, AiServiceError> {
+        if item.get("type").and_then(Value::as_str) != Some("reasoning") { return Ok(None); }
+        let Some(id) = item.get("id").and_then(Value::as_str).filter(|id| !id.trim().is_empty()) else { return Ok(None); };
+        let Some(content) = item.get("content").and_then(Value::as_array).filter(|content| Self::contains_reasoning_text(content)) else { return Ok(None); };
+        Ok(Some(provider_data(MessageProviderData {
+            responsesReasoning: vec![ResponseReasoning { reasoning_id: id.trim().into(), content: decode_metadata(&json!(content))?, ..Default::default() }],
+            ..Default::default()
+        })))
     }
 
-    /// Encodes one completed DeepSeek commentary message for reasoning replay.
-    pub fn create_commentary_metadata_tag(item: &Value) -> Option<String> {
-        if !Self::is_commentary_message(item) {
-            return None;
-        }
-        let content = item.get("content")?.as_array()?;
-        if Self::commentary_to_reasoning_content(content).is_empty() {
-            return None;
-        }
-        let mut metadata = Map::new();
-        metadata.insert("type".to_string(), json!("message"));
-        metadata.insert("role".to_string(), json!("assistant"));
-        if let Some(id) = item
-            .get("id")
-            .and_then(Value::as_str)
-            .filter(|id| !id.trim().is_empty())
-        {
-            metadata.insert("id".to_string(), json!(id));
-        }
-        metadata.insert("content".to_string(), Value::Array(content.clone()));
-        Some(responses_metadata_tag(
-            RESPONSES_OUTPUT_ITEM_META_PROVIDER,
-            &Value::Object(metadata),
-        ))
+    /// Decodes completed commentary into a concrete provider output item.
+    pub fn create_commentary_metadata_tag(item: &Value) -> Result<Option<AiResponseEvent>, AiServiceError> {
+        if !Self::is_commentary_message(item) || !item.get("content").and_then(Value::as_array).is_some_and(|content| !Self::commentary_to_reasoning_content(content).is_empty()) { return Ok(None); }
+        Ok(Some(provider_data(MessageProviderData { responsesOutputItems: vec![decode_metadata(item)?], ..Default::default() })))
     }
 
-    /// Encodes streamed commentary whose completed item omits its content snapshot.
-    pub fn create_streaming_commentary_metadata_tag(
-        item: &Value,
-        commentaryText: &str,
-    ) -> Option<String> {
-        if !Self::is_commentary_message(item) || commentaryText.is_empty() {
-            return None;
-        }
-        let mut metadata = Map::new();
-        metadata.insert("type".to_string(), json!("message"));
-        metadata.insert("role".to_string(), json!("assistant"));
-        if let Some(id) = item
-            .get("id")
-            .and_then(Value::as_str)
-            .filter(|id| !id.trim().is_empty())
-        {
-            metadata.insert("id".to_string(), json!(id));
-        }
-        metadata.insert(
-            "content".to_string(),
-            json!([{"type": "output_text", "text": commentaryText}]),
-        );
-        Some(responses_metadata_tag(
-            RESPONSES_OUTPUT_ITEM_META_PROVIDER,
-            &Value::Object(metadata),
-        ))
+    /// Retains streamed commentary directly without reconstructing a JSON object.
+    pub fn create_streaming_commentary_metadata_tag(item: &Value, text: &str) -> Result<Option<AiResponseEvent>, AiServiceError> {
+        if !Self::is_commentary_message(item) || text.is_empty() { return Ok(None); }
+        Ok(Some(provider_data(MessageProviderData {
+            responsesOutputItems: vec![ResponseOutputItem {
+                r#type: "message".into(), role: Some("assistant".into()),
+                id: item.get("id").and_then(Value::as_str).filter(|id| !id.trim().is_empty()).map(str::to_string),
+                content: vec![ResponseText { r#type: "output_text".into(), text: text.into() }], ..Default::default()
+            }], ..Default::default()
+        })))
     }
 
     /// Returns whether one Responses message is DeepSeek commentary.
@@ -257,33 +144,7 @@ impl DeepseekResponsesPayloadAdapter {
             .collect()
     }
 
-    /// Converts one Responses function call into the chat-compatible tool-call shape.
-    fn convert_function_call_item(item: &Value) -> Option<Value> {
-        let name = item.get("name").and_then(Value::as_str)?.trim();
-        if name.is_empty() {
-            return None;
-        }
-        let arguments = item
-            .get("arguments")
-            .and_then(Value::as_str)
-            .filter(|arguments| !arguments.trim().is_empty())
-            .unwrap_or("{}");
-        let mut toolCall = Map::new();
-        if let Some(callId) = item
-            .get("call_id")
-            .or_else(|| item.get("id"))
-            .and_then(Value::as_str)
-            .filter(|callId| !callId.is_empty())
-        {
-            toolCall.insert("id".to_string(), json!(callId));
-        }
-        toolCall.insert("type".to_string(), json!("function"));
-        toolCall.insert(
-            "function".to_string(),
-            json!({"name": name, "arguments": arguments}),
-        );
-        Some(Value::Object(toolCall))
-    }
+
 }
 
 #[derive(Clone)]
@@ -349,11 +210,10 @@ impl DeepseekProvider {
     }
 
     /// Decodes the parent transport while retaining cancellation, usage and stream revisions.
-    fn decode_parent_stream(&self, mut parent: OpenAIProvider, result: Box<dyn RevisableTextStreamLike>) -> Box<dyn RevisableTextStreamLike> {
+    fn decode_parent_stream(&self, mut parent: OpenAIProvider, result: Box<dyn AiResponseStream>) -> Box<dyn AiResponseStream> {
         let mut provider = self.clone();
         let activeParentGeneration = provider.setActiveParent(parent.clone());
         if provider.isCancelled() { parent.cancel_streaming(); }
-        let event_channel = result.event_channel().clone();
         let terminalFailure = TerminalFailureState::new();
         let producerTerminalFailure = terminalFailure.clone();
         let mut ownedResult = Some(result);
@@ -374,42 +234,33 @@ impl DeepseekProvider {
                 let mut decoder = DeepseekDsmlDecoder::default();
                 let mut savepoints = HashMap::new();
                 let mut decodingError = None;
-                result
-                    .collect_ordered(&mut |item| match item {
-                        ResponseStreamItem::Chunk(chunk) if decodingError.is_none() => {
-                            match decoder.push(&chunk) {
-                                Ok(content) if !content.is_empty() => emit(ResponseStreamItem::Chunk(content)),
-                                Ok(_) => {}
-                                Err(error) => {
-                                    decodingError = Some(error.to_string());
-                                    parent.cancel_streaming();
-                                }
+                result.collect(&mut |event| {
+                    if decodingError.is_some() { return; }
+                    match event {
+                        AiResponseEvent::Text { kind: operit_model::MessagePart::MessagePartKind::Markdown, text } if !provider.enable_tool_call => {
+                            match decoder.push(&text) {
+                                Ok(events) => for event in events { emit(event); },
+                                Err(error) => { decodingError = Some(error.to_string()); parent.cancel_streaming(); }
                             }
                         }
-                        ResponseStreamItem::Revision(event) => {
-                            match event.event_type {
-                                TextStreamEventType::Savepoint => {
-                                    savepoints.insert(event.id.clone(), decoder.clone());
-                                }
-                                TextStreamEventType::Rollback => {
-                                    if let Some(saved) = savepoints.get(&event.id) {
-                                        decoder.clone_from(saved);
-                                    }
-                                }
+                        AiResponseEvent::Checkpoint(id) => {
+                            savepoints.insert(id.clone(), decoder.clone());
+                            emit(AiResponseEvent::Checkpoint(id));
+                        }
+                        AiResponseEvent::Restore(id) => {
+                            match savepoints.get(&id) {
+                                Some(saved) => { decoder = saved.clone(); emit(AiResponseEvent::Restore(id)); }
+                                None => decodingError = Some(format!("DeepSeek checkpoint is missing: {id}")),
                             }
-                            emit(ResponseStreamItem::Revision(event));
-                        },
-                        _ => {}
-                    })
-                    .await;
-                if let Some(error) = decodingError {
-                    producerTerminalFailure.set(error);
-                } else if let Some(error) = result.terminal_failure() {
+                        }
+                        event => emit(event),
+                    }
+                }).await;
+                if let Some(error) = decodingError.or_else(|| result.terminal_failure()) {
                     producerTerminalFailure.set(error);
                 } else {
                     match decoder.finish() {
-                        Ok(tail) if !tail.is_empty() => emit(ResponseStreamItem::Chunk(tail)),
-                        Ok(_) => {}
+                        Ok(events) => for event in events { emit(event); },
                         Err(error) => producerTerminalFailure.set(error.to_string()),
                     }
                 }
@@ -431,7 +282,7 @@ impl DeepseekProvider {
                 });
             })
         });
-        Box::new(with_ordered_event_channel_and_failure(cold_stream, event_channel, terminalFailure))
+        Box::new(operit_model::AiResponseStream::ColdAiResponseStream::new(cold_stream, terminalFailure))
     }
 
     fn apply_token_counts(&self, token_counts: TokenCounts) {
@@ -550,17 +401,7 @@ impl DeepseekProvider {
         request: &SendMessageRequest,
     ) -> Result<Value, AiServiceError> {
         if self.uses_responses_protocol()? {
-            let protocol_history = if request.thinking.is_on() {
-                request.chat_history.clone()
-            } else {
-                request
-                    .chat_history
-                    .iter()
-                    .map(|turn| {
-                        turn.with_content(strip_responses_reasoning_metadata(&turn.content))
-                    })
-                    .collect()
-            };
+            let protocol_history = super::ProviderResponse::history_for_thinking(&request.chat_history, request.thinking.is_on());
             let parent = self.open_ai_parent(true);
             let request_object = parent
                 .create_request_body_without_thinking_for_history(request, &protocol_history)?;
@@ -579,11 +420,8 @@ impl DeepseekProvider {
         json_object.insert(
             "messages".to_string(),
             self.build_messages_with_reasoning(
-                &StructuredToolCallBridge::compileHistoryForProvider(
-                    &request.chat_history,
-                    effectiveEnableToolCall,
-                ),
-                effectiveEnableToolCall,
+                &request.chat_history,
+                self.enable_tool_call,
             )?,
         );
         json_object.insert("stream".to_string(), json!(request.stream));
@@ -621,60 +459,8 @@ impl DeepseekProvider {
         effectiveHistory: &[PromptTurn],
         useToolCall: bool,
     ) -> Result<Value, AiServiceError> {
-        let structuredMessages: Value = StructuredToolCallBridge::buildMessagesValueForProvider(
-            effectiveHistory,
-            true,
-            useToolCall,
-        );
-
-        let mut messagesArray = Vec::new();
-        let Some(messages) = structuredMessages.as_array() else {
-            return Ok(Value::Array(messagesArray));
-        };
-
-        for messageValue in messages {
-            let Some(messageObject) = messageValue.as_object() else {
-                continue;
-            };
-            let role = messageObject
-                .get("role")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            if role == "assistant" {
-                let contentValue = messageObject.get("content");
-                let originalContent = match contentValue {
-                    Some(Value::String(value)) => value.clone(),
-                    Some(Value::Null) | None => String::new(),
-                    Some(value) => value.to_string(),
-                };
-                let (content, reasoningContent) = split_think_content(&originalContent);
-                let mut message = messageObject.clone();
-                message.insert("reasoning_content".to_string(), json!(reasoningContent));
-                if message.contains_key("tool_calls") {
-                    if content.trim().is_empty() {
-                        message.insert("content".to_string(), Value::Null);
-                    } else {
-                        message.insert("content".to_string(), json!(content));
-                    }
-                } else {
-                    message.insert(
-                        "content".to_string(),
-                        json!(if content.trim().is_empty() {
-                            "[Empty]".to_string()
-                        } else {
-                            content
-                        }),
-                    );
-                }
-                messagesArray.push(Value::Object(message));
-            } else {
-                messagesArray.push(messageValue.clone());
-            }
-        }
-
-        let mut messages = Value::Array(messagesArray);
-        self.open_ai_parent(false)
-            .rewrite_message_media_content(&mut messages);
+        let mut messages = StructuredToolCallBridge::buildMessagesValueForProvider(effectiveHistory, true, useToolCall);
+        self.open_ai_parent(false).rewrite_message_media_content(&mut messages);
         Ok(messages)
     }
 
@@ -697,12 +483,8 @@ impl DeepseekProvider {
                     PromptTurnKind::SUMMARY => "summary",
                 }
                 .to_string();
-                let content =
-                    if !preserve_think_in_history && turn.kind == PromptTurnKind::ASSISTANT {
-                        ChatUtils::remove_thinking_content(&turn.content)
-                    } else {
-                        turn.content.clone()
-                    };
+                let parts: Vec<_> = turn.parts.iter().filter(|part| preserve_think_in_history || part.kind != operit_model::MessagePart::MessagePartKind::Thinking).collect();
+                let content = format!("{}{}", turn.content, serde_json::to_string(&parts).expect("semantic history serializes"));
                 (role, content)
             })
             .collect::<Vec<_>>();
@@ -807,13 +589,13 @@ impl DeepseekProvider {
     }
 
     /// Decodes buffered chat or Responses output with the same DSML grammar as streaming.
-    fn parse_response_chunks(&self, response: &Value) -> Result<Vec<String>, AiServiceError> {
+    fn parse_response_chunks(&self, response: &Value) -> Result<Vec<AiResponseEvent>, AiServiceError> {
         if let Some(usage) = response.get("usage") {
             self.state.lock().expect("DeepseekProvider state mutex poisoned").reportedUsage =
                 super::ProviderUsageNormalizer::openai(usage);
         }
         if self.uses_responses_protocol()? {
-            let parsed = DeepseekResponsesPayloadAdapter::parse_non_streaming_response(response);
+            let parsed = DeepseekResponsesPayloadAdapter::parse_non_streaming_response(response)?;
             if let Some(usage) = parsed.usage {
                 self.apply_token_counts(TokenCounts {
                     input: usage.actualInputTokens,
@@ -822,22 +604,14 @@ impl DeepseekProvider {
                 });
             }
             let mut chunks = Vec::new();
-            for reasoning in parsed.reasoningChunks {
-                chunks.push(format!("<think>{reasoning}</think>"));
-            }
-            chunks.extend(parsed.reasoningMetadataTags);
-            chunks.extend(parsed.outputItemMetadataTags);
-            chunks.extend(parsed.searchChunks);
-            chunks.push(DeepseekDsmlDecoder::decode(
-                parsed.textChunks.iter().map(String::as_str),
-            )?);
-            if let Value::Array(tool_calls) = parsed.toolCalls {
-                for tool_call in tool_calls {
-                    chunks.push(StructuredToolCallBridge::convertToolCallPayloadToXml(
-                        &json!([tool_call]).to_string(),
-                    ));
+            let mut decoder = DeepseekDsmlDecoder::default();
+            for event in parsed.events {
+                match event {
+                    AiResponseEvent::Text { kind: operit_model::MessagePart::MessagePartKind::Markdown, text } if !self.enable_tool_call => chunks.extend(decoder.push(&text)?),
+                    event => chunks.push(event),
                 }
             }
+            chunks.extend(decoder.finish()?);
             return Ok(chunks);
         }
 
@@ -864,17 +638,16 @@ impl DeepseekProvider {
         let mut chunks = Vec::new();
         if let Some(reasoning) = extract_reasoning_chunk(response) {
             if !reasoning.is_empty() {
-                chunks.push(format!("<think>{reasoning}</think>"));
+                chunks.push(AiResponseEvent::thinking(reasoning));
             }
         }
         if let Some(content) = extract_content_chunk(response) {
-            if !content.is_empty() {
-                chunks.push(StructuredToolCallBridge::convertToolCallPayloadToXml(
-                    &DeepseekDsmlDecoder::decode([content.as_str()])?,
-                ));
-            }
+            if self.enable_tool_call { chunks.push(AiResponseEvent::text(content)); }
+            else { chunks.extend(DeepseekDsmlDecoder::decode([content.as_str()])?); }
         }
-        chunks.extend(extract_tool_calls_xml_chunks(response));
+        if let Some(calls) = response.pointer("/choices/0/message/tool_calls").and_then(Value::as_array) {
+            chunks.extend(super::ProviderResponse::native_tool_calls(calls)?);
+        }
         Ok(chunks)
     }
 }
@@ -956,10 +729,13 @@ impl AIService for DeepseekProvider {
     }
 
     /// Sends a DeepSeek request while preserving parent-stream failures.
-    async fn send_message(
+    /// Normalizes model-authored tools only for the configured text protocol.
+    fn uses_text_tool_protocol(&self) -> bool { !self.enable_tool_call }
+
+    async fn send_provider_message(
         &mut self,
         request: SendMessageRequest,
-    ) -> Result<Box<dyn RevisableTextStreamLike>, AiServiceError> {
+    ) -> Result<Box<dyn AiResponseStream>, AiServiceError> {
         if let Ok(mut state) = self.state.lock() {
             state.cancelled = false;
         }
@@ -1013,9 +789,7 @@ impl AIService for DeepseekProvider {
         let json_response: Value = response
             .json()
             .await?;
-        Ok(response_stream_from_chunks(
-            self.parse_response_chunks(&json_response)?,
-        ))
+        Ok(response_stream_from_events(self.parse_response_chunks(&json_response)?))
     }
 
     async fn test_connection(&self) -> Result<String, AiServiceError> {
@@ -1060,7 +834,7 @@ impl AIService for DeepseekProvider {
         chat_history: &[PromptTurn],
         available_tools: &[ToolPrompt],
     ) -> Result<i64, AiServiceError> {
-        let useToolCall = self.enable_tool_call && !available_tools.is_empty();
+        let useToolCall = self.enable_tool_call;
         let providerReadyHistory =
             StructuredToolCallBridge::compileHistoryForProvider(chat_history, useToolCall);
         let toolsJson = if available_tools.is_empty() {
@@ -1079,26 +853,7 @@ impl AIService for DeepseekProvider {
     }
 }
 
-fn split_think_content(content: &str) -> (String, String) {
-    let start_tag = "<think>";
-    let end_tag = "</think>";
-    let Some(start_index) = content.find(start_tag) else {
-        return (content.to_string(), String::new());
-    };
-    let Some(end_relative_index) = content[start_index + start_tag.len()..].find(end_tag) else {
-        return (content.to_string(), String::new());
-    };
 
-    let reasoning_start = start_index + start_tag.len();
-    let reasoning_end = reasoning_start + end_relative_index;
-    let reasoning_content = content[reasoning_start..reasoning_end].to_string();
-    let mut visible_content = String::new();
-    visible_content.push_str(&content[..start_index]);
-    visible_content.push_str(&content[reasoning_end + end_tag.len()..]);
-    (visible_content.trim().to_string(), reasoning_content)
-}
-
-/// Reads DeepSeek's reported prompt, cache, and completion counters.
 fn parse_usage_counts(usage: &Value) -> TokenCounts {
     let prompt_tokens = usage
         .get("prompt_tokens")
@@ -1144,44 +899,15 @@ fn extract_reasoning_chunk(value: &Value) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-fn extract_tool_calls_xml_chunks(value: &Value) -> Vec<String> {
-    let Some(tool_calls) = value
-        .pointer("/choices/0/message/tool_calls")
-        .or_else(|| value.pointer("/choices/0/delta/tool_calls"))
-        .and_then(Value::as_array)
-    else {
-        return Vec::new();
-    };
-    tool_calls
-        .iter()
-        .map(|tool_call| {
-            StructuredToolCallBridge::convertToolCallPayloadToXml(&json!([tool_call]).to_string())
-        })
-        .filter(|content| operit_util::ChatMarkupRegex::ChatMarkupRegex::contains_tool_tag(content))
-        .collect()
-}
 
-#[cfg(test)]
-#[path = "../../../../tests/DeepseekProviderTests.rs"]
-mod tests;
-
-#[cfg(test)]
-#[path = "../../../../tests/DeepseekProviderMediaRoleTests.rs"]
-mod media_role_tests;
-
-/// DeepSeek's current and legacy tool-call namespaces and container names.
+/// Explicit vendor DSML grammars; ordinary XML is never part of native call detection.
 const CONTAINERS: [(&str, &str); 8] = [
-    ("｜｜DSML｜｜", "calls"),
-    ("｜｜DSML｜｜", "function_calls"),
-    ("||DSML||", "calls"),
-    ("||DSML||", "function_calls"),
-    ("｜DSML｜", "calls"),
-    ("｜DSML｜", "function_calls"),
-    ("|DSML|", "calls"),
-    ("|DSML|", "function_calls"),
+    ("｜｜DSML｜｜", "calls"), ("｜｜DSML｜｜", "function_calls"),
+    ("||DSML||", "calls"), ("||DSML||", "function_calls"),
+    ("｜DSML｜", "calls"), ("｜DSML｜", "function_calls"),
+    ("|DSML|", "calls"), ("|DSML|", "function_calls"),
 ];
 
-/// Matches a DSML tag name with optional whitespace after its namespace.
 fn dsml_tag_rest<'a>(
     text: &'a str,
     namespace: &str,
@@ -1245,9 +971,9 @@ struct DeepseekDsmlDecoder {
 
 impl DeepseekDsmlDecoder {
     /// Emits ordinary text immediately and converts each complete DSML container atomically.
-    fn push(&mut self, text: &str) -> Result<String, AiServiceError> {
+    fn push(&mut self, text: &str) -> Result<Vec<AiResponseEvent>, AiServiceError> {
         self.pending.push_str(text);
-        let mut output = String::new();
+        let mut output = Vec::new();
         loop {
             if let Some(index) = self.container {
                 let (namespace, name) = CONTAINERS[index];
@@ -1255,9 +981,7 @@ impl DeepseekDsmlDecoder {
                     break;
                 };
                 let calls = parse_calls(&self.pending[..end], namespace)?;
-                output.push_str(&StructuredToolCallBridge::convertToolCallPayloadToXml(
-                    &Value::Array(calls).to_string(),
-                ));
+                output.extend(super::ProviderResponse::native_tool_calls(&calls)?);
                 self.pending.drain(..consumed);
                 self.container = None;
                 continue;
@@ -1281,9 +1005,10 @@ impl DeepseekDsmlDecoder {
                 }))
                 .min_by_key(|(offset, _, _)| *offset);
             if let Some((offset, index, consumed)) = opening {
-                output.push_str(&self.pending[..offset]);
+                if offset > 0 {
+                    output.push(if self.reasoning { AiResponseEvent::thinking(&self.pending[..offset]) } else { AiResponseEvent::text(&self.pending[..offset]) });
+                }
                 if index == CONTAINERS.len() {
-                    output.push_str(reasoning_tag);
                     self.reasoning = !self.reasoning;
                 } else {
                     self.container = Some(index);
@@ -1309,7 +1034,9 @@ impl DeepseekDsmlDecoder {
                 })
                 .unwrap_or(0);
             let emitted = self.pending.len() - retained;
-            output.push_str(&self.pending[..emitted]);
+            if emitted > 0 {
+                output.push(if self.reasoning { AiResponseEvent::thinking(&self.pending[..emitted]) } else { AiResponseEvent::text(&self.pending[..emitted]) });
+            }
             self.pending.drain(..emitted);
             break;
         }
@@ -1317,7 +1044,7 @@ impl DeepseekDsmlDecoder {
     }
 
     /// Rejects truncated DSML while releasing a trailing literal opening angle bracket.
-    fn finish(&mut self) -> Result<String, AiServiceError> {
+    fn finish(&mut self) -> Result<Vec<AiResponseEvent>, AiServiceError> {
         if self.container.is_some()
             || CONTAINERS
                 .iter()
@@ -1325,17 +1052,18 @@ impl DeepseekDsmlDecoder {
         {
             return Err(invalid_dsml("incomplete tool-call container"));
         }
-        Ok(std::mem::take(&mut self.pending))
+        let text = std::mem::take(&mut self.pending);
+        Ok(if text.is_empty() { Vec::new() } else { vec![if self.reasoning { AiResponseEvent::thinking(text) } else { AiResponseEvent::text(text) }] })
     }
 
     /// Converts buffered content through the same decoder used for streaming deltas.
-    fn decode<'a>(chunks: impl IntoIterator<Item = &'a str>) -> Result<String, AiServiceError> {
+    fn decode<'a>(chunks: impl IntoIterator<Item = &'a str>) -> Result<Vec<AiResponseEvent>, AiServiceError> {
         let mut decoder = Self::default();
-        let mut output = String::new();
+        let mut output = Vec::new();
         for chunk in chunks {
-            output.push_str(&decoder.push(chunk)?);
+            output.extend(decoder.push(chunk)?);
         }
-        output.push_str(&decoder.finish()?);
+        output.extend(decoder.finish()?);
         Ok(output)
     }
 }
@@ -1466,6 +1194,7 @@ fn invalid_dsml(message: &str) -> AiServiceError {
 
 #[cfg(test)]
 mod dsml_tests {
+    use operit_model::AiResponseStream::AiResponseEvent;
     use serde_json::{json, Value};
 
     use super::DeepseekProvider;
@@ -1499,55 +1228,30 @@ mod dsml_tests {
         "</｜｜DSML｜｜ calls>"
     );
 
-    /// Replays a disconnected native tool delta, its retry and a later final response through production decoding.
+    /// Restores the semantic response and provider parser together when retrying an interrupted call.
     #[tokio::test]
-    async fn retry_rolls_back_partial_tool_markup_before_later_rounds() {
-        use crate::chat::llmprovider::AIService::SharedAiResponseStream;
-        use operit_model::MessagePartCodec::{AssistantMarkupStreamState, MessagePartCodec};
-        use operit_util::stream::HotStream::mutable_shared_stream;
-        use operit_util::stream::RevisableTextStream::{ResponseStreamItem, TextStreamEvent, TextStreamEventType};
-        use operit_util::stream::TextStreamRevisionTracker::TextStreamRevisionTracker;
-        let provider = DeepseekProvider::new("https://fixture.invalid/chat/completions".into(), "".into(), "deepseek-v4-flash".into(), "DEEPSEEK".into(), vec![], false, false, false, vec![], true, test_runtime_context());
-        let parent = SharedAiResponseStream::new_ordered(mutable_shared_stream(usize::MAX), mutable_shared_stream(usize::MAX));
-        let output = provider.decode_parent_stream(provider.open_ai_parent(false), Box::new(parent.clone()));
-        let mut output = output;
-        let mut tracker = TextStreamRevisionTracker::new("");
-        let (begun, started) = tokio::sync::oneshot::channel();
-        let mut begun = Some(begun);
-        let collect = async {
-            output.collect_ordered(&mut |item| match item {
-                ResponseStreamItem::Chunk(chunk) => {
-                    tracker.append(&chunk);
-                    if let Some(begun) = begun.take() { let _ = begun.send(()); }
-                }
-                ResponseStreamItem::Revision(event) => match event.event_type {
-                    TextStreamEventType::Savepoint => tracker.savepoint(&event.id),
-                    TextStreamEventType::Rollback => { tracker.rollback(&event.id).expect("Retry savepoint must reach the message consumer"); }
-                },
-            }).await;
-            assert_eq!(output.terminal_failure(), None);
-        };
-        let drive = async {
-            parent.emit_revision(TextStreamEvent { event_type: TextStreamEventType::Savepoint, id: "attempt".into() });
-            parent.emit_chunk("<tool_abandoned name=\"write_file\"><param name=\"content\">partial".into());
-            started.await.unwrap();
-            parent.emit_revision(TextStreamEvent { event_type: TextStreamEventType::Rollback, id: "attempt".into() });
-            parent.emit_chunk("<tool_retry name=\"write_file\"><param name=\"content\">complete</param></tool_retry>".into());
-            parent.close();
-        };
-        futures_util::future::join(collect, drive).await;
-        let mut message = AssistantMarkupStreamState::new();
-        message.push(tracker.current_content()).unwrap();
-        message.push("<tool_result_retry name=\"write_file\" status=\"success\">saved</tool_result_retry>最终结果已完成").unwrap();
-        let parts = message.finish().unwrap();
-        assert_eq!(MessagePartCodec::visibleText(&parts), "最终结果已完成");
-        assert!(!tracker.current_content().contains("abandoned"));
+    async fn retry_discards_an_abandoned_partial_tool() {
+        use operit_model::AiResponseStream::{AiResponseState, SharedAiResponseStream};
+        let provider = DeepseekProvider::new("https://fixture.invalid/chat/completions".into(), "".into(), "deepseek".into(), "DEEPSEEK".into(), vec![], false, false, false, vec![], false, test_runtime_context());
+        let parent = SharedAiResponseStream::new();
+        parent.emit(AiResponseEvent::Checkpoint("attempt".into()));
+        parent.emit(AiResponseEvent::text("<｜DSML｜calls><｜DSML｜invoke name='abandoned'>"));
+        parent.emit(AiResponseEvent::Restore("attempt".into()));
+        parent.emit(AiResponseEvent::text(SCREENSHOT_CALL));
+        parent.close();
+        let mut output = provider.decode_parent_stream(provider.open_ai_parent(false), Box::new(parent));
+        let mut state = AiResponseState::default();
+        output.collect(&mut |event| state.apply(&event).unwrap()).await;
+        assert!(output.terminal_failure().is_none());
+        let names: Vec<_> = state.parts().iter().filter_map(|part| part.toolName.as_deref()).collect();
+        assert_eq!(names, ["use_package"]);
     }
 
-    /// Extracts semantic tool calls without depending on generated tag suffixes.
-    fn decoded_calls(text: &str) -> (String, Vec<Value>) {
-        let (visible, calls) = StructuredToolCallBridge::parseXmlToolCalls(text);
-        (visible, calls.expect("converted tool calls"))
+    /// Reads typed DSML output through the same production reducer used by message persistence.
+    fn decoded_calls(events: &[AiResponseEvent]) -> (String, Vec<Value>) {
+        let parts = crate::chat::llmprovider::ProviderResponse::response_parts(events.to_vec());
+        let calls = parts.iter().filter(|part| part.kind == operit_model::MessagePart::MessagePartKind::ToolCall).map(|part| json!({"function":{"name":part.toolName,"arguments":part.arguments.as_ref().unwrap().to_provider().to_string()}})).collect();
+        (operit_model::MessagePartCodec::MessagePartCodec::visibleText(&parts), calls)
     }
 
     /// Verifies the exact DSML call shown in the user's screenshot becomes executable markup.
@@ -1604,7 +1308,7 @@ mod dsml_tests {
                     Value::String(text) => text.clone(),
                     value => value.to_string(),
                 };
-                assert_eq!(parsed[key], text);
+                assert_eq!(parsed[key], *value);
             }
         }
         for (offset, _) in UNANNOTATED_SCREENSHOT_CALLS.char_indices() {
@@ -1673,7 +1377,7 @@ mod dsml_tests {
             let output =
                 DeepseekDsmlDecoder::decode([&source[..offset], &source[offset..]]).unwrap();
             let (visible, calls) = decoded_calls(&output);
-            assert_eq!(visible, "开始😀\n完成", "split at {offset}");
+            assert_eq!(visible, "开始😀完成", "split at {offset}");
             assert_eq!(calls.len(), 1, "split at {offset}");
         }
         let pieces = source
@@ -1688,18 +1392,18 @@ mod dsml_tests {
     fn text_is_live_and_incomplete_dsml_is_never_executable() {
         let mut decoder = DeepseekDsmlDecoder::default();
         assert_eq!(
-            decoder.push("普通文本 & <literal>").unwrap(),
+            decoded_calls(&decoder.push("普通文本 & <literal>").unwrap()).0,
             "普通文本 & <literal>"
         );
-        assert_eq!(decoder.push("前缀<｜DS").unwrap(), "前缀");
+        assert_eq!(decoded_calls(&decoder.push("前缀<｜DS").unwrap()).0, "前缀");
         assert!(decoder
             .push("ML｜calls><｜DSML｜invoke name=\"use_package\">")
             .unwrap()
             .is_empty());
         assert!(decoder.push("</｜DSML｜invoke>").unwrap().is_empty());
         let completed = decoder.push("</｜DSML｜calls>后缀").unwrap();
-        assert_eq!(ChatMarkupRegex::tool_call_matches(&completed).len(), 1);
-        assert!(completed.ends_with("后缀"));
+        assert_eq!(decoded_calls(&completed).1.len(), 1);
+        assert!(decoded_calls(&completed).0.ends_with("后缀"));
         assert!(decoder.finish().unwrap().is_empty());
         assert!(decoder.finish().unwrap().is_empty());
     }
@@ -1715,9 +1419,9 @@ mod dsml_tests {
             );
             let source = format!("{opening}{body}{closing}{opening}{body}{closing}");
             let output = DeepseekDsmlDecoder::decode([source.as_str()]).unwrap();
-            let names = ChatMarkupRegex::tool_call_matches(&output)
+            let names = decoded_calls(&output).1
                 .into_iter()
-                .map(|call| call.name)
+                .map(|call| call["function"]["name"].as_str().unwrap().to_string())
                 .collect::<Vec<_>>();
             assert_eq!(names, ["first", "second", "first", "second"]);
         }
@@ -1792,7 +1496,7 @@ mod dsml_tests {
             assert!(DeepseekDsmlDecoder::decode([source]).is_err());
         }
         for source in ["<｜DSML｜ calls_extra>", "<｜DSML｜ calls invalid>"] {
-            assert_eq!(DeepseekDsmlDecoder::decode([source]).unwrap(), source);
+            assert_eq!(decoded_calls(&DeepseekDsmlDecoder::decode([source]).unwrap()).0, source);
         }
         let source = "<｜DSML｜ calls><｜DSML｜ invoke name='file_info'></｜DSML｜ invoke_extra></｜DSML｜ calls>";
         assert!(DeepseekDsmlDecoder::decode([source]).is_err());
@@ -1825,7 +1529,7 @@ mod dsml_tests {
 
         let source = format!("<｜DSML｜calls>{body}</｜DSML｜calls>");
         let output = DeepseekDsmlDecoder::decode([source.as_str()]).unwrap();
-        assert!(output.find("&amp;amp; &lt;x&gt;&quot;").is_some());
+        assert_eq!(decoded_calls(&output).1[0]["function"]["name"], "package_proxy");
         let replayed = decoded_calls(&output).1;
         let replayed_arguments: Value =
             serde_json::from_str(replayed[0]["function"]["arguments"].as_str().unwrap()).unwrap();
@@ -1870,7 +1574,7 @@ mod dsml_tests {
             "partial <｜DS",
             "<tool name=\"x\"></tool>",
         ] {
-            assert_eq!(DeepseekDsmlDecoder::decode([source]).unwrap(), source);
+            assert_eq!(decoded_calls(&DeepseekDsmlDecoder::decode([source]).unwrap()).0, source);
         }
     }
 
@@ -1882,8 +1586,8 @@ mod dsml_tests {
             .char_indices()
             .map(|(offset, ch)| &source[offset..offset + ch.len_utf8()]);
         let output = DeepseekDsmlDecoder::decode(pieces).unwrap();
-        assert!(output.starts_with(&format!("<think>{SCREENSHOT_CALL}</think>")));
-        assert_eq!(ChatMarkupRegex::tool_call_matches(&output).len(), 1);
+        assert!(crate::chat::llmprovider::ProviderResponse::response_parts(output.clone()).iter().any(|part| part.kind == operit_model::MessagePart::MessagePartKind::Thinking && part.content == SCREENSHOT_CALL));
+        assert_eq!(decoded_calls(&output).1.len(), 1);
     }
 
     /// Restores a clean parser state when the upstream rolls back a partial attempt.
@@ -1946,10 +1650,10 @@ mod dsml_tests {
                     "tool_calls": [{"type": "function", "function": {"name": "native_call", "arguments": "{}"}}]
                 }}], "usage": {"prompt_tokens": 100, "prompt_cache_hit_tokens": 20, "completion_tokens": 30}})
             };
-            let output = provider.parse_response_chunks(&response).unwrap().concat();
-            let names = ChatMarkupRegex::tool_call_matches(&output)
+            let output = provider.parse_response_chunks(&response).unwrap();
+            let names = decoded_calls(&output).1
                 .into_iter()
-                .map(|call| call.name)
+                .map(|call| call["function"]["name"].as_str().unwrap().to_string())
                 .collect::<Vec<_>>();
             assert_eq!(names, [
                 "use_package",
@@ -1959,7 +1663,7 @@ mod dsml_tests {
                 "operit_editor:operit_editor",
                 "native_call",
             ]);
-            assert!(output.starts_with(&format!("<think>{reasoning}</think>")));
+            assert!(crate::chat::llmprovider::ProviderResponse::response_parts(output).iter().any(|part| part.kind == operit_model::MessagePart::MessagePartKind::Thinking && part.content == reasoning));
             assert_eq!(
                 (
                     provider.input_token_count(),

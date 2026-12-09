@@ -194,8 +194,8 @@ fn key_pool_status_classification_respects_retry_after() {
 }
 
 /// Shares cooldowns and bounded failover with synchronous model discovery, including transport errors.
-#[test]
-fn key_pool_discovery_switches_after_transport_and_quota_failures() {
+#[tokio::test]
+async fn key_pool_discovery_switches_after_transport_and_quota_failures() {
     let (session, state) = fixture();
     let host = ScriptHost::new(&[(200, true), (402, false), (200, false), (200, false)]);
     let request = get("https://fixture.invalid/v1/models").request;
@@ -205,7 +205,7 @@ fn key_pool_discovery_switches_after_transport_and_quota_failures() {
             request.clone(),
             session.clone(),
             KeyAuthentication::Bearer,
-        )
+        ).await
         .unwrap();
         assert_eq!(response.statusCode, 200);
     }

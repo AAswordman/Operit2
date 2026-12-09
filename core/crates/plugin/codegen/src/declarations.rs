@@ -91,7 +91,7 @@ const MODULES: &[ModuleSpec] = &[
     },
     ModuleSpec {
         rust_file: "js_sdk/chat.rs",
-        additional_rust_file: None,
+        additional_rust_file: Some("../../../foundation/model/src/MessagePartData.rs"),
         ts_file: "chat.d.ts",
         nullable_wire_fields: false,
     },
@@ -317,10 +317,10 @@ impl<'a> EmitContext<'a> {
         };
         let mut grouped = BTreeMap::<String, DeclarationGroup<'a>>::new();
         let mut source_order = 0usize;
-        for file in files {
+        for (file_index, file) in files.iter().enumerate() {
             for item in &file.items {
                 if let Item::Impl(item_impl) = item {
-                    if let Some(type_name) = impl_self_type_name(item_impl) {
+                    if let Some(type_name) = impl_self_type_name(item_impl).filter(|_| file_index == 0) {
                         context.impls.entry(type_name).or_default().push(item_impl);
                     }
                     continue;
@@ -1135,7 +1135,7 @@ impl<'a> EmitContext<'a> {
             "String" | "str" | "JsDate" => "string".to_string(),
             "bool" => "boolean".to_string(),
             "f32" | "f64" | "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16"
-            | "u32" | "u64" | "u128" | "usize" => "number".to_string(),
+            | "u32" | "u64" | "u128" | "usize" | "Number" => "number".to_string(),
             "Value" => "unknown".to_string(),
             "JsBigInt" => "bigint".to_string(),
             "JsUint8Array" => "Uint8Array".to_string(),

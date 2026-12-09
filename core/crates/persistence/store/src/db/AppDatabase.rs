@@ -14,7 +14,7 @@ use operit_model::MessagePartCodec::MessagePartCodec;
 use operit_model::MessagePartEntity::MessagePartEntity;
 
 /// Current SQLite schema version expected by the runtime.
-pub const DATABASE_VERSION: i32 = 33;
+pub const DATABASE_VERSION: i32 = 34;
 
 #[derive(Debug, Error)]
 /// Error surface for opening and migrating the application database.
@@ -189,6 +189,7 @@ impl AppDatabase {
             30 => MIGRATION_30_31(self)?,
             31 => MIGRATION_31_32(self)?,
             32 => MIGRATION_32_33(self)?,
+            33 => MIGRATION_33_34(self)?,
             version => {
                 return Err(AppDatabaseError::MissingMigration {
                     from: version,
@@ -1117,6 +1118,9 @@ pub fn createAllTables(store: &SqliteStore) -> Result<(), SqliteStoreError> {
             toolCallId TEXT,
             toolName TEXT,
             attributesJson TEXT NOT NULL,
+            argumentsJson TEXT,
+            providerDataJson TEXT NOT NULL DEFAULT '{}',
+            incomplete INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY(chatId, messageTimestamp, variantIndex, partId),
             UNIQUE(chatId, messageTimestamp, variantIndex, sequence),
             FOREIGN KEY(chatId) REFERENCES chats(id) ON DELETE CASCADE
@@ -1349,6 +1353,9 @@ pub fn createSyncTables(store: &SqliteStore) -> Result<(), SqliteStoreError> {
             toolCallId TEXT,
             toolName TEXT,
             attributesJson TEXT NOT NULL,
+            argumentsJson TEXT,
+            providerDataJson TEXT NOT NULL DEFAULT '{}',
+            incomplete INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY(opId, chatId, messageTimestamp, variantIndex, partId),
             UNIQUE(opId, chatId, messageTimestamp, variantIndex, sequence),
             FOREIGN KEY(opId) REFERENCES sync_sql_operations(opId) ON DELETE CASCADE
@@ -1495,6 +1502,95 @@ fn MIGRATION_32_33(database: &AppDatabase) -> Result<(), SqliteStoreError> {
         "ALTER TABLE usage_request_records ADD COLUMN reportedUsage TEXT")?;
     database.store.transaction(|transaction| {
         transaction.execute("PRAGMA user_version = 33", sqliteParams![])?;
+        Ok(())
+    })
+}
+
+/// Adds typed arguments, opaque protocol metadata and part lifecycle to local and sync rows.
+#[allow(non_snake_case)]
+fn MIGRATION_33_34(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+    use base64::Engine;
+    use operit_model::MessagePartCodec::MessagePartCodec;
+    use operit_util::ChatMarkupRegex::{attr_value, tag_body, tag_ranges};
+    use serde_json::{Map, Value};
+    use std::collections::{BTreeMap, HashMap, VecDeque};
+
+    database.store.transaction(|transaction| {
+        for table in ["message_parts", "sync_sql_message_part_rows"] {
+            transaction.execute(&format!("ALTER TABLE {table} ADD COLUMN argumentsJson TEXT"), sqliteParams![])?;
+            transaction.execute(&format!("ALTER TABLE {table} ADD COLUMN providerDataJson TEXT NOT NULL DEFAULT '{{}}'"), sqliteParams![])?;
+            transaction.execute(&format!("ALTER TABLE {table} ADD COLUMN incomplete INTEGER NOT NULL DEFAULT 0"), sqliteParams![])?;
+            let op = if table == "message_parts" { "''" } else { "opId" };
+            let rows = transaction.queryRows(&format!("SELECT rowid AS rowKey, *, {op} AS operationId FROM {table} ORDER BY operationId, chatId, messageTimestamp, variantIndex, sequence"), sqliteParams![])?;
+            let mut pending = HashMap::<String, VecDeque<(String, String)>>::new();
+            let mut callIds = HashMap::<(String, String), String>::new();
+            for row in rows {
+                let group = serde_json::to_string(&(row.get::<_, String>("operationId")?, row.get::<_, String>("chatId")?, row.get::<_, i64>("messageTimestamp")?, row.get::<_, i32>("variantIndex")?))
+                    .map_err(|error| SqliteStoreError::Message(error.to_string()))?;
+                let kind: String = row.get("kind")?;
+                let mut content: String = row.get("content")?;
+                let name: Option<String> = row.get("toolName")?;
+                let mut id: Option<String> = row.get("toolCallId")?;
+                let mut attributes: BTreeMap<String, String> = serde_json::from_str(&row.get::<_, String>("attributesJson")?)
+                    .map_err(|error| SqliteStoreError::Message(error.to_string()))?;
+                let mut arguments = None;
+                let mut data = operit_model::MessagePartData::MessageProviderData::default();
+                let incomplete = kind == "tool_call" && !content.is_empty();
+                if kind == "tool_call" {
+                    let mut values: Map<String, Value> = attributes.iter().map(|(key, value)| (key.clone(), Value::String(MessagePartCodec::decodeProtocolText(value)))).collect();
+                    if name.as_deref() == Some("package_proxy") {
+                        if let Some(Value::String(raw)) = values.get("params") {
+                            let value = serde_json::from_str(raw).map_err(|error| SqliteStoreError::Message(format!("Invalid historical package proxy arguments: {error}")))?;
+                            values.insert("params".into(), value);
+                        }
+                    }
+                    let executable = if name.as_deref() == Some("package_proxy") {
+                        values.get("tool_name").and_then(Value::as_str).unwrap_or("").to_string()
+                    } else { name.clone().unwrap_or_default() };
+                    let identity = serde_json::to_string(&(row.get::<_, String>("chatId")?, row.get::<_, i64>("messageTimestamp")?, row.get::<_, i32>("variantIndex")?, row.get::<_, String>("partId")?))
+                        .map_err(|error| SqliteStoreError::Message(error.to_string()))?;
+                    let next = format!("legacy:{identity}");
+                    if let Some(old) = id { callIds.insert((group.clone(), old), next.clone()); }
+                    pending.entry(group.clone()).or_default().push_back((executable, next.clone()));
+                    id = Some(next);
+                    arguments = Some(operit_model::MessagePartData::ToolCallArguments::from_provider(Value::Object(values)).map_err(SqliteStoreError::Message)?);
+                    attributes.clear();
+                } else if kind == "tool_result" {
+                    let queue = pending.entry(group.clone()).or_default();
+                    let matched = match id.as_ref() {
+                        Some(old) => callIds.get(&(group.clone(), old.clone())).and_then(|next| queue.iter().position(|(_, candidate)| candidate == next)),
+                        // Pre-ID storage associated results by executable name and occurrence order.
+                        None => queue.iter().position(|(candidate, _)| Some(candidate) == name.as_ref()),
+                    };
+                    if let Some(index) = matched { id = Some(queue.remove(index).expect("matched legacy call exists").1); }
+                } else if kind == "markdown" {
+                    for (start, end) in tag_ranges(&content, "meta").into_iter().rev() {
+                        let tag = &content[start..end];
+                        let Some(provider) = attr_value(tag, "provider") else { continue; };
+                        if !matches!(provider.as_str(), "openai:responses_reasoning" | "openai:responses_output_item" | "gemini:thought_signature") { continue; }
+                        let raw = tag_body(tag, "meta").ok_or_else(|| SqliteStoreError::Message("Historical provider metadata has no body".into()))?;
+                        let decoded = base64::engine::general_purpose::STANDARD.decode(raw.trim()).map_err(|error| SqliteStoreError::Message(error.to_string()))?;
+                        match provider.as_str() {
+                            "gemini:thought_signature" => {
+                                if data.geminiThoughtSignature.is_some() { return Err(SqliteStoreError::Message("Historical Gemini part has multiple thought signatures".into())); }
+                                data.geminiThoughtSignature = Some(String::from_utf8(decoded).map_err(|error| SqliteStoreError::Message(error.to_string()))?);
+                            }
+                            "openai:responses_reasoning" => data.responsesReasoning.insert(0, serde_json::from_slice(&decoded).map_err(|error| SqliteStoreError::Message(error.to_string()))?),
+                            "openai:responses_output_item" => data.responsesOutputItems.insert(0, serde_json::from_slice(&decoded).map_err(|error| SqliteStoreError::Message(error.to_string()))?),
+                            _ => unreachable!("provider metadata was selected above"),
+                        }
+                        content.replace_range(start..end, "");
+                    }
+                }
+                transaction.execute(&format!("UPDATE {table} SET content=?2, toolCallId=?3, attributesJson=?4, argumentsJson=?5, providerDataJson=?6, incomplete=?7 WHERE rowid=?1"), sqliteParams![
+                    row.get::<_, i64>("rowKey")?, content, id,
+                    serde_json::to_string(&attributes).map_err(|error| SqliteStoreError::Message(error.to_string()))?,
+                    arguments.as_ref().map(serde_json::to_string).transpose().map_err(|error| SqliteStoreError::Message(error.to_string()))?, serde_json::to_string(&data).map_err(|error| SqliteStoreError::Message(error.to_string()))?, incomplete,
+                ])?;
+            }
+        }
+        transaction.execute("UPDATE sync_sql_operations SET schemaVersion=9 WHERE domain='chat' AND schemaVersion IN (7,8)", sqliteParams![])?;
+        transaction.execute("PRAGMA user_version = 34", sqliteParams![])?;
         Ok(())
     })
 }

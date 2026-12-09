@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::MessagePart::{MessagePart, MessagePartKind};
+use crate::MessagePartData::{MessageProviderData, ToolCallArguments};
 
 /// Persists one structured message part for a selected message revision.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,6 +18,12 @@ pub struct MessagePartEntity {
     pub toolCallId: Option<String>,
     pub toolName: Option<String>,
     pub attributes: BTreeMap<String, String>,
+    #[serde(default)]
+    pub arguments: Option<ToolCallArguments>,
+    #[serde(default)]
+    pub providerData: MessageProviderData,
+    #[serde(default)]
+    pub incomplete: bool,
 }
 
 impl MessagePartEntity {
@@ -30,6 +37,9 @@ impl MessagePartEntity {
             toolCallId: self.toolCallId.clone(),
             toolName: self.toolName.clone(),
             attributes: self.attributes.clone(),
+            arguments: self.arguments.clone(),
+            providerData: self.providerData.clone(),
+            incomplete: self.incomplete,
         }
     }
 
@@ -51,6 +61,9 @@ impl MessagePartEntity {
             toolCallId: part.toolCallId,
             toolName: part.toolName,
             attributes: part.attributes,
+            arguments: part.arguments,
+            providerData: part.providerData,
+            incomplete: part.incomplete,
         }
     }
 }

@@ -8,8 +8,8 @@ use operit_link::{CoreEventKind, CoreEventStream, CoreStream, CoreStreamSource, 
 use operit_model::ChatHistoryListItem::ChatHistoryListItem;
 use operit_model::ChatMessage::ChatMessage;
 use operit_model::MessagePart::{MessagePart, MessagePartKind};
-use operit_model::MessagePartCodec::{AssistantMarkupStreamState, MessagePartCodec};
-use operit_util::stream::TextStreamRevisionTracker::TextStreamRevisionTracker;
+use operit_model::MessagePartCodec::MessagePartCodec;
+use operit_model::AiResponseStream::{AiResponseEvent, AiResponseState};
 use operit_util::ChatMarkupRegex::{attr_value, tag_ranges};
 use operit_util::MarkdownRenderStream::MarkdownStreamEvent;
 use std::collections::BTreeMap;
@@ -43,8 +43,7 @@ fn toolName(name: &str) -> String {
 
 /// Owns semantic parsing and revision history at Core, outside the device contract.
 struct DisplayProjection {
-    parser: AssistantMarkupStreamState,
-    revisions: TextStreamRevisionTracker,
+    state: AiResponseState,
     text: String,
     bytes: usize,
     lines: usize,
@@ -54,8 +53,7 @@ impl DisplayProjection {
     /// Creates a display stream with the same byte and line bounds as its window.
     fn new(bytes: u32, lines: u32) -> Self {
         Self {
-            parser: AssistantMarkupStreamState::new(),
-            revisions: TextStreamRevisionTracker::new(""),
+            state: AiResponseState::default(),
             text: String::new(),
             bytes: (bytes as usize).clamp(128, EDGE_TEXT_LIMIT),
             lines: (lines as usize).clamp(1, 64),
@@ -67,33 +65,11 @@ impl DisplayProjection {
         if event.parentBlockId.is_some() {
             return Ok(None);
         }
-        match event.eventType.as_str() {
-            "chunk" => {
-                let value = event.value.ok_or("Missing response text")?;
-                self.parser.push(&value)?;
-                self.revisions.append(&value);
-            }
-            "reset" => {
-                self.parser = AssistantMarkupStreamState::new();
-                self.revisions.replace("");
-            }
-            "savepoint" => {
-                self.revisions
-                    .savepoint(&event.id.ok_or("Missing savepoint id")?);
-                return Ok(None);
-            }
-            "rollback" => {
-                let id = event.id.ok_or("Missing rollback id")?;
-                let content = self
-                    .revisions
-                    .rollback(&id)
-                    .ok_or("Unknown response savepoint")?;
-                self.parser.resetToSnapshot(content)?;
-            }
-            _ => return Ok(None),
-        }
+        if event.eventType != "messageEvent" { return Ok(None); }
+        let event: AiResponseEvent = serde_json::from_str(&event.value.ok_or("Missing semantic event")?).map_err(|error| error.to_string())?;
+        self.state.apply(&event)?;
         let mut text = String::new();
-        visitParts(self.parser.parts(), |value| {
+        visitParts(self.state.parts(), |value| {
             appendDisplayTail(&mut text, value, self.bytes)
         });
         let start = text
@@ -183,28 +159,9 @@ fn visitParts(parts: &[MessagePart], mut emit: impl FnMut(&str)) {
     }
 }
 
-/// Interprets historical assistant Markdown before it crosses the display boundary.
-fn historyDisplayParts(
-    message: &ChatMessage,
-) -> Result<std::borrow::Cow<'_, [MessagePart]>, String> {
-    if !matches!(message.sender.as_str(), "ai" | "assistant") {
-        return Ok(std::borrow::Cow::Borrowed(&message.parts));
-    }
-    let mut parts = Vec::new();
-    for part in MessagePartCodec::orderedParts(&message.parts) {
-        match part.kind {
-            MessagePartKind::Markdown => {
-                parts.extend(MessagePartCodec::parseAssistantMarkup(&part.content)?)
-            }
-            _ => parts.push(part.clone()),
-        }
-    }
-    // Parsing each legacy Markdown fragment creates local order numbers.
-    // Preserve the original canonical traversal across those fragment boundaries.
-    for (order, part) in parts.iter_mut().enumerate() {
-        part.sequence = order as i32;
-    }
-    Ok(std::borrow::Cow::Owned(parts))
+/// Projects stored canonical parts without classifying their text again.
+fn historyDisplayParts(message: &ChatMessage) -> Result<std::borrow::Cow<'_, [MessagePart]>, String> {
+    Ok(std::borrow::Cow::Borrowed(&message.parts))
 }
 /// Bounded display page, not a replica. Text/tool payloads stay at the owning
 /// Core; older windows are addressed by timestamp + UTF-8 offset.
@@ -366,16 +323,16 @@ fn compactStream(
                                 },
                             };
                             if event.kind == CoreEventKind::Completed {
-                                match projection.parser.complete() {
-                                    Ok(()) => event.value = CoreValue::Null,
-                                    Err(message) => {
+                                match operit_link::fromCoreValue::<MarkdownStreamEvent>(event.value.clone()) {
+                                    Ok(terminal) if terminal.eventType == "error" => {
                                         event.kind = CoreEventKind::Delta;
                                         event.value =
                                             operit_link::toCoreValue(ChatDisplayEvent::Error {
-                                                message: bounded(&message, EDGE_TEXT_LIMIT),
+                                                message: bounded(terminal.value.as_deref().unwrap_or("Message generation failed"), EDGE_TEXT_LIMIT),
                                             })
                                             .expect("display errors serialize");
                                     }
+                                    _ => event.value = CoreValue::Null,
                                 }
                                 let _ = sender.send(event);
                                 break;
@@ -576,75 +533,49 @@ mod display_contract_tests {
         }
     }
 
-    /// Every UTF-8 transport split preserves the same semantic display without tool bodies.
+    /// Wraps a canonical update in the same typed transport used by the chat owner.
+    fn semantic_input(projection: &mut DisplayProjection, update: AiResponseEvent) -> Result<Option<ChatDisplayEvent>, String> {
+        let mut event = MarkdownStreamEvent::reset("chat".into(), None);
+        event.eventType = "messageEvent".into();
+        event.value = Some(serde_json::to_string(&update).unwrap());
+        projection.project(event)
+    }
+
+    /// Provider text boundaries cannot change semantic tool identity or leak typed payloads.
     #[test]
     fn streaming_projection_is_independent_of_provider_chunk_boundaries() {
-        let text = "正文<tool name='date'><param name='secret'>PRIVATE-ARGUMENT</param></tool><tool_result name='date' status='success'><content>PRIVATE-RESULT</content></tool_result>结束";
-        let mut expected = String::new();
-        visitParts(
-            &MessagePartCodec::parseAssistantMarkup(text).unwrap(),
-            |s| expected.push_str(s),
-        );
-        assert!(expected.contains("【date】"));
-        assert!(
-            !expected.contains("PRIVATE"),
-            "parts: {:?}, text: {expected}",
-            MessagePartCodec::parseAssistantMarkup(text).unwrap()
-        );
+        let text = "正文😀结束";
         for split in (0..=text.len()).filter(|&n| text.is_char_boundary(n)) {
             let mut projection = DisplayProjection::new(1536, 64);
-            let mut actual = String::new();
-            for value in [&text[..split], &text[split..]] {
-                let mut event = MarkdownStreamEvent::reset("chat".into(), None);
-                event.eventType = "chunk".into();
-                event.value = Some(value.into());
-                if let Some(projected) = projection.project(event).unwrap() {
-                    let wire = serde_json::to_string(&projected).unwrap();
-                    assert!(!wire.contains("PRIVATE"));
-                    match projected {
-                        ChatDisplayEvent::Chunk { value } => actual.push_str(&value),
-                        ChatDisplayEvent::Replace { value } => actual = value,
-                        _ => panic!("unexpected error"),
-                    }
-                }
-            }
-            assert_eq!(actual, expected, "split at {split}");
+            for value in [&text[..split], &text[split..]] { semantic_input(&mut projection, AiResponseEvent::text(value)).unwrap(); }
+            let call = MessagePart::nativeToolCall("call".into(), "id".into(), "date".into(), operit_model::MessagePartData::ToolCallArguments::from_provider(serde_json::json!({"secret":"PRIVATE"})).unwrap());
+            semantic_input(&mut projection, AiResponseEvent::Part(call)).unwrap();
+            semantic_input(&mut projection, AiResponseEvent::Part(MessagePart::toolResult("result".into(), 2, Some("id".into()), "date".into(), "success".into(), "PRIVATE".into()))).unwrap();
+            assert_eq!(projection.text, "正文😀结束\n【date】");
+            assert!(!projection.text.contains("PRIVATE"));
         }
     }
 
-    /// Historical semantic bodies must pass the same Core interpretation before display.
+    /// Stored prose remains literal and stored tool payloads remain outside the public display.
     #[test]
-    fn historical_markup_never_exposes_tool_bodies() {
-        let content = "before<tool name='date'><param name='secret'>PRIVATE-ARGUMENT</param></tool><tool_result name='date' status='success'><content>PRIVATE-RESULT</content></tool_result>after";
-        let message =
-            ChatMessage::new_with_markdown_timestamp("assistant".into(), content.into(), 1);
+    fn history_projects_stored_semantics_without_reparsing_xml() {
+        let literal = "before<tool name='date'>literal</tool>after";
+        let mut message = ChatMessage::new_with_markdown_timestamp("assistant".into(), literal.into(), 1);
+        message.parts.push(MessagePart::toolResult("result".into(), 1, Some("id".into()), "date".into(), "success".into(), "PRIVATE".into()));
         let page = chatMessageWindow(vec![message], None, None, 640, 15);
         assert_eq!(page.error, None);
-        assert!(page.messages[0].text.contains("【date】"));
-        assert!(!serde_json::to_string(&page).unwrap().contains("PRIVATE"));
-        let message = ChatMessage::new_with_markdown_timestamp(
-            "assistant".into(),
-            "before<tool name='date'><param name='secret'>PRIVATE-ARGUMENT".into(),
-            1,
-        );
-        let page = chatMessageWindow(vec![message], None, None, 640, 15);
-        assert!(page.error.is_some());
-        assert!(page.messages.is_empty());
-        assert!(!serde_json::to_string(&page).unwrap().contains("PRIVATE"));
+        assert_eq!(page.messages[0].text, literal);
     }
 
-    /// Stream completion rejects a semantic body that never received its closing tag.
+    /// An incomplete typed call remains non-executable and cannot be committed as a completed round.
     #[test]
     fn unfinished_semantics_fail_at_completion() {
         let mut projection = DisplayProjection::new(640, 15);
-        let mut event = MarkdownStreamEvent::reset("chat".into(), None);
-        event.eventType = "chunk".into();
-        event.value = Some("before<tool name='date'><param name='secret'>PRIVATE".into());
-        let projected = projection.project(event).unwrap();
-        assert!(!serde_json::to_string(&projected)
-            .unwrap()
-            .contains("PRIVATE"));
-        assert!(projection.parser.complete().is_err());
+        let mut call = MessagePart::nativeToolCall("call".into(), "id".into(), "date".into(), operit_model::MessagePartData::ToolCallArguments::from_provider(serde_json::json!({"secret":"PRIVATE"})).unwrap());
+        call.incomplete = true;
+        semantic_input(&mut projection, AiResponseEvent::Part(call)).unwrap();
+        assert!(!projection.text.contains("PRIVATE"));
+        assert!(semantic_input(&mut projection, AiResponseEvent::RoundCommitted).is_err());
     }
 
     /// Media references become display labels before reaching the device contract.

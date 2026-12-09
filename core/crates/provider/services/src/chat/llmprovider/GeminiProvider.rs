@@ -1,3 +1,7 @@
+use operit_model::MessagePartData::MessageProviderData;
+use operit_model::MessagePart::MessagePartKind;
+use operit_model::MessagePartCodec::MessagePartCodec;
+use operit_model::AiResponseStream::{AiResponseStream, AiResponseEvent};
 use super::ApiKeyProvider::KeyGetter;
 use super::FirstOutputDeadline::FirstOutputDeadline;
 use super::ProviderHttp::KeyAuthentication;
@@ -7,13 +11,11 @@ use http::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
 use serde_json::{json, Map, Value};
 use std::sync::{Arc, Mutex};
 
-use super::OpenAIProvider::{StreamingJsonXmlConverter, StreamingJsonXmlEvent};
-use super::OpenAIResponsesProvider::strip_responses_protocol_markup;
 use super::StreamingResponseLines::SseDecoder;
-use super::StructuredToolCallBridge::{OpenToolCall, StructuredToolCallBridge};
+use super::StructuredToolCallBridge::StructuredToolCallBridge;
 use super::ThinkingDialect::ThinkingDialect;
 use crate::chat::llmprovider::AIService::{
-    response_stream_from_chunks, retry_error_text, retry_message, AIService, AiServiceError,
+    response_stream_from_events, retry_error_text, retry_message, AIService, AiServiceError,
     SendMessageRequest, SharedAiResponseStream, TokenCounts,
 };
 use crate::chat::llmprovider::MediaLinkParser::MediaLinkParser;
@@ -26,10 +28,8 @@ use operit_model::ModelParameter::{ModelParameter, ParameterCategory};
 use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
 use operit_model::ToolPrompt::ToolPrompt;
 use operit_util::stream::RevisableTextStream::{
-    empty_revisable_event_channel, with_event_channel_and_failure, RevisableTextStream,
-    RevisableTextStreamLike, TerminalFailureState, TextStreamEvent, TextStreamEventType,
+    TextStreamEvent, TextStreamEventType,
 };
-use operit_util::stream::Stream::FnStream;
 use operit_util::ChatMarkupRegex::{attr_value, tag_ranges, ChatMarkupRegex};
 
 #[derive(Clone)]
@@ -59,11 +59,7 @@ struct GeminiProviderState {
     cancelled: bool,
 }
 
-struct GeminiFunctionCallPayload {
-    text_content: String,
-    function_calls: Vec<Value>,
-    thought_signature: Option<String>,
-}
+
 
 impl GeminiProvider {
     #[allow(clippy::too_many_arguments)]
@@ -284,243 +280,54 @@ impl GeminiProvider {
         Ok(request_object)
     }
 
-    fn build_contents_and_count_tokens(
-        &self,
-        chat_history: &[PromptTurn],
-        tools_json: Option<&str>,
-        preserve_think_in_history: bool,
-    ) -> Result<(Vec<Value>, Option<Value>, i64), AiServiceError> {
-        let provider_ready_history = StructuredToolCallBridge::compileHistoryForProvider(
-            chat_history,
-            self.enable_tool_call,
-        );
-        let history_chars: usize = provider_ready_history
-            .iter()
-            .map(|turn| turn.content.chars().count())
-            .sum();
-        let tools_chars = tools_json.map(str::len).unwrap_or(0);
-        let token_count = ((history_chars + tools_chars + 3) / 4) as i64;
-
-        let mut contents_array = Vec::new();
-        let system_messages = provider_ready_history
-            .iter()
-            .filter(|turn| turn.kind == PromptTurnKind::SYSTEM)
-            .map(|turn| turn.content.clone())
-            .collect::<Vec<_>>();
-        let system_instruction = if system_messages.is_empty() {
-            None
-        } else {
-            Some(json!({"parts": [{"text": system_messages.join("\n\n")}]}))
-        };
-
-        let history_without_system = provider_ready_history
-            .iter()
-            .filter(|turn| turn.kind != PromptTurnKind::SYSTEM)
-            .cloned()
-            .collect::<Vec<_>>();
-
-        let mut queued_assistant_tool_text: Option<String> = None;
-        let mut queued_assistant_thought_signature: Option<String> = None;
-        let mut queued_function_calls: Vec<Value> = Vec::new();
-        let mut open_function_calls: Vec<OpenToolCall> = Vec::new();
-
-        for turn in history_without_system {
-            let raw_content =
-                if !preserve_think_in_history && turn.kind == PromptTurnKind::ASSISTANT {
-                    remove_thinking_content(&turn.content)
-                } else {
-                    turn.content.clone()
-                };
-            let content = strip_responses_protocol_markup(&raw_content);
-            let content_without_gemini_meta =
-                ChatMarkupRegex::remove_gemini_thought_signature_meta(&content);
-
-            if self.enable_tool_call {
-                match turn.kind {
-                    PromptTurnKind::ASSISTANT => {
-                        let payload = self.parse_xml_tool_calls(&content);
-                        if !payload.function_calls.is_empty() {
-                            if !open_function_calls.is_empty() {
-                                flush_open_function_calls_as_unmatched(
-                                    &mut contents_array,
-                                    &mut queued_assistant_tool_text,
-                                    &mut queued_assistant_thought_signature,
-                                    &mut queued_function_calls,
-                                    &mut open_function_calls,
-                                    "assistant_function_call_before_result",
-                                );
-                            }
-                            queue_function_calls(
-                                &mut queued_assistant_tool_text,
-                                &mut queued_assistant_thought_signature,
-                                &mut queued_function_calls,
-                                &payload.text_content,
-                                payload.function_calls,
-                                payload.thought_signature,
-                            );
-                        } else {
-                            flush_open_function_calls_as_unmatched(
-                                &mut contents_array,
-                                &mut queued_assistant_tool_text,
-                                &mut queued_assistant_thought_signature,
-                                &mut queued_function_calls,
-                                &mut open_function_calls,
-                                "assistant_boundary",
-                            );
-                            contents_array.push(json!({"role": "model", "parts": self.build_parts_array(&content_without_gemini_meta)}));
-                        }
-                    }
-                    PromptTurnKind::TOOL_CALL => {
-                        let payload = self.parse_xml_tool_calls(&content);
-                        if !payload.function_calls.is_empty() {
-                            if !open_function_calls.is_empty() {
-                                flush_open_function_calls_as_unmatched(
-                                    &mut contents_array,
-                                    &mut queued_assistant_tool_text,
-                                    &mut queued_assistant_thought_signature,
-                                    &mut queued_function_calls,
-                                    &mut open_function_calls,
-                                    "typed_function_call_before_result",
-                                );
-                            }
-                            queue_function_calls(
-                                &mut queued_assistant_tool_text,
-                                &mut queued_assistant_thought_signature,
-                                &mut queued_function_calls,
-                                &payload.text_content,
-                                payload.function_calls,
-                                payload.thought_signature,
-                            );
-                        } else {
-                            flush_open_function_calls_as_unmatched(
-                                &mut contents_array,
-                                &mut queued_assistant_tool_text,
-                                &mut queued_assistant_thought_signature,
-                                &mut queued_function_calls,
-                                &mut open_function_calls,
-                                "typed_tool_call_without_payload",
-                            );
-                            contents_array.push(json!({"role": "model", "parts": self.build_parts_array(&content_without_gemini_meta)}));
-                        }
-                    }
-                    PromptTurnKind::USER | PromptTurnKind::SUMMARY => {
-                        let mut parts = Vec::new();
-                        append_unmatched_open_function_responses(
-                            &mut contents_array,
-                            &mut parts,
-                            &mut queued_assistant_tool_text,
-                            &mut queued_assistant_thought_signature,
-                            &mut queued_function_calls,
-                            &mut open_function_calls,
-                            "user_boundary",
-                        );
-                        parts.extend(self.build_parts_array(&content_without_gemini_meta));
-                        contents_array.push(json!({"role": "user", "parts": parts}));
-                    }
-                    PromptTurnKind::TOOL_RESULT => {
-                        emit_queued_function_calls_if_needed(
-                            &mut contents_array,
-                            &mut queued_assistant_tool_text,
-                            &mut queued_assistant_thought_signature,
-                            &mut queued_function_calls,
-                            &mut open_function_calls,
-                        );
-                        let (text_content, responses_list) =
-                            self.parse_xml_tool_results(&content_without_gemini_meta);
-                        if !responses_list.is_empty() && !open_function_calls.is_empty() {
-                            let result_names = responses_list
-                                .iter()
-                                .map(|response| {
-                                    response
-                                        .get("name")
-                                        .and_then(Value::as_str)
-                                        .map(|name| name.to_string())
-                                })
-                                .collect::<Vec<_>>();
-                            let matched_calls = StructuredToolCallBridge::consumeMatchingToolCalls(
-                                &mut open_function_calls,
-                                &result_names,
-                            );
-                            let mut parts = Vec::new();
-                            for matched_call in matched_calls {
-                                let mut response =
-                                    responses_list[matched_call.result_index].clone();
-                                if let Some(object) = response.as_object_mut() {
-                                    let pending_name = &matched_call.call.function_name;
-                                    if !pending_name.trim().is_empty() {
-                                        object.insert("name".to_string(), json!(pending_name));
-                                    }
-                                }
-                                let result =
-                                    response["response"]["result"].as_str().unwrap_or_default();
-                                let media_parts = self.build_parts_array(result);
-                                response["response"]["result"] =
-                                    json!(MediaLinkParser::remove_media_links(
-                                        &MediaLinkParser::remove_image_links(result),
-                                    ));
-                                parts.push(json!({"functionResponse": response}));
-                                parts.extend(
-                                    media_parts
-                                        .into_iter()
-                                        .filter(|part| part.get("text").is_none()),
-                                );
-                            }
-                            append_unmatched_open_function_responses(
-                                &mut contents_array,
-                                &mut parts,
-                                &mut queued_assistant_tool_text,
-                                &mut queued_assistant_thought_signature,
-                                &mut queued_function_calls,
-                                &mut open_function_calls,
-                                "tool_result_partial_batch",
-                            );
-                            if !text_content.is_empty() {
-                                parts.extend(self.build_parts_array(&text_content));
-                            }
-                            contents_array.push(json!({"role": "user", "parts": parts}));
-                        } else {
-                            let mut parts = Vec::new();
-                            append_unmatched_open_function_responses(
-                                &mut contents_array,
-                                &mut parts,
-                                &mut queued_assistant_tool_text,
-                                &mut queued_assistant_thought_signature,
-                                &mut queued_function_calls,
-                                &mut open_function_calls,
-                                "tool_result_without_structured_match",
-                            );
-                            if !text_content.is_empty() {
-                                parts.extend(self.build_parts_array(&text_content));
-                            }
-                            if !parts.is_empty() {
-                                contents_array.push(json!({"role": "user", "parts": parts}));
-                            }
-                        }
-                    }
-                    PromptTurnKind::SYSTEM => {}
-                }
+    /// Encodes the shared compiled history directly as native Gemini parts.
+    fn build_contents_and_count_tokens(&self, history: &[PromptTurn], tools_json: Option<&str>, preserve_think_in_history: bool) -> Result<(Vec<Value>, Option<Value>, i64), AiServiceError> {
+        let history = StructuredToolCallBridge::compileHistoryForProvider(history, self.enable_tool_call);
+        let mut system = Vec::new();
+        let mut contents = Vec::new();
+        for turn in history {
+            if turn.kind == PromptTurnKind::SYSTEM { system.push(format!("{}{}", turn.content, MessagePartCodec::visibleText(&turn.parts))); continue; }
+            let role = if matches!(turn.kind, PromptTurnKind::ASSISTANT | PromptTurnKind::TOOL_CALL) { "model" } else { "user" };
+            let mut parts = Vec::new();
+            if !turn.content.is_empty() { parts.extend(self.build_parts_array(&turn.content)); }
+            if !self.enable_tool_call {
+                let textParts: Vec<_> = turn.parts.into_iter().filter(|part| preserve_think_in_history || part.kind != MessagePartKind::Thinking).collect();
+                let text = MessagePartCodec::assistantMarkup(&textParts);
+                if !text.is_empty() { parts.extend(self.build_parts_array(&text)); }
             } else {
-                let role = match turn.kind {
-                    PromptTurnKind::ASSISTANT | PromptTurnKind::TOOL_CALL => "model",
-                    _ => "user",
-                };
-                contents_array.push(json!({"role": role, "parts": self.build_parts_array(&content_without_gemini_meta)}));
+                for part in &turn.parts {
+                    match part.kind {
+                        MessagePartKind::Markdown | MessagePartKind::Status if !part.content.is_empty() => parts.extend(self.build_parts_array(&part.content)),
+                        MessagePartKind::Thinking if preserve_think_in_history && !part.content.is_empty() => parts.push(json!({"text": part.content, "thought": true})),
+                        MessagePartKind::ToolCall if !part.incomplete => {
+                            let (name, args) = StructuredToolCallBridge::toolFunction(part);
+                            parts.push(json!({"functionCall": {"id": part.toolCallId, "name": name, "args": args}}));
+                        }
+                        MessagePartKind::ToolResult => {
+                            let mut media = self.build_parts_array(&part.content);
+                            let text: String = media.iter().filter_map(|part| part.get("text").and_then(Value::as_str)).collect();
+                            media.retain(|part| part.get("text").is_none());
+                            parts.push(json!({"functionResponse": {"id": part.toolCallId, "name": part.toolName, "response": {"result": text}}}));
+                            parts.extend(media);
+                        }
+                        _ => {}
+                    }
+                    if let Some(signature) = part.providerData.geminiThoughtSignature.as_ref().filter(|_| part.kind != MessagePartKind::Thinking || preserve_think_in_history) {
+                        if let Some(target) = parts.last_mut() { target["thoughtSignature"] = json!(signature); }
+                    }
+                }
+            }
+            if !parts.is_empty() {
+                if let Some(previous) = contents.last_mut().filter(|previous: &&mut Value| previous["role"] == role) {
+                    previous["parts"].as_array_mut().expect("parts is an array").extend(parts);
+                } else { contents.push(json!({"role": role, "parts": parts})); }
             }
         }
-
-        flush_open_function_calls_as_unmatched(
-            &mut contents_array,
-            &mut queued_assistant_tool_text,
-            &mut queued_assistant_thought_signature,
-            &mut queued_function_calls,
-            &mut open_function_calls,
-            "history_end",
-        );
-
-        Ok((contents_array, system_instruction, token_count))
+        let system_instruction = (!system.is_empty()).then(|| json!({"parts": [{"text": system.join("\n\n")}]}));
+        let bytes = serde_json::to_vec(&contents).map_err(|error| AiServiceError::RequestFailed(error.to_string()))?.len() + tools_json.map(str::len).unwrap_or(0);
+        Ok((contents, system_instruction, ((bytes + 3) / 4) as i64))
     }
 
-    /// Builds Gemini content parts from text and registered image and media links.
     fn build_parts_array(&self, text: &str) -> Vec<Value> {
         let has_images = MediaLinkParser::has_image_links(text);
         let has_media = MediaLinkParser::has_media_links(text);
@@ -569,82 +376,6 @@ impl GeminiProvider {
             parts.push(json!({"text": text_without_links}));
         }
         parts
-    }
-
-    fn parse_xml_tool_calls(&self, content: &str) -> GeminiFunctionCallPayload {
-        if !self.enable_tool_call {
-            return GeminiFunctionCallPayload {
-                text_content: content.to_string(),
-                function_calls: Vec::new(),
-                thought_signature: None,
-            };
-        }
-        let thought_signature = ChatMarkupRegex::extract_gemini_thought_signature(content)
-            .and_then(|value| general_purpose::STANDARD.decode(value).ok())
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-            .filter(|value| !value.is_empty());
-        let sanitized_content = ChatMarkupRegex::remove_gemini_thought_signature_meta(content);
-        let matches = ChatMarkupRegex::tool_call_matches(&sanitized_content);
-        if matches.is_empty() {
-            return GeminiFunctionCallPayload {
-                text_content: sanitized_content,
-                function_calls: Vec::new(),
-                thought_signature: None,
-            };
-        }
-        let mut text_content = sanitized_content.clone();
-        let mut function_calls = Vec::new();
-        for tool_match in matches {
-            let mut args = Map::new();
-            for (start, end) in tag_ranges(&tool_match.body, "param") {
-                let raw = &tool_match.body[start..end];
-                let param_name = attr_value(raw, "name").unwrap_or_default();
-                let param_value = raw
-                    .split_once('>')
-                    .and_then(|(_, tail)| {
-                        tail.rsplit_once("</").map(|(body, _)| xml_unescape(body))
-                    })
-                    .unwrap_or_default()
-                    .trim()
-                    .to_string();
-                args.insert(param_name, json!(param_value));
-            }
-            function_calls.push(json!({"name": tool_match.name, "args": Value::Object(args)}));
-            text_content = text_content.replace(
-                &format!(
-                    "<{} name=\"{}\">{}</{}>",
-                    tool_match.tag_name, tool_match.name, tool_match.body, tool_match.tag_name
-                ),
-                "",
-            );
-        }
-        GeminiFunctionCallPayload {
-            text_content: text_content.trim().to_string(),
-            function_calls,
-            thought_signature,
-        }
-    }
-
-    fn parse_xml_tool_results(&self, content: &str) -> (String, Vec<Value>) {
-        if !self.enable_tool_call {
-            return (content.to_string(), Vec::new());
-        }
-        let blocks = ChatMarkupRegex::tool_result_blocks(content);
-        if blocks.is_empty() {
-            return (content.to_string(), Vec::new());
-        }
-        let mut text_content = content.to_string();
-        let mut responses = Vec::new();
-        for block in blocks {
-            let tool_name = attr_value(&block.raw, "name").unwrap_or_default();
-            let result_content = &block.body;
-            responses.push(json!({
-                "name": tool_name,
-                "response": {"result": result_content},
-            }));
-            text_content = text_content.replace(&block.raw, "").trim().to_string();
-        }
-        (text_content.trim().to_string(), responses)
     }
 
     fn build_tool_definitions_for_gemini(&self, tool_prompts: &[ToolPrompt]) -> Vec<Value> {
@@ -766,7 +497,7 @@ impl GeminiProvider {
     async fn send_non_streaming_message(
         &mut self,
         request: SendMessageRequest,
-    ) -> Result<Box<dyn RevisableTextStreamLike>, AiServiceError> {
+    ) -> Result<Box<dyn AiResponseStream>, AiServiceError> {
         let maxRetries = super::LlmRetryPolicy::LlmRetryPolicy::MAX_RETRY_ATTEMPTS;
         let mut retryCount = 0;
         loop {
@@ -810,7 +541,7 @@ impl GeminiProvider {
                 }
             };
             let (content, _) = self.extract_content_from_json(&json)?;
-            return Ok(response_stream_from_chunks(vec![content]));
+            return Ok(response_stream_from_events(content));
         }
     }
 
@@ -821,10 +552,10 @@ impl GeminiProvider {
         output: &SharedAiResponseStream,
     ) -> Result<(), AiServiceError> {
         let savepoint = uuid::Uuid::new_v4().to_string();
-        output.emit_revision(TextStreamEvent {
+        output.emit(AiResponseEvent::revision(TextStreamEvent {
             event_type: TextStreamEventType::Savepoint,
             id: savepoint.clone(),
-        });
+        }));
         let mut retry_count = 0;
         loop {
             self.reset_token_counts();
@@ -862,10 +593,10 @@ impl GeminiProvider {
                         return Err(error);
                     }
                     retry_count += 1;
-                    output.emit_revision(TextStreamEvent {
+                    output.emit(AiResponseEvent::revision(TextStreamEvent {
                         event_type: TextStreamEventType::Rollback,
                         id: savepoint.clone(),
-                    });
+                    }));
                     self.reset_token_counts();
                     if let Some(callback) = &request.on_non_fatal_error {
                         callback(retry_message(&retry_error_text(&error), retry_count));
@@ -905,14 +636,8 @@ impl GeminiProvider {
                 if has_output {
                     first_output.mark_output();
                 }
-                if !content.is_empty() {
-                    output.emit_chunk(content);
-                }
+                for event in content { output.emit(event); }
                 if gemini_stream_completed(&json) {
-                    if self.isInThinkingMode {
-                        output.emit_chunk("</think>".to_string());
-                        self.isInThinkingMode = false;
-                    }
                     return Ok(());
                 }
             }
@@ -923,157 +648,54 @@ impl GeminiProvider {
         ))
     }
 
-    /// Decodes content and distinguishes model output from usage and signature metadata.
-    fn extract_content_from_json(
-        &mut self,
-        json_response: &Value,
-    ) -> Result<(String, bool), AiServiceError> {
-        if let Some(error) = json_response.get("error") {
-            return Err(AiServiceError::RequestFailed(error.to_string()));
-        }
-        let mut content_builder = String::new();
+    /// Maps native Gemini parts directly, retaining signatures outside visible text.
+    fn extract_content_from_json(&mut self, response: &Value) -> Result<(Vec<AiResponseEvent>, bool), AiServiceError> {
+        if let Some(error) = response.get("error") { return Err(AiServiceError::RequestFailed(error.to_string())); }
+        let mut events = Vec::new();
         let mut has_output = false;
-        let mut search_sources_builder = String::new();
         if self.gemini_google_search_enabled() {
-            if let Some(metadata) = json_response.pointer("/candidates/0/groundingMetadata") {
-                if let Some(queries) = metadata.get("webSearchQueries").and_then(Value::as_array) {
-                    if !queries.is_empty() {
-                        search_sources_builder.push_str("\n<search>\n\nSearch sources:\n");
-                        for query in queries {
-                            if let Some(query) = query.as_str() {
-                                search_sources_builder.push_str(&format!("Query: {query}\n"));
-                            }
-                        }
-                        if let Some(chunks) =
-                            metadata.get("groundingChunks").and_then(Value::as_array)
-                        {
-                            for (index, chunk) in chunks.iter().enumerate() {
-                                let uri = chunk
-                                    .pointer("/web/uri")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("");
-                                let title = chunk
-                                    .pointer("/web/title")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("");
-                                if !uri.is_empty() {
-                                    if title.is_empty() {
-                                        search_sources_builder.push_str(&format!(
-                                            "{}. <{}>\n",
-                                            index + 1,
-                                            uri
-                                        ));
-                                    } else {
-                                        search_sources_builder.push_str(&format!(
-                                            "{}. [{}]({})\n",
-                                            index + 1,
-                                            title,
-                                            uri
-                                        ));
-                                    }
-                                }
-                            }
-                        }
-                        search_sources_builder.push_str("\n</search>\n\n");
-                    }
-                }
+            if let Some(grounding) = response.pointer("/candidates/0/groundingMetadata") {
+                events.push(super::ProviderResponse::provider_data(MessageProviderData { geminiGrounding: Some(super::ProviderResponse::decode_metadata(grounding)?), ..Default::default() }));
             }
         }
-        let Some(parts) = json_response
-            .pointer("/candidates/0/content/parts")
-            .and_then(Value::as_array)
-        else {
-            self.apply_usage(json_response.get("usageMetadata"));
-            return Ok((String::new(), false));
-        };
-        let mut pending_thought_signatures = Vec::new();
-        for (index, part) in parts.iter().enumerate() {
-            let is_thought = part
-                .get("thought")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            if let Some(function_call) = part.get("functionCall") {
-                if self.enable_tool_call {
-                    if self.isInThinkingMode {
-                        content_builder.push_str("</think>");
-                        self.isInThinkingMode = false;
-                    }
-                    let tool_name = function_call
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    if !tool_name.is_empty() {
-                        has_output = true;
-                        let tag = ChatMarkupRegex::generate_random_tool_tag_name();
-                        content_builder.push_str(&format!("\n<{tag} name=\"{tool_name}\">"));
-                        if let Some(args) = function_call.get("args") {
-                            let mut converter = StreamingJsonXmlConverter::new();
-                            append_converter_events_to_string(
-                                &mut content_builder,
-                                converter.feed(&args.to_string()),
-                            );
-                            append_converter_events_to_string(
-                                &mut content_builder,
-                                converter.flush(),
-                            );
+        if let Some(parts) = response.pointer("/candidates/0/content/parts").and_then(Value::as_array) {
+            for (index, part) in parts.iter().enumerate() {
+                if let Some(call) = part.get("functionCall").filter(|_| self.enable_tool_call) {
+                    let mut event = super::ProviderResponse::native_tool_call(
+                        call.get("id").and_then(Value::as_str).unwrap_or(""),
+                        call.get("name").and_then(Value::as_str).unwrap_or(""),
+                        call.get("args").cloned().unwrap_or_else(|| json!({})),
+                    )?;
+                    if let AiResponseEvent::Part(tool) = &mut event {
+                        if let Some(signature) = opt_gemini_thought_signature(part) {
+                            tool.providerData.geminiThoughtSignature = Some(signature);
                         }
-                        content_builder.push_str(&format!("\n</{tag}>\n"));
                     }
-                    if let Some(signature) = opt_gemini_thought_signature(part) {
-                        pending_thought_signatures.push(signature);
-                    }
-                }
-            }
-            let inline_data = part.get("inline_data").or_else(|| part.get("inlineData"));
-            if let Some(inline_data) = inline_data {
-                let mime_type = inline_data
-                    .get("mime_type")
-                    .or_else(|| inline_data.get("mimeType"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let b64 = inline_data
-                    .get("data")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                if mime_type.starts_with("image/") && !b64.is_empty() {
                     has_output = true;
-                    if self.isInThinkingMode {
-                        content_builder.push_str("</think>");
-                        self.isInThinkingMode = false;
-                    }
-                    content_builder.push_str(&format!(
-                        "\n![gemini_image_{index}](data:{mime_type};base64,{b64})\n"
-                    ));
+                    events.push(event);
                 }
-            }
-            if let Some(text) = part.get("text").and_then(Value::as_str) {
-                if !text.is_empty() {
+                if let Some(text) = part.get("text").and_then(Value::as_str).filter(|text| !text.is_empty()) {
                     has_output = true;
-                    if is_thought && !self.isInThinkingMode {
-                        content_builder.push_str("<think>");
-                        self.isInThinkingMode = true;
-                    } else if !is_thought && self.isInThinkingMode {
-                        content_builder.push_str("</think>");
-                        self.isInThinkingMode = false;
-                    }
-                    content_builder.push_str(text);
+                    events.push(if part.get("thought").and_then(Value::as_bool) == Some(true) {
+                        AiResponseEvent::thinking(text)
+                    } else { AiResponseEvent::text(text) });
                     self.add_output_tokens(((text.chars().count() + 3) / 4) as i64);
+                    if let Some(signature) = opt_gemini_thought_signature(part) {
+                        events.push(super::ProviderResponse::provider_data(MessageProviderData { geminiThoughtSignature: Some(signature), ..Default::default() }));
+                    }
+                }
+                if let Some(data) = part.get("inline_data").or_else(|| part.get("inlineData")) {
+                    let mime = data.get("mime_type").or_else(|| data.get("mimeType")).and_then(Value::as_str).unwrap_or("");
+                    let b64 = data.get("data").and_then(Value::as_str).unwrap_or("");
+                    if mime.starts_with("image/") && !b64.is_empty() {
+                        has_output = true;
+                        events.push(AiResponseEvent::text(format!("\n![gemini_image_{index}](data:{mime};base64,{b64})\n")));
+                    }
                 }
             }
         }
-        for signature in pending_thought_signatures {
-            if !signature.is_empty() {
-                if !content_builder.is_empty() && !content_builder.ends_with('\n') {
-                    content_builder.push('\n');
-                }
-                let encoded = general_purpose::STANDARD.encode(signature.as_bytes());
-                content_builder.push_str(&ChatMarkupRegex::gemini_thought_signature_meta_tag(
-                    &encoded,
-                ));
-            }
-        }
-        self.apply_usage(json_response.get("usageMetadata"));
-        Ok((format!("{search_sources_builder}{content_builder}"), has_output))
+        self.apply_usage(response.get("usageMetadata"));
+        Ok((events, has_output))
     }
 
     fn apply_usage(&mut self, usage: Option<&Value>) {
@@ -1180,69 +802,35 @@ impl AIService for GeminiProvider {
     }
 
     /// Sends a Gemini request while preserving producer failures through the cold wrapper.
-    async fn send_message(
-        &mut self,
-        request: SendMessageRequest,
-    ) -> Result<Box<dyn RevisableTextStreamLike>, AiServiceError> {
+    /// Selects text protocol parsing explicitly from the provider configuration.
+    fn uses_text_tool_protocol(&self) -> bool { !self.enable_tool_call }
+
+    /// Runs both transport modes through the same semantic event channel.
+    async fn send_provider_message(&mut self, request: SendMessageRequest) -> Result<Box<dyn AiResponseStream>, AiServiceError> {
         self.set_cancelled(false);
         self.reset_token_counts();
-        if request.stream {
-            let output = SharedAiResponseStream::new_ordered(
-                operit_util::stream::HotStream::mutable_shared_stream(usize::MAX),
-                operit_util::stream::HotStream::mutable_shared_stream(usize::MAX),
-            );
-            let producer = output.clone();
-            let mut provider = self.clone();
-            defaultHostRuntimeTaskSchedulerHost()
-                .scheduleHostRuntimeAsyncTask(
-                    "gemini-response-stream",
-                    Box::new(move || {
-                        Box::pin(async move {
-                            match provider.send_streaming_message(request, &producer).await {
-                                Ok(()) | Err(AiServiceError::RequestCancelled) => {}
-                                Err(error) => producer.set_terminal_failure(error.to_string()),
-                            }
-                            producer.close();
-                        })
-                    }),
-                )
-                .map_err(|error| AiServiceError::RequestFailed(error.to_string()))?;
-            return Ok(Box::new(output));
-        }
-        let event_channel = empty_revisable_event_channel();
-        let streamEventChannel = event_channel.clone();
-        let terminalFailure = TerminalFailureState::new();
-        let producerTerminalFailure = terminalFailure.clone();
-        let mut ownedProvider = Some(self.clone());
-        let mut ownedRequest = Some(request);
-        let coldStream = FnStream::new(move |emit| {
-            let request = ownedRequest
-                .take()
-                .expect("GeminiProvider non-stream request must only be collected once");
-            let mut provider = ownedProvider
-                .take()
-                .expect("GeminiProvider non-stream request must only be collected once");
-            let eventChannel = streamEventChannel.clone();
-            let producerTerminalFailure = producerTerminalFailure.clone();
-            Box::pin(async move {
-                match provider.send_non_streaming_message(request).await {
-                    Ok(mut responseStream) => {
-                        responseStream.collect(emit).await;
-                        if let Some(error) = responseStream.terminal_failure() {
-                            producerTerminalFailure.set(error);
+        let output = SharedAiResponseStream::new();
+        let producer = output.clone();
+        let mut provider = self.clone();
+        defaultHostRuntimeTaskSchedulerHost().scheduleHostRuntimeAsyncTask(
+            "gemini-response",
+            Box::new(move || Box::pin(async move {
+                let result = if request.stream {
+                    provider.send_streaming_message(request, &producer).await
+                } else {
+                    match provider.send_non_streaming_message(request).await {
+                        Ok(mut response) => {
+                            response.collect(&mut |event| producer.emit(event)).await;
+                            response.terminal_failure().map_or(Ok(()), |error| Err(AiServiceError::RequestFailed(error)))
                         }
+                        Err(error) => Err(error),
                     }
-                    Err(AiServiceError::RequestCancelled) => {}
-                    Err(error) => producerTerminalFailure.set(error.to_string()),
-                }
-                eventChannel.close();
-            })
-        });
-        Ok(Box::new(with_event_channel_and_failure(
-            coldStream,
-            event_channel,
-            terminalFailure,
-        )))
+                };
+                if let Err(error) = result { producer.set_terminal_failure(error.to_string()); }
+                producer.close();
+            })),
+        ).map_err(|error| AiServiceError::RequestFailed(error.to_string()))?;
+        Ok(Box::new(output))
     }
 
     async fn calculate_input_tokens(
@@ -1264,140 +852,6 @@ impl AIService for GeminiProvider {
 }
 
 /// Emits queued Gemini function calls as one model content entry.
-fn emit_queued_function_calls_if_needed(
-    contents_array: &mut Vec<Value>,
-    queued_assistant_tool_text: &mut Option<String>,
-    queued_assistant_thought_signature: &mut Option<String>,
-    queued_function_calls: &mut Vec<Value>,
-    open_function_calls: &mut Vec<OpenToolCall>,
-) {
-    if queued_function_calls.is_empty() {
-        return;
-    }
-    let mut parts = Vec::new();
-    if let Some(text) = queued_assistant_tool_text.take() {
-        if !text.trim().is_empty() {
-            parts.push(json!({"text": text}));
-        }
-    }
-    for (index, function_call) in queued_function_calls.iter().enumerate() {
-        let mut part = Map::new();
-        part.insert("functionCall".to_string(), function_call.clone());
-        if index == 0 {
-            if let Some(signature) = queued_assistant_thought_signature.take() {
-                part.insert("thought_signature".to_string(), json!(signature));
-            }
-        }
-        parts.push(Value::Object(part));
-        let function_name = function_call
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        open_function_calls.push(OpenToolCall {
-            id: function_name.clone(),
-            function_name,
-            matching_name: StructuredToolCallBridge::toolCallName(function_call),
-        });
-    }
-    contents_array.push(json!({"role": "model", "parts": parts}));
-    queued_function_calls.clear();
-}
-
-/// Appends Gemini function responses for open calls that did not receive results.
-fn append_unmatched_open_function_responses(
-    contents_array: &mut Vec<Value>,
-    target: &mut Vec<Value>,
-    queued_assistant_tool_text: &mut Option<String>,
-    queued_assistant_thought_signature: &mut Option<String>,
-    queued_function_calls: &mut Vec<Value>,
-    open_function_calls: &mut Vec<OpenToolCall>,
-    reason: &str,
-) -> bool {
-    emit_queued_function_calls_if_needed(
-        contents_array,
-        queued_assistant_tool_text,
-        queued_assistant_thought_signature,
-        queued_function_calls,
-        open_function_calls,
-    );
-    if open_function_calls.is_empty() {
-        return false;
-    }
-    for open_function_call in open_function_calls.iter() {
-        let response_name = if open_function_call.function_name.trim().is_empty() {
-            "unmatched_function"
-        } else {
-            open_function_call.function_name.as_str()
-        };
-        target.push(json!({
-            "functionResponse": {
-                "name": response_name,
-                "response": {
-                    "result": StructuredToolCallBridge::unmatchedToolResultContent(
-                        reason,
-                        &open_function_call.matching_name,
-                    ),
-                },
-            }
-        }));
-    }
-    open_function_calls.clear();
-    true
-}
-
-/// Emits open Gemini function calls as one user content entry when results are absent.
-fn flush_open_function_calls_as_unmatched(
-    contents_array: &mut Vec<Value>,
-    queued_assistant_tool_text: &mut Option<String>,
-    queued_assistant_thought_signature: &mut Option<String>,
-    queued_function_calls: &mut Vec<Value>,
-    open_function_calls: &mut Vec<OpenToolCall>,
-    reason: &str,
-) {
-    emit_queued_function_calls_if_needed(
-        contents_array,
-        queued_assistant_tool_text,
-        queued_assistant_thought_signature,
-        queued_function_calls,
-        open_function_calls,
-    );
-    let mut parts = Vec::new();
-    if append_unmatched_open_function_responses(
-        contents_array,
-        &mut parts,
-        queued_assistant_tool_text,
-        queued_assistant_thought_signature,
-        queued_function_calls,
-        open_function_calls,
-        reason,
-    ) {
-        contents_array.push(json!({"role": "user", "parts": parts}));
-    }
-}
-
-/// Queues Gemini function calls until the next model or user boundary.
-fn queue_function_calls(
-    queued_assistant_tool_text: &mut Option<String>,
-    queued_assistant_thought_signature: &mut Option<String>,
-    queued_function_calls: &mut Vec<Value>,
-    text_content: &str,
-    function_calls: Vec<Value>,
-    thought_signature: Option<String>,
-) {
-    if !text_content.trim().is_empty() {
-        *queued_assistant_tool_text = Some(match queued_assistant_tool_text.take() {
-            Some(existing) if !existing.trim().is_empty() => format!("{existing}\n{text_content}"),
-            _ => text_content.to_string(),
-        });
-    }
-    if queued_assistant_thought_signature.is_none() {
-        *queued_assistant_thought_signature = thought_signature;
-    }
-    queued_function_calls.extend(function_calls);
-}
-
 fn build_schema_from_structured(params: &[operit_model::ToolPrompt::ToolParameterSchema]) -> Value {
     let mut properties = Map::new();
     let mut required = Vec::new();
@@ -1440,41 +894,8 @@ fn opt_gemini_thought_signature(value: &Value) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-fn append_converter_events_to_string(target: &mut String, events: Vec<StreamingJsonXmlEvent>) {
-    for event in events {
-        match event {
-            StreamingJsonXmlEvent::Tag(text) | StreamingJsonXmlEvent::Content(text) => {
-                target.push_str(&text)
-            }
-        }
-    }
-}
 
-fn remove_thinking_content(content: &str) -> String {
-    let mut output = String::new();
-    let mut cursor = 0;
-    let mut ranges = ChatMarkupRegex::think_ranges(content);
-    ranges.sort_by_key(|range| range.0);
-    for (start, end) in ranges {
-        // think/thinking ranges can nest or overlap; never slice backwards.
-        if start < cursor {
-            cursor = cursor.max(end);
-            continue;
-        }
-        output.push_str(&content[cursor..start]);
-        cursor = end;
-    }
-    output.push_str(&content[cursor..]);
-    output
-}
 
-fn xml_unescape(text: &str) -> String {
-    text.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&")
-}
 
 #[cfg(test)]
 #[path = "../../../../tests/GeminiProviderTests.rs"]

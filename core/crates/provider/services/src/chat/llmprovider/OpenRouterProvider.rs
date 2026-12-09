@@ -6,7 +6,7 @@ use super::OpenAIProvider::OpenAIProvider;
 use super::ThinkingDialect::ThinkingDialect;
 use crate::chat::llmprovider::AIService::{AIService, AiServiceError, SendMessageRequest};
 use crate::runtime_support::ProviderRuntimeContext;
-use operit_util::stream::RevisableTextStream::RevisableTextStreamLike;
+use operit_model::AiResponseStream::AiResponseStream;
 
 pub struct OpenRouterProvider {
     inner: OpenAIProvider,
@@ -103,10 +103,13 @@ impl AIService for OpenRouterProvider {
     fn cancel_streaming(&mut self) {
         self.inner.cancel_streaming();
     }
-    async fn send_message(
+    /// Selects the same protocol as the underlying request serializer.
+    fn uses_text_tool_protocol(&self) -> bool { self.inner.uses_text_tool_protocol() }
+
+    async fn send_provider_message(
         &mut self,
         request: SendMessageRequest,
-    ) -> Result<Box<dyn RevisableTextStreamLike>, AiServiceError> {
+    ) -> Result<Box<dyn AiResponseStream>, AiServiceError> {
         self.inner.reset_token_counts();
         let request_body = self.create_request_body(&request)?;
         self.inner

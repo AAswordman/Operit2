@@ -422,10 +422,7 @@ impl AIMessageManager {
                 operit_util::AppLogger::VERBOSE_LEVEL_3,
             );
             Self::finishOperation(&managerState, &chatKey, operationId);
-            return Ok(SharedAiResponseStream::from(with_event_channel_shared(
-                pluginExecution.stream,
-                operit_util::stream::HotStream::mutable_shared_stream(usize::MAX),
-            )));
+            return Ok(pluginExecution.stream);
         }
 
         let disableStreamOutput = apiPreferences
@@ -525,7 +522,7 @@ impl AIMessageManager {
                 }
                 let cleanupChatKey = chatKey.clone();
                 let cleanupState = managerState.clone();
-                let mut cleanupStream = stream.chunk_stream();
+                let mut cleanupStream = stream.clone();
                 if let Err(error) = defaultHostRuntimeTaskSchedulerHost()
                     .scheduleHostRuntimeAsyncTask(
                         "ai-message-manager-response-cleanup",
@@ -775,61 +772,10 @@ impl AIMessageManager {
         Self::getMemoryFromMessages(messages, configuration).map(Some)
     }
 
-    /// Converts stored assistant parts into provider turns while preserving tool boundaries.
+    /// Passes canonical history parts to AIService without converting them to a text protocol.
     #[allow(non_snake_case)]
     fn assistantPromptTurnsFromParts(message: &ChatMessage) -> Vec<PromptTurn> {
-        let mut turns = Vec::new();
-        let mut assistantMarkup = String::new();
-        for part in MessagePartCodec::orderedParts(&message.parts) {
-            match part.kind {
-                MessagePartKind::Markdown | MessagePartKind::Thinking | MessagePartKind::Status => {
-                    assistantMarkup.push_str(&Self::assistantMarkupForPart(part));
-                }
-                MessagePartKind::ToolCall => {
-                    if !assistantMarkup.trim().is_empty() {
-                        turns.push(PromptTurn::new(
-                            PromptTurnKind::ASSISTANT,
-                            assistantMarkup.trim().to_string(),
-                        ));
-                        assistantMarkup.clear();
-                    }
-                    turns.push(PromptTurn {
-                        kind: PromptTurnKind::TOOL_CALL,
-                        content: Self::assistantMarkupForPart(part),
-                        tool_name: part.toolName.clone(),
-                        metadata: HashMap::new(),
-                    });
-                }
-                MessagePartKind::ToolResult => {
-                    if !assistantMarkup.trim().is_empty() {
-                        turns.push(PromptTurn::new(
-                            PromptTurnKind::ASSISTANT,
-                            assistantMarkup.trim().to_string(),
-                        ));
-                        assistantMarkup.clear();
-                    }
-                    turns.push(PromptTurn {
-                        kind: PromptTurnKind::TOOL_RESULT,
-                        content: Self::assistantMarkupForPart(part),
-                        tool_name: part.toolName.clone(),
-                        metadata: HashMap::new(),
-                    });
-                }
-            }
-        }
-        if !assistantMarkup.trim().is_empty() {
-            turns.push(PromptTurn::new(
-                PromptTurnKind::ASSISTANT,
-                assistantMarkup.trim().to_string(),
-            ));
-        }
-        turns
-    }
-
-    /// Serializes one assistant message part into provider protocol markup.
-    #[allow(non_snake_case)]
-    fn assistantMarkupForPart(part: &MessagePart) -> String {
-        MessagePartCodec::assistantMarkup(&[part.clone()])
+        vec![PromptTurn::from_parts(PromptTurnKind::ASSISTANT, message.parts.clone())]
     }
 
     /// Builds display-only reply markup without selecting an execution identity.
@@ -1081,78 +1027,35 @@ impl AIMessageManager {
             .remove(chatKey, operationId);
     }
 
-    #[allow(non_snake_case)]
-    fn limitMediaLinksInChatHistory(
-        history: Vec<PromptTurn>,
-        keepLastUserMediaTurns: i32,
-    ) -> Vec<PromptTurn> {
-        let limit = keepLastUserMediaTurns.max(0) as usize;
-        let totalUserTurns = history
-            .iter()
-            .filter(|turn| turn.kind == PromptTurnKind::USER)
-            .count();
-        let keepFromTurn = totalUserTurns.saturating_sub(limit);
-
-        let mut seenUserTurns = 0usize;
+    /// Applies the media window directly to structured text without rewriting tool identities or arguments.
+    fn limitHistoryMediaLinks(mut history: Vec<PromptTurn>, keep: i32, has: fn(&str) -> bool, remove: fn(&str) -> String, omitted: &str) -> Vec<PromptTurn> {
+        let limit = keep.max(0) as usize;
+        let total = history.iter().filter(|turn| turn.kind == PromptTurnKind::USER).count();
+        let from = total.saturating_sub(limit);
+        let mut seen = 0;
+        for turn in &mut history {
+            if turn.kind == PromptTurnKind::USER { seen += 1; }
+            if limit > 0 && (seen > from || seen == 0 && limit >= total) { continue; }
+            for text in std::iter::once(&mut turn.content).chain(turn.parts.iter_mut()
+                .filter(|part| matches!(part.kind, MessagePartKind::Markdown | MessagePartKind::ToolResult))
+                .flat_map(|part| std::iter::once(&mut part.content).chain(part.attributes.get_mut("model_content")))) {
+                if has(text) {
+                    let removed = remove(text);
+                    *text = if removed.trim().is_empty() { omitted.into() } else { removed.trim().into() };
+                }
+            }
+        }
         history
-            .into_iter()
-            .map(|turn| {
-                if turn.kind == PromptTurnKind::USER {
-                    seenUserTurns += 1;
-                }
-                let shouldKeepMedia = limit > 0
-                    && (seenUserTurns > keepFromTurn || (seenUserTurns == 0 && limit >= totalUserTurns));
-                if !shouldKeepMedia && MediaLinkParser::has_media_links(&turn.content) {
-                    let removed = MediaLinkParser::remove_media_links(&turn.content)
-                        .trim()
-                        .to_string();
-                    turn.with_content(if removed.is_empty() {
-                        "[Media omitted]".to_string()
-                    } else {
-                        removed
-                    })
-                } else {
-                    turn
-                }
-            })
-            .collect()
     }
 
-    #[allow(non_snake_case)]
-    fn limitImageLinksInChatHistory(
-        history: Vec<PromptTurn>,
-        keepLastUserImageTurns: i32,
-    ) -> Vec<PromptTurn> {
-        let limit = keepLastUserImageTurns.max(0) as usize;
-        let totalUserTurns = history
-            .iter()
-            .filter(|turn| turn.kind == PromptTurnKind::USER)
-            .count();
-        let keepFromTurn = totalUserTurns.saturating_sub(limit);
+    /// Limits audio and video references using the shared semantic history window.
+    fn limitMediaLinksInChatHistory(history: Vec<PromptTurn>, keep: i32) -> Vec<PromptTurn> {
+        Self::limitHistoryMediaLinks(history, keep, MediaLinkParser::has_media_links, MediaLinkParser::remove_media_links, "[Media omitted]")
+    }
 
-        let mut seenUserTurns = 0usize;
-        history
-            .into_iter()
-            .map(|turn| {
-                if turn.kind == PromptTurnKind::USER {
-                    seenUserTurns += 1;
-                }
-                let shouldKeepImages = limit > 0
-                    && (seenUserTurns > keepFromTurn || (seenUserTurns == 0 && limit >= totalUserTurns));
-                if !shouldKeepImages && MediaLinkParser::has_image_links(&turn.content) {
-                    let removed = MediaLinkParser::remove_image_links(&turn.content)
-                        .trim()
-                        .to_string();
-                    turn.with_content(if removed.is_empty() {
-                        "[Image omitted]".to_string()
-                    } else {
-                        removed
-                    })
-                } else {
-                    turn
-                }
-            })
-            .collect()
+    /// Limits image references using the shared semantic history window.
+    fn limitImageLinksInChatHistory(history: Vec<PromptTurn>, keep: i32) -> Vec<PromptTurn> {
+        Self::limitHistoryMediaLinks(history, keep, MediaLinkParser::has_image_links, MediaLinkParser::remove_image_links, "[Image omitted]")
     }
 
     /// Cancels the most recent send owned by the specified application runtime.
@@ -1242,31 +1145,7 @@ fn strip_xml_tags(input: &str) -> String {
     output
 }
 
-fn remove_thinking_content(input: &str) -> String {
-    let mut remaining = input.to_string();
-    loop {
-        let Some(start) = remaining.find("<think>") else {
-            break;
-        };
-        let Some(end_relative) = remaining[start + "<think>".len()..].find("</think>") else {
-            break;
-        };
-        let end = start + "<think>".len() + end_relative + "</think>".len();
-        remaining.replace_range(start..end, " ");
-    }
-    remaining
-}
 
-fn remove_status_tags(input: &str) -> String {
-    input
-        .replace("<status>", " ")
-        .replace("</status>", " ")
-        .replace("<status/>", " ")
-        .trim()
-        .to_string()
-}
-
-/// Keeps the earliest context and the latest exchanges, omitting the middle of long reviews.
 #[allow(non_snake_case)]
 fn appendConversationReview(summary: &mut String, entries: &[(String, String)], useEnglish: bool) {
     if entries.is_empty() {
@@ -1305,16 +1184,11 @@ fn appendConversationReview(summary: &mut String, entries: &[(String, String)], 
 
 #[allow(non_snake_case)]
 fn cleanSummarySourceMessage(message: &ChatMessage) -> String {
-    let source = if message.sender == "ai" {
-        message.assistantProtocolMarkup()
-    } else {
-        message.displayText()
-    };
-    let mut cleaned = strip_tag_blocks(&ChatMarkupRegex::remove_meta_tags(&source), "memory");
     if message.sender == "ai" {
-        cleaned = remove_thinking_content(&cleaned);
+        let review = condenseAssistantMessageForReview(message);
+        return if review == "[Empty]" { String::new() } else { review };
     }
-    strip_media_links(&cleaned).trim().to_string()
+    strip_media_links(&strip_tag_blocks(&message.displayText(), "memory")).trim().to_string()
 }
 
 #[allow(non_snake_case)]
@@ -1348,24 +1222,21 @@ fn condenseUserForReview(text: &str) -> String {
 fn condenseAssistantMessageForReview(message: &ChatMessage) -> String {
     let mut segments = Vec::<String>::new();
     for part in MessagePartCodec::orderedParts(&message.parts) {
-        let content = ChatMarkupRegex::remove_meta_tags(&part.content);
+        let content = &part.content;
         let segment = match part.kind {
             MessagePartKind::Markdown | MessagePartKind::Status => {
-                let cleaned = strip_xml_tags(&strip_media_links(&strip_tag_blocks(
-                    &content,
-                    "memory",
-                )));
+                let cleaned = strip_media_links(content);
                 let condensed = condense_head_tail(&cleaned, 120, 48);
                 (!condensed.trim().is_empty()).then_some(condensed)
             }
             MessagePartKind::Thinking => None,
+            MessagePartKind::ToolCall if part.incomplete => None,
             MessagePartKind::ToolCall => {
                 let tool_label = match &part.toolName {
                     Some(name) => format!("工具: {name}"),
                     None => "工具".to_string(),
                 };
-                let params = part
-                    .attributes
+                let params = part.toolParameters()
                     .iter()
                     .take(8)
                     .map(|(name, value)| {
@@ -1373,7 +1244,7 @@ fn condenseAssistantMessageForReview(message: &ChatMessage) -> String {
                             "{}={}",
                             name,
                             condense_head_tail(
-                                &strip_xml_tags(&ChatMarkupRegex::remove_meta_tags(value)),
+                                value,
                                 72,
                                 32,
                             )
@@ -1401,7 +1272,7 @@ fn condenseAssistantMessageForReview(message: &ChatMessage) -> String {
                         _ => value.as_str(),
                     })
                     .unwrap_or("");
-                let result = condense_head_tail(&strip_xml_tags(&content), 140, 56);
+                let result = condense_head_tail(content, 140, 56);
                 let status_text = if status.is_empty() {
                     String::new()
                 } else {
@@ -1561,6 +1432,19 @@ mod tests {
         assert!(apply(0).iter().all(|turn| turn.content == "text"));
     }
 
+    /// Media trimming edits only typed text fields and leaves executable arguments intact.
+    #[test]
+    fn structured_media_limits_preserve_tools_and_model_projection() {
+        let link = "<link type=\"image\" id=\"img\"/>";
+        let mut result = MessagePart::toolResult("result".into(), 2, Some("id".into()), "read_file".into(), "success".into(), format!("display{link}"));
+        result.attributes.insert("model_content".into(), format!("model{link}"));
+        let call = MessagePart::nativeToolCall("call".into(), "id".into(), "write_file".into(), operit_model::MessagePartData::ToolCallArguments::from_provider(serde_json::json!({"content":link})).unwrap());
+        let history = AIMessageManager::limitImageLinksInChatHistory(vec![PromptTurn::from_parts(PromptTurnKind::ASSISTANT, vec![call.clone(), result])], 0);
+        assert_eq!(history[0].parts[0], call);
+        assert_eq!(history[0].parts[1].content, "display");
+        assert_eq!(history[0].parts[1].attributes["model_content"], "model");
+    }
+
     /// Low context usage cannot trigger automatic summaries, even after many user turns.
     #[test]
     fn automatic_summary_requires_context_token_threshold() {
@@ -1632,7 +1516,7 @@ mod tests {
         let peer = authoredHistory("removed-peer", "Display name", vec![MessagePart::markdown("peer".into(), 0, "Another participant".into())]);
         let turns = AIMessageManager::getMemoryFromMessages(vec![own, peer], &configuration).unwrap();
         assert_eq!(turns[0].kind, PromptTurnKind::ASSISTANT);
-        assert_eq!(turns[0].content, "My old reply");
+        assert_eq!(turns[0].parts[0].content, "My old reply");
         assert_eq!(turns[1].kind, PromptTurnKind::USER);
         assert_eq!(turns[1].content, "[From role: Display name]\nAnother participant");
     }
@@ -1846,26 +1730,14 @@ mod tests {
 
         let turns = AIMessageManager::getMemoryFromMessages(vec![message], &historyConfiguration(false, false)).unwrap();
 
-        assert_eq!(
-            turns
-                .iter()
-                .map(|turn| turn.kind.clone())
-                .collect::<Vec<_>>(),
-            vec![
-                PromptTurnKind::ASSISTANT,
-                PromptTurnKind::TOOL_CALL,
-                PromptTurnKind::TOOL_RESULT,
-                PromptTurnKind::ASSISTANT,
-            ]
-        );
-        assert_eq!(turns[0].content, "before");
-        assert!(turns[1].content.starts_with("<tool name=\"switch_core\""));
-        assert_eq!(turns[1].tool_name.as_deref(), Some("switch_core"));
-        assert!(turns[2]
-            .content
-            .starts_with("<tool_result name=\"switch_core\""));
-        assert_eq!(turns[2].tool_name.as_deref(), Some("switch_core"));
-        assert_eq!(turns[3].content, "after");
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].kind, PromptTurnKind::ASSISTANT);
+        assert!(turns[0].content.is_empty());
+        assert_eq!(turns[0].parts[0].content, "before");
+        assert_eq!(turns[0].parts[1].toolName.as_deref(), Some("switch_core"));
+        assert_eq!(turns[0].parts[1].arguments.as_ref().map(|arguments| arguments.to_provider()), Some(serde_json::json!({"node_id":"core-target"})));
+        assert_eq!(turns[0].parts[2].toolCallId, turns[0].parts[1].toolCallId);
+        assert_eq!(turns[0].parts[3].content, "after");
     }
 
     /// Enforces a fixed review size even for chats with thousands of messages.
@@ -1919,21 +1791,18 @@ mod tests {
         assert!(!summary.contains("省略"));
     }
 
+    /// Review prose stays literal while opaque provider records remain outside visible summary text.
     #[test]
-    fn summary_source_and_review_remove_meta_payloads_before_truncation() {
-        let payload = "SECRET".repeat(100);
-        let text = format!("前文<meta provider=\"openai:reasoning\">{payload}</meta>后文");
-        let assistant = ChatMessage::new_with_markdown("ai".to_string(), text.clone());
-        let user = ChatMessage::new_with_markdown("user".to_string(), text.clone());
-        assert_eq!(cleanSummarySourceMessage(&assistant), "前文 后文");
-        assert_eq!(cleanSummarySourceMessage(&user), "前文 后文");
-        assert_eq!(condenseAssistantMessageForReview(&assistant), "前文 后文");
-        assert_eq!(condenseUserForReview(&text), "前文 后文");
-        assert!(assistant.displayText().contains(&payload));
+    fn summary_review_selects_typed_fields_instead_of_parsing_meta_tags() {
+        let text = "前文<meta>字面文本</meta>后文";
+        let mut assistant = ChatMessage::new_with_markdown("ai".into(), text.into());
+        assistant.parts[0].providerData.responsesReasoning.push(operit_model::MessagePartData::ResponseReasoning { encrypted_content: Some("PRIVATE".into()), ..Default::default() });
+        assert_eq!(cleanSummarySourceMessage(&assistant), text);
+        assert_eq!(condenseAssistantMessageForReview(&assistant), text);
     }
 
     #[test]
-    fn summary_review_removes_meta_in_tool_parameters_and_results() {
+    fn summary_review_preserves_literal_tags_in_tool_parameters_and_results() {
         let mut params = BTreeMap::new();
         params.insert(
             "query".to_string(),
@@ -1960,9 +1829,8 @@ mod tests {
             ],
         );
         let review = condenseAssistantMessageForReview(&message);
-        assert!(review.contains("query=before after"));
-        assert!(review.contains("answer done"));
-        assert!(!review.contains("SECRET"));
+        assert!(review.contains("query=before<meta>SECRET_PARAM</meta>after"));
+        assert!(review.contains("answer<meta>SECRET_RESULT</meta>done"));
     }
 
     /// Verifies summary review condenses structured tool results instead of dumping payloads.

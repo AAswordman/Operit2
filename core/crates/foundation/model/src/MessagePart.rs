@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use crate::MessagePartData::{MessageProviderData, ToolArgumentValue, ToolCallArguments};
 
 /// Identifies the semantic role of one ordered message part.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,6 +25,15 @@ pub struct MessagePart {
     pub toolCallId: Option<String>,
     pub toolName: Option<String>,
     pub attributes: BTreeMap<String, String>,
+    /// Typed tool arguments; text protocols populate string values explicitly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arguments: Option<ToolCallArguments>,
+    /// Opaque provider protocol data, never interpreted as assistant text.
+    #[serde(default)]
+    pub providerData: MessageProviderData,
+    /// Distinguishes received fragments from a validated complete semantic part.
+    #[serde(default)]
+    pub incomplete: bool,
 }
 
 impl MessagePart {
@@ -37,7 +47,7 @@ impl MessagePart {
         Self::new(partId, sequence, MessagePartKind::Thinking, content)
     }
 
-    /// Creates a status part with its XML attributes represented as fields.
+    /// Creates a status part with its presentation fields.
     pub fn status(
         partId: String,
         sequence: i32,
@@ -49,7 +59,7 @@ impl MessagePart {
         part
     }
 
-    /// Creates a tool-call part with tool parameters represented as attributes.
+    /// Creates a tool-call part whose text-protocol arguments are explicit JSON strings.
     pub fn toolCall(
         partId: String,
         sequence: i32,
@@ -60,7 +70,7 @@ impl MessagePart {
         Self {
             toolCallId: Some(toolCallId),
             toolName: Some(toolName),
-            attributes: parameters,
+            arguments: Some(ToolCallArguments { values: parameters.into_iter().map(|(name, text)| (name, ToolArgumentValue::String { text })).collect() }),
             ..Self::new(partId, sequence, MessagePartKind::ToolCall, String::new())
         }
     }
@@ -93,6 +103,36 @@ impl MessagePart {
             toolCallId: None,
             toolName: None,
             attributes: BTreeMap::new(),
+            arguments: None,
+            providerData: MessageProviderData::default(),
+            incomplete: false,
         }
+    }
+
+    /// Creates a native tool call without passing its payload through a text protocol.
+    pub fn nativeToolCall(partId: String, callId: String, name: String, arguments: ToolCallArguments) -> Self {
+        let mut part = Self::toolCall(partId, 0, callId, name, BTreeMap::new());
+        part.arguments = Some(arguments);
+        part
+    }
+
+    /// Projects typed arguments into the string-valued tool execution API.
+    pub fn toolParameters(&self) -> BTreeMap<String, String> {
+        self.arguments.as_ref().expect("validated tool calls require typed arguments").values
+            .iter().map(|(name, value)| {
+                (name.clone(), match value { ToolArgumentValue::String { text } => text.clone(), value => value.to_provider().to_string() })
+            }).collect()
+    }
+
+    /// Records the actual interrupted lifecycle for complete calls whose execution result was not observed.
+    pub fn settleInterruptedCalls(parts: &mut Vec<Self>, reason: &str) {
+        let interrupted: Vec<_> = parts.iter().filter(|part| part.kind == MessagePartKind::ToolCall && !part.incomplete)
+            .filter(|call| !parts.iter().any(|result| result.kind == MessagePartKind::ToolResult && result.toolCallId == call.toolCallId))
+            .map(|call| Self::toolResult(
+                format!("interrupted-{}", call.partId), 0, call.toolCallId.clone(),
+                call.toolName.clone().expect("complete calls have names"), "interrupted".into(),
+                format!("{reason}；未收到此调用的最终执行结果，不能确认它是否执行完成。"),
+            )).collect();
+        for mut part in interrupted { part.sequence = parts.len() as i32; parts.push(part); }
     }
 }

@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use super::KimiProvider::KimiProvider;
 use crate::chat::llmprovider::AIService::{AIService, AiServiceError, SendMessageRequest};
-use operit_util::stream::RevisableTextStream::RevisableTextStreamLike;
+use operit_model::AiResponseStream::AiResponseStream;
 
 pub struct MimoProvider {
     inner: KimiProvider,
@@ -81,7 +81,7 @@ impl AIService for MimoProvider {
     async fn send_message(
         &mut self,
         request: SendMessageRequest,
-    ) -> Result<Box<dyn RevisableTextStreamLike>, AiServiceError> {
+    ) -> Result<Box<dyn AiResponseStream>, AiServiceError> {
         self.inner.send_message(request).await
     }
     async fn calculate_input_tokens(

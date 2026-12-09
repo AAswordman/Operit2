@@ -44,6 +44,10 @@ pub mod InputProcessingState;
 pub mod MessageEntity;
 #[path = "MessagePart.rs"]
 pub mod MessagePart;
+#[path = "MessagePartData.rs"]
+pub mod MessagePartData;
+#[path = "AiResponseStream.rs"]
+pub mod AiResponseStream;
 #[path = "MessagePartCodec.rs"]
 pub mod MessagePartCodec;
 #[path = "MessagePartEntity.rs"]

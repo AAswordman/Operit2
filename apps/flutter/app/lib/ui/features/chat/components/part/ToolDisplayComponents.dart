@@ -7,6 +7,9 @@ import 'package:operit2/ui/common/markdown/MarkdownCodeTypeface.dart';
 import 'package:operit_ui/operit_ui.dart'
     show operitDesignBridgeEnabled, OperitDesignSource;
 import 'package:flutter/services.dart';
+import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart'
+    as core_proxy;
+import 'package:operit2/core/proxy/ToolArguments.dart';
 
 import '../../../../../l10n/generated/app_localizations.dart';
 import '../../../../common/interactions/ChainedScrollController.dart';
@@ -118,9 +121,7 @@ class CodeContentWithLineNumbers extends StatelessWidget {
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(
                     color: textColor.withValues(alpha: 0.8),
                     fontFamily: operitCodeFontFamilyOf(context),
-                    fontFamilyFallback: operitCodeFontFamilyFallbackOf(
-                      context,
-                    ),
+                    fontFamilyFallback: operitCodeFontFamilyFallbackOf(context),
                   ),
                 ),
               ),
@@ -212,6 +213,7 @@ class ToolPresentation {
     this.callId,
     this.display,
     this.resultData,
+    this.parameters,
   }) : _parameterSummary = parameterSummary;
 
   factory ToolPresentation.fromCall(
@@ -229,6 +231,45 @@ class ToolPresentation {
       callId: callId,
       icon: toolDisplayIcon(display?.icon),
       rawParams: call.params,
+      result: result,
+      isSuccess: isSuccess,
+      display: display,
+      resultData: resultData,
+      fileDiffs: fileDiffsForResult(result, resultData, display: display),
+    );
+  }
+
+  /// Builds a tool row from canonical arguments without interpreting text as XML.
+  factory ToolPresentation.fromStructuredCall(
+    String toolName,
+    core_proxy.ToolCallArguments arguments, {
+    required String callId,
+    String result = '',
+    bool? isSuccess,
+    ToolDisplayDeclaration? display,
+    Map<String, dynamic>? resultData,
+  }) {
+    var name = toolName;
+    var parameters = arguments;
+    if (toolName == 'package_proxy') {
+      final target = arguments.values['tool_name'];
+      final payload = arguments.values['params'];
+      if (target?.tag != 'string' || payload?.tag != 'object') {
+        throw const FormatException(
+          'Package calls require a tool name and parameter object',
+        );
+      }
+      name = target!.text;
+      parameters = payload!.fields!;
+    }
+    return ToolPresentation(
+      toolName: name,
+      callId: callId,
+      icon: toolDisplayIcon(display?.icon),
+      parameterSummary: parameters.values.entries
+          .map((entry) => '${entry.key}: ${entry.value.toDisplayText()}')
+          .join('\n'),
+      parameters: parameters,
       result: result,
       isSuccess: isSuccess,
       display: display,
@@ -256,6 +297,7 @@ class ToolPresentation {
   final String? callId;
   final IconData icon;
   final String rawParams;
+  final core_proxy.ToolCallArguments? parameters;
   final String? _parameterSummary;
   final String result;
   final bool? isSuccess;
@@ -282,9 +324,13 @@ class ToolPresentation {
 
   String get target {
     final parameter = display?.targetParameter;
-    return parameter == null
-        ? ''
-        : extractToolParamMap(rawParams)[parameter] ?? '';
+    if (parameter == null) return '';
+    if (parameters != null) {
+      return parameters!.values.containsKey(parameter)
+          ? parameters!.values[parameter]!.toDisplayText()
+          : '';
+    }
+    return extractToolParamMap(rawParams)[parameter] ?? '';
   }
 }
 

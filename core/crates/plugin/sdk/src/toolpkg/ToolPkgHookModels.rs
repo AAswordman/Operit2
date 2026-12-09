@@ -52,6 +52,8 @@ pub struct ToolPkgToolLifecycleEventPayload {
 pub struct ToolPkgPromptTurn {
     pub kind: String,
     pub content: String,
+    #[serde(default)]
+    pub parts: Vec<crate::js_sdk::chat::ChatMessagePart>,
     #[serde(rename = "toolName", default)]
     pub toolName: Option<String>,
     #[serde(default)]

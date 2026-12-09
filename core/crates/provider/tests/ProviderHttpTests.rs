@@ -111,10 +111,7 @@ impl HttpHost for ControlledHost {
 
 /// Creates an ordered output whose live content can be inspected before completion.
 fn output() -> SharedAiResponseStream {
-    SharedAiResponseStream::new_ordered(
-        operit_util::stream::HotStream::mutable_shared_stream(usize::MAX),
-        operit_util::stream::HotStream::mutable_shared_stream(usize::MAX),
-    )
+    SharedAiResponseStream::new()
 }
 
 /// Creates a Claude provider without registering a global network or timer Host.
@@ -155,7 +152,7 @@ async fn claude_emits_before_completion_and_stops_without_eof() {
     let first_output = FirstOutputDeadline::default();
     let mut read = Box::pin(provider.process_streaming_response(response, &output, &first_output));
     assert!(futures_util::poll!(&mut read).is_pending());
-    assert_eq!(output.current_render_content(), "你好😀");
+    assert_eq!(operit_model::MessagePartCodec::MessagePartCodec::visibleText(&output.current_parts()), "你好😀");
     host.emit("data: {\"type\":\"message_stop\"}\n\n");
     read.await.unwrap();
     assert_eq!(host.cancelled.lock().unwrap().len(), 1);
@@ -186,16 +183,14 @@ async fn claude_streams_tool_arguments_with_split_surrogate_pairs() {
         host.emit(&format!("data: {event}\n\n"));
         assert!(futures_util::poll!(&mut read).is_pending());
     }
-    let rendered = output.current_render_content();
-    assert!(
-        rendered.contains("<param name=\"text\">hello😀</param>"),
-        "unexpected tool output: {rendered}"
-    );
     host.emit(concat!(
         "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
         "data: {\"type\":\"message_stop\"}\n\n"
     ));
     read.await.unwrap();
+    let parts = output.current_parts();
+    let call = parts.iter().find(|part| part.toolName.as_deref() == Some("echo")).unwrap();
+    assert_eq!(call.arguments.as_ref().unwrap().to_provider()["text"], "hello😀");
     assert_eq!(host.cancelled.lock().unwrap().len(), 1);
 }
 
@@ -216,7 +211,7 @@ async fn claude_rejects_truncation_and_keeps_partial_output() {
         .await
         .unwrap_err();
     assert!(error.to_string().contains("before completion"));
-    assert_eq!(output.current_render_content(), "partial");
+    assert_eq!(operit_model::MessagePartCodec::MessagePartCodec::visibleText(&output.current_parts()), "partial");
 }
 
 /// Reports Anthropic overload errors rather than marking a partial answer successful.
@@ -250,7 +245,7 @@ async fn gemini_emits_before_completion_and_stops_without_eof() {
     let first_output = FirstOutputDeadline::default();
     let mut read = Box::pin(provider.process_streaming_response(response, &output, &first_output));
     assert!(futures_util::poll!(&mut read).is_pending());
-    assert_eq!(output.current_render_content(), "live");
+    assert_eq!(operit_model::MessagePartCodec::MessagePartCodec::visibleText(&output.current_parts()), "live");
     host.emit("data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n");
     read.await.unwrap();
     assert_eq!(host.cancelled.lock().unwrap().len(), 1);
@@ -273,7 +268,7 @@ async fn gemini_rejects_truncation_and_keeps_partial_output() {
         .await
         .unwrap_err();
     assert!(error.to_string().contains("before completion"));
-    assert_eq!(output.current_render_content(), "partial");
+    assert_eq!(operit_model::MessagePartCodec::MessagePartCodec::visibleText(&output.current_parts()), "partial");
 }
 
 /// Cancels a provider while its Host response is idle, without waiting for another byte.
@@ -314,7 +309,7 @@ async fn paused_claude_keeps_streamed_usage() {
     control.cancel_streaming();
     assert_eq!(read.await.unwrap_err(), AiServiceError::RequestCancelled);
     assert_eq!((control.input_token_count(), control.cached_input_token_count(), control.output_token_count()), (120, 20, 17));
-    assert_eq!(output.current_render_content(), "partial");
+    assert_eq!(operit_model::MessagePartCodec::MessagePartCodec::visibleText(&output.current_parts()), "partial");
 }
 
 /// Preserves Gemini usageMetadata when pausing before finishReason.
@@ -332,7 +327,7 @@ async fn paused_gemini_keeps_streamed_usage() {
     control.cancel_streaming();
     assert_eq!(read.await.unwrap_err(), AiServiceError::RequestCancelled);
     assert_eq!((control.input_token_count(), control.cached_input_token_count(), control.output_token_count()), (80, 20, 17));
-    assert_eq!(output.current_render_content(), "partial");
+    assert_eq!(operit_model::MessagePartCodec::MessagePartCodec::visibleText(&output.current_parts()), "partial");
 }
 
 /// Publishes the existing output estimate before an OpenAI stream ends or reports final usage.
@@ -414,7 +409,7 @@ async fn openai_accepts_multiline_events_and_logs_invalid_json() {
         .read_streaming_response(response, None, &output, &mut emitter, &FirstOutputDeadline::default())
         .await
         .unwrap();
-    assert_eq!(output.current_render_content(), "完整😀");
+    assert_eq!(operit_model::MessagePartCodec::MessagePartCodec::visibleText(&output.current_parts()), "完整😀");
     assert_eq!(host.cancelled.lock().unwrap().len(), 1);
 }
 

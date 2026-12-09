@@ -177,8 +177,8 @@ fn catalog_requests_use_provider_authentication() {
 }
 
 /// Decodes provider JSON responses into exactly the audio bytes returned by the API.
-#[test]
-fn catalog_base64_audio_responses_use_shared_pipeline() {
+#[tokio::test]
+async fn catalog_base64_audio_responses_use_shared_pipeline() {
     let bytes = b"ID3\x04\x00\x01audio-fixture";
     let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
     for (provider, response, invalid) in [
@@ -198,7 +198,7 @@ fn catalog_base64_audio_responses_use_shared_pipeline() {
             bytes: serde_json::to_vec(&response).unwrap(),
             contentType: Some("application/json".to_string()),
         };
-        let audio = resolvePipelineAudio(payload, &config.responsePipeline).unwrap();
+        let audio = resolvePipelineAudio(payload, &config.responsePipeline).await.unwrap();
         assert_eq!(audio.bytes, bytes, "{provider}");
         for malformed in [serde_json::json!({}), invalid] {
             assert!(
@@ -208,7 +208,7 @@ fn catalog_base64_audio_responses_use_shared_pipeline() {
                         contentType: Some("application/json".to_string()),
                     },
                     &config.responsePipeline
-                )
+                ).await
                 .is_err(),
                 "{provider}"
             );
@@ -217,8 +217,8 @@ fn catalog_base64_audio_responses_use_shared_pipeline() {
 }
 
 /// Preserves binary speech responses without requiring provider-specific processing.
-#[test]
-fn catalog_binary_audio_responses_preserve_bytes() {
+#[tokio::test]
+async fn catalog_binary_audio_responses_preserve_bytes() {
     for provider in [
         "CARTESIA_TTS",
         "HUME_TTS",
@@ -235,7 +235,7 @@ fn catalog_binary_audio_responses_preserve_bytes() {
                 contentType: Some("audio/mpeg".to_string()),
             },
             &config.responsePipeline,
-        )
+        ).await
         .unwrap();
         assert_eq!(audio.bytes, b"ID3binary-audio", "{provider}");
         assert_eq!(

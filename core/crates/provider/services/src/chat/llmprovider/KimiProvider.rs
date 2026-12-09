@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use super::OpenAIProvider::OpenAIProvider;
 use super::StructuredToolCallBridge::StructuredToolCallBridge;
 use crate::chat::llmprovider::AIService::{AIService, AiServiceError, SendMessageRequest};
-use operit_util::stream::RevisableTextStream::RevisableTextStreamLike;
+use operit_model::AiResponseStream::AiResponseStream;
 
 pub struct KimiProvider {
     inner: OpenAIProvider,
@@ -65,7 +65,7 @@ impl KimiProvider {
             return Ok(body);
         };
         if request.thinking.is_on() {
-            let useToolCall = self.inner.enable_tool_call && !request.available_tools.is_empty();
+            let useToolCall = self.inner.enable_tool_call;
             let providerReadyHistory = self
                 .inner
                 .prepare_history_for_provider(&request.chat_history, useToolCall);
@@ -122,10 +122,13 @@ impl AIService for KimiProvider {
         self.inner.cancel_streaming();
     }
 
-    async fn send_message(
+    /// Uses the same explicit text-tool mode as its transport serializer.
+    fn uses_text_tool_protocol(&self) -> bool { self.inner.uses_text_tool_protocol() }
+
+    async fn send_provider_message(
         &mut self,
         request: SendMessageRequest,
-    ) -> Result<Box<dyn RevisableTextStreamLike>, AiServiceError> {
+    ) -> Result<Box<dyn AiResponseStream>, AiServiceError> {
         self.inner.reset_token_counts();
         let request_body = self.create_request_body(&request)?;
         self.inner
@@ -149,71 +152,5 @@ fn build_messages_with_reasoning(
     preserve_think_in_history: bool,
     use_tool_call: bool,
 ) -> Result<Value, AiServiceError> {
-    let structuredMessages: Value = StructuredToolCallBridge::buildMessagesValueFromCompiled(
-        effective_history,
-        preserve_think_in_history,
-        use_tool_call,
-    );
-    let mut messagesArray = Vec::new();
-    let Some(messages) = structuredMessages.as_array() else {
-        return Ok(Value::Array(messagesArray));
-    };
-    for messageValue in messages {
-        let Some(messageObject) = messageValue.as_object() else {
-            continue;
-        };
-        let role = messageObject
-            .get("role")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if role == "assistant" {
-            let contentValue = messageObject.get("content");
-            let originalContent = match contentValue {
-                Some(Value::String(value)) => value.clone(),
-                Some(Value::Null) | None => String::new(),
-                Some(value) => value.to_string(),
-            };
-            let (content, reasoningContent) = split_think_content(&originalContent);
-            let mut message = messageObject.clone();
-            message.insert("reasoning_content".to_string(), json!(reasoningContent));
-            if message.contains_key("tool_calls") {
-                if content.trim().is_empty() {
-                    message.insert("content".to_string(), Value::Null);
-                } else {
-                    message.insert("content".to_string(), json!(content));
-                }
-            } else {
-                message.insert(
-                    "content".to_string(),
-                    json!(if content.trim().is_empty() {
-                        "[Empty]".to_string()
-                    } else {
-                        content
-                    }),
-                );
-            }
-            messagesArray.push(Value::Object(message));
-        } else {
-            messagesArray.push(messageValue.clone());
-        }
-    }
-    Ok(Value::Array(messagesArray))
-}
-
-fn split_think_content(content: &str) -> (String, String) {
-    let start_tag = "<think>";
-    let end_tag = "</think>";
-    let Some(start_index) = content.find(start_tag) else {
-        return (content.to_string(), String::new());
-    };
-    let Some(end_relative_index) = content[start_index + start_tag.len()..].find(end_tag) else {
-        return (content.to_string(), String::new());
-    };
-    let reasoning_start = start_index + start_tag.len();
-    let reasoning_end = reasoning_start + end_relative_index;
-    let reasoning_content = content[reasoning_start..reasoning_end].to_string();
-    let mut visible_content = String::new();
-    visible_content.push_str(&content[..start_index]);
-    visible_content.push_str(&content[reasoning_end + end_tag.len()..]);
-    (visible_content.trim().to_string(), reasoning_content)
+    Ok(StructuredToolCallBridge::buildMessagesValueFromCompiled(effective_history, preserve_think_in_history, use_tool_call))
 }

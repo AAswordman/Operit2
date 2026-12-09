@@ -1,5 +1,6 @@
 //! Ports the image-role behavior of OpenAIProviderContentFieldTest.kt.
 
+use operit_model::MessagePart::MessagePart;
 use super::OpenAIProvider;
 use crate::chat::llmprovider::ProviderMediaTestSupport::{
     send_request, tool_image_request, TestImage,
@@ -33,7 +34,7 @@ fn history_images_are_forwarded_as_readable_user_inputs() {
                 format!("assistant text{}", image.link()),
             ),
             PromptTurn::new(
-                PromptTurnKind::TOOL_RESULT,
+                PromptTurnKind::USER,
                 format!("tool text{}", image.link()),
             ),
         ]))
@@ -95,17 +96,8 @@ fn structured_tool_images_are_forwarded_as_readable_user_inputs() {
 fn tool_batch_images_are_deduplicated_after_all_required_results() {
     let image = TestImage::new();
     let mut request = send_request(vec![
-        PromptTurn::new(
-            PromptTurnKind::TOOL_CALL,
-            "<tool name=\"read_a\"></tool><tool name=\"read_b\"></tool>",
-        ),
-        PromptTurn::new(
-            PromptTurnKind::TOOL_RESULT,
-            format!(
-                "<tool_result name=\"read_a\">a{0}</tool_result><tool_result name=\"read_b\">b{0}</tool_result>",
-                image.link()
-            ),
-        ),
+        PromptTurn::from_parts(PromptTurnKind::ASSISTANT, vec![MessagePart::nativeToolCall("a".into(), "a".into(), "read_a".into(), operit_model::MessagePartData::ToolCallArguments::from_provider(json!({})).unwrap()), MessagePart::nativeToolCall("b".into(), "b".into(), "read_b".into(), operit_model::MessagePartData::ToolCallArguments::from_provider(json!({})).unwrap())]),
+        PromptTurn::from_parts(PromptTurnKind::TOOL_RESULT, ["a", "b"].into_iter().map(|id| MessagePart::toolResult(format!("result-{id}"), 0, Some(id.into()), format!("read_{id}"), "success".into(), format!("{id}{}", image.link()))).collect()),
         PromptTurn::new(PromptTurnKind::USER, "Continue"),
     ]);
     request.available_tools = vec![
@@ -178,10 +170,7 @@ fn assistant_image_forwarding_preserves_reasoning_content() {
     let mut reasoning_provider = provider(true);
     reasoning_provider.preserve_reasoning_content = true;
     let body = reasoning_provider
-        .create_request_body(&send_request(vec![PromptTurn::new(
-            PromptTurnKind::ASSISTANT,
-            format!("<think>reasoning</think>visible{}", image.link()),
-        )]))
+        .create_request_body(&send_request(vec![PromptTurn::from_parts(PromptTurnKind::ASSISTANT, vec![MessagePart::thinking("thinking".into(), 0, "reasoning".into()), MessagePart::markdown("text".into(), 1, format!("visible{}", image.link()))])]))
         .unwrap();
     assert_eq!(body["messages"][0]["reasoning_content"], "reasoning");
     assert_eq!(body["messages"][0]["content"], "visible");
@@ -230,12 +219,9 @@ fn chat_history_does_not_replay_responses_metadata_as_visible_text() {
         "encrypted_content": "encrypted-reasoning",
         "summary": []
     }))
-    .unwrap();
+    .unwrap().unwrap();
     let body = provider(true)
-        .create_request_body(&send_request(vec![PromptTurn::new(
-            PromptTurnKind::ASSISTANT,
-            format!("assistant text{}\n{metadata}", image.link()),
-        )]))
+        .create_request_body(&send_request(vec![PromptTurn::from_parts(PromptTurnKind::ASSISTANT, crate::chat::llmprovider::ProviderResponse::response_parts(vec![operit_model::AiResponseStream::AiResponseEvent::text(format!("assistant text{}", image.link())), metadata]))]))
         .unwrap();
     assert_eq!(body["messages"][0]["content"], "assistant text");
     assert_eq!(
@@ -295,16 +281,10 @@ fn audio_and_video_links_are_converted_to_openai_multimodal_parts() {
 #[test]
 fn tool_result_wire_messages_omit_unsupported_name_fields() {
     for with_result in [false, true] {
-        let mut history = vec![PromptTurn::new(
-            PromptTurnKind::ASSISTANT,
-            r#"<tool name="package_proxy"><param name="tool_name">files:read</param><param name="params">{}</param></tool>"#.to_string(),
-        )];
-        if with_result {
-            history.push(PromptTurn::new(
-                PromptTurnKind::TOOL_RESULT,
-                r#"<tool_result name="files:read">file contents</tool_result>"#.to_string(),
-            ));
-        }
+        let mut parts = vec![MessagePart::nativeToolCall("call".into(), "id".into(), "package_proxy".into(), operit_model::MessagePartData::ToolCallArguments::from_provider(json!({"tool_name":"files:read","params":{}})).unwrap())];
+        if with_result { parts.push(MessagePart::toolResult("result".into(), 1, Some("id".into()), "files:read".into(), "success".into(), "file contents".into())); }
+        else { MessagePart::settleInterruptedCalls(&mut parts, "cancelled"); }
+        let history = vec![PromptTurn::from_parts(PromptTurnKind::ASSISTANT, parts)];
         let mut request = send_request(history);
         request.available_tools = vec![ToolPrompt::new(
             "package_proxy".to_string(), "Execute a package tool".to_string(),

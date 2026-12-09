@@ -15,7 +15,7 @@ use operit_host_api::{
     HttpStreamOpenedCallback, HttpStreamResponseCallback,
 };
 use operit_providers::chat::llmprovider::{
-    AIService::{collect_response_text, AIService, SendMessageRequest},
+    AIService::{collect_response_text, AIService, AiServiceError, SendMessageRequest},
     ClaudeProvider::ClaudeProvider,
     DeepseekProvider::DeepseekProvider,
     GeminiProvider::GeminiProvider,
@@ -351,7 +351,7 @@ async fn retries_after_first_output_timeout(
         .unwrap();
     let collect = async {
         let mut text = String::new();
-        output.collect(&mut |chunk| text.push_str(&chunk)).await;
+        output.collect(&mut |event| { if let operit_model::AiResponseStream::AiResponseEvent::Text { text: chunk, .. } = event { text.push_str(&chunk); } }).await;
         (text, output.terminal_failure())
     };
     let drive = async {
@@ -420,7 +420,7 @@ async fn output_disarms_deadline(harness: &mut Harness, protocol: Protocol, kind
         idle.expired.closed().await;
     };
     let (failure, ()) = futures_util::future::join(collect, drive).await;
-    assert_eq!(failure, None);
+    assert_eq!(failure, Some(AiServiceError::RequestCancelled.to_string()));
     assert_eq!(http.cancelled.lock().unwrap().len(), 1);
     assert!(timers.try_recv().is_err());
 }
@@ -468,7 +468,7 @@ async fn terminal_cases(harness: &mut Harness, protocol: Protocol, retries: bool
     };
     let (failure, (attempts, _pending)) = futures_util::future::join(collect, drive).await;
     if cancel {
-        assert_eq!(failure, None);
+        assert_eq!(failure, Some(AiServiceError::RequestCancelled.to_string()));
     } else {
         assert_eq!(
             failure.as_deref(),

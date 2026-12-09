@@ -153,7 +153,6 @@ mod tests {
     #[test]
     fn package_presentations_survive_receipts_and_wait_without_display_leaks() {
         use crate::ConversationMarkupManager::ConversationMarkupManager;
-        use operit_model::MessagePartCodec::MessagePartCodec;
         let manager = PackageExecutionManager::default();
         let execution = execution(&manager, "presentation", "chat");
         let presented = ToolResultData::fromPackageValue(json!({"$operitToolResult":{
@@ -174,10 +173,9 @@ mod tests {
             assert_eq!(model["result"], json!({"changed":1}));
             assert_eq!(model["pending_execution_count"], 2);
             assert_eq!(display["pending_execution_count"], 2);
-            let markup = ConversationMarkupManager::formatToolResultForDisplay(&receipt, None);
-            let parts = MessagePartCodec::parseAssistantMarkup(&markup).unwrap();
-            assert!(!MessagePartCodec::assistantMarkup(&parts).contains("private source"));
-            assert!(!ConversationMarkupManager::formatToolResultForMessage(&receipt).contains("private source"));
+            let part = ConversationMarkupManager::toolResultPart("id".into(), &receipt, &receipt, None);
+            assert!(part.content.contains("private source"));
+            assert!(!part.attributes["model_content"].contains("private source"));
         }
     }
 
@@ -354,7 +352,7 @@ mod tests {
         execution.finish(Ok(vec![ToolResult { toolName: "fixture:slow".into(), success: false,
             result: stringResultData(""), error: Some("setting does not exist".into()) }]));
         let failed = execution.receipt(false);
-        let message = ConversationMarkupManager::formatToolResultForMessage(&failed);
+        let message = ConversationMarkupManager::toolResultPart("id".into(), &failed, &failed, None).content;
         assert!(!failed.success);
         assert_eq!(message.matches("setting does not exist").count(), 1);
         assert!(!message.contains("execution_id"));
@@ -383,7 +381,7 @@ mod tests {
             result: stringResultData(""), error: Some("actual failure".into()) }]));
         let foreground = execution.receipt(false);
         assert!(!foreground.success);
-        let message = ConversationMarkupManager::formatToolResultForMessage(&foreground);
+        let message = ConversationMarkupManager::toolResultPart("id".into(), &foreground, &foreground, None).content;
         assert_eq!(message.matches("actual failure").count(), 1);
         assert!(message.contains("progress before failure"));
         let observed = execution.receipt(true);

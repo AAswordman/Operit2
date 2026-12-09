@@ -22,7 +22,7 @@ use operit_plugin_sdk::toolpkg::ToolPkgCommonPluginConstants::{
 };
 use operit_util::ChatMarkupRegex::ChatMarkupRegex;
 use operit_util::stream::HotStream::mutable_shared_stream;
-use operit_util::stream::RevisableTextStream::RevisableTextStreamLike;
+use operit_model::AiResponseStream::{AiResponseStream, AiResponseEvent};
 
 #[derive(Clone)]
 pub struct ToolPkgJsAiProviderService {
@@ -53,6 +53,7 @@ struct ToolPkgToolCallStreamState {
 
 #[derive(Default)]
 struct ToolPkgToolCallAccumulator {
+    id: String,
     name: String,
     arguments: String,
     complete: bool,
@@ -270,7 +271,7 @@ impl ToolPkgJsAiProviderService {
                             *has_intermediate_text_chunk_for_callback
                                 .lock()
                                 .expect("intermediate chunk mutex poisoned") = true;
-                            stream_for_intermediate.emit_chunk(chunk);
+                            stream_for_intermediate.emit(AiResponseEvent::text(chunk));
                         }
                     }
                     if enable_tool_call {
@@ -295,7 +296,7 @@ impl ToolPkgJsAiProviderService {
         {
             for chunk in extractMessageChunks(&decoded) {
                 if !chunk.is_empty() {
-                    producer.emit_chunk(chunk);
+                    producer.emit(AiResponseEvent::text(chunk));
                 }
             }
         }
@@ -309,12 +310,7 @@ impl ToolPkgJsAiProviderService {
                 &extractFinalToolCalls(&decoded),
                 request.on_tool_invocation.as_ref(),
             );
-            // Keep sibling calls contiguous at the end of the model round. Both
-            // execution and rendering consume the markup from this text stream.
-            let markup = state.into_markup()?;
-            if !markup.is_empty() {
-                producer.emit_chunk(markup);
-            }
+            for event in state.into_events()? { producer.emit(event); }
         }
         Ok(())
     }
@@ -373,6 +369,8 @@ impl ToolPkgToolCallStreamState {
             .unwrap_or(position);
         let function = raw.get("function");
         let call = self.calls.entry(index).or_default();
+        if let Some(id) = raw.get("id").and_then(Value::as_str) { call.id = id.into(); }
+        if call.id.is_empty() { call.id = format!("plugin-call-{}", uuid::Uuid::new_v4().simple()); }
         if let Some(name) = function
             .and_then(|function| function.get("name"))
             .and_then(Value::as_str)
@@ -411,39 +409,19 @@ impl ToolPkgToolCallStreamState {
         );
     }
 
-    fn into_markup(self) -> Result<String, AiServiceError> {
-        let mut markup = String::new();
-        for call in self
-            .calls
-            .into_values()
-            .filter(|call| call.complete && !call.name.is_empty())
-        {
-            let tag = ChatMarkupRegex::generate_random_tool_tag_name();
-            markup.push_str(&format!("\n<{tag} name=\"{}\">", escape_xml(&call.name)));
-            if !call.arguments.trim().is_empty() {
-                let parameters: serde_json::Map<String, Value> = serde_json::from_str(&call.arguments)
-                    .map_err(|_| {
-                        AiServiceError::RequestFailed(format!(
-                            "ToolPkg AI provider returned invalid arguments for tool `{}` (expected a JSON object)",
-                            call.name,
-                        ))
-                    })?;
-                for (name, value) in parameters {
-                    let value = match value {
-                        Value::String(text) => text,
-                        value => value.to_string(),
-                    };
-                    markup.push_str(&format!(
-                        "\n  <param name=\"{}\">{}</param>",
-                        escape_xml(&name),
-                        escape_xml(&value),
-                    ));
-                }
-            }
-            markup.push_str(&format!("\n</{tag}>"));
-        }
-        Ok(markup)
+    /// Publishes typed calls and rejects incomplete or invalid native argument payloads.
+    fn into_events(self) -> Result<Vec<AiResponseEvent>, AiServiceError> {
+        self.calls.into_iter().map(|(index, call)| {
+            if !call.complete { return Err(AiServiceError::RequestFailed("Plugin returned an incomplete tool call".into())); }
+            let arguments = if call.arguments.is_empty() { serde_json::json!({}) } else {
+                serde_json::from_str(&call.arguments).map_err(|error| AiServiceError::RequestFailed(format!("Plugin returned invalid tool arguments: {error}")))?
+            };
+            let mut event = super::ProviderResponse::native_tool_call(&call.id, &call.name, arguments)?;
+            if let AiResponseEvent::Part(part) = &mut event { part.partId = format!("plugin-tool-{index}"); }
+            Ok(event)
+        }).collect()
     }
+
 }
 
 fn extractFinalToolCalls(decoded: &Value) -> Vec<Value> {
@@ -535,10 +513,13 @@ impl AIService for ToolPkgJsAiProviderService {
     }
 
     /// Returns immediately while the Host runs a separately cancellable plugin request.
-    async fn send_message(
+    /// Parses model-authored tool markup only for plugins configured for text tools.
+    fn uses_text_tool_protocol(&self) -> bool { !self.config.capabilities.toolCall }
+
+    async fn send_provider_message(
         &mut self,
         request: SendMessageRequest,
-    ) -> Result<Box<dyn RevisableTextStreamLike>, AiServiceError> {
+    ) -> Result<Box<dyn AiResponseStream>, AiServiceError> {
         let mut payload = self.buildBasePayload();
         if let Value::Object(object) = &mut payload {
             object.insert(
@@ -583,10 +564,7 @@ impl AIService for ToolPkgJsAiProviderService {
             object.insert("enableRetry".to_string(), Value::Bool(request.enable_retry));
         }
         // Background the hook so the service lock frees immediately and cancel_streaming can interrupt it.
-        let output = SharedAiResponseStream::new_ordered(
-            mutable_shared_stream(usize::MAX),
-            mutable_shared_stream(usize::MAX),
-        );
+        let output = SharedAiResponseStream::new();
         let producer = output.clone();
         self.cancellation = MessageCancellationToken::default();
         let provider = self.clone();
@@ -595,12 +573,12 @@ impl AIService for ToolPkgJsAiProviderService {
                 "toolpkg-ai-provider-response-stream",
                 Box::new(move || {
                     Box::pin(async move {
-                        if let Some(Err(error)) = provider.cancellation.runUntilCancelled(
+                        match provider.cancellation.runUntilCancelled(
                             provider.runSendMessageHook(payload, &request, &producer),
                         ).await {
-                            if !matches!(error, AiServiceError::RequestCancelled) {
-                                producer.set_terminal_failure(error.to_string());
-                            }
+                            Some(Ok(())) => {},
+                            Some(Err(error)) => producer.set_terminal_failure(error.to_string()),
+                            None => producer.set_terminal_failure(AiServiceError::RequestCancelled.to_string()),
                         }
                         producer.close();
                     })
@@ -661,6 +639,7 @@ fn serializePromptTurn(turn: &PromptTurn) -> Value {
     serde_json::json!({
         "kind": turn.kind,
         "content": turn.content,
+        "parts": turn.parts,
         "toolName": turn.tool_name,
         "metadata": turn.metadata,
     })

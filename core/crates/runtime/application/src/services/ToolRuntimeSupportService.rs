@@ -749,14 +749,14 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                 .callChatModel(RuntimeChatCallRequest {
                     functionType: FunctionType::CHAT,
                     turns: vec![
-                        PromptTurn {
+                        PromptTurn { parts: Vec::new(),
                             kind: PromptTurnKind::SYSTEM,
                             content: FunctionalPrompts::packageDescriptionSystemPrompt(true)
                                 .to_string(),
                             tool_name: None,
                             metadata: HashMap::new(),
                         },
-                        PromptTurn {
+                        PromptTurn { parts: Vec::new(),
                             kind: PromptTurnKind::USER,
                             content: FunctionalPrompts::packageDescriptionUserPrompt(
                                 pluginName,
@@ -1136,15 +1136,14 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                         message
                     })?
             };
-            let mut output = String::new();
-            response
-                .collect(&mut |chunk| {
-                    if !chunk.is_empty() && firstOutputAtMs.is_none() {
-                        firstOutputAtMs = Some(operit_host_api::TimeUtils::currentTimeMillis());
-                    }
-                    output.push_str(&chunk);
-                })
-                .await;
+            let mut state = operit_model::AiResponseStream::AiResponseState::default();
+            let mut eventError = None;
+            response.collect(&mut |event| {
+                if event.has_model_output() && firstOutputAtMs.is_none() { firstOutputAtMs = Some(operit_host_api::TimeUtils::currentTimeMillis()); }
+                if eventError.is_none() { eventError = state.apply(&event).err(); }
+            }).await;
+            if let Some(error) = eventError { return Err(error); }
+            let output = operit_model::MessagePartCodec::MessagePartCodec::assistantMarkup(state.parts());
             ensure_response_completed(response.as_ref()).map_err(|error| {
                 let message = error.to_string();
                 modelErrors.set_value(Some(message.clone()));
