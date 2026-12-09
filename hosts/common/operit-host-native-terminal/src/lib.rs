@@ -977,18 +977,36 @@ impl operit_host_api::TerminalCommand::TerminalCommandExecution for CooperativeC
             let removed = state.ptySessions.remove(&self.sessionId);
             drop(state);
             drop(removed);
-            return Err(HostError::new(format!(
-                "Terminal session {} closed because its command could not be interrupted: {}",
-                self.sessionId, error.message
-            )));
+            return match result {
+                Ok(receipt) if receipt.timedOut => Ok(receipt),
+                Err(commandError) => Err(HostError::new(format!(
+                    "Terminal session {} command failed: {}; interrupt cleanup also failed: {}",
+                    self.sessionId, commandError.message, error.message
+                ))),
+                Ok(_) => Err(HostError::new(format!(
+                    "Terminal session {} closed because its command could not be interrupted: {}",
+                    self.sessionId, error.message
+                ))),
+            };
         }
-        if let Some(session) = state.ptySessions.get_mut(&self.sessionId) {
-            session.commandRunning = false;
-            if let Some(workingDir) = &self.workingDir {
-                session.workingDir = workingDir.clone();
+        match result {
+            Err(error) => {
+                removeSessionMappings(&mut state, &self.sessionId);
+                let removed = state.ptySessions.remove(&self.sessionId);
+                drop(state);
+                drop(removed);
+                Err(error)
+            }
+            Ok(receipt) => {
+                if let Some(session) = state.ptySessions.get_mut(&self.sessionId) {
+                    session.commandRunning = false;
+                    if let Some(workingDir) = &self.workingDir {
+                        session.workingDir = workingDir.clone();
+                    }
+                }
+                Ok(receipt)
             }
         }
-        result
     }
 }
 
@@ -1541,6 +1559,95 @@ mod tests {
         assert!(!result.timedOut);
         assert_eq!(result.exitCode, 0);
         assert_eq!(result.output, "327429f1 5c8a733d");
+    }
+
+    /// A shell that exits during command execution is retired without a second interrupt attempt.
+    #[test]
+    fn posix_command_reader_error_retires_session() {
+        let host = NativePtyTerminalHost::new();
+        let session = host.createOrGetSession("terminal_command_shell_exit").unwrap();
+        let sessionId = session.sessionId.clone();
+        let error = host
+            .executeInSession(&sessionId, "exit", 3000)
+            .expect_err("the closed PTY must surface the command reader error");
+
+        assert!(!error.message.contains("could not be interrupted"));
+        assert!(!host.ownsSession(&sessionId).unwrap());
+
+        let replacement = host.createOrGetSession("terminal_command_shell_exit_replacement").unwrap();
+        let next = host
+            .executeInSession(&replacement.sessionId, "printf 'ready\\n'", 3000)
+            .unwrap();
+        assert!(next.output.lines().any(|line| line == "ready"));
+    }
+
+    /// A shell that exits during timeout cleanup still yields the timeout receipt and is removed.
+    #[test]
+    fn posix_timeout_keeps_receipt_when_interrupted_shell_exits() {
+        let host = NativePtyTerminalHost::new();
+        let session = host
+            .createOrGetSession("terminal_timeout_shell_exit")
+            .unwrap();
+        let sessionId = session.sessionId;
+        let result = host
+            .executeInSession(&sessionId, "exec sleep 8", 200)
+            .expect("timeout receipt survives PTY close during interrupt cleanup");
+
+        assert!(result.timedOut);
+        assert!(!host.ownsSession(&sessionId).unwrap());
+
+        let replacement = host
+            .createOrGetSession("terminal_timeout_shell_exit_replacement")
+            .unwrap();
+        let next = host
+            .executeInSession(&replacement.sessionId, "printf 'ready\\n'", 3000)
+            .unwrap();
+        assert_eq!(next.output.lines().last(), Some("ready"));
+    }
+
+    #[test]
+    fn finish_preserves_timed_out_receipt_when_settlement_fails() {
+        let host = NativePtyTerminalHost::new();
+        let session = host.createOrGetSession("terminal_finish_timeout").unwrap();
+        let sessionId = session.sessionId.clone();
+        let command = host.beginCommand(&sessionId, "sleep 8", 200).unwrap();
+        let receipt = TerminalCommandOutput {
+            command: "sleep 8".to_string(),
+            output: String::new(),
+            exitCode: -1,
+            sessionId: sessionId.clone(),
+            platform: PLATFORM.to_string(),
+            terminal: TERMINAL.to_string(),
+            terminalType: PRIMARY_TERMINAL_TYPE.to_string(),
+            timedOut: true,
+        };
+
+        let result = operit_host_api::TerminalCommand::TerminalCommandExecution::finish(
+            Box::new(command),
+            Ok(receipt.clone()),
+            Err(HostError::new("injected PTY EIO")),
+        )
+        .expect("timeout receipt is authoritative when interrupt cleanup observes EIO");
+
+        assert_eq!(result, receipt);
+        assert!(!host.ownsSession(&sessionId).unwrap());
+    }
+
+    #[test]
+    fn finish_preserves_non_timeout_settlement_errors() {
+        let host = NativePtyTerminalHost::new();
+        let session = host.createOrGetSession("terminal_finish_error").unwrap();
+        let command = host.beginCommand(&session.sessionId, "printf 'done\\n'", 3000).unwrap();
+        let error = operit_host_api::TerminalCommand::TerminalCommandExecution::finish(
+            Box::new(command),
+            Err(HostError::new("original command failure")),
+            Err(HostError::new("injected reader failure")),
+        )
+        .unwrap_err();
+
+        assert!(error.message.contains("original command failure"));
+        assert!(error.message.contains("injected reader failure"));
+        assert!(!host.ownsSession(&session.sessionId).unwrap());
     }
 
     /// Applies the timeout to the complete multiline script and keeps the shell responsive.

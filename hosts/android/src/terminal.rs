@@ -941,18 +941,36 @@ impl operit_host_api::TerminalCommand::TerminalCommandExecution for CooperativeC
             let removed = state.ptySessions.remove(&self.sessionId);
             drop(state);
             drop(removed);
-            return Err(HostError::new(format!(
-                "Terminal session {} closed because its command could not be interrupted: {}",
-                self.sessionId, error.message
-            )));
+            return match result {
+                Ok(receipt) if receipt.timedOut => Ok(receipt),
+                Err(commandError) => Err(HostError::new(format!(
+                    "Terminal session {} command failed: {}; interrupt cleanup also failed: {}",
+                    self.sessionId, commandError.message, error.message
+                ))),
+                Ok(_) => Err(HostError::new(format!(
+                    "Terminal session {} closed because its command could not be interrupted: {}",
+                    self.sessionId, error.message
+                ))),
+            };
         }
-        if let Some(session) = state.ptySessions.get_mut(&self.sessionId) {
-            session.commandRunning = false;
-            if let Some(workingDir) = &self.workingDir {
-                session.workingDir = workingDir.clone();
+        match result {
+            Err(error) => {
+                removeAndroidSessionMappings(&mut state, &self.sessionId);
+                let removed = state.ptySessions.remove(&self.sessionId);
+                drop(state);
+                drop(removed);
+                Err(error)
+            }
+            Ok(receipt) => {
+                if let Some(session) = state.ptySessions.get_mut(&self.sessionId) {
+                    session.commandRunning = false;
+                    if let Some(workingDir) = &self.workingDir {
+                        session.workingDir = workingDir.clone();
+                    }
+                }
+                Ok(receipt)
             }
         }
-        result
     }
 }
 
@@ -2536,6 +2554,42 @@ pub fn androidPrivilegedPtyOperation(request: &str) -> HostResult<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Failed command completion removes the hidden executor mapping and session.
+    #[test]
+    fn failed_hidden_command_clears_executor_mapping() {
+        let host = AndroidTerminalHost::new();
+        let sessionId = "hidden-test-session".to_string();
+        let executorKey = "bash:test".to_string();
+        let mut state = host.lockState().unwrap();
+        state.hiddenExecutorKeyToSessionId.insert(executorKey.clone(), sessionId.clone());
+        drop(state);
+
+        let command = Box::new(CooperativeCommand {
+            host: host.clone(),
+            sessionId: sessionId.clone(),
+            command: "echo hello".to_string(),
+            terminal: "bash".to_string(),
+            terminalType: "bash".to_string(),
+            commandEcho: "echo hello".to_string(),
+            commandOutput: Arc::new(operit_host_api::TerminalCommand::TerminalCommandBuffer::new(16)),
+            timeoutMs: 100,
+            collected: Vec::new(),
+            workingDir: None,
+            writer: Arc::new(Mutex::new(-1)),
+        });
+        let error = operit_host_api::TerminalCommand::TerminalCommandExecution::finish(
+            command,
+            Err(HostError::new("Android PTY reached EOF or stopped: I/O error (os error 5)")),
+            Ok(()),
+        )
+        .unwrap_err();
+
+        assert!(error.message.contains("Android PTY reached EOF"));
+        let state = host.lockState().unwrap();
+        assert!(!state.ptySessions.contains_key(&sessionId));
+        assert!(!state.hiddenExecutorKeyToSessionId.contains_key(&executorKey));
+    }
 
     /// Resolves custom host mount roots and descendants without matching sibling names.
     #[test]
