@@ -172,7 +172,7 @@ async fn retries_in_speed_order_and_discards_failed_files_before_switching() {
     let fixture = Fixture::new();
     let original = packageUrl();
     let mirror1 = format!("https://ghfast.top/{original}");
-    let mirror2 = format!("https://ghproxy.com/{original}");
+    let mirror2 = format!("https://gh.dpik.top/{original}");
     let unused = format!("https://ghproxy.net/{original}");
     let html = format!("https://gh-proxy.com/{original}");
     let host = Arc::new(SourcesHost {

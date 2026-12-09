@@ -9894,6 +9894,24 @@ abstract class AppLocalizations {
   /// **'Mount folder'**
   String get workspaceMountFolder;
 
+  /// No description provided for @workspaceUnmountFolder.
+  ///
+  /// In en, this message translates to:
+  /// **'Unmount folder'**
+  String get workspaceUnmountFolder;
+
+  /// No description provided for @workspaceKeepOneFolder.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep at least one folder'**
+  String get workspaceKeepOneFolder;
+
+  /// No description provided for @workspaceUnmountFolderConfirmation.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove “{folderName}” from this workspace? The folder and its files will be kept. This applies to all chats that use this workspace.'**
+  String workspaceUnmountFolderConfirmation(String folderName);
+
   /// No description provided for @workspaceMountStorageHint.
   ///
   /// In en, this message translates to:

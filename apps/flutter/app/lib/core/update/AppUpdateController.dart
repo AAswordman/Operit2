@@ -46,6 +46,7 @@ class AppUpdateController extends ChangeNotifier {
   bool changingDownloadOptions = false;
   final Set<String> _promptedVersions = <String>{};
   bool _disposed = false;
+  bool _startupCheckAttempted = false;
   bool _cancelRequested = false;
   StreamSubscription<AppUpdateNetwork>? _networkSubscription;
   AppUpdateNetwork _network = AppUpdateNetwork.offline;
@@ -206,6 +207,13 @@ class AppUpdateController extends ChangeNotifier {
     }
     _emit();
     unawaited(_prefetch());
+  }
+
+  /// Runs the automatic update check once for this application process.
+  Future<void> checkAtStartup() async {
+    if (_startupCheckAttempted) return;
+    _startupCheckAttempted = true;
+    await check();
   }
 
   /// Allows any connection below 30 MB, using the selected route's total transfer size.

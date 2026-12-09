@@ -5387,6 +5387,17 @@ class AppLocalizationsZh extends AppLocalizations {
   String get workspaceMountFolder => '挂载文件夹';
 
   @override
+  String get workspaceUnmountFolder => '解除挂载';
+
+  @override
+  String get workspaceKeepOneFolder => '工作区至少保留一个文件夹';
+
+  @override
+  String workspaceUnmountFolderConfirmation(String folderName) {
+    return '将「$folderName」从工作区移除？原文件夹及其中的文件会保留。使用此工作区的所有对话都会移除该文件夹。';
+  }
+
+  @override
   String get workspaceMountStorageHint =>
       '此文件夹为同步目录，适合放入少量文档以及附件。对于大文件以及项目工程，请放在挂载文件夹内。';
 

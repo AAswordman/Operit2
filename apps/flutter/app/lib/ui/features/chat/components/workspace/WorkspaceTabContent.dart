@@ -47,6 +47,7 @@ class WorkspaceTabContent extends StatelessWidget {
     required this.onOpenWorkspaceFile,
     required this.onOpenFile,
     required this.onOpenFolder,
+    this.onUnmountFolder,
     required this.onAddFolder,
     required this.filesListingRevision,
     required this.onOpenTerminal,
@@ -98,6 +99,7 @@ class WorkspaceTabContent extends StatelessWidget {
   final Future<void> Function(String path) onOpenWorkspaceFile;
   final Future<void> Function(WorkspaceFileEntry entry) onOpenFile;
   final ValueChanged<WorkspaceMountedFolder> onOpenFolder;
+  final ValueChanged<WorkspaceMountedFolder>? onUnmountFolder;
   final VoidCallback onAddFolder;
   final int filesListingRevision;
   final VoidCallback onOpenTerminal;
@@ -144,6 +146,7 @@ class WorkspaceTabContent extends StatelessWidget {
           browserSessionCountListenable: browserSessionCountListenable,
           terminalSessionsListenable: terminalSessionsListenable,
           onOpenFolder: onOpenFolder,
+          onUnmountFolder: onUnmountFolder,
           onAddFolder: onAddFolder,
           onCreateWorkspace: onOpenWorkspaceCreator,
           onChooseExistingWorkspace: onChooseExistingWorkspace,

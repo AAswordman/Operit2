@@ -2952,6 +2952,10 @@
   "chatFileDownloadEstimateHint": "Based on the file metadata received so far; actual size may change. You can read the chat now and reopen it to download later.",
   "workspaceUnboundProjectHint": "Create documents, images and small scripts right away. For project development, create or select a workspace, then mount a local project folder.",
   "workspaceMountFolder": "Mount folder",
+  "workspaceUnmountFolder": "Unmount folder",
+  "workspaceKeepOneFolder": "Keep at least one folder",
+  "workspaceUnmountFolderConfirmation": "Remove “{folderName}” from this workspace? The folder and its files will be kept. This applies to all chats that use this workspace.",
+  "@workspaceUnmountFolderConfirmation": {"placeholders": {"folderName": {"type": "String"}}},
   "workspaceMountStorageHint": "This synced folder is suitable for a few documents and attachments. Store large files and projects in a mounted folder.",
   "peerProtocolVersion": "Protocol v{version}",
   "@chatFileDownloadCount": {

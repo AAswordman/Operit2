@@ -1922,6 +1922,18 @@ impl ChatServiceCore {
             .map(|_| ())
     }
 
+    /// Removes the selected folder from the chat's shared workspace.
+    #[allow(non_snake_case)]
+    pub fn unmountChatWorkspaceFolder(
+        &mut self,
+        chatId: String,
+        folderName: String,
+        folderPath: String,
+    ) -> Result<(), String> {
+        self.chatHistoryDelegate
+            .unmountWorkspaceFolder(chatId, folderName, folderPath)
+    }
+
     /// Moves a chat to an existing workspace without changing mounted folders.
     #[allow(non_snake_case)]
     pub fn moveChatToWorkspace(

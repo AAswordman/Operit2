@@ -6,6 +6,7 @@ export interface Editor {
   selection(): Promise<string>;
   read(section: string, offset: number): Promise<unknown>;
   edit(change: Record<string, unknown>, assertRevision: () => void): Promise<unknown>;
+  script?(code: string, invoke: (operation: () => unknown) => unknown): Promise<unknown>;
   snapshot(): Promise<Bytes>;
 }
 export interface DocumentZoom {

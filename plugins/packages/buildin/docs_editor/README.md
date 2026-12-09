@@ -8,7 +8,24 @@ Save, quote selection, and save status share the editor's toolbar. The plugin do
 
 Documents support two-finger touch, Ctrl+wheel, trackpad pinch, zoom buttons and fit width. Word centers its pages in the pane and keeps fitting as the pane width changes, until a manual zoom is chosen. Zoom changes the view without marking the file as edited.
 
-The quote button adds the selection as an additional-information attachment to the current conversation draft, without changing the message text or sending it. To edit through the conversation, call `office:list`, `office:read`, and then `office:edit` using the exact revision and a structured edit. `office:save` explicitly persists the result. The plugin never invokes a model and does not configure or restrict the host model. The editors and their assets run offline.
+The quote button adds the selection as an additional-information attachment to the current conversation draft. To edit through the conversation, call `office:list` and `office:read` to get the document ID and revision. Use `office:edit` for structured changes or `office:script` for custom DOCX edits. Both update the open tab immediately. Call `office:save` with the latest revision to persist the working copy. The editors and their assets run offline.
+
+A Word script receives the live document API as `doc`. Await each operation and return a short JSON result. This example inserts a paragraph after the paragraph containing an exact text match.
+
+```js
+const match = await doc.query.match({
+  select: { type: 'text', pattern: 'Project scope', caseSensitive: true },
+  require: 'exactlyOne',
+});
+const inserted = await doc.create.paragraph({
+  at: { kind: 'after', target: match.items[0].address },
+  text: 'Add the updated scope here.',
+}, { expectedRevision: match.evaluatedRevision });
+if (!inserted.success) throw new Error(inserted.failure.message);
+return { inserted: true };
+```
+
+Use `await doc.capabilities.get()` to discover supported operations. A script can apply one change at a time or submit an atomic plan through `doc.mutations.apply`. Earlier successful edits in a step-by-step script stay in the working copy if a later step fails.
 
 - DOCX: paginated editing with SuperDoc, built-in formatting controls, headers and footers, and DOCX export. The tools can read the body, selected text, header/footer parts and embedded images. Find-and-replace targets exact text; duplicate matches require a zero-based `occurrence`. Image parts are returned in base64 chunks, not submitted automatically as vision inputs.
 - PPTX: slide and shape editing via the Office Kit editor. Read `body`, `shapes:<zero-based index>` or `tools` for the supported structured commands.

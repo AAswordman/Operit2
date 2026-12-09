@@ -79,6 +79,24 @@ pub(crate) fn launch(
     ))
 }
 
+/// Keeps Android runtime descriptors out of the guest while preserving terminal I/O.
+#[cfg(target_os = "android")]
+fn sealGuestDescriptors() -> HostResult<()> {
+    for entry in std::fs::read_dir("/proc/self/fd")? {
+        let name = entry?.file_name();
+        let Some(fd) = name.to_str().and_then(|name| name.parse::<i32>().ok()) else {
+            continue;
+        };
+        if fd >= 3 && unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() != Some(libc::EBADF) {
+                return Err(error.into());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Enters the rootfs using host code, drops all root credentials, then executes guest Bash.
 #[cfg(target_os = "android")]
 pub fn enter(rootfs: &str, request: &str) -> HostResult<()> {
@@ -136,6 +154,7 @@ pub fn enter(rootfs: &str, request: &str) -> HostResult<()> {
         if libc::geteuid() != 0 {
             return Err(HostError::new("Chroot bootstrap requires Root"));
         }
+        sealGuestDescriptors()?;
         if libc::chroot(rootfs.as_ptr()) != 0
             || libc::chdir(c"/".as_ptr()) != 0
             || libc::prctl(libc::PR_SET_KEEPCAPS, 0, 0, 0, 0) != 0

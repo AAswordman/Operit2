@@ -4,11 +4,17 @@ import 'package:flutter/material.dart';
 
 import '../../../../../l10n/generated/app_localizations.dart';
 
-/// Confirms chat-only detachment and keeps failures available for retry.
+/// Confirms a workspace or folder detachment and keeps failures available for retry.
 class WorkspaceUnbindDialog extends StatefulWidget {
-  const WorkspaceUnbindDialog({super.key, required this.onUnbindWorkspace});
+  /// Uses the selected folder name when detaching a folder from the workspace.
+  const WorkspaceUnbindDialog({
+    super.key,
+    required this.onUnbindWorkspace,
+    this.folderName,
+  });
 
   final Future<void> Function() onUnbindWorkspace;
+  final String? folderName;
 
   @override
   State<WorkspaceUnbindDialog> createState() => _WorkspaceUnbindDialogState();
@@ -44,19 +50,29 @@ class _WorkspaceUnbindDialogState extends State<WorkspaceUnbindDialog> {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
+    final folderName = widget.folderName;
+    final title = folderName == null
+        ? l10n.workspaceUnbindTitle
+        : l10n.workspaceUnmountFolder;
     return PopScope(
       canPop: !_unbinding,
       child: AlertDialog(
-        title: Text(l10n.workspaceUnbindTitle),
+        title: Text(title),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            Text(l10n.workspaceUnbindConfirmation),
+            Text(
+              folderName == null
+                  ? l10n.workspaceUnbindConfirmation
+                  : l10n.workspaceUnmountFolderConfirmation(folderName),
+            ),
             if (_error != null) ...[
               const SizedBox(height: 12),
               Text(
-                '${l10n.workspaceUnbindFailed}\n$_error',
+                folderName == null
+                    ? '${l10n.workspaceUnbindFailed}\n$_error'
+                    : _error!,
                 style: TextStyle(color: Theme.of(context).colorScheme.error),
               ),
             ],
@@ -74,7 +90,7 @@ class _WorkspaceUnbindDialogState extends State<WorkspaceUnbindDialog> {
                     dimension: 18,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
-                : Text(l10n.workspaceUnbindTitle),
+                : Text(title),
           ),
         ],
       ),

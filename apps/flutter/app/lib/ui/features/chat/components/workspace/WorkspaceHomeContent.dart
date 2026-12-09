@@ -26,6 +26,7 @@ class WorkspaceHomeContent extends StatefulWidget {
     required this.browserSessionCountListenable,
     this.terminalSessionsListenable,
     required this.onOpenFolder,
+    this.onUnmountFolder,
     required this.onAddFolder,
     required this.onCreateWorkspace,
     required this.onChooseExistingWorkspace,
@@ -55,6 +56,7 @@ class WorkspaceHomeContent extends StatefulWidget {
   final ValueListenable<List<WorkspaceTerminalSessionInfo>>?
   terminalSessionsListenable;
   final ValueChanged<WorkspaceMountedFolder> onOpenFolder;
+  final ValueChanged<WorkspaceMountedFolder>? onUnmountFolder;
   final VoidCallback onAddFolder;
   final VoidCallback onCreateWorkspace;
   final VoidCallback onChooseExistingWorkspace;
@@ -163,6 +165,7 @@ class _WorkspaceHomeContentState extends State<WorkspaceHomeContent> {
           _WorkspaceFoldersCard(
             workspaceUsage: widget.workspaceUsage,
             onOpenFolder: widget.onOpenFolder,
+            onUnmountFolder: widget.onUnmountFolder,
             onAddFolder: widget.onAddFolder,
           ),
         ],
@@ -915,11 +918,13 @@ class _WorkspaceFoldersCard extends StatelessWidget {
   const _WorkspaceFoldersCard({
     required this.workspaceUsage,
     required this.onOpenFolder,
+    required this.onUnmountFolder,
     required this.onAddFolder,
   });
 
   final WorkspaceOverviewUsage workspaceUsage;
   final ValueChanged<WorkspaceMountedFolder> onOpenFolder;
+  final ValueChanged<WorkspaceMountedFolder>? onUnmountFolder;
   final VoidCallback onAddFolder;
 
   /// Lists mounted folders below the workstations with one trailing add action.
@@ -984,6 +989,26 @@ class _WorkspaceFoldersCard extends StatelessWidget {
                 _WorkspaceFolderTile(
                   folder: folder,
                   onTap: () => onOpenFolder(folder),
+                  actions: onUnmountFolder == null
+                      ? null
+                      : PopupMenuButton<bool>(
+                          onSelected: (_) => onUnmountFolder!(folder),
+                          itemBuilder: (context) => [
+                            PopupMenuItem<bool>(
+                              value: true,
+                              enabled: workspaceUsage.mountedFolders.length > 1,
+                              child: Text(
+                                workspaceUsage.mountedFolders.length > 1
+                                    ? AppLocalizations.of(
+                                        context,
+                                      )!.workspaceUnmountFolder
+                                    : AppLocalizations.of(
+                                        context,
+                                      )!.workspaceKeepOneFolder,
+                              ),
+                            ),
+                          ],
+                        ),
                 ),
           ],
         ),
@@ -1039,10 +1064,12 @@ class _WorkspaceFolderTile extends StatelessWidget {
     super.key,
     required this.folder,
     required this.onTap,
+    this.actions,
   });
 
   final WorkspaceMountedFolder folder;
   final VoidCallback onTap;
+  final Widget? actions;
 
   /// Shows each folder name and path once with an end-aligned navigation cue.
   @override
@@ -1101,11 +1128,12 @@ class _WorkspaceFolderTile extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 4),
-              Icon(
-                Icons.arrow_forward_ios_rounded,
-                size: 11,
-                color: colorScheme.onSurfaceVariant.withValues(alpha: 0.5),
-              ),
+              actions ??
+                  Icon(
+                    Icons.arrow_forward_ios_rounded,
+                    size: 11,
+                    color: colorScheme.onSurfaceVariant.withValues(alpha: 0.5),
+                  ),
             ],
           ),
         ),

@@ -3,6 +3,7 @@ import 'superdoc/style.css';
 import { strFromU8, unzipSync } from 'fflate';
 import { natural, text } from '../src/protocol';
 import { base64, pageText, type Editor, type EditorOptions } from './editor';
+import { runDocumentScript } from './document-script';
 
 const imageEntry = /^word\/media\/[^/]+$/;
 const headerEntry = /^word\/(header|footer)\d+\.xml$/;
@@ -159,6 +160,18 @@ export async function mountDocx(options: EditorOptions): Promise<Editor> {
       }
       if (receipt && typeof receipt === 'object' && 'success' in receipt && receipt.success === false) throw new Error(`DOCX edit rejected: ${JSON.stringify(receipt)}`);
       return receipt;
+    },
+    /** Routes script calls through the current editor's document operations. */
+    script(code, invoke) {
+      const doc = api();
+      const { operations } = doc.capabilities();
+      return runDocumentScript(code, ({ operationId, input, options }) => invoke(() => {
+        const name = operationId as keyof typeof operations;
+        if (!Object.hasOwn(operations, name) || !operations[name].available) {
+          throw new Error(`Unavailable Word operation: ${operationId}. Use doc.capabilities.get() to discover operations.`);
+        }
+        return doc.invoke({ operationId: name, input, options });
+      }));
     },
   };
 }

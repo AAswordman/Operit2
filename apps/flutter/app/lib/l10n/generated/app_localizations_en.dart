@@ -5610,6 +5610,17 @@ class AppLocalizationsEn extends AppLocalizations {
   String get workspaceMountFolder => 'Mount folder';
 
   @override
+  String get workspaceUnmountFolder => 'Unmount folder';
+
+  @override
+  String get workspaceKeepOneFolder => 'Keep at least one folder';
+
+  @override
+  String workspaceUnmountFolderConfirmation(String folderName) {
+    return 'Remove “$folderName” from this workspace? The folder and its files will be kept. This applies to all chats that use this workspace.';
+  }
+
+  @override
   String get workspaceMountStorageHint =>
       'This synced folder is suitable for a few documents and attachments. Store large files and projects in a mounted folder.';
 

@@ -40,7 +40,6 @@ class AppUpdateBadge extends StatefulWidget {
 }
 
 class _AppUpdateBadgeState extends State<AppUpdateBadge> {
-  late final AppLifecycleListener _lifecycle;
   AppUpdateController? _scopedController;
   AppUpdateController? _listenedController;
   bool _promptScheduled = false;
@@ -48,24 +47,10 @@ class _AppUpdateBadgeState extends State<AppUpdateBadge> {
       widget.controller ?? _scopedController ?? AppUpdateController.instance;
 
   @override
-  void initState() {
-    super.initState();
-    _lifecycle = AppLifecycleListener(
-      onResume: () {
-        unawaited(_controller.check());
-        _scheduleUpdatePrompt();
-      },
-    );
-  }
-
-  @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     _scopedController = AppUpdateScope.maybeOf(context);
     _bindController();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) unawaited(_controller.check());
-    });
   }
 
   @override
@@ -101,7 +86,6 @@ class _AppUpdateBadgeState extends State<AppUpdateBadge> {
   @override
   void dispose() {
     _listenedController?.removeListener(_scheduleUpdatePrompt);
-    _lifecycle.dispose();
     super.dispose();
   }
 
