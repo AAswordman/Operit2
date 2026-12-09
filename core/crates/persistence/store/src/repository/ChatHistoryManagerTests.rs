@@ -22,7 +22,8 @@ fn context_summary_lookup_runs_once_for_long_histories() {
             connection.execute("UPDATE messages SET sender='summary' WHERE chatId='long-chat' AND timestamp IN (2000,8000)", []).unwrap();
         }
         for (sql, upper, before, expectedStart, expectedEnd) in [
-            (RUNTIME_CHAT_MESSAGES_SQL, None, None, if summaries { 2000 } else { 1 }, 10000),
+            (RUNTIME_CHAT_MESSAGES_SQL, None, None, if summaries { 8000 } else { 1 }, 10000),
+            (RUNTIME_CHAT_MESSAGES_UP_TO_SQL, Some(9000), None, if summaries { 8000 } else { 1 }, 9000),
             (RUNTIME_CHAT_MESSAGES_UP_TO_SQL, Some(6000), None, if summaries { 2000 } else { 1 }, 6000),
             (RUNTIME_CHAT_MESSAGES_UP_TO_SQL, Some(2000), None, if summaries { 2000 } else { 1 }, 2000),
             (MESSAGES_AFTER_SUMMARY_IN_RANGE_SQL, Some(4000), Some(6000), if summaries { 2001 } else { 1 }, 4000),

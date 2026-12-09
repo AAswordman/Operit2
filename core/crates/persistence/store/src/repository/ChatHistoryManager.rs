@@ -53,9 +53,10 @@ const MESSAGES_AFTER_SUMMARY_IN_RANGE_SQL: &str = r#"
             ORDER BY messages.timestamp ASC
             "#;
 
+/// Only the newest summary checkpoint and later turns are needed for model context.
 const RUNTIME_CHAT_MESSAGES_SQL: &str = r#"
             WITH latest AS (
-                SELECT MIN(timestamp) AS timestamp FROM (SELECT timestamp FROM messages WHERE chatId = ?1 AND sender = 'summary' ORDER BY timestamp DESC LIMIT 2)
+                SELECT MAX(timestamp) AS timestamp FROM messages WHERE chatId = ?1 AND sender = 'summary'
             )
             SELECT messages.* FROM latest CROSS JOIN messages
             WHERE chatId = ?1 AND (latest.timestamp IS NULL OR messages.timestamp >= latest.timestamp)
@@ -64,8 +65,8 @@ const RUNTIME_CHAT_MESSAGES_SQL: &str = r#"
 
 const RUNTIME_CHAT_MESSAGES_UP_TO_SQL: &str = r#"
             WITH latest AS (
-                SELECT MIN(timestamp) AS timestamp FROM (SELECT timestamp FROM messages
-                WHERE chatId = ?1 AND sender = 'summary' AND timestamp <= ?2 ORDER BY timestamp DESC LIMIT 2)
+                SELECT MAX(timestamp) AS timestamp FROM messages
+                WHERE chatId = ?1 AND sender = 'summary' AND timestamp <= ?2
             )
             SELECT messages.* FROM latest CROSS JOIN messages
             WHERE chatId = ?1

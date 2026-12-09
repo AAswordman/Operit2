@@ -708,14 +708,12 @@ impl AIMessageManager {
             && currentTokens as f64 / f64::from(maxTokens) >= tokenUsageThreshold
     }
 
-    /// Projects history using persisted participant identities and the owner's explicit history policy.
     #[allow(non_snake_case)]
+    /// Only the latest summary checkpoint is a model-context boundary.
     pub fn getMemoryFromMessages(
         messages: Vec<ChatMessage>, configuration: &ChatConfigurationResult,
     ) -> Result<Vec<PromptTurn>, AiServiceError> {
-        let checkpoints = messages.iter().enumerate().filter(|(_, message)| message.sender == "summary")
-            .map(|(index, _)| index).collect::<Vec<_>>();
-        let start = checkpoints.get(checkpoints.len().saturating_sub(2)).copied().unwrap_or(0);
+        let start = messages.iter().rposition(|message| message.sender == "summary").unwrap_or(0);
         let relevantMessages = &messages[start..];
         let mut turns = Vec::new();
         for message in relevantMessages {
@@ -1590,14 +1588,14 @@ mod tests {
         configuration
     }
 
-    /// Deferred compaction retains two summary generations and previews referenced results only.
+    /// Runtime context starts at the latest checkpoint while addressed tool results stay readable.
     #[test]
-    fn nova_history_keeps_two_checkpoints_and_result_addresses_without_changing_canonical_parts() {
+    fn runtime_history_uses_latest_checkpoint_and_preserves_result_addresses() {
         let messages = [(5,"user"),(10,"summary"),(15,"user"),(20,"summary"),(25,"user"),(30,"summary"),(35,"user")]
             .into_iter().map(|(time,sender)| ChatMessage::new_with_markdown_timestamp(sender.into(),time.to_string(),time)).collect();
         let config = historyConfiguration(false,false);
         let turns = AIMessageManager::getMemoryFromMessages(messages,&config).unwrap();
-        assert_eq!(turns.iter().map(|turn|turn.content.as_str()).collect::<Vec<_>>(),["20","25","30","35"]);
+        assert_eq!(turns.iter().map(|turn|turn.content.as_str()).collect::<Vec<_>>(),["30","35"]);
         let mut part = MessagePart::toolResult("part".into(),0,Some("call".into()),"read_file".into(),"success".into(),"界".repeat(6000));
         part.attributes.insert("blob_hash".into(),"a".repeat(64));
         let original=part.clone();
