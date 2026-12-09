@@ -3,7 +3,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../../../common/markdown/StreamMarkdownRenderer.dart';
-import '../../../../../data/preferences/UserPreferencesManager.dart';
+import '../../../../../../data/preferences/UserPreferencesManager.dart';
 import '../../../viewmodel/ChatViewModel.dart';
 import 'BubbleAiMessageComposable.dart';
 import 'BubbleSurface.dart';
