@@ -2,7 +2,7 @@
 import 'dart:async';
 import 'dart:isolate';
 
-import 'package:flutter/foundation.dart' show debugPrint;
+import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:flutter/services.dart';
 
 import '../link/CoreLinkCodec.dart';
@@ -155,8 +155,8 @@ class _CoreWorkerClient {
     Isolate? isolate;
     try {
       isolate = await Isolate.spawn(
-        _runCoreWorker,
-        (descriptor, replies.sendPort),
+        runCoreWorker,
+        (descriptor, replies.sendPort, Isolate.current),
         debugName: 'operit-core-bridge',
         onError: replies.sendPort,
         onExit: replies.sendPort,
@@ -407,15 +407,36 @@ Object _prepareCoreError(Object error, StackTrace stack) => switch (error) {
   _ => RemoteError(error.toString(), stack.toString()),
 };
 
-/// Owns native requests, watch ingress, binary transfer, and reverse-stream handles.
-void _runCoreWorker((String, SendPort) bootstrap) {
-  final (descriptor, replies) = bootstrap;
+/// Owns the UI isolate's native connection and releases it when that owner exits.
+@visibleForTesting
+void runCoreWorker((String, SendPort, Isolate) bootstrap) {
+  final (descriptor, replies, owner) = bootstrap;
   final commands = ReceivePort('operit-core-worker-commands');
-  final transport = FfiCoreTransport.fromDescriptor(descriptor);
+  owner.addOnExitListener(commands.sendPort);
+  late final FfiCoreTransport transport;
+  try {
+    transport = FfiCoreTransport.fromDescriptor(descriptor);
+  } catch (_) {
+    owner.removeOnExitListener(commands.sendPort);
+    commands.close();
+    rethrow;
+  }
   final proxy = FfiCoreProxy(transport: transport);
   final watches = <int, StreamSubscription<_WorkerFrame>>{};
   final sinks = <int, CorePushSink>{};
+
+  /// Releases connection-owned work even after the UI isolate has already exited.
+  Future<void> close() async {
+    owner.removeOnExitListener(commands.sendPort);
+    commands.close();
+    await transport.close();
+  }
+
   commands.listen((dynamic message) async {
+    if (message == null) {
+      await close();
+      Isolate.exit();
+    }
     final (id, operation, payload) =
         message as (int, _WorkerOperation, Object?);
     try {
@@ -472,8 +493,7 @@ void _runCoreWorker((String, SendPort) bootstrap) {
               for (final sink in sinks.values) sink.close(),
             ]);
           } finally {
-            await transport.close();
-            commands.close();
+            await close();
           }
       }
       replies.send((id, 0, result));

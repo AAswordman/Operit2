@@ -750,6 +750,81 @@ void main() {
   );
 
   test(
+    'repeated owner exits release native worker sessions and terminate workers',
+    () async {
+      final attachments = <int, Completer<void>>{};
+      final releases = <int, Completer<void>>{};
+      var releaseCount = 0;
+      final attach =
+          NativeCallable<
+            Void Function(Pointer<Void>, Pointer<Void>, Int64)
+          >.listener((Pointer<Void> token, Pointer<Void> post, int port) {
+            attachments.remove(token.address)!.complete();
+          });
+      final release = NativeCallable<Void Function(Pointer<Void>)>.listener((
+        Pointer<Void> token,
+      ) {
+        calloc.free(token);
+        releaseCount++;
+        releases.remove(token.address)!.complete();
+      });
+      try {
+        for (var cycle = 0; cycle < 20; cycle++) {
+          final ownerReady = ReceivePort();
+          final workerReady = ReceivePort();
+          final workerExit = ReceivePort();
+          final owner = await Isolate.spawn(
+            _holdWorkerOwner,
+            ownerReady.sendPort,
+          );
+          Isolate? worker;
+          try {
+            await ownerReady.first;
+            final connection = _HostConnection(background: true);
+            final attached = Completer<void>();
+            final released = Completer<void>();
+            attachments[connection.token.address] = attached;
+            releases[connection.token.address] = released;
+            connection.token.cast<UintPtr>()[0] = attach.nativeFunction.address;
+            final descriptor =
+                jsonDecode(connection.descriptor()) as Map<String, dynamic>;
+            descriptor['attach'] = _fixtureLibrary
+                .lookup<Void>('fixture_attach')
+                .address
+                .toString();
+            descriptor['release'] = release.nativeFunction.address.toString();
+            worker = await Isolate.spawn(
+              runCoreWorker,
+              (jsonEncode(descriptor), workerReady.sendPort, owner),
+              onExit: workerExit.sendPort,
+              onError: workerReady.sendPort,
+              errorsAreFatal: true,
+            );
+            expect(await workerReady.first, isA<SendPort>());
+            await attached.future;
+            owner.kill(priority: Isolate.immediate);
+            await released.future.timeout(const Duration(seconds: 5));
+            await workerExit.first.timeout(const Duration(seconds: 5));
+          } finally {
+            owner.kill(priority: Isolate.immediate);
+            worker?.kill(priority: Isolate.immediate);
+            ownerReady.close();
+            workerReady.close();
+            workerExit.close();
+          }
+        }
+        expect(releaseCount, 20);
+        expect(attachments, isEmpty);
+        expect(releases, isEmpty);
+        expect(await proxy.call(_call('main', 'echo', 'alive')), 'alive');
+      } finally {
+        attach.close();
+        release.close();
+      }
+    },
+  );
+
+  test(
     'background startup failures settle callers without a UI execution path',
     () async {
       const background = BackgroundCoreProxy();
@@ -767,7 +842,7 @@ void main() {
           throwsA(isA<RemoteError>()),
         );
         expect(messages.single, contains('Core connection worker terminated'));
-        expect(messages.single, contains('_runCoreWorker'));
+        expect(messages.single, contains('runCoreWorker'));
       } finally {
         debugPrint = previousDebugPrint;
         await background.close();
@@ -1214,6 +1289,13 @@ void main() {
     expect(events.map((event) => event.value), ['early']);
     expect(platformMethods, ['connectCoreFfi', 'connectCoreFfi']);
   });
+}
+
+/// Keeps an owning isolate alive until its simulated Flutter engine is destroyed.
+void _holdWorkerOwner(SendPort ready) {
+  final commands = ReceivePort('test-core-worker-owner');
+  commands.listen((_) {});
+  ready.send(null);
 }
 
 /// Lets VM isolate teardown exercise finalizers on a received ownership envelope.
