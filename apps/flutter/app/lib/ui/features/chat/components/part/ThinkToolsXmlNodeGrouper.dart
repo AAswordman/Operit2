@@ -22,11 +22,19 @@ class ThinkToolsXmlNodeGrouper extends MarkdownNodeGrouper {
     required this.showThinkingProcess,
     this.forceExpandGroups = false,
     this.defaultCompletedDuration,
+    this.loadPersistedDuration,
+    this.savePersistedDuration,
   });
 
   final bool showThinkingProcess;
   final bool forceExpandGroups;
   final Duration? defaultCompletedDuration;
+
+  /// Reads the last saved seconds for one thinking/tool group, if any.
+  final Future<int?> Function(String key)? loadPersistedDuration;
+
+  /// Saves the latest observed seconds for one thinking/tool group.
+  final Future<void> Function(String key, int seconds)? savePersistedDuration;
 
   @override
   bool operator ==(Object other) {
@@ -34,7 +42,9 @@ class ThinkToolsXmlNodeGrouper extends MarkdownNodeGrouper {
         other is ThinkToolsXmlNodeGrouper &&
             other.showThinkingProcess == showThinkingProcess &&
             other.forceExpandGroups == forceExpandGroups &&
-            other.defaultCompletedDuration == defaultCompletedDuration;
+            other.defaultCompletedDuration == defaultCompletedDuration &&
+            other.loadPersistedDuration == loadPersistedDuration &&
+            other.savePersistedDuration == savePersistedDuration;
   }
 
   @override
@@ -43,10 +53,12 @@ class ThinkToolsXmlNodeGrouper extends MarkdownNodeGrouper {
       showThinkingProcess,
       forceExpandGroups,
       defaultCompletedDuration,
+      loadPersistedDuration,
+      savePersistedDuration,
     );
   }
 
-  /// Groups consecutive thinking, tool and search activity in any order.
+  /// Groups each thinking/tool execution phase while keeping adjacent calls.
   @override
   List<MarkdownGroupedItem> group(
     List<MarkdownNodeStable> nodes,
@@ -82,6 +94,10 @@ class ThinkToolsXmlNodeGrouper extends MarkdownNodeGrouper {
           break;
         }
         final nextTag = _extractXmlTagName(next);
+        if (hasCallOrSearch &&
+            (nextTag == 'think' || nextTag == 'thinking')) {
+          break;
+        }
         if (_isIgnorableXmlTagForToolGrouping(nextTag)) {
           j++;
           continue;
@@ -94,11 +110,14 @@ class ThinkToolsXmlNodeGrouper extends MarkdownNodeGrouper {
       }
 
       if (hasCallOrSearch) {
+        final startStableKey = nodes[i].stableKey;
         out.add(
           MarkdownGroupItem(
             startIndex: i,
             endIndexInclusive: j - 1,
-            stableKey: 'think-tools-$i',
+            stableKey: startStableKey.isEmpty
+                ? 'think-tools-$i'
+                : 'think-tools-$startStableKey',
           ),
         );
         i = j;
@@ -148,6 +167,8 @@ class ThinkToolsXmlNodeGrouper extends MarkdownNodeGrouper {
       xmlStreamResolver: xmlStreamResolver,
       forceExpandGroups: forceExpandGroups,
       defaultCompletedDuration: defaultCompletedDuration,
+      loadPersistedDuration: loadPersistedDuration,
+      savePersistedDuration: savePersistedDuration,
     );
   }
 }
@@ -165,6 +186,8 @@ class _ThinkToolsXmlGroup extends StatefulWidget {
     required this.xmlStreamResolver,
     required this.forceExpandGroups,
     this.defaultCompletedDuration,
+    this.loadPersistedDuration,
+    this.savePersistedDuration,
   });
 
   final MarkdownGroupItem group;
@@ -177,6 +200,8 @@ class _ThinkToolsXmlGroup extends StatefulWidget {
   final Stream<String>? Function(int index) xmlStreamResolver;
   final bool forceExpandGroups;
   final Duration? defaultCompletedDuration;
+  final Future<int?> Function(String key)? loadPersistedDuration;
+  final Future<void> Function(String key, int seconds)? savePersistedDuration;
 
   @override
   State<_ThinkToolsXmlGroup> createState() => _ThinkToolsXmlGroupState();
@@ -187,6 +212,18 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
   static final Map<String, Duration> _measuredGroupDurations =
       <String, Duration>{};
 
+  /// Stopwatch instances outlive widget rebuilds so a hot reload or page
+  /// refresh keeps counting instead of restarting from zero.
+  static final Map<String, Stopwatch> _activeGroupStopwatches =
+      <String, Stopwatch>{};
+
+  String get _groupKey => '${widget.rendererId}-${widget.group.stableKey}';
+
+  late final Stopwatch _stopwatch = _activeGroupStopwatches.putIfAbsent(
+    _groupKey,
+    Stopwatch.new,
+  );
+
   String? _stateKey;
   bool _expanded = false;
   bool? _userOverride;
@@ -196,11 +233,55 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
   ScrollDirection _bodyScrollDirection = ScrollDirection.idle;
   final Set<int> _activeBodyScrollPointers = <int>{};
   final ScrollController _bodyScrollController = ChainedScrollController();
-  final Stopwatch _stopwatch = Stopwatch();
   final ValueNotifier<int> _elapsedSeconds = ValueNotifier<int>(0);
   Timer? _tickerTimer;
   Duration? _completedDuration;
+  Duration? _persistedDuration;
+  bool _persistedDurationLoaded = false;
+  int _lastPersistedSeconds = -1;
   bool _wasStreaming = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _restorePersistedDuration();
+  }
+
+  /// Restores the last saved reading after the process was killed. The
+  /// reading is a snapshot: counting resumes only when a live stream exists.
+  Future<void> _restorePersistedDuration() async {
+    final loader = widget.loadPersistedDuration;
+    if (loader == null) {
+      return;
+    }
+    try {
+      final seconds = await loader(_groupKey);
+      if (!mounted || seconds == null || seconds <= 0) {
+        return;
+      }
+      setState(() {
+        _persistedDuration = Duration(seconds: seconds);
+        _persistedDurationLoaded = true;
+      });
+    } catch (_) {
+      // Persistence is best-effort; a missing snapshot must not break render.
+    }
+  }
+
+  void _persistElapsed() {
+    final saver = widget.savePersistedDuration;
+    if (saver == null) {
+      return;
+    }
+    final seconds = _stopwatch.elapsed.inSeconds;
+    if (seconds <= 0 || seconds == _lastPersistedSeconds) {
+      return;
+    }
+    _lastPersistedSeconds = seconds;
+    saver(_groupKey, seconds).catchError((Object _) {
+      // Best-effort snapshot; the in-process stopwatch keeps authority.
+    });
+  }
 
   void _recordCompletedDuration() {
     if (_stopwatch.isRunning) {
@@ -208,19 +289,25 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
     }
     if (_wasStreaming && _stopwatch.elapsed.inSeconds > 0) {
       _completedDuration = _stopwatch.elapsed;
-      final key = '${widget.rendererId}-${widget.group.stableKey}';
       if (_measuredGroupDurations.length > 500) {
         _measuredGroupDurations.remove(_measuredGroupDurations.keys.first);
       }
-      _measuredGroupDurations[key] = _stopwatch.elapsed;
+      _measuredGroupDurations[_groupKey] = _stopwatch.elapsed;
+      _persistElapsed();
     }
+    _activeGroupStopwatches.remove(_groupKey);
     _tickerTimer?.cancel();
     _tickerTimer = null;
   }
 
   @override
   void dispose() {
-    _recordCompletedDuration();
+    // A page refresh must not stop or reset the shared stopwatch; only the
+    // UI ticker belongs to this State. Snapshots keep the last reading for
+    // process restarts where in-memory state is gone.
+    _persistElapsed();
+    _tickerTimer?.cancel();
+    _tickerTimer = null;
     _elapsedSeconds.dispose();
     _bodyScrollController.dispose();
     super.dispose();
@@ -353,10 +440,11 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
       }
       if (!_stopwatch.isRunning) {
         _stopwatch.start();
-        _tickerTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
-          _elapsedSeconds.value = _stopwatch.elapsed.inSeconds;
-        });
       }
+      _tickerTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
+        _elapsedSeconds.value = _stopwatch.elapsed.inSeconds;
+        _persistElapsed();
+      });
       _wasStreaming = true;
     } else {
       // Execution finished (body text arrived, a later group took over, or
@@ -395,7 +483,8 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
 
       final measuredDuration =
           _completedDuration ??
-          _measuredGroupDurations['${widget.rendererId}-${widget.group.stableKey}'] ??
+          _measuredGroupDurations[_groupKey] ??
+          (_persistedDurationLoaded ? _persistedDuration : null) ??
           widget.defaultCompletedDuration;
       final timeSuffix =
           (measuredDuration != null && measuredDuration.inSeconds > 0)

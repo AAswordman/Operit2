@@ -22,6 +22,7 @@ Widget buildThemedChatMessage({
   required ThemePreferenceSnapshot snapshot,
   required ColorScheme colorScheme,
   required ChatUiMessage message,
+  UserPreferencesManager? thinkingDurationPreferences,
   VoidCallback? onIdentityTap,
   MarkdownContentSplitter? splitMarkdownContent,
   Future<void> Function(int timestamp)? onDeleteMessage,
@@ -60,6 +61,7 @@ Widget buildThemedChatMessage({
                 groups[index].parts,
                 includeMetrics: index == groups.length - 1,
               ),
+              thinkingDurationPreferences: thinkingDurationPreferences,
               onIdentityTap: onIdentityTap,
               splitMarkdownContent: splitMarkdownContent,
               onDeleteMessage: onDeleteMessage,
@@ -92,6 +94,7 @@ Widget buildThemedChatMessage({
   return BubbleStyleChatMessage(
     key: key,
     message: message,
+    thinkingDurationPreferences: thinkingDurationPreferences,
     userMessageColor: colors.userMessageColor,
     aiMessageColor: colors.aiMessageColor,
     userTextColor: colors.userTextColor,
