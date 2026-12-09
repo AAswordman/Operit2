@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::data::preferences::ApiPreferences::ApiPreferences;
 use crate::plugins::toolpkg::ToolPkgHookBridgeSupport::ToolPkgBridgeRuntime;
 use operit_plugin_sdk::toolpkg::ToolPkgCommonPluginConstants::TOOLPKG_EVENT_TOOL_LIFECYCLE;
 use operit_plugin_sdk::toolpkg::ToolPkgHooks::ToolPkgToolLifecycleHookRegistration;
@@ -122,7 +121,8 @@ impl AIToolHook for ToolLifecycleBridge {
                 executionContext.as_ref(),
             )?;
             let timeoutSeconds = ApiPreferences::withStorage(manager.storageHost())
-                .getToolPkgPreHookTimeoutSeconds()?;
+                .getToolPkgPreHookTimeoutSeconds()
+                .map_err(|error| error.to_string())?;
             let mut budgets = super::ToolPkgPreHookTimeout::ToolPkgPreHookBudgets::fromSeconds(timeoutSeconds);
             for container in manager.getEnabledToolPkgContainerRuntimes() {
                 let budget = budgets.forPackage(&container.packageName);
