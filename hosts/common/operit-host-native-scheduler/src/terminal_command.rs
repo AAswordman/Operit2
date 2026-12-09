@@ -46,7 +46,7 @@ pub fn runTerminalCommandSynchronously(
     let result = waitForTerminalEvent(execution.timeoutMs(), |context, expired| {
         execution.pollOutput(context, expired, onOutput)
     });
-    let settled = if result.as_ref().map_or(true, |receipt| receipt.timedOut) {
+    let settled = if result.as_ref().is_ok_and(|receipt| receipt.timedOut) {
         execution.beginInterrupt().and_then(|()| {
             waitForTerminalEvent(3000, |context, expired| {
                 execution.pollInterrupt(context, expired)
@@ -84,6 +84,58 @@ pub fn waitForTerminalPrompt(
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    /// A reader error is returned directly and must not trigger timeout interruption.
+    #[test]
+    fn command_error_does_not_start_interrupt_cleanup() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct FailedCommand {
+            interrupts: Arc<AtomicUsize>,
+        }
+
+        impl TerminalCommandExecution for FailedCommand {
+            fn pollOutput(
+                &mut self,
+                _context: &mut Context<'_>,
+                _expired: bool,
+                _onOutput: &mut dyn FnMut(&[u8]) -> HostResult<()>,
+            ) -> Poll<HostResult<TerminalCommandOutput>> {
+                Poll::Ready(Err(HostError::new("Android PTY reached EOF: EIO")))
+            }
+
+            fn timeoutMs(&self) -> u64 {
+                100
+            }
+
+            fn beginInterrupt(&mut self) -> HostResult<()> {
+                self.interrupts.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+
+            fn pollInterrupt(&mut self, _context: &mut Context<'_>, _expired: bool) -> Poll<HostResult<()>> {
+                panic!("a failed command must not wait for interrupt settlement");
+            }
+
+            fn finish(
+                self: Box<Self>,
+                result: HostResult<TerminalCommandOutput>,
+                settled: HostResult<()>,
+            ) -> HostResult<TerminalCommandOutput> {
+                assert!(settled.is_ok());
+                result
+            }
+        }
+
+        let interrupts = Arc::new(AtomicUsize::new(0));
+        let error = runTerminalCommandSynchronously(
+            Box::new(FailedCommand { interrupts: interrupts.clone() }),
+            &mut |_| Ok(()),
+        )
+        .unwrap_err();
+        assert_eq!(error.message, "Android PTY reached EOF: EIO");
+        assert_eq!(interrupts.load(Ordering::SeqCst), 0);
+    }
 
     /// Fragmented output and silent reader failure both wake a parked startup observer.
     #[test]
