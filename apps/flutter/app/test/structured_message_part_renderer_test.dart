@@ -312,7 +312,7 @@ void main() {
     },
   );
 
-  testWidgets('groups persisted thinking and one tool call like live XML', (
+  testWidgets('keeps trailing persisted thinking separate from a tool group', (
     tester,
   ) async {
     await tester.pumpWidget(
@@ -364,8 +364,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('已完成 · 2 次思考 · 1 次调用'), findsOneWidget);
-    expect(find.text('思考过程'), findsNothing);
+    expect(find.text('已完成 · 1 次思考 · 1 次调用'), findsOneWidget);
+    expect(find.text('思考过程'), findsOneWidget);
     expect(find.byType(CompactToolDisplay), findsNothing);
   });
 
