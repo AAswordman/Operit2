@@ -2,6 +2,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:operit2/ui/common/markdown/MarkdownCodeTypeface.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../workspace/WorkspaceFileIcon.dart';
 import '../workspace/WorkspaceInlineDiff.dart';
@@ -48,7 +49,9 @@ class FileDiffDisplay extends StatelessWidget {
         width: double.infinity,
         margin: const EdgeInsets.only(top: 2, bottom: 6),
         decoration: BoxDecoration(
-          color: theme.colorScheme.surfaceContainerLowest.withValues(alpha: 0.85),
+          color: theme.colorScheme.surfaceContainerLowest.withValues(
+            alpha: 0.85,
+          ),
           borderRadius: BorderRadius.circular(8),
           border: Border.all(
             color: theme.colorScheme.outlineVariant.withValues(alpha: 0.35),
@@ -75,13 +78,14 @@ class FileDiffDisplay extends StatelessWidget {
                       children: <Widget>[
                         buildWorkspaceFileIcon(fileName, size: 15),
                         const SizedBox(width: 8),
-                        if (actionTitle != null && actionTitle!.isNotEmpty) ...<Widget>[
+                        if (actionTitle != null &&
+                            actionTitle!.isNotEmpty) ...<Widget>[
                           Text(
                             actionTitle!,
                             style: theme.textTheme.labelMedium?.copyWith(
                               color: theme.colorScheme.onSurfaceVariant
                                   .withValues(alpha: 0.85),
-                              fontWeight: FontWeight.w500,
+                              fontWeight: OperitFontWeight.medium,
                               fontSize: 12,
                             ),
                           ),
@@ -95,9 +99,10 @@ class FileDiffDisplay extends StatelessWidget {
                                   text: fileName,
                                   style: theme.textTheme.labelMedium?.copyWith(
                                     color: theme.colorScheme.onSurface,
-                                    fontWeight: FontWeight.w600,
+                                    fontWeight: OperitFontWeight.bold,
                                     fontFamily: operitCodeFontFamilyOf(context),
-                                    fontFamilyFallback: operitCodeFontFamilyFallbackOf(context),
+                                    fontFamilyFallback:
+                                        operitCodeFontFamilyFallbackOf(context),
                                     fontSize: 12.5,
                                   ),
                                 ),
@@ -107,8 +112,13 @@ class FileDiffDisplay extends StatelessWidget {
                                     style: theme.textTheme.bodySmall?.copyWith(
                                       color: theme.colorScheme.onSurfaceVariant
                                           .withValues(alpha: 0.5),
-                                      fontFamily: operitCodeFontFamilyOf(context),
-                                      fontFamilyFallback: operitCodeFontFamilyFallbackOf(context),
+                                      fontFamily: operitCodeFontFamilyOf(
+                                        context,
+                                      ),
+                                      fontFamilyFallback:
+                                          operitCodeFontFamilyFallbackOf(
+                                            context,
+                                          ),
                                       fontSize: 11,
                                     ),
                                   ),
@@ -124,9 +134,10 @@ class FileDiffDisplay extends StatelessWidget {
                             '+${stats.additions}',
                             style: theme.textTheme.labelSmall?.copyWith(
                               color: const Color(0xFF4ADE80),
-                              fontWeight: FontWeight.w600,
+                              fontWeight: OperitFontWeight.bold,
                               fontFamily: operitCodeFontFamilyOf(context),
-                              fontFamilyFallback: operitCodeFontFamilyFallbackOf(context),
+                              fontFamilyFallback:
+                                  operitCodeFontFamilyFallbackOf(context),
                               fontSize: 12,
                             ),
                           ),
@@ -137,9 +148,10 @@ class FileDiffDisplay extends StatelessWidget {
                             '-${stats.deletions}',
                             style: theme.textTheme.labelSmall?.copyWith(
                               color: const Color(0xFFF87171),
-                              fontWeight: FontWeight.w600,
+                              fontWeight: OperitFontWeight.bold,
                               fontFamily: operitCodeFontFamilyOf(context),
-                              fontFamilyFallback: operitCodeFontFamilyFallbackOf(context),
+                              fontFamilyFallback:
+                                  operitCodeFontFamilyFallbackOf(context),
                               fontSize: 12,
                             ),
                           ),
@@ -150,9 +162,10 @@ class FileDiffDisplay extends StatelessWidget {
                             style: theme.textTheme.labelSmall?.copyWith(
                               color: theme.colorScheme.onSurfaceVariant
                                   .withValues(alpha: 0.45),
-                              fontWeight: FontWeight.w600,
+                              fontWeight: OperitFontWeight.bold,
                               fontFamily: operitCodeFontFamilyOf(context),
-                              fontFamilyFallback: operitCodeFontFamilyFallbackOf(context),
+                              fontFamilyFallback:
+                                  operitCodeFontFamilyFallbackOf(context),
                               fontSize: 12,
                             ),
                           ),
@@ -160,9 +173,7 @@ class FileDiffDisplay extends StatelessWidget {
                         ],
                         if (onToggleExpand != null)
                           Icon(
-                            isExpanded
-                                ? Icons.unfold_less
-                                : Icons.unfold_more,
+                            isExpanded ? Icons.unfold_less : Icons.unfold_more,
                             size: 14,
                             color: theme.colorScheme.onSurfaceVariant
                                 .withValues(alpha: 0.7),
@@ -177,8 +188,9 @@ class FileDiffDisplay extends StatelessWidget {
                 Divider(
                   height: 1,
                   thickness: 1,
-                  color: theme.colorScheme.outlineVariant
-                      .withValues(alpha: 0.25),
+                  color: theme.colorScheme.outlineVariant.withValues(
+                    alpha: 0.25,
+                  ),
                 ),
               WorkspaceInlineDiff(
                 diff: diff.diffContent,
@@ -200,10 +212,7 @@ class FileDiffDisplay extends StatelessWidget {
   if (slash == -1) {
     return (normalized, '');
   }
-  return (
-    normalized.substring(slash + 1),
-    normalized.substring(0, slash),
-  );
+  return (normalized.substring(slash + 1), normalized.substring(0, slash));
 }
 
 List<FileDiff> extractFileDiffs(String resultContent) {

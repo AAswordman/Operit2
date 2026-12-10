@@ -8,6 +8,7 @@ import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart'
 import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit_ui/operit_ui.dart'
     show
+        OperitFontWeight,
         resolveThemeBubbleMaxWidth,
         themeBubbleAvatarGap,
         themeBubbleAvatarSize;
@@ -409,7 +410,7 @@ class _WideAiBubbleLayout extends StatelessWidget {
                             softWrap: true,
                             style: Theme.of(context).textTheme.titleSmall
                                 ?.copyWith(
-                                  fontWeight: FontWeight.w600,
+                                  fontWeight: OperitFontWeight.bold,
                                   color: Theme.of(
                                     context,
                                   ).colorScheme.onSurface,

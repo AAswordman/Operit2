@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../../../l10n/generated/app_localizations.dart';
@@ -143,7 +144,7 @@ class _Identity extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w700,
+                      fontWeight: OperitFontWeight.bold,
                     ),
                   ),
                   const SizedBox(height: 4),
@@ -295,7 +296,7 @@ class _StatTile extends StatelessWidget {
         ? colorScheme.onSurfaceVariant
         : colorScheme.onSurface;
     final valueStyle = theme.textTheme.titleLarge?.copyWith(
-      fontWeight: FontWeight.w700,
+      fontWeight: OperitFontWeight.bold,
       color: valueColor,
     );
     return DecoratedBox(
@@ -377,7 +378,7 @@ class _SignedOut extends StatelessWidget {
         Text(
           AppLocalizations.of(context)!.creatorSignInHeading,
           style: theme.textTheme.titleMedium?.copyWith(
-            fontWeight: FontWeight.w700,
+            fontWeight: OperitFontWeight.bold,
           ),
         ),
         const SizedBox(height: 4),

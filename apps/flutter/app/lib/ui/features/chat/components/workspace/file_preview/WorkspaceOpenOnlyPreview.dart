@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../../../l10n/generated/app_localizations.dart';
 import '../WorkspaceTabModels.dart';
@@ -67,7 +68,7 @@ class WorkspaceOpenOnlyPreviewBody extends StatelessWidget {
               title,
               style: theme.textTheme.titleMedium?.copyWith(
                 color: theme.colorScheme.onSurface,
-                fontWeight: FontWeight.w700,
+                fontWeight: OperitFontWeight.bold,
               ),
             ),
             const SizedBox(height: 6),

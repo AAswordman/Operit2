@@ -75,7 +75,7 @@ class SettingsCategoryList extends StatelessWidget {
                 groupEntry.value.title,
                 style: theme.textTheme.labelSmall?.copyWith(
                   color: theme.colorScheme.onSurfaceVariant,
-                  fontWeight: FontWeight.w800,
+                  fontWeight: OperitFontWeight.bold,
                   letterSpacing: 0.6,
                 ),
               ),
@@ -171,7 +171,7 @@ class SettingsCategoryTile extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodyMedium?.copyWith(
                           color: foreground,
-                          fontWeight: FontWeight.w800,
+                          fontWeight: OperitFontWeight.bold,
                         ),
                       ),
                       const SizedBox(height: 3),

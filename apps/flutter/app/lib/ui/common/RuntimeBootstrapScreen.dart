@@ -3,6 +3,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import 'OperitLogoMark.dart';
 
@@ -99,7 +100,7 @@ class _RuntimeBootstrapScreenState extends State<RuntimeBootstrapScreen>
                       textAlign: TextAlign.center,
                       style: textTheme.labelMedium?.copyWith(
                         color: colorScheme.onSurfaceVariant,
-                        fontWeight: FontWeight.w700,
+                        fontWeight: OperitFontWeight.bold,
                         letterSpacing: 0,
                       ),
                     ),
@@ -246,7 +247,7 @@ class RuntimeBootstrapBrandText extends StatelessWidget {
     final textStyle = (textTheme.headlineMedium ?? const TextStyle()).copyWith(
       color: Colors.white.withValues(alpha: textOpacity),
       fontSize: fontSize,
-      fontWeight: FontWeight.w900,
+      fontWeight: OperitFontWeight.bold,
       height: height,
       letterSpacing: 0,
       shadows: <Shadow>[

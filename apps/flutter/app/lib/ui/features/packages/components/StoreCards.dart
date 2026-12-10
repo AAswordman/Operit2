@@ -3,6 +3,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../market/MarketInstallStateStore.dart';
@@ -163,7 +164,7 @@ class _MarketV2CornerMark extends StatelessWidget {
                           color: colors.onPrimary,
                           fontSize: size >= 32 ? 10 : 8,
                           height: 1,
-                          fontWeight: FontWeight.w700,
+                          fontWeight: OperitFontWeight.bold,
                         ),
                       ),
                     ),
@@ -229,7 +230,7 @@ class StoreMarketCard extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: theme.textTheme.titleSmall?.copyWith(
-                fontWeight: FontWeight.w600,
+                fontWeight: OperitFontWeight.bold,
               ),
             ),
             const SizedBox(height: 2),
@@ -308,7 +309,7 @@ class StoreAppRow extends StatelessWidget {
                     '$rank',
                     textAlign: TextAlign.center,
                     style: theme.textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w700,
+                      fontWeight: OperitFontWeight.bold,
                       color: rank <= 3
                           ? theme.colorScheme.primary
                           : theme.colorScheme.onSurfaceVariant,
@@ -329,7 +330,7 @@ class StoreAppRow extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w600,
+                        fontWeight: OperitFontWeight.bold,
                       ),
                     ),
                     const SizedBox(height: 2),
@@ -447,7 +448,7 @@ class StoreFeaturedBanner extends StatelessWidget {
                     style: TextStyle(
                       fontSize: 200,
                       height: 1,
-                      fontWeight: FontWeight.w800,
+                      fontWeight: OperitFontWeight.bold,
                       color: ink.withValues(alpha: dark ? 0.08 : 0.07),
                     ),
                   ),
@@ -461,7 +462,7 @@ class StoreFeaturedBanner extends StatelessWidget {
                         '${entry.featured ? '精选' : '推荐'} · ${kind.label}',
                         style: theme.textTheme.labelMedium?.copyWith(
                           color: ink.withValues(alpha: 0.72),
-                          fontWeight: FontWeight.w600,
+                          fontWeight: OperitFontWeight.bold,
                         ),
                       ),
                       const SizedBox(height: 6),
@@ -471,7 +472,7 @@ class StoreFeaturedBanner extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.titleLarge?.copyWith(
                           color: ink,
-                          fontWeight: FontWeight.w700,
+                          fontWeight: OperitFontWeight.bold,
                         ),
                       ),
                       const SizedBox(height: 6),
@@ -498,7 +499,7 @@ class StoreFeaturedBanner extends StatelessWidget {
                                   overflow: TextOverflow.ellipsis,
                                   style: theme.textTheme.labelLarge?.copyWith(
                                     color: ink,
-                                    fontWeight: FontWeight.w600,
+                                    fontWeight: OperitFontWeight.bold,
                                   ),
                                 ),
                                 const SizedBox(height: 2),

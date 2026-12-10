@@ -207,6 +207,10 @@ flutter:
   fonts:
     - family: HarmonyOS Sans SC
       fonts:
+        - asset: assets/fonts/HarmonyOS_Sans_SC_Thin.ttf
+          weight: 200
+        - asset: assets/fonts/HarmonyOS_Sans_SC_Light.ttf
+          weight: 300
         - asset: assets/fonts/HarmonyOS_Sans_SC_Regular.ttf
           weight: 400
         - asset: assets/fonts/HarmonyOS_Sans_SC_Medium.ttf

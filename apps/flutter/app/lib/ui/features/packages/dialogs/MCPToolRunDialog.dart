@@ -3,6 +3,7 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
@@ -81,7 +82,7 @@ class _MCPToolRunDialogState extends State<MCPToolRunDialog> {
                 Text(
                   '参数',
                   style: theme.textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w700,
+                    fontWeight: OperitFontWeight.bold,
                   ),
                 ),
                 const SizedBox(height: 8),

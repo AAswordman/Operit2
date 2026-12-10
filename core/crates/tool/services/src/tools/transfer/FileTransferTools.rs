@@ -184,16 +184,10 @@ impl StandardFileSystemTools {
     /// Drops timed-out sessions (and their partial files) before a new begin.
     fn evictExpiredSessions(&self) {
         let cutoff = nowMs() - SESSION_TIMEOUT_MS;
-        let mut guard = sessions().lock().expect("transfer sessions mutex poisoned");
-        let expired: Vec<String> = guard
-            .iter()
-            .filter(|(_, session)| session.createdMs < cutoff)
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in expired {
-            if let Some(session) = guard.remove(&id) {
-                drop(session.filesystem.deleteFile(&session.tempPath, false));
-            }
+        let expired: Vec<_> = sessions().lock().expect("transfer sessions mutex poisoned")
+            .extract_if(|_, session| session.createdMs < cutoff).map(|(_, session)| session).collect();
+        for session in expired {
+            drop(session.filesystem.deleteFile(&session.tempPath, false));
         }
     }
 

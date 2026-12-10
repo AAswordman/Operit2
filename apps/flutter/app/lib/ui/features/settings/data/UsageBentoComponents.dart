@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 /// Shared Bento dashboard styling, tabular typography, and micro-interaction
 /// primitives used across the Token Usage and Provider Quota sections.
@@ -15,7 +16,9 @@ BoxDecoration bentoSurfaceDecoration(
 }) {
   final isDark = colors.brightness == Brightness.dark;
   final topAlpha = isDark ? (hovered ? 0.86 : 0.74) : (hovered ? 0.98 : 0.92);
-  final bottomAlpha = isDark ? (hovered ? 0.62 : 0.52) : (hovered ? 0.88 : 0.80);
+  final bottomAlpha = isDark
+      ? (hovered ? 0.62 : 0.52)
+      : (hovered ? 0.88 : 0.80);
   final borderColor = active
       ? (accent ?? colors.primary).withValues(alpha: isDark ? 0.56 : 0.52)
       : hovered
@@ -322,7 +325,9 @@ class _BentoSegmentItemState<T> extends State<_BentoSegmentItem<T>> {
     final selected = widget.selected;
     final fg = selected
         ? colors.onSurface
-        : (_hovered ? colors.onSurface.withValues(alpha: 0.88) : colors.onSurfaceVariant);
+        : (_hovered
+              ? colors.onSurface.withValues(alpha: 0.88)
+              : colors.onSurfaceVariant);
 
     return Semantics(
       selected: selected,
@@ -355,23 +360,27 @@ class _BentoSegmentItemState<T> extends State<_BentoSegmentItem<T>> {
                 borderRadius: BorderRadius.circular(widget.compact ? 7 : 8.5),
                 color: selected
                     ? (isDark
-                        ? Color.alphaBlend(
-                            colors.primary.withValues(alpha: 0.16),
-                            colors.surfaceContainerHighest,
-                          )
-                        : colors.surface)
+                          ? Color.alphaBlend(
+                              colors.primary.withValues(alpha: 0.16),
+                              colors.surfaceContainerHighest,
+                            )
+                          : colors.surface)
                     : (_hovered
-                        ? colors.onSurface.withValues(alpha: 0.05)
-                        : Colors.transparent),
+                          ? colors.onSurface.withValues(alpha: 0.05)
+                          : Colors.transparent),
                 border: selected
                     ? Border.all(
-                        color: colors.primary.withValues(alpha: isDark ? 0.42 : 0.28),
+                        color: colors.primary.withValues(
+                          alpha: isDark ? 0.42 : 0.28,
+                        ),
                       )
                     : null,
                 boxShadow: selected
                     ? [
                         BoxShadow(
-                          color: Colors.black.withValues(alpha: isDark ? 0.22 : 0.07),
+                          color: Colors.black.withValues(
+                            alpha: isDark ? 0.22 : 0.07,
+                          ),
                           blurRadius: 8,
                           offset: const Offset(0, 2),
                         ),
@@ -398,8 +407,8 @@ class _BentoSegmentItemState<T> extends State<_BentoSegmentItem<T>> {
                               ?.copyWith(
                                 color: fg,
                                 fontWeight: selected
-                                    ? FontWeight.w600
-                                    : FontWeight.w500,
+                                    ? OperitFontWeight.bold
+                                    : OperitFontWeight.medium,
                               ) ??
                           TextStyle(color: fg),
                       child: Text(
@@ -425,7 +434,7 @@ class _BentoSegmentItemState<T> extends State<_BentoSegmentItem<T>> {
                           text.labelSmall?.copyWith(
                             fontSize: 10,
                             color: colors.primary,
-                            fontWeight: FontWeight.w700,
+                            fontWeight: OperitFontWeight.bold,
                           ),
                         ),
                       ),
@@ -513,14 +522,14 @@ class _BentoInteractivePillState extends State<BentoInteractivePill> {
               color: widget.selected
                   ? accent.withValues(alpha: isDark ? 0.18 : 0.12)
                   : (_hovered
-                      ? colors.surfaceContainerHighest.withValues(alpha: 0.72)
-                      : colors.surfaceContainerHigh.withValues(alpha: 0.52)),
+                        ? colors.surfaceContainerHighest.withValues(alpha: 0.72)
+                        : colors.surfaceContainerHigh.withValues(alpha: 0.52)),
               border: Border.all(
                 color: widget.selected
                     ? accent.withValues(alpha: 0.45)
                     : (_hovered
-                        ? colors.outline.withValues(alpha: 0.45)
-                        : colors.outlineVariant.withValues(alpha: 0.35)),
+                          ? colors.outline.withValues(alpha: 0.45)
+                          : colors.outlineVariant.withValues(alpha: 0.35)),
               ),
             ),
             child: Row(
@@ -541,7 +550,7 @@ class _BentoInteractivePillState extends State<BentoInteractivePill> {
                       text.labelSmall?.copyWith(
                         fontSize: widget.compact ? 11.2 : 12.0,
                         color: fg,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: OperitFontWeight.bold,
                       ),
                     ),
                   ),
@@ -569,11 +578,7 @@ class _BentoInteractivePillState extends State<BentoInteractivePill> {
 }
 
 class BentoBarSegment {
-  const BentoBarSegment({
-    required this.value,
-    required this.color,
-    this.label,
-  });
+  const BentoBarSegment({required this.value, required this.color, this.label});
 
   final double value;
   final Color color;
@@ -604,7 +609,9 @@ class BentoStackedBar extends StatelessWidget {
       borderRadius: BorderRadius.circular(999),
       child: Container(
         height: height,
-        color: emptyColor ?? colors.surfaceContainerHighest.withValues(alpha: 0.55),
+        color:
+            emptyColor ??
+            colors.surfaceContainerHighest.withValues(alpha: 0.55),
         child: total <= 0
             ? const SizedBox.expand()
             : TweenAnimationBuilder<double>(
@@ -661,7 +668,9 @@ class BentoAnimatedProgressBar extends StatelessWidget {
       borderRadius: BorderRadius.circular(999),
       child: Container(
         height: height,
-        color: trackColor ?? colors.surfaceContainerHighest.withValues(alpha: 0.55),
+        color:
+            trackColor ??
+            colors.surfaceContainerHighest.withValues(alpha: 0.55),
         child: TweenAnimationBuilder<double>(
           tween: Tween<double>(begin: 0, end: target),
           duration: duration,
@@ -760,7 +769,7 @@ class BentoDeltaBadge extends StatelessWidget {
               text.labelSmall?.copyWith(
                 fontSize: 10.5,
                 color: color,
-                fontWeight: FontWeight.w700,
+                fontWeight: OperitFontWeight.bold,
               ),
             ),
           ),

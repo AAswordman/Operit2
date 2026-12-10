@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../../../core/proxy/generated/CoreProxyModels.g.dart';
 import '../../../../../../l10n/generated/app_localizations.dart';
@@ -119,7 +120,7 @@ class SyncRouteMarker extends StatelessWidget {
                       style: theme.textTheme.labelSmall?.copyWith(
                         color: color,
                         fontSize: 10,
-                        fontWeight: FontWeight.w700,
+                        fontWeight: OperitFontWeight.bold,
                         fontFeatures: const [FontFeature.tabularFigures()],
                       ),
                     )

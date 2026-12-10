@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 import '../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../core/logging/ClientLogger.dart';
 import '../../core/proxy/generated/CoreProxyModels.g.dart' as generated;
@@ -326,7 +327,7 @@ class _SpaceJoinProgressDialogState extends State<SpaceJoinProgressDialog> {
                                     : spaceJoinStatusText(request, l10n)),
                           style: TextStyle(
                             color: colors.primary,
-                            fontWeight: FontWeight.w600,
+                            fontWeight: OperitFontWeight.bold,
                           ),
                         ),
                       ),

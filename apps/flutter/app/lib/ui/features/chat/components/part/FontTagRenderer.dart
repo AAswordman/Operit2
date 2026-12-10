@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import 'XmlCanvasBlockComponents.dart';
 
@@ -142,7 +143,7 @@ FontWeight? _parseFontWeight(String? value) {
   if (value == null) {
     return null;
   }
-  return value.toLowerCase().contains('bold') ? FontWeight.bold : null;
+  return value.toLowerCase().contains('bold') ? OperitFontWeight.bold : null;
 }
 
 FontStyle? _parseFontItalic(String? value) {

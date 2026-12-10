@@ -7,6 +7,7 @@ import wantConstant from '@ohos.ability.wantConstant';
 import bundle from '@ohos.bundle';
 import settings from '@ohos.settings';
 import bluetoothManager from '@ohos.bluetoothManager';
+import bluetoothAccess from '@ohos.bluetooth.access';
 import batteryInfo from '@ohos.batteryInfo';
 import deviceInfo from '@ohos.deviceInfo';
 import hidebug from '@ohos.hidebug';
@@ -280,6 +281,7 @@ const nativeBridge = runtimeNative as RuntimeNativeModule;
 
 export class OperitRuntimeChannel {
   private static activeRuntimeChannel: OperitRuntimeChannel | null = null;
+  private static nativeRuntimeRoots: StoragePaths | null = null;
   private static pendingNotificationActivations: Array<JsonPayload> = [];
   private static notificationActivationReceiverReady: boolean = false;
   private channel: MethodChannel;
@@ -305,17 +307,21 @@ export class OperitRuntimeChannel {
   private classicBluetoothSessions: Map<string, ClassicBluetoothSession> = new Map();
   private bleBluetoothSessions: Map<string, BleBluetoothSession> = new Map();
   private hostEventMonitoringInstalled: boolean = false;
-  private commonEventSubscriber: commonEventManager.CommonEventSubscriber | null = null;
-  private networkConnection: connection.NetConnection | null = null;
+  private bluetoothMonitoringInstalled: boolean = false;
+  private bluetoothEventReleases: Array<() => void> = [];
+  private hostEventGeneration: number = 0;
+  private hostNetworkRevision: number = 0;
+  private hostEventReleases: Array<() => void> = [];
   private readonly audioRoutingManager: audio.AudioRoutingManager = audio.getAudioManager().getRoutingManager();
-  private readonly bluetoothStateCallback = (state: bluetoothManager.BluetoothState): void => {
+  private readonly bluetoothStateCallback = (state: bluetoothAccess.BluetoothState): void => {
     this.emitHostEvent('bluetooth.adapter.powered_changed', {
-      'powered': state === bluetoothManager.BluetoothState.STATE_ON ||
-        state === bluetoothManager.BluetoothState.STATE_BLE_ON,
+      'powered': state === bluetoothAccess.BluetoothState.STATE_ON ||
+        state === bluetoothAccess.BluetoothState.STATE_BLE_ON,
       'connected': null
     });
   };
   private readonly bluetoothDeviceFindCallback = (deviceIds: Array<string>): void => {
+    if (!this.bluetoothMonitoringInstalled) return;
     deviceIds.forEach((deviceId: string): void => {
       this.emitHostEvent('bluetooth.device.found', {
         'deviceAddress': deviceId,
@@ -327,6 +333,7 @@ export class OperitRuntimeChannel {
     });
   };
   private readonly bluetoothBondStateCallback = (state: bluetoothManager.BondStateParam): void => {
+    if (!this.bluetoothMonitoringInstalled) return;
     this.emitHostEvent('bluetooth.device.bond_state_changed', {
       'deviceAddress': state.deviceId,
       'deviceName': bluetoothManager.getRemoteDeviceName(state.deviceId),
@@ -613,10 +620,20 @@ export class OperitRuntimeChannel {
     const roots = this.storagePaths(call);
     if (this.runtimeCreation !== null &&
       (this.runtimeRoot !== roots.runtimeRoot || this.workspaceRoot !== roots.workspaceRoot)) {
-      throw new Error('Runtime and workspace roots cannot change after runtime creation');
+      throw new Error('Runtime and workspace roots cannot change after runtime creation starts; restart the application to select different roots');
     }
+    this.assertNativeStorageRoots(roots);
     this.runtimeRoot = roots.runtimeRoot;
     this.workspaceRoot = roots.workspaceRoot;
+  }
+
+  /// Keeps all channels in this process on the roots used for native creation.
+  private assertNativeStorageRoots(roots: StoragePaths): void {
+    const existing = OperitRuntimeChannel.nativeRuntimeRoots;
+    if (existing !== null &&
+      (existing.runtimeRoot !== roots.runtimeRoot || existing.workspaceRoot !== roots.workspaceRoot)) {
+      throw new Error('Runtime and workspace roots cannot change after native creation starts; restart the application to select different roots');
+    }
   }
 
   /// Dispatches document work through the current runtime without blocking ArkUI.
@@ -630,7 +647,10 @@ export class OperitRuntimeChannel {
       return Promise.reject(new Error('Runtime channel has been destroyed'));
     }
     if (this.runtimeCreation === null) {
-      this.runtimeCreation = this.createRuntimeHandle();
+      this.runtimeCreation = this.createRuntimeHandle().catch((error: Error): bigint => {
+        if (this.runtimeHandle === BigInt(0)) this.runtimeCreation = null;
+        throw error;
+      });
     }
     return this.runtimeCreation;
   }
@@ -642,21 +662,31 @@ export class OperitRuntimeChannel {
     }
     await this.stageOhosVrootAssets();
     if (this.destroyed) throw new Error('Runtime channel was destroyed during asset staging');
-    const handle = await nativeBridge.create(
-      this.runtimeRoot,
-      this.workspaceRoot,
-      i18n.System.getSystemLocale(),
-      deviceInfo.productModel,
-      this.context.abilityInfo.bundleName,
-      this.context.resourceManager
-    );
-    if (this.destroyed) {
-      nativeBridge.destroy(handle);
-      throw new Error('Runtime channel was destroyed during creation');
+    try {
+      await this.installHostEventMonitoring();
+      if (this.destroyed) throw new Error('Runtime channel was destroyed during event registration');
+      const roots: StoragePaths = { runtimeRoot: this.runtimeRoot, workspaceRoot: this.workspaceRoot };
+      this.assertNativeStorageRoots(roots);
+      OperitRuntimeChannel.nativeRuntimeRoots = roots;
+      const handle = await nativeBridge.create(
+        this.runtimeRoot,
+        this.workspaceRoot,
+        i18n.System.getSystemLocale(),
+        deviceInfo.productModel,
+        this.context.abilityInfo.bundleName,
+        this.context.resourceManager
+      );
+      if (this.destroyed) {
+        nativeBridge.destroy(handle);
+        throw new Error('Runtime channel was destroyed during creation');
+      }
+      this.runtimeHandle = handle;
+      this.refreshOhosNetwork(this.hostEventGeneration);
+      return handle;
+    } catch (error) {
+      this.releaseHostEventMonitoring();
+      throw error;
     }
-    this.runtimeHandle = handle;
-    this.installHostEventMonitoring();
-    return handle;
   }
 
   /// Stages runtime assets only when the packaged checksum changes.
@@ -718,21 +748,82 @@ export class OperitRuntimeChannel {
   }
 
   /// Installs OpenHarmony common-event, network, battery, and Bluetooth producers once.
-  private installHostEventMonitoring(): void {
+  private async installHostEventMonitoring(): Promise<void> {
     if (this.hostEventMonitoringInstalled) {
       return;
     }
     this.hostEventMonitoringInstalled = true;
-    this.installCommonEventSubscriber();
-    this.installNetworkMonitoring();
-    bluetoothManager.on('stateChange', this.bluetoothStateCallback);
-    bluetoothManager.on('bluetoothDeviceFind', this.bluetoothDeviceFindCallback);
-    bluetoothManager.on('bondStateChange', this.bluetoothBondStateCallback);
+    this.hostEventGeneration++;
+    const generation = this.hostEventGeneration;
+    if (canIUse('SystemCapability.Communication.Bluetooth.Core')) {
+      bluetoothAccess.on('stateChange', this.bluetoothStateCallback);
+      this.hostEventReleases.push((): void => bluetoothAccess.off('stateChange', this.bluetoothStateCallback));
+      const permissions = this.bluetoothPermissions();
+      const atManager = abilityAccessCtrl.createAtManager();
+      const onPermissionChange = (): void => {
+        if (!this.hostEventMonitoringInstalled) return;
+        try { this.syncBluetoothMonitoring(); } catch (error) {
+          console.error(`OpenHarmony Bluetooth permission change failed: ${error}`);
+        }
+      };
+      atManager.on('selfPermissionStateChange', permissions, onPermissionChange);
+      this.hostEventReleases.push((): void => atManager.off('selfPermissionStateChange', permissions, onPermissionChange));
+      this.hostEventReleases.push((): void => this.releaseBluetoothMonitoring());
+      this.installBluetoothMonitoring();
+    }
     this.audioRoutingManager.on(
       'deviceChange',
       audio.DeviceFlag.OUTPUT_DEVICES_FLAG,
       this.audioDeviceChangeCallback
     );
+    this.hostEventReleases.push((): void => this.audioRoutingManager.off('deviceChange', this.audioDeviceChangeCallback));
+    const cancelled = new Promise<void>((_resolve, reject): void => {
+      this.hostEventReleases.push((): void => reject(new Error('Runtime event registration was cancelled')));
+    });
+    await Promise.race([Promise.all([this.installCommonEventSubscriber(), this.installNetworkMonitoring()]), cancelled]);
+    if (generation !== this.hostEventGeneration) throw new Error('Runtime event registration was cancelled');
+  }
+
+  /// Registers Bluetooth producers only after the user grants their required permission.
+  private installBluetoothMonitoring(): void {
+    if (!canIUse('SystemCapability.Communication.Bluetooth.Core') ||
+      !this.hostEventMonitoringInstalled || this.bluetoothMonitoringInstalled ||
+      !this.hasAllPermissions(this.bluetoothPermissions())) return;
+    this.releaseBluetoothMonitoring();
+    if (this.bluetoothEventReleases.length !== 0) throw new Error('Unable to release previous Bluetooth listeners');
+    try {
+      bluetoothManager.on('bluetoothDeviceFind', this.bluetoothDeviceFindCallback);
+      this.bluetoothEventReleases.push((): void => bluetoothManager.off('bluetoothDeviceFind', this.bluetoothDeviceFindCallback));
+      bluetoothManager.on('bondStateChange', this.bluetoothBondStateCallback);
+      this.bluetoothEventReleases.push((): void => bluetoothManager.off('bondStateChange', this.bluetoothBondStateCallback));
+      this.bluetoothMonitoringInstalled = true;
+    } catch (error) {
+      this.releaseBluetoothMonitoring();
+      throw error;
+    }
+  }
+
+  /// Reconciles live Bluetooth listeners after a user changes permission in system settings.
+  private syncBluetoothMonitoring(): void {
+    if (!this.hostEventMonitoringInstalled) return;
+    if (this.hasAllPermissions(this.bluetoothPermissions())) {
+      this.installBluetoothMonitoring();
+    } else if (this.bluetoothMonitoringInstalled) {
+      this.releaseBluetoothMonitoring();
+    }
+  }
+
+  /// Releases listeners and retains failed removals until their permission is restored.
+  private releaseBluetoothMonitoring(): void {
+    this.bluetoothMonitoringInstalled = false;
+    const releases = this.bluetoothEventReleases;
+    this.bluetoothEventReleases = [];
+    for (const release of releases) {
+      try { release(); } catch (error) {
+        this.bluetoothEventReleases.push(release);
+        console.error(`OpenHarmony Bluetooth listener release failed: ${error}`);
+      }
+    }
   }
 
   /// Releases every OpenHarmony host event subscription owned by this runtime.
@@ -741,26 +832,20 @@ export class OperitRuntimeChannel {
       return;
     }
     this.hostEventMonitoringInstalled = false;
-    if (this.commonEventSubscriber !== null) {
-      commonEventManager.unsubscribe(this.commonEventSubscriber);
-      this.commonEventSubscriber = null;
+    this.hostEventGeneration++;
+    while (this.hostEventReleases.length > 0) {
+      const release = this.hostEventReleases.pop();
+      try {
+        release?.();
+      } catch (error) {
+        console.error(`OpenHarmony event monitor release failed: ${error}`);
+      }
     }
-    if (this.networkConnection !== null) {
-      this.networkConnection.unregister((error: Object): void => {
-        if (error) {
-          console.error(`OpenHarmony network monitor unregister failed: ${error}`);
-        }
-      });
-      this.networkConnection = null;
-    }
-    bluetoothManager.off('stateChange', this.bluetoothStateCallback);
-    bluetoothManager.off('bluetoothDeviceFind', this.bluetoothDeviceFindCallback);
-    bluetoothManager.off('bondStateChange', this.bluetoothBondStateCallback);
-    this.audioRoutingManager.off('deviceChange', this.audioDeviceChangeCallback);
   }
 
   /// Subscribes to documented OpenHarmony system common events.
-  private installCommonEventSubscriber(): void {
+  private async installCommonEventSubscriber(): Promise<void> {
+    const generation = this.hostEventGeneration;
     const events: Array<string> = [
       commonEventManager.Support.COMMON_EVENT_BOOT_COMPLETED,
       commonEventManager.Support.COMMON_EVENT_POWER_CONNECTED,
@@ -784,17 +869,19 @@ export class OperitRuntimeChannel {
       commonEventManager.Support.COMMON_EVENT_BLUETOOTH_REMOTEDEVICE_ACL_CONNECTED,
       commonEventManager.Support.COMMON_EVENT_BLUETOOTH_REMOTEDEVICE_ACL_DISCONNECTED
     ];
-    commonEventManager.createSubscriber({ 'events': events }).then((subscriber): void => {
-      this.commonEventSubscriber = subscriber;
-      commonEventManager.subscribe(subscriber, (error, data): void => {
-        if (error) {
-          console.error(`OpenHarmony common event subscription failed: ${error}`);
-          return;
-        }
-        this.handleCommonEvent(data);
+    const subscriber = await commonEventManager.createSubscriber({ 'events': events });
+    if (generation !== this.hostEventGeneration) return;
+    commonEventManager.subscribe(subscriber, (error, data): void => {
+      if (error) {
+        console.error(`OpenHarmony common event subscription failed: ${error}`);
+        return;
+      }
+      if (generation === this.hostEventGeneration) this.handleCommonEvent(data);
+    });
+    this.hostEventReleases.push((): void => {
+      commonEventManager.unsubscribe(subscriber, (error: Object): void => {
+        if (error) console.error(`OpenHarmony common event unsubscribe failed: ${error}`);
       });
-    }).catch((error: Object): void => {
-      console.error(`OpenHarmony common event subscriber creation failed: ${error}`);
     });
   }
 
@@ -960,12 +1047,17 @@ export class OperitRuntimeChannel {
   }
 
   /// Installs OpenHarmony's default-network capability observer.
-  private installNetworkMonitoring(): void {
+  private async installNetworkMonitoring(): Promise<void> {
+    const generation = this.hostEventGeneration;
     const monitor = connection.createNetConnection();
     monitor.on('netCapabilitiesChange', (event): void => {
-      this.emitOhosNetwork(event.netHandle, event.netCap);
+      if (generation === this.hostEventGeneration) {
+        this.emitOhosNetwork(event.netHandle, event.netCap, generation, ++this.hostNetworkRevision);
+      }
     });
     monitor.on('netLost', (): void => {
+      if (generation !== this.hostEventGeneration) return;
+      this.hostNetworkRevision++;
       this.emitHostEvent('system.network.changed', {
         'connected': false,
         'networkType': 'none',
@@ -974,6 +1066,8 @@ export class OperitRuntimeChannel {
       });
     });
     monitor.on('netUnavailable', (): void => {
+      if (generation !== this.hostEventGeneration) return;
+      this.hostNetworkRevision++;
       this.emitHostEvent('system.network.changed', {
         'connected': false,
         'networkType': 'none',
@@ -981,20 +1075,58 @@ export class OperitRuntimeChannel {
         'interfaceName': null
       });
     });
-    monitor.register((error: Object): void => {
-      if (error) {
-        console.error(`OpenHarmony network monitor registration failed: ${error}`);
-      }
-    });
     monitor.on('netConnectionPropertiesChange', (event: connection.NetConnectionPropertyInfo): void => {
-      this.writeGuestResolver(event.connectionProperties);
+      if (generation === this.hostEventGeneration) this.writeGuestResolver(event.connectionProperties);
     });
-    this.networkConnection = monitor;
-    connection.getDefaultNet().then((handle: connection.NetHandle): Promise<connection.ConnectionProperties> => {
-      return connection.getConnectionProperties(handle);
-    }).then((properties: connection.ConnectionProperties): void => {
-      this.writeGuestResolver(properties);
-    }).catch((error: Object): void => { console.error(`OpenHarmony DNS query failed: ${error}`); });
+    return new Promise<void>((resolve, reject): void => {
+      let cancelled = false;
+      let failed = false;
+      this.hostEventReleases.push((): void => {
+        cancelled = true;
+        if (!failed) this.unregisterHostNetwork(monitor);
+      });
+      monitor.register((error: Object): void => {
+        if (error) {
+          failed = true;
+          reject(error);
+        } else {
+          if (cancelled || generation !== this.hostEventGeneration) this.unregisterHostNetwork(monitor);
+          resolve();
+        }
+      });
+    });
+  }
+
+  /// Refreshes network state after Core exists without overwriting newer events.
+  private async refreshOhosNetwork(generation: number): Promise<void> {
+    const revision = this.hostNetworkRevision;
+    try {
+      const handle = await connection.getDefaultNet();
+      if (generation !== this.hostEventGeneration || revision !== this.hostNetworkRevision) return;
+      if (handle.netId === 0) {
+        this.emitHostEvent('system.network.changed', {
+          'connected': false, 'networkType': 'none', 'metered': null, 'interfaceName': null
+        });
+        return;
+      }
+      const capabilities = await connection.getNetCapabilities(handle);
+      if (generation === this.hostEventGeneration && revision === this.hostNetworkRevision) {
+        this.emitOhosNetwork(handle, capabilities, generation, revision);
+      }
+    } catch (error) {
+      console.error(`OpenHarmony network state query failed: ${error}`);
+    }
+  }
+
+  /// Releases a registered network monitor even when registration finishes after teardown.
+  private unregisterHostNetwork(monitor: connection.NetConnection): void {
+    try {
+      monitor.unregister((error: Object): void => {
+        if (error) console.error(`OpenHarmony network monitor unregister failed: ${error}`);
+      });
+    } catch (error) {
+      console.error(`OpenHarmony network monitor unregister failed: ${error}`);
+    }
   }
 
   /// Publishes the active network DNS servers for Linux guest tools.
@@ -1011,9 +1143,12 @@ export class OperitRuntimeChannel {
   /// Resolves OpenHarmony network metadata and emits the canonical network structure.
   private emitOhosNetwork(
     netHandle: connection.NetHandle,
-    capabilities: connection.NetCapabilities
+    capabilities: connection.NetCapabilities,
+    generation: number,
+    revision: number
   ): void {
     connection.getConnectionProperties(netHandle).then((properties: connection.ConnectionProperties): void => {
+      if (generation !== this.hostEventGeneration || revision !== this.hostNetworkRevision) return;
       this.writeGuestResolver(properties);
       const caps = capabilities.networkCap ?? [];
       const connected = caps.includes(connection.NetCap.NET_CAPABILITY_INTERNET);
@@ -1074,25 +1209,33 @@ export class OperitRuntimeChannel {
 
   /// Reads PixelMap records from the OpenHarmony pasteboard as PNG payloads.
   private async readClipboardImages(): Promise<Array<ClipboardImagePayload>> {
-    const data = await pasteboard.getSystemPasteboard().getData();
     const images = new Array<ClipboardImagePayload>();
+    const clipboard = pasteboard.getSystemPasteboard();
+    if (!clipboard.hasDataType(pasteboard.MIMETYPE_PIXELMAP)) return images;
+    const permissions: Array<Permissions> = ['ohos.permission.READ_PASTEBOARD'];
+    if (!this.hasAllPermissions(permissions)) {
+      const status = await abilityAccessCtrl.createAtManager().requestPermissionsFromUser(this.context, permissions);
+      if (status.authResults[0] !== abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED) {
+        throw new Error('Pasteboard access was not authorized');
+      }
+    }
+    const data = await clipboard.getData();
     const recordCount = data.getRecordCount();
     for (let index = 0; index < recordCount; index += 1) {
       const record = data.getRecord(index);
-      if (record.mimeType !== pasteboard.MIMETYPE_PIXELMAP) {
+      if (record.getValidTypes([pasteboard.MIMETYPE_PIXELMAP]).length === 0) {
         continue;
       }
       images.push({
         mimeType: 'image/png',
-        bytes: await this.packPasteboardPixelMap(record)
+        bytes: await this.packPasteboardPixelMap(await record.getData(pasteboard.MIMETYPE_PIXELMAP) as image.PixelMap)
       });
     }
     return images;
   }
 
   /// Packs one OpenHarmony pasteboard PixelMap record into PNG bytes.
-  private async packPasteboardPixelMap(record: pasteboard.PasteDataRecord): Promise<ArrayBuffer> {
-    const pixelMap = record.pixelMap;
+  private async packPasteboardPixelMap(pixelMap: image.PixelMap): Promise<ArrayBuffer> {
     const packer = image.createImagePacker();
     try {
       return await packer.packing(pixelMap, {
@@ -1114,20 +1257,26 @@ export class OperitRuntimeChannel {
     const mainWindow = await this.windowStage.getMainWindow();
     const pixelMap = await mainWindow.snapshot();
     const packer = image.createImagePacker();
-    const png = await packer.packing(pixelMap, {
-      format: 'image/png',
-      quality: 100,
-      bufferSize: 20 * 1024 * 1024
-    });
-    await packer.release();
-    await pixelMap.release();
-    const path = `${this.context.filesDir}/screenshot_${Date.now()}.png`;
-    const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY);
-    fs.writeSync(file.fd, png);
-    fs.closeSync(file);
-    return {
-      path: path
-    };
+    try {
+      const png = await packer.packing(pixelMap, {
+        format: 'image/png',
+        quality: 100,
+        bufferSize: 20 * 1024 * 1024
+      });
+      const path = `${this.context.filesDir}/screenshot_${Date.now()}.png`;
+      const file = await fs.open(path, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY);
+      try {
+        let offset = 0;
+        while (offset < png.byteLength) {
+          const written = await fs.write(file.fd, png.slice(offset));
+          if (written <= 0) throw new Error('Incomplete screenshot write');
+          offset += written;
+        }
+      } finally { await fs.close(file); }
+      return { path: path };
+    } finally {
+      try { await packer.release(); } finally { await pixelMap.release(); }
+    }
   }
 
   /// Handles one generic OpenHarmony system operation command.
@@ -1335,8 +1484,11 @@ export class OperitRuntimeChannel {
   /// Starts one OpenHarmony application by bundle name.
   private async systemStartApp(params: JsonPayload): Promise<JsonPayload> {
     const packageName = this.objectString(params, 'packageName');
-    const want = await bundle.getLaunchWantForBundle(packageName);
-    await this.context.startAbility(want);
+    await this.context.startAbility({
+      bundleName: packageName,
+      action: 'ohos.want.action.home',
+      entities: ['entity.system.home']
+    } as Want);
     return {
       operationType: 'start_app',
       packageName: packageName,
@@ -1392,12 +1544,13 @@ export class OperitRuntimeChannel {
   /// Reads the current OpenHarmony device location.
   private async systemGetDeviceLocation(params: JsonPayload): Promise<JsonPayload> {
     const timeout = this.objectNumber(params, 'timeout');
+    if (timeout <= 0) throw new Error('Location timeout must be greater than zero seconds');
     const highAccuracy = this.objectBool(params, 'highAccuracy');
     const includeAddress = this.objectBool(params, 'includeAddress');
     const location = await geoLocationManager.getCurrentLocation({
       priority: highAccuracy ? geoLocationManager.LocationRequestPriority.ACCURACY : geoLocationManager.LocationRequestPriority.LOW_POWER,
       scenario: highAccuracy ? geoLocationManager.LocationRequestScenario.NAVIGATION : geoLocationManager.LocationRequestScenario.DAILY_LIFE_SERVICE,
-      timeoutMs: timeout
+      timeoutMs: timeout * 1000
     });
     let address = '';
     let city = '';
@@ -1771,9 +1924,12 @@ export class OperitRuntimeChannel {
   /// Returns the current OpenHarmony onboarding permission statuses.
   private hostOnboardingPermissionSnapshot(call: MethodCall): OnboardingSnapshot {
     this.requireOhosOnboardingHost(call);
+    this.syncBluetoothMonitoring();
     return {
       'ohos.location': this.onboardingRequirement('ohos.location', this.hasAllPermissions(this.locationPermissions())),
-      'ohos.bluetooth': this.onboardingRequirement('ohos.bluetooth', this.hasAllPermissions(this.bluetoothPermissions()))
+      'ohos.bluetooth': canIUse('SystemCapability.Communication.Bluetooth.Core')
+        ? this.onboardingRequirement('ohos.bluetooth', this.hasAllPermissions(this.bluetoothPermissions()))
+        : { id: 'ohos.bluetooth', status: 'Unavailable' }
     };
   }
 
@@ -1784,6 +1940,7 @@ export class OperitRuntimeChannel {
     const permissions = this.onboardingRequirementPermissions(requirementId);
     const atManager = abilityAccessCtrl.createAtManager();
     await atManager.requestPermissionsFromUser(this.context, permissions);
+    this.installBluetoothMonitoring();
   }
 
   /// Validates that the onboarding call targets the OpenHarmony host.
@@ -1844,7 +2001,11 @@ export class OperitRuntimeChannel {
     let value: Object;
     switch (command) {
       case 'request_permission':
-        value = 'ohos_bluetooth_permissions_declared';
+        if (!canIUse('SystemCapability.Communication.Bluetooth.Core')) throw new Error('Bluetooth is unavailable on this device');
+        await abilityAccessCtrl.createAtManager().requestPermissionsFromUser(this.context, this.bluetoothPermissions());
+        if (!this.hasAllPermissions(this.bluetoothPermissions())) throw new Error('Bluetooth access was not authorized');
+        this.installBluetoothMonitoring();
+        value = 'ohos_bluetooth_permission_granted';
         break;
       case 'state':
         value = this.bluetoothState();

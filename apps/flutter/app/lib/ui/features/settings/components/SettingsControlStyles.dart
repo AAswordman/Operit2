@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../l10n/generated/app_localizations.dart';
 
@@ -12,7 +13,7 @@ abstract final class SettingsControlStyles {
   static TextStyle sectionTitleTextStyle(BuildContext context) {
     return Theme.of(
       context,
-    ).textTheme.titleMedium!.copyWith(fontWeight: FontWeight.w700);
+    ).textTheme.titleMedium!.copyWith(fontWeight: OperitFontWeight.bold);
   }
 
   static ButtonStyle sectionTextButton() {
@@ -46,7 +47,7 @@ abstract final class SettingsControlStyles {
   static TextStyle activeTextStyle(BuildContext context) {
     return Theme.of(
       context,
-    ).textTheme.labelSmall!.copyWith(fontWeight: FontWeight.w700);
+    ).textTheme.labelSmall!.copyWith(fontWeight: OperitFontWeight.bold);
   }
 
   static ButtonStyle entityIconButton() {
@@ -104,7 +105,7 @@ class SettingsActivePill extends StatelessWidget {
               label,
               style: SettingsControlStyles.activeTextStyle(context).copyWith(
                 color: colorScheme.onSurface,
-                fontWeight: FontWeight.w600,
+                fontWeight: OperitFontWeight.bold,
                 fontSize: 11,
               ),
               maxLines: 1,
@@ -155,7 +156,7 @@ class SettingsSetActiveButton extends StatelessWidget {
           overflow: TextOverflow.ellipsis,
           style: SettingsControlStyles.activeTextStyle(
             context,
-          ).copyWith(fontWeight: FontWeight.w500, fontSize: 11),
+          ).copyWith(fontWeight: OperitFontWeight.medium, fontSize: 11),
         ),
       ),
     );
@@ -273,7 +274,7 @@ class SettingsSectionAddButton extends StatelessWidget {
                   style: Theme.of(context).textTheme.labelSmall?.copyWith(
                     color: colorScheme.onSurface,
                     fontSize: 11,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: OperitFontWeight.bold,
                   ),
                 ),
               ],
@@ -303,7 +304,7 @@ class SettingsInfoBadge extends StatelessWidget {
         label,
         style: Theme.of(context).textTheme.labelSmall?.copyWith(
           color: colorScheme.onSurfaceVariant,
-          fontWeight: FontWeight.w600,
+          fontWeight: OperitFontWeight.bold,
         ),
       ),
     );
@@ -352,7 +353,7 @@ class SettingsSwitchRow extends StatelessWidget {
                     title,
                     style: textTheme.bodyMedium?.copyWith(
                       color: colorScheme.onSurface,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: OperitFontWeight.bold,
                     ),
                   ),
                   if (subtitle != null && subtitle!.isNotEmpty) ...<Widget>[
@@ -430,7 +431,7 @@ class SettingsSliderRow extends StatelessWidget {
                   label,
                   style: textTheme.bodyMedium?.copyWith(
                     color: colorScheme.onSurface,
-                    fontWeight: FontWeight.w500,
+                    fontWeight: OperitFontWeight.medium,
                     fontSize: compact ? 13 : 14,
                   ),
                 ),
@@ -529,7 +530,9 @@ class SettingsToggleChip extends StatelessWidget {
                             ? colorScheme.onSurface
                             : colorScheme.onPrimaryContainer)
                       : colorScheme.onSurfaceVariant,
-                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  fontWeight: selected
+                      ? OperitFontWeight.bold
+                      : OperitFontWeight.medium,
                   fontSize: 12,
                 ),
               ),
@@ -588,7 +591,7 @@ class SettingsSegmentedSelector<T> extends StatelessWidget {
           width: 0.8,
         ),
         textStyle: Theme.of(context).textTheme.labelSmall?.copyWith(
-          fontWeight: FontWeight.w600,
+          fontWeight: OperitFontWeight.bold,
           fontSize: 12.5,
         ),
       ),

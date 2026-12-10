@@ -54,7 +54,7 @@ extension _DesktopWorkspaceContent on _DrawerContentState {
                   style: Theme.of(context).textTheme.labelLarge?.copyWith(
                     color: appearance.titleColor,
                     fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: OperitFontWeight.medium,
                   ),
                 ),
               ),

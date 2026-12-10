@@ -2,6 +2,7 @@
 #include <node_api.h>
 #include <rawfile/raw_file_manager.h>
 
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <exception>
@@ -297,6 +298,33 @@ napi_value ConnectCoreFfi(napi_env env, napi_callback_info info) {
 
 enum class OwnerOperation { CreateRuntime, DataRescue, RenderPdf };
 
+/// Admits only one immutable pair of roots for the lifetime of the native process.
+class RuntimeRootsDomain {
+ public:
+  /// Atomically publishes the first roots and accepts subsequent identical roots.
+  bool Admit(const std::string& runtime, const std::string& workspace) {
+    const Roots* existing = roots_.load(std::memory_order_acquire);
+    if (existing == nullptr) {
+      auto candidate = std::make_unique<Roots>(Roots{runtime, workspace});
+      const Roots* value = candidate.get();
+      if (roots_.compare_exchange_strong(existing, value, std::memory_order_acq_rel,
+                                         std::memory_order_acquire)) {
+        // Readers retain this immutable value until process exit.
+        candidate.release();
+        return true;
+      }
+    }
+    return existing->runtime == runtime && existing->workspace == workspace;
+  }
+
+ private:
+  struct Roots { std::string runtime; std::string workspace; };
+  static_assert(std::atomic<const Roots*>::is_always_lock_free, "Root publication must be lock-free");
+  std::atomic<const Roots*> roots_{nullptr};
+};
+
+RuntimeRootsDomain g_runtime_roots;
+
 /// Owns blocking platform work and a retained runtime reference until completion.
 struct OwnerWork {
   napi_async_work work = nullptr;
@@ -324,6 +352,10 @@ void ExecuteOwnerWork(napi_env, void* data) {
   try {
     switch (work->operation) {
       case OwnerOperation::CreateRuntime:
+        if (!g_runtime_roots.Admit(work->root, work->workspace_root)) {
+          work->error = "Runtime and workspace roots cannot change after native creation starts; restart the application to select different roots";
+          break;
+        }
         work->handle = g_bridge_library.Create(work->root, work->workspace_root,
                                                work->system_language_code, work->device_model,
                                                work->bundle_name, work->resources.release());

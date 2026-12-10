@@ -5,29 +5,29 @@
 // Copyright 2013 The Flutter Authors.
 
 import fs from '@ohos.file.fs';
+import fileUri from '@ohos.file.fileuri';
 import picker from '@ohos.file.picker';
 import Log from '@ohos/flutter_ohos/src/main/ets/util/Log';
-import { Result, FileTypes, FileResponse, FileSelectorApiCodec, wrapError } from './GeneratedFileSelectorApi'
+import { Result, FileTypes, FileResponse, FileSelectorApiCodec } from './GeneratedFileSelectorApi'
 import { BinaryMessenger } from '@ohos/flutter_ohos/src/main/ets/plugin/common/BinaryMessenger';
 import MessageCodec from '@ohos/flutter_ohos/src/main/ets/plugin/common/MessageCodec';
 import BasicMessageChannel, { Reply } from '@ohos/flutter_ohos/src/main/ets/plugin/common/BasicMessageChannel';
 import MethodChannel, { MethodResult } from '@ohos/flutter_ohos/src/main/ets/plugin/common/MethodChannel';
 import MethodCall from '@ohos/flutter_ohos/src/main/ets/plugin/common/MethodCall';
 import { AbilityPluginBinding } from '@ohos/flutter_ohos/src/main/ets/embedding/engine/plugins/ability/AbilityPluginBinding';
-import common from '@ohos.app.ability.common';
-import { photoPickerSelect, documentPickerSelect, filePicker } from './FIleSelectorUtil'
+import { BusinessError } from '@kit.BasicServicesKit';
+import { filePicker } from './FIleSelectorUtil'
+import { pickSandboxDirectory } from './OhosDirectoryPicker';
 
 const TAG = "FileSelectorApiImpl";
-const DOCUMENT = "Document";
-const TEXT_MIME_TYPE = "text/*";
 const MIME_TYPE = "*/*";
-const PICTURE = "Picture";
-const TEXT = "Text";
 export class FileSelectorApiImpl {
 
   binding: AbilityPluginBinding;
   private saveChannel: MethodChannel | null = null;
   private inputChannel: MethodChannel | null = null;
+  private directoryChannel: BasicMessageChannel<ESObject> | null = null;
+  private cancelDirectory: (() => void) | null = null;
   private inputs: Map<string, DocumentInput> = new Map<string, DocumentInput>();
   private nextInputId: number = 0;
   private inputOperations: Promise<void> = Promise.resolve();
@@ -37,211 +37,76 @@ export class FileSelectorApiImpl {
     this.binding = binding;
   }
 
-  openFileWithExtensions(initialDirectory: string, allowedTypes: FileTypes, result: Result<FileResponse | null>): void {
-    Log.d(TAG, 'openFile types:' + allowedTypes.extensions + ' dir:' + initialDirectory)
-    filePicker(initialDirectory, allowedTypes, 1).then(async (filePickerResult: ESObject) => {
-      if (filePickerResult != undefined) {
-        let fileUris = filePickerResult as Array<string>;
-        if (fileUris.length == 0) {
-          result.success(null);
-          return;
-        }
-        let uri: string = fileUris[0];
-        Log.i(TAG,'documentPickerSelect select file successfully, documentPicker uri: ' + uri);
-        FileSelectorApiImpl.toFileResponse(uri, MIME_TYPE, uri.substring(uri.lastIndexOf("/") + 1))
-          .then((file) => {
-            result.success(file);
-          }).catch((err: ESObject) => {
-          Log.e(TAG, 'documentPickerSelect select file failed with err: ' + err);
-          result.error(err);
-        });
-      } else {
-        Log.e(TAG, 'documentPickerSelect select file failed with errCode: ' + filePickerResult);
-        result.error(new Error("Failed to select file with errCode: " + filePickerResult))
-      }
-    });
+  /// Selects one file while preserving cancellation and native failure separately.
+  async openFileWithExtensions(initialDirectory: string | null, allowedTypes: FileTypes,
+    result: Result<FileResponse | null>): Promise<void> {
+    try {
+      const files = await filePicker(this.binding.getAbility().context, initialDirectory, allowedTypes, 1);
+      result.success(files.length == 0 ? null : await FileSelectorApiImpl.toFileResponse(files[0], MIME_TYPE));
+    } catch (error) {
+      result.error(error as Error);
+    }
   }
 
-  openFilesWithExtensions(initialDirectory: string, allowedTypes: FileTypes, result: Result<Array<FileResponse>>): void {
-    Log.d(TAG, 'openFiles types:' + allowedTypes.extensions + ' dir:' + initialDirectory)
-    filePicker(initialDirectory, allowedTypes).then((filePickerResult: ESObject) => {
-      if (filePickerResult != undefined) {
-        Log.i(TAG,'documentPickerSelect select files successfully, documentPicker uris: ' + filePickerResult);
-        FileSelectorApiImpl.toFileListResponse(filePickerResult, MIME_TYPE)
-          .then((file) => {
-            result.success(file);
-          }).catch((err: ESObject) => {
-          Log.e(TAG, 'documentPickerSelect select files failed with err: ' + err);
-          result.error(err);
-        });
-      } else {
-        Log.e(TAG, 'documentPickerSelect select files failed with errCode: ' + filePickerResult);
-        result.error(new Error("Failed to select files with errCode: " + filePickerResult))
-      }
-    });
+  /// Selects files and returns an empty list when the user cancels.
+  async openFilesWithExtensions(initialDirectory: string | null, allowedTypes: FileTypes,
+    result: Result<Array<FileResponse>>): Promise<void> {
+    try {
+      const files = await filePicker(this.binding.getAbility().context, initialDirectory, allowedTypes);
+      result.success(await FileSelectorApiImpl.toFileListResponse(files, MIME_TYPE));
+    } catch (error) {
+      result.error(error as Error);
+    }
   }
 
   /// Opens the system save dialog and returns the selected writable document URI.
   async getSavePath(
-    initialDirectory: string,
-    suggestedName: string,
+    initialDirectory: string | null,
+    suggestedName: string | null,
     allowedTypes: FileTypes,
     result: Result<ESObject>,
   ): Promise<void> {
-    const options = new picker.DocumentSaveOptions();
-    options.defaultFilePathUri = initialDirectory;
-    options.newFileNames = suggestedName == null ? [] : [suggestedName];
-    options.fileSuffixChoices = allowedTypes
-      .getExtensions()
-      .map((extension: string): string => `.${extension}`);
     try {
-      const pickerResult = await new picker.DocumentViewPicker().save(options);
+      const options = new picker.DocumentSaveOptions();
+      if (initialDirectory != null) options.defaultFilePathUri = initialDirectory;
+      if (suggestedName != null) options.newFileNames = [suggestedName];
+      if (allowedTypes.getExtensions().length > 0) {
+        options.fileSuffixChoices = allowedTypes.getExtensions().map((extension: string): string => `.${extension}`);
+      }
+      const pickerResult = await new picker.DocumentViewPicker(this.binding.getAbility().context).save(options);
       result.success(pickerResult.length == 0 ? null : pickerResult[0]);
     } catch (error) {
       result.error(error as Error);
     }
   }
 
-  openFile(initialDirectory: string, allowedTypes: FileTypes, result: Result<FileResponse | null>): void {
-    if (allowedTypes.getMimeTypes().length == 0) {
-      allowedTypes.setMimeTypes(tryConvertExtensionsToMimetypes(allowedTypes.getExtensions()));
+  /// Opens the sandbox directory browser and reports the real writable POSIX path.
+  getDirectoryPath(initialDirectory: string | null, result: Result<string | null>): void {
+    if (this.cancelDirectory !== null) {
+      result.error(new Error('A directory picker is already open'));
+      return;
     }
-    Log.d(TAG, 'openFile types:' + allowedTypes.mimeTypes + ' dir:' + initialDirectory)
-    for (let type of allowedTypes.getMimeTypes()) {
-      Log.d(TAG, 'openFile type:' + type)
-      switch (type) {
-        case picker.PhotoViewMIMETypes.IMAGE_TYPE:
-        case picker.PhotoViewMIMETypes.VIDEO_TYPE:
-        case picker.PhotoViewMIMETypes.IMAGE_VIDEO_TYPE:
-          try {
-            let PhotoSelectOptions = new picker.PhotoSelectOptions();
-            PhotoSelectOptions.MIMEType = type;
-            PhotoSelectOptions.maxSelectNumber = 1;
-            photoPickerSelect(PhotoSelectOptions, this.getContext()).then((PhotoSelectResult: picker.PhotoSelectResult) => {
-              console.info('PhotoViewPicker.select successfully, PhotoSelectResult uri: ' + JSON.stringify(PhotoSelectResult));
-              let res: picker.PhotoSelectResult = PhotoSelectResult;
-              FileSelectorApiImpl.toFileResponse(res.photoUris[0] , type, PICTURE)
-                .then((file) => {
-                  result.success(file);
-              }).catch((err: ESObject) => {
-                  Log.e(TAG, 'PhotoViewPicker.select failed with err: ' + err);
-                  result.error(err);
-              });
-            }).catch((err: ESObject) => {
-              Log.e(TAG, 'PhotoViewPicker.select failed with err: ' + err);
-              result.error(new Error("Failed to read file, err: " + err));
-            });
-          } catch (err) {
-            console.error('PhotoViewPicker failed with err: ' + err);
-            result.error(new Error("Failed to read file: " + initialDirectory));
-          }
-          break;
-        case DOCUMENT:
-          try {
-            let documentSelectOptions = new picker.DocumentSelectOptions();
-            documentSelectOptions.maxSelectNumber = 1;
-            documentPickerSelect(documentSelectOptions, this.getContext()).then((documentPickerResult: ESObject) => {
-              if (Number.isNaN(Number(documentPickerResult))) {
-                let uri: string = documentPickerResult[0];
-                Log.i(TAG,'documentPickerSelect select successfully, documentPicker uri: ' + uri);
-                FileSelectorApiImpl.toFileResponse(uri, TEXT_MIME_TYPE, TEXT)
-                  .then((file) => {
-                    result.success(file);
-                  }).catch((err: ESObject) => {
-                  Log.e(TAG, 'documentPickerSelect select failed with err: ' + err);
-                  result.error(err);
-                });
-              } else {
-                Log.e(TAG, 'documentPickerSelect select failed with errCode: ' + documentPickerResult);
-                result.error(new Error("Failed to select file with errCode: " + documentPickerResult))
-              }
-            });
-          } catch (err) {
-            Log.e(TAG, 'documentPickerSelect select failed with err: ' + err);
-            result.error(new Error("Failed to read file: " + initialDirectory));
-          }
-          break;
-        default :
-          break;
-      }
+    const complete = (path: string | null): void => {
+      this.cancelDirectory = null;
+      result.success(path);
+    };
+    try {
+      this.cancelDirectory = pickSandboxDirectory(this.binding.getAbility().context, initialDirectory, complete,
+        (error: Error): void => {
+          this.cancelDirectory = null;
+          result.error(error);
+        });
+    } catch (error) {
+      this.cancelDirectory = null;
+      result.error(error as Error);
     }
-  }
-
-  getContext(): common.UIAbilityContext {
-    return this.binding.getAbility().context;
-  }
-
-  openFiles(initialDirectory: string, allowedTypes: FileTypes, result: Result<Array<FileResponse>>): void {
-    if (allowedTypes.getMimeTypes().length == 0) {
-      allowedTypes.setMimeTypes(tryConvertExtensionsToMimetypes(allowedTypes.getExtensions()));
-    }
-    for (let type of allowedTypes.getMimeTypes()) {
-      Log.d(TAG, 'openFiles type:' + type)
-      switch (type) {
-        case picker.PhotoViewMIMETypes.IMAGE_TYPE:
-        case picker.PhotoViewMIMETypes.VIDEO_TYPE:
-        case picker.PhotoViewMIMETypes.IMAGE_VIDEO_TYPE:
-          try {
-            let PhotoSelectOptions = new picker.PhotoSelectOptions();
-            PhotoSelectOptions.MIMEType = type;
-            PhotoSelectOptions.maxSelectNumber = 5;
-            photoPickerSelect(PhotoSelectOptions, this.getContext()).then((PhotoSelectResult: picker.PhotoSelectResult) => {
-              Log.i(TAG, 'PhotoViewPicker.select successfully, PhotoSelectResult uri: ' + JSON.stringify(PhotoSelectResult));
-              const res: picker.PhotoSelectResult = PhotoSelectResult; //<picker.PhotoSelectResult>(PhotoSelectResult);
-              FileSelectorApiImpl.toFileListResponse(res.photoUris, type)
-                .then((files) => {
-                  Log.i(TAG, 'PhotoViewPicker.select successfully, uri: ' + JSON.stringify(PhotoSelectResult));
-                  result.success(files);
-                }).catch((err: ESObject) => {
-                  Log.e(TAG, 'PhotoViewPicker.select failed with err: ' + err);
-                  result.error(err);
-              });
-            }).catch((err: ESObject) => {
-              Log.e(TAG, 'PhotoViewPicker.select failed with err: ' + err);
-              result.error(new Error("Failed to read file, err: " + err));
-            });
-          } catch (err) {
-            Log.e(TAG, 'PhotoViewPicker failed with err: ' + err);
-            result.error(new Error("Failed to read file: " + initialDirectory));
-          }
-          break;
-        case DOCUMENT:
-          try {
-            let documentSelectOptions = new picker.DocumentSelectOptions();
-            documentSelectOptions.maxSelectNumber = 5;
-            documentPickerSelect(documentSelectOptions, this.getContext()).then((documentPickerResult: ESObject) => {
-              if (Number.isNaN(Number(documentPickerResult))) {
-                let pickerResult = documentPickerResult as Array<string>;
-                Log.i(TAG,'documentPickerSelect select successfully, documentPicker uris: ' + pickerResult.toString());
-                FileSelectorApiImpl.toFileListResponse(pickerResult, TEXT_MIME_TYPE)
-                  .then((files) => {
-                    result.success(files);
-                  }).catch((err: ESObject) => {
-                  Log.e(TAG, 'documentPickerSelect select failed with err: ' + err);
-                  result.error(err);
-                });
-              } else {
-                Log.e(TAG, 'documentPickerSelect select failed with errCode: ' + documentPickerResult);
-                result.error(new Error("Failed to select file with errCode: " + documentPickerResult))
-              }
-            });
-          } catch (err) {
-            Log.e(TAG, 'documentPickerSelect select failed with err: ' + err);
-            result.error(new Error("Failed to read file: " + initialDirectory));
-          }
-          break;
-        default :
-          break;
-      }
-    }
-  }
-
-  getDirectoryPath(initialDirectory: string, result: Result<string>): void {
-    throw new Error('Method not implemented.')
   }
 
   /// Releases both channels and every input descriptor when registration is detached.
   closeChannels(): void {
+    this.cancelDirectory?.();
+    this.directoryChannel?.setMessageHandler(null);
+    this.directoryChannel = null;
     this.saveChannel?.setMethodCallHandler(null);
     this.saveChannel = null;
     this.detached = true;
@@ -400,13 +265,13 @@ export class FileSelectorApiImpl {
           Log.d(TAG, 'onMessage reply:' + reply)
           const wrapped: Array<ESObject> = new Array<ESObject>();
           const args: Array<ESObject> = msg as Array<ESObject>;
-          const initialDirectoryArg = args[0] as string;
+          const initialDirectoryArg = args[0] as string | null;
           const allowedTypesArg = args[1] as FileTypes;
           const resultCallback: Result<FileResponse | null> = new ResultBuilder((result: FileResponse | null): void => {
             wrapped.push(result);
             reply.reply(wrapped);
           },(error: Error): void => {
-            const wrappedError: Array<ESObject> = wrapError(error);
+            const wrappedError: Array<ESObject> = wrapPickerError(error);
             reply.reply(wrappedError);
           })
           api.openFileWithExtensions(initialDirectoryArg, allowedTypesArg, resultCallback);
@@ -422,13 +287,13 @@ export class FileSelectorApiImpl {
           Log.d(TAG, 'onMessage reply:' + reply)
           const wrapped: Array<ESObject> = new Array<ESObject>();
           const args: Array<ESObject> = msg as Array<ESObject>;
-          const initialDirectoryArg = args[0] as string;
+          const initialDirectoryArg = args[0] as string | null;
           const allowedTypesArg = args[1] as FileTypes;
           const resultCallback: Result<Array<FileResponse>> = new ResultsBuilder((result: Array<FileResponse>): void => {
             wrapped.push(result);
             reply.reply(wrapped);
           },(error: Error): void => {
-            const wrappedError: Array<ESObject> = wrapError(error);
+            const wrappedError: Array<ESObject> = wrapPickerError(error);
             reply.reply(wrappedError);
           })
           api.openFilesWithExtensions(initialDirectoryArg, allowedTypesArg, resultCallback);
@@ -446,8 +311,8 @@ export class FileSelectorApiImpl {
         onMessage(msg: ESObject, reply: Reply<ESObject>): void {
           const wrapped: Array<ESObject> = new Array<ESObject>();
           const args: Array<ESObject> = msg as Array<ESObject>;
-          const initialDirectoryArg = args[0] as string;
-          const suggestedNameArg = args[1] as string;
+          const initialDirectoryArg = args[0] as string | null;
+          const suggestedNameArg = args[1] as string | null;
           const allowedTypesArg = args[2] as FileTypes;
           const resultCallback: Result<ESObject> = new ResultBuilder(
             (result: ESObject): void => {
@@ -455,7 +320,7 @@ export class FileSelectorApiImpl {
               reply.reply(wrapped);
             },
             (error: Error): void => {
-              reply.reply(wrapError(error));
+              reply.reply(wrapPickerError(error));
             },
           );
           api.getSavePath(
@@ -467,13 +332,33 @@ export class FileSelectorApiImpl {
         },
       });
     }
+    {
+      const channel: BasicMessageChannel<ESObject> = new BasicMessageChannel<ESObject>(
+        binaryMessenger, 'dev.flutter.pigeon.FileSelectorApi.getDirectoryPath', FileSelectorApiImpl.getCodec());
+      this.directoryChannel = channel;
+      channel.setMessageHandler({
+        onMessage(msg: ESObject, reply: Reply<ESObject>): void {
+          const args: Array<ESObject> = msg as Array<ESObject>;
+          const callback: Result<string | null> = new ResultBuilder(
+            (path: string | null): void => { reply.reply([path]); },
+            (error: Error): void => { reply.reply(wrapPickerError(error)); }
+          );
+          try {
+            api.getDirectoryPath(args[0] as string | null, callback);
+          } catch (error) {
+            callback.error(error as Error);
+          }
+        }
+      });
+    }
   }
 
-  static async toFileResponse(uri: string, type: string, name: string): Promise<FileResponse> {
+  /// Reads document metadata and the filename provided by the system URI API.
+  static async toFileResponse(uri: string, type: string): Promise<FileResponse> {
     const file = await fs.open(uri, fs.OpenMode.READ_ONLY);
     try {
       const stat = await fs.stat(file.fd);
-      return new FileResponse(uri, type, name, stat.size);
+      return new FileResponse(uri, type, new fileUri.FileUri(uri).name, stat.size);
     } finally {
       await fs.close(file);
     }
@@ -482,8 +367,7 @@ export class FileSelectorApiImpl {
   static async toFileListResponse(uris: string[], type: string): Promise<Array<FileResponse>> {
     const files = new Array<FileResponse>();
     for (const uri of uris) {
-      files.push(await FileSelectorApiImpl.toFileResponse(
-        uri, type, uri.substring(uri.lastIndexOf('/') + 1)));
+      files.push(await FileSelectorApiImpl.toFileResponse(uri, type));
     }
     return files;
   }
@@ -500,31 +384,11 @@ class DocumentInput {
   }
 }
 
-function tryConvertExtensionsToMimetypes(list: Array<string>): Array<string> | null {
-  if (list == undefined || list.length == 0) {
-    Log.w(TAG, 'list is empty')
-    return null;
-  }
-  let mimeTypes = new Array<string>()
-  for (let str of list) {
-    switch (str) {
-      case 'png':
-      case 'jpg':
-      case 'jpeg':
-        if (mimeTypes.indexOf(picker.PhotoViewMIMETypes.IMAGE_TYPE) == -1) {
-          mimeTypes.push(picker.PhotoViewMIMETypes.IMAGE_TYPE)
-        }
-        break;
-      case 'txt':
-      case 'json':
-      default :
-        if (mimeTypes.indexOf(DOCUMENT) == -1) {
-          mimeTypes.push(DOCUMENT);
-        }
-        break;
-    }
-  }
-  return mimeTypes;
+/// Preserves native picker error codes, messages, and stacks in the Pigeon envelope.
+function wrapPickerError(error: Error): Array<ESObject> {
+  const code = (error as BusinessError).code;
+  return [typeof code === 'number' || typeof code === 'string' ? String(code) : error.name,
+    error.message, error.stack ?? null];
 }
 
 class ResultBuilder<T> {

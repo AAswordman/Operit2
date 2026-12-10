@@ -3,6 +3,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../core/update/AppUpdateController.dart';
 import '../../../l10n/generated/app_localizations.dart';
@@ -251,9 +252,9 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
             children: [
               Text(
                 l10n.appUpdateAvailableVersion(release.version),
-                style: Theme.of(
-                  context,
-                ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                  fontWeight: OperitFontWeight.bold,
+                ),
               ),
               const SizedBox(height: 6),
               Text(
@@ -299,7 +300,9 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                     Expanded(
                       child: Text(
                         status,
-                        style: const TextStyle(fontWeight: FontWeight.w600),
+                        style: const TextStyle(
+                          fontWeight: OperitFontWeight.bold,
+                        ),
                       ),
                     ),
                   ],
@@ -505,7 +508,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
           Text(
             l10n.appUpdateAvailable,
             style: theme.textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.w700,
+              fontWeight: OperitFontWeight.bold,
             ),
           ),
           const SizedBox(height: 8),
@@ -552,7 +555,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
             Text(
               l10n.appUpdateReleaseNotes,
               style: theme.textTheme.labelLarge?.copyWith(
-                fontWeight: FontWeight.w600,
+                fontWeight: OperitFontWeight.bold,
               ),
             ),
             const SizedBox(height: 10),
@@ -798,7 +801,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
         Text(
           version,
           style: theme.textTheme.titleMedium?.copyWith(
-            fontWeight: FontWeight.w700,
+            fontWeight: OperitFontWeight.bold,
             color: latest ? theme.colorScheme.primary : null,
           ),
         ),

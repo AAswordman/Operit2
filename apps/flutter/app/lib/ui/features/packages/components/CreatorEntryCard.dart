@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../../../l10n/generated/app_localizations.dart';
@@ -229,7 +230,9 @@ class _FlowStep extends StatelessWidget {
               softWrap: false,
               style: theme.textTheme.labelSmall?.copyWith(
                 color: color,
-                fontWeight: reached ? FontWeight.w700 : FontWeight.w500,
+                fontWeight: reached
+                    ? OperitFontWeight.bold
+                    : OperitFontWeight.medium,
               ),
             ),
           ],
@@ -431,7 +434,7 @@ class _CreatorEntryCardState extends State<CreatorEntryCard> {
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w700,
+                          fontWeight: OperitFontWeight.bold,
                         ),
                       ),
                       const SizedBox(height: 2),

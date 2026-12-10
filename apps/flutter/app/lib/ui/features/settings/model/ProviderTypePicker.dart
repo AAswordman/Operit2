@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
@@ -214,7 +215,7 @@ class _ProviderPickerState extends State<ProviderPicker> {
                               style: Theme.of(context).textTheme.labelLarge
                                   ?.copyWith(
                                     color: colorScheme.onSurfaceVariant,
-                                    fontWeight: FontWeight.w700,
+                                    fontWeight: OperitFontWeight.bold,
                                   ),
                             ),
                           ),

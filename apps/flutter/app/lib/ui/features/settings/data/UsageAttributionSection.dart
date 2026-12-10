@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core;
 import '../../../../l10n/generated/app_localizations.dart';
@@ -103,12 +104,13 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
     );
   }
 
-  String _tabLabel(AppLocalizations l10n, UsageAttributionTab tab) => switch (tab) {
-    UsageAttributionTab.models => l10n.settingsUsageAttrModels,
-    UsageAttributionTab.sources => l10n.settingsUsageAttrSources,
-    UsageAttributionTab.devices => l10n.settingsUsageAttrDevices,
-    UsageAttributionTab.logs => l10n.settingsUsageAttrLogs,
-  };
+  String _tabLabel(AppLocalizations l10n, UsageAttributionTab tab) =>
+      switch (tab) {
+        UsageAttributionTab.models => l10n.settingsUsageAttrModels,
+        UsageAttributionTab.sources => l10n.settingsUsageAttrSources,
+        UsageAttributionTab.devices => l10n.settingsUsageAttrDevices,
+        UsageAttributionTab.logs => l10n.settingsUsageAttrLogs,
+      };
 
   Widget _buildModelsView(
     BuildContext context,
@@ -118,11 +120,15 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
     final groups = _groupRecords(
       widget.records,
       keyOf: (r) => '${r.provider}:${r.modelName}',
-      titleOf: (r) => '${r.provider.isEmpty ? l10n.settingsDataDetailedStatsUnlabeledProvider : r.provider} · ${r.modelName.isEmpty ? l10n.settingsDataDetailedStatsUnlabeledModel : formatModelDisplayName(r.modelName)}',
+      titleOf: (r) =>
+          '${r.provider.isEmpty ? l10n.settingsDataDetailedStatsUnlabeledProvider : r.provider} · ${r.modelName.isEmpty ? l10n.settingsDataDetailedStatsUnlabeledModel : formatModelDisplayName(r.modelName)}',
       providerOf: (r) => r.provider,
     );
     if (groups.isEmpty) {
-      return _emptyPlaceholder(context, l10n.settingsDataDetailedStatsNoDataInRange);
+      return _emptyPlaceholder(
+        context,
+        l10n.settingsDataDetailedStatsNoDataInRange,
+      );
     }
     final grandTokens = groups.fold<int>(0, (sum, g) => sum + g.totalTokens);
     return LayoutBuilder(
@@ -171,9 +177,15 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
       providerOf: (r) => r.provider,
     );
     if (functionGroups.isEmpty) {
-      return _emptyPlaceholder(context, l10n.settingsDataDetailedStatsNoDataInRange);
+      return _emptyPlaceholder(
+        context,
+        l10n.settingsDataDetailedStatsNoDataInRange,
+      );
     }
-    final grandTokens = functionGroups.fold<int>(0, (s, g) => s + g.totalTokens);
+    final grandTokens = functionGroups.fold<int>(
+      0,
+      (s, g) => s + g.totalTokens,
+    );
     return LayoutBuilder(
       builder: (context, constraints) {
         final compact = constraints.maxWidth < 660;
@@ -182,7 +194,9 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
           children: [
             Text(
               l10n.settingsDataDetailedStatsFunctionModels,
-              style: text.labelLarge?.copyWith(fontWeight: FontWeight.w700),
+              style: text.labelLarge?.copyWith(
+                fontWeight: OperitFontWeight.bold,
+              ),
             ),
             const SizedBox(height: 8),
             for (final group in functionGroups)
@@ -193,14 +207,18 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
                 compact: compact,
                 leading: _badgeIcon(context, Icons.auto_awesome_outlined),
                 title: group.title,
-                subtitle: l10n.settingsDataDetailedStatsRequestCountSummary(group.records.length),
+                subtitle: l10n.settingsDataDetailedStatsRequestCountSummary(
+                  group.records.length,
+                ),
                 group: group,
                 grandTokens: grandTokens,
               ),
             const SizedBox(height: 14),
             Text(
               l10n.settingsDataDetailedStatsSourceLabel,
-              style: text.labelLarge?.copyWith(fontWeight: FontWeight.w700),
+              style: text.labelLarge?.copyWith(
+                fontWeight: OperitFontWeight.bold,
+              ),
             ),
             const SizedBox(height: 8),
             for (final group in sourceGroups)
@@ -211,7 +229,9 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
                 compact: compact,
                 leading: _badgeIcon(context, Icons.bolt_outlined),
                 title: group.title,
-                subtitle: l10n.settingsDataDetailedStatsRequestCountSummary(group.records.length),
+                subtitle: l10n.settingsDataDetailedStatsRequestCountSummary(
+                  group.records.length,
+                ),
                 group: group,
                 grandTokens: grandTokens,
               ),
@@ -241,7 +261,10 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
       providerOf: (r) => '',
     );
     if (groups.isEmpty) {
-      return _emptyPlaceholder(context, l10n.settingsDataDetailedStatsNoDataInRange);
+      return _emptyPlaceholder(
+        context,
+        l10n.settingsDataDetailedStatsNoDataInRange,
+      );
     }
     final grandTokens = groups.fold<int>(0, (s, g) => s + g.totalTokens);
     return LayoutBuilder(
@@ -254,7 +277,9 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
                 builder: (context) {
                   final device = widget.devicesById[group.key];
                   final statusLabel = device == null
-                      ? l10n.settingsDataDetailedStatsRequestCountSummary(group.records.length)
+                      ? l10n.settingsDataDetailedStatsRequestCountSummary(
+                          group.records.length,
+                        )
                       : '${device.platform} · ${l10n.settingsDataDetailedStatsRequestCountSummary(group.records.length)}';
                   return _buildAttributionRowCard(
                     context: context,
@@ -263,7 +288,9 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
                     compact: compact,
                     leading: _badgeIcon(
                       context,
-                      device?.online == true ? Icons.devices_other : Icons.computer_outlined,
+                      device?.online == true
+                          ? Icons.devices_other
+                          : Icons.computer_outlined,
                     ),
                     title: group.title,
                     subtitle: statusLabel,
@@ -323,7 +350,10 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
         ),
         const SizedBox(height: 12),
         if (shown.isEmpty)
-          _emptyPlaceholder(context, l10n.settingsDataDetailedStatsNoDataInRange)
+          _emptyPlaceholder(
+            context,
+            l10n.settingsDataDetailedStatsNoDataInRange,
+          )
         else
           for (final record in shown)
             Padding(
@@ -363,7 +393,9 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
             Expanded(
               child: Text(
                 '${record.provider} · ${formatModelDisplayName(record.modelName)}',
-                style: text.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                style: text.bodyMedium?.copyWith(
+                  fontWeight: OperitFontWeight.bold,
+                ),
               ),
             ),
             const SizedBox(width: 8),
@@ -377,7 +409,7 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
                 usageStatusLabel(l10n, record.status),
                 style: text.labelSmall?.copyWith(
                   color: statusColor,
-                  fontWeight: FontWeight.w600,
+                  fontWeight: OperitFontWeight.bold,
                 ),
               ),
             ),
@@ -401,23 +433,29 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
                 '${speed.toStringAsFixed(1)} tok/s',
                 style: text.labelSmall?.copyWith(
                   color: colors.primary,
-                  fontWeight: FontWeight.w600,
+                  fontWeight: OperitFontWeight.bold,
                 ),
               ),
             if (record.waitDurationMs > 0)
               Text(
                 '${l10n.settingsUsageColTtft} ${formatLatencyDuration(record.waitDurationMs)}',
-                style: text.labelSmall?.copyWith(color: colors.onSurfaceVariant),
+                style: text.labelSmall?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
               ),
             if (cost != null)
               Text(
                 formatCurrencyWithCode(cost.currency, cost.cost, decimals: 4),
-                style: text.labelSmall?.copyWith(fontWeight: FontWeight.w600),
+                style: text.labelSmall?.copyWith(
+                  fontWeight: OperitFontWeight.bold,
+                ),
               ),
             if (record.keyFingerprint.isNotEmpty)
               Text(
                 record.keyFingerprint,
-                style: text.labelSmall?.copyWith(color: colors.onSurfaceVariant),
+                style: text.labelSmall?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
               ),
           ],
         ),
@@ -457,38 +495,85 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
             children: [
               Text(
                 l10n.settingsUsageRequestDetailTitle,
-                style: Theme.of(context)
-                    .textTheme
-                    .titleMedium
-                    ?.copyWith(fontWeight: FontWeight.w700),
+                style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                  fontWeight: OperitFontWeight.bold,
+                ),
               ),
               const SizedBox(height: 12),
-              _kvRow(context, l10n.model, '${record.provider}:${record.modelName}'),
-              _kvRow(context, l10n.settingsDataDetailedStatsSourceLabel,
-                  '${record.functionType.value} · ${usageSourceLabel(l10n, record.source)}'),
-              _kvRow(context, l10n.settingsUsageColStatus,
-                  '${usageStatusLabel(l10n, record.status)} · ${record.stream ? l10n.settingsUsageModeStream : l10n.settingsUsageModeNonStream}'),
-              _kvRow(context, l10n.settingsUsageColTime, formatShortTimestamp(record.createdAtMs)),
-              _kvRow(context, l10n.settingsDataInputTokens, formatGroupedInt(record.inputTokens)),
-              _kvRow(context, l10n.settingsDataDetailedStatsCachedInput, formatGroupedInt(record.cachedInputTokens)),
+              _kvRow(
+                context,
+                l10n.model,
+                '${record.provider}:${record.modelName}',
+              ),
+              _kvRow(
+                context,
+                l10n.settingsDataDetailedStatsSourceLabel,
+                '${record.functionType.value} · ${usageSourceLabel(l10n, record.source)}',
+              ),
+              _kvRow(
+                context,
+                l10n.settingsUsageColStatus,
+                '${usageStatusLabel(l10n, record.status)} · ${record.stream ? l10n.settingsUsageModeStream : l10n.settingsUsageModeNonStream}',
+              ),
+              _kvRow(
+                context,
+                l10n.settingsUsageColTime,
+                formatShortTimestamp(record.createdAtMs),
+              ),
+              _kvRow(
+                context,
+                l10n.settingsDataInputTokens,
+                formatGroupedInt(record.inputTokens),
+              ),
+              _kvRow(
+                context,
+                l10n.settingsDataDetailedStatsCachedInput,
+                formatGroupedInt(record.cachedInputTokens),
+              ),
               if (record.cacheWriteTokens > 0)
-                _kvRow(context, l10n.settingsUsageKpiCacheWrite, formatGroupedInt(record.cacheWriteTokens)),
-              _kvRow(context, l10n.settingsDataOutputTokens, formatGroupedInt(record.outputTokens)),
+                _kvRow(
+                  context,
+                  l10n.settingsUsageKpiCacheWrite,
+                  formatGroupedInt(record.cacheWriteTokens),
+                ),
+              _kvRow(
+                context,
+                l10n.settingsDataOutputTokens,
+                formatGroupedInt(record.outputTokens),
+              ),
               if (record.reasoningTokens > 0)
-                _kvRow(context, l10n.settingsUsageKpiReasoning, formatGroupedInt(record.reasoningTokens)),
-              _kvRow(context, l10n.settingsUsageColTtft,
-                  l10n.settingsUsageLatencyBreakdown(
-                    formatLatencyDuration(record.waitDurationMs),
-                    formatLatencyDuration(record.outputDurationMs),
-                  )),
+                _kvRow(
+                  context,
+                  l10n.settingsUsageKpiReasoning,
+                  formatGroupedInt(record.reasoningTokens),
+                ),
+              _kvRow(
+                context,
+                l10n.settingsUsageColTtft,
+                l10n.settingsUsageLatencyBreakdown(
+                  formatLatencyDuration(record.waitDurationMs),
+                  formatLatencyDuration(record.outputDurationMs),
+                ),
+              ),
               if (speed != null)
-                _kvRow(context, l10n.settingsUsageColSpeed, '${speed.toStringAsFixed(1)} tok/s'),
+                _kvRow(
+                  context,
+                  l10n.settingsUsageColSpeed,
+                  '${speed.toStringAsFixed(1)} tok/s',
+                ),
               if (cost != null)
-                _kvRow(context, l10n.settingsUsageColSpend,
-                    formatCurrencyWithCode(cost.currency, cost.cost, decimals: 6)),
+                _kvRow(
+                  context,
+                  l10n.settingsUsageColSpend,
+                  formatCurrencyWithCode(cost.currency, cost.cost, decimals: 6),
+                ),
               _kvRow(context, l10n.settingsUsageAttrDevices, deviceName),
               if (record.keyFingerprint.isNotEmpty)
-                _kvRow(context, l10n.settingsModelApiKey, record.keyFingerprint),
+                _kvRow(
+                  context,
+                  l10n.settingsModelApiKey,
+                  record.keyFingerprint,
+                ),
             ],
           ),
         ),
@@ -507,19 +592,17 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
             width: 120,
             child: Text(
               label,
-              style: Theme.of(context)
-                  .textTheme
-                  .bodySmall
-                  ?.copyWith(color: colors.onSurfaceVariant),
+              style: Theme.of(
+                context,
+              ).textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant),
             ),
           ),
           Expanded(
             child: Text(
               value,
-              style: Theme.of(context)
-                  .textTheme
-                  .bodySmall
-                  ?.copyWith(fontWeight: FontWeight.w600),
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                fontWeight: OperitFontWeight.bold,
+              ),
             ),
           ),
         ],
@@ -573,7 +656,7 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
       Text(
         '${formatCompactTokenCount(group.totalTokens)} tok',
         style: tabularTextStyle(
-          text.bodyMedium?.copyWith(fontWeight: FontWeight.w700),
+          text.bodyMedium?.copyWith(fontWeight: OperitFontWeight.bold),
         ),
       ),
       Text(
@@ -581,7 +664,7 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
         style: tabularTextStyle(
           text.labelSmall?.copyWith(
             color: colors.primary,
-            fontWeight: FontWeight.w700,
+            fontWeight: OperitFontWeight.bold,
           ),
         ),
       ),
@@ -610,7 +693,7 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: text.labelLarge?.copyWith(
-                          fontWeight: FontWeight.w600,
+                          fontWeight: OperitFontWeight.bold,
                         ),
                       ),
                       Text(
@@ -631,7 +714,9 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
                     Text(
                       '${formatCompactTokenCount(group.totalTokens)} tok',
                       style: tabularTextStyle(
-                        text.labelLarge?.copyWith(fontWeight: FontWeight.w700),
+                        text.labelLarge?.copyWith(
+                          fontWeight: OperitFontWeight.bold,
+                        ),
                       ),
                     ),
                     Text(
@@ -639,7 +724,7 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
                       style: tabularTextStyle(
                         text.labelSmall?.copyWith(
                           color: colors.primary,
-                          fontWeight: FontWeight.w700,
+                          fontWeight: OperitFontWeight.bold,
                         ),
                       ),
                     ),
@@ -685,7 +770,7 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
                       style: tabularTextStyle(
                         text.labelSmall?.copyWith(
                           color: colors.primary,
-                          fontWeight: FontWeight.w600,
+                          fontWeight: OperitFontWeight.bold,
                         ),
                       ),
                     ),
@@ -702,7 +787,11 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
     if (byCurrency.isEmpty) return '';
     final preferred = widget.selectedCurrency;
     if (preferred != null && byCurrency.containsKey(preferred)) {
-      return formatCurrencyWithCode(preferred, byCurrency[preferred]!, decimals: 4);
+      return formatCurrencyWithCode(
+        preferred,
+        byCurrency[preferred]!,
+        decimals: 4,
+      );
     }
     return byCurrency.entries
         .map((e) => formatCurrencyWithCode(e.key, e.value, decimals: 4))
@@ -757,7 +846,9 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
           reasoningTokens: reasoning,
           costByCurrency: costByCurrency,
           avgSpeedTokPerSec: weightedAverageTokensPerSecond(entry.value),
-          medianTtftMs: medianLatencyMs(entry.value.map((r) => r.waitDurationMs)),
+          medianTtftMs: medianLatencyMs(
+            entry.value.map((r) => r.waitDurationMs),
+          ),
         ),
       );
     }

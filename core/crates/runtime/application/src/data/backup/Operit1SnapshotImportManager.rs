@@ -632,6 +632,16 @@ impl Operit1SnapshotImportManager {
             }
             if entryName == ENTRY_USER_PREFERENCES {
                 use crate::data::preferences::UserPreferencesManager::UserPreferencesManager;
+                use crate::data::preferences::ThemePreferenceSnapshot::{migrationThemeDefaults, readThemePreferenceSnapshot, snapshotFields};
+                crate::data::preferences::ThemePreferenceSnapshot::migrateLegacyThemePreferences(&mut adopted, true)
+                    .map_err(|error| error.to_string())?;
+                if let Err(error) = readThemePreferenceSnapshot(&adopted, &migrationThemeDefaults().map_err(|error| error.to_string())?) {
+                    AppLogger::w("Operit1SnapshotImport", &format!("Skipping incompatible legacy appearance: {error}"));
+                    for field in snapshotFields() {
+                        adopted.remove(&stringPreferencesKey(field.preference_key));
+                    }
+                    adopted.remove(&stringPreferencesKey("use_system_theme"));
+                }
                 for version in [2, 3] {
                     UserPreferencesManager::migratePreferences(version, &mut adopted)
                         .map_err(|error| error.to_string())?;

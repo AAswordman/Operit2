@@ -1,3 +1,4 @@
+import '../fonts/operit_font_weight.dart';
 import 'package:flutter/material.dart';
 
 /// Settled new-chat greeting paint shared by the client animation and Studio.
@@ -30,7 +31,7 @@ class ThemeNewChatGreeting extends StatelessWidget {
               greeting,
               style: textTheme.headlineSmall!.copyWith(
                 color: scheme.primary,
-                fontWeight: FontWeight.w600,
+                fontWeight: OperitFontWeight.bold,
                 letterSpacing: 2,
               ),
             ),

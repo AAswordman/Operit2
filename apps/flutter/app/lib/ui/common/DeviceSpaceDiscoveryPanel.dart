@@ -8,6 +8,7 @@ import 'PeerQrCodeDialog.dart';
 import 'PairingErrorText.dart';
 import 'PeerErrorText.dart';
 import 'package:flutter/services.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../core/logging/ClientLogger.dart';
 import '../../core/proxy/generated/CoreProxyClients.g.dart';
@@ -521,7 +522,7 @@ class _AddDeviceDialogState extends State<_AddDeviceDialog> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w600,
+                        fontWeight: OperitFontWeight.bold,
                       ),
                     ),
                     const SizedBox(height: 4),

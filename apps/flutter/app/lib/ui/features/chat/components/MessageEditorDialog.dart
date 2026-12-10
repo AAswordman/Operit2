@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:operit2/ui/common/markdown/MarkdownCodeTypeface.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../common/components/OperitDialog.dart';
 
@@ -119,13 +120,17 @@ class _MessageEditorDialogState extends State<MessageEditorDialog> {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
     return OperitDialogScaffold(
-      title: widget.showResendButton ? l10n.chatEditMessage : l10n.chatEditMemory,
+      title: widget.showResendButton
+          ? l10n.chatEditMessage
+          : l10n.chatEditMemory,
       maxWidth: 520,
       contentPadding: EdgeInsets.zero,
       titleActions: <Widget>[
         TextButton(
           onPressed: _submitting ? null : () => _setRawMode(!_rawEditMode),
-          child: Text(_rawEditMode ? l10n.chatEditorVisual : l10n.chatPlainText),
+          child: Text(
+            _rawEditMode ? l10n.chatEditorVisual : l10n.chatPlainText,
+          ),
         ),
       ],
       showCloseButton: true,
@@ -217,9 +222,7 @@ class _RawEditorState extends State<_RawEditor> {
         enabled: widget.enabled,
         minLines: 6,
         maxLines: 16,
-        style: Theme.of(
-          context,
-        ).textTheme.bodyMedium?.copyWith(
+        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
           fontFamily: operitCodeFontFamilyOf(context),
           fontFamilyFallback: operitCodeFontFamilyFallbackOf(context),
         ),
@@ -479,7 +482,7 @@ class _XmlTagItemState extends State<_XmlTagItem> {
                               : 'XML',
                           style: theme.textTheme.bodyLarge?.copyWith(
                             color: colorScheme.primary,
-                            fontWeight: FontWeight.w600,
+                            fontWeight: OperitFontWeight.bold,
                           ),
                         ),
                         if (widget.part.attributes?.trim().isNotEmpty == true)

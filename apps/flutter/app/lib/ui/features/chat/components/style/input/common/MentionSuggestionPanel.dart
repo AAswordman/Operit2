@@ -3,6 +3,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../../../../l10n/generated/app_localizations.dart';
 import '../../../../../../theme/OperitGlassSurface.dart';
@@ -780,7 +781,9 @@ class _MentionSuggestionCommandRow extends StatelessWidget {
                     children: <InlineSpan>[
                       TextSpan(
                         text: '/${option.name}',
-                        style: const TextStyle(fontWeight: FontWeight.w600),
+                        style: const TextStyle(
+                          fontWeight: OperitFontWeight.bold,
+                        ),
                       ),
                       if (option.argumentHint != null &&
                           option.argumentHint!.isNotEmpty) ...<InlineSpan>[
@@ -942,7 +945,9 @@ class _MentionSuggestionFileRow extends StatelessWidget {
                     children: <InlineSpan>[
                       TextSpan(
                         text: title,
-                        style: const TextStyle(fontWeight: FontWeight.w600),
+                        style: const TextStyle(
+                          fontWeight: OperitFontWeight.bold,
+                        ),
                       ),
                       if (detail.isNotEmpty) ...<InlineSpan>[
                         const TextSpan(text: '  '),

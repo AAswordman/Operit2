@@ -7,6 +7,7 @@ import 'package:operit2/ui/common/markdown/MarkdownFootnotes.dart';
 import 'package:operit2/ui/common/markdown/MarkdownNodeGrouper.dart';
 import 'package:operit2/ui/common/markdown/StreamMarkdownRenderer.dart';
 import 'package:operit2/ui/common/markdown/StreamMarkdownRendererState.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import 'support/semantic_markdown_fixture.dart';
 
@@ -133,7 +134,7 @@ void main() {
         final leaves = richTexts.expand((rich) => _leaves(rich.text)).toList();
         expect(
           leaves.singleWhere((span) => span.text == '脚注').style?.fontWeight,
-          FontWeight.w700,
+          OperitFontWeight.bold,
         );
         final link = leaves.singleWhere((span) => span.text == '链接');
         (link.recognizer as TapGestureRecognizer).onTap!();

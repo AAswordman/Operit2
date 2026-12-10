@@ -3,6 +3,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:operit_folder_access/operit_folder_access.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 import '../../../../common/markdown/StreamMarkdownRenderer.dart';
 
 import '../../../../../l10n/generated/app_localizations.dart';
@@ -407,7 +408,7 @@ class _WorkspaceSimplePane extends StatelessWidget {
                   title,
                   style: theme.textTheme.titleMedium?.copyWith(
                     color: theme.colorScheme.onSurface,
-                    fontWeight: FontWeight.w700,
+                    fontWeight: OperitFontWeight.bold,
                   ),
                 ),
                 const SizedBox(height: 6),

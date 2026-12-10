@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../market/ArtifactMarketSupport.dart';
@@ -101,7 +102,7 @@ class ArtifactVersionListDialog extends StatelessWidget {
                               '最新',
                               style: textTheme.labelSmall?.copyWith(
                                 color: colorScheme.onPrimaryContainer,
-                                fontWeight: FontWeight.w600,
+                                fontWeight: OperitFontWeight.bold,
                               ),
                             ),
                           ),

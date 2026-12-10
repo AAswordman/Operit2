@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'MarkdownFileScope.dart';
 import 'package:flutter/gestures.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import 'MarkdownCodeTypeface.dart';
 import 'MarkdownFootnotes.dart';
@@ -77,7 +78,7 @@ InlineSpan _inlineSpan(
   var style = inherited;
   switch (node.type) {
     case MarkdownNodeType.bold:
-      style = style.copyWith(fontWeight: FontWeight.w700);
+      style = style.copyWith(fontWeight: OperitFontWeight.bold);
       break;
     case MarkdownNodeType.italic:
       style = style.copyWith(fontStyle: FontStyle.italic);

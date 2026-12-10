@@ -570,8 +570,8 @@ class _ChatSidebarTabHostState extends State<ChatSidebarTabHost> {
                                       fontSize: 10.5,
                                       letterSpacing: -0.2,
                                       fontWeight: entry.id == _selectedId
-                                          ? FontWeight.w600
-                                          : FontWeight.w400,
+                                          ? OperitFontWeight.bold
+                                          : OperitFontWeight.regular,
                                       color: entry.id == _selectedId
                                           ? scheme.onSecondaryContainer
                                           : scheme.onSurfaceVariant,

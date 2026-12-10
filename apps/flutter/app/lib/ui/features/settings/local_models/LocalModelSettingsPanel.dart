@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/host/SelectedFileInput.dart';
@@ -711,7 +712,7 @@ class _LocalModelSettingsPanelState extends State<LocalModelSettingsPanel>
                   child: Text(
                     l10n.localModelsCatalog,
                     style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w700,
+                      fontWeight: OperitFontWeight.bold,
                     ),
                   ),
                 ),
@@ -977,7 +978,7 @@ class _LocalModelSettingsPanelState extends State<LocalModelSettingsPanel>
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w700,
+                        fontWeight: OperitFontWeight.bold,
                       ),
                     ),
                     if (!isFileImport) ...[
@@ -1120,7 +1121,7 @@ class _LocalModelSettingsPanelState extends State<LocalModelSettingsPanel>
                             '${((installStatus.downloadedBytes / installStatus.totalBytes) * 100).clamp(0, 100).toStringAsFixed(1)}%',
                             style: Theme.of(context).textTheme.labelSmall
                                 ?.copyWith(
-                                  fontWeight: FontWeight.w700,
+                                  fontWeight: OperitFontWeight.bold,
                                   color: colors.primary,
                                 ),
                           ),
@@ -1174,7 +1175,7 @@ class _LocalModelSettingsPanelState extends State<LocalModelSettingsPanel>
                   Text(
                     '${engine.manifest.displayName} ${engine.manifest.version}',
                     style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w600,
+                      fontWeight: OperitFontWeight.bold,
                     ),
                   ),
                   const SizedBox(height: 4),
@@ -1796,7 +1797,7 @@ class _LocalModelHubDialogState extends State<_LocalModelHubDialog> {
                             ? item.displayName
                             : item.repository,
                         style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w600,
+                          fontWeight: OperitFontWeight.bold,
                         ),
                       ),
                       const SizedBox(height: 2),

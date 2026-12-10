@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 import '../../core/logging/ClientLogger.dart';
 import '../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../core/proxy/generated/CoreProxyModels.g.dart' as generated;
@@ -145,7 +146,7 @@ class _AppPeerDialogHostState extends State<AppPeerDialogHost> {
                                 .textTheme
                                 .headlineLarge
                                 ?.copyWith(
-                                  fontWeight: FontWeight.w600,
+                                  fontWeight: OperitFontWeight.bold,
                                   letterSpacing: 8,
                                   color: Theme.of(
                                     dialogContext,

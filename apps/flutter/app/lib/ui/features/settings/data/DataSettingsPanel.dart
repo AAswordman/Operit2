@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:file_selector/file_selector.dart';
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/backup/ChatBackupService.dart';
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
@@ -658,7 +659,7 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
                 : l10n.settingsDataBackupUnavailable,
             style: theme.textTheme.bodyMedium?.copyWith(
               color: theme.colorScheme.onSurface,
-              fontWeight: FontWeight.w600,
+              fontWeight: OperitFontWeight.bold,
             ),
           ),
           if (directory != null) SelectableText(directory.label),
@@ -746,7 +747,7 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
           leading: Icon(icon, size: 20, color: theme.colorScheme.primary),
           titleTextStyle: theme.textTheme.bodyMedium?.copyWith(
             color: theme.colorScheme.onSurface,
-            fontWeight: FontWeight.w600,
+            fontWeight: OperitFontWeight.bold,
           ),
           subtitleTextStyle: theme.textTheme.bodySmall?.copyWith(
             color: theme.colorScheme.onSurfaceVariant,
@@ -937,7 +938,7 @@ class _StorageLocationLine extends StatelessWidget {
           ),
           titleTextStyle: theme.textTheme.bodyMedium?.copyWith(
             color: colorScheme.onSurface,
-            fontWeight: FontWeight.w600,
+            fontWeight: OperitFontWeight.bold,
           ),
           subtitleTextStyle: theme.textTheme.bodySmall?.copyWith(
             color: colorScheme.onSurfaceVariant,
@@ -1193,7 +1194,9 @@ class _StorageLocationEditDialogState
       Navigator.of(context).pop(roots);
     } catch (error) {
       if (!mounted) return;
-      setState(() => _errorText = storageDirectorySelectionErrorMessage(l10n, error));
+      setState(
+        () => _errorText = storageDirectorySelectionErrorMessage(l10n, error),
+      );
     }
   }
 
@@ -1412,7 +1415,7 @@ class _Operit1SnapshotImportProgressPanel extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: textTheme.labelLarge?.copyWith(
                   color: colorScheme.onSurface,
-                  fontWeight: FontWeight.w800,
+                  fontWeight: OperitFontWeight.bold,
                   letterSpacing: 0,
                 ),
               ),
@@ -1422,7 +1425,7 @@ class _Operit1SnapshotImportProgressPanel extends StatelessWidget {
               '${(value * 100).round()}%',
               style: textTheme.labelMedium?.copyWith(
                 color: colorScheme.primary,
-                fontWeight: FontWeight.w800,
+                fontWeight: OperitFontWeight.bold,
                 letterSpacing: 0,
               ),
             ),

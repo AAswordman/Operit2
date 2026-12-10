@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:xml/xml.dart' as xml;
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../../core/logging/ClientLogger.dart';
@@ -1513,7 +1514,7 @@ class _SearchSourceRow extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: textColor.withValues(alpha: 0.9),
-                      fontWeight: FontWeight.w500,
+                      fontWeight: OperitFontWeight.medium,
                     ),
                   ),
                 ),

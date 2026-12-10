@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../../../../l10n/generated/app_localizations.dart';
 import '../userscripts/WorkspaceUserscriptModels.dart';
@@ -226,7 +227,7 @@ class _MenuActionRow extends StatelessWidget {
                   value,
                   style: textTheme.bodySmall!.copyWith(
                     color: colorScheme.onSurfaceVariant,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: OperitFontWeight.bold,
                   ),
                 ),
               ),
@@ -299,8 +300,8 @@ class _MenuTile extends StatelessWidget {
                           ? colorScheme.primary
                           : colorScheme.onSurface,
                       fontWeight: selected
-                          ? FontWeight.w600
-                          : FontWeight.normal,
+                          ? OperitFontWeight.bold
+                          : OperitFontWeight.regular,
                     ),
                   ),
                 ),
@@ -316,7 +317,7 @@ class _MenuTile extends StatelessWidget {
                         color: selected
                             ? colorScheme.primary
                             : colorScheme.onSurfaceVariant,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: OperitFontWeight.bold,
                       ),
                     ),
                   ),

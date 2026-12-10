@@ -5,6 +5,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
@@ -313,9 +314,9 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
               title,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: Theme.of(
-                context,
-              ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+              style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                fontWeight: OperitFontWeight.bold,
+              ),
             ),
       actions: entry == null
           ? null
@@ -1824,7 +1825,7 @@ class _EnableToggle extends StatelessWidget {
               label,
               key: ValueKey<String>(label),
               style: theme.textTheme.labelLarge?.copyWith(
-                fontWeight: FontWeight.w600,
+                fontWeight: OperitFontWeight.bold,
               ),
             ),
           ),
@@ -1868,7 +1869,7 @@ class _ContentCount extends StatelessWidget {
           Text(
             '$count',
             style: theme.textTheme.titleSmall?.copyWith(
-              fontWeight: FontWeight.w700,
+              fontWeight: OperitFontWeight.bold,
               color: active
                   ? theme.colorScheme.onSurface
                   : theme.colorScheme.onSurfaceVariant,

@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../../../l10n/generated/app_localizations.dart';
 
@@ -64,7 +65,7 @@ class TopologyDisclosureRow extends StatelessWidget {
                     style: theme.textTheme.labelSmall?.copyWith(
                       fontSize: 11.5,
                       color: colors.onSurfaceVariant,
-                      fontWeight: FontWeight.w500,
+                      fontWeight: OperitFontWeight.medium,
                     ),
                   ),
                 ),

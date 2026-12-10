@@ -11,6 +11,7 @@ import 'package:operit2/ui/common/markdown/MarkdownInlineSpannable.dart';
 import 'package:operit2/ui/common/markdown/MarkdownNodeGrouper.dart';
 import 'package:operit2/ui/common/markdown/StreamMarkdownRenderer.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import 'support/semantic_markdown_fixture.dart';
 import 'support/markdown_event_fixture.dart';
@@ -234,7 +235,7 @@ void main() {
       expect(paragraph, findsOneWidget);
       final spans = tester.widget<RichText>(paragraph).text;
       final leaf = _leaves(spans).singleWhere((span) => span.text == text);
-      expect(leaf.style?.fontWeight, FontWeight.w700);
+      expect(leaf.style?.fontWeight, OperitFontWeight.bold);
       expect(leaf.recognizer, isNotNull);
       await tester.tapAt(tester.getTopLeft(paragraph) + const Offset(10, 7));
     }

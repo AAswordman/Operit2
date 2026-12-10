@@ -5,6 +5,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
@@ -1541,7 +1542,7 @@ class _UsageStatisticsSectionCard extends StatelessWidget {
                     Text(
                       title,
                       style: textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w700,
+                        fontWeight: OperitFontWeight.bold,
                       ),
                     ),
                     const SizedBox(height: 2),
@@ -1633,7 +1634,7 @@ class _MetricCard extends StatelessWidget {
             label,
             style: textTheme.labelLarge?.copyWith(
               color: colorScheme.onSurfaceVariant,
-              fontWeight: FontWeight.w600,
+              fontWeight: OperitFontWeight.bold,
             ),
           ),
           const SizedBox(height: 4),
@@ -1647,7 +1648,7 @@ class _MetricCard extends StatelessWidget {
                 maxLines: 1,
                 style: tabularTextStyle(
                   textTheme.headlineSmall?.copyWith(
-                    fontWeight: FontWeight.w800,
+                    fontWeight: OperitFontWeight.bold,
                     letterSpacing: -0.5,
                     color: mutedValue
                         ? colorScheme.onSurfaceVariant.withValues(alpha: 0.65)
@@ -1741,7 +1742,7 @@ class _ModelCompositionBentoCard extends StatelessWidget {
         Text(
           l10n.settingsUsageTokenMixLabel,
           style: text.labelMedium?.copyWith(
-            fontWeight: FontWeight.w700,
+            fontWeight: OperitFontWeight.bold,
             color: colors.onSurface,
           ),
         ),
@@ -1874,7 +1875,9 @@ class _ModelCompositionBentoCard extends StatelessWidget {
             Expanded(
               child: Text(
                 '${item.provider} · ${formatModelDisplayName(item.modelName)}',
-                style: text.labelMedium?.copyWith(fontWeight: FontWeight.w600),
+                style: text.labelMedium?.copyWith(
+                  fontWeight: OperitFontWeight.bold,
+                ),
               ),
             ),
           ],
@@ -1896,7 +1899,7 @@ class _ModelCompositionBentoCard extends StatelessWidget {
               style: tabularTextStyle(
                 text.labelSmall?.copyWith(
                   color: accent,
-                  fontWeight: FontWeight.w700,
+                  fontWeight: OperitFontWeight.bold,
                 ),
               ),
             ),
@@ -2047,7 +2050,7 @@ class _UsageHeatmapCardState extends State<_UsageHeatmapCard> {
       textTheme.labelSmall?.copyWith(
         fontSize: 10.5,
         color: colorScheme.onSurfaceVariant.withValues(alpha: 0.78),
-        fontWeight: FontWeight.w500,
+        fontWeight: OperitFontWeight.medium,
       ),
     )!;
 

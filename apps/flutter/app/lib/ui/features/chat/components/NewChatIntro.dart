@@ -90,7 +90,7 @@ class _NewChatIntroOverlayState extends State<NewChatIntroOverlay>
             ui.TextStyle(
               color: const Color(0xFFFFFFFF),
               fontSize: markFontSize,
-              fontWeight: ui.FontWeight.w800,
+              fontWeight: OperitFontWeight.bold,
               letterSpacing: 2,
             ),
           )

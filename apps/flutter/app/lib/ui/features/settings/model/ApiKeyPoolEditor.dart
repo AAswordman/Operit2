@@ -2,6 +2,7 @@
 
 import 'dart:math';
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core;
 import '../../../../l10n/generated/app_localizations.dart';
 import '../components/ApiKeyTextField.dart';
@@ -343,7 +344,7 @@ class _ApiKeyPoolEditorState extends State<ApiKeyPoolEditor> {
                   child: Text(
                     l10n.settingsModelProviderAccounts,
                     style: theme.textTheme.bodyMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
+                      fontWeight: OperitFontWeight.bold,
                     ),
                   ),
                 ),

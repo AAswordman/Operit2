@@ -1203,7 +1203,7 @@ fn custom_model_parameters_reject_mismatched_scalar_values() {
     }
 }
 
-/// Runs the actual preference importer and reads signed ARGB colors through the current theme schema.
+/// Imports legacy font bounds and skips unsupported appearance while retaining other preferences.
 #[test]
 fn user_preference_import_completes_theme_migrations_after_native_values() {
     use crate::data::preferences::ThemePreferenceSnapshot::readThemePreferenceSnapshot;
@@ -1212,7 +1212,7 @@ fn user_preference_import_completes_theme_migrations_after_native_values() {
 
     let root = std::env::temp_dir().join(format!("operit1-theme-import-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
-    {
+    for (font, expected) in [(Operit1PreferenceValue::Float(0.8), f64::from(0.8f32)), (Operit1PreferenceValue::Float(1.5), 1.5), (Operit1PreferenceValue::Float(9.0), 1.0), (Operit1PreferenceValue::String("broken".into()), 1.0)] {
         let paths = RuntimeStorePaths::default();
         let host = Arc::new(NativeRuntimeStorageHost::new(
             root.join("runtime"), root.join("workspaces"),
@@ -1236,9 +1236,11 @@ fn user_preference_import_completes_theme_migrations_after_native_values() {
                 ("background_image_opacity".to_string(), Operit1PreferenceValue::Float(0.5)),
                 ("app_language".to_string(), Operit1PreferenceValue::String("zh-CN".to_string())),
                 ("use_custom_colors".to_string(), Operit1PreferenceValue::Boolean(true)),
+                ("font_scale".to_string(), font),
+                ("avatar_shape".to_string(), Operit1PreferenceValue::String("unsupported".into())),
             ]),
         );
-        assert_eq!(manager.importDataStorePreferences(&parsed, &SnapshotFileImportPlan::new()).unwrap(), (1, 7));
+        assert_eq!(manager.importDataStorePreferences(&parsed, &SnapshotFileImportPlan::new()).unwrap(), (1, 9));
         assert_eq!(themes.watch().first().unwrap().activeThemeConfigId, None);
         assert_eq!(themes.get(saved.id.clone()).unwrap(), saved);
         let preferences = UserPreferencesManager::store(host).data().unwrap();
@@ -1248,8 +1250,13 @@ fn user_preference_import_completes_theme_migrations_after_native_values() {
         assert_eq!(snapshot["customSecondaryColor"], serde_json::json!(u32::MAX));
         assert_eq!(snapshot["themeMode"], "dark");
         assert_eq!(snapshot["backgroundImageOpacity"], serde_json::json!(0.5));
+        assert_eq!(snapshot["fontScale"].as_f64(), Some(expected));
+        assert_eq!(snapshot["avatarShape"], initial["avatarShape"]);
         assert_eq!(snapshot["useCustomColors"], true);
         assert_eq!(preferences.getTyped::<String>(&stringPreferencesKey("app_language")).unwrap().as_deref(), Some("zh-CN"));
+        parsed.archive.datastorePreferences.get_mut(ENTRY_USER_PREFERENCES).unwrap().insert("font_type".into(), Operit1PreferenceValue::String("device".into()));
+        manager.importDataStorePreferences(&parsed, &SnapshotFileImportPlan::new()).unwrap();
+        themes.watch().first().expect("unsupported device font metadata must not corrupt imported appearance");
     }
     assert_eq!(root.parent().unwrap(), std::env::temp_dir());
     std::fs::remove_dir_all(&root).unwrap();

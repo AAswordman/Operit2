@@ -139,37 +139,38 @@ impl HostRuntimePeerService {
             .iter()
             .map(|candidate| candidate.nodeId.clone())
             .collect::<BTreeSet<_>>();
-        let mut mesh = self.state.mesh.lock().unwrap_or_else(|p| p.into_inner());
-        mesh.dialHints.retain(|node, _| members.contains(node));
-        mesh.probes.retain(|node, _| members.contains(node));
-        for candidate in &candidates {
-            mesh.probes
-                .entry(candidate.nodeId.clone())
-                .or_insert_with(|| Probe {
-                    nextAt: if self.state.nodeId < candidate.nodeId {
-                        now
-                    } else {
-                        now.saturating_add(9_000)
-                    },
-                    ..Probe::default()
-                });
+        {
+            let mut mesh = self.state.mesh.lock().unwrap_or_else(|p| p.into_inner());
+            mesh.dialHints.retain(|node, _| members.contains(node));
+            mesh.probes.retain(|node, _| members.contains(node));
+            for candidate in &candidates {
+                mesh.probes
+                    .entry(candidate.nodeId.clone())
+                    .or_insert_with(|| Probe {
+                        nextAt: if self.state.nodeId < candidate.nodeId {
+                            now
+                        } else {
+                            now.saturating_add(9_000)
+                        },
+                        ..Probe::default()
+                    });
+            }
+            candidates.retain(|candidate| {
+                !paired.contains(&candidate.nodeId)
+                    && !blocked.contains(&candidate.nodeId)
+                    && !self.hasLiveChannel(&candidate.nodeId)
+                    && !mesh.dialing.contains(&candidate.nodeId)
+                    && !mesh
+                        .credentials
+                        .values()
+                        .any(|entry| entry.peer == candidate.nodeId)
+                    && mesh
+                        .probes
+                        .get(&candidate.nodeId)
+                        .is_none_or(|probe| now >= probe.nextAt)
+            });
+            rankCandidates(&mut candidates, &mesh.probes);
         }
-        candidates.retain(|candidate| {
-            !paired.contains(&candidate.nodeId)
-                && !blocked.contains(&candidate.nodeId)
-                && !self.hasLiveChannel(&candidate.nodeId)
-                && !mesh.dialing.contains(&candidate.nodeId)
-                && !mesh
-                    .credentials
-                    .values()
-                    .any(|entry| entry.peer == candidate.nodeId)
-                && mesh
-                    .probes
-                    .get(&candidate.nodeId)
-                    .is_none_or(|probe| now >= probe.nextAt)
-        });
-        rankCandidates(&mut candidates, &mesh.probes);
-        drop(mesh);
         // Keep one automatic slot available for measured exploration when the budget permits it.
         let live = self.automaticPeers();
         let steadyLimit = self

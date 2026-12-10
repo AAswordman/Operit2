@@ -1,3 +1,4 @@
+import '../fonts/operit_font_weight.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
@@ -304,7 +305,7 @@ class ThemeComposerModelIdentity extends StatelessWidget {
     final badgeText = badge;
     final badgeStyle = style.copyWith(
       color: badgeColor,
-      fontWeight: FontWeight.w600,
+      fontWeight: OperitFontWeight.bold,
     );
     var badgeWidth = 0.0;
     if (badgeText != null) {
@@ -398,7 +399,7 @@ class ThemeComposerProviderInitial extends StatelessWidget {
     initial,
     textAlign: TextAlign.center,
     style: Theme.of(context).textTheme.titleSmall?.copyWith(
-      fontWeight: FontWeight.w700,
+      fontWeight: OperitFontWeight.bold,
       fontSize: size * 0.78,
       height: 1,
       color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -423,8 +424,7 @@ class ThemeComposerModelSelector extends StatefulWidget {
       _ThemeComposerModelSelectorState();
 }
 
-class _ThemeComposerModelSelectorState
-    extends State<ThemeComposerModelSelector>
+class _ThemeComposerModelSelectorState extends State<ThemeComposerModelSelector>
     with SingleTickerProviderStateMixin {
   static const SpringDescription _releaseSpring = SpringDescription(
     mass: 1.0,
@@ -506,10 +506,7 @@ class _ThemeComposerModelSelectorState
     return AnimatedBuilder(
       animation: _scaleController,
       builder: (context, child) {
-        return Transform.scale(
-          scale: _scaleController.value,
-          child: child,
-        );
+        return Transform.scale(scale: _scaleController.value, child: child);
       },
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 240),
@@ -817,7 +814,9 @@ class _ThemeComposerIconTargetState extends State<ThemeComposerIconTarget>
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final hasImage = widget.imageAsset != null && widget.imageAsset!.isNotEmpty;
-    final visualSize = hasImage ? (widget.imageSize ?? widget.size) : widget.size;
+    final visualSize = hasImage
+        ? (widget.imageSize ?? widget.size)
+        : widget.size;
     final effectiveTargetSize = visualSize > widget.targetSize
         ? visualSize
         : widget.targetSize;
@@ -849,10 +848,8 @@ class _ThemeComposerIconTargetState extends State<ThemeComposerIconTarget>
       message: widget.tooltip,
       child: AnimatedBuilder(
         animation: _scaleController,
-        builder: (context, child) => Transform.scale(
-          scale: _scaleController.value,
-          child: child,
-        ),
+        builder: (context, child) =>
+            Transform.scale(scale: _scaleController.value, child: child),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 220),
           curve: Curves.easeOutCubic,
@@ -1067,8 +1064,7 @@ class ThemeComposerPopupSurface extends StatelessWidget {
           final reveal = Curves.easeOutCubic.transform(
             ((raw - 0.08) / 0.44).clamp(0.0, 1.0),
           );
-          final borderGlow =
-              1.0 - ((clamped - 0.12) / 0.88).clamp(0.0, 1.0);
+          final borderGlow = 1.0 - ((clamped - 0.12) / 0.88).clamp(0.0, 1.0);
           final radius = 16.0 - 4.0 * clamped;
           final borderColor = Color.lerp(
             restBorderColor,
@@ -1086,7 +1082,9 @@ class ThemeComposerPopupSurface extends StatelessWidget {
               boxShadow: shadows,
             ),
             child: ClipRRect(
-              borderRadius: BorderRadius.circular((radius - 1).clamp(0.0, 20.0)),
+              borderRadius: BorderRadius.circular(
+                (radius - 1).clamp(0.0, 20.0),
+              ),
               child: Opacity(
                 opacity: reveal,
                 child: Transform.translate(

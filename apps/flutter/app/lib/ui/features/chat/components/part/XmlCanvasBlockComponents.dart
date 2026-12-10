@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../common/interactions/MessagePressShield.dart';
 
@@ -52,7 +53,7 @@ class CanvasExpandableHeaderRow extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.labelMedium?.copyWith(
                       color: titleColor,
-                      fontWeight: FontWeight.w500,
+                      fontWeight: OperitFontWeight.medium,
                     ),
                   ),
                 ),
@@ -95,10 +96,7 @@ class CanvasFontTextBlock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final content = Text(
-      text,
-      style: style.copyWith(color: textColor),
-    );
+    final content = Text(text, style: style.copyWith(color: textColor));
     if (backgroundColor == Colors.transparent) {
       return content;
     }

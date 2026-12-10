@@ -423,7 +423,7 @@ class _PackagePreviewBridge extends OperitRuntimeBridge {
       ? packages.stream
       : delegate.watchStream(request);
   @override
-  Future<Uint8List> callBytes(CoreCallRequest request) =>
+  Future<Object> callBytes(CoreCallRequest request) =>
       delegate.callBytes(request);
   @override
   Future<CoreEvent> watchSnapshot(CoreWatchRequest request) =>

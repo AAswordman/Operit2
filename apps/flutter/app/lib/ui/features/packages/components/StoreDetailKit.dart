@@ -2,6 +2,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:operit2/ui/common/markdown/MarkdownCodeTypeface.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../../theme/OperitGlassSurface.dart';
@@ -91,7 +92,7 @@ class StoreDetailHeader extends StatelessWidget {
         Text(
           title,
           style: theme.textTheme.titleLarge?.copyWith(
-            fontWeight: FontWeight.w700,
+            fontWeight: OperitFontWeight.bold,
           ),
         ),
         if (subtitle.trim().isNotEmpty) ...<Widget>[
@@ -301,7 +302,7 @@ class _StatCell extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w700,
+                  fontWeight: OperitFontWeight.bold,
                 ),
               ),
             ),
@@ -533,7 +534,7 @@ class StoreListRow extends StatelessWidget {
                   Text(
                     title,
                     style: theme.textTheme.bodyMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
+                      fontWeight: OperitFontWeight.bold,
                       fontFamily: monospaceTitle
                           ? operitCodeFontFamilyOf(context)
                           : null,
@@ -820,7 +821,7 @@ class StoreNoticeCard extends StatelessWidget {
                     title,
                     style: theme.textTheme.titleSmall?.copyWith(
                       color: foreground,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: OperitFontWeight.bold,
                     ),
                   ),
                   if (message != null && message.trim().isNotEmpty) ...<Widget>[
@@ -870,7 +871,10 @@ class StoreAvatar extends StatelessWidget {
       foregroundColor: colorScheme.onPrimaryContainer,
       child: Text(
         trimmed.isEmpty ? '?' : trimmed.characters.first.toUpperCase(),
-        style: TextStyle(fontSize: radius * 0.9, fontWeight: FontWeight.w700),
+        style: TextStyle(
+          fontSize: radius * 0.9,
+          fontWeight: OperitFontWeight.bold,
+        ),
       ),
     );
   }
@@ -1053,7 +1057,7 @@ class _StoreCommentTileState extends State<StoreCommentTile> {
                               Text(
                                 comment.author.login,
                                 style: theme.textTheme.labelLarge?.copyWith(
-                                  fontWeight: FontWeight.w600,
+                                  fontWeight: OperitFontWeight.bold,
                                 ),
                               ),
                               if (hasParent) ...[

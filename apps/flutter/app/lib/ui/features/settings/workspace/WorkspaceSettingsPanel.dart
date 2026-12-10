@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
@@ -257,7 +258,7 @@ class _UnboundWorkspaceCard extends StatelessWidget {
                     selectedWorkspaceNames.length,
                     workspaces.length,
                   ),
-                  style: const TextStyle(fontWeight: FontWeight.w700),
+                  style: const TextStyle(fontWeight: OperitFontWeight.bold),
                 ),
               ),
               TextButton(
@@ -373,7 +374,7 @@ class _UnboundWorkspaceRow extends StatelessWidget {
                     workspaceInfo.name,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: FontWeight.w700),
+                    style: const TextStyle(fontWeight: OperitFontWeight.bold),
                   ),
                   const SizedBox(height: 3),
                   Text(
@@ -418,7 +419,10 @@ class _InfoLine extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            Text(label, style: const TextStyle(fontWeight: FontWeight.w700)),
+            Text(
+              label,
+              style: const TextStyle(fontWeight: OperitFontWeight.bold),
+            ),
             const SizedBox(height: 6),
             SelectableText(
               value,

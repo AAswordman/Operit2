@@ -5,6 +5,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../../theme/OperitGlassSurface.dart';
@@ -367,7 +368,7 @@ class StoreGetButton extends StatelessWidget {
             child: DefaultTextStyle.merge(
               style: textTheme.labelLarge?.copyWith(
                 color: foreground,
-                fontWeight: FontWeight.w600,
+                fontWeight: OperitFontWeight.bold,
               ),
               child: Center(
                 widthFactor: 1,
@@ -444,7 +445,7 @@ class StoreSectionHeader extends StatelessWidget {
                           text: '  $count',
                           style: TextStyle(
                             color: colorScheme.onSurfaceVariant,
-                            fontWeight: FontWeight.w500,
+                            fontWeight: OperitFontWeight.medium,
                           ),
                         ),
                     ],
@@ -551,7 +552,9 @@ class StoreFilterChip extends StatelessWidget {
                     label,
                     style: theme.textTheme.labelLarge?.copyWith(
                       color: foreground,
-                      fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                      fontWeight: selected
+                          ? OperitFontWeight.bold
+                          : OperitFontWeight.medium,
                     ),
                   ),
                   if (count != null) ...<Widget>[
@@ -666,7 +669,7 @@ class StoreSegmentedTabs extends StatelessWidget {
                                         color: index == selectedIndex
                                             ? selectedForeground
                                             : colorScheme.onSurfaceVariant,
-                                        fontWeight: FontWeight.w600,
+                                        fontWeight: OperitFontWeight.bold,
                                       ),
                               child: IconTheme.merge(
                                 data: IconThemeData(
@@ -1064,7 +1067,7 @@ class StoreBadge extends StatelessWidget {
               label,
               style: theme.textTheme.labelSmall?.copyWith(
                 color: fg,
-                fontWeight: FontWeight.w600,
+                fontWeight: OperitFontWeight.bold,
               ),
             ),
           ],

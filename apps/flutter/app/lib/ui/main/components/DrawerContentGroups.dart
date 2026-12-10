@@ -365,7 +365,7 @@ class _GroupSectionHeaderState extends State<_GroupSectionHeader> {
                                     alpha: widget.compact ? 0.8 : 0.86,
                                   ),
                                   fontSize: widget.compact ? 11.5 : null,
-                                  fontWeight: FontWeight.w600,
+                                  fontWeight: OperitFontWeight.medium,
                                 ),
                           ),
                         ),

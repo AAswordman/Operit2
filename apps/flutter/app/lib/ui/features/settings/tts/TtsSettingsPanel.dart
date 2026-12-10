@@ -3,6 +3,7 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/link/CoreLinkProtocol.dart';
@@ -23,7 +24,6 @@ part 'TtsProviderDialogs.dart';
 part 'TtsSettingsModels.dart';
 part 'SttProviderWidgets.dart';
 part 'SttProviderDialogs.dart';
-
 
 /// Section widget that manages TTS providers and voices.
 class TtsProviderSection extends StatefulWidget {
@@ -89,7 +89,9 @@ class _TtsProviderSectionState extends State<TtsProviderSection> {
     });
   }
 
-  Future<void> _testTtsConfig(core_proxy.CoreOperitModelTtsConfigTtsConfig config) async {
+  Future<void> _testTtsConfig(
+    core_proxy.CoreOperitModelTtsConfigTtsConfig config,
+  ) async {
     final l10n = AppLocalizations.of(context)!;
     final configId = config.id.trim();
     if (configId.isEmpty) {
@@ -119,9 +121,9 @@ class _TtsProviderSectionState extends State<TtsProviderSection> {
       if (!mounted || error is TtsPlaybackCancelledException) {
         return;
       }
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(l10n.speechPreviewFailed(error.toString()))));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(l10n.speechPreviewFailed(error.toString()))),
+      );
     } finally {
       if (mounted && _testingTtsConfigId == configId) {
         setState(() {
@@ -132,7 +134,9 @@ class _TtsProviderSectionState extends State<TtsProviderSection> {
   }
 
   /// Persists a voice configuration and reports validation errors from Core.
-  Future<void> _save(core_proxy.CoreOperitModelTtsConfigTtsConfig config) async {
+  Future<void> _save(
+    core_proxy.CoreOperitModelTtsConfigTtsConfig config,
+  ) async {
     final manager = widget.clients.preferencesTtsConfigManager;
     try {
       if (config.id.isEmpty) {
@@ -143,9 +147,9 @@ class _TtsProviderSectionState extends State<TtsProviderSection> {
       if (mounted) _reload();
     } on CoreLinkError catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(error.message)),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error.message)));
     }
   }
 
@@ -174,9 +178,11 @@ class _TtsProviderSectionState extends State<TtsProviderSection> {
       if (!mounted) {
         return;
       }
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(l10n.speechDeleteTtsConfigFailed(error.toString()))));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(l10n.speechDeleteTtsConfigFailed(error.toString())),
+        ),
+      );
     }
   }
 
@@ -457,7 +463,9 @@ class _TtsProviderSectionState extends State<TtsProviderSection> {
           return const Center(child: M3LoadingIndicator());
         }
         if (snapshot.hasError) {
-          return Center(child: Text(l10n.speechLoadConfigFailed(snapshot.error.toString())));
+          return Center(
+            child: Text(l10n.speechLoadConfigFailed(snapshot.error.toString())),
+          );
         }
         final data = snapshot.data!;
         final currentConfigId = _currentTtsConfigId;

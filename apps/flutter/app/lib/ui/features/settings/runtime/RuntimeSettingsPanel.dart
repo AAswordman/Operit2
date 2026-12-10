@@ -2,6 +2,7 @@
 
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../common/components/PageActivityMixin.dart';
 
@@ -720,7 +721,7 @@ class _RuntimeSettingsPanelState extends State<RuntimeSettingsPanel>
             Text(
               '${l10n.settingsRuntimeControlCurrentIdentity}: $identityLabel',
               style: textTheme.bodyMedium?.copyWith(
-                fontWeight: FontWeight.w700,
+                fontWeight: OperitFontWeight.bold,
               ),
             ),
           if (capabilityLabels.isNotEmpty)
@@ -1763,7 +1764,7 @@ class _DeviceSpaceIdentityChipState extends State<_DeviceSpaceIdentityChip> {
                         overflow: TextOverflow.ellipsis,
                         style: Theme.of(context).textTheme.titleSmall?.copyWith(
                           color: scheme.primary,
-                          fontWeight: FontWeight.w800,
+                          fontWeight: OperitFontWeight.bold,
                         ),
                       ),
                     ),
@@ -1776,7 +1777,7 @@ class _DeviceSpaceIdentityChipState extends State<_DeviceSpaceIdentityChip> {
                         overflow: TextOverflow.ellipsis,
                         style: Theme.of(context).textTheme.titleSmall?.copyWith(
                           color: scheme.onSurface,
-                          fontWeight: FontWeight.w700,
+                          fontWeight: OperitFontWeight.bold,
                         ),
                       ),
                     ),
@@ -2026,7 +2027,7 @@ class _DeviceSpaceRow extends StatelessWidget {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: textTheme.labelLarge?.copyWith(
-                              fontWeight: FontWeight.w700,
+                              fontWeight: OperitFontWeight.bold,
                             ),
                           ),
                         ),
@@ -2118,7 +2119,7 @@ class _IdentityBadge extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
             style: Theme.of(context).textTheme.labelSmall?.copyWith(
               color: scheme.onSecondaryContainer,
-              fontWeight: FontWeight.w700,
+              fontWeight: OperitFontWeight.bold,
             ),
           ),
         ),
@@ -2140,7 +2141,7 @@ class _InlineStatus extends StatelessWidget {
       message,
       style: Theme.of(context).textTheme.bodySmall?.copyWith(
         color: failed ? colorScheme.error : colorScheme.primary,
-        fontWeight: FontWeight.w700,
+        fontWeight: OperitFontWeight.bold,
       ),
     );
   }

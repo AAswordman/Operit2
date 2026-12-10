@@ -285,7 +285,7 @@ class SidebarInfoCard extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.titleLarge?.copyWith(
                       color: appearance.titleColor,
-                      fontWeight: FontWeight.bold,
+                      fontWeight: OperitFontWeight.medium,
                       letterSpacing: 0,
                     ),
                   ),
@@ -702,7 +702,7 @@ class PluginNavigationDrawerItem extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: contentColor,
-                      fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                      fontWeight: OperitFontWeight.medium,
                     ),
                   ),
                 ),
@@ -1076,7 +1076,7 @@ class _DraggingConversationItem extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                   color: appearance.selectedContentColor,
-                  fontWeight: FontWeight.w600,
+                  fontWeight: OperitFontWeight.medium,
                 ),
               ),
             ),
@@ -1136,7 +1136,7 @@ class _SwipeActionBackground extends StatelessWidget {
                 label,
                 style: Theme.of(context).textTheme.labelMedium?.copyWith(
                   color: Colors.white,
-                  fontWeight: FontWeight.w700,
+                  fontWeight: OperitFontWeight.medium,
                 ),
               ),
             ],

@@ -18,6 +18,7 @@ import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
 import 'package:operit2/core/link/CoreLinkCodec.dart';
 import 'package:operit2/core/link/CoreLinkProtocol.dart';
 import 'package:operit2/core/logging/ClientLogger.dart';
+import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
@@ -31,6 +32,7 @@ import 'package:operit2/ui/main/layout/DrawerMotionScope.dart';
 import 'package:operit2/ui/main/screens/OperitScreens.dart';
 import 'package:operit2/ui/window/FloatingWindowApp.dart';
 import 'package:operit2/ui/window/MediaStage.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 /// Verifies plugin rendering and message-menu integration through the Core bridge.
 void main() {
@@ -562,6 +564,8 @@ void main() {
       final clients = GeneratedCoreProxyClients(bridge);
       await tester.pumpWidget(
         MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: Scaffold(
             body: MessageContextMenu(
               message: _translationMessage(sender),
@@ -2297,7 +2301,7 @@ void main() {
     expect(field.controller?.text, 'operit');
     expect(field.minLines, 2);
     expect(field.maxLines, 4);
-    expect(field.style?.fontWeight, FontWeight.w600);
+    expect(field.style?.fontWeight, OperitFontWeight.bold);
   });
 
   testWidgets(
@@ -2467,7 +2471,7 @@ void main() {
     expect(args['payload'], isNull);
   });
 
-  testWidgets('renders expanded dropdown menu content and selection action', (
+  testWidgets('renders host dropdown trigger and selection action', (
     tester,
   ) async {
     final bridge = _ToolPkgDslTestBridge(renderResult: _dropdownRenderResult);
@@ -2475,6 +2479,9 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Mode'), findsOneWidget);
+    expect(find.text('Option A'), findsNothing);
+    await tester.tap(find.text('Choose'));
+    await tester.pumpAndSettle();
     expect(find.text('Option A'), findsOneWidget);
     expect(find.text('Option B'), findsOneWidget);
 
@@ -2533,7 +2540,7 @@ void main() {
         (widget) =>
             widget is DefaultTextStyle &&
             widget.style.fontSize == 18 &&
-            widget.style.fontWeight == FontWeight.w700,
+            widget.style.fontWeight == OperitFontWeight.bold,
       ),
       findsOneWidget,
     );
@@ -4064,7 +4071,6 @@ String _dropdownRenderResult(int count) {
     'tree': _node(
       'DropdownMenu',
       props: <String, Object?>{
-        'expanded': true,
         'label': 'Mode',
         'text': 'Choose',
         'onClick': <String, Object?>{'__actionId': 'select_mode'},

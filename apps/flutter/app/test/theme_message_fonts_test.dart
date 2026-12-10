@@ -195,10 +195,12 @@ void _expectMessageFonts(WidgetTester tester, String family) {
   expect(user.text.style!.fontFamily, family);
   final heading = texts.singleWhere((text) => text.text.toPlainText() == '标题');
   expect(heading.text.style!.fontFamily, family);
+  expect(heading.text.style!.fontWeight, OperitFontWeight.bold);
   final bold = texts
       .expand((text) => _leaves(text.text))
       .singleWhere((span) => span.text == '粗体');
   expect(bold.style!.fontFamily, family);
+  expect(bold.style!.fontWeight, OperitFontWeight.bold);
   final preview = texts.singleWhere(
     (text) => text.text.toPlainText() == 'Preview global text',
   );

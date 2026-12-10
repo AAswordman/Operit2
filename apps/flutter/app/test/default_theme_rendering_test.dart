@@ -59,7 +59,9 @@ void main() {
             );
             expect(
               actualStyle.fontWeight,
-              expectedStyle.fontWeight,
+              expectedStyle.fontWeight == FontWeight.w500
+                  ? OperitFontWeight.medium
+                  : OperitFontWeight.regular,
               reason: '$name weight',
             );
             expect(

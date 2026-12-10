@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 import '../../../theme/OperitThemeAssets.dart';
 
 import 'ThemeAppearancePreview.dart';
@@ -525,7 +526,7 @@ class _ThemeCard extends StatelessWidget {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.w700,
+                              fontWeight: OperitFontWeight.bold,
                             ),
                           ),
                           const SizedBox(height: 5),

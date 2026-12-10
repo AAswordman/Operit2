@@ -11,6 +11,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../common/ApiErrorText.dart';
 import '../../../common/markdown/StreamMarkdownRenderer.dart';
@@ -1878,7 +1879,7 @@ class _EmptyChatArea extends StatelessWidget {
         'Operit',
         style: theme.textTheme.displaySmall?.copyWith(
           color: theme.colorScheme.primary.withValues(alpha: 0.38),
-          fontWeight: FontWeight.w600,
+          fontWeight: OperitFontWeight.bold,
         ),
       ),
     );

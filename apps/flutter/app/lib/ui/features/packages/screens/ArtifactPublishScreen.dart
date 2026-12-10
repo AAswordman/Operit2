@@ -16,6 +16,7 @@ import '../components/EmptyState.dart';
 import '../market/ArtifactPublishLogo.dart';
 import '../market/ArtifactMarketSupport.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 const String _forgeRepoName = 'OperitForge';
 const List<String> _artifactMarketTypes = <String>['script', 'package'];
@@ -865,7 +866,7 @@ class _PublishContinuationPanel extends StatelessWidget {
             Text(
               '为现有 Artifact 发布新版本',
               style: textTheme.titleSmall?.copyWith(
-                fontWeight: FontWeight.w700,
+                fontWeight: OperitFontWeight.bold,
               ),
             ),
             const SizedBox(height: 6),

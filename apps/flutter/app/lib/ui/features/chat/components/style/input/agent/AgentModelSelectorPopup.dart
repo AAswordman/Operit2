@@ -95,7 +95,8 @@ class _AgentModelSelectorPopupState extends State<AgentModelSelectorPopup> {
     final targetChanged =
         oldWidget.currentChatId != widget.currentChatId ||
         oldWidget.viewModel != widget.viewModel;
-    if (targetChanged || oldWidget.settingsRevision != widget.settingsRevision) {
+    if (targetChanged ||
+        oldWidget.settingsRevision != widget.settingsRevision) {
       _thinking = null;
       if (targetChanged) {
         _cachedData = _cachedAgentModelSelectorData(
@@ -137,7 +138,11 @@ class _AgentModelSelectorPopupState extends State<AgentModelSelectorPopup> {
       return;
     }
     await _setChatModel(viewModel, chatId, provider, model);
-    prewarmAgentModelSelectorData(viewModel.clients, chatId, forceRefresh: true);
+    prewarmAgentModelSelectorData(
+      viewModel.clients,
+      chatId,
+      forceRefresh: true,
+    );
     if (!mounted) return;
     widget.onModelChanged(
       model.id,
@@ -205,89 +210,87 @@ class _AgentModelSelectorPopupState extends State<AgentModelSelectorPopup> {
       return ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 300, maxHeight: 420),
         child: FutureBuilder<_AgentModelSelectorData>(
-            future: _settingsFuture,
-            initialData: _cachedData,
-            builder: (context, snapshot) {
-              final Widget body;
-              if (snapshot.hasError && snapshot.data == null) {
-                body = const Padding(
-                  key: ValueKey<String>('error'),
-                  padding: EdgeInsets.all(12),
-                  child: Text('模型配置不可用，请检查当前会话的模型绑定。'),
-                );
-              } else if (snapshot.data == null) {
-                body = const _DelayedLoadingSpinner(
-                  key: ValueKey<String>('loading'),
-                );
-              } else {
-                final data = snapshot.data!;
-                _cachedData = data;
-                body = SingleChildScrollView(
-                  key: const ValueKey<String>('loaded'),
-                  padding: const EdgeInsets.symmetric(vertical: 4),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      if (_thinking ?? data.thinkingSettings
-                          case final settings?)
-                        _StaggeredReveal(
-                          animation: transition,
-                          index: 0,
-                          child: AgentThinkingLevelRow(
-                            settings: settings,
-                            onChanged: (level) =>
-                                _setThinkingLevel(data, level),
-                          ),
-                        ),
-                      if (!data.selection.canSelectGlobal)
-                        _BoundModelSelection(
-                          selection: data.selection,
-                          providers: data.providers,
-                        ),
-                      if (data.selection.canSelectGlobal)
-                        _ModelSelectorItem(
-                          clients: _clients,
-                          popupContainerColor: popupContainerColor,
-                          providers: data.providers,
-                          summaries: data.summaries,
-                          currentBinding: data.currentBinding,
-                          expanded: true,
-                          expandedProviderId: _expandedProviderId,
-                          expandedFamilyKey: _expandedFamilyKey,
-                          onExpandedChanged: (_) {},
-                          onExpandedProviderChanged: (providerId) {
-                            setState(() {
-                              _expandedProviderId = providerId;
-                              if (providerId == null) {
-                                _expandedFamilyKey = null;
-                              }
-                            });
-                          },
-                          onFamilyExpandedChanged: (familyKey) {
-                            setState(() {
-                              _expandedFamilyKey = familyKey;
-                            });
-                          },
-                          onSelectModel: _selectModel,
-                          onManageClick: _openModelSettings,
-                          onInfoClick: () {},
-                          showChevron: false,
-                          showInfoButton: false,
-                          manageInHeader: true,
-                          transitionAnimation: transition,
-                        ),
-                    ],
-                  ),
-                );
-              }
-              return AnimatedSwitcher(
-                duration: const Duration(milliseconds: 180),
-                switchInCurve: Curves.easeOutCubic,
-                switchOutCurve: Curves.easeInCubic,
-                child: body,
+          future: _settingsFuture,
+          initialData: _cachedData,
+          builder: (context, snapshot) {
+            final Widget body;
+            if (snapshot.hasError && snapshot.data == null) {
+              body = const Padding(
+                key: ValueKey<String>('error'),
+                padding: EdgeInsets.all(12),
+                child: Text('模型配置不可用，请检查当前会话的模型绑定。'),
               );
-            },
-          ),
+            } else if (snapshot.data == null) {
+              body = const _DelayedLoadingSpinner(
+                key: ValueKey<String>('loading'),
+              );
+            } else {
+              final data = snapshot.data!;
+              _cachedData = data;
+              body = SingleChildScrollView(
+                key: const ValueKey<String>('loaded'),
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    if (_thinking ?? data.thinkingSettings case final settings?)
+                      _StaggeredReveal(
+                        animation: transition,
+                        index: 0,
+                        child: AgentThinkingLevelRow(
+                          settings: settings,
+                          onChanged: (level) => _setThinkingLevel(data, level),
+                        ),
+                      ),
+                    if (!data.selection.canSelectGlobal)
+                      _BoundModelSelection(
+                        selection: data.selection,
+                        providers: data.providers,
+                      ),
+                    if (data.selection.canSelectGlobal)
+                      _ModelSelectorItem(
+                        clients: _clients,
+                        popupContainerColor: popupContainerColor,
+                        providers: data.providers,
+                        summaries: data.summaries,
+                        currentBinding: data.currentBinding,
+                        expanded: true,
+                        expandedProviderId: _expandedProviderId,
+                        expandedFamilyKey: _expandedFamilyKey,
+                        onExpandedChanged: (_) {},
+                        onExpandedProviderChanged: (providerId) {
+                          setState(() {
+                            _expandedProviderId = providerId;
+                            if (providerId == null) {
+                              _expandedFamilyKey = null;
+                            }
+                          });
+                        },
+                        onFamilyExpandedChanged: (familyKey) {
+                          setState(() {
+                            _expandedFamilyKey = familyKey;
+                          });
+                        },
+                        onSelectModel: _selectModel,
+                        onManageClick: _openModelSettings,
+                        onInfoClick: () {},
+                        showChevron: false,
+                        showInfoButton: false,
+                        manageInHeader: true,
+                        transitionAnimation: transition,
+                      ),
+                  ],
+                ),
+              );
+            }
+            return AnimatedSwitcher(
+              duration: const Duration(milliseconds: 180),
+              switchInCurve: Curves.easeOutCubic,
+              switchOutCurve: Curves.easeInCubic,
+              child: body,
+            );
+          },
+        ),
       );
     }
 
@@ -390,7 +393,11 @@ class _AgentModelMenuSectionState extends State<AgentModelMenuSection> {
       return;
     }
     await _setChatModel(viewModel, chatId, provider, model);
-    prewarmAgentModelSelectorData(viewModel.clients, chatId, forceRefresh: true);
+    prewarmAgentModelSelectorData(
+      viewModel.clients,
+      chatId,
+      forceRefresh: true,
+    );
     if (!mounted) return;
     widget.onDismiss();
   }
@@ -789,7 +796,9 @@ class _AgentThinkingSliderRowState extends State<AgentThinkingSliderRow>
               duration: _morphDuration,
               style: textTheme.bodySmall!.copyWith(
                 color: on ? colorScheme.primary : colorScheme.onSurfaceVariant,
-                fontWeight: on ? FontWeight.bold : FontWeight.normal,
+                fontWeight: on
+                    ? OperitFontWeight.bold
+                    : OperitFontWeight.regular,
               ),
               child: SizedBox(
                 width: 64,
@@ -1015,7 +1024,10 @@ class _BoundModelSelection extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Text('当前会话模型', style: TextStyle(fontWeight: FontWeight.w600)),
+          const Text(
+            '当前会话模型',
+            style: TextStyle(fontWeight: OperitFontWeight.bold),
+          ),
           for (final participant in selection.participants) ...[
             const SizedBox(height: 8),
             Text(
@@ -1148,7 +1160,7 @@ class _ThinkingNoteRow extends StatelessWidget {
               text,
               style: textTheme.bodySmall!.copyWith(
                 color: colorScheme.primary,
-                fontWeight: FontWeight.bold,
+                fontWeight: OperitFontWeight.bold,
               ),
             ),
           ],
@@ -1334,7 +1346,9 @@ class _ModelSelectorItem extends StatelessWidget {
                         mouseCursor: SystemMouseCursors.click,
                         borderRadius: BorderRadius.circular(4),
                         hoverColor: colorScheme.primary.withValues(alpha: 0.08),
-                        splashColor: colorScheme.primary.withValues(alpha: 0.12),
+                        splashColor: colorScheme.primary.withValues(
+                          alpha: 0.12,
+                        ),
                         highlightColor: colorScheme.primary.withValues(
                           alpha: 0.06,
                         ),
@@ -1351,7 +1365,7 @@ class _ModelSelectorItem extends StatelessWidget {
                             '管理配置',
                             style: textTheme.bodySmall?.copyWith(
                               color: colorScheme.primary,
-                              fontWeight: FontWeight.w600,
+                              fontWeight: OperitFontWeight.bold,
                             ),
                           ),
                         ),
@@ -1475,7 +1489,7 @@ class AgentModelProviderRow extends StatelessWidget {
                           color: selected
                               ? colorScheme.primary
                               : colorScheme.onSurface,
-                          fontWeight: FontWeight.w600,
+                          fontWeight: OperitFontWeight.bold,
                         ),
                       ),
                     ),
@@ -1488,8 +1502,8 @@ class AgentModelProviderRow extends StatelessWidget {
                               ? colorScheme.primary
                               : colorScheme.onSurfaceVariant,
                           fontWeight: expanded
-                              ? FontWeight.w600
-                              : FontWeight.normal,
+                              ? OperitFontWeight.bold
+                              : OperitFontWeight.regular,
                         ),
                       ),
                       const SizedBox(width: 2),
@@ -1694,7 +1708,7 @@ class _ModelFamilyRow extends StatelessWidget {
                   label,
                   style: textTheme.labelSmall!.copyWith(
                     color: open ? colorScheme.primary : colorScheme.onSurface,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: OperitFontWeight.bold,
                   ),
                 ),
                 const Spacer(),
@@ -1704,7 +1718,9 @@ class _ModelFamilyRow extends StatelessWidget {
                     color: open
                         ? colorScheme.primary
                         : colorScheme.onSurfaceVariant,
-                    fontWeight: open ? FontWeight.w600 : FontWeight.normal,
+                    fontWeight: open
+                        ? OperitFontWeight.bold
+                        : OperitFontWeight.regular,
                   ),
                 ),
                 const SizedBox(width: 2),
@@ -1795,12 +1811,15 @@ class _CurrentModelLine extends StatelessWidget {
                   Flexible(
                     flex: 3,
                     child: Text(
-                      modelDisplayName(model.id, listedName: model.listed?.name),
+                      modelDisplayName(
+                        model.id,
+                        listedName: model.listed?.name,
+                      ),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: textTheme.bodySmall!.copyWith(
                         color: colorScheme.primary,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: OperitFontWeight.bold,
                       ),
                     ),
                   ),
@@ -1851,7 +1870,7 @@ class _CurrentModelLine extends StatelessWidget {
                     '配置管理',
                     style: textTheme.labelSmall!.copyWith(
                       color: colorScheme.primary,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: OperitFontWeight.bold,
                     ),
                   ),
                 ),
@@ -1916,7 +1935,9 @@ class _ModelNameRow extends StatelessWidget {
                     color: selected
                         ? colorScheme.primary
                         : colorScheme.onSurface,
-                    fontWeight: selected ? FontWeight.bold : FontWeight.normal,
+                    fontWeight: selected
+                        ? OperitFontWeight.bold
+                        : OperitFontWeight.regular,
                   ),
                 ),
               ),
@@ -2065,7 +2086,7 @@ class _SettingsHeaderRow extends StatelessWidget {
                     textAlign: TextAlign.end,
                     style: textTheme.bodySmall!.copyWith(
                       color: colorScheme.primary,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: OperitFontWeight.bold,
                     ),
                   ),
                 ),
@@ -2513,4 +2534,3 @@ class _AnimatedChevron extends StatelessWidget {
     );
   }
 }
-

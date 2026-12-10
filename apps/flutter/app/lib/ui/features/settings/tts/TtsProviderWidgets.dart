@@ -92,8 +92,12 @@ class _TtsProviderManager extends StatelessWidget {
   final ValueChanged<String> onToggleProviderExpanded;
   final void Function(_TtsProviderGroup group) onAddVoice;
   final void Function(_TtsProviderGroup group) onEditProvider;
-  final void Function(core_proxy.CoreOperitModelTtsConfigTtsConfig config) onEditConfig;
-  final Future<void> Function(core_proxy.CoreOperitModelTtsConfigTtsConfig config) onTestConfig;
+  final void Function(core_proxy.CoreOperitModelTtsConfigTtsConfig config)
+  onEditConfig;
+  final Future<void> Function(
+    core_proxy.CoreOperitModelTtsConfigTtsConfig config,
+  )
+  onTestConfig;
   final Future<void> Function(String id) onSetCurrent;
 
   @override
@@ -142,8 +146,12 @@ class _TtsProviderGroupTile extends StatelessWidget {
   final VoidCallback onToggleExpanded;
   final VoidCallback onAddVoice;
   final VoidCallback onEditProvider;
-  final void Function(core_proxy.CoreOperitModelTtsConfigTtsConfig config) onEditConfig;
-  final Future<void> Function(core_proxy.CoreOperitModelTtsConfigTtsConfig config) onTestConfig;
+  final void Function(core_proxy.CoreOperitModelTtsConfigTtsConfig config)
+  onEditConfig;
+  final Future<void> Function(
+    core_proxy.CoreOperitModelTtsConfigTtsConfig config,
+  )
+  onTestConfig;
   final Future<void> Function(String id) onSetCurrent;
 
   @override
@@ -202,7 +210,7 @@ class _TtsProviderGroupTile extends StatelessWidget {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: Theme.of(context).textTheme.titleSmall
-                                ?.copyWith(fontWeight: FontWeight.w700),
+                                ?.copyWith(fontWeight: OperitFontWeight.bold),
                           ),
                           const SizedBox(height: 2),
                           Text(
@@ -279,8 +287,12 @@ class _TtsVoiceList extends StatelessWidget {
   final List<core_proxy.CoreOperitModelTtsConfigTtsConfig> configs;
   final String currentConfigId;
   final String? testingConfigId;
-  final void Function(core_proxy.CoreOperitModelTtsConfigTtsConfig config) onEditConfig;
-  final Future<void> Function(core_proxy.CoreOperitModelTtsConfigTtsConfig config) onTestConfig;
+  final void Function(core_proxy.CoreOperitModelTtsConfigTtsConfig config)
+  onEditConfig;
+  final Future<void> Function(
+    core_proxy.CoreOperitModelTtsConfigTtsConfig config,
+  )
+  onTestConfig;
   final Future<void> Function(String id) onSetCurrent;
 
   @override
@@ -360,7 +372,7 @@ class _TtsVoiceTile extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
+                        fontWeight: OperitFontWeight.bold,
                       ),
                     ),
                     const SizedBox(height: 3),
@@ -386,7 +398,10 @@ class _TtsVoiceTile extends StatelessWidget {
               if (current)
                 SettingsActivePill(label: l10n.speechGlobalActive)
               else
-                SettingsSetActiveButton(label: l10n.speechSetGlobal, onPressed: onSetCurrent),
+                SettingsSetActiveButton(
+                  label: l10n.speechSetGlobal,
+                  onPressed: onSetCurrent,
+                ),
             ],
           ),
         ),
@@ -451,7 +466,7 @@ class _TtsMetaIcon extends StatelessWidget {
             tooltip,
             style: Theme.of(context).textTheme.labelSmall?.copyWith(
               color: color,
-              fontWeight: FontWeight.w600,
+              fontWeight: OperitFontWeight.bold,
             ),
           ),
         ],

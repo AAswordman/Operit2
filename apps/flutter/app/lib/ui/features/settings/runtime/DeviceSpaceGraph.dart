@@ -3,6 +3,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as generated;
 import '../../../../l10n/generated/app_localizations.dart';
@@ -213,7 +214,9 @@ class _DeviceSpaceGraphState extends State<DeviceSpaceGraph>
                                     : copy.relationships,
                                 key: ValueKey(_topologyMode),
                                 style: Theme.of(context).textTheme.titleSmall
-                                    ?.copyWith(fontWeight: FontWeight.w700),
+                                    ?.copyWith(
+                                      fontWeight: OperitFontWeight.bold,
+                                    ),
                               ),
                             ),
                           ),
@@ -936,7 +939,7 @@ class _GraphDeviceDetails extends StatelessWidget {
                           ? '${l10n.settingsRuntimeCurrentDevice} · ${device.deviceName}'
                           : device.deviceName,
                       style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                        fontWeight: FontWeight.w700,
+                        fontWeight: OperitFontWeight.bold,
                       ),
                     ),
                     Text(

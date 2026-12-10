@@ -5,6 +5,7 @@ import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../common/OperitLogoMark.dart';
 import '../../../theme/OperitGlassSurface.dart';
@@ -27,7 +28,8 @@ class AboutOperitScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
-    final updates = AppUpdateScope.maybeOf(context) ?? AppUpdateController.instance;
+    final updates =
+        AppUpdateScope.maybeOf(context) ?? AppUpdateController.instance;
     return LayoutBuilder(
       builder: (context, constraints) {
         return SingleChildScrollView(
@@ -44,14 +46,15 @@ class AboutOperitScreen extends StatelessWidget {
                   _AboutHeader(),
                   SizedBox(height: 24),
                   if (updates.enabled) ...[
-                    _AboutSection(title: l10n.aboutUpdateSection, child: _AboutUpdateAction()),
+                    _AboutSection(
+                      title: l10n.aboutUpdateSection,
+                      child: _AboutUpdateAction(),
+                    ),
                     SizedBox(height: 12),
                   ],
                   _AboutSection(
                     title: operitAppDisplayName,
-                    child: Text(
-                      l10n.aboutAppDescription,
-                    ),
+                    child: Text(l10n.aboutAppDescription),
                   ),
                   SizedBox(height: 12),
                   _ProjectLinksSection(),
@@ -118,9 +121,9 @@ class _AboutHeaderState extends State<_AboutHeader> {
         const SizedBox(height: 14),
         Text(
           operitAppDisplayName,
-          style: Theme.of(
-            context,
-          ).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800),
+          style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+            fontWeight: OperitFontWeight.bold,
+          ),
         ),
         const SizedBox(height: 4),
         FutureBuilder<String>(
@@ -163,7 +166,7 @@ class _AboutUpdateAction extends StatelessWidget {
   ) async {
     if (!controller.visible) await controller.check(force: true);
     if (!context.mounted) return;
-  final l10n = AppLocalizations.of(context)!;
+    final l10n = AppLocalizations.of(context)!;
     if (controller.visible) {
       await showAppUpdateDialog(context, controller: controller);
     } else if (controller.error == null) {
@@ -308,9 +311,9 @@ class _AboutSection extends StatelessWidget {
           children: <Widget>[
             Text(
               title,
-              style: Theme.of(
-                context,
-              ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800),
+              style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                fontWeight: OperitFontWeight.bold,
+              ),
             ),
             const SizedBox(height: 10),
             child,
@@ -395,7 +398,8 @@ const List<_OpenSourceComponent> _openSourceComponents = <_OpenSourceComponent>[
   _OpenSourceComponent(
     name: 'HarmonyOS Sans SC',
     license: 'HarmonyOS Sans',
-    description: 'Default UI font, used under the HarmonyOS Sans Fonts License Agreement. Copyright 2021 Huawei Device Co., Ltd.',
+    description:
+        'Default UI font, used under the HarmonyOS Sans Fonts License Agreement. Copyright 2021 Huawei Device Co., Ltd.',
   ),
 ];
 
@@ -445,7 +449,7 @@ Future<void> _showOpenSourceLicenses(BuildContext context) {
                   component.license,
                   style: Theme.of(context).textTheme.labelMedium?.copyWith(
                     color: Theme.of(context).colorScheme.primary,
-                    fontWeight: FontWeight.w700,
+                    fontWeight: OperitFontWeight.bold,
                   ),
                 ),
               );

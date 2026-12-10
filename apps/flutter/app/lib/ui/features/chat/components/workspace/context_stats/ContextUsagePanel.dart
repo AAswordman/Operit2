@@ -3,6 +3,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
@@ -105,7 +106,7 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
         Text(
           '上下文占用',
           style: theme.textTheme.labelLarge?.copyWith(
-            fontWeight: FontWeight.w600,
+            fontWeight: OperitFontWeight.bold,
           ),
         ),
         Row(
@@ -161,7 +162,7 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
                               : widget.canCompact
                               ? colors.surface
                               : colors.onSurfaceVariant,
-                          fontWeight: FontWeight.w600,
+                          fontWeight: OperitFontWeight.bold,
                         ),
                       ),
                     ),
@@ -195,7 +196,9 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
               : Colors.orange.shade800)
         : colors.primary;
 
-    final colorsPalette = _ContextBreakdownPalette.fromBrightness(colors.brightness);
+    final colorsPalette = _ContextBreakdownPalette.fromBrightness(
+      colors.brightness,
+    );
     final breakdown = summary.breakdown;
     final segments = <ContextSegmentEntry>[
       if (breakdown != null) ...<ContextSegmentEntry>[
@@ -238,51 +241,53 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
         ),
     ];
 
-    final legendItems = <({String id, String label, String value, Color color})>[
-      if (breakdown != null) ...<({String id, String label, String value, Color color})>[
-        for (final seg in segments)
-          if (seg.tokens > 0)
+    final legendItems =
+        <({String id, String label, String value, Color color})>[
+          if (breakdown !=
+              null) ...<({String id, String label, String value, Color color})>[
+            for (final seg in segments)
+              if (seg.tokens > 0)
+                (
+                  id: seg.id,
+                  label: seg.label,
+                  value: formatCompactTokenCount(seg.tokens),
+                  color: seg.color,
+                ),
+            if (used > 0 && segments.every((seg) => seg.tokens <= 0))
+              (
+                id: 'window',
+                label: '窗口',
+                value: formatCompactTokenCount(used),
+                color: accent,
+              ),
+          ] else ...<({String id, String label, String value, Color color})>[
             (
-              id: seg.id,
-              label: seg.label,
-              value: formatCompactTokenCount(seg.tokens),
-              color: seg.color,
+              id: 'window',
+              label: '窗口',
+              value: formatCompactTokenCount(used),
+              color: accent,
             ),
-        if (used > 0 && segments.every((seg) => seg.tokens <= 0))
-          (
-            id: 'window',
-            label: '窗口',
-            value: formatCompactTokenCount(used),
-            color: accent,
-          ),
-      ] else ...<({String id, String label, String value, Color color})>[
-        (
-          id: 'window',
-          label: '窗口',
-          value: formatCompactTokenCount(used),
-          color: accent,
-        ),
-        (
-          id: 'input',
-          label: '输入',
-          value: formatCompactTokenCount(summary.inputTokenCount),
-          color: colors.secondary,
-        ),
-        (
-          id: 'output',
-          label: '输出',
-          value: formatCompactTokenCount(summary.outputTokenCount),
-          color: colors.tertiary,
-        ),
-      ],
-      if (hasLimit)
-        (
-          id: 'remain',
-          label: '剩余',
-          value: formatCompactTokenCount(remaining),
-          color: colors.outline,
-        ),
-    ];
+            (
+              id: 'input',
+              label: '输入',
+              value: formatCompactTokenCount(summary.inputTokenCount),
+              color: colors.secondary,
+            ),
+            (
+              id: 'output',
+              label: '输出',
+              value: formatCompactTokenCount(summary.outputTokenCount),
+              color: colors.tertiary,
+            ),
+          ],
+          if (hasLimit)
+            (
+              id: 'remain',
+              label: '剩余',
+              value: formatCompactTokenCount(remaining),
+              color: colors.outline,
+            ),
+        ];
 
     ({String id, String label, String value, Color color})? hoveredItem;
     if (_hoveredSegmentId != null) {
@@ -330,7 +335,7 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
                       TextSpan(
                         text: formatCompactTokenCount(used),
                         style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
+                          fontWeight: OperitFontWeight.bold,
                           fontFeatures: const <FontFeature>[
                             FontFeature.tabularFigures(),
                           ],
@@ -402,7 +407,7 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
                       style: theme.textTheme.labelSmall?.copyWith(
                         fontSize: 10,
                         color: cacheColor,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: OperitFontWeight.bold,
                         fontFeatures: const <FontFeature>[
                           FontFeature.tabularFigures(),
                         ],
@@ -503,15 +508,27 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
     final breakdownItems = <({String label, int tokens, Color color})>[
       if (breakdown != null) ...<({String label, int tokens, Color color})>[
         if (breakdown.systemPromptTokens > 0)
-          (label: '系统提示词', tokens: breakdown.systemPromptTokens, color: palette.systemPrompt),
+          (
+            label: '系统提示词',
+            tokens: breakdown.systemPromptTokens,
+            color: palette.systemPrompt,
+          ),
         if (breakdown.toolTokens > 0)
           (label: '工具', tokens: breakdown.toolTokens, color: palette.tools),
         if (breakdown.fileTokens > 0)
           (label: '文件', tokens: breakdown.fileTokens, color: palette.files),
         if (breakdown.toolResultTokens > 0)
-          (label: '工具结果', tokens: breakdown.toolResultTokens, color: palette.toolResults),
+          (
+            label: '工具结果',
+            tokens: breakdown.toolResultTokens,
+            color: palette.toolResults,
+          ),
         if (breakdown.conversationTokens > 0)
-          (label: '会话内容', tokens: breakdown.conversationTokens, color: palette.conversation),
+          (
+            label: '会话内容',
+            tokens: breakdown.conversationTokens,
+            color: palette.conversation,
+          ),
       ],
     ];
 
@@ -544,9 +561,11 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
                       ),
                       child: Center(
                         child: Text(
-                          hasLimit ? '${(value * 100).toStringAsFixed(0)}%' : '--',
+                          hasLimit
+                              ? '${(value * 100).toStringAsFixed(0)}%'
+                              : '--',
                           style: theme.textTheme.labelSmall?.copyWith(
-                            fontWeight: FontWeight.w700,
+                            fontWeight: OperitFontWeight.bold,
                             fontFeatures: const <FontFeature>[
                               FontFeature.tabularFigures(),
                             ],
@@ -600,7 +619,10 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
           ),
           if (breakdownItems.isNotEmpty) ...<Widget>[
             const SizedBox(height: 6),
-            Divider(height: 1, color: colors.outlineVariant.withValues(alpha: 0.35)),
+            Divider(
+              height: 1,
+              color: colors.outlineVariant.withValues(alpha: 0.35),
+            ),
             const SizedBox(height: 6),
             Wrap(
               spacing: 8,
@@ -705,7 +727,9 @@ class _ModeOption extends StatelessWidget {
           style: theme.textTheme.labelSmall?.copyWith(
             fontSize: 11,
             color: selected ? colors.onSurface : colors.onSurfaceVariant,
-            fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+            fontWeight: selected
+                ? OperitFontWeight.bold
+                : OperitFontWeight.regular,
           ),
         ),
       ),
@@ -881,7 +905,9 @@ class _TelemetryRow extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
               style: theme.textTheme.labelSmall?.copyWith(
                 color: emphasized ? colors.onSurface : colors.onSurfaceVariant,
-                fontWeight: emphasized ? FontWeight.w600 : FontWeight.w400,
+                fontWeight: emphasized
+                    ? OperitFontWeight.bold
+                    : OperitFontWeight.regular,
                 fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
               ),
             ),

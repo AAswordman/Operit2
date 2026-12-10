@@ -115,7 +115,7 @@ class _EnhancedTableBlockState extends State<EnhancedTableBlock> {
       height: tableLineHeight,
     );
     final headerTextStyle = bodyTextStyle?.copyWith(
-      fontWeight: FontWeight.w700,
+      fontWeight: OperitFontWeight.bold,
     );
     final maxColumns = rows.fold<int>(
       0,

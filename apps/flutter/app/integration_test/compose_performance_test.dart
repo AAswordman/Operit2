@@ -39,14 +39,14 @@ class _PayloadCaptureBridge extends OperitRuntimeBridge {
   }
 
   @override
-  Future<Uint8List> callBytes(CoreCallRequest request) async {
+  Future<Object> callBytes(CoreCallRequest request) async {
     final bytes = await inner.callBytes(request);
-    retain('call', bytes);
+    retain('call', bytes as Uint8List);
     return bytes;
   }
 
   @override
-  Future<Uint8List> callControlBytes(CoreCallRequest request) =>
+  Future<Object> callControlBytes(CoreCallRequest request) =>
       inner.callControlBytes(request);
 
   @override
@@ -59,7 +59,7 @@ class _PayloadCaptureBridge extends OperitRuntimeBridge {
   @override
   Stream<CoreEvent> watchStream(CoreWatchRequest request) =>
       inner.watchStream(request).map((event) {
-        retain('watch', event.valueBytes);
+        retain('watch', event.valueBytes as Uint8List?);
         return event;
       });
 

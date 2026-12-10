@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../settings/components/SettingsControlStyles.dart';
@@ -554,7 +555,7 @@ class _SummaryBar extends StatelessWidget {
               TextSpan(
                 text: '$total',
                 style: theme.textTheme.headlineSmall?.copyWith(
-                  fontWeight: FontWeight.w700,
+                  fontWeight: OperitFontWeight.bold,
                   color: colorScheme.onSurface,
                 ),
               ),
@@ -563,7 +564,7 @@ class _SummaryBar extends StatelessWidget {
                 text: '$enabled',
                 style: TextStyle(
                   color: colorScheme.primary,
-                  fontWeight: FontWeight.w700,
+                  fontWeight: OperitFontWeight.bold,
                 ),
               ),
               const TextSpan(text: ' 个已启用'),
@@ -706,7 +707,7 @@ class _EmptyLibrary extends StatelessWidget {
           Text(
             query.isEmpty ? '还没有安装扩展' : '没有找到「$query」',
             style: theme.textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.w600,
+              fontWeight: OperitFontWeight.bold,
             ),
           ),
           const SizedBox(height: 4),

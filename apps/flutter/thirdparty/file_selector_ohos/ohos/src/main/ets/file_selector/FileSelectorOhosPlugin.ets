@@ -41,6 +41,9 @@ export default class FileSelectorOhosPlugin implements FlutterPlugin, AbilityAwa
   onAttachedToEngine(binding: FlutterPluginBinding): void {
     console.debug(TAG, 'onAttachedToEngine file selector  ')
     this.pluginBinding = binding;
+    if (this.fileSelectorApi != null) {
+      this.fileSelectorApi.setup(binding.getBinaryMessenger(), this.fileSelectorApi.binding);
+    }
   }
 
   /// Releases document input handles and channel registrations when the Flutter engine is detached.

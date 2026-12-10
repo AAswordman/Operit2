@@ -752,33 +752,17 @@ impl Operit1PreferenceValue {
         Ok((targetKey, value))
     }
 
-    /// Converts one legacy preference value into its target text representation.
-    fn toTargetPreferenceStringForKey(
-        &self,
-        key: &str,
-        fileImportPlan: &SnapshotFileImportPlan,
-    ) -> Result<String, String> {
-        match self {
-            Self::Boolean(value) => Ok(value.to_string()),
-            Self::Float(value) => Ok(value.to_string()),
-            Self::Double(value) => Ok(value.to_string()),
-            Self::Int(value) => Ok(value.to_string()),
-            Self::String(value) => fileImportPlan.rewritePreferenceValue(key, value),
-            Self::StringSet(value) => {
-                serde_json::to_string(value).map_err(|error| error.to_string())
-            }
-            Self::Long(value) => Ok(value.to_string()),
-        }
-    }
-
     /// Rewrites one legacy preference key and its text representation for the target runtime.
     fn toTargetPreferenceEntry(
         &self,
         key: &str,
         fileImportPlan: &SnapshotFileImportPlan,
     ) -> Result<(String, String), String> {
-        let targetKey = fileImportPlan.rewritePreferenceKey(key)?;
-        let targetValue = self.toTargetPreferenceStringForKey(key, fileImportPlan)?;
+        let (targetKey, value) = self.toTargetNativePreferenceEntry(key, fileImportPlan)?;
+        let targetValue = match value {
+            Value::String(value) => value,
+            value => value.to_string(),
+        };
         Ok((targetKey, targetValue))
     }
 }

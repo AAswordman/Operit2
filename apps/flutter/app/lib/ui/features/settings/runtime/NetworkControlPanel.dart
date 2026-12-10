@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as generated;
@@ -208,7 +209,7 @@ class _NetworkControlPanelState extends State<NetworkControlPanel> {
                         ? l10n.settingsRuntimeControlNoIdentity
                         : spaceIdentityDisplayName(identity.displayName, l10n),
                     style: theme.textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w700,
+                      fontWeight: OperitFontWeight.bold,
                     ),
                   ),
                   if (allPermissions)
@@ -277,7 +278,7 @@ class _NetworkControlPanelState extends State<NetworkControlPanel> {
             spaceIdentityDisplayName(role.displayName, l10n),
             style: Theme.of(
               context,
-            ).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+            ).textTheme.bodyMedium?.copyWith(fontWeight: OperitFontWeight.bold),
           );
           final capabilities = _CapabilityLabels(
             capabilities: spaceCapabilityValues(role.capabilities),
@@ -502,7 +503,7 @@ class _NetworkControlPanelState extends State<NetworkControlPanel> {
                       Text(
                         summary.action,
                         style: theme.textTheme.bodyMedium?.copyWith(
-                          fontWeight: FontWeight.w600,
+                          fontWeight: OperitFontWeight.bold,
                         ),
                       ),
                       _SmallLabel(label: result, color: resultColor),
@@ -720,7 +721,7 @@ class _CollapsibleSection extends StatelessWidget {
                   Text(
                     title,
                     style: theme.textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w700,
+                      fontWeight: OperitFontWeight.bold,
                     ),
                   ),
                   _SmallLabel(label: summary),

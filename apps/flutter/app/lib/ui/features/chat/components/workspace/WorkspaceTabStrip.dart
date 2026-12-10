@@ -421,7 +421,7 @@ class _TermuxWorkspaceTabButton extends StatelessWidget {
                       style: Theme.of(context).textTheme.bodyMedium!.copyWith(
                         height: 1.0,
                         letterSpacing: 0,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: OperitFontWeight.bold,
                         color: textColor,
                       ),
                     ),
@@ -518,7 +518,9 @@ class _WorkspaceTabButton extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.labelMedium?.copyWith(
                     color: contentColor,
-                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                    fontWeight: selected
+                        ? OperitFontWeight.bold
+                        : OperitFontWeight.medium,
                     fontSize: 11.5,
                   ),
                 ),

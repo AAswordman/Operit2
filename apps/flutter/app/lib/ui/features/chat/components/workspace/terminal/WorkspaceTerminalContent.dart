@@ -134,7 +134,7 @@ class _WorkspaceTerminalContentState extends State<WorkspaceTerminalContent> {
                   Text(
                     '终端启动失败',
                     style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w700,
+                      fontWeight: OperitFontWeight.bold,
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -566,7 +566,7 @@ class _TerminalShortcutButtonState extends State<_TerminalShortcutButton> {
                         maxLines: 1,
                         style: theme.textTheme.labelMedium?.copyWith(
                           color: foreground,
-                          fontWeight: FontWeight.w700,
+                          fontWeight: OperitFontWeight.bold,
                           letterSpacing: 0,
                         ),
                       ),
@@ -592,7 +592,7 @@ class _TerminalShortcutButtonState extends State<_TerminalShortcutButton> {
                       widget.popupLabel!,
                       style: theme.textTheme.labelMedium?.copyWith(
                         color: foreground,
-                        fontWeight: FontWeight.w700,
+                        fontWeight: OperitFontWeight.bold,
                         letterSpacing: 0,
                       ),
                     ),

@@ -1,3 +1,4 @@
+import '../fonts/operit_font_weight.dart';
 import 'package:flutter/material.dart';
 
 import 'drawer_chrome.dart';
@@ -171,7 +172,7 @@ class ThemeHistorySectionHeader extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.labelLarge?.copyWith(
                       color: appearance.titleColor,
-                      fontWeight: FontWeight.w700,
+                      fontWeight: OperitFontWeight.medium,
                     ),
                   ),
                 ),
@@ -223,7 +224,7 @@ class ThemeHistorySectionHeader extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: Theme.of(context).textTheme.titleSmall?.copyWith(
                   color: appearance.titleColor,
-                  fontWeight: FontWeight.w700,
+                  fontWeight: OperitFontWeight.medium,
                 ),
               ),
             ),
@@ -232,7 +233,7 @@ class ThemeHistorySectionHeader extends StatelessWidget {
               count.toString(),
               style: Theme.of(context).textTheme.labelSmall?.copyWith(
                 color: appearance.itemColor.withValues(alpha: 0.64),
-                fontWeight: FontWeight.w700,
+                fontWeight: OperitFontWeight.medium,
               ),
             ),
             Expanded(
@@ -317,9 +318,7 @@ class ThemeHistoryGroupHeader extends StatelessWidget {
                         color: workspaceStyle
                             ? appearance.titleColor.withValues(alpha: 0.86)
                             : appearance.titleColor,
-                        fontWeight: workspaceStyle
-                            ? FontWeight.w600
-                            : FontWeight.w700,
+                        fontWeight: OperitFontWeight.medium,
                       ),
             ),
           ),
@@ -475,7 +474,9 @@ class ThemeConversationRow extends StatelessWidget {
                       fontSize: workspaceStyle ? 12.0 : 13.0,
                       letterSpacing: -0.1,
                       color: titleColor,
-                      fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                      fontWeight: selected
+                          ? OperitFontWeight.medium
+                          : OperitFontWeight.regular,
                     ),
                   ),
                 ),
@@ -617,7 +618,7 @@ class _ThemeHistoryCountBadge extends StatelessWidget {
         overflow: TextOverflow.ellipsis,
         style: Theme.of(context).textTheme.labelSmall?.copyWith(
           color: appearance.itemColor.withValues(alpha: 0.70),
-          fontWeight: FontWeight.w700,
+          fontWeight: OperitFontWeight.medium,
         ),
       ),
     );

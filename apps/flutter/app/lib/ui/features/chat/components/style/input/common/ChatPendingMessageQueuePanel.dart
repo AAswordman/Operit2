@@ -2,6 +2,7 @@
 
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../../../../l10n/generated/app_localizations.dart';
 import '../../../../../../theme/OperitTheme.dart';
@@ -65,10 +66,7 @@ class ChatPendingMessageQueuePanel extends StatelessWidget {
                 ? null
                 : () => onExpandedChange!(true),
             child: Padding(
-              padding: const EdgeInsets.symmetric(
-                horizontal: 10,
-                vertical: 4,
-              ),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
@@ -82,7 +80,7 @@ class ChatPendingMessageQueuePanel extends StatelessWidget {
                     l10n.chatPendingQueueTitle(queuedMessages.length),
                     style: theme.textTheme.labelSmall?.copyWith(
                       color: colorScheme.onSurfaceVariant,
-                      fontWeight: FontWeight.w500,
+                      fontWeight: OperitFontWeight.medium,
                       fontSize: 11.5,
                     ),
                   ),
@@ -130,7 +128,9 @@ class ChatPendingMessageQueuePanel extends StatelessWidget {
                     Icon(
                       Icons.schedule_rounded,
                       size: 13,
-                      color: colorScheme.onSurfaceVariant.withValues(alpha: 0.8),
+                      color: colorScheme.onSurfaceVariant.withValues(
+                        alpha: 0.8,
+                      ),
                     ),
                     const SizedBox(width: 5),
                     Expanded(
@@ -138,7 +138,7 @@ class ChatPendingMessageQueuePanel extends StatelessWidget {
                         l10n.chatPendingQueueTitle(queuedMessages.length),
                         style: theme.textTheme.labelMedium?.copyWith(
                           color: colorScheme.onSurface,
-                          fontWeight: FontWeight.w600,
+                          fontWeight: OperitFontWeight.bold,
                           fontSize: 11.5,
                         ),
                       ),
@@ -146,7 +146,9 @@ class ChatPendingMessageQueuePanel extends StatelessWidget {
                     Icon(
                       Icons.keyboard_arrow_down_rounded,
                       size: 16,
-                      color: colorScheme.onSurfaceVariant.withValues(alpha: 0.7),
+                      color: colorScheme.onSurfaceVariant.withValues(
+                        alpha: 0.7,
+                      ),
                     ),
                   ],
                 ),
@@ -213,7 +215,9 @@ class _PendingQueueMessageTile extends StatelessWidget {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final l10n = AppLocalizations.of(context)!;
-    final defaultIconColor = colorScheme.onSurfaceVariant.withValues(alpha: 0.7);
+    final defaultIconColor = colorScheme.onSurfaceVariant.withValues(
+      alpha: 0.7,
+    );
 
     return Container(
       decoration: BoxDecoration(
@@ -231,9 +235,7 @@ class _PendingQueueMessageTile extends StatelessWidget {
             icon: Icons.edit_note_rounded,
             tooltip: l10n.chatQueueWithdrawToEditor,
             color: defaultIconColor,
-            onTap: onEditMessage == null
-                ? null
-                : () => onEditMessage!(item.id),
+            onTap: onEditMessage == null ? null : () => onEditMessage!(item.id),
           ),
           const SizedBox(width: 6),
           Expanded(
@@ -250,11 +252,7 @@ class _PendingQueueMessageTile extends StatelessWidget {
           ),
           const SizedBox(width: 6),
           if (item.attachments.isNotEmpty) ...<Widget>[
-            Icon(
-              Icons.attach_file_rounded,
-              size: 13,
-              color: defaultIconColor,
-            ),
+            Icon(Icons.attach_file_rounded, size: 13, color: defaultIconColor),
             const SizedBox(width: 2),
             Text(
               '${item.attachments.length}',
@@ -278,9 +276,7 @@ class _PendingQueueMessageTile extends StatelessWidget {
             tooltip: l10n.chatInterruptAndSend,
             color: defaultIconColor,
             hoverColor: colorScheme.primary,
-            onTap: onSendMessage == null
-                ? null
-                : () => onSendMessage!(item.id),
+            onTap: onSendMessage == null ? null : () => onSendMessage!(item.id),
           ),
           _QueueIconAction(
             icon: Icons.close_rounded,
@@ -340,16 +336,14 @@ class _QueueIconActionState extends State<_QueueIconAction> {
             height: 24,
             decoration: BoxDecoration(
               color: _isHovered
-                  ? theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.4)
+                  ? theme.colorScheme.surfaceContainerHighest.withValues(
+                      alpha: 0.4,
+                    )
                   : Colors.transparent,
               borderRadius: BorderRadius.circular(5),
             ),
             child: Center(
-              child: Icon(
-                widget.icon,
-                size: 14,
-                color: activeColor,
-              ),
+              child: Icon(widget.icon, size: 14, color: activeColor),
             ),
           ),
         ),

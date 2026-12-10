@@ -7,7 +7,7 @@ import org.json.JSONObject
 
 /** Boots the shared Rust rootfs manager under the explicitly authorized Root identity. */
 internal object AndroidTerminalStorage {
-    /** Runs a fixed process entry point with literal arguments and propagates every command failure. */
+    /** Runs the helper as a child so libsu's shell can report its completion and exit code. */
     fun execute(context: Context, request: JSONObject): JSONObject {
         check(AndroidPrivilegeAuthorization.hasRootConsent(context)) { "Root authorization is not granted" }
         val info = context.applicationInfo
@@ -16,11 +16,10 @@ internal object AndroidTerminalStorage {
             "/", "app.operit.AndroidTerminalStorage", "${info.nativeLibraryDir}/liboperit_flutter_bridge.so",
             context.filesDir.absolutePath, request.toString(),
         )
-        val command = "export CLASSPATH=${quote(info.sourceDir)} LD_LIBRARY_PATH=${quote(info.nativeLibraryDir)}\n" +
-            "exec " + arguments.joinToString(" ", transform = ::quote)
-        val result = AndroidRootShell.execute(
-            AndroidPrivilegedCommandTarget.RootAuto, command, 120_000L,
-            AndroidPrivilegeAuthorization.rootExecutionSettings(context),
+        val result = AndroidRootShell.execute(AndroidPrivilegedCommandTarget.RootAuto,
+            "CLASSPATH=${quote(info.sourceDir)} LD_LIBRARY_PATH=${quote(info.nativeLibraryDir)} " +
+                arguments.joinToString(" ", transform = ::quote),
+            120_000L, AndroidPrivilegeAuthorization.rootExecutionSettings(context),
         )
         check(result.exitCode == 0) { "Root terminal storage failed (${result.exitCode}): ${result.stderrText()}" }
         return JSONObject(result.stdoutText())

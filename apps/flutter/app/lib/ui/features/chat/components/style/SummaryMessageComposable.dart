@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../../l10n/generated/app_localizations.dart';
 import '../../../../common/interactions/MessagePressShield.dart';
@@ -227,7 +228,7 @@ class _SummaryMessageComposableState extends State<SummaryMessageComposable>
     final titleStyle = (theme.textTheme.labelSmall ?? const TextStyle())
         .copyWith(
           color: colorScheme.onSurfaceVariant,
-          fontWeight: FontWeight.w500,
+          fontWeight: OperitFontWeight.medium,
           letterSpacing: 0.2,
         );
     final titlePainter = TextPainter(
@@ -442,7 +443,7 @@ class _SummaryMessageComposableState extends State<SummaryMessageComposable>
                     color: colorScheme.onSurfaceVariant.withValues(
                       alpha: bottleColors.isDarkSurface ? 0.88 : 0.70,
                     ),
-                    fontWeight: FontWeight.w500,
+                    fontWeight: OperitFontWeight.medium,
                   ),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
@@ -521,23 +522,23 @@ class _SummaryMessageComposableState extends State<SummaryMessageComposable>
                   textTheme: theme.textTheme.copyWith(
                     headlineMedium: baseTextStyle.copyWith(
                       fontSize: 14,
-                      fontWeight: FontWeight.w700,
+                      fontWeight: OperitFontWeight.bold,
                     ),
                     headlineSmall: baseTextStyle.copyWith(
                       fontSize: 13.5,
-                      fontWeight: FontWeight.w700,
+                      fontWeight: OperitFontWeight.bold,
                     ),
                     titleLarge: baseTextStyle.copyWith(
                       fontSize: 13,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: OperitFontWeight.bold,
                     ),
                     titleMedium: baseTextStyle.copyWith(
                       fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: OperitFontWeight.bold,
                     ),
                     titleSmall: baseTextStyle.copyWith(
                       fontSize: 12,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: OperitFontWeight.bold,
                     ),
                     bodyMedium: baseTextStyle.copyWith(
                       fontSize: 12.5,

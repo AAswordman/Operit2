@@ -4,6 +4,7 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::ToolArguments::{decodeArguments, RequestArguments};
 use crate::tools::ToolInvocation::prepareInvocation;
@@ -35,7 +36,7 @@ fn messageEvent(bytes: Vec<u8>, binary: bool) -> NetWebSocketEvent {
 
 /// Holds sockets for exactly one authenticated JavaScript engine.
 #[derive(Clone, Default)]
-pub(crate) struct WebSocketSession(Arc<Mutex<BTreeMap<String, Socket>>>);
+pub(crate) struct WebSocketSession(Arc<AsyncMutex<BTreeMap<String, Socket>>>);
 
 /// Owns one Host connection and the bounded events awaiting its consumer.
 struct Socket {
@@ -113,7 +114,7 @@ impl SharedToolExecutor for WebSocketToolExecutor {
                 let result = context
                     .host()
                     .webSocketSession
-                    .request(args.request, context)?;
+                    .request(args.request, &context.host().getContext()).await?;
                 Ok(ToolResultData::WebSocketResultData(result))
             },
         ))
@@ -121,14 +122,15 @@ impl SharedToolExecutor for WebSocketToolExecutor {
 }
 
 impl WebSocketSession {
-    /// Opens, reads, writes or disposes one engine-local socket handle.
-    fn request(
+    /// Serializes engine-owned socket operations without blocking tasks waiting for the registry.
+    async fn request(
         &self,
         request: NetWebSocketRequest,
-        context: &ToolInvocationContext,
+        context: &operit_host_api::HostManager::HostManager,
     ) -> Result<WebSocketResultData, String> {
-        let mut sockets = self.0.lock().map_err(|error| error.to_string())?;
+        let mut sockets = self.0.lock().await;
         let binary = matches!(&request, NetWebSocketRequest::OpenBinary { .. });
+        let sendBinary = matches!(&request, NetWebSocketRequest::SendBinary { .. });
         match request {
             NetWebSocketRequest::Open {
                 url,
@@ -150,10 +152,7 @@ impl WebSocketSession {
                 if sockets.len() >= MAX_SOCKETS {
                     return Err("WebSocket engine connection limit exceeded".into());
                 }
-                let host = context
-                    .host()
-                    .getContext()
-                    .webSocketHost
+                let host = context.webSocketHost.clone()
                     .ok_or("WebSocketHost is not registered")?;
                 let id = uuid::Uuid::new_v4().to_string();
                 let state = Arc::new(Mutex::new(SocketState::default()));
@@ -224,10 +223,15 @@ impl WebSocketSession {
                 state.bytes = 0;
                 Ok(WebSocketResultData::Read { events })
             }
-            NetWebSocketRequest::Send { handle, text } => {
+            NetWebSocketRequest::Send { handle, text }
+            | NetWebSocketRequest::SendBinary { handle, base64: text } => {
                 if text.len() > MAX_BYTES {
-                    return Err("WebSocket message exceeds 4 MiB".into());
+                    return Err(if sendBinary { "WebSocket binary payload exceeds the encoded size limit" }
+                        else { "WebSocket message exceeds 4 MiB" }.into());
                 }
+                let bytes = if sendBinary {
+                    Some(STANDARD.decode(&text).map_err(|_| "Invalid WebSocket base64")?)
+                } else { None };
                 let socket = sockets
                     .get(&handle)
                     .ok_or("Unknown WebSocket handle for this engine")?;
@@ -239,34 +243,10 @@ impl WebSocketSession {
                 {
                     return Err("WebSocket is closed".into());
                 }
-                socket
-                    .host
-                    .sendWebSocketText(&socket.id, text)
-                    .map_err(|error| error.to_string())?;
-                Ok(WebSocketResultData::Send)
-            }
-            NetWebSocketRequest::SendBinary { handle, base64 } => {
-                if base64.len() > MAX_BYTES {
-                    return Err("WebSocket binary payload exceeds the encoded size limit".into());
-                }
-                let bytes = STANDARD
-                    .decode(base64)
-                    .map_err(|_| "Invalid WebSocket base64")?;
-                let socket = sockets
-                    .get(&handle)
-                    .ok_or("Unknown WebSocket handle for this engine")?;
-                if socket
-                    .state
-                    .lock()
-                    .map_err(|error| error.to_string())?
-                    .terminal
-                {
-                    return Err("WebSocket is closed".into());
-                }
-                socket
-                    .host
-                    .sendWebSocketMessage(&socket.id, bytes)
-                    .map_err(|error| error.to_string())?;
+                match bytes {
+                    Some(bytes) => socket.host.sendWebSocketMessage(&socket.id, bytes),
+                    None => socket.host.sendWebSocketText(&socket.id, text),
+                }.map_err(|error| error.to_string())?;
                 Ok(WebSocketResultData::Send)
             }
             NetWebSocketRequest::Close { handle } => {
@@ -300,6 +280,19 @@ impl WebSocketSession {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Contended socket requests yield, and cancelling a waiter leaves later requests usable.
+    #[tokio::test]
+    async fn session_contention_and_cancellation_do_not_block_requests() {
+        let session = WebSocketSession::default();
+        let context = operit_host_api::HostManager::HostManager::new();
+        let guard = session.0.lock().await;
+        let mut request = Box::pin(session.request(NetWebSocketRequest::Read { handle: "missing".into() }, &context));
+        assert!(futures_util::poll!(&mut request).is_pending());
+        drop(request);
+        drop(guard);
+        assert!(session.request(NetWebSocketRequest::Read { handle: "missing".into() }, &context).await.is_err());
+    }
 
     #[test]
     fn text_sockets_keep_the_original_message_contract() {

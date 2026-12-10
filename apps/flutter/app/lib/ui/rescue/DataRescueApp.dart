@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 import '../../core/bridge/PlatformCoreProxy.dart';
 import '../../core/host/FileSaveService.dart';
 
@@ -494,7 +495,10 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
               children: [
                 const Text(
                   '备份与恢复',
-                  style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold),
+                  style: TextStyle(
+                    fontSize: 26,
+                    fontWeight: OperitFontWeight.bold,
+                  ),
                 ),
                 const SizedBox(height: 12),
                 const Text('用于在应用无法正常启动时导出或恢复数据。请先关闭其他 Operit 窗口和后台进程。'),

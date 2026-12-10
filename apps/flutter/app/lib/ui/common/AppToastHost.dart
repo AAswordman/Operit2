@@ -5,6 +5,7 @@ import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../core/host/AppToastController.dart';
 import '../../l10n/generated/app_localizations.dart';
@@ -366,7 +367,7 @@ class _MacNoticeCard extends StatelessWidget {
                           style: theme.textTheme.labelMedium?.copyWith(
                             color: onSurface.withValues(alpha: 0.62),
                             fontSize: 12,
-                            fontWeight: FontWeight.w600,
+                            fontWeight: OperitFontWeight.bold,
                             height: 1.2,
                           ),
                         ),

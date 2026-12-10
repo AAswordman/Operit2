@@ -2,6 +2,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
@@ -378,7 +379,7 @@ class _HostAuthorizationTile extends StatelessWidget {
                       child: Text(
                         requirement.title,
                         style: textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w800,
+                          fontWeight: OperitFontWeight.bold,
                         ),
                       ),
                     ),
@@ -471,7 +472,10 @@ class _HostRequirement {
 }
 
 /// Uses the Host's actual process signature, independently of AI approval mode.
-String _hostIsolationDescription(core_proxy.RuntimeHostDescriptor host, AppLocalizations l10n) {
+String _hostIsolationDescription(
+  core_proxy.RuntimeHostDescriptor host,
+  AppLocalizations l10n,
+) {
   if (host.platform == core_proxy.HostPlatform.macos) {
     return switch (host.isolation) {
       core_proxy.HostIsolation.osAppSandbox => l10n.settingsToolsSandboxed,
@@ -530,18 +534,38 @@ class _AdvancedHostSummary extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        _InfoRow(label: l10n.settingsToolsRuntimeEnvironment, value: host.displayName),
+        _InfoRow(
+          label: l10n.settingsToolsRuntimeEnvironment,
+          value: host.displayName,
+        ),
         _InfoRow(label: l10n.settingsToolsPlatform, value: '${host.platform}'),
-        _InfoRow(label: l10n.settingsToolsOuterIsolation, value: _hostIsolationDescription(host, l10n)),
-        _InfoRow(label: l10n.settingsToolsFileCapability, value: host.fileSystemHost ? l10n.settingsToolsRegistered : l10n.settingsToolsUnregistered),
-        _InfoRow(label: l10n.settingsToolsTerminalCapability, value: host.terminalHost ? l10n.settingsToolsRegistered : l10n.settingsToolsUnregistered),
+        _InfoRow(
+          label: l10n.settingsToolsOuterIsolation,
+          value: _hostIsolationDescription(host, l10n),
+        ),
+        _InfoRow(
+          label: l10n.settingsToolsFileCapability,
+          value: host.fileSystemHost
+              ? l10n.settingsToolsRegistered
+              : l10n.settingsToolsUnregistered,
+        ),
+        _InfoRow(
+          label: l10n.settingsToolsTerminalCapability,
+          value: host.terminalHost
+              ? l10n.settingsToolsRegistered
+              : l10n.settingsToolsUnregistered,
+        ),
         _InfoRow(
           label: l10n.settingsToolsAuthorizations,
-          value: l10n.settingsToolsItemCount(host.onboardingRequirements.length),
+          value: l10n.settingsToolsItemCount(
+            host.onboardingRequirements.length,
+          ),
         ),
         _InfoRow(
           label: l10n.settingsToolsStructuredCapabilities,
-          value: l10n.settingsToolsItemCount(host.structuredCapabilities.length),
+          value: l10n.settingsToolsItemCount(
+            host.structuredCapabilities.length,
+          ),
         ),
       ],
     );
@@ -581,7 +605,7 @@ class _ChainStep extends StatelessWidget {
                 Text(
                   title,
                   style: textTheme.labelLarge?.copyWith(
-                    fontWeight: FontWeight.w800,
+                    fontWeight: OperitFontWeight.bold,
                   ),
                 ),
                 const SizedBox(height: 2),

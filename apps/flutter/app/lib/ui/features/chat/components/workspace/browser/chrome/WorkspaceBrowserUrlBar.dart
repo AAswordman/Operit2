@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../../../../l10n/generated/app_localizations.dart';
 import '../../../../../../theme/OperitGlassSurface.dart';
@@ -144,7 +145,7 @@ class _WorkspaceBrowserUrlBarState extends State<WorkspaceBrowserUrlBar> {
                                       ),
                                     ),
                                     style: theme.textTheme.bodyMedium?.copyWith(
-                                      fontWeight: FontWeight.w600,
+                                      fontWeight: OperitFontWeight.bold,
                                     ),
                                   ),
                                 ),
@@ -190,7 +191,7 @@ class _WorkspaceBrowserUrlBarState extends State<WorkspaceBrowserUrlBar> {
                                         overflow: TextOverflow.ellipsis,
                                         style: theme.textTheme.bodyMedium
                                             ?.copyWith(
-                                              fontWeight: FontWeight.w600,
+                                              fontWeight: OperitFontWeight.bold,
                                             ),
                                       ),
                                     ),

@@ -1,3 +1,4 @@
+import '../fonts/operit_font_weight.dart';
 import 'package:flutter/material.dart';
 
 import 'desktop_sidebar_surface.dart';
@@ -179,7 +180,7 @@ class ThemeSidebarInfoCard extends StatelessWidget {
               style: Theme.of(context).textTheme.titleLarge?.copyWith(
                 letterSpacing: 0,
                 color: appearance.titleColor,
-                fontWeight: FontWeight.bold,
+                fontWeight: OperitFontWeight.medium,
               ),
             ),
           ),
@@ -246,9 +247,7 @@ class ThemeBottomSidebarAction extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 12.5,
-                        fontWeight: selected
-                            ? FontWeight.w600
-                            : FontWeight.w500,
+                        fontWeight: OperitFontWeight.medium,
                         color: contentColor,
                         letterSpacing: -0.1,
                       ),
@@ -315,7 +314,7 @@ class ThemeUnifiedCreateBar extends StatelessWidget {
                         conversationLabel,
                         style: TextStyle(
                           fontSize: 13,
-                          fontWeight: FontWeight.w600,
+                          fontWeight: OperitFontWeight.medium,
                           color: contentColor,
                           letterSpacing: -0.1,
                         ),

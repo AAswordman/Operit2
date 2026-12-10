@@ -3,6 +3,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
@@ -427,9 +428,9 @@ class _MarketEntryDetailScreenState extends State<MarketEntryDetailScreen> {
               entry.title,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: Theme.of(
-                context,
-              ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+              style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                fontWeight: OperitFontWeight.bold,
+              ),
             ),
       child: entry == null ? _buildPending(context) : _buildEntry(entry),
     );
@@ -1062,7 +1063,7 @@ class _ParticipantChip extends StatelessWidget {
               Text(
                 participant.author.login,
                 style: theme.textTheme.labelLarge?.copyWith(
-                  fontWeight: FontWeight.w600,
+                  fontWeight: OperitFontWeight.bold,
                 ),
               ),
               Text(
@@ -1150,7 +1151,7 @@ class _LikeButton extends StatelessWidget {
                     storeCompactCount(count),
                     key: ValueKey<int>(count),
                     style: theme.textTheme.labelLarge?.copyWith(
-                      fontWeight: FontWeight.w600,
+                      fontWeight: OperitFontWeight.bold,
                     ),
                   ),
                 ),

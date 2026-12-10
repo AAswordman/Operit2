@@ -6,6 +6,7 @@ export 'src/assets/theme_image_decoder.dart';
 export 'src/fixtures/theme_surface_probe.dart';
 export 'src/fixtures/theme_client_scene.dart';
 export 'src/fonts/theme_font_registry.dart';
+export 'src/fonts/operit_font_weight.dart';
 export 'src/fonts/theme_font_glyphs.dart';
 export 'src/fonts/builtin_theme_fonts.dart';
 export 'src/preview/theme_probe_preparation.dart';

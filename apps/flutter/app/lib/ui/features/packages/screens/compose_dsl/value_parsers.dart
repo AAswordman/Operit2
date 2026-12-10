@@ -310,10 +310,10 @@ TextStyle _scaledTextStyle(TextStyle style, double? size) {
 /// Resolves font weight for the Compose DSL renderer.
 FontWeight? _fontWeight(String value) {
   return switch (value.toLowerCase()) {
-    'bold' || 'w700' || '700' => FontWeight.w700,
-    'semibold' || 'w600' || '600' => FontWeight.w600,
-    'medium' || 'w500' || '500' => FontWeight.w500,
-    'light' || 'w300' || '300' => FontWeight.w300,
+    'bold' || 'w700' || '700' => OperitFontWeight.bold,
+    'semibold' || 'w600' || '600' => OperitFontWeight.bold,
+    'medium' || 'w500' || '500' => OperitFontWeight.medium,
+    'light' || 'w300' || '300' => OperitFontWeight.regular,
     _ => null,
   };
 }

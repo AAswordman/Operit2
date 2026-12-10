@@ -4,6 +4,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../model/ExtensionCatalogController.dart';
@@ -120,7 +121,7 @@ class ExtensionEntrySummary extends StatelessWidget {
                 : running
                 ? colorScheme.primary
                 : null,
-            fontWeight: problem || running ? FontWeight.w600 : null,
+            fontWeight: problem || running ? OperitFontWeight.bold : null,
           ),
         ),
       if (facts.isNotEmpty) TextSpan(text: facts),
@@ -129,7 +130,7 @@ class ExtensionEntrySummary extends StatelessWidget {
           text: '有新版本',
           style: TextStyle(
             color: colorScheme.primary,
-            fontWeight: FontWeight.w600,
+            fontWeight: OperitFontWeight.bold,
           ),
         ),
     ];
@@ -161,7 +162,7 @@ class ExtensionEntrySummary extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w600,
+                    fontWeight: OperitFontWeight.bold,
                     color: colorScheme.onSurface,
                   ),
                 ),

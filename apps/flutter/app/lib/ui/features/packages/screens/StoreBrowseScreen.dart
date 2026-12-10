@@ -3,6 +3,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
@@ -58,7 +59,7 @@ class _StoreBrowseScreenState extends State<StoreBrowseScreen> {
         overflow: TextOverflow.ellipsis,
         style: Theme.of(
           context,
-        ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+        ).textTheme.titleSmall?.copyWith(fontWeight: OperitFontWeight.bold),
       ),
       actions: (context) => <Widget>[
         MarketSortMenu(
@@ -254,7 +255,7 @@ class _StoreMarketListingState extends State<StoreMarketListing> {
             child: Text(
               date(group.first),
               style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                fontWeight: FontWeight.w600,
+                fontWeight: OperitFontWeight.bold,
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
             ),

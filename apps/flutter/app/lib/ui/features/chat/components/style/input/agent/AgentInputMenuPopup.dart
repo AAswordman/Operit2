@@ -657,106 +657,102 @@ class _AgentInputMenuPopupState extends State<AgentInputMenuPopup> {
             }
             _cachedData = data;
 
-                final effectiveMode =
-                    _optimisticPermissionMode ?? data.toolPermissionMode;
-                final effectiveDisableStream =
-                    _optimisticDisableStreamOutput ?? data.disableStreamOutput;
-                final enabledPluginCount = data.pluginToggles
-                    .where(
-                      (toggle) =>
-                          _optimisticPluginStates[toggle.id] ??
-                          toggle.isChecked,
-                    )
-                    .length;
+            final effectiveMode =
+                _optimisticPermissionMode ?? data.toolPermissionMode;
+            final effectiveDisableStream =
+                _optimisticDisableStreamOutput ?? data.disableStreamOutput;
+            final enabledPluginCount = data.pluginToggles
+                .where(
+                  (toggle) =>
+                      _optimisticPluginStates[toggle.id] ?? toggle.isChecked,
+                )
+                .length;
 
-                return SingleChildScrollView(
-                  padding: const EdgeInsets.only(bottom: 4),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      _MeasureSize(
-                        onChange: (size) {
-                          final visible = size.height > 0.5;
-                          if (visible != _summaryHasContent && mounted) {
-                            setState(() {
-                              _summaryHasContent = visible;
-                            });
-                          }
-                        },
-                        child: _ChatSessionSummarySection(
-                          viewModel: widget.viewModel,
-                          currentChatId: widget.currentChatId,
-                          onDismiss: widget.onDismiss,
-                          isChatContextCurrent: widget.isChatContextCurrent,
-                          showNativeStatistics: widget.showNativeStatistics,
-                        ),
-                      ),
-                      if (leadingChildren.isNotEmpty) ...<Widget>[
-                        if (_summaryHasContent || widget.showNativeStatistics)
-                          Divider(
-                            height: 1,
-                            color: colorScheme.outlineVariant.withValues(
-                              alpha: 0.45,
-                            ),
-                          ),
-                        ...leadingChildren,
-                      ],
-                      if (hasTopContext)
-                        Divider(
-                          height: 1,
-                          color: colorScheme.outlineVariant.withValues(
-                            alpha: 0.45,
-                          ),
-                        ),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(8, 6, 8, 4),
-                        child: _SegmentedTabBar(
-                          activeIndex: _tabIndex,
-                          pluginCount: data.pluginToggles.length,
-                          enabledPluginCount: enabledPluginCount,
-                          hasPluginSections: _sectionsHasContent,
-                          onSelect: (index) {
-                            if (_tabIndex == index) return;
-                            setState(() {
-                              _tabIndex = index;
-                            });
-                          },
-                        ),
-                      ),
-                      _SegmentedTabContent(
-                        activeIndex: _tabIndex,
-                        firstChild: _ControlsTabPane(
-                          permissionMode: effectiveMode,
-                          disableStreamOutput: effectiveDisableStream,
-                          onSelectPermission: _setPermissionMode,
-                          onToggleStream: () =>
-                              _toggleDisableStreamOutput(data),
-                        ),
-                        secondChild: _PluginsTabPane(
-                          clients: widget.viewModel.clients,
-                          chatId: widget.currentChatId,
-                          toggles: data.pluginToggles,
-                          optimisticStates: _optimisticPluginStates,
-                          sectionsHasContent: _sectionsHasContent,
-                          onTogglePlugin: _togglePlugin,
-                          onSectionsSizeChanged: (size) {
-                            final visible = size.height > 0.5;
-                            if (visible != _sectionsHasContent && mounted) {
-                              setState(() {
-                                _sectionsHasContent = visible;
-                              });
-                            }
-                          },
-                          onPresentSectionAction: _presentSectionAction,
-                        ),
-                      ),
-                    ],
+            return SingleChildScrollView(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  _MeasureSize(
+                    onChange: (size) {
+                      final visible = size.height > 0.5;
+                      if (visible != _summaryHasContent && mounted) {
+                        setState(() {
+                          _summaryHasContent = visible;
+                        });
+                      }
+                    },
+                    child: _ChatSessionSummarySection(
+                      viewModel: widget.viewModel,
+                      currentChatId: widget.currentChatId,
+                      onDismiss: widget.onDismiss,
+                      isChatContextCurrent: widget.isChatContextCurrent,
+                      showNativeStatistics: widget.showNativeStatistics,
+                    ),
                   ),
-                );
-              },
-            ),
+                  if (leadingChildren.isNotEmpty) ...<Widget>[
+                    if (_summaryHasContent || widget.showNativeStatistics)
+                      Divider(
+                        height: 1,
+                        color: colorScheme.outlineVariant.withValues(
+                          alpha: 0.45,
+                        ),
+                      ),
+                    ...leadingChildren,
+                  ],
+                  if (hasTopContext)
+                    Divider(
+                      height: 1,
+                      color: colorScheme.outlineVariant.withValues(alpha: 0.45),
+                    ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(8, 6, 8, 4),
+                    child: _SegmentedTabBar(
+                      activeIndex: _tabIndex,
+                      pluginCount: data.pluginToggles.length,
+                      enabledPluginCount: enabledPluginCount,
+                      hasPluginSections: _sectionsHasContent,
+                      onSelect: (index) {
+                        if (_tabIndex == index) return;
+                        setState(() {
+                          _tabIndex = index;
+                        });
+                      },
+                    ),
+                  ),
+                  _SegmentedTabContent(
+                    activeIndex: _tabIndex,
+                    firstChild: _ControlsTabPane(
+                      permissionMode: effectiveMode,
+                      disableStreamOutput: effectiveDisableStream,
+                      onSelectPermission: _setPermissionMode,
+                      onToggleStream: () => _toggleDisableStreamOutput(data),
+                    ),
+                    secondChild: _PluginsTabPane(
+                      clients: widget.viewModel.clients,
+                      chatId: widget.currentChatId,
+                      toggles: data.pluginToggles,
+                      optimisticStates: _optimisticPluginStates,
+                      sectionsHasContent: _sectionsHasContent,
+                      onTogglePlugin: _togglePlugin,
+                      onSectionsSizeChanged: (size) {
+                        final visible = size.height > 0.5;
+                        if (visible != _sectionsHasContent && mounted) {
+                          setState(() {
+                            _sectionsHasContent = visible;
+                          });
+                        }
+                      },
+                      onPresentSectionAction: _presentSectionAction,
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
         ),
-      );
+      ),
+    );
   }
 }
 
@@ -1030,7 +1026,7 @@ class _SegmentedTabBar extends StatelessWidget {
         style: textTheme.labelSmall?.copyWith(
           fontSize: 9.5,
           height: 1.15,
-          fontWeight: FontWeight.w600,
+          fontWeight: OperitFontWeight.bold,
           color: hasActive ? colorScheme.primary : colorScheme.onSurfaceVariant,
         ),
       ),
@@ -1065,7 +1061,7 @@ class _SegmentedTabLabel extends StatelessWidget {
           style: textTheme.bodySmall!.copyWith(
             fontSize: 11.5,
             color: color,
-            fontWeight: FontWeight.w600,
+            fontWeight: OperitFontWeight.bold,
           ),
         ),
         if (trailing != null) ...<Widget>[const SizedBox(width: 4), trailing!],
@@ -1116,7 +1112,7 @@ class _ControlsTabPane extends StatelessWidget {
                     style: textTheme.labelSmall?.copyWith(
                       fontSize: 11,
                       color: colorScheme.onSurfaceVariant,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: OperitFontWeight.bold,
                     ),
                   ),
                   const SizedBox(width: 6),
@@ -1173,7 +1169,7 @@ class _ControlsTabPane extends StatelessWidget {
             style: textTheme.labelSmall?.copyWith(
               fontSize: 11,
               color: colorScheme.onSurfaceVariant,
-              fontWeight: FontWeight.w600,
+              fontWeight: OperitFontWeight.bold,
             ),
           ),
         ),
@@ -1226,7 +1222,7 @@ class _ControlsTabPane extends StatelessWidget {
                             style: textTheme.bodySmall?.copyWith(
                               fontSize: 11.5,
                               color: colorScheme.onSurface,
-                              fontWeight: FontWeight.w600,
+                              fontWeight: OperitFontWeight.bold,
                             ),
                           ),
                           const SizedBox(height: 1),
@@ -1390,7 +1386,7 @@ class _PluginsTabPane extends StatelessWidget {
                     style: textTheme.bodySmall?.copyWith(
                       fontSize: 11.5,
                       color: colorScheme.onSurfaceVariant,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: OperitFontWeight.bold,
                     ),
                   ),
                   const SizedBox(height: 2),
@@ -1514,7 +1510,7 @@ class _PluginToggleRow extends StatelessWidget {
                             : colorScheme.onSurfaceVariant.withValues(
                                 alpha: 0.65,
                               ),
-                        fontWeight: FontWeight.w600,
+                        fontWeight: OperitFontWeight.bold,
                       ),
                     ),
                     if (description.isNotEmpty) ...<Widget>[
@@ -1872,115 +1868,117 @@ class _ChatSessionSummarySectionState
   }
 
   /// Reports native statistics failures separately from plugin-owned selectors.
-  Widget _buildNativeStatistics(ColorScheme colorScheme, TextTheme textTheme) =>
-      FutureBuilder<core_proxy.ChatInputMenuSummary>(
-        future: _summaryFuture,
-        builder: (context, snapshot) {
-          if (snapshot.hasError) {
-            return Padding(
-              padding: const EdgeInsets.all(12),
-              child: Text('统计加载失败：${snapshot.error}'),
-            );
-          }
-          final summary = snapshot.data;
-          final budget = summary == null ? null : resolveContextBudget(summary);
-          final contextUsagePercentage = budget == null
-              ? null
-              : _contextUsagePercentage(budget);
-          final cacheHitRate = summary?.cacheHitRate;
-          final cachedInputTokenCount = summary?.cachedInputTokenCount;
-          final totalTokenCount = _inputTokenCount + _outputTokenCount;
-          return Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              InkWell(
-                onTap: () {
-                  setState(() {
-                    _statsExpanded = !_statsExpanded;
-                  });
-                },
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(minHeight: 34),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    child: Row(
-                      children: <Widget>[
-                        _MenuSvgIcon(
-                          _kSvgGauge,
-                          size: 14,
-                          color: colorScheme.onSurfaceVariant,
-                        ),
-                        const SizedBox(width: 8),
-                        Text('统计', style: textTheme.bodySmall),
-                        const Spacer(),
-                        Text(
-                          contextUsagePercentage == null
-                              ? '加载中...'
-                              : '${contextUsagePercentage.toStringAsFixed(0)}%',
-                          style: textTheme.bodySmall?.copyWith(
-                            color: colorScheme.primary,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        const SizedBox(width: 5),
-                        AnimatedRotation(
-                          turns: _statsExpanded ? 0.5 : 0.0,
-                          duration: const Duration(milliseconds: 180),
-                          curve: Curves.easeOutCubic,
-                          child: _MenuSvgIcon(
-                            _kSvgChevronDown,
-                            size: 14,
-                            color: colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
+  Widget _buildNativeStatistics(
+    ColorScheme colorScheme,
+    TextTheme textTheme,
+  ) => FutureBuilder<core_proxy.ChatInputMenuSummary>(
+    future: _summaryFuture,
+    builder: (context, snapshot) {
+      if (snapshot.hasError) {
+        return Padding(
+          padding: const EdgeInsets.all(12),
+          child: Text('统计加载失败：${snapshot.error}'),
+        );
+      }
+      final summary = snapshot.data;
+      final budget = summary == null ? null : resolveContextBudget(summary);
+      final contextUsagePercentage = budget == null
+          ? null
+          : _contextUsagePercentage(budget);
+      final cacheHitRate = summary?.cacheHitRate;
+      final cachedInputTokenCount = summary?.cachedInputTokenCount;
+      final totalTokenCount = _inputTokenCount + _outputTokenCount;
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          InkWell(
+            onTap: () {
+              setState(() {
+                _statsExpanded = !_statsExpanded;
+              });
+            },
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 34),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                child: Row(
+                  children: <Widget>[
+                    _MenuSvgIcon(
+                      _kSvgGauge,
+                      size: 14,
+                      color: colorScheme.onSurfaceVariant,
                     ),
-                  ),
+                    const SizedBox(width: 8),
+                    Text('统计', style: textTheme.bodySmall),
+                    const Spacer(),
+                    Text(
+                      contextUsagePercentage == null
+                          ? '加载中...'
+                          : '${contextUsagePercentage.toStringAsFixed(0)}%',
+                      style: textTheme.bodySmall?.copyWith(
+                        color: colorScheme.primary,
+                        fontWeight: OperitFontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(width: 5),
+                    AnimatedRotation(
+                      turns: _statsExpanded ? 0.5 : 0.0,
+                      duration: const Duration(milliseconds: 180),
+                      curve: Curves.easeOutCubic,
+                      child: _MenuSvgIcon(
+                        _kSvgChevronDown,
+                        size: 14,
+                        color: colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              if (_statsExpanded)
-                ColoredBox(
-                  color: colorScheme.surface.withValues(alpha: 0.42),
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(38, 6, 12, 8),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        _ChatStatValueRow(
-                          label: '上下文窗口',
-                          value: _contextWindowLabel(
-                            currentWindowSize: _currentWindowSize,
-                            budget: budget,
-                          ),
-                        ),
-                        _ChatStatValueRow(
-                          label: '输入 Token',
-                          value: _formatTokenCount(_inputTokenCount),
-                        ),
-                        _ChatStatValueRow(
-                          label: '输出 Token',
-                          value: _formatTokenCount(_outputTokenCount),
-                        ),
-                        if (cacheHitRate != null)
-                          _ChatStatValueRow(
-                            label: '缓存命中率',
-                            value: cachedInputTokenCount != null
-                                ? '${formatCacheHitPercentage(cacheHitRate)} (${_formatTokenCount(cachedInputTokenCount)})'
-                                : formatCacheHitPercentage(cacheHitRate),
-                          ),
-                        _ChatStatValueRow(
-                          label: '总 Token',
-                          value: _formatTokenCount(totalTokenCount),
-                          highlighted: true,
-                        ),
-                      ],
+            ),
+          ),
+          if (_statsExpanded)
+            ColoredBox(
+              color: colorScheme.surface.withValues(alpha: 0.42),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(38, 6, 12, 8),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    _ChatStatValueRow(
+                      label: '上下文窗口',
+                      value: _contextWindowLabel(
+                        currentWindowSize: _currentWindowSize,
+                        budget: budget,
+                      ),
                     ),
-                  ),
+                    _ChatStatValueRow(
+                      label: '输入 Token',
+                      value: _formatTokenCount(_inputTokenCount),
+                    ),
+                    _ChatStatValueRow(
+                      label: '输出 Token',
+                      value: _formatTokenCount(_outputTokenCount),
+                    ),
+                    if (cacheHitRate != null)
+                      _ChatStatValueRow(
+                        label: '缓存命中率',
+                        value: cachedInputTokenCount != null
+                            ? '${formatCacheHitPercentage(cacheHitRate)} (${_formatTokenCount(cachedInputTokenCount)})'
+                            : formatCacheHitPercentage(cacheHitRate),
+                      ),
+                    _ChatStatValueRow(
+                      label: '总 Token',
+                      value: _formatTokenCount(totalTokenCount),
+                      highlighted: true,
+                    ),
+                  ],
                 ),
-            ],
-          );
-        },
+              ),
+            ),
+        ],
       );
+    },
+  );
 
   /// Calculates the current context usage percentage for the summary row.
   double _contextUsagePercentage(ContextBudgetSnapshot budget) {
@@ -2042,7 +2040,9 @@ class _ChatStatValueRow extends StatelessWidget {
               color: highlighted
                   ? colorScheme.primary
                   : colorScheme.onSurfaceVariant,
-              fontWeight: highlighted ? FontWeight.w700 : FontWeight.normal,
+              fontWeight: highlighted
+                  ? OperitFontWeight.bold
+                  : OperitFontWeight.regular,
             ),
           ),
         ],
@@ -2121,24 +2121,23 @@ class _PermissionModeSelector extends StatefulWidget {
 
 class _PermissionModeSelectorState extends State<_PermissionModeSelector>
     with SingleTickerProviderStateMixin {
-  static final Animatable<double> _iconPulseSequence = TweenSequence<double>(
-    <TweenSequenceItem<double>>[
-      TweenSequenceItem<double>(
-        tween: Tween<double>(
-          begin: 1.0,
-          end: 1.08,
-        ).chain(CurveTween(curve: Curves.easeOutCubic)),
-        weight: 42,
-      ),
-      TweenSequenceItem<double>(
-        tween: Tween<double>(
-          begin: 1.08,
-          end: 1.0,
-        ).chain(CurveTween(curve: Curves.easeInOut)),
-        weight: 58,
-      ),
-    ],
-  );
+  static final Animatable<double> _iconPulseSequence =
+      TweenSequence<double>(<TweenSequenceItem<double>>[
+        TweenSequenceItem<double>(
+          tween: Tween<double>(
+            begin: 1.0,
+            end: 1.08,
+          ).chain(CurveTween(curve: Curves.easeOutCubic)),
+          weight: 42,
+        ),
+        TweenSequenceItem<double>(
+          tween: Tween<double>(
+            begin: 1.08,
+            end: 1.0,
+          ).chain(CurveTween(curve: Curves.easeInOut)),
+          weight: 58,
+        ),
+      ]);
 
   late final AnimationController _pulseController;
   bool _suppressNextPulse = false;
@@ -2226,7 +2225,7 @@ class _PermissionModeSelectorState extends State<_PermissionModeSelector>
               style: textTheme.bodySmall!.copyWith(
                 fontSize: 11.5,
                 color: color,
-                fontWeight: FontWeight.w600,
+                fontWeight: OperitFontWeight.bold,
               ),
             ),
           ],
@@ -2266,11 +2265,7 @@ class _SlidingSegmentedTrack extends StatefulWidget {
   final Offset pillShadowOffset;
   final ValueChanged<int> onSelected;
   final VoidCallback? onDragWillSelect;
-  final Widget Function(
-    BuildContext context,
-    int index,
-    double activeProgress,
-  )
+  final Widget Function(BuildContext context, int index, double activeProgress)
   itemBuilder;
 
   @override
@@ -2352,10 +2347,7 @@ class _SlidingSegmentedTrackState extends State<_SlidingSegmentedTrack>
     final pushingPastLeft = current <= 0 && delta < 0;
     final pushingPastRight = current >= maxIdx && delta > 0;
     if (pushingPastLeft || pushingPastRight) {
-      _controller.value = (current + delta * 0.25).clamp(
-        -0.06,
-        maxIdx + 0.06,
-      );
+      _controller.value = (current + delta * 0.25).clamp(-0.06, maxIdx + 0.06);
     } else {
       _controller.value = (current + delta).clamp(-0.06, maxIdx + 0.06);
     }
@@ -2367,9 +2359,10 @@ class _SlidingSegmentedTrackState extends State<_SlidingSegmentedTrack>
     final velocitySlots = slotWidth > 0
         ? (details.primaryVelocity ?? 0) / slotWidth
         : 0.0;
-    final projected = (_controller.value + velocitySlots * 0.07)
-        .round()
-        .clamp(0, widget.itemCount - 1);
+    final projected = (_controller.value + velocitySlots * 0.07).round().clamp(
+      0,
+      widget.itemCount - 1,
+    );
     var effectiveVelocity = velocitySlots;
     if (projected == 0 && effectiveVelocity < 0) {
       effectiveVelocity = effectiveVelocity.clamp(-6.5, 0.0);

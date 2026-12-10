@@ -17,6 +17,7 @@ struct RecordingStorageHost {
 }
 
 impl RuntimeStorageHost for RecordingStorageHost {
+    /// Opens the transaction database through the real recording host's storage.
     fn openTransactionDatabase(&self, path: &str) -> HostResult<Box<dyn operit_host_api::RuntimeSqliteConnection>> {
         self.inner.openTransactionDatabase(path)
     }
@@ -213,7 +214,7 @@ fn invalid_types_enums_and_ranges_are_rejected() {
         ("systemFontName", json!("unregistered-font")),
         ("backgroundImageOpacity", json!(1.01)),
         ("backgroundBlurRadius", json!(40.1)),
-        ("fontScale", json!(0.84)),
+        ("fontScale", json!(0.79)),
         ("bubbleUserImageCropRight", json!(0.46)),
         ("bubbleAiImageRepeatStart", json!(0.01)),
         ("bubbleUserImageRepeatEnd", json!(0.96)),

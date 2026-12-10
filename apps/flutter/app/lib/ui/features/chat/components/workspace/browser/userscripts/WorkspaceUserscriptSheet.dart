@@ -2,6 +2,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import 'WorkspaceUserscriptModels.dart';
 import 'WorkspaceUserscriptStore.dart';
@@ -536,7 +537,7 @@ class _UserscriptInstallPreviewDialog extends StatelessWidget {
               Text(
                 metadata.name,
                 style: theme.textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w700,
+                  fontWeight: OperitFontWeight.bold,
                 ),
               ),
               if (metadata.description.isNotEmpty) ...<Widget>[

@@ -70,11 +70,9 @@ impl UserPreferencesManager {
         match version {
             0 => Ok(()),
             1 => {
-                for key in ["use_system_theme", "long_pasted_text_input_enabled"] {
-                    let key = stringPreferencesKey(key);
-                    if let Some(encoded) = preferences.getTyped::<String>(&key)? {
-                        preferences.set(&key, serde_json::from_str::<bool>(&encoded)?);
-                    }
+                let key = stringPreferencesKey("long_pasted_text_input_enabled");
+                if let Some(encoded) = preferences.getTyped::<String>(&key)? {
+                    preferences.set(&key, serde_json::from_str::<bool>(&encoded)?);
                 }
                 let key = stringPreferencesKey("long_pasted_text_input_threshold");
                 if let Some(encoded) = preferences.getTyped::<String>(&key)? {
@@ -95,7 +93,7 @@ impl UserPreferencesManager {
             2 => operit_store::Transaction::migration::Definition::new(Self::migration)
                 .state(2, preferences),
             3 => {
-                migrateLegacyThemePreferences(preferences)?;
+                migrateLegacyThemePreferences(preferences, false)?;
                 let records = preferences
                     .iterEntries()
                     .filter(|(key, _)| key.starts_with(THEME_CONFIG_PREFIX))

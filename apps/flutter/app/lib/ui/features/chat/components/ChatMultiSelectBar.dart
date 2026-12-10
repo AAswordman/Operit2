@@ -2,6 +2,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 class ChatMultiSelectBar extends StatelessWidget {
   const ChatMultiSelectBar({
@@ -52,16 +53,20 @@ class ChatMultiSelectBar extends StatelessWidget {
                   ),
                   Expanded(
                     child: Text(
-                      selectedCount == 0 ? l10n.chatMultiSelect : l10n.chatSelectionCount(selectedCount),
+                      selectedCount == 0
+                          ? l10n.chatMultiSelect
+                          : l10n.chatSelectionCount(selectedCount),
                       style: theme.textTheme.bodyMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
+                        fontWeight: OperitFontWeight.bold,
                       ),
                     ),
                   ),
                   IconButton(
                     onPressed: onToggleSelectAll,
                     icon: Icon(allSelected ? Icons.deselect : Icons.select_all),
-                    tooltip: allSelected ? l10n.chatSelectionClear : l10n.chatSelectionAll,
+                    tooltip: allSelected
+                        ? l10n.chatSelectionClear
+                        : l10n.chatSelectionAll,
                     visualDensity: VisualDensity.compact,
                   ),
                   IconButton(

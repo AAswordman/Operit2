@@ -3,6 +3,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/logging/ClientLogger.dart';
@@ -760,7 +761,7 @@ class _PublishOptions extends StatelessWidget {
                         Text(
                           title,
                           style: theme.textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w600,
+                            fontWeight: OperitFontWeight.bold,
                           ),
                         ),
                         const SizedBox(height: 2),
@@ -838,7 +839,7 @@ class _GroupCaption extends StatelessWidget {
         text,
         style: theme.textTheme.labelLarge?.copyWith(
           color: theme.colorScheme.primary,
-          fontWeight: FontWeight.w700,
+          fontWeight: OperitFontWeight.bold,
         ),
       ),
     );
@@ -872,7 +873,7 @@ class _EmptyCard extends StatelessWidget {
                     Text(
                       title,
                       style: theme.textTheme.bodyMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
+                        fontWeight: OperitFontWeight.bold,
                       ),
                     ),
                     if (message != null) ...<Widget>[
@@ -947,7 +948,7 @@ class _NoticeRow extends StatelessWidget {
                           tone.label,
                           style: theme.textTheme.labelMedium?.copyWith(
                             color: tone.color,
-                            fontWeight: FontWeight.w600,
+                            fontWeight: OperitFontWeight.bold,
                           ),
                         ),
                       ),
@@ -965,7 +966,7 @@ class _NoticeRow extends StatelessWidget {
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.bodyMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
+                      fontWeight: OperitFontWeight.bold,
                     ),
                   ),
                   if (body.isNotEmpty) ...<Widget>[

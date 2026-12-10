@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import 'WorkspaceVideoControllerFactory.dart';
 
@@ -80,7 +81,7 @@ class _WorkspaceAudioPreviewState extends State<WorkspaceAudioPreview> {
                 textAlign: TextAlign.center,
                 style: theme.textTheme.titleMedium?.copyWith(
                   color: theme.colorScheme.onSurface,
-                  fontWeight: FontWeight.w700,
+                  fontWeight: OperitFontWeight.bold,
                 ),
               ),
               const SizedBox(height: 18),

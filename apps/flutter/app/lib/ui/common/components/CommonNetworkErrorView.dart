@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../../l10n/generated/app_localizations.dart';
@@ -49,7 +50,7 @@ class CommonNetworkErrorView extends StatelessWidget {
                       summary.title,
                       style: textTheme.titleSmall?.copyWith(
                         color: colorScheme.onErrorContainer,
-                        fontWeight: FontWeight.w700,
+                        fontWeight: OperitFontWeight.bold,
                       ),
                     ),
                     const SizedBox(height: 4),

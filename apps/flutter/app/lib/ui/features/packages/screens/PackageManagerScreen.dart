@@ -6,6 +6,7 @@ import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/host/AppToastController.dart';
@@ -252,7 +253,9 @@ class _PackageManagerScreenState extends State<PackageManagerScreen>
           ValueListenableBuilder<bool>(
             valueListenable: _searchOpen,
             builder: (context, open, child) => IconButton(
-              tooltip: open ? l10n.extensionsCloseSearch : l10n.extensionsSearchShortcut,
+              tooltip: open
+                  ? l10n.extensionsCloseSearch
+                  : l10n.extensionsSearchShortcut,
               onPressed: open ? _closeSearch : _openSearch,
               icon: Icon(open ? Icons.close_rounded : Icons.search_rounded),
             ),
@@ -654,7 +657,7 @@ class _TabLabel extends StatelessWidget {
               '$count',
               style: TextStyle(
                 fontSize: 11,
-                fontWeight: FontWeight.w600,
+                fontWeight: OperitFontWeight.bold,
                 color: colorScheme.onSurfaceVariant,
               ),
             ),
@@ -752,7 +755,7 @@ class _DropOverlay extends StatelessWidget {
                 l10n.extensionsDrop,
                 style: theme.textTheme.titleSmall?.copyWith(
                   color: colorScheme.primary,
-                  fontWeight: FontWeight.w600,
+                  fontWeight: OperitFontWeight.bold,
                 ),
               ),
               const SizedBox(height: 2),
@@ -863,7 +866,7 @@ class _AddExtensionSheet extends StatelessWidget {
                         Text(
                           l10n.extensionsAiCreate,
                           style: theme.textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w600,
+                            fontWeight: OperitFontWeight.bold,
                           ),
                         ),
                         const SizedBox(height: 2),
@@ -920,7 +923,7 @@ class _AddOption extends StatelessWidget {
                 Text(
                   title,
                   style: theme.textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w600,
+                    fontWeight: OperitFontWeight.bold,
                   ),
                 ),
                 const SizedBox(height: 2),

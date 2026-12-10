@@ -864,8 +864,12 @@ impl CharacterPluginWriter {
             let Ok(prefix) = themePrefix(collection, id) else {
                 continue;
             };
-            let Ok((snapshot, _)) = readLegacyCharacterThemeSnapshot(preferences, &prefix) else {
-                continue;
+            let snapshot = match readLegacyCharacterThemeSnapshot(preferences, &prefix) {
+                Ok((snapshot, _)) => snapshot,
+                Err(error) => {
+                    operit_util::AppLogger::AppLogger::w("Operit1SnapshotImport", &format!("Skipping incompatible legacy theme {prefix}: {error}"));
+                    continue;
+                }
             };
             let (Some(name), Some(createdAt), Some(updatedAt)) = (
                 role["name"].as_str(),

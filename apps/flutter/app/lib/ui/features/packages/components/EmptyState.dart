@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 class EmptyState extends StatelessWidget {
   const EmptyState({
@@ -30,7 +31,7 @@ class EmptyState extends StatelessWidget {
           title,
           style: Theme.of(
             context,
-          ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+          ).textTheme.titleMedium?.copyWith(fontWeight: OperitFontWeight.bold),
         ),
       ),
       const SizedBox(height: 8),

@@ -82,8 +82,7 @@ class _ChatVoiceInputSwitcherState extends State<ChatVoiceInputSwitcher> {
     super.dispose();
   }
 
-  bool get _isActive =>
-      widget.session.phase != ChatVoiceInputPhase.idle;
+  bool get _isActive => widget.session.phase != ChatVoiceInputPhase.idle;
 
   /// Eases height changes only around a swap, so the composer's own expansion
   /// is not animated a second time.
@@ -186,10 +185,9 @@ class _HeightTransitionState extends State<_HeightTransition>
   /// Created by the first resize, so a transition that never animates owns no
   /// ticker and its dispose never reaches into the deactivated tree.
   AnimationController? _animation;
-  AnimationController get _controller => _animation ??= AnimationController(
-    vsync: this,
-    duration: widget.duration,
-  )..addListener(_applyProgress);
+  AnimationController get _controller =>
+      _animation ??= AnimationController(vsync: this, duration: widget.duration)
+        ..addListener(_applyProgress);
 
   @override
   void didUpdateWidget(_HeightTransition oldWidget) {
@@ -319,15 +317,16 @@ class _RenderHeightTransition extends RenderShiftedBox {
   }
 
   @override
-  double? computeDryBaseline(BoxConstraints constraints, TextBaseline baseline) {
+  double? computeDryBaseline(
+    BoxConstraints constraints,
+    TextBaseline baseline,
+  ) {
     final child = this.child;
     final result = super.computeDryBaseline(constraints, baseline);
     if (child == null || result == null) return result;
-    return (
-      result +
-      computeDryLayout(constraints).height -
-      child.getDryLayout(constraints).height
-    );
+    return (result +
+        computeDryLayout(constraints).height -
+        child.getDryLayout(constraints).height);
   }
 
   /// Tracks the child's height and returns the height to report for it.
@@ -490,8 +489,7 @@ class _ChatVoiceInputCardState extends State<ChatVoiceInputCard>
         phase == ChatVoiceInputPhase.thinking ||
         phase == ChatVoiceInputPhase.typing;
     _wave
-      ..active =
-          phase == ChatVoiceInputPhase.listening || showsThinking
+      ..active = phase == ChatVoiceInputPhase.listening || showsThinking
       ..error = phase == ChatVoiceInputPhase.error;
     if (phase == ChatVoiceInputPhase.listening) {
       _pulseController.repeat(reverse: true);
@@ -715,9 +713,7 @@ class _ChatVoiceInputCardState extends State<ChatVoiceInputCard>
         ? AppLocalizations.of(context)!.chatVoiceThinking
         : '${elapsed.inMinutes}:${(elapsed.inSeconds % 60).toString().padLeft(2, '0')}';
     return AnimatedOpacity(
-      opacity: phase == ChatVoiceInputPhase.listening || showsThinking
-          ? 1
-          : 0,
+      opacity: phase == ChatVoiceInputPhase.listening || showsThinking ? 1 : 0,
       duration: const Duration(milliseconds: 200),
       child: Padding(
         // Centers the label on the first text line of the card.
@@ -741,7 +737,7 @@ class _ChatVoiceInputCardState extends State<ChatVoiceInputCard>
               label,
               style: TextStyle(
                 fontSize: 13,
-                fontWeight: FontWeight.w500,
+                fontWeight: OperitFontWeight.medium,
                 fontFeatures: const <ui.FontFeature>[
                   ui.FontFeature.tabularFigures(),
                 ],
@@ -776,19 +772,19 @@ class _ChatVoiceInputCardState extends State<ChatVoiceInputCard>
           : '',
       child: switch (phase) {
         ChatVoiceInputPhase.listening => Container(
-            width: 13,
-            height: 13,
-            decoration: BoxDecoration(
-              color: iconColor,
-              borderRadius: BorderRadius.circular(3.2),
-            ),
+          width: 13,
+          height: 13,
+          decoration: BoxDecoration(
+            color: iconColor,
+            borderRadius: BorderRadius.circular(3.2),
           ),
-        ChatVoiceInputPhase.thinking || ChatVoiceInputPhase.typing =>
-          _buildThinkingDots(iconColor),
+        ),
+        ChatVoiceInputPhase.thinking ||
+        ChatVoiceInputPhase.typing => _buildThinkingDots(iconColor),
         ChatVoiceInputPhase.error => CustomPaint(
-            size: const Size(18, 18),
-            painter: _ExclamationMarkPainter(color: iconColor),
-          ),
+          size: const Size(18, 18),
+          painter: _ExclamationMarkPainter(color: iconColor),
+        ),
         _ => _buildMicIcon(scheme),
       },
     );
@@ -889,7 +885,8 @@ class _VoiceTokenState extends State<_VoiceToken>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller = AnimationController(
     vsync: this,
-    duration: ChatVoiceWave.tokenRevealDelay + ChatVoiceWave.tokenRevealDuration,
+    duration:
+        ChatVoiceWave.tokenRevealDelay + ChatVoiceWave.tokenRevealDuration,
   );
   late final CurvedAnimation _reveal = CurvedAnimation(
     parent: _controller,

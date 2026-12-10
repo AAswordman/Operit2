@@ -4,6 +4,7 @@ import 'package:operit2/ui/common/code_editor/syntax/CodeSyntaxPalette.dart';
 import 'package:operit2/ui/common/code_editor/syntax/CodeSyntaxToken.dart';
 import 'package:operit2/ui/features/packages/screens/ToolPkgComposeDslWebView.dart';
 import 'package:operit2/ui/features/packages/screens/ToolPkgUiLauncherScreen.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 /// Exercises the source renderer inside the file-preview selection area.
 Widget codePreview(
@@ -118,12 +119,9 @@ void main() {
           );
         }
         final emphasized = sourceStyle(span, number);
-        expect(
-          emphasized.color,
-          palette.color(CodeSyntaxTokenKind.number),
-        );
+        expect(emphasized.color, palette.color(CodeSyntaxTokenKind.number));
         expect(emphasized.backgroundColor, const Color(0xFFFF0000));
-        expect(emphasized.fontWeight, FontWeight.w700);
+        expect(emphasized.fontWeight, OperitFontWeight.bold);
       },
     );
 

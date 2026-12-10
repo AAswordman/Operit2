@@ -28,10 +28,7 @@ enum _AttachmentMenuPage { root, packages, workspace, liveContext }
 enum _QuickInputKind { file, photo, camera }
 
 class _CachedAttachmentEntries {
-  const _CachedAttachmentEntries({
-    required this.entries,
-    required this.routes,
-  });
+  const _CachedAttachmentEntries({required this.entries, required this.routes});
 
   final List<core_proxy.ToolPkgNavigationEntry> entries;
   final List<core_proxy.ToolPkgUiRoute> routes;
@@ -133,7 +130,8 @@ class _ChatAttachmentMenuPopupState extends State<ChatAttachmentMenuPopup> {
   _AttachmentMenuPage _activePage = _AttachmentMenuPage.root;
   bool _navigatingForward = true;
 
-  final TextEditingController _packageSearchController = TextEditingController();
+  final TextEditingController _packageSearchController =
+      TextEditingController();
   Future<List<MentionPackageOption>>? _packagesFuture;
   List<MentionPackageOption>? _cachedPackages;
 
@@ -765,7 +763,7 @@ class _ChatAttachmentMenuPopupState extends State<ChatAttachmentMenuPopup> {
         label,
         style: Theme.of(context).textTheme.labelSmall?.copyWith(
           fontSize: 10.5,
-          fontWeight: FontWeight.w600,
+          fontWeight: OperitFontWeight.bold,
           letterSpacing: 0.35,
           color: colorScheme.onSurfaceVariant.withValues(alpha: 0.72),
         ),
@@ -844,7 +842,7 @@ class _ChatAttachmentMenuPopupState extends State<ChatAttachmentMenuPopup> {
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodySmall?.copyWith(
                           fontSize: 12.5,
-                          fontWeight: FontWeight.w500,
+                          fontWeight: OperitFontWeight.medium,
                           color: textColor,
                         ),
                       ),
@@ -878,7 +876,7 @@ class _ChatAttachmentMenuPopupState extends State<ChatAttachmentMenuPopup> {
                       badgeText,
                       style: theme.textTheme.labelSmall?.copyWith(
                         fontSize: 10,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: OperitFontWeight.bold,
                         color: colorScheme.primary,
                       ),
                     ),
@@ -925,10 +923,7 @@ class _ChatAttachmentMenuPopupState extends State<ChatAttachmentMenuPopup> {
 }
 
 class _QuickInputTileStrip extends StatelessWidget {
-  const _QuickInputTileStrip({
-    required this.options,
-    this.transitionAnimation,
-  });
+  const _QuickInputTileStrip({required this.options, this.transitionAnimation});
 
   final List<_QuickInputOption> options;
   final Animation<double>? transitionAnimation;
@@ -1094,7 +1089,7 @@ class _QuickInputTileCardState extends State<_QuickInputTileCard>
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.labelSmall?.copyWith(
                             fontSize: 11.5,
-                            fontWeight: FontWeight.w500,
+                            fontWeight: OperitFontWeight.medium,
                             color: colorScheme.onSurface,
                           ),
                         ),
@@ -1242,8 +1237,16 @@ class _KineticInputIconPainter extends CustomPainter {
       ..strokeWidth = 1.5
       ..strokeCap = StrokeCap.round
       ..color = accent;
-    canvas.drawLine(const Offset(10.5, 14.0), const Offset(17.5, 14.0), linePaint);
-    canvas.drawLine(const Offset(10.5, 17.5), const Offset(15.0, 17.5), linePaint);
+    canvas.drawLine(
+      const Offset(10.5, 14.0),
+      const Offset(17.5, 14.0),
+      linePaint,
+    );
+    canvas.drawLine(
+      const Offset(10.5, 17.5),
+      const Offset(15.0, 17.5),
+      linePaint,
+    );
     canvas.restore();
   }
 
@@ -1368,11 +1371,7 @@ class _KineticInputIconPainter extends CustomPainter {
         ..strokeWidth = 1.45
         ..color = foreground,
     );
-    canvas.drawCircle(
-      const Offset(14.0, 14.0),
-      2.05,
-      Paint()..color = accent,
-    );
+    canvas.drawCircle(const Offset(14.0, 14.0), 2.05, Paint()..color = accent);
     canvas.restore();
 
     // Flash / AF indicator spark at top right.
@@ -1428,13 +1427,13 @@ class _SubpageHeader extends StatelessWidget {
                   const SizedBox(width: 2),
                   Text(
                     AppLocalizations.of(
-                      context,
-                    )!.localeName.toLowerCase().startsWith('zh')
+                          context,
+                        )!.localeName.toLowerCase().startsWith('zh')
                         ? '返回'
                         : 'Back',
                     style: theme.textTheme.labelMedium?.copyWith(
                       fontSize: 12,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: OperitFontWeight.bold,
                       color: colorScheme.primary,
                     ),
                   ),
@@ -1452,7 +1451,7 @@ class _SubpageHeader extends StatelessWidget {
             textAlign: TextAlign.right,
             style: theme.textTheme.labelMedium?.copyWith(
               fontSize: 12,
-              fontWeight: FontWeight.w600,
+              fontWeight: OperitFontWeight.bold,
               color: colorScheme.onSurface,
             ),
           ),
@@ -1469,7 +1468,7 @@ class _SubpageHeader extends StatelessWidget {
               badgeText!,
               style: theme.textTheme.labelSmall?.copyWith(
                 fontSize: 10,
-                fontWeight: FontWeight.w600,
+                fontWeight: OperitFontWeight.bold,
                 color: colorScheme.primary,
               ),
             ),
@@ -1613,7 +1612,7 @@ class _PackageOptionRow extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.bodySmall?.copyWith(
                         fontSize: 12,
-                        fontWeight: FontWeight.w500,
+                        fontWeight: OperitFontWeight.medium,
                         color: colorScheme.onSurface,
                       ),
                     ),
@@ -1643,7 +1642,7 @@ class _PackageOptionRow extends StatelessWidget {
                   kindLabel,
                   style: theme.textTheme.labelSmall?.copyWith(
                     fontSize: 9.5,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: OperitFontWeight.bold,
                     color: accentColor,
                   ),
                 ),
@@ -1711,7 +1710,7 @@ class _WorkspaceFileRow extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.bodySmall?.copyWith(
                         fontSize: 12,
-                        fontWeight: FontWeight.w500,
+                        fontWeight: OperitFontWeight.medium,
                         color: colorScheme.onSurface,
                       ),
                     ),
@@ -1810,9 +1809,7 @@ class _InlineMenuPageDeckState extends State<_InlineMenuPageDeck>
       );
       _animatingForward = widget.forward;
       _controller.value = 0.0;
-      _controller.animateWith(
-        SpringSimulation(_slideSpring, 0.0, 1.0, 0.0),
-      );
+      _controller.animateWith(SpringSimulation(_slideSpring, 0.0, 1.0, 0.0));
     }
   }
 

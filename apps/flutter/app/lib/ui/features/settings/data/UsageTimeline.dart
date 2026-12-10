@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../l10n/generated/app_localizations.dart';
 import '../../../common/ModelDisplayName.dart';
@@ -631,17 +632,18 @@ class _UsageTimelineState extends State<UsageTimeline> {
                     children: [
                       Text(
                         title,
-                        style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                          color: colors.onSurfaceVariant,
-                          fontWeight: FontWeight.w600,
-                        ),
+                        style: Theme.of(context).textTheme.labelMedium
+                            ?.copyWith(
+                              color: colors.onSurfaceVariant,
+                              fontWeight: OperitFontWeight.bold,
+                            ),
                       ),
                       const SizedBox(height: 2),
                       Text(
                         summary,
                         style: tabularTextStyle(
                           Theme.of(context).textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.w700,
+                            fontWeight: OperitFontWeight.bold,
                             letterSpacing: -0.3,
                           ),
                         ),
@@ -656,9 +658,9 @@ class _UsageTimelineState extends State<UsageTimeline> {
             Text(
               hint,
               style: tabularTextStyle(
-                Theme.of(
-                  context,
-                ).textTheme.labelSmall?.copyWith(color: colors.onSurfaceVariant),
+                Theme.of(context).textTheme.labelSmall?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
               ),
             ),
             const SizedBox(height: 6),
@@ -671,8 +673,10 @@ class _UsageTimelineState extends State<UsageTimeline> {
             ),
             AnimatedSwitcher(
               duration: const Duration(milliseconds: 160),
-              child: (_selected != null &&
-                      _selectedPlot == 'usage-timeline-${data.metric.name}-plot')
+              child:
+                  (_selected != null &&
+                      _selectedPlot ==
+                          'usage-timeline-${data.metric.name}-plot')
                   ? Container(
                       width: double.infinity,
                       margin: const EdgeInsets.only(top: 8),
@@ -699,7 +703,7 @@ class _UsageTimelineState extends State<UsageTimeline> {
                             ),
                             style: tabularTextStyle(
                               Theme.of(context).textTheme.labelSmall?.copyWith(
-                                fontWeight: FontWeight.w600,
+                                fontWeight: OperitFontWeight.bold,
                               ),
                             ),
                           ),
@@ -724,13 +728,12 @@ class _UsageTimelineState extends State<UsageTimeline> {
                                     Text(
                                       '${series.label}  ${_measure(series.values[_selected!], data.metric, data.currency)}',
                                       style: tabularTextStyle(
-                                        Theme.of(context)
-                                            .textTheme
-                                            .bodySmall
-                                            ?.copyWith(
-                                              color: _colorFor(series, colors),
-                                              fontWeight: FontWeight.w600,
-                                            ),
+                                        Theme.of(
+                                          context,
+                                        ).textTheme.bodySmall?.copyWith(
+                                          color: _colorFor(series, colors),
+                                          fontWeight: OperitFontWeight.bold,
+                                        ),
                                       ),
                                     ),
                                   ],
@@ -939,66 +942,65 @@ class _UsageTimelineState extends State<UsageTimeline> {
                   child: RepaintBoundary(
                     child: CustomPaint(
                       painter: _TimelinePainter(
-                      data: data,
-                      visible: visible,
-                      colors: colors,
-                      selected: _selected,
-                      colorFor: (series) => _colorFor(series, colors),
-                      textDirection: Directionality.of(context),
-                      labelStyle: text.labelSmall!.copyWith(
-                        color: colors.onSurfaceVariant,
-                        fontSize: 10,
+                        data: data,
+                        visible: visible,
+                        colors: colors,
+                        selected: _selected,
+                        colorFor: (series) => _colorFor(series, colors),
+                        textDirection: Directionality.of(context),
+                        labelStyle: text.labelSmall!.copyWith(
+                          color: colors.onSurfaceVariant,
+                          fontSize: 10,
+                        ),
                       ),
-                    ),
-                    child: data.requestCount == 0 || visible.isEmpty
-                        ? Center(
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                                vertical: 9,
-                              ),
-                              decoration: BoxDecoration(
-                                color: colors.surfaceContainerHigh.withValues(
-                                  alpha: 0.9,
+                      child: data.requestCount == 0 || visible.isEmpty
+                          ? Center(
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 9,
                                 ),
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(
-                                  color: colors.outlineVariant.withValues(
-                                    alpha: 0.35,
+                                decoration: BoxDecoration(
+                                  color: colors.surfaceContainerHigh.withValues(
+                                    alpha: 0.9,
                                   ),
-                                ),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    Icons.show_chart_rounded,
-                                    size: 16,
-                                    color: colors.onSurfaceVariant,
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Flexible(
-                                    child: Text(
-                                      data.requestCount == 0
-                                          ? l10n
-                                                .settingsDataDetailedStatsNoDataInRange
-                                          : visible.isEmpty &&
-                                                data.metric ==
-                                                    UsageTimelineMetric.spend &&
-                                                data.unpricedRequests > 0
-                                          ? l10n.settingsDataTimelineNoPrices
-                                          : l10n
-                                                .settingsDataTimelineSelectModel,
-                                      style: text.bodySmall?.copyWith(
-                                        color: colors.onSurfaceVariant,
-                                      ),
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(
+                                    color: colors.outlineVariant.withValues(
+                                      alpha: 0.35,
                                     ),
                                   ),
-                                ],
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.show_chart_rounded,
+                                      size: 16,
+                                      color: colors.onSurfaceVariant,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Flexible(
+                                      child: Text(
+                                        data.requestCount == 0
+                                            ? l10n.settingsDataDetailedStatsNoDataInRange
+                                            : visible.isEmpty &&
+                                                  data.metric ==
+                                                      UsageTimelineMetric
+                                                          .spend &&
+                                                  data.unpricedRequests > 0
+                                            ? l10n.settingsDataTimelineNoPrices
+                                            : l10n.settingsDataTimelineSelectModel,
+                                        style: text.bodySmall?.copyWith(
+                                          color: colors.onSurfaceVariant,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
-                            ),
-                          )
-                        : null,
+                            )
+                          : null,
                     ),
                   ),
                 ),
@@ -1084,7 +1086,7 @@ class _UsageTimelineState extends State<UsageTimeline> {
                   Text(
                     l10n.settingsDataTimelineTitle,
                     style: text.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w700,
+                      fontWeight: OperitFontWeight.bold,
                     ),
                   ),
                   const SizedBox(height: 2),
@@ -1123,10 +1125,7 @@ class _UsageTimelineState extends State<UsageTimeline> {
             runSpacing: 6,
             children: [
               Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 8,
-                  vertical: 1,
-                ),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
                 decoration: BoxDecoration(
                   color: colors.surfaceContainerHighest.withValues(alpha: 0.45),
                   borderRadius: BorderRadius.circular(8),
@@ -1171,10 +1170,7 @@ class _UsageTimelineState extends State<UsageTimeline> {
                 ),
               ),
               Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 8,
-                  vertical: 4,
-                ),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 decoration: BoxDecoration(
                   color: colors.primary.withValues(alpha: 0.10),
                   borderRadius: BorderRadius.circular(8),
@@ -1187,7 +1183,7 @@ class _UsageTimelineState extends State<UsageTimeline> {
                   style: tabularTextStyle(
                     text.labelSmall?.copyWith(
                       color: colors.primary,
-                      fontWeight: FontWeight.w700,
+                      fontWeight: OperitFontWeight.bold,
                     ),
                   ),
                 ),
@@ -1301,7 +1297,9 @@ class _UsageTimelineState extends State<UsageTimeline> {
                     padding: const EdgeInsets.all(12),
                     margin: const EdgeInsets.only(bottom: 12),
                     decoration: BoxDecoration(
-                      color: colors.surfaceContainerHigh.withValues(alpha: 0.72),
+                      color: colors.surfaceContainerHigh.withValues(
+                        alpha: 0.72,
+                      ),
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(
                         color: colors.outlineVariant.withValues(alpha: 0.35),
@@ -1314,7 +1312,7 @@ class _UsageTimelineState extends State<UsageTimeline> {
                           '${_dateTime(math.max(_start, data.bucketStart + _selected! * data.bucketMs), seconds: data.bucketMs < _minuteMs)} — ${_dateTime(math.min(_end, data.bucketStart + (_selected! + 1) * data.bucketMs), seconds: data.bucketMs < _minuteMs)}',
                           style: tabularTextStyle(
                             text.labelMedium?.copyWith(
-                              fontWeight: FontWeight.w600,
+                              fontWeight: OperitFontWeight.bold,
                             ),
                           ),
                         ),
@@ -1341,7 +1339,7 @@ class _UsageTimelineState extends State<UsageTimeline> {
                                     style: tabularTextStyle(
                                       text.bodySmall?.copyWith(
                                         color: _colorFor(series, colors),
-                                        fontWeight: FontWeight.w600,
+                                        fontWeight: OperitFontWeight.bold,
                                       ),
                                     ),
                                   ),
@@ -1387,7 +1385,9 @@ class _UsageTimelineState extends State<UsageTimeline> {
         height: 7,
         decoration: BoxDecoration(
           shape: BoxShape.circle,
-          color: selected ? color : colors.onSurfaceVariant.withValues(alpha: 0.45),
+          color: selected
+              ? color
+              : colors.onSurfaceVariant.withValues(alpha: 0.45),
         ),
       ),
       label: Text(
@@ -1395,7 +1395,9 @@ class _UsageTimelineState extends State<UsageTimeline> {
         style: tabularTextStyle(
           text.labelSmall?.copyWith(
             color: selected ? colors.onSurface : colors.onSurfaceVariant,
-            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+            fontWeight: selected
+                ? OperitFontWeight.bold
+                : OperitFontWeight.medium,
           ),
         ),
       ),
@@ -1652,11 +1654,7 @@ class _TimelinePainter extends CustomPainter {
     const dash = 4.0;
     const gap = 4.0;
     for (var x = startX; x < endX; x += dash + gap) {
-      canvas.drawLine(
-        Offset(x, y),
-        Offset(math.min(x + dash, endX), y),
-        paint,
-      );
+      canvas.drawLine(Offset(x, y), Offset(math.min(x + dash, endX), y), paint);
     }
   }
 
@@ -1670,11 +1668,7 @@ class _TimelinePainter extends CustomPainter {
     const dash = 4.0;
     const gap = 3.0;
     for (var y = startY; y < endY; y += dash + gap) {
-      canvas.drawLine(
-        Offset(x, y),
-        Offset(x, math.min(y + dash, endY)),
-        paint,
-      );
+      canvas.drawLine(Offset(x, y), Offset(x, math.min(y + dash, endY)), paint);
     }
   }
 

@@ -6,6 +6,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
@@ -237,7 +238,7 @@ class _DecentralizedFiberTopologyPanelState
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.labelLarge?.copyWith(
-                        fontWeight: FontWeight.w600,
+                        fontWeight: OperitFontWeight.bold,
                       ),
                     ),
                   ),
@@ -889,10 +890,10 @@ class _DecentralizedFiberTopologyPanelState
           fontSize: 12,
           color: labelColor,
           fontWeight: isExecuting
-              ? FontWeight.w600
+              ? OperitFontWeight.bold
               : isOfflineIdle
-              ? FontWeight.w400
-              : FontWeight.w500,
+              ? OperitFontWeight.regular
+              : OperitFontWeight.medium,
         );
 
     return Semantics(
@@ -1023,7 +1024,7 @@ class _DecentralizedFiberTopologyPanelState
                         style: theme.textTheme.labelSmall?.copyWith(
                           fontSize: 10,
                           color: colors.error,
-                          fontWeight: FontWeight.w600,
+                          fontWeight: OperitFontWeight.bold,
                         ),
                       ),
                     ),
@@ -1043,7 +1044,7 @@ class _DecentralizedFiberTopologyPanelState
                         style: theme.textTheme.labelSmall?.copyWith(
                           fontSize: 10.5,
                           color: colors.onPrimary,
-                          fontWeight: FontWeight.w600,
+                          fontWeight: OperitFontWeight.bold,
                         ),
                       ),
                     ),
@@ -1054,7 +1055,7 @@ class _DecentralizedFiberTopologyPanelState
                       style: theme.textTheme.labelSmall?.copyWith(
                         fontSize: 10.5,
                         color: colors.primary,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: OperitFontWeight.bold,
                       ),
                     ),
                   ] else if (online && isRelay) ...<Widget>[
@@ -1073,7 +1074,7 @@ class _DecentralizedFiberTopologyPanelState
                         style: theme.textTheme.labelSmall?.copyWith(
                           fontSize: 9.5,
                           color: colors.onSurfaceVariant,
-                          fontWeight: FontWeight.w500,
+                          fontWeight: OperitFontWeight.medium,
                           fontFeatures: const <FontFeature>[
                             FontFeature.tabularFigures(),
                           ],
@@ -1569,7 +1570,7 @@ class _OnlineSummaryPill extends StatelessWidget {
               '$onlineCount/$totalCount',
               style: theme.textTheme.labelSmall?.copyWith(
                 fontSize: 10,
-                fontWeight: FontWeight.w600,
+                fontWeight: OperitFontWeight.bold,
                 color: hasOnline ? onlineColor : colors.onSurfaceVariant,
                 fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
               ),

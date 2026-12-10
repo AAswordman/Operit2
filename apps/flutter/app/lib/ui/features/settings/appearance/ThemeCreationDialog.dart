@@ -2,7 +2,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart'
-    show PreparedThemeVisual, ThemeAssetResolver;
+    show OperitFontWeight, PreparedThemeVisual, ThemeAssetResolver;
 
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core;
 import '../../../../data/preferences/UserPreferencesManager.dart';
@@ -296,7 +296,7 @@ class _ThemeCreationDialogState extends State<ThemeCreationDialog> {
                         Text(
                           title,
                           style: Theme.of(context).textTheme.bodyMedium
-                              ?.copyWith(fontWeight: FontWeight.w600),
+                              ?.copyWith(fontWeight: OperitFontWeight.bold),
                         ),
                         if (subtitle != null) ...[
                           const SizedBox(height: 4),

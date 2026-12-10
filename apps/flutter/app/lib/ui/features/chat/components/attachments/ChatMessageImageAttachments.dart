@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:flutter/services.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../../util/ChatMarkupRegex.dart';
 import '../../../../common/components/OperitDialog.dart';
@@ -306,7 +307,7 @@ class _ChatMessageAttachmentsState extends State<ChatMessageAttachments> {
                         style: const TextStyle(
                           color: Colors.white,
                           fontSize: 10,
-                          fontWeight: FontWeight.bold,
+                          fontWeight: OperitFontWeight.bold,
                         ),
                       ),
                     ],
@@ -410,7 +411,7 @@ class _ChatMessageAttachmentsState extends State<ChatMessageAttachments> {
                     l10n.attachmentCollapseCount(count),
                     style: theme.textTheme.labelSmall?.copyWith(
                       color: theme.colorScheme.onSurfaceVariant,
-                      fontWeight: FontWeight.w500,
+                      fontWeight: OperitFontWeight.medium,
                     ),
                   ),
                 ],
@@ -488,7 +489,7 @@ class _AttachmentThumbnailCard extends StatelessWidget {
               style: theme.textTheme.labelSmall?.copyWith(
                 fontSize: 9.5,
                 height: 1.15,
-                fontWeight: FontWeight.w500,
+                fontWeight: OperitFontWeight.medium,
                 color: colorScheme.onSurface,
               ),
             ),
@@ -621,13 +622,15 @@ class ChatMessageContextMetadata extends StatelessWidget {
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
           child: Text(
-            contexts.length == 1 ? l10n.attachmentContext : l10n.attachmentContextCount(contexts.length),
+            contexts.length == 1
+                ? l10n.attachmentContext
+                : l10n.attachmentContextCount(contexts.length),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: theme.textTheme.labelSmall?.copyWith(
               fontSize: 10,
               height: 1.2,
-              fontWeight: FontWeight.normal,
+              fontWeight: OperitFontWeight.regular,
               color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.5),
             ),
           ),
@@ -699,7 +702,8 @@ class ChatMessageContextMetadata extends StatelessWidget {
 }
 
 String _contextLabel(AttachmentData attachment, AppLocalizations l10n) {
-  if (attachment.id.startsWith('message_insert_extra_bundle_')) return l10n.attachmentExtraInfo;
+  if (attachment.id.startsWith('message_insert_extra_bundle_'))
+    return l10n.attachmentExtraInfo;
   if (attachment.id.startsWith('workspace_mention:')) {
     return '@${attachment.filename}';
   }
@@ -708,7 +712,8 @@ String _contextLabel(AttachmentData attachment, AppLocalizations l10n) {
       attachment.filename == 'screen_content.json') {
     return l10n.attachmentScreenContent;
   }
-  if (attachment.id.startsWith('notifications_')) return l10n.attachmentNotifications;
+  if (attachment.id.startsWith('notifications_'))
+    return l10n.attachmentNotifications;
   if (attachment.id.startsWith('location_')) return l10n.attachmentLocation;
   return attachment.filename;
 }

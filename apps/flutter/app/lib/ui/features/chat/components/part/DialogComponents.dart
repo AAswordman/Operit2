@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../common/components/OperitDialog.dart';
 import 'ParamVisualizer.dart';
@@ -54,7 +55,9 @@ class _ContentDetailDialogState extends State<ContentDetailDialog> {
         constraints: const BoxConstraints(minHeight: 50, maxHeight: 480),
         padding: const EdgeInsets.all(8),
         decoration: BoxDecoration(
-          color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
+          color: theme.colorScheme.surfaceContainerHighest.withValues(
+            alpha: 0.5,
+          ),
           borderRadius: BorderRadius.circular(8),
         ),
         child: SingleChildScrollView(
@@ -96,7 +99,7 @@ class DiffContentWidget extends StatelessWidget {
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                   fontFamily: 'monospace',
                   fontSize: 11,
-                  fontWeight: FontWeight.w600,
+                  fontWeight: OperitFontWeight.bold,
                   color: row.foreground(context),
                 ),
               ),
@@ -139,7 +142,7 @@ class DiffContentWidget extends StatelessWidget {
                       style: TextStyle(
                         fontFamily: 'monospace',
                         fontSize: 12,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: OperitFontWeight.bold,
                         color: row.foreground(context),
                       ),
                     ),
@@ -188,26 +191,40 @@ class SplitDiffContent extends StatelessWidget {
             children: <Widget>[
               Expanded(
                 child: Container(
-                  color: row.kind == DiffRowKind.remove ? row.background(context) : null,
-                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                  color: row.kind == DiffRowKind.remove
+                      ? row.background(context)
+                      : null,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 4,
+                    vertical: 1,
+                  ),
                   child: Text(
                     row.kind == DiffRowKind.add ? '' : row.text,
                     style: theme.textTheme.bodySmall?.copyWith(
                       fontFamily: 'monospace',
-                      color: row.kind == DiffRowKind.remove ? row.foreground(context) : null,
+                      color: row.kind == DiffRowKind.remove
+                          ? row.foreground(context)
+                          : null,
                     ),
                   ),
                 ),
               ),
               Expanded(
                 child: Container(
-                  color: row.kind == DiffRowKind.add ? row.background(context) : null,
-                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                  color: row.kind == DiffRowKind.add
+                      ? row.background(context)
+                      : null,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 4,
+                    vertical: 1,
+                  ),
                   child: Text(
                     row.kind == DiffRowKind.remove ? '' : row.text,
                     style: theme.textTheme.bodySmall?.copyWith(
                       fontFamily: 'monospace',
-                      color: row.kind == DiffRowKind.add ? row.foreground(context) : null,
+                      color: row.kind == DiffRowKind.add
+                          ? row.foreground(context)
+                          : null,
                     ),
                   ),
                 ),
@@ -267,12 +284,7 @@ List<DiffRow> buildDiffRows(List<String> lines) {
       final parsed = parseHunk(line);
       oldLine = parsed?.$1 ?? oldLine;
       newLine = parsed?.$2 ?? newLine;
-      rows.add(
-        DiffRow(
-          kind: DiffRowKind.hunk,
-          text: line,
-        ),
-      );
+      rows.add(DiffRow(kind: DiffRowKind.hunk, text: line));
     } else if (line.startsWith('+')) {
       rows.add(
         DiffRow(
@@ -304,7 +316,9 @@ List<DiffRow> buildDiffRows(List<String> lines) {
 }
 
 (int, int)? parseHunk(String line) {
-  final match = RegExp(r'@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@').firstMatch(line);
+  final match = RegExp(
+    r'@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@',
+  ).firstMatch(line);
   if (match == null) {
     return null;
   }

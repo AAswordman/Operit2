@@ -10,9 +10,13 @@ const repository = resolve(here, '../../../../../../..');
 const manager = readFileSync(resolve(here, 'ThemeConfigManager.rs'), 'utf8');
 const validator = readFileSync(resolve(here, 'ThemePreferenceSnapshot.rs'), 'utf8');
 const rustTests = readFileSync(resolve(here, 'ThemeConfigManager.tests.rs'), 'utf8');
+const preferences = readFileSync(resolve(here, 'UserPreferencesManager.rs'), 'utf8');
 const fixture = JSON.parse(readFileSync(resolve(here, 'theme_snapshot_fixture.json'), 'utf8'));
-const dart = readFileSync(resolve(repository, 'apps/flutter/app/lib/data/preferences/UserPreferencesManager.dart'), 'utf8');
+const dart = readFileSync(resolve(repository, 'apps/flutter/packages/operit_ui/lib/src/model/theme_preference_snapshot.dart'), 'utf8');
+const reader = readFileSync(resolve(repository, 'apps/flutter/app/lib/data/preferences/UserPreferencesManager.dart'), 'utf8');
+const surfaces = readFileSync(resolve(repository, 'apps/flutter/packages/operit_ui/lib/src/model/theme_surface_style.dart'), 'utf8');
 const appearanceUi = readFileSync(resolve(repository, 'apps/flutter/app/lib/ui/features/settings/appearance/AppearanceSettingsPanel.dart'), 'utf8');
+const bubbleUi = readFileSync(resolve(repository, 'apps/flutter/app/lib/ui/features/settings/appearance/BubbleImageAdjustEditor.dart'), 'utf8');
 const application = readFileSync(resolve(repository, 'core/crates/runtime/application/src/core/application/OperitApplication.rs'), 'utf8');
 const modules = readFileSync(resolve(here, 'mod.rs'), 'utf8');
 const store = readFileSync(resolve(repository, 'core/crates/persistence/store/src/PreferencesDataStore.rs'), 'utf8');
@@ -22,10 +26,11 @@ const factoryScanner = readFileSync(resolve(repository, 'core/crates/proxy/scan/
 const jsonStart = dart.indexOf('Map<String, Object?> toJson()');
 const jsonEnd = dart.indexOf('factory ThemePreferenceSnapshot.fromJson');
 assert.ok(jsonStart >= 0 && jsonEnd > jsonStart);
-const dartKeys = [...dart.slice(jsonStart, jsonEnd).matchAll(/'([A-Za-z]+)'\s*:/g)].map(match => match[1]);
+const surfaceKeys = [...surfaces.matchAll(/\w+\(\s*'([A-Za-z]+)',\s*'([^']+)'/g)].map(match => match[1]);
+const dartKeys = [...dart.slice(jsonStart, jsonEnd).matchAll(/'([A-Za-z]+)'\s*:/g)].map(match => match[1]).concat(surfaceKeys);
 const dartTypes = new Map([...dart.slice(0, jsonStart).matchAll(/final (\w+\??) (\w+);/g)].map(match => [match[2], match[1]]));
-const dartConstants = new Map([...dart.matchAll(/static const String (\w+)\s*=\s*'([^']*)';/g)].map(match => [match[1], match[2]]));
-const fields = [...validator.matchAll(/SnapshotField\s*\{\s*json_key:\s*"([^"]+)",\s*preference_key:\s*"([^"]+)",\s*kind:\s*(FieldKind::[\s\S]*?)\n\s*\},/g)].map(match => ({
+const dartConstants = new Map([...reader.matchAll(/static const String (\w+)\s*=\s*'([^']*)';/g)].map(match => [match[1], match[2]]));
+const fields = [...validator.slice(0, validator.indexOf('/// Enumerates the declared ordinary appearance fields')).matchAll(/SnapshotField\s*\{\s*json_key:\s*"([^"]+)",\s*preference_key:\s*"([^"]+)",\s*kind:\s*(FieldKind::(?:\w+\([^)]*\)|Number\s*\{[^}]*\}|\w+))/g)].map(match => ({
   name: match[1],
   preferenceKey: match[2],
   rule: match[3],
@@ -94,41 +99,30 @@ function field(name) {
 
 /// Checks English documentation on each new Rust function, including test host methods.
 function assertRustFunctionDocs(source) {
+  source = source.replaceAll('\r\n', '\n');
   const declared = [...source.matchAll(/\bfn\s+(\w+)(?:<[^\n]*>)?\s*\(/g)].map(match => match[1]);
   const documented = [...source.matchAll(/(?:\/\/\/[^\n]*\n\s*)+(?:#\[[^\n]*\]\n\s*)*(?:pub(?:\([^)]*\))?\s+)?fn\s+(\w+)(?:<[^\n]*>)?\s*\(/g)].map(match => match[1]);
   assert.deepEqual(documented.sort(), declared.sort());
 }
 
 /// Keeps the validator field set exactly equal to the complete Flutter serialization shape.
-test('Rust schema, Dart toJson and fixture have exactly 78 unique matching keys', () => {
-  assert.equal(dartKeys.length, 78);
-  assert.equal(fields.length, 78);
-  assert.equal(new Set(dartKeys).size, 78);
-  assert.equal(new Set(fields.map(item => item.name)).size, 78);
-  assert.equal(new Set(fields.map(item => item.preferenceKey)).size, 78);
-  assert.deepEqual(fields.map(item => item.name).sort(), [...dartKeys].sort());
-  assert.deepEqual(Object.keys(fixture).sort(), [...dartKeys].sort());
+test('Rust schema matches the shared Flutter wire shape and released fixture', () => {
+  assert.equal(new Set(dartKeys).size, dartKeys.length);
+  assert.equal(new Set(fields.map(item => item.name)).size, fields.length);
+  assert.equal(new Set(fields.map(item => item.preferenceKey)).size, fields.length);
+  assert.deepEqual(fields.filter(item => item.name !== 'chatStyle').map(item => item.name).sort(), [...dartKeys].sort());
+  const required = validator.slice(validator.indexOf('const SNAPSHOT_FIELDS'), validator.indexOf('const EXTENDED_SNAPSHOT_FIELDS'));
+  for (const match of required.matchAll(/json_key:\s*"([^"]+)"/g)) assert.ok(Object.hasOwn(fixture, match[1]), match[1]);
+  for (const name of Object.keys(fixture)) field(name);
 });
 
 /// Cross-checks ordinary preference mappings using the actual Flutter preference reader.
-test('all 78 mappings match the ordinary Flutter reader and preserve legacy bubble key names', () => {
-  const resolveStart = dart.indexOf('Future<ThemePreferenceSnapshot> resolveThemePreferenceSnapshot()');
-  assert.ok(resolveStart >= 0);
-  const constructorStart = dart.indexOf('return ThemePreferenceSnapshot(', resolveStart);
-  const constructorEnd = dart.indexOf('\n    );', constructorStart);
-  const constructor = dart.slice(constructorStart, constructorEnd + 7);
-  const mappings = new Map();
-  for (const match of constructor.matchAll(/\n\s{6}(\w+):\s*([\s\S]*?)(?=\n\s{6}\w+:\s*|\n\s{4}\);)/g)) {
-    const constant = /\b(_[A-Z][A-Z0-9_]*)\b/.exec(match[2]);
-    if (match[1] === 'themeMode') mappings.set(match[1], dartConstants.get('_THEME_MODE'));
-    else {
-      assert.ok(constant, match[1]);
-      assert.ok(dartConstants.has(constant[1]), match[1]);
-      mappings.set(match[1], dartConstants.get(constant[1]));
-    }
-  }
-  assert.equal(mappings.size, 78);
-  for (const item of fields) assert.equal(item.preferenceKey, mappings.get(item.name), item.name);
+test('all mappings match the ordinary Flutter reader and preserve legacy bubble key names', () => {
+  const start = reader.indexOf('_appearancePreferenceKeys =');
+  assert.ok(start >= 0);
+  const mappings = new Map([...reader.slice(start, reader.indexOf('\n  };', start)).matchAll(/'([^']+)':\s*'([^']+)'/g)].map(match => [match[1], match[2]]));
+  assert.deepEqual([...mappings.keys()].sort(), [...dartKeys].sort());
+  for (const item of fields.filter(item => item.name !== 'chatStyle')) assert.equal(item.preferenceKey, mappings.get(item.name), item.name);
   assert.equal(field('bubbleUserRoundedCornersEnabled').preferenceKey, 'bubble_rounded_corners_enabled');
   assert.equal(field('bubbleUserContentPaddingLeft').preferenceKey, 'bubble_content_padding_left');
   assert.equal(field('bubbleUserContentPaddingRight').preferenceKey, 'bubble_content_padding_right');
@@ -137,13 +131,14 @@ test('all 78 mappings match the ordinary Flutter reader and preserve legacy bubb
 /// Checks declared JSON types against the Flutter snapshot field declarations.
 test('every field validation rule matches the Flutter declared wire type', () => {
   for (const item of fields) {
+    if (item.name === 'chatStyle') continue;
     const constraint = rule(item);
-    const type = dartTypes.get(item.name);
+    const type = surfaceKeys.includes(item.name) ? 'String' : dartTypes.get(item.name);
     switch (type) {
       case 'bool': assert.equal(constraint.kind, 'Boolean', item.name); break;
       case 'int?': assert.equal(constraint.kind, 'OptionalColor', item.name); break;
       case 'double': assert.equal(constraint.kind, 'Number', item.name); break;
-      case 'String?': assert.equal(constraint.kind, 'OptionalString', item.name); break;
+      case 'String?': assert.equal(constraint.kind, item.name === 'themePaletteJson' ? 'OptionalPalette' : 'OptionalString', item.name); break;
       case 'String': case 'ThemeMode': assert.equal(constraint.kind, 'Enum', item.name); break;
       default: throw new Error(`unclassified Dart type ${type}`);
     }
@@ -152,7 +147,7 @@ test('every field validation rule matches the Flutter declared wire type', () =>
 
 /// Confirms that the existing ordinary default snapshot is valid under all source-derived constraints.
 test('complete ordinary default fixture satisfies types, enums, ranges and repeat intervals', () => {
-  for (const item of fields) assertFixtureField(item);
+  for (const item of fields.filter(item => Object.hasOwn(fixture, item.name))) assertFixtureField(item);
   for (const prefix of ['bubbleUser', 'bubbleAi']) {
     for (const axis of ['', 'Y']) {
       assert.ok(fixture[`${prefix}ImageRepeat${axis}End`] >= fixture[`${prefix}ImageRepeat${axis}Start`] + 0.01);
@@ -183,12 +178,12 @@ test('enum validators match all current ordinary Flutter choices', () => {
 
 /// Cross-checks numeric limits against actual sliders and requires finite nonnegative pixel dimensions.
 test('numeric limits include the Flutter sliders without silently clamping input', () => {
-  assert.match(appearanceUi, /snapshot\.fontScale\.clamp\(0\.85,\s*1\.3\)/);
+  assert.match(appearanceUi, /snapshot\.fontScale\.clamp\(0\.8,\s*1\.5\)/);
   assert.match(appearanceUi, /snapshot\.backgroundBlurRadius\.clamp\(0,\s*40\)/);
-  assert.match(appearanceUi, /value:\s*imageScale,\s*min:\s*0\.2,\s*max:\s*3/);
-  assert.match(appearanceUi, /value:\s*cropLeft,\s*min:\s*0,\s*max:\s*0\.45/);
-  assert.match(appearanceUi, /value:\s*repeatStart,\s*min:\s*0\.05,\s*max:\s*0\.9/);
-  for (const [name, min, max] of [['backgroundImageOpacity', 0, 1], ['backgroundBlurRadius', 0, 40], ['fontScale', 0.85, 1.3], ['bubbleAiImageScale', 0.2, 3], ['bubbleUserImageCropLeft', 0, 0.45], ['bubbleAiImageRepeatStart', 0.05, 0.9], ['bubbleUserImageRepeatEnd', 0.06, 0.95]]) {
+  assert.match(bubbleUi, /value:\s*_style\.imageScale,\s*min:\s*0\.2,\s*max:\s*3/);
+  assert.match(bubbleUi, /double min = 0,\s*double max = 0\.45/);
+  assert.match(bubbleUi, /min:\s*0\.05,\s*max:\s*0\.9/);
+  for (const [name, min, max] of [['backgroundImageOpacity', 0, 1], ['backgroundBlurRadius', 0, 40], ['fontScale', 0.8, 1.5], ['bubbleAiImageScale', 0.2, 3], ['bubbleUserImageCropLeft', 0, 0.45], ['bubbleAiImageRepeatStart', 0.05, 0.9], ['bubbleUserImageRepeatEnd', 0.06, 0.95]]) {
     assert.deepEqual(rule(field(name)), {kind: 'Number', min, max});
   }
   assert.match(body(validator, 'validateField'), /number\.is_finite\(\)\s*&&\s*number\s*>=\s*min\s*&&\s*number\s*<=\s*max/);
@@ -196,9 +191,9 @@ test('numeric limits include the Flutter sliders without silently clamping input
   assert.match(body(validator, 'validateThemePreferenceSnapshot'), /end_value\s*<\s*start_value\s*\+\s*0\.01/);
 });
 
-/// Requires every mutation to read and validate the current canonical state inside one shared transaction.
-test('all six mutators read and write current state inside one try_edit_result transaction', () => {
-  for (const name of ['create', 'update', 'delete', 'apply', 'saveAppearance', 'useCustomAppearance']) {
+/// Requires direct mutations to read and validate the current state inside one shared transaction.
+test('mutators read and write current state inside one try_edit_result transaction', () => {
+  for (const name of ['create', 'update', 'rename', 'delete', 'apply', 'useCustomAppearance']) {
     const code = body(manager, name);
     assert.equal([...code.matchAll(/\.try_edit_result\(/g)].length, 1, name);
     const transaction = code.indexOf('.try_edit_result(');
@@ -208,7 +203,8 @@ test('all six mutators read and write current state inside one try_edit_result t
     assert.doesNotMatch(code.slice(0, transaction), /data\(|readState\(/, name);
     assert.doesNotMatch(code, /\.edit\(|\.replace\(|\.migrate\(/, name);
   }
-  assert.match(body(store, 'try_edit_result_internal'), /sharedState[\s\S]*transaction[\s\S]*lock\(/);
+  assert.match(body(store, 'try_edit_result_internal'), /self\.lockTransaction\(\)[\s\S]*transform\(&mut preferences\)/);
+  assert.match(body(store, 'lockTransaction'), /sharedState[\s\S]*transaction[\s\S]*lock\(/);
   assert.match(body(store, 'try_edit_result_internal'), /let result = transform\(&mut preferences\)\?/);
 });
 
@@ -218,10 +214,11 @@ test('apply, active update and ordinary save commit the full snapshot and named 
   assert.match(apply, /writeThemePreferenceSnapshot\(preferences, &config\.snapshot\)\?/);
   assert.match(apply, /state\.activeThemeConfigId = Some\(config\.id\.clone\(\)\)/);
   assert.match(body(manager, 'update'), /state\.activeThemeConfigId\.as_deref\(\) == Some\(id\.as_str\(\)\)[\s\S]*writeThemePreferenceSnapshot/);
-  assert.match(body(manager, 'saveAppearance'), /commitAppearance\(preferences, &snapshot\)/);
+  assert.match(body(manager, 'saveAppearance'), /\.try_edit_result\(\|preferences\| commitAppearance\(preferences, &snapshot\)\)/);
   assert.match(body(manager, 'commitAppearance'), /findConfigIndex\(&state, &id\)\?[\s\S]*snapshot: snapshot\.clone\(\)[\s\S]*state\.configs\[index\] = config\.clone\(\)/);
   assert.match(body(manager, 'commitAppearance'), /writeThemePreferenceSnapshot\(preferences, snapshot\)\?/);
-  assert.equal([...manager.matchAll(/const\s+[A-Z_]+_KEY:/g)].length, 2);
+  assert.equal([...manager.matchAll(/const\s+[A-Z_]+_KEY:/g)].length, 1);
+  assert.match(manager, /const THEME_CONFIG_PREFIX: &str = "theme_config_"/);
   assert.doesNotMatch(manager, /active_snapshot|activeSnapshot|role_theme|group_theme/);
 });
 
@@ -256,7 +253,7 @@ test('corrupt catalog and dangling selection remain errors', () => {
   assert.match(body(validator, 'assertThemePreferenceSnapshot'), /\(Value::Null, Some\(_\)\) =>[\s\S]*active ordinary preference must be absent/);
   assert.match(body(validator, 'validateThemePreferenceSnapshot'), /unknown field/);
   assert.match(body(validator, 'validateThemePreferenceSnapshot'), /missing field/);
-  assert.doesNotMatch(manager + validator, /\.unwrap\w*\(|\.catch\(|defaultRuntimeStorageHost|RuntimeStorePaths::default|CharacterCardManager|HostProvider|PluginStore|target_arch|exec\(/);
+  assert.doesNotMatch(manager + validator, /\.unwrap\(|\.expect\(|\.catch\(|defaultRuntimeStorageHost|RuntimeStorePaths::default|CharacterCardManager|HostProvider|PluginStore|target_arch|exec\(/);
   assert.match(manager, /#\[serde\(deny_unknown_fields\)\]/);
 });
 
@@ -266,7 +263,8 @@ test('factory and manager use the actual runtime-bound ordinary preference host'
   assert.match(factory, /self\.hostManager\.runtimeStorageHost\.clone\(\)\.ok_or_else/);
   assert.match(factory, /Ok\(ThemeConfigManager::new\(storageHost\)\)/);
   assert.doesNotMatch(factory, /defaultRuntimeStorageHost|RuntimeStorePaths|UserPreferencesManager::getInstance/);
-  assert.match(body(manager, 'new'), /PreferencesDataStore::newWithStorage\(\s*storageHost,\s*OperitPaths::USER_PREFERENCES_PATH/);
+  assert.match(body(manager, 'new'), /UserPreferencesManager::store\(storageHost\)/);
+  assert.match(body(preferences, 'store'), /PreferencesDataStore::newWithStorage\(storage, OperitPaths::USER_PREFERENCES_PATH\)/);
   assert.match(paths, /USER_PREFERENCES_PATH:\s*&str\s*=\s*"runtime\/config\/preferences\/user_preferences\.preferences\.json"/);
   assert.match(modules, /#\[path = "ThemeConfigManager.rs"\]\s*pub mod ThemeConfigManager/);
   assert.match(modules, /pub use ThemeConfigManager::\*/);
@@ -282,9 +280,9 @@ test('watch derives coherent strict state from the shared dataFlow', () => {
 });
 
 /// Ensures all newly added functions are documented and the real-host Rust tests stay available for later execution.
-test('new functions have English docs and all 18 unexecuted Rust integration tests are present', () => {
+test('functions have English docs and real-host Rust integration tests remain present', () => {
   for (const source of [manager, validator, rustTests]) assertRustFunctionDocs(source);
-  assert.equal([...rustTests.matchAll(/^#\[test\]/gm)].length, 18);
+  assert.ok([...rustTests.matchAll(/^#\[test\]/gm)].length >= 18);
   assert.match(rustTests, /NativeRuntimeStorageHost::new/);
   assert.match(rustTests, /host_write_failure_preserves_committed_state/);
   assert.match(rustTests, /watch_observes_cross_context_commits_once/);

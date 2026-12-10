@@ -24,6 +24,7 @@ import '../model/ExtensionCatalogController.dart';
 import '../model/GitHubAccountState.dart';
 import 'StoreBrowseScreen.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 /// Market section: featured entries, official offline extensions, community
 /// shelves, categories, search and the way into the creator center.
@@ -882,10 +883,7 @@ class _CategoryTile extends StatelessWidget {
       'category:${category.id}',
     );
     final ink = palette.onContainer;
-    final text = marketCategoryText(
-      category,
-      AppLocalizations.of(context)!,
-    );
+    final text = marketCategoryText(category, AppLocalizations.of(context)!);
     final description = text.description;
     return ConstrainedBox(
       constraints: BoxConstraints(minHeight: 80 * storeTextScale(context)),
@@ -921,7 +919,7 @@ class _CategoryTile extends StatelessWidget {
                       style: TextStyle(
                         fontSize: 72,
                         height: 1,
-                        fontWeight: FontWeight.w800,
+                        fontWeight: OperitFontWeight.bold,
                         color: ink.withValues(alpha: 0.08),
                       ),
                     ),
@@ -938,7 +936,7 @@ class _CategoryTile extends StatelessWidget {
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.titleSmall?.copyWith(
                             color: ink,
-                            fontWeight: FontWeight.w700,
+                            fontWeight: OperitFontWeight.bold,
                           ),
                         ),
                         if (description.isNotEmpty) ...<Widget>[

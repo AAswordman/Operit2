@@ -142,36 +142,36 @@ List<PopupMenuEntry<T>> buildSidebarMenuItems<T>(
         child: Tooltip(
           message: action.tooltip ?? '',
           child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Icon(
-              action.icon,
-              size: 14.5,
-              color: !action.enabled
-                  ? colorScheme.onSurface.withValues(alpha: 0.38)
-                  : action.danger
-                  ? colorScheme.error.withValues(alpha: 0.90)
-                  : colorScheme.onSurfaceVariant.withValues(alpha: 0.85),
-            ),
-            const SizedBox(width: 9),
-            Flexible(
-              child: Text(
-                action.label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w500,
-                  color: !action.enabled
-                      ? colorScheme.onSurface.withValues(alpha: 0.38)
-                      : action.danger
-                      ? colorScheme.error.withValues(alpha: 0.90)
-                      : colorScheme.onSurface.withValues(alpha: 0.92),
-                  letterSpacing: -0.1,
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Icon(
+                action.icon,
+                size: 14.5,
+                color: !action.enabled
+                    ? colorScheme.onSurface.withValues(alpha: 0.38)
+                    : action.danger
+                    ? colorScheme.error.withValues(alpha: 0.90)
+                    : colorScheme.onSurfaceVariant.withValues(alpha: 0.85),
+              ),
+              const SizedBox(width: 9),
+              Flexible(
+                child: Text(
+                  action.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: OperitFontWeight.medium,
+                    color: !action.enabled
+                        ? colorScheme.onSurface.withValues(alpha: 0.38)
+                        : action.danger
+                        ? colorScheme.error.withValues(alpha: 0.90)
+                        : colorScheme.onSurface.withValues(alpha: 0.92),
+                    letterSpacing: -0.1,
+                  ),
                 ),
               ),
-            ),
-          ],
+            ],
           ),
         ),
       ),

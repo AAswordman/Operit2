@@ -7,6 +7,7 @@ import 'dart:ui' show lerpDouble;
 import 'package:flutter/material.dart';
 import 'package:operit2/ui/common/markdown/MarkdownCodeTypeface.dart';
 import 'package:flutter/services.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../core/host/SelectedFileInput.dart' show SelectedFileInput;
@@ -514,12 +515,14 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
   Future<void> _loadSetupData() async {
     try {
       final setupValues = await Future.wait<Object?>(<Future<Object?>>[
-        widget.clients.preferencesModelConfigManager.getProviderCatalogEntries(),
+        widget.clients.preferencesModelConfigManager
+            .getProviderCatalogEntries(),
         _refreshPermissionSnapshot().then<Object?>((_) => null),
       ]);
-      final entries = (setupValues.first as List<core_proxy.ProviderCatalogEntry>)
-          .where((entry) => entry.pluginPackageName == null)
-          .toList(growable: false);
+      final entries =
+          (setupValues.first as List<core_proxy.ProviderCatalogEntry>)
+              .where((entry) => entry.pluginPackageName == null)
+              .toList(growable: false);
       if (!mounted) {
         return;
       }
@@ -1181,9 +1184,7 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
       );
       _subscribeOperit1ImportProgress();
       final result = await session.commitOperit1();
-      await widget.clients.application
-          .packageManager()
-          .loadAvailablePackages();
+      await widget.clients.application.packageManager().loadAvailablePackages();
       ClientLogger.i(
         'snapshot import completed chats=${result.importedChats} messages=${result.importedMessages} memories=${result.importedMemories} files=${result.importedFiles + result.importedExternalFiles + result.importedWorkspaceFiles}',
         tag: _operit1SnapshotImportLogTag,
@@ -1657,7 +1658,7 @@ class _AiSetupProgressPill extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: textTheme.labelSmall?.copyWith(
                     color: textColor,
-                    fontWeight: FontWeight.w800,
+                    fontWeight: OperitFontWeight.bold,
                     letterSpacing: 0,
                     height: 1,
                   ),
@@ -1679,7 +1680,7 @@ class _AiSetupProgressPill extends StatelessWidget {
             maxLines: 1,
             style: textTheme.labelSmall?.copyWith(
               color: textColor,
-              fontWeight: FontWeight.w800,
+              fontWeight: OperitFontWeight.bold,
               letterSpacing: 0,
             ),
           ),
@@ -1875,7 +1876,7 @@ class _AiSetupSharedChrome extends StatelessWidget {
                           l10n.onboardingPreparingRuntime,
                           style: textTheme.labelMedium?.copyWith(
                             color: colorScheme.onSurfaceVariant,
-                            fontWeight: FontWeight.w700,
+                            fontWeight: OperitFontWeight.bold,
                             letterSpacing: 0,
                           ),
                         ),
@@ -2065,7 +2066,7 @@ class _AiSetupIntroPage extends StatelessWidget {
                                       style: textTheme.titleSmall?.copyWith(
                                         color: bodyColor,
                                         height: 1.2,
-                                        fontWeight: FontWeight.w700,
+                                        fontWeight: OperitFontWeight.bold,
                                         letterSpacing: 0,
                                       ),
                                     ),
@@ -2127,7 +2128,7 @@ class _SetupSectionHeader extends StatelessWidget {
                 eyebrow,
                 style: textTheme.labelLarge?.copyWith(
                   color: colorScheme.primary,
-                  fontWeight: FontWeight.w800,
+                  fontWeight: OperitFontWeight.bold,
                   letterSpacing: 0,
                 ),
               ),
@@ -2138,7 +2139,7 @@ class _SetupSectionHeader extends StatelessWidget {
             title,
             style: textTheme.headlineSmall?.copyWith(
               color: colorScheme.onSurface,
-              fontWeight: FontWeight.w800,
+              fontWeight: OperitFontWeight.bold,
               height: 1.08,
               letterSpacing: 0,
             ),
@@ -2292,10 +2293,12 @@ class _AiSetupAgreementPage extends StatelessWidget {
     );
     final headingStyle = textTheme.titleMedium?.copyWith(
       color: colorScheme.onSurface,
-      fontWeight: FontWeight.w800,
+      fontWeight: OperitFontWeight.bold,
       letterSpacing: 0,
     );
-    final boldBodyStyle = bodyStyle?.copyWith(fontWeight: FontWeight.w700);
+    final boldBodyStyle = bodyStyle?.copyWith(
+      fontWeight: OperitFontWeight.bold,
+    );
 
     final l10n = AppLocalizations.of(context)!;
     final isEnglish = l10n.localeName.startsWith('en');
@@ -2769,7 +2772,7 @@ class OnboardingSnapshotImportPage extends StatelessWidget {
                   l10n.onboardingMigrationContents,
                   style: textTheme.titleSmall?.copyWith(
                     color: colorScheme.onSurface,
-                    fontWeight: FontWeight.w800,
+                    fontWeight: OperitFontWeight.bold,
                     letterSpacing: 0,
                   ),
                 ),
@@ -2900,7 +2903,7 @@ class _Operit1ImportProgressPanel extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: textTheme.labelLarge?.copyWith(
                     color: colorScheme.onSurface,
-                    fontWeight: FontWeight.w800,
+                    fontWeight: OperitFontWeight.bold,
                     letterSpacing: 0,
                   ),
                 ),
@@ -2912,7 +2915,7 @@ class _Operit1ImportProgressPanel extends StatelessWidget {
                 '${(value * 100).round()}%',
                 style: textTheme.labelMedium?.copyWith(
                   color: colorScheme.primary,
-                  fontWeight: FontWeight.w800,
+                  fontWeight: OperitFontWeight.bold,
                   letterSpacing: 0,
                 ),
               ),
@@ -2973,7 +2976,7 @@ class _SnapshotMetricChip extends StatelessWidget {
               value,
               style: textTheme.labelLarge?.copyWith(
                 color: colorScheme.primary,
-                fontWeight: FontWeight.w800,
+                fontWeight: OperitFontWeight.bold,
                 letterSpacing: 0,
               ),
             ),
@@ -3039,7 +3042,7 @@ class _SetupModeTile extends StatelessWidget {
                       title,
                       style: textTheme.titleMedium?.copyWith(
                         color: colorScheme.onSurface,
-                        fontWeight: FontWeight.w800,
+                        fontWeight: OperitFontWeight.bold,
                         letterSpacing: 0,
                       ),
                     ),
@@ -3410,7 +3413,10 @@ class _OnboardingAvailableModelPickerState
                                         .AvailableProviderModelSource
                                         .catalog
                             ? '${modelDisplayName(model.modelId, listedName: model.listed?.name)} (${l10n.settingsModelAvailableSourceHistory})'
-                            : modelDisplayName(model.modelId, listedName: model.listed?.name),
+                            : modelDisplayName(
+                                model.modelId,
+                                listedName: model.listed?.name,
+                              ),
                       ),
                     ),
                   )

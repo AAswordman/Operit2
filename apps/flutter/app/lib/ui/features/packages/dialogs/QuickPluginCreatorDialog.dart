@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
@@ -146,6 +147,9 @@ class _DialogSectionTitle extends StatelessWidget {
   /// Renders the title using the current dialog typography.
   @override
   Widget build(BuildContext context) {
-    return Text(text, style: const TextStyle(fontWeight: FontWeight.w700));
+    return Text(
+      text,
+      style: const TextStyle(fontWeight: OperitFontWeight.bold),
+    );
   }
 }

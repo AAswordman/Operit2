@@ -1,3 +1,4 @@
+import '../fonts/operit_font_weight.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
@@ -32,7 +33,7 @@ class ThemeTopBarTitle extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
               style: theme.textTheme.titleSmall?.copyWith(
                 color: contentColor,
-                fontWeight: FontWeight.w600,
+                fontWeight: OperitFontWeight.bold,
               ),
             ),
           ),
@@ -43,7 +44,7 @@ class ThemeTopBarTitle extends StatelessWidget {
               '-',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: contentColor.withValues(alpha: 0.6),
-                fontWeight: FontWeight.w400,
+                fontWeight: OperitFontWeight.regular,
               ),
             ),
           ),

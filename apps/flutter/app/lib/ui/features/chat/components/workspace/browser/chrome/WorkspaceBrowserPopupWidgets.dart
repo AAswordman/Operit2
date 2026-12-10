@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 class WorkspaceBrowserPopupBody extends StatelessWidget {
   const WorkspaceBrowserPopupBody({
@@ -46,7 +47,7 @@ class WorkspaceBrowserPopupHeader extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.labelLarge?.copyWith(
-                  fontWeight: FontWeight.w600,
+                  fontWeight: OperitFontWeight.bold,
                 ),
               ),
             ),
@@ -146,7 +147,7 @@ class WorkspaceBrowserPopupRow extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: textTheme.bodySmall!.copyWith(
-                          fontWeight: FontWeight.w500,
+                          fontWeight: OperitFontWeight.medium,
                         ),
                       ),
                       if (subtitle != null && subtitle!.isNotEmpty)

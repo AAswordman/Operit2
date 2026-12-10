@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 class OperitDialogScaffold extends StatelessWidget {
   /// Creates the shared dialog shell with bounded or expanding content.
@@ -81,7 +82,7 @@ class OperitDialogScaffold extends StatelessWidget {
                         style:
                             dialogTheme.titleTextStyle ??
                             theme.textTheme.titleLarge?.copyWith(
-                              fontWeight: FontWeight.w600,
+                              fontWeight: OperitFontWeight.bold,
                             ),
                       ),
                     ),

@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:fvp/fvp.dart' show FvpCreateCancelledException;
 import 'package:operit_ui/operit_ui.dart'
     show
+        OperitFontWeight,
         ThemeAssetFailure,
         ThemeAssetFailureKind,
         ThemeAssetPurpose,
@@ -250,10 +251,10 @@ class _AppearanceThemeEditor extends StatelessWidget {
             SettingsSliderRow(
               icon: Icons.format_size_outlined,
               label: l10n.settingsAppearanceFontScale,
-              value: snapshot.fontScale.clamp(0.85, 1.3),
-              min: 0.85,
-              max: 1.3,
-              divisions: 45,
+              value: snapshot.fontScale.clamp(0.8, 1.5),
+              min: 0.8,
+              max: 1.5,
+              divisions: 70,
               valueText: '${(snapshot.fontScale * 100).round()}%',
               onChanged: (value) {
                 themeController.previewThemeSettings(fontScale: value);
@@ -1213,7 +1214,7 @@ class _ResponsivePreviewSplitTabViewState
                       child: Text(
                         l10n.settingsAppearanceLivePreviewTitle,
                         style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w600,
+                          fontWeight: OperitFontWeight.bold,
                         ),
                       ),
                     ),
@@ -3289,7 +3290,9 @@ class _ColorPresetTile extends StatelessWidget {
                     color: selected
                         ? colorScheme.onPrimaryContainer
                         : colorScheme.onSurfaceVariant,
-                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    fontWeight: selected
+                        ? OperitFontWeight.bold
+                        : OperitFontWeight.medium,
                   ),
                   child: label,
                 ),
@@ -4261,9 +4264,9 @@ class _EditableColorRow extends StatelessWidget {
               Expanded(
                 child: Text(
                   label,
-                  style: Theme.of(
-                    context,
-                  ).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    fontWeight: OperitFontWeight.bold,
+                  ),
                 ),
               ),
               Text(
@@ -4709,7 +4712,7 @@ class _AppearanceFieldBlock extends StatelessWidget {
               child: Text(
                 label,
                 style: textTheme.bodyMedium?.copyWith(
-                  fontWeight: FontWeight.w600,
+                  fontWeight: OperitFontWeight.bold,
                   color: colorScheme.onSurface,
                 ),
               ),

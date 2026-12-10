@@ -69,8 +69,9 @@ function fixture() {
   class FileResponse {
     constructor(path, mimeType, name, size) { Object.assign(this, { path, mimeType, name, size }); }
   }
-  const factory = new Function('fs', 'Log', 'MethodChannel', 'BasicMessageChannel', 'FileSelectorApiCodec', 'FileResponse', `${js}; return FileSelectorApiImpl;`);
-  const Api = factory(fs, { e() {}, d() {}, i() {} }, Channel, Channel, { INSTANCE: {} }, FileResponse);
+  const fileUri = { FileUri: class { constructor(uri) { this.name = { 'file://large.apk': 'large.apk', 'file://other.zip': 'other.zip' }[uri]; } } };
+  const factory = new Function('fs', 'fileUri', 'Log', 'MethodChannel', 'BasicMessageChannel', 'FileSelectorApiCodec', 'FileResponse', `${js}; return FileSelectorApiImpl;`);
+  const Api = factory(fs, fileUri, { e() {}, d() {}, i() {} }, Channel, Channel, { INSTANCE: {} }, FileResponse);
   const api = new Api({});
   api.setup({}, {});
   const input = channels.get('dev.flutter.packages.file_selector_ohos/input');
