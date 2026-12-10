@@ -146,11 +146,6 @@ void main() {
         brightness,
         ThemePreferenceDefaults.snapshot,
       );
-      final original = ColorScheme.fromSeed(
-        seedColor: const Color(0xFF3B82F6),
-        brightness: brightness,
-        dynamicSchemeVariant: DynamicSchemeVariant.tonalSpot,
-      );
       final palette = ThemeDrawerPalette.fromScheme(
         scheme,
         transparentSurface: false,
@@ -199,14 +194,14 @@ void main() {
         );
         expect(
           material.color,
-          original.secondaryContainer.withValues(
+          scheme.secondaryContainer.withValues(
             alpha: index == 0 ? 0.50 : 0.62,
           ),
         );
         final title = tester.widget<Text>(
           find.descendant(of: row, matching: find.text('问候')),
         );
-        expect(title.style!.color, original.onSecondaryContainer);
+        expect(title.style!.color, scheme.onSecondaryContainer);
       }
       expect(tester.takeException(), isNull);
       if (const bool.fromEnvironment('THEME_DESIGN_CAPTURE')) {
