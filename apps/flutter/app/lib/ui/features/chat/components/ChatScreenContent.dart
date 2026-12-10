@@ -533,6 +533,8 @@ class ChatScreenContent extends StatelessWidget {
       onRefreshRequested: onRefreshRequested,
       isMultiSelectMode: isMultiSelectMode,
       selectedMessageTimestamps: selectedMessageTimestamps,
+      hasCustomBackground:
+          backgroundUri != null && backgroundUri!.trim().isNotEmpty,
       bottomContentInset: bottomContentInset,
     );
   }

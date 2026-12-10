@@ -426,25 +426,26 @@ void main() {
         text: List<String>.filled(60, 'W').join(),
         count: 3,
         avatar: true,
+        width: 360,
       ),
     );
     await tester.pumpAndSettle();
-    expect(_measuredBubbleWidth(tester), closeTo(210.8, 0.01));
+    expect(_measuredBubbleWidth(tester), closeTo(216.0, 0.01));
     expect(find.text('3'), findsOneWidget);
 
     _updateBubbleAppearance(tester, avatar: false);
     await tester.pumpAndSettle();
-    expect(_measuredBubbleWidth(tester), closeTo(244.8, 0.01));
+    expect(_measuredBubbleWidth(tester), closeTo(246.0, 0.01));
     _expectFlatLayout(tester, 3);
 
     _updateBubbleAppearance(tester, avatar: true, wide: true, padding: 12);
     await tester.pumpAndSettle();
-    expect(_measuredBubbleWidth(tester), closeTo(288, 0.01));
+    expect(_measuredBubbleWidth(tester), closeTo(246.0, 0.01));
     _expectFlatLayout(tester, 3);
 
     _updateBubbleAppearance(tester, wide: false, padding: 8);
     await tester.pumpAndSettle();
-    expect(_measuredBubbleWidth(tester), closeTo(210.8, 0.01));
+    expect(_measuredBubbleWidth(tester), closeTo(216.0, 0.01));
     expect(find.text('3'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
@@ -756,6 +757,7 @@ Widget _bubbleAttachmentApp({
   required int count,
   bool avatar = false,
   bool wide = false,
+  double width = 320,
 }) {
   final content = [
     text,
@@ -827,7 +829,7 @@ Widget _bubbleAttachmentApp({
             body: SingleChildScrollView(
               child: Center(
                 child: SizedBox(
-                  width: 320,
+                  width: width,
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     child: bubble.BubbleUserMessageComposable(

@@ -498,10 +498,10 @@ class _ToolCallRowState extends State<ToolCallRow> {
                   color: color,
                 ),
                 const SizedBox(width: ChatActivityRowStyle.iconGap),
-                Text(title, style: ChatActivityRowStyle.textStyle(context)),
                 if (presentation.target.isNotEmpty) ...[
+                  Text(title, style: ChatActivityRowStyle.textStyle(context)),
                   const SizedBox(width: 8),
-                  Expanded(
+                  Flexible(
                     child: Text(
                       presentation.target,
                       maxLines: 1,
@@ -510,7 +510,15 @@ class _ToolCallRowState extends State<ToolCallRow> {
                     ),
                   ),
                 ] else
-                  const Spacer(),
+                  Flexible(
+                    child: Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: ChatActivityRowStyle.textStyle(context),
+                    ),
+                  ),
+                const SizedBox(width: 6),
                 if (widget.isStreaming)
                   const StreamingCursor()
                 else
@@ -524,13 +532,15 @@ class _ToolCallRowState extends State<ToolCallRow> {
                       color: color,
                     ),
                   ),
-                if (presentation.hasDetails)
+                if (presentation.hasDetails) ...[
+                  const SizedBox(width: 2),
                   AnimatedRotation(
                     turns: _expanded ? 0.25 : 0,
                     duration: ChatActivityDisclosure.duration,
                     curve: ChatActivityDisclosure.curve,
                     child: const Icon(Icons.chevron_right, size: 16),
                   ),
+                ],
               ],
             ),
           ),
@@ -751,32 +761,39 @@ class _ToolInlineDetailSurfaceState extends State<ToolInlineDetailSurface> {
         Row(
           children: [
             Expanded(
-              child: InkWell(
-                onTap: () => setState(() => _expanded = !_expanded),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 5),
-                  child: Row(
-                    children: [
-                      AnimatedRotation(
-                        turns: _expanded ? 0.25 : 0,
-                        duration: ChatActivityDisclosure.duration,
-                        curve: ChatActivityDisclosure.curve,
-                        child: Icon(
-                          Icons.chevron_right,
-                          size: 14,
-                          color: color,
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: InkWell(
+                  onTap: () => setState(() => _expanded = !_expanded),
+                  borderRadius: BorderRadius.circular(4),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 5),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            widget.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: color,
+                            ),
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 4),
-                      Expanded(
-                        child: Text(
-                          widget.title,
-                          style: theme.textTheme.labelSmall?.copyWith(
+                        const SizedBox(width: 4),
+                        AnimatedRotation(
+                          turns: _expanded ? 0.25 : 0,
+                          duration: ChatActivityDisclosure.duration,
+                          curve: ChatActivityDisclosure.curve,
+                          child: Icon(
+                            Icons.chevron_right,
+                            size: 14,
                             color: color,
                           ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),

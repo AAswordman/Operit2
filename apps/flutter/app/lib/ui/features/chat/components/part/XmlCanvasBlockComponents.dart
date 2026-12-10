@@ -35,18 +35,9 @@ class CanvasExpandableHeaderRow extends StatelessWidget {
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 4),
             child: Row(
+              mainAxisSize: MainAxisSize.min,
               children: <Widget>[
-                AnimatedRotation(
-                  turns: rotationTurns,
-                  duration: const Duration(milliseconds: 300),
-                  child: Icon(
-                    Icons.keyboard_arrow_right,
-                    size: 18,
-                    color: titleColor,
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Expanded(
+                Flexible(
                   child: Text(
                     title,
                     maxLines: 1,
@@ -55,6 +46,16 @@ class CanvasExpandableHeaderRow extends StatelessWidget {
                       color: titleColor,
                       fontWeight: OperitFontWeight.medium,
                     ),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                AnimatedRotation(
+                  turns: rotationTurns,
+                  duration: const Duration(milliseconds: 300),
+                  child: Icon(
+                    Icons.keyboard_arrow_right,
+                    size: 18,
+                    color: titleColor,
                   ),
                 ),
               ],
@@ -74,7 +75,7 @@ class CanvasIndentedGuide extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.only(left: 24, top: 4, bottom: 8),
+      padding: const EdgeInsets.only(top: 4, bottom: 8),
       child: child,
     );
   }

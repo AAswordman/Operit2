@@ -80,6 +80,7 @@ class ChatArea extends StatefulWidget {
     this.splitMarkdownContent,
     this.isMultiSelectMode = false,
     this.selectedMessageTimestamps = const <int>{},
+    this.hasCustomBackground = false,
   });
 
   final List<ChatUiMessage> messages;
@@ -122,6 +123,7 @@ class ChatArea extends StatefulWidget {
   final MarkdownCopySplitter? splitMarkdownContent;
   final bool isMultiSelectMode;
   final Set<int> selectedMessageTimestamps;
+  final bool hasCustomBackground;
 
   @override
   State<ChatArea> createState() => _ChatAreaState();
@@ -247,9 +249,12 @@ class _ChatAreaState extends State<ChatArea>
   Widget _buildTranscript(BuildContext context) {
     // 消息列表两侧留白来自主题设置（默认 16dp），两段 sliver 用同一个值，
     // 保证向上滚动时左右边界不跳变。
-    final horizontalInset = OperitTheme.of(
-      context,
-    ).themePreferenceSnapshot.chatContentHorizontalPadding;
+    final themeSnapshot = OperitTheme.of(context).themePreferenceSnapshot;
+    final horizontalInset = themeSnapshot.chatContentHorizontalPadding;
+    final hasThemeBackground =
+        themeSnapshot.useBackgroundImage &&
+        (themeSnapshot.backgroundImageUri?.trim().isNotEmpty ?? false);
+    final showEmptyWordmark = !widget.hasCustomBackground && !hasThemeBackground;
     final showLoadingIndicator = _shouldShowLoadingIndicator();
     final itemCount =
         widget.messages.length +
@@ -260,7 +265,7 @@ class _ChatAreaState extends State<ChatArea>
       return ValueListenableBuilder<bool>(
         valueListenable: newChatIntroActive,
         builder: (context, introActive, _) =>
-            _EmptyChatArea(showMark: !introActive),
+            _EmptyChatArea(showMark: showEmptyWordmark && !introActive),
       );
     }
 
