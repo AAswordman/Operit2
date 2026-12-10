@@ -266,9 +266,6 @@ class ToolPresentation {
       toolName: name,
       callId: callId,
       icon: toolDisplayIcon(display?.icon),
-      parameterSummary: parameters.values.entries
-          .map((entry) => '${entry.key}: ${entry.value.toDisplayText()}')
-          .join('\n'),
       parameters: parameters,
       result: result,
       isSuccess: isSuccess,
@@ -306,11 +303,16 @@ class ToolPresentation {
   final List<FileDiff> fileDiffs;
 
   /// Formats the full parameter payload only when its details are requested.
-  String get parameterSummary =>
-      _parameterSummary ?? formatToolParameters(rawParams);
+  String get parameterSummary => parameters != null
+      ? parameters!.values.entries
+            .map((entry) => '${entry.key}: ${entry.value.toDisplayText()}')
+            .join('\n')
+      : _parameterSummary ?? formatToolParameters(rawParams);
 
   bool get hasParameters =>
-      _parameterSummary?.isNotEmpty ?? rawParams.isNotEmpty;
+      parameters?.values.isNotEmpty ??
+      _parameterSummary?.isNotEmpty ??
+      rawParams.isNotEmpty;
 
   bool get hasDetails =>
       hasParameters ||

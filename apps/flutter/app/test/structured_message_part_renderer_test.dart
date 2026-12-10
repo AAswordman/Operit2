@@ -1,7 +1,9 @@
 import 'support/markdown_event_fixture.dart';
+import 'support/semantic_markdown_fixture.dart';
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:collection';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,6 +12,7 @@ import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/common/markdown/MarkdownNodeGrouper.dart';
 import 'package:operit2/ui/common/markdown/StreamMarkdownRenderer.dart';
 import 'package:operit2/ui/common/markdown/StreamMarkdownRendererState.dart';
+import 'package:operit2/ui/common/markdown/MarkdownTextReveal.dart';
 import 'package:operit2/ui/common/markdown/XmlRenderPluginRegistry.dart';
 import 'package:operit2/ui/features/chat/components/part/CustomXmlRenderer.dart';
 import 'package:operit2/ui/features/chat/components/part/FileDiffDisplay.dart';
@@ -19,6 +22,581 @@ import 'package:operit2/ui/features/chat/components/part/ToolDisplayComponents.d
 
 /// Verifies semantic message parts keep the established XML render behavior.
 void main() {
+  testWidgets(
+    'text deltas rebuild only their part and never rerun message grouping',
+    (tester) async {
+      final source = StreamController<MarkdownStreamEvent>();
+      addTearDown(source.close);
+      final grouper = _CountingGrouper();
+      var statusBuilds = 0;
+      var thinkingBuilds = 0;
+      XmlRenderPluginRegistry.register(({
+        required tagName,
+        required xmlContent,
+        required textColor,
+        required isStreaming,
+        required xmlStream,
+      }) {
+        if (xmlContent == '<status>stable-status</status>') statusBuilds++;
+        if (xmlContent.startsWith('<think>local-thinking')) thinkingBuilds++;
+        return null;
+      });
+      await tester.pumpWidget(
+        _messagePartApp(
+          const [],
+          contentStream: source.stream,
+          nodeGrouper: grouper,
+        ),
+      );
+      source.add(
+        _semanticEvent(
+          'part',
+          MessagePart(
+            partId: 'stable',
+            sequence: 0,
+            kind: MessagePartKind.status,
+            content: 'stable-status',
+            toolCallId: null,
+            toolName: null,
+            attributes: const {},
+          ).toJson(),
+        ),
+      );
+      source.add(
+        _semanticEvent('part', {
+          ..._activityPart(MessagePartKind.toolCall).toJson(),
+          'sequence': 1,
+        }),
+      );
+      source.add(
+        _semanticEvent(
+          'part',
+          MessagePart(
+            partId: 'result',
+            sequence: 2,
+            kind: MessagePartKind.toolResult,
+            content: 'done',
+            toolCallId: 'call-1',
+            toolName: 'read_file',
+            attributes: const {},
+          ).toJson(),
+        ),
+      );
+      source.add(
+        _semanticEvent(
+          'part',
+          MessagePart(
+            partId: 'thinking',
+            sequence: 3,
+            kind: MessagePartKind.thinking,
+            content: 'local-thinking',
+            toolCallId: null,
+            toolName: null,
+            attributes: const {},
+          ).toJson(),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(markdownStreamRenderInterval);
+      await tester.pump();
+      final groups = grouper.builds;
+      final stable = statusBuilds;
+      final before = thinkingBuilds;
+      final row = tester.widget<ToolCallRow>(find.byType(ToolCallRow));
+      for (var frame = 0; frame < 5; frame++) {
+        source.add(
+          _semanticEvent('text_delta', {
+            'partId': 'thinking',
+            'kind': 'thinking',
+            'text': ' next',
+          }),
+        );
+        await tester.pump();
+        await tester.pump(markdownStreamRenderInterval);
+      }
+      expect(thinkingBuilds, greaterThan(before));
+      expect(statusBuilds, stable);
+      expect(grouper.builds, groups);
+      expect(tester.widget<ToolCallRow>(find.byType(ToolCallRow)), same(row));
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'collapsed groups mount no rows and defer large argument formatting until details open',
+    (tester) async {
+      final arguments = _CountingArguments({
+        'text': ToolArgumentValue.string(text: 'large payload ' * 10000),
+      });
+      final parts = [
+        MessagePart(
+          partId: 'call',
+          sequence: 0,
+          kind: MessagePartKind.toolCall,
+          content: '',
+          toolCallId: 'call',
+          toolName: 'read_file',
+          attributes: const {},
+          arguments: ToolCallArguments(values: arguments),
+        ),
+        MessagePart(
+          partId: 'result',
+          sequence: 1,
+          kind: MessagePartKind.toolResult,
+          content: 'done',
+          toolCallId: 'call',
+          toolName: 'read_file',
+          attributes: const {},
+        ),
+      ];
+      await tester.pumpWidget(
+        _messagePartApp(
+          parts,
+          locale: const Locale('zh'),
+          nodeGrouper: const ThinkToolsXmlNodeGrouper(
+            showThinkingProcess: true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(ToolCallRow), findsNothing);
+      expect(find.byType(ToolInlineDetailSurface), findsNothing);
+      expect(arguments.entryReads, 0);
+      await tester.tap(find.text('已完成 · 1 次调用'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ToolCallRow), findsOneWidget);
+      expect(
+        arguments.entryReads,
+        0,
+        reason:
+            'even the visible row header must not format the entire payload',
+      );
+      await tester.tap(find.text('read_file'));
+      await tester.pumpAndSettle();
+      expect(
+        arguments.entryReads,
+        0,
+        reason: 'the parameter section remains folded inside the open row',
+      );
+      final parameters = tester.widget<ToolInlineDetailSurface>(
+        find.byType(ToolInlineDetailSurface).first,
+      );
+      await tester.tap(find.text(parameters.title));
+      await tester.pumpAndSettle();
+      expect(arguments.entryReads, greaterThan(0));
+      await tester.tap(find.text('已完成 · 1 次调用'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ToolCallRow), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('collapsed thinking never splits or mounts its Markdown body', (
+    tester,
+  ) async {
+    var splits = 0;
+    Future<List<MarkdownStreamEvent>> split(String content) {
+      splits++;
+      return _splitMarkdownContent(content);
+    }
+
+    final part = MessagePart(
+      partId: 'thinking',
+      sequence: 0,
+      kind: MessagePartKind.thinking,
+      content: 'long thought ' * 1000,
+      toolCallId: null,
+      toolName: null,
+      attributes: const {},
+    );
+    await tester.pumpWidget(
+      _messagePartApp(
+        [part],
+        locale: const Locale('en'),
+        nodeGrouper: const NoopMarkdownNodeGrouper(),
+        splitMarkdownContent: split,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(splits, 0);
+    expect(find.byType(StreamMarkdownRenderer), findsNothing);
+    await tester.tap(find.text('Thinking Process').first);
+    await tester.pumpAndSettle();
+    expect(splits, 1);
+    await tester.tap(find.text('Thinking Process').first);
+    await tester.pumpAndSettle();
+    expect(find.byType(StreamMarkdownRenderer), findsNothing);
+    expect(splits, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  for (final kind in [
+    MessagePartKind.thinking,
+    MessagePartKind.status,
+    MessagePartKind.toolCall,
+  ]) {
+    testWidgets('live ${kind.name} retains the shared 800ms node fade', (
+      tester,
+    ) async {
+      final source = StreamController<MarkdownStreamEvent>();
+      addTearDown(source.close);
+      await tester.pumpWidget(
+        _messagePartApp(
+          const [],
+          contentStream: source.stream,
+          nodeGrouper: const NoopMarkdownNodeGrouper(),
+        ),
+      );
+      final part = _activityPart(kind);
+      source.add(_semanticEvent('part', part.toJson()));
+      await tester.pump();
+      await tester.pump(markdownStreamRenderInterval);
+      final surface = kind == MessagePartKind.toolCall
+          ? find.byType(ToolCallRow)
+          : find.byType(SemanticMessagePart);
+      final fade = find
+          .ancestor(of: surface, matching: find.byType(FadeTransition))
+          .first;
+      expect(tester.widget<FadeTransition>(fade).opacity.value, 0);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(
+        tester.widget<FadeTransition>(fade).opacity.value,
+        closeTo(0.5, 0.02),
+      );
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(tester.widget<FadeTransition>(fade).opacity.value, 1);
+      source.add(_semanticEvent('part', part.toJson()));
+      await tester.pump();
+      await tester.pump(markdownStreamRenderInterval);
+      expect(
+        tester.widget<FadeTransition>(fade).opacity.value,
+        1,
+        reason: 'updates must not replay the entrance',
+      );
+      await tester.pumpWidget(
+        _messagePartApp([part], nodeGrouper: const NoopMarkdownNodeGrouper()),
+      );
+      expect(
+        tester.widget<FadeTransition>(fade).opacity.value,
+        1,
+        reason: 'publishing history must preserve visibility',
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets(
+    'live execution group fades in and result updates retain its row',
+    (tester) async {
+      final source = StreamController<MarkdownStreamEvent>();
+      addTearDown(source.close);
+      await tester.pumpWidget(
+        _messagePartApp(
+          const [],
+          contentStream: source.stream,
+          nodeGrouper: const ThinkToolsXmlNodeGrouper(
+            showThinkingProcess: true,
+          ),
+        ),
+      );
+      source.add(
+        _semanticEvent(
+          'part',
+          _activityPart(MessagePartKind.toolCall).toJson(),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(markdownStreamRenderInterval);
+      final group = find
+          .ancestor(
+            of: find.byType(ToolCallRow),
+            matching: find.byType(FadeTransition),
+          )
+          .first;
+      expect(tester.widget<FadeTransition>(group).opacity.value, 0);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 800));
+      expect(tester.widget<FadeTransition>(group).opacity.value, 1);
+      final rowState = tester.state(find.byType(ToolCallRow));
+      source.add(
+        _semanticEvent(
+          'part',
+          MessagePart(
+            partId: 'result',
+            sequence: 1,
+            kind: MessagePartKind.toolResult,
+            content: 'done',
+            toolCallId: 'call-1',
+            toolName: 'read_file',
+            attributes: const {'status': 'success'},
+          ).toJson(),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(markdownStreamRenderInterval);
+      expect(tester.state(find.byType(ToolCallRow)), same(rowState));
+      expect(tester.widget<FadeTransition>(group).opacity.value, 1);
+      source.add(_markdownEvent('completed'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('执行中'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'thinking stops its live animation when the answer starts or fails',
+    (tester) async {
+      final source = StreamController<MarkdownStreamEvent>();
+      addTearDown(source.close);
+      await tester.pumpWidget(
+        _messagePartApp(
+          const [],
+          contentStream: source.stream,
+          nodeGrouper: const NoopMarkdownNodeGrouper(),
+        ),
+      );
+      source.add(
+        _semanticEvent(
+          'part',
+          _activityPart(MessagePartKind.thinking).toJson(),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(markdownStreamRenderInterval);
+      expect(
+        tester
+            .widget<SemanticMessagePart>(find.byType(SemanticMessagePart))
+            .isStreaming,
+        isTrue,
+      );
+      source.add(
+        _semanticEvent('text_delta', {
+          'partId': 'answer',
+          'kind': 'markdown',
+          'text': 'answer',
+        }),
+      );
+      await tester.pump();
+      await tester.pump(markdownStreamRenderInterval);
+      expect(
+        tester
+            .widget<SemanticMessagePart>(find.byType(SemanticMessagePart))
+            .isStreaming,
+        isFalse,
+      );
+      source.add(_markdownEvent('error', value: 'request rejected'));
+      await tester.pumpAndSettle();
+      expect(find.byType(StreamingCursor), findsNothing);
+      expect(find.textContaining('request rejected'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'part completion and tool results remove their cursors before the message ends',
+    (tester) async {
+      final source = StreamController<MarkdownStreamEvent>();
+      addTearDown(source.close);
+      await tester.pumpWidget(
+        _messagePartApp(
+          const [],
+          contentStream: source.stream,
+          nodeGrouper: const NoopMarkdownNodeGrouper(),
+        ),
+      );
+      source.add(
+        _semanticEvent(
+          'part',
+          _activityPart(MessagePartKind.thinking).toJson(),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(markdownStreamRenderInterval);
+      expect(find.byType(StreamingCursor), findsOneWidget);
+      source.add(
+        MarkdownStreamEvent.fromJson({
+          ..._markdownEvent('completed').toJson(),
+          'chatId': 'activity',
+        }),
+      );
+      await tester.pump();
+      await tester.pump(markdownStreamRenderInterval);
+      expect(
+        tester
+            .widget<SemanticMessagePart>(find.byType(SemanticMessagePart))
+            .isStreaming,
+        isFalse,
+      );
+      expect(find.byType(StreamingCursor), findsNothing);
+      source.add(
+        _semanticEvent('part', {
+          ..._activityPart(MessagePartKind.toolCall).toJson(),
+          'partId': 'call',
+          'sequence': 1,
+        }),
+      );
+      await tester.pump();
+      await tester.pump(markdownStreamRenderInterval);
+      expect(
+        tester.widget<ToolCallRow>(find.byType(ToolCallRow)).isStreaming,
+        isTrue,
+      );
+      source.add(
+        _semanticEvent(
+          'part',
+          MessagePart(
+            partId: 'result',
+            sequence: 2,
+            kind: MessagePartKind.toolResult,
+            content: 'done',
+            toolCallId: 'call-1',
+            toolName: 'read_file',
+            attributes: const {},
+          ).toJson(),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(markdownStreamRenderInterval);
+      final row = tester.widget<ToolCallRow>(find.byType(ToolCallRow));
+      expect(row.isStreaming, isFalse);
+      expect(
+        row.presentation.isSuccess,
+        isTrue,
+        reason: 'XML results without status denote success',
+      );
+      expect(find.byType(StreamingCursor), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'embedded XML still obeys hidden-thinking and expansion preferences',
+    (tester) async {
+      final part = MessagePart(
+        partId: 'xml',
+        sequence: 0,
+        kind: MessagePartKind.markdown,
+        content: '<think>hidden reasoning</think>',
+        toolCallId: null,
+        toolName: null,
+        attributes: const {},
+      );
+      await tester.pumpWidget(
+        _messagePartApp(
+          [part],
+          showThinkingProcess: false,
+          nodeGrouper: const NoopMarkdownNodeGrouper(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('hidden reasoning'), findsNothing);
+      await tester.pumpWidget(
+        _messagePartApp(
+          [part],
+          showThinkingProcess: true,
+          initialThinkingExpanded: true,
+          nodeGrouper: const NoopMarkdownNodeGrouper(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('hidden reasoning', findRichText: true), findsOneWidget);
+      expect(
+        tester
+            .widget<CustomXmlRenderer>(find.byType(CustomXmlRenderer))
+            .initialThinkingExpanded,
+        isTrue,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'Markdown reveal survives the final persisted snapshot and forwards XML preferences',
+    (tester) async {
+      final source = StreamController<MarkdownStreamEvent>();
+      addTearDown(source.close);
+      final part = MessagePart(
+        partId: 'answer',
+        sequence: 0,
+        kind: MessagePartKind.markdown,
+        content: semanticMarkdownInlineSource,
+        toolCallId: null,
+        toolName: null,
+        attributes: const {},
+      );
+      await tester.pumpWidget(
+        _messagePartApp(
+          const [],
+          contentStream: source.stream,
+          nodeGrouper: const NoopMarkdownNodeGrouper(),
+          showThinkingProcess: false,
+          splitMarkdownContent: splitSemanticMarkdownFixture,
+        ),
+      );
+      source.add(_semanticEvent('part', part.toJson()));
+      for (final event in semanticMarkdownEvents(
+        semanticMarkdownInlineSource,
+      )) {
+        if (event.eventType == 'completed' ||
+            event.eventType == 'markdownBlockEnd') {
+          continue;
+        }
+        source.add(
+          MarkdownStreamEvent.fromJson({...event.toJson(), 'chatId': 'answer'}),
+        );
+      }
+      await tester.pump();
+      await tester.pump(markdownStreamRenderInterval);
+      final renderer = find.byKey(const ValueKey<String>('answer'));
+      final rendered = tester.widget<StreamMarkdownRenderer>(renderer);
+      expect(rendered.showThinkingProcess, isFalse);
+      await tester.pump();
+      await tester.pump(markdownStreamRenderInterval);
+      expect(find.byType(MarkdownTextReveal), findsWidgets);
+      source.add(
+        _semanticEvent('part', {
+          ..._activityPart(MessagePartKind.toolCall).toJson(),
+          'sequence': 1,
+        }),
+      );
+      await tester.pump();
+      await tester.pump(markdownStreamRenderInterval);
+      expect(
+        tester.widget<StreamMarkdownRenderer>(renderer).isStreaming,
+        isFalse,
+      );
+      expect(
+        find.descendant(of: renderer, matching: find.byType(StreamingCursor)),
+        findsNothing,
+        reason:
+            'an earlier Markdown block must release its cursor before the message completes',
+      );
+      final state = tester.state(renderer);
+      final retainedStream = rendered.contentStream;
+      source.add(_markdownEvent('completed'));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(
+        _messagePartApp(
+          [part],
+          nodeGrouper: const NoopMarkdownNodeGrouper(),
+          showThinkingProcess: false,
+          splitMarkdownContent: splitSemanticMarkdownFixture,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.state(renderer), same(state));
+      expect(
+        tester.widget<StreamMarkdownRenderer>(renderer).contentStream,
+        same(retainedStream),
+      );
+      expect(find.byType(MarkdownTextReveal), findsNothing);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
   testWidgets(
     'streaming semantic thinking keeps its collapsed preview at the tail',
     (tester) async {
@@ -850,6 +1428,8 @@ Widget _messagePartApp(
   List<MessagePart> parts, {
   Locale? locale,
   Stream<Object>? contentStream,
+  bool showThinkingProcess = true,
+  bool initialThinkingExpanded = false,
   required MarkdownNodeGrouper nodeGrouper,
   Future<List<MarkdownStreamEvent>> Function(String) splitMarkdownContent =
       _splitMarkdownContent,
@@ -864,7 +1444,8 @@ Widget _messagePartApp(
         contentStream: contentStream,
         textColor: Colors.black,
         backgroundColor: Colors.white,
-        showThinkingProcess: true,
+        showThinkingProcess: showThinkingProcess,
+        initialThinkingExpanded: initialThinkingExpanded,
         streamState: StreamMarkdownRendererState(),
         splitMarkdownContent: splitMarkdownContent,
         nodeGrouper: nodeGrouper,
@@ -897,4 +1478,54 @@ MarkdownStreamEvent _markdownEvent(String type, {String? value, int? blockId}) {
 MarkdownStreamEvent _semanticEvent(String type, Object data) => _markdownEvent(
   'messageEvent',
   value: jsonEncode({'type': type, 'data': data}),
+);
+
+/// Counts layout passes separately from the changing part's own subtree.
+class _CountingGrouper extends NoopMarkdownNodeGrouper {
+  int builds = 0;
+  @override
+  List<MarkdownGroupedItem> group(
+    List<MarkdownNodeStable> nodes,
+    String rendererId,
+  ) {
+    builds++;
+    return super.group(nodes, rendererId);
+  }
+}
+
+/// Measures full argument enumeration without changing its typed values.
+class _CountingArguments extends MapBase<String, ToolArgumentValue> {
+  _CountingArguments(this.data);
+  final Map<String, ToolArgumentValue> data;
+  int entryReads = 0;
+  @override
+  Iterable<MapEntry<String, ToolArgumentValue>> get entries {
+    entryReads++;
+    return data.entries;
+  }
+
+  @override
+  ToolArgumentValue? operator [](Object? key) => data[key];
+  @override
+  void operator []=(String key, ToolArgumentValue value) => data[key] = value;
+  @override
+  void clear() => data.clear();
+  @override
+  Iterable<String> get keys => data.keys;
+  @override
+  ToolArgumentValue? remove(Object? key) => data.remove(key);
+}
+
+/// Builds activity identities for live-versus-history presentation checks.
+MessagePart _activityPart(MessagePartKind kind) => MessagePart(
+  partId: 'activity',
+  sequence: 0,
+  kind: kind,
+  content: kind == MessagePartKind.toolCall ? '' : 'planning',
+  toolCallId: kind == MessagePartKind.toolCall ? 'call-1' : null,
+  toolName: kind == MessagePartKind.toolCall ? 'read_file' : null,
+  attributes: const {},
+  arguments: kind == MessagePartKind.toolCall
+      ? const ToolCallArguments(values: {})
+      : null,
 );

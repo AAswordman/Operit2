@@ -10,8 +10,15 @@ import '../../../../../core/proxy/generated/CoreProxyModels.g.dart'
 import '../../../../common/markdown/MarkdownNodeGrouper.dart';
 import '../../../../common/markdown/StreamMarkdownRenderer.dart';
 import '../../../../common/markdown/StreamMarkdownRendererState.dart';
+import '../../../../common/markdown/MarkdownSelectionArea.dart';
 import 'CustomXmlRenderer.dart';
 import 'ToolDisplayComponents.dart';
+
+typedef _PartView = ({
+  core_proxy.MessagePart part,
+  core_proxy.MessagePart? result,
+  bool streaming,
+});
 
 /// Renders live and completed assistant parts through one Markdown surface.
 class StreamingStructuredMessageRenderer extends StatefulWidget {
@@ -64,7 +71,11 @@ class _StreamingStructuredMessageRendererState
   final Map<String, List<core_proxy.MessagePart>> _checkpoints = {};
   final Map<String, StreamMarkdownRendererState> _markdownStates = {};
   final Map<String, ReplayMarkdownEventStream> _markdownStreams = {};
+  final Map<String, ValueNotifier<_PartView>> _partViews = {};
+  final Map<String, Widget> _partWidgets = {};
+  final List<_PartView> _presentations = [];
   Timer? _renderTimer;
+  bool _layoutDirty = false;
   bool _done = false;
   Object? _error;
 
@@ -80,10 +91,27 @@ class _StreamingStructuredMessageRendererState
   @override
   void didUpdateWidget(covariant StreamingStructuredMessageRenderer oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.textColor != widget.textColor ||
+        oldWidget.backgroundColor != widget.backgroundColor ||
+        oldWidget.showThinkingProcess != widget.showThinkingProcess ||
+        oldWidget.initialThinkingExpanded != widget.initialThinkingExpanded ||
+        oldWidget.allowExpandedThinkingFullHeight !=
+            widget.allowExpandedThinkingFullHeight ||
+        oldWidget.onLinkClick != widget.onLinkClick ||
+        oldWidget.splitMarkdownContent != widget.splitMarkdownContent) {
+      _partWidgets.clear();
+    }
     if (widget.isComplete || widget.contentStream == null) {
+      _flushText();
       _subscription?.cancel();
       _subscription = null;
       _source = null;
+      final oldParts = {for (final part in _parts) part.partId: part};
+      for (final part in widget.parts) {
+        if (oldParts[part.partId]?.content != part.content) {
+          _markdownStreams.remove(part.partId)?.close();
+        }
+      }
       _parts = List.of(widget.parts);
       _textBuffers.clear();
       _dirtyText.clear();
@@ -102,6 +130,7 @@ class _StreamingStructuredMessageRendererState
     _done = false;
     _error = null;
     _parts = [];
+    _clearPartViews();
     _textBuffers.clear();
     _dirtyText.clear();
     for (final stream in _markdownStreams.values) {
@@ -112,11 +141,18 @@ class _StreamingStructuredMessageRendererState
     _subscription = source.listen(
       _onEvent,
       onError: (Object error) {
-        if (mounted) setState(() => _error = error);
+        _closeMarkdownStreams();
+        if (mounted) {
+          setState(() {
+            _error = error;
+            _done = true;
+          });
+        }
       },
       onDone: () {
         _flushText();
         _textBuffers.clear();
+        _closeMarkdownStreams();
         if (mounted) setState(() => _done = true);
       },
     );
@@ -129,7 +165,11 @@ class _StreamingStructuredMessageRendererState
     if (markdown != null) {
       if (!markdown.isClosed) {
         markdown.add(transport);
-        if (transport.eventType == 'completed') markdown.close();
+        if (transport.eventType == 'completed') {
+          markdown.close();
+          _layoutDirty = true;
+          _scheduleFrame();
+        }
       }
       return;
     }
@@ -140,6 +180,7 @@ class _StreamingStructuredMessageRendererState
         );
         switch (event.tag) {
           case 'part':
+            _layoutDirty = true;
             final part = event.value! as core_proxy.MessagePart;
             _textBuffers.remove(part.partId);
             _dirtyText.remove(part.partId);
@@ -172,6 +213,10 @@ class _StreamingStructuredMessageRendererState
                     attributes: const {},
                   )
                 : _parts[index];
+            if (index < 0 ||
+                part.content.trim().isEmpty && event.text.trim().isNotEmpty) {
+              _layoutDirty = true;
+            }
             _textBuffers
                 .putIfAbsent(id, () => StringBuffer(part.content))
                 .write(event.text);
@@ -182,6 +227,7 @@ class _StreamingStructuredMessageRendererState
             _flushText();
             _checkpoints[event.value! as String] = List.of(_parts);
           case 'restore':
+            _layoutDirty = true;
             final id = event.value! as String;
             final saved = _checkpoints[id];
             if (saved == null) {
@@ -200,17 +246,31 @@ class _StreamingStructuredMessageRendererState
             throw StateError('Unknown message event: ${event.tag}');
         }
       case 'completed':
+        _layoutDirty = true;
         _done = true;
+        _closeMarkdownStreams();
       case 'error':
+        _layoutDirty = true;
         _error = StateError(transport.value ?? 'Message generation failed');
+        _done = true;
+        _closeMarkdownStreams();
       default:
         throw StateError(
           'Unexpected semantic transport: ${transport.eventType}',
         );
     }
+    _scheduleFrame();
+  }
+
+  /// Rebuilds layout only for structural changes; text frames notify their own mounted surface.
+  void _scheduleFrame() {
     _renderTimer ??= Timer(markdownStreamRenderInterval, () {
       _renderTimer = null;
-      if (mounted) setState(() {});
+      _flushText();
+      if (_layoutDirty && mounted) {
+        _layoutDirty = false;
+        setState(() {});
+      }
     });
   }
 
@@ -232,6 +292,25 @@ class _StreamingStructuredMessageRendererState
         providerData: part.providerData,
         incomplete: part.incomplete,
       );
+      final notifier = _partViews[part.partId];
+      if (notifier != null) {
+        notifier.value = (
+          part: _parts[index],
+          result: notifier.value.result,
+          streaming: notifier.value.streaming,
+        );
+      }
+      final visibleIndex = _presentations.indexWhere(
+        (view) => view.part.partId == part.partId,
+      );
+      if (visibleIndex >= 0) {
+        final view = _presentations[visibleIndex];
+        _presentations[visibleIndex] = (
+          part: _parts[index],
+          result: view.result,
+          streaming: view.streaming,
+        );
+      }
     }
   }
 
@@ -243,14 +322,136 @@ class _StreamingStructuredMessageRendererState
     }
   }
 
+  /// Completes part-local renderers when the owning generation terminates.
+  void _closeMarkdownStreams() {
+    for (final stream in _markdownStreams.values) {
+      stream.close();
+    }
+  }
+
+  /// Releases presentation caches when a generation or message identity is replaced.
+  void _clearPartViews() {
+    for (final notifier in _partViews.values) {
+      notifier.dispose();
+    }
+    _partViews.clear();
+    _partWidgets.clear();
+  }
+
+  /// Creates mounted part surfaces only when the shared layout requests a visible row.
+  Widget _renderNodeAt(int index) {
+    final view = _presentations[index];
+    final notifier = _partViews.putIfAbsent(
+      view.part.partId,
+      () => ValueNotifier(view),
+    );
+    return _partWidgets.putIfAbsent(
+      view.part.partId,
+      () => ValueListenableBuilder<_PartView>(
+        key: ValueKey('semantic-part-${view.part.partId}'),
+        valueListenable: notifier,
+        builder: (context, view, _) => _buildPart(view),
+      ),
+    );
+  }
+
+  /// Builds a single changed part; hidden groups never decode results or instantiate Markdown details.
+  Widget _buildPart(_PartView view) {
+    final part = view.part;
+    final result = view.result;
+    final key = ValueKey<String>(part.partId);
+    switch (part.kind) {
+      case core_proxy.MessagePartKind.markdown:
+        return StreamMarkdownRenderer(
+          key: key,
+          content: part.content,
+          isStreaming: view.streaming,
+          contentStream: _markdownStreams[part.partId]?.stream,
+          textColor: widget.textColor,
+          backgroundColor: widget.backgroundColor,
+          state: _markdownStates.putIfAbsent(
+            part.partId,
+            StreamMarkdownRendererState.new,
+          ),
+          onLinkClick: widget.onLinkClick,
+          rendererId: '${widget.rendererId}-${part.partId}',
+          splitMarkdownContent: widget.splitMarkdownContent!,
+          selectionRoot: false,
+          showThinkingProcess: widget.showThinkingProcess,
+          initialThinkingExpanded: widget.initialThinkingExpanded,
+          allowExpandedThinkingFullHeight:
+              widget.allowExpandedThinkingFullHeight,
+        );
+      case core_proxy.MessagePartKind.thinking:
+      case core_proxy.MessagePartKind.status:
+        return SemanticMessagePart(
+          key: key,
+          part: part,
+          textColor: widget.textColor,
+          isStreaming: view.streaming,
+          markdownEventStream: _markdownStreams[part.partId]?.stream,
+          splitMarkdownContent: widget.splitMarkdownContent!,
+          initialThinkingExpanded: widget.initialThinkingExpanded,
+          allowExpandedThinkingFullHeight:
+              widget.allowExpandedThinkingFullHeight,
+        );
+      case core_proxy.MessagePartKind.toolCall:
+        final display =
+            toolDisplayFromAttributes(part.attributes) ??
+            toolDisplayFromAttributes(result?.attributes ?? const {});
+        final complete =
+            !part.incomplete &&
+            part.arguments != null &&
+            part.toolName?.isNotEmpty == true &&
+            part.toolCallId?.isNotEmpty == true;
+        final presentation = complete
+            ? ToolPresentation.fromStructuredCall(
+                part.toolName!,
+                part.arguments!,
+                callId: part.toolCallId!,
+                result: result?.content ?? '',
+                isSuccess: result == null ? null : _toolResultSuccess(result),
+                display: display,
+                resultData: decodeToolMetadata(
+                  result?.attributes['result_data'],
+                ),
+              )
+            : ToolPresentation(
+                toolName: part.toolName ?? '',
+                icon: toolDisplayIcon(display?.icon),
+                parameterSummary: part.content,
+                result: result?.content ?? '',
+                isSuccess: result == null ? null : _toolResultSuccess(result),
+                fileDiffs: const [],
+                display: display,
+              );
+        return ToolCallRow(
+          key: key,
+          presentation: presentation,
+          isStreaming: view.streaming,
+        );
+      case core_proxy.MessagePartKind.toolResult:
+        return ToolCallRow(
+          key: key,
+          presentation: ToolPresentation.fromResult(
+            part.toolName!,
+            part.content,
+            isSuccess: _toolResultSuccess(part),
+            display: toolDisplayFromAttributes(part.attributes),
+            resultData: decodeToolMetadata(part.attributes['result_data']),
+          ),
+          isStreaming: false,
+        );
+    }
+  }
+
   /// Releases the one event subscription and pending display tick.
   @override
   void dispose() {
     _renderTimer?.cancel();
     _subscription?.cancel();
-    for (final stream in _markdownStreams.values) {
-      stream.close();
-    }
+    _closeMarkdownStreams();
+    _clearPartViews();
     super.dispose();
   }
 
@@ -270,114 +471,51 @@ class _StreamingStructuredMessageRendererState
             part.toolCallId != null)
           part.toolCallId!,
     };
-    final children = <Widget>[];
+    _presentations.clear();
     final nodes = <MarkdownNodeStable>[];
-    for (final part in _parts) {
-      final key = ValueKey<String>(part.partId);
+    final ordered = List.of(_parts)
+      ..sort((a, b) => a.sequence.compareTo(b.sequence));
+    final lastContent = ordered.lastIndexWhere(
+      (part) =>
+          part.content.trim().isNotEmpty ||
+          part.kind == core_proxy.MessagePartKind.toolCall,
+    );
+    final live = _source != null && !_done && !widget.isComplete;
+    for (var index = 0; index < ordered.length; index++) {
+      final part = ordered[index];
       final toolCallComplete =
           !part.incomplete &&
           part.arguments != null &&
           part.toolName?.isNotEmpty == true &&
           part.toolCallId?.isNotEmpty == true;
-      final streaming = _source != null && !_done && !widget.isComplete;
-      switch (part.kind) {
-        case core_proxy.MessagePartKind.markdown:
-          if (part.content.isEmpty) continue;
-          children.add(
-            StreamMarkdownRenderer(
-              key: key,
-              content: part.content,
-              isStreaming: streaming,
-              contentStream: _source == null || widget.isComplete
-                  ? null
-                  : _markdownStreams[part.partId]?.stream,
-              textColor: widget.textColor,
-              backgroundColor: widget.backgroundColor,
-              state: _markdownStates.putIfAbsent(
-                part.partId,
-                StreamMarkdownRendererState.new,
-              ),
-              onLinkClick: widget.onLinkClick,
-              rendererId: '${widget.rendererId}-${part.partId}',
-              splitMarkdownContent: widget.splitMarkdownContent!,
-            ),
-          );
-        case core_proxy.MessagePartKind.thinking:
-        case core_proxy.MessagePartKind.status:
-          if (part.kind == core_proxy.MessagePartKind.thinking &&
-              !widget.showThinkingProcess) {
-            continue;
-          }
-          children.add(
-            SemanticMessagePart(
-              key: key,
-              part: part,
-              textColor: widget.textColor,
-              isStreaming: streaming,
-              markdownEventStream: _source == null || widget.isComplete
-                  ? null
-                  : _markdownStreams[part.partId]?.stream,
-              splitMarkdownContent: widget.splitMarkdownContent!,
-              initialThinkingExpanded: widget.initialThinkingExpanded,
-              allowExpandedThinkingFullHeight:
-                  widget.allowExpandedThinkingFullHeight,
-            ),
-          );
-        case core_proxy.MessagePartKind.toolCall:
-          final result = results[part.toolCallId];
-          final display = toolDisplayFromAttributes(
-            result?.attributes ?? part.attributes,
-          );
-          final arguments = part.arguments;
-          final presentation = toolCallComplete
-              ? ToolPresentation.fromStructuredCall(
-                  part.toolName!,
-                  arguments!,
-                  callId: part.toolCallId!,
-                  result: result?.content ?? '',
-                  isSuccess: result == null
-                      ? null
-                      : result.attributes['status']?.toLowerCase() == 'success',
-                  display: display,
-                  resultData: decodeToolMetadata(
-                    result?.attributes['result_data'],
-                  ),
-                )
-              : ToolPresentation(
-                  toolName: part.toolName ?? '',
-                  icon: toolDisplayIcon(display?.icon),
-                  parameterSummary: part.content,
-                  result: result?.content ?? '',
-                  isSuccess: result == null
-                      ? null
-                      : result.attributes['status']?.toLowerCase() == 'success',
-                  fileDiffs: const [],
-                  display: display,
-                );
-          children.add(
-            ToolCallRow(
-              key: key,
-              presentation: presentation,
-              isStreaming: streaming && result == null,
-            ),
-          );
-        case core_proxy.MessagePartKind.toolResult:
-          if (calls.contains(part.toolCallId)) continue;
-          children.add(
-            ToolCallRow(
-              key: key,
-              presentation: ToolPresentation.fromResult(
-                part.toolName!,
-                part.content,
-                isSuccess:
-                    part.attributes['status']?.toLowerCase() == 'success',
-                display: toolDisplayFromAttributes(part.attributes),
-                resultData: decodeToolMetadata(part.attributes['result_data']),
-              ),
-              isStreaming: false,
-            ),
-          );
+      final streaming =
+          live &&
+          switch (part.kind) {
+            core_proxy.MessagePartKind.toolCall =>
+              results[part.toolCallId] == null,
+            core_proxy.MessagePartKind.markdown ||
+            core_proxy.MessagePartKind.thinking =>
+              index == lastContent &&
+                  _markdownStreams[part.partId]?.isClosed != true,
+            core_proxy.MessagePartKind.status ||
+            core_proxy.MessagePartKind.toolResult => false,
+          };
+      if (part.kind == core_proxy.MessagePartKind.markdown &&
+              part.content.isEmpty ||
+          part.kind == core_proxy.MessagePartKind.thinking &&
+              !widget.showThinkingProcess ||
+          part.kind == core_proxy.MessagePartKind.toolResult &&
+              calls.contains(part.toolCallId)) {
+        continue;
       }
+      final view = (
+        part: part,
+        result: results[part.toolCallId],
+        streaming: streaming,
+      );
+      _presentations.add(view);
+      final notifier = _partViews[part.partId];
+      if (notifier != null) notifier.value = view;
       // Reuse layout metadata for grouping; no XML source is generated or parsed.
       nodes.add(
         MarkdownNodeStable(
@@ -391,61 +529,50 @@ class _StreamingStructuredMessageRendererState
             core_proxy.MessagePartKind.thinking => 'think',
             core_proxy.MessagePartKind.toolCall => 'tool',
             core_proxy.MessagePartKind.toolResult => 'tool_result',
-            core_proxy.MessagePartKind.status =>
-              part.attributes['type'] == 'search' ? 'search' : 'status',
+            core_proxy.MessagePartKind.status => 'status',
             core_proxy.MessagePartKind.markdown => null,
           },
-          xmlAttributes: {if (part.toolName != null) 'name': part.toolName!},
+          xmlAttributes: {
+            ...part.attributes,
+            if (part.toolName != null) 'name': part.toolName!,
+          },
           xmlIsClosed: part.kind == core_proxy.MessagePartKind.toolCall
               ? toolCallComplete
-              : !part.incomplete,
+              : !streaming,
         ),
       );
     }
     final rendererId = widget.rendererId ?? 'semantic-message';
     final grouped = <Widget>[
-      for (final item in widget.nodeGrouper.group(nodes, rendererId))
-        if (item is MarkdownSingleItem)
-          children[item.index]
-        else if (item is MarkdownGroupItem)
-          widget.nodeGrouper.renderGroup(
-            group: item,
-            nodes: nodes,
-            rendererId: rendererId,
-            isVisible: true,
-            isLastNode: item.endIndexInclusive == nodes.length - 1,
-            textColor: widget.textColor,
-            xmlRenderer:
-                ({
-                  required xmlContent,
-                  required isStreaming,
-                  required textColor,
-                  xmlStream,
-                  xmlMarkdownEventStream,
-                  renderInstanceKey,
-                }) => throw StateError('Semantic groups render typed children'),
-            mergeRender:
-                ({
-                  required startIndex,
-                  required endIndexInclusive,
-                  required renderInstanceKeyPrefix,
-                  required shouldRenderNode,
-                }) => [
-                  for (
-                    var index = startIndex;
-                    index <= endIndexInclusive;
-                    index++
-                  )
-                    if (shouldRenderNode(nodes[index])) children[index],
-                ],
-            xmlStreamResolver: (index) =>
-                nodes[index].isStreaming ? const Stream<String>.empty() : null,
-            xmlMarkdownEventStreamResolver: (index) =>
-                _markdownStreams[nodes[index].stableKey]?.stream,
-            onLinkClick: widget.onLinkClick,
-            fillMaxWidth: true,
-            textStyle: TextStyle(color: widget.textColor),
-          ),
+      MarkdownSelectionArea(
+        child: MarkdownNodeColumn(
+          nodes: nodes,
+          rendererId: rendererId,
+          textColor: widget.textColor,
+          backgroundColor: widget.backgroundColor,
+          nodeGrouper: widget.nodeGrouper,
+          mergeRender: const NoopMarkdownNodeMergeRender(),
+          xmlNodeStreams: {
+            for (var i = 0; i < nodes.length; i++)
+              if (nodes[i].isStreaming) i: const Stream<String>.empty(),
+          },
+          xmlMarkdownEventStreams: {
+            for (var i = 0; i < nodes.length; i++)
+              if (_markdownStreams[nodes[i].stableKey] case final stream?)
+                i: stream.stream,
+          },
+          showThinkingProcess: widget.showThinkingProcess,
+          initialThinkingExpanded: widget.initialThinkingExpanded,
+          allowExpandedThinkingFullHeight:
+              widget.allowExpandedThinkingFullHeight,
+          splitMarkdownContent: widget.splitMarkdownContent!,
+          scrollController: null,
+          scrollPhysics: null,
+          scrollPadding: EdgeInsets.zero,
+          nodeRenderer: _renderNodeAt,
+          animateNewNodes: _source != null,
+        ),
+      ),
     ];
     if (_error != null) {
       grouped.add(
@@ -461,4 +588,10 @@ class _StreamingStructuredMessageRendererState
       children: grouped,
     );
   }
+}
+
+/// Preserves the XML result contract where an absent status denotes success.
+bool _toolResultSuccess(core_proxy.MessagePart result) {
+  final status = result.attributes['status']?.trim().toLowerCase();
+  return status == null || status.isEmpty || status == 'success';
 }
