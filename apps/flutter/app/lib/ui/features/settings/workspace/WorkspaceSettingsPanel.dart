@@ -1,12 +1,16 @@
 // ignore_for_file: file_names
 
+import 'dart:async';
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
-import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
+import 'package:flutter/services.dart';
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../l10n/generated/app_localizations.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
+import '../components/SettingsSatinControls.dart';
 import 'TerminalProfilesSettings.dart';
 import 'WorkspaceSettingsSection.dart';
 
@@ -147,7 +151,7 @@ class _WorkspaceSettingsPanelState extends State<WorkspaceSettingsPanel> {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
-    final content = FutureBuilder<_WorkspaceSettingsData>(
+    return FutureBuilder<_WorkspaceSettingsData>(
       future: _future,
       builder: (context, snapshot) {
         if (snapshot.hasError) {
@@ -157,39 +161,63 @@ class _WorkspaceSettingsPanelState extends State<WorkspaceSettingsPanel> {
         if (data == null) {
           return const M3LoadingPane();
         }
-        return ListView(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
-          children: <Widget>[
-            TerminalProfilesSettings(clients: widget.clients),
-            WorkspaceSettingsSection(
+        return LayoutBuilder(
+          builder: (context, constraints) {
+            final isWide = constraints.maxWidth >= 760;
+
+            final overviewCard = WorkspaceSettingsSection(
+              icon: Icons.account_tree_outlined,
               title: l10n.settingsWorkspaceBoundOverview,
               description: l10n.settingsWorkspaceBoundOverviewDescription,
+              margin: isWide
+                  ? EdgeInsets.zero
+                  : const EdgeInsets.only(bottom: 10),
               children: <Widget>[
-                _InfoLine(
+                _BoundChatsMetricTile(
                   label: l10n.settingsWorkspaceBoundChats,
-                  value: '${data.boundChatCount} / ${data.chatHistoryCount}',
+                  boundCount: data.boundChatCount,
+                  totalCount: data.chatHistoryCount,
                 ),
-                _InfoLine(
+                const SizedBox(height: 8),
+                _WorkspaceRootPathTile(
                   label: l10n.settingsWorkspaceInternalRoot,
-                  value: data.workspaceRoot,
-                  fullWidthValue: true,
+                  path: data.workspaceRoot,
+                  copyTooltip: l10n.workspaceFileCopy,
                 ),
               ],
-            ),
-            _UnboundWorkspaceCard(
+            );
+
+            final unboundCard = _UnboundWorkspaceCard(
               workspaces: data.unboundWorkspaces,
               selectedWorkspaceNames: _selectedWorkspaceNames,
               deleteInProgress: _deleteInProgress,
+              margin: EdgeInsets.zero,
               onSelectAll: () => _selectAll(data.unboundWorkspaces),
               onClearSelected: _clearSelected,
               onSelectionChange: _setWorkspaceSelected,
               onDeleteSelected: _confirmDeleteSelected,
-            ),
-          ],
+            );
+
+            return ListView(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+              children: <Widget>[
+                TerminalProfilesSettings(clients: widget.clients),
+                if (isWide)
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Expanded(flex: 5, child: overviewCard),
+                      const SizedBox(width: 10),
+                      Expanded(flex: 6, child: unboundCard),
+                    ],
+                  )
+                else ...<Widget>[overviewCard, unboundCard],
+              ],
+            );
+          },
         );
       },
     );
-    return content;
   }
 }
 
@@ -214,11 +242,256 @@ class _UnboundWorkspaceInfo {
   final String fullPath;
 }
 
+class _BoundChatsMetricTile extends StatelessWidget {
+  const _BoundChatsMetricTile({
+    required this.label,
+    required this.boundCount,
+    required this.totalCount,
+  });
+
+  final String label;
+  final int boundCount;
+  final int totalCount;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final satin = SettingsSatinPalette.of(theme);
+    final ratio = totalCount > 0
+        ? (boundCount / totalCount).clamp(0.0, 1.0)
+        : 0.0;
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: satin.trackFill.withValues(alpha: isDark ? 0.62 : 0.78),
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(
+          color: satin.trackBorder.withValues(alpha: 0.48),
+          width: 0.8,
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+        child: Row(
+          children: <Widget>[
+            _WorkspaceGlyphBadge(
+              painter: _WorkspaceBoundGlyphPainter(
+                color: boundCount > 0
+                    ? scheme.primary
+                    : scheme.onSurfaceVariant.withValues(alpha: 0.82),
+              ),
+              highlighted: boundCount > 0,
+            ),
+            const SizedBox(width: 11),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                      color: scheme.onSurface,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(3),
+                    child: SizedBox(
+                      height: 3.5,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: <Widget>[
+                          ColoredBox(
+                            color: scheme.onSurface.withValues(
+                              alpha: isDark ? 0.08 : 0.09,
+                            ),
+                          ),
+                          FractionallySizedBox(
+                            alignment: AlignmentDirectional.centerStart,
+                            widthFactor: ratio,
+                            child: ColoredBox(
+                              color: scheme.primary.withValues(alpha: 0.85),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 14),
+            DecoratedBox(
+              decoration: BoxDecoration(
+                color: scheme.surface.withValues(alpha: isDark ? 0.50 : 0.78),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: satin.trackBorder.withValues(alpha: 0.45),
+                  width: 0.75,
+                ),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                child: Text(
+                  '$boundCount / $totalCount',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    fontFeatures: const <ui.FontFeature>[
+                      ui.FontFeature.tabularFigures(),
+                    ],
+                    color: boundCount > 0
+                        ? scheme.primary
+                        : scheme.onSurface.withValues(alpha: 0.86),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _WorkspaceRootPathTile extends StatelessWidget {
+  const _WorkspaceRootPathTile({
+    required this.label,
+    required this.path,
+    required this.copyTooltip,
+  });
+
+  final String label;
+  final String path;
+  final String copyTooltip;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final satin = SettingsSatinPalette.of(theme);
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: satin.trackFill.withValues(alpha: isDark ? 0.56 : 0.72),
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(
+          color: satin.trackBorder.withValues(alpha: 0.44),
+          width: 0.8,
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 9, 8, 9),
+        child: Row(
+          children: <Widget>[
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w500,
+                      color: scheme.onSurfaceVariant.withValues(alpha: 0.80),
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  SelectableText(
+                    path,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontFamily: 'monospace',
+                      color: scheme.onSurface.withValues(alpha: 0.90),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 6),
+            _CopyPathButton(text: path, tooltip: copyTooltip),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CopyPathButton extends StatefulWidget {
+  const _CopyPathButton({required this.text, required this.tooltip});
+
+  final String text;
+  final String tooltip;
+
+  @override
+  State<_CopyPathButton> createState() => _CopyPathButtonState();
+}
+
+class _CopyPathButtonState extends State<_CopyPathButton> {
+  bool _copied = false;
+  Timer? _resetTimer;
+
+  @override
+  void dispose() {
+    _resetTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _copy() async {
+    await Clipboard.setData(ClipboardData(text: widget.text));
+    if (!mounted) {
+      return;
+    }
+    _resetTimer?.cancel();
+    setState(() => _copied = true);
+    _resetTimer = Timer(const Duration(milliseconds: 1500), () {
+      if (mounted) {
+        setState(() => _copied = false);
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return IconButton(
+      style: IconButton.styleFrom(
+        minimumSize: const Size(30, 30),
+        fixedSize: const Size(30, 30),
+        padding: EdgeInsets.zero,
+        iconSize: 15.5,
+        foregroundColor: _copied
+            ? scheme.primary
+            : scheme.onSurfaceVariant.withValues(alpha: 0.76),
+      ),
+      tooltip: widget.tooltip,
+      onPressed: _copy,
+      icon: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 160),
+        child: Icon(
+          _copied ? Icons.check_rounded : Icons.copy_rounded,
+          key: ValueKey<bool>(_copied),
+        ),
+      ),
+    );
+  }
+}
+
 class _UnboundWorkspaceCard extends StatelessWidget {
   const _UnboundWorkspaceCard({
     required this.workspaces,
     required this.selectedWorkspaceNames,
     required this.deleteInProgress,
+    required this.margin,
     required this.onSelectAll,
     required this.onClearSelected,
     required this.onSelectionChange,
@@ -228,6 +501,7 @@ class _UnboundWorkspaceCard extends StatelessWidget {
   final List<_UnboundWorkspaceInfo> workspaces;
   final Set<String> selectedWorkspaceNames;
   final bool deleteInProgress;
+  final EdgeInsetsGeometry margin;
   final VoidCallback onSelectAll;
   final VoidCallback onClearSelected;
   final void Function(String workspaceName, bool selected) onSelectionChange;
@@ -236,17 +510,79 @@ class _UnboundWorkspaceCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
-    final colorScheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final satin = SettingsSatinPalette.of(theme);
+
     return WorkspaceSettingsSection(
+      icon: Icons.folder_delete_outlined,
       title: l10n.settingsWorkspaceUnboundTitle,
       description: l10n.settingsWorkspaceUnboundSubtitle,
+      margin: margin,
+      action: workspaces.isEmpty
+          ? null
+          : DecoratedBox(
+              decoration: BoxDecoration(
+                color: satin.trackFill.withValues(alpha: 0.72),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: satin.trackBorder.withValues(alpha: 0.48),
+                  width: 0.8,
+                ),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+                child: Text(
+                  '${selectedWorkspaceNames.length} / ${workspaces.length}',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    fontFeatures: const <ui.FontFeature>[
+                      ui.FontFeature.tabularFigures(),
+                    ],
+                    color: selectedWorkspaceNames.isNotEmpty
+                        ? colorScheme.primary
+                        : colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ),
       children: <Widget>[
         if (workspaces.isEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Text(
-              l10n.settingsWorkspaceNoUnbound,
-              style: TextStyle(color: colorScheme.onSurfaceVariant),
+          DecoratedBox(
+            decoration: BoxDecoration(
+              color: satin.trackFill.withValues(alpha: isDark ? 0.56 : 0.74),
+              borderRadius: BorderRadius.circular(11),
+              border: Border.all(
+                color: satin.trackBorder.withValues(alpha: 0.44),
+                width: 0.8,
+              ),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 11, 12, 11),
+              child: Row(
+                children: <Widget>[
+                  _WorkspaceGlyphBadge(
+                    painter: _WorkspaceCleanGlyphPainter(
+                      color: colorScheme.primary.withValues(alpha: 0.85),
+                    ),
+                    highlighted: false,
+                  ),
+                  const SizedBox(width: 11),
+                  Expanded(
+                    child: Text(
+                      l10n.settingsWorkspaceNoUnbound,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: colorScheme.onSurfaceVariant.withValues(
+                          alpha: 0.88,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           )
         else ...<Widget>[
@@ -258,14 +594,40 @@ class _UnboundWorkspaceCard extends StatelessWidget {
                     selectedWorkspaceNames.length,
                     workspaces.length,
                   ),
-                  style: const TextStyle(fontWeight: OperitFontWeight.bold),
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: colorScheme.onSurface,
+                  ),
                 ),
               ),
               TextButton(
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(0, 30),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
+                  ),
+                  textStyle: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
                 onPressed: deleteInProgress ? null : onSelectAll,
                 child: Text(l10n.settingsWorkspaceSelectAllCurrentList),
               ),
               TextButton(
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(0, 30),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
+                  ),
+                  textStyle: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
                 onPressed: selectedWorkspaceNames.isEmpty || deleteInProgress
                     ? null
                     : onClearSelected,
@@ -274,22 +636,26 @@ class _UnboundWorkspaceCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 8),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(12),
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: colorScheme.surfaceContainerHighest.withValues(
-                  alpha: 0.30,
-                ),
+          DecoratedBox(
+            decoration: BoxDecoration(
+              color: satin.trackFill.withValues(alpha: isDark ? 0.68 : 0.82),
+              borderRadius: BorderRadius.circular(11),
+              border: Border.all(
+                color: satin.trackBorder.withValues(alpha: 0.52),
+                width: 0.8,
               ),
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(11),
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 320),
+                constraints: const BoxConstraints(maxHeight: 300),
                 child: ListView.separated(
                   shrinkWrap: true,
                   itemCount: workspaces.length,
                   separatorBuilder: (context, index) => Divider(
-                    height: 1,
-                    color: colorScheme.surface.withValues(alpha: 0.75),
+                    height: 0.8,
+                    thickness: 0.8,
+                    color: colorScheme.outlineVariant.withValues(alpha: 0.14),
                   ),
                   itemBuilder: (context, index) {
                     final workspace = workspaces[index];
@@ -305,28 +671,40 @@ class _UnboundWorkspaceCard extends StatelessWidget {
               ),
             ),
           ),
-          const SizedBox(height: 14),
-          FilledButton.icon(
-            onPressed: selectedWorkspaceNames.isEmpty || deleteInProgress
-                ? null
-                : onDeleteSelected,
-            style: FilledButton.styleFrom(
-              backgroundColor: colorScheme.error,
-              foregroundColor: colorScheme.onError,
-            ),
-            icon: deleteInProgress
-                ? SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: colorScheme.onError,
-                    ),
-                  )
-                : const Icon(Icons.delete_outline),
-            label: Text(
-              l10n.settingsWorkspaceDeleteSelected(
-                selectedWorkspaceNames.length,
+          const SizedBox(height: 12),
+          Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: FilledButton.icon(
+              onPressed: selectedWorkspaceNames.isEmpty || deleteInProgress
+                  ? null
+                  : onDeleteSelected,
+              style: FilledButton.styleFrom(
+                backgroundColor: colorScheme.error.withValues(
+                  alpha: isDark ? 0.88 : 0.94,
+                ),
+                foregroundColor: colorScheme.onError,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 10,
+                ),
+              ),
+              icon: deleteInProgress
+                  ? SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: colorScheme.onError,
+                      ),
+                    )
+                  : const Icon(Icons.delete_outline, size: 17),
+              label: Text(
+                l10n.settingsWorkspaceDeleteSelected(
+                  selectedWorkspaceNames.length,
+                ),
               ),
             ),
           ),
@@ -353,102 +731,167 @@ class _UnboundWorkspaceRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
     final colorScheme = Theme.of(context).colorScheme;
-    return InkWell(
-      onTap: deleteInProgress ? null : () => onSelectionChange(!selected),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        child: Row(
-          children: <Widget>[
-            Checkbox(
-              value: selected,
-              onChanged: deleteInProgress
-                  ? null
-                  : (value) => onSelectionChange(value == true),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(
-                    workspaceInfo.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: OperitFontWeight.bold),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    l10n.settingsWorkspaceNotUsedByAnyChat,
-                    style: TextStyle(color: colorScheme.onSurfaceVariant),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    workspaceInfo.fullPath,
-                    softWrap: true,
-                    style: TextStyle(color: colorScheme.onSurfaceVariant),
-                  ),
-                ],
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return Material(
+      color: selected
+          ? colorScheme.primary.withValues(alpha: isDark ? 0.08 : 0.06)
+          : Colors.transparent,
+      child: InkWell(
+        onTap: deleteInProgress ? null : () => onSelectionChange(!selected),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+          child: Row(
+            children: <Widget>[
+              Checkbox(
+                value: selected,
+                onChanged: deleteInProgress
+                    ? null
+                    : (value) => onSelectionChange(value == true),
               ),
-            ),
-            const SizedBox(width: 12),
-            Icon(Icons.folder_outlined, color: colorScheme.onSurfaceVariant),
-          ],
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      workspaceInfo.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: colorScheme.onSurface,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      l10n.settingsWorkspaceNotUsedByAnyChat,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: colorScheme.onSurfaceVariant.withValues(
+                          alpha: 0.78,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      workspaceInfo.fullPath,
+                      softWrap: true,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontFamily: 'monospace',
+                        color: colorScheme.onSurfaceVariant.withValues(
+                          alpha: 0.74,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              Icon(
+                Icons.folder_outlined,
+                size: 18,
+                color: selected
+                    ? colorScheme.primary
+                    : colorScheme.onSurfaceVariant.withValues(alpha: 0.7),
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
 }
 
-class _InfoLine extends StatelessWidget {
-  const _InfoLine({
-    required this.label,
-    required this.value,
-    this.fullWidthValue = false,
+class _WorkspaceGlyphBadge extends StatelessWidget {
+  const _WorkspaceGlyphBadge({
+    required this.painter,
+    required this.highlighted,
   });
 
-  final String label;
-  final String value;
-  final bool fullWidthValue;
+  final CustomPainter painter;
+  final bool highlighted;
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    if (fullWidthValue) {
-      return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 9),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Text(
-              label,
-              style: const TextStyle(fontWeight: OperitFontWeight.bold),
-            ),
-            const SizedBox(height: 6),
-            SelectableText(
-              value,
-              style: TextStyle(color: colorScheme.onSurfaceVariant),
-            ),
-          ],
-        ),
-      );
-    }
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 9),
-      child: Row(
-        children: <Widget>[
-          Expanded(child: Text(label)),
-          const SizedBox(width: 12),
-          Flexible(
-            child: Text(
-              value,
-              textAlign: TextAlign.end,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: colorScheme.onSurfaceVariant),
-            ),
-          ),
-        ],
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    return Container(
+      width: 32,
+      height: 32,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(9),
+        color: highlighted
+            ? scheme.primary.withValues(alpha: isDark ? 0.16 : 0.12)
+            : scheme.onSurface.withValues(alpha: isDark ? 0.055 : 0.05),
       ),
+      child: CustomPaint(painter: painter),
     );
   }
+}
+
+class _WorkspaceBoundGlyphPainter extends CustomPainter {
+  const _WorkspaceBoundGlyphPainter({required this.color});
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final stroke = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.45
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    final folder = Path()
+      ..moveTo(size.width * 0.25, size.height * 0.34)
+      ..lineTo(size.width * 0.42, size.height * 0.34)
+      ..lineTo(size.width * 0.48, size.height * 0.41)
+      ..lineTo(size.width * 0.74, size.height * 0.41)
+      ..lineTo(size.width * 0.74, size.height * 0.68)
+      ..lineTo(size.width * 0.25, size.height * 0.68)
+      ..close();
+    canvas.drawPath(folder, stroke);
+
+    // Subtle chat/link node dot inside folder
+    canvas.drawCircle(
+      Offset(size.width * 0.495, size.height * 0.545),
+      2.1,
+      Paint()..color = color,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_WorkspaceBoundGlyphPainter oldDelegate) =>
+      oldDelegate.color != color;
+}
+
+class _WorkspaceCleanGlyphPainter extends CustomPainter {
+  const _WorkspaceCleanGlyphPainter({required this.color});
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final stroke = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.45
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    final check = Path()
+      ..moveTo(size.width * 0.30, size.height * 0.51)
+      ..lineTo(size.width * 0.44, size.height * 0.65)
+      ..lineTo(size.width * 0.70, size.height * 0.36);
+    canvas.drawPath(check, stroke);
+  }
+
+  @override
+  bool shouldRepaint(_WorkspaceCleanGlyphPainter oldDelegate) =>
+      oldDelegate.color != color;
 }

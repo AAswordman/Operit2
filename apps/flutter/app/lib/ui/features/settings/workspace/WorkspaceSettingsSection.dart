@@ -2,59 +2,52 @@
 
 import 'package:flutter/material.dart';
 
-import '../../../theme/OperitGlassSurface.dart';
-import '../components/SettingsControlStyles.dart';
+import '../components/SettingsSatinControls.dart';
 
-/// Shares section styling across workspace settings.
+/// Shares satin section styling across workspace and terminal settings.
 class WorkspaceSettingsSection extends StatelessWidget {
-  /// Creates a section with an optional introductory description.
+  /// Creates a section with an optional icon, action, and introductory description.
   const WorkspaceSettingsSection({
     super.key,
     required this.title,
+    this.icon,
+    this.action,
     this.description,
+    this.margin = const EdgeInsets.only(bottom: 10),
     required this.children,
   });
 
   final String title;
+  final IconData? icon;
+  final Widget? action;
   final String? description;
+  final EdgeInsetsGeometry margin;
   final List<Widget> children;
 
-  /// Lays out the title, description and settings controls on one surface.
+  /// Lays out the title, optional header action, description, and controls on one satin surface.
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: OperitGlassSurface(
-        color: colors.surfaceContainerHighest.withValues(alpha: 0.36),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: colors.outlineVariant.withValues(alpha: 0.18),
-        ),
-        material: true,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                title,
-                style: SettingsControlStyles.sectionTitleTextStyle(context),
+    return SatinSectionCard(
+      icon: icon,
+      title: title,
+      action: action,
+      margin: margin,
+      children: [
+        if (description != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Text(
+              description!,
+              style: TextStyle(
+                fontSize: 12,
+                height: 1.42,
+                color: colors.onSurfaceVariant.withValues(alpha: 0.84),
               ),
-              const SizedBox(height: 6),
-              if (description != null)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: Text(
-                    description!,
-                    style: TextStyle(color: colors.onSurfaceVariant),
-                  ),
-                ),
-              ...children,
-            ],
+            ),
           ),
-        ),
-      ),
+        ...children,
+      ],
     );
   }
 }
