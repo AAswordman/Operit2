@@ -1483,6 +1483,8 @@ MarkdownStreamEvent _semanticEvent(String type, Object data) => _markdownEvent(
 /// Counts layout passes separately from the changing part's own subtree.
 class _CountingGrouper extends NoopMarkdownNodeGrouper {
   int builds = 0;
+
+  /// Records message layout work while retaining ordinary grouping behavior.
   @override
   List<MarkdownGroupedItem> group(
     List<MarkdownNodeStable> nodes,
@@ -1495,23 +1497,35 @@ class _CountingGrouper extends NoopMarkdownNodeGrouper {
 
 /// Measures full argument enumeration without changing its typed values.
 class _CountingArguments extends MapBase<String, ToolArgumentValue> {
+  /// Wraps typed arguments without enumerating their values.
   _CountingArguments(this.data);
   final Map<String, ToolArgumentValue> data;
   int entryReads = 0;
+
+  /// Records full payload traversal separately from cheap presence checks.
   @override
   Iterable<MapEntry<String, ToolArgumentValue>> get entries {
     entryReads++;
     return data.entries;
   }
 
+  /// Reads a value without counting a full payload traversal.
   @override
   ToolArgumentValue? operator [](Object? key) => data[key];
+
+  /// Preserves ordinary map writes for the counting fixture.
   @override
   void operator []=(String key, ToolArgumentValue value) => data[key] = value;
+
+  /// Clears the wrapped fixture values.
   @override
   void clear() => data.clear();
+
+  /// Exposes keys without traversing parameter values.
   @override
   Iterable<String> get keys => data.keys;
+
+  /// Removes a wrapped fixture value.
   @override
   ToolArgumentValue? remove(Object? key) => data.remove(key);
 }
