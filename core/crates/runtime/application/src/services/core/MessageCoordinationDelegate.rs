@@ -133,9 +133,9 @@ impl MessageCoordinationDelegate {
         messageProcessingDelegate: MessageProcessingDelegate,
     ) -> Self {
         Self {
+            tokenStatisticsDelegate: messageProcessingDelegate.tokenStatisticsDelegate.clone(),
             chatHistoryDelegate,
             messageProcessingDelegate,
-            tokenStatisticsDelegate: TokenStatisticsDelegate::default(),
             isUpdatingMemory: false,
             currentPromptFunctionType: PromptFunctionType::CHAT,
             currentChatProviderIdOverride: None,
@@ -371,11 +371,11 @@ impl MessageCoordinationDelegate {
                 return None;
             }
         };
-        let (inputTokens, outputTokens) = (chat.inputTokens, chat.outputTokens);
+        service.publishRequestWindowEstimateWithBreakdown(newWindowSize, breakdown);
         self.tokenStatisticsDelegate.setTokenCountsWithBreakdown(
             Some(targetChatId.clone()),
-            inputTokens,
-            outputTokens,
+            chat.inputTokens,
+            chat.outputTokens,
             newWindowSize,
             breakdown,
         );
@@ -1282,40 +1282,39 @@ impl MessageCoordinationDelegate {
             .summaryTaskForChat(&request.chatId)
         {
             task.completion.await?;
-        }
-        if !self
-            .messageProcessingDelegate
-            .isCurrentChatTurn(&request.chatId, request.turnId)
-        {
-            return Err("Summary continuation no longer owns the chat turn".to_string());
-        }
-        let configuration = enhancedAiService.resolveChatConfigurationForOptions(&SendMessageOptions {
-            chatId: Some(request.chatId.clone()),
-            executionParticipantId: request.participantId.clone(),
-            promptFunctionType: request.promptFunctionType.clone(),
-            chatProviderIdOverride: request.chatProviderIdOverride.clone(),
-            chatModelIdOverride: request.chatModelIdOverride.clone(),
-            ..SendMessageOptions::new()
-        }).await.map_err(|error| error.to_string())?;
-        let messages = self
-            .chatHistoryDelegate
-            .getRuntimeChatHistory(request.chatId.clone());
-        self.launchSummary(
-            enhancedAiService,
-            messages,
-            ConversationSummaryRequest {
-                chatId: request.chatId.clone(),
-                configuration,
-                participantId: request.participantId.clone(),
+        } else {
+            if !self
+                .messageProcessingDelegate
+                .isCurrentChatTurn(&request.chatId, request.turnId)
+            {
+                return Err("Summary continuation no longer owns the chat turn".to_string());
+            }
+            let configuration = enhancedAiService.resolveChatConfigurationForOptions(&SendMessageOptions {
+                chatId: Some(request.chatId.clone()),
+                executionParticipantId: request.participantId.clone(),
                 promptFunctionType: request.promptFunctionType.clone(),
                 chatProviderIdOverride: request.chatProviderIdOverride.clone(),
                 chatModelIdOverride: request.chatModelIdOverride.clone(),
-                autoContinue: true,
-                requireCurrentChat: false,
-                trigger: None,
-            },
-        )?
-        .await?;
+                ..SendMessageOptions::new()
+            }).await.map_err(|error| error.to_string())?;
+            let messages = self.chatHistoryDelegate.getRuntimeChatHistory(request.chatId.clone());
+            self.launchSummary(
+                enhancedAiService,
+                messages,
+                ConversationSummaryRequest {
+                    chatId: request.chatId.clone(),
+                    configuration,
+                    participantId: request.participantId.clone(),
+                    promptFunctionType: request.promptFunctionType.clone(),
+                    chatProviderIdOverride: request.chatProviderIdOverride.clone(),
+                    chatModelIdOverride: request.chatModelIdOverride.clone(),
+                    autoContinue: true,
+                    requireCurrentChat: false,
+                    trigger: None,
+                },
+            )?
+            .await?;
+        }
         if !self
             .messageProcessingDelegate
             .isCurrentChatTurn(&request.chatId, request.turnId)

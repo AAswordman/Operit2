@@ -816,11 +816,8 @@ impl ChatServiceCore {
         if chatIdOverride.is_none() { self.initializeChatHistory()?; }
         let chatId = self.inputChatId(chatIdOverride)?;
         let service = self.newEnhancedAiServiceForChat(&chatId);
-        let mut delegate = MessageCoordinationDelegate::forBackgroundWork(
+        let delegate = MessageCoordinationDelegate::forBackgroundWork(
             self.chatHistoryDelegate.clone_for_core(), self.messageProcessingDelegate.clone_for_core());
-        if let Some(coordinator) = &self.messageCoordinationDelegate {
-            delegate.tokenStatisticsDelegate = coordinator.tokenStatisticsDelegate.clone();
-        }
         Ok(ChatUserMessageStarter {
             chatId, runtime: self.chatInputRuntime.clone(), service, delegate,
             coordinationAvailable: self.messageCoordinationDelegate.is_some(),
@@ -4294,11 +4291,12 @@ mod chat_input_menu_summary_tests {
         assert_eq!(summary.currentWindowSize, 1000);
         assert_eq!(summary.breakdown, None);
 
-        // Production sends run on a deep-cloned worker delegate; its updates must reach the Core.
-        let mut workerDelegate = core.getMessageCoordinationDelegate().unwrap().tokenStatisticsDelegate.clone();
-        workerDelegate.setTokenCounts(Some("summary-stale".into()), 111, 22, 6000);
+        // Tool-limit compaction constructs a fresh coordinator from the shared processing delegate.
+        let mut worker = MessageCoordinationDelegate::forBackgroundWork(
+            core.chatHistoryDelegate.clone_for_core(), core.messageProcessingDelegate.clone_for_core());
+        worker.tokenStatisticsDelegate.setTokenCounts(Some("summary-stale".into()), 111, 22, 800);
         let summary = core.chatInputMenuSummary(Some("summary-stale".into())).await.unwrap();
-        assert_eq!(summary.currentWindowSize, 6000);
+        assert_eq!(summary.currentWindowSize, 800);
 
         // A row stuck at zero after failed completion estimates still shows the live estimate.
         core.getMessageCoordinationDelegate().unwrap().tokenStatisticsDelegate.setTokenCounts(

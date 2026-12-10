@@ -16,6 +16,7 @@ use crate::data::preferences::ApiPreferences::ApiPreferences;
 use crate::data::preferences::FunctionalConfigManager::FunctionalConfigManager;
 use crate::data::preferences::ModelConfigManager::ModelConfigManager;
 use crate::services::core::ChatHistoryDelegate::ChatHistoryDelegate;
+use crate::services::core::TokenStatisticsDelegate::TokenStatisticsDelegate;
 use crate::services::core::MessageCoordinationDelegate::{MessageCoordinationDelegate, SummaryContinuationRequest};
 use crate::services::RuntimeHostInteractionService::{
     publishOwnerAppNotificationScoped, RuntimeHostInteractionAppNotificationPayload,
@@ -701,6 +702,7 @@ impl ChatSummaryTasks {
 }
 /// Manages message send state, streaming persistence, cancellation, and UI flows.
 pub struct MessageProcessingDelegate {
+    pub(crate) tokenStatisticsDelegate: TokenStatisticsDelegate,
     pub functionalConfigManager: FunctionalConfigManager,
     pub modelConfigManager: ModelConfigManager,
     pub filesystem: Option<VisualFileSystem>,
@@ -754,6 +756,7 @@ impl MessageProcessingDelegate {
         Self {
             functionalConfigManager,
             modelConfigManager,
+            tokenStatisticsDelegate: TokenStatisticsDelegate::default(),
             filesystem: None,
             executionStateByChatIdFlow: mutableStateFlow(HashMap::new()),
             scrollToBottomEvent: Vec::new(),
@@ -783,6 +786,7 @@ impl MessageProcessingDelegate {
         Self {
             functionalConfigManager: self.functionalConfigManager.clone(),
             modelConfigManager: self.modelConfigManager.clone(),
+            tokenStatisticsDelegate: self.tokenStatisticsDelegate.clone(),
             filesystem: self.filesystem.clone(),
             executionStateByChatIdFlow: self.executionStateByChatIdFlow.clone(),
             scrollToBottomEvent: self.scrollToBottomEvent.clone(),

@@ -232,20 +232,13 @@ impl TokenStatisticsDelegate {
             .insert(key.clone(), inputTokens);
         self.cumulativeOutputTokensByChatKey
             .insert(key.clone(), outputTokens);
-        self.windowCache().insert(key.clone(), windowSize);
-        if let Some(breakdown) = breakdown {
-            self.breakdownCache().insert(key.clone(), breakdown);
-        } else {
-            self.breakdownCache().remove(&key);
-        }
+        self.handleRequestWindowBreakdown(key.clone(), breakdown);
+        self.handleRequestWindowEstimate(key.clone(), Some(windowSize));
         if self.isActiveKey(&key) {
             self.cumulativeInputTokens = inputTokens;
             self.cumulativeOutputTokens = outputTokens;
-            self.currentWindowSize = windowSize;
             self.cumulativeInputTokensFlow.set_value(inputTokens);
             self.cumulativeOutputTokensFlow.set_value(outputTokens);
-            self.currentWindowSizeFlow.set_value(windowSize);
-            self.lastCurrentWindowSize = windowSize;
         }
     }
 
