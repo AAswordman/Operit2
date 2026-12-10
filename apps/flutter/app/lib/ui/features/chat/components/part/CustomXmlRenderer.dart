@@ -70,10 +70,13 @@ class SemanticMessagePart extends StatelessWidget {
           .replaceAll('>', '&gt;');
       return ' ${entry.key}="$value"';
     }).join();
+    final isClosed =
+        part.kind != core_proxy.MessagePartKind.thinking || !isStreaming;
     return CustomXmlRenderer(
-      xmlContent: '<$tag$attributes>${part.content}</$tag>',
+      xmlContent:
+          '<$tag$attributes>${part.content}${isClosed ? '</$tag>' : ''}',
       xmlAttributes: part.attributes,
-      xmlIsClosed: true,
+      xmlIsClosed: isClosed,
       xmlMarkdownEventStream: markdownEventStream,
       isStreaming: isStreaming,
       textColor: textColor,
@@ -202,7 +205,7 @@ class CustomXmlRenderer extends StatelessWidget {
         return _ThinkPanel(
           text: parsed.body,
           textColor: textColor,
-          isStreaming: xmlStream != null && !isClosed,
+          isStreaming: isStreaming && !isClosed,
           liveSource: liveXmlSource,
           onBodyActive: onThinkingBodyActive,
           markdownEventStream: xmlMarkdownEventStream,

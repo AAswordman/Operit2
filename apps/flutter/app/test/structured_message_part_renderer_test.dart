@@ -19,6 +19,81 @@ import 'package:operit2/ui/features/chat/components/part/ToolDisplayComponents.d
 
 /// Verifies semantic message parts keep the established XML render behavior.
 void main() {
+  testWidgets(
+    'streaming semantic thinking keeps its collapsed preview at the tail',
+    (tester) async {
+      final source = StreamController<MarkdownStreamEvent>();
+      addTearDown(source.close);
+      await tester.pumpWidget(
+        _messagePartApp(
+          const [],
+          contentStream: source.stream,
+          nodeGrouper: const NoopMarkdownNodeGrouper(),
+          locale: const Locale('en'),
+        ),
+      );
+      await tester.pump();
+      source.add(
+        _semanticEvent('text_delta', {
+          'partId': 'thinking',
+          'kind': 'thinking',
+          'text': 'planning more work ' * 100,
+        }),
+      );
+      await tester.pump();
+      await tester.pump(markdownStreamRenderInterval);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      final controller = tester
+          .widget<SingleChildScrollView>(find.byType(SingleChildScrollView))
+          .controller!;
+      expect(controller.position.maxScrollExtent, greaterThan(0));
+      expect(
+        controller.offset,
+        closeTo(controller.position.maxScrollExtent, 0.01),
+      );
+      final thinking = tester.widget<CustomXmlRenderer>(
+        find.byType(CustomXmlRenderer),
+      );
+      expect(thinking.isStreaming, isTrue);
+      expect(thinking.xmlIsClosed, isFalse);
+      expect(find.byType(StreamingCursor), findsOneWidget);
+
+      source.add(
+        _semanticEvent('text_delta', {
+          'partId': 'thinking',
+          'kind': 'thinking',
+          'text': ' latest thoughts',
+        }),
+      );
+      await tester.pump();
+      await tester.pump(markdownStreamRenderInterval);
+      final start = controller.offset;
+      final end = controller.position.maxScrollExtent;
+      expect(start, lessThan(end));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 64));
+      expect(controller.offset, greaterThan(start));
+      await tester.pump(const Duration(milliseconds: 160));
+      expect(controller.offset, closeTo(end, 0.01));
+      expect(find.textContaining('latest thoughts'), findsOneWidget);
+
+      source.add(_markdownEvent('completed'));
+      await tester.pump();
+      await tester.pump(markdownStreamRenderInterval);
+      expect(
+        tester
+            .widget<CustomXmlRenderer>(find.byType(CustomXmlRenderer))
+            .xmlIsClosed,
+        isTrue,
+      );
+      expect(find.byType(StreamingCursor), findsNothing);
+      expect(find.textContaining('latest thoughts'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   testWidgets('persisted thinking and status retain XML extension dispatch', (
     tester,
   ) async {
