@@ -938,7 +938,11 @@ impl ChatHistoryManager {
         let variantIndex = messageToPersist.selectedVariantIndex;
         self.bindMessageFileContext(chatId, &mut messageToPersist)?;
         let updatedAt = currentTimeMillis();
-        let persisted = self.syncStore.mutateMessageIf(chatId, timestamp, |transaction| {
+        let persisted = self.syncStore.mutateMessage(chatId, timestamp, |transaction| {
+            let existing = transaction.queryOne(
+                "SELECT * FROM messages WHERE chatId = ?1 AND timestamp = ?2",
+                sqliteParams![chatId, timestamp],
+            )?.as_ref().map(mapMessageEntity).transpose()?;
             if let Some(expected) = expectedHistory {
                 let snapshot = MessageDao::getSnapshotInTransaction(
                     transaction, chatId, RUNTIME_CHAT_MESSAGES_SQL, sqliteParams![chatId],
@@ -948,17 +952,10 @@ impl ChatHistoryManager {
                     .into_iter()
                     .filter(|message| message.displayMode != operit_model::ChatMessageDisplayMode::ChatMessageDisplayMode::HIDDEN_PLACEHOLDER)
                     .collect::<Vec<_>>();
-                if !summarySnapshotStillCurrent(expected, &current) {
-                    return Ok(None);
-                }
-                if transaction.queryOne("SELECT 1 FROM messages WHERE chatId = ?1 AND timestamp = ?2", sqliteParams![chatId, timestamp])?.is_some() {
+                if !summarySnapshotStillCurrent(expected, &current) || existing.is_some() {
                     return Ok(None);
                 }
             }
-            let existing = transaction.queryOne(
-                "SELECT * FROM messages WHERE chatId = ?1 AND timestamp = ?2",
-                sqliteParams![chatId, timestamp],
-            )?.as_ref().map(mapMessageEntity).transpose()?;
             if variantIndex > 0 {
                 transaction.queryOne(
                     "SELECT variantId FROM message_variants WHERE chatId = ?1 AND messageTimestamp = ?2 AND variantIndex = ?3",
@@ -1083,30 +1080,8 @@ impl ChatHistoryManager {
         Ok(Some(message))
     }
 
-    /// Inserts a summary only when its complete source prefix still matches within the write transaction.
-    pub fn addSummaryMessageIfHistoryUnchanged(
-        &self,
-        chatId: String,
-        message: ChatMessage,
-        beforeTimestamp: Option<i64>,
-        afterTimestamp: Option<i64>,
-        expectedHistory: &[ChatMessage],
-    ) -> ChatHistoryManagerResult<Option<ChatMessage>> {
-        self.addSummaryMessageBetweenSliceNeighborsImpl(chatId, message, beforeTimestamp, afterTimestamp, Some(expectedHistory))
-    }
-
-    /// Inserts a summary message between two neighboring slice anchors.
+    /// Inserts a summary between slice anchors, validating any source snapshot in the write transaction.
     pub fn addSummaryMessageBetweenSliceNeighbors(
-        &self,
-        chatId: String,
-        message: ChatMessage,
-        beforeTimestamp: Option<i64>,
-        afterTimestamp: Option<i64>,
-    ) -> ChatHistoryManagerResult<Option<ChatMessage>> {
-        self.addSummaryMessageBetweenSliceNeighborsImpl(chatId, message, beforeTimestamp, afterTimestamp, None)
-    }
-
-    fn addSummaryMessageBetweenSliceNeighborsImpl(
         &self,
         chatId: String,
         message: ChatMessage,
@@ -1345,8 +1320,8 @@ impl ChatHistoryManager {
                 sqliteParams![chatId, messageTimestamp, nextVariantIndex],
             )?;
             transaction.execute("UPDATE chats SET updatedAt = ?2 WHERE id = ?1", sqliteParams![chatId, updatedAt])?;
-            Ok(nextVariantIndex)
-        })?)
+            Ok(Some(nextVariantIndex))
+        })?.ok_or_else(|| ChatHistoryManagerError::IllegalState("Variant insertion was skipped".into()))?)
     }
 
     /// Selects the active variant for one message.
@@ -1375,7 +1350,7 @@ impl ChatHistoryManager {
             if changed != 1 {
                 return Err(SqliteStoreError::Message(format!("Message {chatId}:{messageTimestamp} does not exist")));
             }
-            Ok(())
+            Ok(Some(()))
         })?;
         Ok(())
     }

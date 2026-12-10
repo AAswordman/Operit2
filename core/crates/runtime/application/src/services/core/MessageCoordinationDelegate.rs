@@ -60,15 +60,6 @@ struct ConversationSummaryRequest {
     trigger: Option<SummaryTriggerContext>,
 }
 
-/// Uses the original snapshot while it remains a prefix, otherwise uses current history.
-fn summaryHistoryForExecution(snapshot: Vec<ChatMessage>, current: Vec<ChatMessage>) -> Vec<ChatMessage> {
-    if summarySnapshotStillCurrent(&snapshot, &current) {
-        snapshot
-    } else {
-        current
-    }
-}
-
 /// Separates optional history scheduling from the token guard needed during every persisted tool loop.
 struct SummarySendPolicy {
     tokenUsageThreshold: f64,
@@ -1128,7 +1119,7 @@ impl MessageCoordinationDelegate {
     ) -> Result<(), String> {
         if let Some(trigger) = request.trigger.as_mut() {
             let current = self.chatHistoryDelegate.getRuntimeChatHistory(request.chatId.clone());
-            messages = summaryHistoryForExecution(messages, current);
+            if !summarySnapshotStillCurrent(&messages, &current) { messages = current; }
             let (window, _) = Self::calculateStableWindowForHistoryFromDelegates(
                 &self.chatHistoryDelegate,
                 enhancedAiService,
@@ -1151,9 +1142,8 @@ impl MessageCoordinationDelegate {
             }
             trigger.current_tokens = window;
         }
-        let insertPosition = self
-            .chatHistoryDelegate
-            .findProperSummaryPosition(messages.clone());
+        let insertPosition = messages.iter().rposition(|message| message.sender == "ai")
+            .map_or(0, |index| index + 1);
         let beforeTimestamp = insertPosition
             .checked_sub(1)
             .and_then(|index| messages.get(index))
@@ -1177,22 +1167,13 @@ impl MessageCoordinationDelegate {
                 .await
                 .map_err(|error| error.to_string())?
                 .ok_or_else(|| "No valid conversation summary was generated".to_string())?;
-        let current = self.chatHistoryDelegate.getRuntimeChatHistory(request.chatId.clone());
-        if !summarySnapshotStillCurrent(&summaryInput, &current) {
-            AppLogger::v_with_level(
-                "MessageCoordinationDelegate",
-                &format!("chat.summary.discarded_stale chatId={}", request.chatId),
-                operit_util::AppLogger::VERBOSE_LEVEL_2,
-            );
-            return Ok(());
-        }
-        if self.chatHistoryDelegate.addSummaryMessageIfHistoryUnchanged(
+        if self.chatHistoryDelegate.addSummaryMessage(
             summary,
             beforeTimestamp,
             afterTimestamp,
             request.chatId.clone(),
-            &summaryInput,
-        ).is_none() {
+            Some(&summaryInput),
+        )?.is_none() {
             return Ok(());
         }
         self.refreshStableContextWindow(
@@ -1256,18 +1237,6 @@ impl MessageCoordinationDelegate {
             Err(error) => Err(error),
         };
         result.is_ok()
-    }
-
-    /// Starts a user-requested summary and waits for its host-owned task to finish.
-    pub async fn manuallySummarizeConversation(
-        &mut self,
-        enhancedAiService: &mut EnhancedAIService,
-    ) {
-        let Some(chatId) = self.chatHistoryDelegate.currentChatIdFlow.value() else {
-            return;
-        };
-        self.manuallySummarizeConversationForChat(enhancedAiService, chatId)
-            .await;
     }
 
     /// Compacts a persisted tool round and resumes the same committed user turn after compaction.
@@ -1448,6 +1417,10 @@ mod summary_send_policy_tests {
 }
 
 #[cfg(test)]
+#[path = "SummaryLifecycleTests.rs"]
+mod summary_lifecycle_tests;
+
+#[cfg(test)]
 mod automatic_summary_tests {
     use super::*;
 
@@ -1507,31 +1480,12 @@ mod automatic_summary_tests {
         let user = ChatMessage::new_with_markdown_timestamp("user".into(), "question".into(), 3);
         let snapshot = vec![old.clone(), user.clone()];
         let replaced = vec![next, user.clone()];
-        assert_eq!(summaryHistoryForExecution(snapshot.clone(), replaced.clone()), replaced);
+        assert!(!summarySnapshotStillCurrent(&snapshot, &replaced));
         let edited = ChatMessage::new_with_markdown_timestamp("user".into(), "edited".into(), 3);
         let changed = vec![snapshot[0].clone(), edited];
-        assert_eq!(summaryHistoryForExecution(snapshot.clone(), changed.clone()), changed);
+        assert!(!summarySnapshotStillCurrent(&snapshot, &changed));
         let appended = vec![old, user.clone(), user];
-        assert_eq!(summaryHistoryForExecution(snapshot.clone(), appended), snapshot);
-    }
-
-    /// A generated summary remains valid across appends, but not edits or revision changes.
-    #[test]
-    fn automatic_summary_rechecks_its_source_history_before_persisting() {
-        let checkpoint = ChatMessage::new_with_markdown_timestamp("summary".into(), "checkpoint".into(), 1);
-        let answer = ChatMessage::new_with_markdown_timestamp("ai".into(), "answer".into(), 2);
-        let snapshot = vec![checkpoint, answer.clone()];
-        let appended = vec![snapshot[0].clone(), answer.clone(), ChatMessage::new_with_markdown_timestamp(
-            "user".into(), "next question".into(), 3,
-        )];
         assert!(summarySnapshotStillCurrent(&snapshot, &appended));
-
-        let edited = ChatMessage::new_with_markdown_timestamp("ai".into(), "edited answer".into(), 2);
-        assert!(!summarySnapshotStillCurrent(&snapshot, &[snapshot[0].clone(), edited]));
-
-        let mut anotherRevision = answer;
-        anotherRevision.selectedVariantIndex = 1;
-        assert!(!summarySnapshotStillCurrent(&snapshot, &[snapshot[0].clone(), anotherRevision]));
-        assert!(!summarySnapshotStillCurrent(&snapshot, &[snapshot[0].clone()]));
     }
+
 }

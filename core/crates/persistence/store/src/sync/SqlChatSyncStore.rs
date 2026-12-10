@@ -243,7 +243,7 @@ impl SqlChatSyncStore {
             &entityId,
             "upsert",
             SyncOperationSemantics::EntityState,
-            |transaction| Ok(((), extension_transactions::payloadInTransaction(transaction, chatId, timestamp)?)),
+            |transaction| Ok(Some(((), extension_transactions::payloadInTransaction(transaction, chatId, timestamp)?))),
         )?;
         Ok(())
     }
@@ -762,30 +762,13 @@ impl SqlChatSyncStore {
     ) -> Result<SyncOperation, SqlChatSyncStoreError> {
         let (_, operation) =
             self.commitLocalOperation(entityType, entityId, operationName, semantics, |_| {
-                Ok(((), payload))
-            })?;
+                Ok(Some(((), payload)))
+            })?.ok_or_else(|| SqlChatSyncStoreError::Message("Sync operation was skipped".into()))?;
         Ok(operation)
     }
 
-    /// Commits an authoritative mutation and its sync payload in the same transaction.
+    /// Commits a mutation and its sync payload atomically, or skips both when the action returns None.
     fn commitLocalOperation<T, F>(
-        &self,
-        entityType: &str,
-        entityId: &str,
-        operationName: &str,
-        semantics: SyncOperationSemantics,
-        action: F,
-    ) -> Result<(T, SyncOperation), SqlChatSyncStoreError>
-    where
-        F: FnOnce(&mut SqliteTransaction<'_>) -> Result<(T, ChatSyncPayload), SqliteStoreError>,
-    {
-        self.commitLocalOperationIf(entityType, entityId, operationName, semantics, |tx| {
-            action(tx).map(Some)
-        })?.ok_or_else(|| SqlChatSyncStoreError::Message("Unconditional mutation was skipped".into()))
-    }
-
-    /// Commits an authoritative mutation and its sync payload in the same transaction.
-    fn commitLocalOperationIf<T, F>(
         &self,
         entityType: &str,
         entityId: &str,
@@ -824,37 +807,8 @@ impl SqlChatSyncStore {
         Ok(result)
     }
 
-    /// Saves a complete message revision and its sync snapshot before releasing the transaction.
-    pub(crate) fn mutateMessage<T, F>(
-        &self,
-        chatId: &str,
-        timestamp: i64,
-        action: F,
-    ) -> Result<T, SqlChatSyncStoreError>
-    where
-        F: FnOnce(&mut SqliteTransaction<'_>) -> Result<T, SqliteStoreError>,
-    {
-        let (result, _) = self.commitLocalOperation(
-            "message",
-            &format!("{chatId}:{timestamp}"),
-            "upsert",
-            SyncOperationSemantics::EntityState,
-            |transaction| {
-                let result = action(transaction)?;
-                let payload = extension_transactions::payloadInTransaction(
-                    transaction,
-                    chatId,
-                    Some(timestamp),
-                )?;
-                Ok((result, payload))
-            },
-        )?;
-        self.store.notifyInvalidated()?;
-        Ok(result)
-    }
-
     /// Skips both persistence and sync recording when the transaction-local guard rejects a write.
-    pub(crate) fn mutateMessageIf<T, F>(
+    pub(crate) fn mutateMessage<T, F>(
         &self,
         chatId: &str,
         timestamp: i64,
@@ -863,7 +817,7 @@ impl SqlChatSyncStore {
     where
         F: FnOnce(&mut SqliteTransaction<'_>) -> Result<Option<T>, SqliteStoreError>,
     {
-        let result = self.commitLocalOperationIf(
+        let result = self.commitLocalOperation(
             "message", &format!("{chatId}:{timestamp}"), "upsert",
             SyncOperationSemantics::EntityState,
             |transaction| {
@@ -903,14 +857,14 @@ impl SqlChatSyncStore {
                     .iter()
                     .map(crate::dao::ChatDao::mapChatEntity)
                     .collect::<Result<_, _>>()?;
-                Ok((
+                Ok(Some((
                     (),
                     ChatSyncPayload {
                         chatRows,
                         deletions,
                         ..ChatSyncPayload::default()
                     },
-                ))
+                )))
             },
         )?;
         self.store.notifyInvalidated()?;

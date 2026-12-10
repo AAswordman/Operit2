@@ -1752,13 +1752,16 @@ impl ChatServiceCore {
             }
         };
 
-        if self.chatHistoryDelegate.addSummaryMessage(
+        match self.chatHistoryDelegate.addSummaryMessage(
             summaryMessage,
             beforeTimestamp,
             afterTimestamp,
-            Some(currentChatId.clone()),
-        ).is_none() {
-            return self.summaryInsertionFailed(Some(currentChatId), "所选位置无法插入总结，请检查相邻位置是否已有总结".to_string());
+            currentChatId.clone(),
+            None,
+        ) {
+            Ok(Some(_)) => {},
+            Ok(None) => return self.summaryInsertionFailed(Some(currentChatId), "所选位置无法插入总结，请检查相邻位置是否已有总结".to_string()),
+            Err(error) => return self.summaryInsertionFailed(Some(currentChatId), error),
         }
         if let Some(delegate) = self.messageCoordinationDelegate.as_mut() {
             delegate.chatHistoryDelegate = self.chatHistoryDelegate.clone_for_core();
