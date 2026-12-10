@@ -19,7 +19,9 @@ import 'package:operit2/ui/features/settings/appearance/ThemeConfigurationContro
 import 'package:operit2/ui/features/settings/appearance/ThemeAppearancePreview.dart';
 import 'package:operit2/ui/features/settings/appearance/ChatAppearancePreview.dart';
 import 'package:operit2/ui/features/settings/appearance/AppearanceSettingsPanel.dart';
+import 'package:operit2/ui/features/settings/appearance/ThemeGalleryComponents.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
+import 'package:operit2/ui/common/components/OperitDialog.dart';
 import 'package:operit2/ui/common/markdown/StreamMarkdownRenderer.dart';
 import 'package:operit_ui/operit_ui.dart' show buildOperitThemeData;
 
@@ -57,7 +59,9 @@ void main() {
       initialSnapshot: snapshot,
       captureKey: boundary,
     );
-    final l10n = AppLocalizations.of(tester.element(find.byType(TabBar)))!;
+    final l10n = AppLocalizations.of(
+      tester.element(find.byKey(const ValueKey('appearance-editor-tabs'))),
+    )!;
     final custom = find.text(l10n.settingsAppearanceColorCustom).first;
     await tester.ensureVisible(custom);
     await tester.pumpAndSettle();
@@ -455,6 +459,7 @@ void main() {
             'readBase64',
             'list',
             'getPreferences',
+            'getToolPkgContainerRuntimes',
           }.contains(call.methodName),
         ),
         isEmpty,
@@ -626,7 +631,7 @@ void main() {
       final original = Map<String, Object?>.from(bridge.configs.first.snapshot);
       await tester.tap(find.byKey(const ValueKey('theme-menu:day')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Rename theme configuration'));
+      await tester.tap(find.byKey(const ValueKey('theme-rename:day')));
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextFormField), 'Renamed day');
       await tester.tap(find.text('Save'));
@@ -638,18 +643,9 @@ void main() {
       expect(bridge.configs.first.snapshot, original);
       await tester.tap(find.byKey(const ValueKey('theme-menu:day')));
       await tester.pumpAndSettle();
-      expect(
-        tester
-            .widget<PopupMenuItem<String>>(
-              find.ancestor(
-                of: find.text('Delete'),
-                matching: find.byType(PopupMenuItem<String>),
-              ),
-            )
-            .enabled,
-        isFalse,
-      );
-      await tester.tapAt(const Offset(10, 10));
+      expect(find.byKey(const ValueKey('theme-duplicate:day')), findsOneWidget);
+      expect(find.text('Delete'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('theme-menu:day')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('theme-menu:night')));
       await tester.pumpAndSettle();
@@ -739,10 +735,71 @@ void main() {
       expect(renderer.state!.renderNodes, isNotEmpty);
       expect(renderer.state!.streamParsingCompletedSuccessfully, isTrue);
       expect(bridge.active, 'day');
-      expect(bridge.calls, isEmpty);
-      await tester.tap(find.text('Close'));
+      expect(
+        bridge.calls.where(
+          (call) => !{'getToolPkgContainerRuntimes'}.contains(call.methodName),
+        ),
+        isEmpty,
+      );
+      expect(
+        find.byKey(const ValueKey('theme-preview-dialog-apply')),
+        findsOneWidget,
+      );
+      expect(find.byType(OperitDialogActionBar), findsNothing);
+      await tester.tap(find.byTooltip('Close'));
       await tester.pumpAndSettle();
+      expect(find.byType(Dialog), findsNothing);
       expect(bridge.active, 'day');
+    },
+  );
+
+  testWidgets(
+    'active theme preview opens showcase with top-right close button and temporary mode toggle',
+    (tester) async {
+      final bridge = _ThemeBridge();
+      final edited = <String>[];
+      await _mount(
+        tester,
+        bridge,
+        size: const Size(1000, 800),
+        onEdit: (name) async => edited.add(name),
+      );
+      await tester.tap(find.byKey(const ValueKey('theme-preview:day')));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(OperitDialogActionBar), findsNothing);
+      expect(
+        find.byKey(const ValueKey('theme-preview-dialog-edit')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('theme-preview-dialog-apply')),
+        findsNothing,
+      );
+      expect(find.byTooltip('Close'), findsOneWidget);
+
+      final darkSwitch = find.descendant(
+        of: find.byType(Dialog),
+        matching: find.text('Dark'),
+      );
+      await tester.tap(darkSwitch);
+      await tester.pumpAndSettle();
+      final previewContext = tester.element(
+        find.descendant(
+          of: find.byType(Dialog),
+          matching: find.byType(ChatAppearancePreview),
+        ),
+      );
+      expect(
+        OperitTheme.of(previewContext).themePreferenceSnapshot.themeMode,
+        ThemeMode.dark,
+      );
+      expect(bridge.configs.first.snapshot['themeMode'], 'light');
+
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+      expect(find.byType(Dialog), findsNothing);
+      expect(edited, isEmpty);
     },
   );
 
@@ -786,28 +843,45 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.byType(TabBar), findsNothing);
+      expect(
+        find.byKey(const ValueKey('appearance-editor-tabs')),
+        findsNothing,
+      );
       await tester.tap(find.byKey(const ValueKey('theme-edit:day')));
       await tester.pumpAndSettle();
       expect(bridge.calls.where((call) => call.methodName == 'apply'), isEmpty);
-      expect(find.byType(TabBar), findsOneWidget);
-      expect(find.widgetWithText(AppBar, 'Day'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('appearance-editor-tabs')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('appearance-editor-topbar')),
+          matching: find.text('Day'),
+        ),
+        findsOneWidget,
+      );
       final firstPreview = tester.state(
         find.byType(ChatAppearancePreview).first,
       );
-      final tabContext = tester.element(find.byType(TabBar));
-      final tabs = DefaultTabController.of(tabContext);
-      tabs.animateTo(1);
+      await tester.tap(
+        find.byKey(const ValueKey('appearance-editor-tab:background')),
+      );
       await tester.pumpAndSettle();
-      tabs.animateTo(0);
+      await tester.tap(
+        find.byKey(const ValueKey('appearance-editor-tab:theme')),
+      );
       await tester.pumpAndSettle();
       expect(
         tester.state(find.byType(ChatAppearancePreview).first),
         same(firstPreview),
       );
-      await tester.tap(find.byType(BackButton));
+      await tester.tap(find.byIcon(Icons.arrow_back));
       await tester.pumpAndSettle();
-      expect(find.byType(TabBar), findsNothing);
+      expect(
+        find.byKey(const ValueKey('appearance-editor-tabs')),
+        findsNothing,
+      );
       expect(find.byKey(const ValueKey('theme-card:day')), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
@@ -964,7 +1038,7 @@ void main() {
         find.byKey(const ValueKey('theme-thumbnail:day')),
       );
       final edit = tester.getRect(find.byKey(const ValueKey('theme-edit:day')));
-      expect(preview.right, lessThan(edit.left));
+      expect(preview.overlaps(edit), isFalse);
       expect(find.byType(RawImage), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
@@ -983,11 +1057,12 @@ void main() {
           'themeMode': 'dark',
         }),
       );
-      Set<ThemeMode> selected() => tester
-          .widget<SegmentedButton<ThemeMode>>(
-            find.byType(SegmentedButton<ThemeMode>),
-          )
-          .selected;
+      Set<ThemeMode> selected() => {
+        tester
+            .widget<ThemeActiveHeroStage>(find.byType(ThemeActiveHeroStage))
+            .snapshot
+            .themeMode,
+      };
       expect(selected(), {ThemeMode.light});
       await tester.tap(find.text('System').first);
       await tester.pumpAndSettle();
@@ -1017,6 +1092,36 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('non-media themes render Linear SVG workspace thumbnails', (
+    tester,
+  ) async {
+    final bridge = _ThemeBridge();
+    await _mount(tester, bridge, size: const Size(920, 600));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('theme-linear-svg-preview')),
+      findsNWidgets(bridge.configs.length),
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('installed plugin theme packs render in shelf with import actions', (
+    tester,
+  ) async {
+    final bridge = _ThemeBridge()..packages.add(_templatePackage());
+    await _mount(tester, bridge, size: const Size(920, 760));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('theme-plugin-template:dev.example.plugin:night')),
+      findsOneWidget,
+    );
+    expect(find.byKey(const ValueKey('theme-import-toolpkg')), findsOneWidget);
+    expect(find.byKey(const ValueKey('theme-open-market')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   if (const bool.fromEnvironment('THEME_DESIGN_CAPTURE')) {
     testWidgets('capture the actual monochrome theme editor', (tester) async {
@@ -1194,7 +1299,10 @@ void main() {
         debugPrint('Captured $name');
       }
 
-      expect(find.byType(TabBar), findsNothing);
+      expect(
+        find.byKey(const ValueKey('appearance-editor-tabs')),
+        findsNothing,
+      );
       await capture('01-theme-library');
       await tester.tap(find.byKey(const ValueKey('theme-config-create')));
       await tester.pumpAndSettle();
@@ -1208,11 +1316,17 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('theme-edit:day')));
       await tester.pumpAndSettle();
-      expect(find.byType(TabBar), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('appearance-editor-tabs')),
+        findsOneWidget,
+      );
       await capture('03-theme-editor');
-      await tester.tap(find.byType(BackButton));
+      await tester.tap(find.byIcon(Icons.arrow_back));
       await tester.pumpAndSettle();
-      expect(find.byType(TabBar), findsNothing);
+      expect(
+        find.byKey(const ValueKey('appearance-editor-tabs')),
+        findsNothing,
+      );
       tester.view.physicalSize = const Size(390, 844);
       await tester.binding.setSurfaceSize(const Size(390, 844));
       await tester.pumpAndSettle();
@@ -1220,7 +1334,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('theme-edit:day')));
       await tester.pumpAndSettle();
       await capture('05-theme-editor-mobile');
-      await tester.tap(find.byType(BackButton));
+      await tester.tap(find.byIcon(Icons.arrow_back));
       await tester.pumpAndSettle();
       tester.view.physicalSize = const Size(1100, 500);
       await tester.binding.setSurfaceSize(const Size(1100, 500));
@@ -1345,7 +1459,10 @@ Future<void> _pumpEditor(
   await tester.pumpAndSettle();
   await tester.tap(find.byKey(const ValueKey('theme-edit:day')));
   await tester.pumpAndSettle();
-  expect(find.byType(TabBar), findsOneWidget);
+  expect(
+    find.byKey(const ValueKey('appearance-editor-tabs')),
+    findsOneWidget,
+  );
 }
 
 /// Locates one category's settings list by its persistent storage identity.

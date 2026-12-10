@@ -1,12 +1,10 @@
 // ignore_for_file: file_names
 
-import 'package:flutter/material.dart';
-import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
-import '../../../theme/OperitThemeAssets.dart';
+import 'dart:async';
 
-import 'ThemeAppearancePreview.dart';
-import 'ThemeCreationDialog.dart';
-import '../components/SettingsControlStyles.dart';
+import 'package:file_selector/file_selector.dart';
+import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show PreparedThemeVisual;
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
@@ -14,7 +12,15 @@ import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core;
 import '../../../../data/preferences/UserPreferencesManager.dart';
 import '../../../../l10n/generated/app_localizations.dart';
 import '../../../common/components/OperitDialog.dart';
+import '../../../main/navigation/AppNavigationModels.dart';
+import '../../../main/navigation/ToolPkgCatalogChangeBus.dart';
+import '../../../main/screens/OperitScreens.dart';
+import '../../../main/screens/ScreenRouteRegistry.dart';
+import '../../../theme/OperitThemeAssets.dart';
 import '../../../theme/ThemeTemplateService.dart';
+import 'ThemeCreationDialog.dart';
+import 'ThemeGalleryComponents.dart';
+import 'ThemeLivePreviewDialog.dart';
 
 class ThemeConfigurationControl extends StatefulWidget {
   /// Creates the visual theme library using the synchronized appearance owner.
@@ -39,7 +45,13 @@ class _ThemeConfigurationControlState extends State<ThemeConfigurationControl> {
   late GeneratedApplicationThemeConfigManagerCoreProxy _manager;
   late UserPreferencesManager _preferences;
   late ThemeAssetStore _assets;
+  late ThemeTemplateService _templateService;
   late Stream<core.ThemeConfigState> _catalog;
+  StreamSubscription<void>? _catalogSubscription;
+  List<ThemeTemplateSource> _templates = const <ThemeTemplateSource>[];
+  final Map<String, ThemeTemplateThumbnail> _templateThumbnails =
+      <String, ThemeTemplateThumbnail>{};
+  int _templateLoadRevision = 0;
   bool _busy = false;
   String? _error;
 
@@ -57,21 +69,78 @@ class _ThemeConfigurationControlState extends State<ThemeConfigurationControl> {
     if (oldWidget.clients != widget.clients) _connect();
   }
 
-  /// Opens the existing theme manager and the same ordinary preference reader.
+  @override
+  void dispose() {
+    _catalogSubscription?.cancel();
+    super.dispose();
+  }
+
+  /// Opens the existing theme manager and observes installed ToolPkg templates.
   void _connect() {
+    _catalogSubscription?.cancel();
     _manager = widget.clients.application.themeConfigManager();
     _preferences = UserPreferencesManager(clients: widget.clients);
     _assets = ThemeAssetStore(
       runtimeStorage: widget.clients.repositoryRuntimeStorageRepository,
     );
+    _templateService = ThemeTemplateService(widget.clients);
     _catalog = _manager.watch();
     _error = null;
+    _catalogSubscription = ToolPkgCatalogChangeBus.listen(
+      () => unawaited(_refreshTemplates()),
+    );
+    unawaited(_refreshTemplates());
   }
 
-  /// Displays committed named themes and reports unavailable or failed operations.
+  Future<void> _refreshTemplates() async {
+    final revision = ++_templateLoadRevision;
+    try {
+      final templates = await _templateService.listTemplates();
+      if (!mounted || revision != _templateLoadRevision) return;
+      final activeKeys = <String>{
+        for (final t in templates) '${t.packageName}:${t.templateId}',
+      };
+      setState(() {
+        _templates = templates;
+        _templateThumbnails.removeWhere((key, _) => !activeKeys.contains(key));
+      });
+      for (final template in templates) {
+        final key = '${template.packageName}:${template.templateId}';
+        if (_templateThumbnails.containsKey(key)) continue;
+        unawaited(_loadTemplateThumbnail(template, key, revision));
+      }
+    } catch (error) {
+      if (mounted && revision == _templateLoadRevision) {
+        setState(() {
+          _error = AppLocalizations.of(
+            context,
+          )!.settingsAppearanceThemeConfigFailed('$error');
+        });
+      }
+    }
+  }
+
+  Future<void> _loadTemplateThumbnail(
+    ThemeTemplateSource template,
+    String key,
+    int revision,
+  ) async {
+    try {
+      final thumbnail = await _templateService.loadThumbnail(template);
+      if (!mounted || revision != _templateLoadRevision) return;
+      setState(() {
+        _templateThumbnails[key] = thumbnail;
+      });
+    } catch (_) {
+      // Leave uncached thumbnails with the icon placeholder if receipt loading fails.
+    }
+  }
+
+  /// Displays the active hero stage, saved poster gallery, and plugin theme shelf.
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
+    final isEnglish = Localizations.localeOf(context).languageCode == 'en';
     return StreamBuilder<core.ThemeConfigState>(
       stream: _catalog,
       builder: (context, snapshot) {
@@ -91,131 +160,183 @@ class _ThemeConfigurationControlState extends State<ThemeConfigurationControl> {
           );
         }
         final theme = Theme.of(context);
+        final scheme = theme.colorScheme;
         final activeConfig = state.configs
             .where((config) => config.id == state.activeThemeConfigId)
             .firstOrNull;
         final activeSnapshot = activeConfig == null
             ? null
             : ThemePreferenceSnapshot.fromJson(activeConfig.snapshot);
+        final otherConfigs = [
+          for (final config in state.configs)
+            if (config.id != state.activeThemeConfigId) config,
+        ];
+
         return CustomScrollView(
           key: const PageStorageKey('theme-library-scroll'),
           slivers: [
             SliverPadding(
-              padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
-              sliver: SliverToBoxAdapter(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    LayoutBuilder(
-                      builder: (context, constraints) {
-                        final createButton = FilledButton.icon(
-                          key: const ValueKey('theme-config-create'),
-                          onPressed: _busy ? null : _create,
-                          icon: const Icon(Icons.add, size: 18),
-                          label: Text(l10n.settingsAppearanceThemeNew),
-                        );
-                        if (activeSnapshot == null) {
-                          return Align(
-                            alignment: AlignmentDirectional.centerEnd,
-                            child: createButton,
-                          );
-                        }
-                        final modeControls = _ThemeModeQuickControls(
-                          value: activeSnapshot.themeMode,
-                          onChanged: (mode) {
-                            if (!_busy && mode != activeSnapshot.themeMode) {
-                              _run(() async {
-                                await _manager.patchAppearance(
-                                  initialSnapshot: activeSnapshot.toJson(),
-                                  values: {'theme_mode': mode.name},
-                                  removeKeys: const [],
-                                );
-                                await widget.onAppearanceChanged?.call();
-                              });
-                            }
-                          },
-                        );
-                        if (constraints.maxWidth >= 640 &&
-                            MediaQuery.textScalerOf(context).scale(14) <= 20) {
-                          return Row(
-                            children: [
-                              Expanded(
-                                child: Align(
-                                  alignment: AlignmentDirectional.centerStart,
-                                  child: modeControls,
-                                ),
-                              ),
-                              const SizedBox(width: 16),
-                              createButton,
-                            ],
-                          );
-                        }
-                        return Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            modeControls,
-                            const SizedBox(height: 12),
-                            Align(
-                              alignment: AlignmentDirectional.centerEnd,
-                              child: createButton,
-                            ),
-                          ],
-                        );
-                      },
-                    ),
-                    const SizedBox(height: 16),
-                    Text(
-                      l10n.settingsAppearanceThemeConfigEditingHint,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                    if (_busy) ...[
-                      const SizedBox(height: 12),
-                      const LinearProgressIndicator(),
-                    ],
-                    if (_error != null) ...[
-                      const SizedBox(height: 12),
-                      Text(
-                        _error!,
-                        style: TextStyle(color: theme.colorScheme.error),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+              padding: const EdgeInsets.fromLTRB(20, 20, 20, 28),
               sliver: SliverList(
-                delegate: SliverChildBuilderDelegate((context, index) {
-                  final config = state.configs[index];
-                  final active = config.id == state.activeThemeConfigId;
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
-                    child: _ThemeCard(
-                      key: ValueKey('theme-card:${config.id}'),
-                      config: config,
+                delegate: SliverChildListDelegate([
+                  if (activeConfig != null && activeSnapshot != null) ...[
+                    ThemeActiveHeroStage(
+                      key: ValueKey('theme-card:${activeConfig.id}'),
+                      config: activeConfig,
+                      snapshot: activeSnapshot,
                       assets: _assets,
-                      active: active,
                       busy: _busy,
-                      onApply: () => _run(() async {
-                        await _manager.apply(id: config.id);
-                      }),
-                      onEdit: () => _edit(config, active: active),
-                      onPreview: () => _preview(config),
-                      onRename: () => _rename(config),
+                      onModeChanged: (mode) {
+                        if (!_busy && mode != activeSnapshot.themeMode) {
+                          _run(() async {
+                            await _manager.patchAppearance(
+                              initialSnapshot: activeSnapshot.toJson(),
+                              values: {'theme_mode': mode.name},
+                              removeKeys: const [],
+                            );
+                            await widget.onAppearanceChanged?.call();
+                          });
+                        }
+                      },
+                      onEdit: () => _edit(activeConfig, active: true),
+                      onPreview: () => _preview(activeConfig, isActive: true),
+                      onRename: () => _rename(activeConfig),
                       onDuplicate: () =>
-                          _create(initialSource: 'config:${config.id}'),
-                      onDelete: active ? null : () => _delete(config),
+                          _create(initialSource: 'config:${activeConfig.id}'),
                     ),
-                  );
-                }, childCount: state.configs.length),
+                    const SizedBox(height: 24),
+                  ],
+                  if (_busy) ...[
+                    const LinearProgressIndicator(),
+                    const SizedBox(height: 16),
+                  ],
+                  if (_error != null) ...[
+                    Text(_error!, style: TextStyle(color: scheme.error)),
+                    const SizedBox(height: 16),
+                  ],
+                  _buildGallerySection(
+                    context: context,
+                    l10n: l10n,
+                    isEnglish: isEnglish,
+                    totalCount: state.configs.length,
+                    otherConfigs: otherConfigs,
+                  ),
+                  const SizedBox(height: 26),
+                  ThemePluginShelfSection(
+                    templates: _templates,
+                    thumbnails: _templateThumbnails,
+                    busy: _busy,
+                    onImportToolPkg: _importToolPkg,
+                    onOpenMarket: _openMarket,
+                    onOpenStudio: () => unawaited(openWebThemeStudio(context)),
+                    onApplyTemplate: _applyTemplate,
+                    onPreviewTemplate: _previewTemplate,
+                  ),
+                ]),
               ),
             ),
           ],
         );
       },
+    );
+  }
+
+  Widget _buildGallerySection({
+    required BuildContext context,
+    required AppLocalizations l10n,
+    required bool isEnglish,
+    required int totalCount,
+    required List<core.CoreDataPreferencesThemeConfigManagerThemeConfig>
+    otherConfigs,
+  }) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Text(
+              l10n.settingsAppearanceThemeLibrary,
+              style: theme.textTheme.titleSmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerHighest.withValues(alpha: 0.65),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Text(
+                '$totalCount',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final width = constraints.maxWidth;
+            final columns = width >= 780
+                ? 3
+                : width >= 440
+                ? 2
+                : 1;
+            const spacing = 12.0;
+            final cardWidth = (width - spacing * (columns - 1)) / columns;
+            final createMinHeight = columns == 1
+                ? 112.0
+                : (cardWidth * 10 / 16) + 58;
+            return Wrap(
+              spacing: spacing,
+              runSpacing: spacing,
+              children: [
+                for (final config in otherConfigs)
+                  SizedBox(
+                    width: cardWidth,
+                    child: ThemeGalleryPosterCard(
+                      key: ValueKey('theme-card:${config.id}'),
+                      config: config,
+                      assets: _assets,
+                      busy: _busy,
+                      onApply: () => _run(() async {
+                        await _manager.apply(id: config.id);
+                      }),
+                      onEdit: () => _edit(config, active: false),
+                      onPreview: () => _preview(config, isActive: false),
+                      onRename: () => _rename(config),
+                      onDuplicate: () =>
+                          _create(initialSource: 'config:${config.id}'),
+                      onDelete: () => _delete(config),
+                    ),
+                  ),
+                SizedBox(
+                  width: cardWidth,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(minHeight: createMinHeight),
+                    child: ThemeCreateCanvasCard(
+                      key: const ValueKey('theme-config-create'),
+                      title: l10n.settingsAppearanceThemeNew,
+                      subtitle: isEnglish
+                          ? 'From defaults, current, or plugin packs'
+                          : '从默认、当前或插件模板衍生',
+                      busy: _busy,
+                      onTap: _create,
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      ],
     );
   }
 
@@ -258,34 +379,17 @@ class _ThemeConfigurationControlState extends State<ThemeConfigurationControl> {
   }
 
   Future<void> _preview(
-    core.CoreDataPreferencesThemeConfigManagerThemeConfig config,
-  ) async {
-    final accepted = await showDialog<bool>(
-      context: context,
-      builder: (context) => OperitDialogScaffold(
-        title: config.name,
-        maxWidth: 580,
-        maxHeight: 700,
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text(AppLocalizations.of(context)!.close),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(
-              AppLocalizations.of(context)!.settingsAppearanceThemeApply,
-            ),
-          ),
-        ],
-        child: ThemeAppearancePreview(
-          snapshot: ThemePreferenceSnapshot.fromJson(config.snapshot),
-          thumbnail: false,
-          assets: _assets,
-        ),
-      ),
+    core.CoreDataPreferencesThemeConfigManagerThemeConfig config, {
+    required bool isActive,
+  }) async {
+    final applied = await ThemeLivePreviewDialog.show(
+      context,
+      title: config.name,
+      snapshot: ThemePreferenceSnapshot.fromJson(config.snapshot),
+      assets: _assets,
+      isActive: isActive,
     );
-    if (accepted == true && mounted) {
+    if (applied == true && !isActive && mounted) {
       await _run(() async {
         await _manager.apply(id: config.id);
       });
@@ -393,6 +497,80 @@ class _ThemeConfigurationControlState extends State<ThemeConfigurationControl> {
     });
   }
 
+  Future<void> _importToolPkg() async {
+    final file = await openFile(
+      acceptedTypeGroups: const <XTypeGroup>[
+        XTypeGroup(label: 'ToolPkg', extensions: <String>['toolpkg']),
+      ],
+    );
+    if (!mounted || file == null) return;
+    await _run(() async {
+      final result = await widget.clients.application
+          .packageManager()
+          .addPackageFileFromExternalStorageResult(filePath: file.path);
+      if (!result.packageFormat.contains('toolpkg')) {
+        throw StateError('Selected file is not a ToolPkg: ${file.path}');
+      }
+      ToolPkgCatalogChangeBus.notifyCatalogChanged(reloadPluginCode: false);
+      await _refreshTemplates();
+    });
+  }
+
+  void _openMarket() {
+    final entry = ScreenRouteRegistry.toEntry(
+      screen: const MarketScreenRoute(),
+    );
+    AppRouterGateway.navigate(
+      routeId: entry.routeId,
+      args: entry.args,
+      source: entry.source,
+    );
+  }
+
+  Future<void> _applyTemplate(ThemeTemplateSource template) async {
+    final name = template.templateName.isNotEmpty
+        ? template.templateName
+        : template.label;
+    await _run(() async {
+      final snapshot = await _templateService.createSnapshot(template);
+      final config = await _manager.create(
+        name: name,
+        snapshot: snapshot.toJson(),
+      );
+      await _manager.apply(id: config.id);
+    });
+  }
+
+  Future<void> _previewTemplate(ThemeTemplateSource template) async {
+    PreparedThemeVisual? visual;
+    await _run(() async {
+      visual = await _templateService.preparePreview(template);
+    });
+    final prepared = visual;
+    if (!mounted || prepared == null) {
+      prepared?.dispose();
+      return;
+    }
+    final title = template.templateName.isNotEmpty
+        ? template.templateName
+        : template.label;
+    final isEnglish = Localizations.localeOf(context).languageCode == 'en';
+    final applied = await ThemeLivePreviewDialog.show(
+      context,
+      title: title,
+      snapshot: prepared.snapshot(
+        UserPreferencesManager.defaultThemePreferenceSnapshot,
+      ),
+      visual: prepared,
+      assets: _assets,
+      applyLabel: isEnglish ? 'Create & Use' : '创建并启用',
+    );
+    prepared.dispose();
+    if (applied == true && mounted) {
+      await _applyTemplate(template);
+    }
+  }
+
   /// Requires an explicit nonblank name before creating or renaming a saved theme.
   Future<String?> _readName(
     String title,
@@ -439,264 +617,6 @@ class _ThemeConfigurationControlState extends State<ThemeConfigurationControl> {
           ),
         ),
       ),
-    );
-  }
-}
-
-/// Keeps selection and editing visible; occasional actions live in one menu.
-class _ThemeCard extends StatelessWidget {
-  const _ThemeCard({
-    super.key,
-    required this.config,
-    required this.assets,
-    required this.active,
-    required this.busy,
-    required this.onApply,
-    required this.onEdit,
-    required this.onPreview,
-    required this.onRename,
-    required this.onDuplicate,
-    required this.onDelete,
-  });
-
-  final core.CoreDataPreferencesThemeConfigManagerThemeConfig config;
-  final ThemeAssetStore assets;
-  final bool active;
-  final bool busy;
-  final VoidCallback onApply;
-  final VoidCallback onEdit;
-  final VoidCallback onPreview;
-  final VoidCallback onRename;
-  final VoidCallback onDuplicate;
-  final VoidCallback? onDelete;
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final snapshot = ThemePreferenceSnapshot.fromJson(config.snapshot);
-    final mode = switch (snapshot.themeMode) {
-      ThemeMode.light => l10n.settingsAppearanceThemeLight,
-      ThemeMode.dark => l10n.settingsAppearanceThemeDark,
-      ThemeMode.system => l10n.settingsAppearanceThemeSystem,
-    };
-    return Semantics(
-      selected: active,
-      container: true,
-      child: Material(
-        color: scheme.surfaceContainerLow,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
-          side: BorderSide(
-            color: active ? scheme.primary : scheme.outlineVariant,
-            width: active ? 2 : 1,
-          ),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          key: ValueKey('theme-apply:${config.id}'),
-          onTap: busy || active ? null : onApply,
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final compact = constraints.maxWidth < 520;
-              return Padding(
-                padding: const EdgeInsets.all(10),
-                child: Row(
-                  children: [
-                    SizedBox(
-                      width: compact
-                          ? (constraints.maxWidth * .32).clamp(56.0, 112.0)
-                          : 196,
-                      height: compact ? 104 : 112,
-                      child: ThemeAppearancePreview(
-                        key: ValueKey('theme-thumbnail:${config.id}'),
-                        snapshot: snapshot,
-                        assets: assets,
-                      ),
-                    ),
-                    SizedBox(width: compact ? 12 : 20),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Text(
-                            config.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              fontWeight: OperitFontWeight.bold,
-                            ),
-                          ),
-                          const SizedBox(height: 5),
-                          Row(
-                            children: [
-                              if (active) ...[
-                                Icon(
-                                  Icons.check_circle,
-                                  size: 14,
-                                  color: scheme.primary,
-                                ),
-                                const SizedBox(width: 4),
-                              ],
-                              Flexible(
-                                child: Text(
-                                  active
-                                      ? l10n.settingsAppearanceThemeActive
-                                      : mode,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: theme.textTheme.bodySmall?.copyWith(
-                                    color: active
-                                        ? scheme.primary
-                                        : scheme.onSurfaceVariant,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          if (compact)
-                            Align(
-                              alignment: Alignment.centerLeft,
-                              child: TextButton(
-                                key: ValueKey('theme-edit:${config.id}'),
-                                style: TextButton.styleFrom(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 0,
-                                  ),
-                                  alignment: Alignment.centerLeft,
-                                  minimumSize: const Size(48, 36),
-                                ),
-                                onPressed: busy ? null : onEdit,
-                                child: Text(l10n.edit),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                    if (!compact) ...[
-                      IconButton(
-                        key: ValueKey('theme-preview:${config.id}'),
-                        tooltip: l10n.settingsAppearanceLivePreviewTitle,
-                        onPressed: busy ? null : onPreview,
-                        icon: const Icon(Icons.open_in_full, size: 18),
-                      ),
-                      const SizedBox(width: 8),
-                      OutlinedButton.icon(
-                        key: ValueKey('theme-edit:${config.id}'),
-                        onPressed: busy ? null : onEdit,
-                        icon: const Icon(Icons.edit_outlined, size: 16),
-                        label: Text(l10n.edit),
-                      ),
-                      const SizedBox(width: 4),
-                    ],
-                    PopupMenuButton<String>(
-                      key: ValueKey('theme-menu:${config.id}'),
-                      enabled: !busy,
-                      tooltip: l10n.settingsAppearanceThemeMore,
-                      icon: const Icon(Icons.more_vert, size: 20),
-                      itemBuilder: (_) => [
-                        PopupMenuItem(
-                          value: 'preview',
-                          child: Text(l10n.settingsAppearanceLivePreviewTitle),
-                        ),
-                        PopupMenuItem(
-                          value: 'rename',
-                          child: Text(l10n.settingsAppearanceThemeConfigRename),
-                        ),
-                        PopupMenuItem(
-                          value: 'duplicate',
-                          child: Text(l10n.settingsAppearanceThemeDuplicate),
-                        ),
-                        PopupMenuItem(
-                          value: 'delete',
-                          enabled: onDelete != null,
-                          child: Text(
-                            l10n.delete,
-                            style: TextStyle(
-                              color: onDelete == null
-                                  ? scheme.onSurface.withValues(alpha: 0.38)
-                                  : scheme.error,
-                            ),
-                          ),
-                        ),
-                      ],
-                      onSelected: (action) {
-                        switch (action) {
-                          case 'preview':
-                            onPreview();
-                          case 'rename':
-                            onRename();
-                          case 'duplicate':
-                            onDuplicate();
-                          case 'delete':
-                            onDelete?.call();
-                        }
-                      },
-                    ),
-                  ],
-                ),
-              );
-            },
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Keeps every shortcut reachable when a sidebar, zoom or large text narrows the pane.
-class _ThemeModeQuickControls extends StatelessWidget {
-  const _ThemeModeQuickControls({required this.value, required this.onChanged});
-  final ThemeMode value;
-  final ValueChanged<ThemeMode> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
-    final segments = [
-      ButtonSegment(
-        value: ThemeMode.system,
-        icon: const Icon(Icons.brightness_auto_outlined, size: 18),
-        label: Text(l10n.settingsAppearanceThemeSystem),
-      ),
-      ButtonSegment(
-        value: ThemeMode.light,
-        icon: const Icon(Icons.light_mode_outlined, size: 18),
-        label: Text(l10n.settingsAppearanceThemeLight),
-      ),
-      ButtonSegment(
-        value: ThemeMode.dark,
-        icon: const Icon(Icons.dark_mode_outlined, size: 18),
-        label: Text(l10n.settingsAppearanceThemeDark),
-      ),
-    ];
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        if (constraints.maxWidth >= 420 &&
-            MediaQuery.textScalerOf(context).scale(14) <= 20) {
-          return SettingsSegmentedSelector<ThemeMode>(
-            value: value,
-            onChanged: onChanged,
-            segments: segments,
-          );
-        }
-        return Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            for (final segment in segments)
-              ChoiceChip(
-                selected: value == segment.value,
-                showCheckmark: false,
-                avatar: segment.icon,
-                label: segment.label!,
-                onSelected: (_) => onChanged(segment.value),
-              ),
-          ],
-        );
-      },
     );
   }
 }

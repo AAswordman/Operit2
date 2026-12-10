@@ -17,11 +17,25 @@ class ThemeTemplateSource {
     required this.packageName,
     required this.templateId,
     required this.label,
+    this.packageDisplayName = '',
+    this.templateName = '',
   });
 
   final String packageName;
   final String templateId;
   final String label;
+  final String packageDisplayName;
+  final String templateName;
+}
+
+class ThemeTemplateThumbnail {
+  const ThemeTemplateThumbnail({
+    required this.previewPng,
+    required this.snapshot,
+  });
+
+  final Uint8List? previewPng;
+  final ThemePreferenceSnapshot snapshot;
 }
 
 /// Copies template defaults into independent ordinary appearance configurations.
@@ -46,13 +60,22 @@ class ThemeTemplateService {
           ThemeTemplateSource(
             packageName: package.packageName,
             templateId: template.id,
+            packageDisplayName: toolPkgContainerDisplayName(package),
+            templateName: template.id,
             label: '${toolPkgContainerDisplayName(package)} / ${template.id}',
           ),
     ];
   }
 
-  /// Prepares a template for preview without importing assets or selecting it.
-  Future<PreparedThemeVisual> preparePreview(ThemeTemplateSource source) async {
+  /// Validates and decodes a ToolPkg theme receipt once for thumbnails or full previews.
+  Future<
+    ({
+      ThemeVisualSpecV1 spec,
+      Map<String, Uint8List> assets,
+      Map<String, String> digests,
+    })
+  >
+  _loadValidatedReceipt(ThemeTemplateSource source) async {
     final payload = await clients.application.previewToolPkgTheme(
       packageName: source.packageName,
       templateId: source.templateId,
@@ -82,11 +105,30 @@ class ThemeTemplateService {
     final spec = ThemeVisualSpecV1.fromCheckedContract(
       jsonDecode(payload.themeJson) as Map<String, dynamic>,
     );
+    return (spec: spec, assets: assets, digests: digests);
+  }
+
+  /// Loads only the cover PNG and snapshot colors for the appearance shelf.
+  Future<ThemeTemplateThumbnail> loadThumbnail(
+    ThemeTemplateSource source,
+  ) async {
+    final receipt = await _loadValidatedReceipt(source);
+    return ThemeTemplateThumbnail(
+      previewPng: receipt.assets['preview.png'],
+      snapshot: receipt.spec.toSnapshot(
+        UserPreferencesManager.defaultThemePreferenceSnapshot,
+      ),
+    );
+  }
+
+  /// Prepares a template for preview without importing assets or selecting it.
+  Future<PreparedThemeVisual> preparePreview(ThemeTemplateSource source) async {
+    final receipt = await _loadValidatedReceipt(source);
     final builtin = await BuiltinThemeFonts.load(bundle: rootBundle);
     return PreparedThemeVisual.prepare(
-      spec: spec,
-      assets: assets,
-      assetSha256: digests,
+      spec: receipt.spec,
+      assets: receipt.assets,
+      assetSha256: receipt.digests,
       builtinFonts: builtin,
       fontRegistry: ThemeFontRegistry(),
     );
