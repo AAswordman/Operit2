@@ -148,18 +148,17 @@ def build_runtime(destination: Path, architecture: str | None = None) -> Path:
     if architecture is not None and architecture != actual:
         from build_cli_linux_debian12 import (
             build_image, image_exists, native_ui_image_tag, run_in_container,
-            runtime_extra_env, select_runtime,
+            select_runtime,
         )
         runtime = select_runtime("auto")
-        extra_env = runtime_extra_env(runtime)
         args = argparse.Namespace(base_image=None, apt_mirror=None, env=[])
-        if not image_exists(runtime, native_ui_image_tag(architecture), extra_env):
-            build_image(runtime, args, extra_env, architecture)
+        if not image_exists(runtime, native_ui_image_tag(architecture)):
+            build_image(runtime, args, architecture)
         relative = destination.resolve().relative_to(ROOT)
         # The container builds in its own workspace, so the runtime is copied
         # back for the caller.
         run_in_container(runtime, args, ["python3", "/work/tools/build_scripts/linux_ui_runtime.py",
-            "--architecture", architecture, "--destination", "/work/" + relative.as_posix()], extra_env, architecture,
+            "--architecture", architecture, "--destination", "/work/" + relative.as_posix()], architecture,
             export_paths=(relative.as_posix(),))
         return destination
     build = ROOT / "tools/release/work/linux-ui" / actual

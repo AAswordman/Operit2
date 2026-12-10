@@ -8,7 +8,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tarfile
+import zipfile
 import tempfile
 import urllib.request
 
@@ -35,10 +35,10 @@ def build(source: Path | None = None) -> None:
     if not source.exists():
         source.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='operit-usearch-') as temporary:
-            archive = Path(temporary) / 'source.tar.gz'
-            urllib.request.urlretrieve('https://codeload.github.com/unum-cloud/USearch/tar.gz/' + REVISION, archive)
-            with tarfile.open(archive) as package:
-                extract_source(package, source.parent)
+            archive = Path(temporary) / 'source.zip'
+            urllib.request.urlretrieve('https://codeload.github.com/unum-cloud/USearch/zip/' + REVISION, archive)
+            with zipfile.ZipFile(archive) as package:
+                package.extractall(source.parent)
     if (source / '.git').exists():
         actual = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip()
         if actual != REVISION:
@@ -57,29 +57,6 @@ def build(source: Path | None = None) -> None:
     state_file.write_text(json.dumps({'inputs': signature, 'output': hashlib.sha256(output.read_bytes()).hexdigest()}))
     _publish_example(output)
     print('Built', output.stat().st_size, 'bytes from', REVISION)
-
-
-# Extracts the pinned archive under the PEP 706 "data" rules. Python releases
-# without the filtered extraction backport (Debian 12 ships 3.11.2) apply the
-# same checks before extracting each member; names that leave the destination
-# part-way through are refused rather than normalized.
-def extract_source(package: tarfile.TarFile, destination: Path) -> None:
-    if hasattr(tarfile, 'data_filter'):
-        package.extractall(destination, filter='data')
-        return
-    root = os.path.abspath(destination)
-    for member in package.getmembers():
-        target = os.path.abspath(destination / member.name)
-        allowed = (not os.path.isabs(member.name) and '..' not in member.name.replace(os.sep, '/').split('/')
-                   and target.startswith(root + os.sep))
-        if member.issym() or member.islnk():
-            linked = (os.path.join(destination, os.path.dirname(member.name), member.linkname) if member.issym()
-                      else os.path.join(destination, member.linkname))
-            allowed = allowed and not os.path.isabs(member.linkname) and os.path.abspath(linked).startswith(root + os.sep)
-        if member.isdev() or member.isfifo() or not allowed:
-            raise tarfile.TarError(f'USearch source archive contains an unsafe member: {member.name}')
-        member.mode &= 0o755
-        package.extract(member, destination)
 
 
 # Refreshes the example's module from the same owner-built binary.

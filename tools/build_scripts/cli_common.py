@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import platform
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -305,9 +306,6 @@ def build_cli_target(
     require_command("cargo")
     prepare_plugin_assets()
     binary_name = cli_binary_name(target.platform)
-    package_dir = cli_package_dir(target)
-    package_path = cli_package_path(target)
-
     if use_default_target:
         run(["cargo", "build", "--release", "--manifest-path", CLI_MANIFEST])
         binary_source = REPO_ROOT / "apps" / "cli" / "target" / "release" / binary_name
@@ -331,12 +329,23 @@ def build_cli_target(
         )
         binary_source = cli_target_binary_path(target)
 
+    return package_cli_binary(target, binary_source)
+
+
+def package_cli_binary(target: CliBuildTarget, binary_source: Path, runtime_source: Path | None = None) -> Path:
+    """Package an existing binary, building or copying the explicitly supplied native runtime."""
+    binary_name = cli_binary_name(target.platform)
+    package_dir = cli_package_dir(target)
+    package_path = cli_package_path(target)
     verify_cli_plugin_assets(binary_source)
     reset_dir(package_dir)
     copy_required_file(binary_source, package_dir / binary_name)
     if target.platform == "linux":
-        from linux_ui_runtime import build_runtime
-        build_runtime(package_dir / "operit-linux-ui", target.arch)
+        if runtime_source is None:
+            from linux_ui_runtime import build_runtime
+            build_runtime(package_dir / "operit-linux-ui", target.arch)
+        else:
+            shutil.copytree(runtime_source, package_dir / "operit-linux-ui")
     write_cli_installer_files(package_dir, target.platform)
     if target.platform == "macos":
         sign_cli_macos(package_dir / binary_name)

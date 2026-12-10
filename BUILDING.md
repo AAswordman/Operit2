@@ -351,28 +351,17 @@ python3 tools/build_scripts/build_cli_linux_debian12.py \
   --env npm_config_registry=https://registry.npmmirror.com
 ```
 
-The container never builds in your checkout. The driver mirrors the files git
-tracks, including uncommitted edits, into the git-ignored
-`tools/release/work/debian12/workspace/` and mounts that directory as
-`/work`; untracked files are not part of the build until they are `git add`-ed
-(the driver lists them). Every ignored path is prepared inside the container
-instead of inherited from the host: the `.venv/bin/python` link the packaging
-scripts address, the TypeScript compiler and Corepack cache under
-`.ci-tools`, the Emscripten SDK for the USearch WASM module (installed on
-demand), package `node_modules`, the generated models.dev catalog, and the
-synchronized plugin assets. The result therefore does not depend on what the
-host has installed or generated, and the build itself never writes into the
-checkout. Emscripten publishes no Linux arm64 binaries: on a fresh workspace,
-build the x86_64 target before an aarch64-only build (`--arches all` already
-keeps x86_64 first) so the USearch module is cached.
+The container builds a copy of tracked sources, including uncommitted edits,
+under `tools/release/work/debian12/workspace/`. Stage new files with `git add`
+to include them. Host virtualenvs, tool installations and generated assets are
+excluded; the container prepares its own pinned tools and keeps its own caches.
+The driver checks GLIBC symbols using the container's `objdump`.
+Emscripten has no Linux arm64 binaries: build x86_64 first (`--arches all`
+already does this) to populate the shared USearch module before an arm64 build.
 
-Rust is not baked into the image. The driver provisions rustup (toolchain
-version from `RUST_TOOLCHAIN_VERSION`, defaulting to the release-pinned
-1.95.0), the cargo cache, and the pnpm store under the git-ignored
-`tools/release/work/debian12/`, so image rebuilds do not re-download the
-toolchain or crates. The pinned toolchain is installed and selected on every
-build, so an older cache cannot select a different compiler. The aarch64
-target cross-compiles with `gcc-aarch64-linux-gnu` and needs no additional
+Rustup, the pinned toolchain (`RUST_TOOLCHAIN_VERSION`, default `1.95.0`),
+Cargo downloads and pnpm caches live under `tools/release/work/debian12/`.
+Each build explicitly selects the pin. aarch64 uses `gcc-aarch64-linux-gnu` and needs no additional
 sysroot. `--shell` opens the container with the same mounts for debugging.
 
 ## Local CLI Checks
