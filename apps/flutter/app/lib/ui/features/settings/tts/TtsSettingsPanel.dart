@@ -3,7 +3,6 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/link/CoreLinkProtocol.dart';
@@ -19,11 +18,13 @@ import '../components/SettingsControlStyles.dart';
 import '../model/ProviderLogo.dart';
 import '../model/ProviderTypePicker.dart';
 
+part 'SpeechWorkspaceComponents.dart';
 part 'TtsProviderWidgets.dart';
-part 'TtsProviderDialogs.dart';
+part 'TtsProviderWorkspace.dart';
 part 'TtsSettingsModels.dart';
 part 'SttProviderWidgets.dart';
-part 'SttProviderDialogs.dart';
+part 'SttProviderWorkspace.dart';
+
 
 /// Section widget that manages TTS providers and voices.
 class TtsProviderSection extends StatefulWidget {
@@ -44,9 +45,6 @@ class TtsProviderSection extends StatefulWidget {
 class _TtsProviderSectionState extends State<TtsProviderSection> {
   Future<_TtsSectionData>? _future;
   late String _currentTtsConfigId;
-  String? _testingTtsConfigId;
-  final Set<String> _expandedProviderKeys = <String>{};
-  bool _providerExpansionInitialized = false;
 
   @override
   void initState() {
@@ -55,6 +53,7 @@ class _TtsProviderSectionState extends State<TtsProviderSection> {
   }
 
   void _reload() {
+    if (!mounted) return;
     setState(() {
       _future = _loadData();
     });
@@ -77,382 +76,44 @@ class _TtsProviderSectionState extends State<TtsProviderSection> {
     );
   }
 
-  /// Updates the persisted selection without replacing the expanded provider tree.
-  Future<void> _setCurrentTtsConfigId(String id) async {
-    final currentConfigId = await widget.clients.preferencesTtsConfigManager
-        .setCurrentTtsConfigId(id: id);
-    if (!mounted) {
-      return;
-    }
-    setState(() {
-      _currentTtsConfigId = currentConfigId;
-    });
-  }
-
-  Future<void> _testTtsConfig(
-    core_proxy.CoreOperitModelTtsConfigTtsConfig config,
-  ) async {
-    final l10n = AppLocalizations.of(context)!;
-    final configId = config.id.trim();
-    if (configId.isEmpty) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(l10n.speechTtsMissingId)));
-      return;
-    }
-    setState(() {
-      _testingTtsConfigId = configId;
-    });
-    try {
-      await TtsPlaybackController.instance.speakWithConfig(
-        bridge: widget.clients.bridge,
-        ttsConfigId: configId,
-        text: l10n.speechTestText,
-        title: l10n.speechPreviewTitle(_ttsConfigModelVoiceText(config)),
-        interrupt: true,
-      );
-      if (!mounted) {
-        return;
-      }
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(l10n.speechTtsPreviewPlaying)));
-    } catch (error) {
-      if (!mounted || error is TtsPlaybackCancelledException) {
-        return;
-      }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(l10n.speechPreviewFailed(error.toString()))),
-      );
-    } finally {
-      if (mounted && _testingTtsConfigId == configId) {
-        setState(() {
-          _testingTtsConfigId = null;
-        });
-      }
-    }
-  }
-
-  /// Persists a voice configuration and reports validation errors from Core.
-  Future<void> _save(
-    core_proxy.CoreOperitModelTtsConfigTtsConfig config,
-  ) async {
-    final manager = widget.clients.preferencesTtsConfigManager;
-    try {
-      if (config.id.isEmpty) {
-        await manager.createTtsConfig(config: config);
-      } else {
-        await manager.updateTtsConfig(config: config);
-      }
-      if (mounted) _reload();
-    } on CoreLinkError catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(error.message)));
-    }
-  }
-
-  /// Deletes an independent voice configuration while protecting the current one.
-  Future<void> _delete(
-    core_proxy.CoreOperitModelTtsConfigTtsConfig config,
-    String currentConfigId,
-  ) async {
-    final l10n = AppLocalizations.of(context)!;
-    if (_ttsConfigDeleteBlockedReason(config, currentConfigId, l10n)
-        case final reason?) {
-      if (!mounted) {
-        return;
-      }
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(reason)));
-      return;
-    }
-    try {
-      await widget.clients.preferencesTtsConfigManager.deleteTtsConfig(
-        id: config.id,
-      );
-      _reload();
-    } catch (error) {
-      if (!mounted) {
-        return;
-      }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(l10n.speechDeleteTtsConfigFailed(error.toString())),
-        ),
-      );
-    }
-  }
-
   Future<void> _createProviderConfig(
     List<core_proxy.TtsProviderCatalogEntry> providerCatalogEntries,
   ) async {
-    final edited = await _TtsConfigDialog.show(
+    final created = await _TtsCreateWorkspace.open(
       context: context,
       providerCatalogEntries: providerCatalogEntries,
     );
-    if (edited == null) {
+    if (created == null) {
       return;
     }
-    await _save(edited);
-  }
-
-  /// Opens the independent voice editor with current-selection deletion protection.
-  Future<void> _openVoiceEditor(
-    core_proxy.CoreOperitModelTtsConfigTtsConfig config,
-    String currentConfigId,
-  ) async {
-    final l10n = AppLocalizations.of(context)!;
-    final result = await _TtsVoiceConfigDialog.show(
-      context: context,
-      config: config,
-      deleteBlockedReason: _ttsConfigDeleteBlockedReason(
-        config,
-        currentConfigId,
-        l10n,
-      ),
-      onTest: () => _testTtsConfig(config),
-    );
-    if (result == null) {
-      return;
-    }
-    switch (result) {
-      case _TtsVoiceEditSaved(:final config):
-        await _save(config);
-      case _TtsVoiceEditDeleted():
-        await _delete(config, currentConfigId);
-    }
-  }
-
-  Future<void> _addProviderVoice(_TtsProviderGroup group) async {
-    final messenger = ScaffoldMessenger.of(context);
-    final providerConfig = group.configs.first;
+    final manager = widget.clients.preferencesTtsConfigManager;
     try {
-      final voices = await widget.clients.preferencesTtsConfigManager
-          .getAvailableTtsVoices(providerConfigId: providerConfig.id);
-      final existingVoiceKeys = group.configs
-          .map((config) => _ttsVoiceKey(config.model, config.voice))
-          .toSet();
-      final selectableVoices = voices
-          .where(
-            (voice) => !existingVoiceKeys.contains(
-              _ttsVoiceKey(voice.model, voice.voice),
-            ),
-          )
-          .toList(growable: false);
-      if (!mounted) {
-        return;
-      }
-      final selection = await _AvailableTtsVoiceDialog.show(
-        context: context,
-        voices: selectableVoices,
+      await manager.createTtsConfig(config: created);
+      _reload();
+    } on CoreLinkError catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(error.message)),
       );
-      if (selection == null) {
-        return;
-      }
-      switch (selection) {
-        case _AvailableTtsVoicePicked(:final voice):
-          await widget.clients.preferencesTtsConfigManager
-              .addTtsVoiceFromAvailable(
-                providerConfigId: providerConfig.id,
-                model: voice.model,
-                voice: voice.voice,
-              );
-          _reload();
-        case _AvailableTtsVoiceCustom():
-          if (!mounted) {
-            return;
-          }
-          await _createCustomTtsVoice(providerConfig);
-      }
-    } catch (error) {
-      messenger.showSnackBar(SnackBar(content: Text('$error')));
     }
   }
 
-  String _ttsVoiceKey(String model, String voice) {
-    return '${model.trim()}\u0000${voice.trim()}';
-  }
-
-  Future<void> _createCustomTtsVoice(
-    core_proxy.CoreOperitModelTtsConfigTtsConfig providerConfig,
-  ) async {
-    final result = await _CustomTtsVoiceDialog.show(
-      context: context,
-      requireModel: _ttsConfigUsesPlaceholder(providerConfig, 'model'),
-      requireVoice: _ttsConfigUsesPlaceholder(providerConfig, 'voice'),
-    );
-    if (result == null) {
-      return;
-    }
-    if (!mounted) {
-      return;
-    }
-    await widget.clients.preferencesTtsConfigManager.createCustomTtsVoice(
-      providerConfigId: providerConfig.id,
-      model: result.model,
-      voice: result.voice,
-    );
-    _reload();
-  }
-
-  /// Edits or deletes all voice configurations owned by one TTS provider.
-  Future<void> _editProvider(
+  Future<void> _openProviderWorkspace(
     _TtsProviderGroup group,
     List<core_proxy.TtsProviderCatalogEntry> providerCatalogEntries,
     String currentConfigId,
   ) async {
-    final l10n = AppLocalizations.of(context)!;
-    final result = await _TtsProviderDialog.show(
+    await _TtsProviderWorkspace.open(
       context: context,
-      config: group.configs.first,
+      clients: widget.clients,
+      initialGroup: group,
+      initialCurrentConfigId: currentConfigId,
       providerCatalogEntries: providerCatalogEntries,
-      deleteBlockedReason: _ttsProviderGroupDeleteBlockedReason(
-        group,
-        currentConfigId,
-        l10n,
-      ),
+      onChanged: _reload,
     );
-    if (result == null) {
-      return;
-    }
-    switch (result) {
-      case _TtsProviderEditSaved(:final values):
-        final manager = widget.clients.preferencesTtsConfigManager;
-        final now = DateTime.now().millisecondsSinceEpoch;
-        for (final config in group.configs) {
-          await manager.updateTtsConfig(
-            config: core_proxy.CoreOperitModelTtsConfigTtsConfig(
-              id: config.id,
-              name: values.name,
-              providerType: values.providerType,
-              endpoint: values.endpoint,
-              apiKey: values.apiKey,
-              model: config.model,
-              voice: config.voice,
-              responseFormat: config.responseFormat,
-              speed: config.speed,
-              httpMethod: values.httpMethod,
-              requestBody: values.requestBody,
-              contentType: values.contentType,
-              headers: values.headers,
-              responsePipeline: values.responsePipeline,
-              createdAt: config.createdAt,
-              updatedAt: now,
-            ),
-          );
-        }
-        _providerExpansionInitialized = false;
-        _expandedProviderKeys.clear();
-        _reload();
-      case _TtsProviderEditDeleted():
-        await _confirmDeleteTtsProvider(group, currentConfigId);
-    }
   }
 
-  /// Confirms deletion of every voice configuration that belongs to one provider.
-  Future<void> _confirmDeleteTtsProvider(
-    _TtsProviderGroup group,
-    String currentConfigId,
-  ) async {
-    final l10n = AppLocalizations.of(context)!;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(l10n.settingsTtsDeleteProvider),
-        content: Text(
-          l10n.settingsTtsDeleteProviderConfirm(
-            group.title,
-            group.configs.length,
-          ),
-        ),
-        actions: <Widget>[
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: Text(l10n.cancel),
-          ),
-          FilledButton.tonalIcon(
-            onPressed: () => Navigator.of(context).pop(true),
-            icon: const Icon(Icons.delete_outline),
-            label: Text(l10n.delete),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true) {
-      return;
-    }
-    await _deleteTtsProvider(group, currentConfigId);
-  }
-
-  /// Deletes one independent provider while protecting its current TTS configuration.
-  Future<void> _deleteTtsProvider(
-    _TtsProviderGroup group,
-    String currentConfigId,
-  ) async {
-    final l10n = AppLocalizations.of(context)!;
-    final blockedReason = _ttsProviderGroupDeleteBlockedReason(
-      group,
-      currentConfigId,
-      l10n,
-    );
-    if (blockedReason != null) {
-      if (!mounted) {
-        return;
-      }
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(blockedReason)));
-      return;
-    }
-    try {
-      final manager = widget.clients.preferencesTtsConfigManager;
-      for (final config in group.configs) {
-        await manager.deleteTtsConfig(id: config.id);
-      }
-      _providerExpansionInitialized = false;
-      _expandedProviderKeys.clear();
-      _reload();
-    } catch (error) {
-      if (!mounted) {
-        return;
-      }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(l10n.settingsTtsDeleteProviderFailed('$error'))),
-      );
-    }
-  }
-
-  void _initializeProviderExpansion(
-    List<_TtsProviderGroup> groups,
-    String currentConfigId,
-  ) {
-    if (_providerExpansionInitialized) {
-      return;
-    }
-    _providerExpansionInitialized = true;
-    for (final group in groups) {
-      for (final config in group.configs) {
-        if (config.id == currentConfigId) {
-          _expandedProviderKeys.add(group.key);
-        }
-      }
-    }
-  }
-
-  void _toggleProviderExpanded(String key) {
-    setState(() {
-      if (_expandedProviderKeys.contains(key)) {
-        _expandedProviderKeys.remove(key);
-      } else {
-        _expandedProviderKeys.add(key);
-      }
-    });
-  }
-
-  /// Builds the provider tree while keeping selection changes out of loading state.
+  /// Builds the single-layer TTS provider card list.
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
@@ -470,7 +131,6 @@ class _TtsProviderSectionState extends State<TtsProviderSection> {
         final data = snapshot.data!;
         final currentConfigId = _currentTtsConfigId;
         final groups = _ttsProviderGroups(data.configs);
-        _initializeProviderExpansion(groups, currentConfigId);
         return _SectionCard(
           title: l10n.speechTtsProviders,
           icon: Icons.record_voice_over_outlined,
@@ -482,20 +142,13 @@ class _TtsProviderSectionState extends State<TtsProviderSection> {
           children: <Widget>[
             _TtsProviderManager(
               groups: groups,
+              providerCatalogEntries: data.providerCatalogEntries,
               currentConfigId: currentConfigId,
-              testingConfigId: _testingTtsConfigId,
-              expandedProviderKeys: _expandedProviderKeys,
-              onToggleProviderExpanded: _toggleProviderExpanded,
-              onAddVoice: _addProviderVoice,
-              onEditProvider: (group) => _editProvider(
+              onOpenProvider: (group) => _openProviderWorkspace(
                 group,
                 data.providerCatalogEntries,
                 currentConfigId,
               ),
-              onEditConfig: (config) =>
-                  _openVoiceEditor(config, currentConfigId),
-              onTestConfig: _testTtsConfig,
-              onSetCurrent: _setCurrentTtsConfigId,
             ),
           ],
         );
@@ -548,10 +201,20 @@ class _SttProviderSectionState extends State<SttProviderSection> {
     if (sttProviderCatalogEntries.isEmpty) {
       throw StateError('STT provider catalog is empty');
     }
+    final modelsByProviderType = <String, List<core_proxy.AvailableSttModel>>{};
+    for (final providerType
+        in sttConfigs.map((config) => config.providerType.trim()).toSet()) {
+      if (providerType.isEmpty) {
+        continue;
+      }
+      modelsByProviderType[providerType] = await sttManager
+          .getAvailableSttModels(providerTypeId: providerType);
+    }
     return _SttSectionData(
       sttConfigs: sttConfigs,
       currentSttConfigId: currentSttConfigId,
       sttProviderCatalogEntries: sttProviderCatalogEntries,
+      modelsByProviderType: modelsByProviderType,
     );
   }
 
@@ -578,28 +241,34 @@ class _SttProviderSectionState extends State<SttProviderSection> {
     });
   }
 
-  /// Opens the STT provider editor for a new or existing configuration.
-  Future<void> _editSttProviderConfig(
+  /// Opens the unified STT provider workspace for creation or editing.
+  Future<void> _openSttProviderWorkspace(
     _SttSectionData data,
     core_proxy.SttConfig? config,
   ) async {
-    final edited = await _SttConfigDialog.show(
+    final result = await _SttProviderWorkspace.open(
       context: context,
       config: config,
+      isCurrent: config != null && config.id == data.currentSttConfigId,
       configuredProviderTypeIds: data.sttConfigs
-          .map((config) => config.providerType)
+          .map((item) => item.providerType)
           .toSet(),
       providerCatalogEntries: data.sttProviderCatalogEntries,
       loadModels: (providerTypeId) => widget.clients.preferencesSttConfigManager
           .getAvailableSttModels(providerTypeId: providerTypeId),
+      onSetCurrent: _setCurrentSttConfigId,
     );
-    if (edited == null) {
-      return;
+    switch (result) {
+      case null:
+        return;
+      case _SttWorkspaceSaved(:final config):
+        await _saveSttConfig(config);
+      case _SttWorkspaceDeleted(:final config):
+        await _deleteSttProviderConfig(config, data.currentSttConfigId);
     }
-    await _saveSttConfig(edited);
   }
 
-  /// Confirms and deletes one inactive STT provider configuration.
+  /// Deletes one inactive STT provider configuration confirmed in the workspace.
   Future<void> _deleteSttProviderConfig(
     core_proxy.SttConfig config,
     String? currentConfigId,
@@ -609,27 +278,6 @@ class _SttProviderSectionState extends State<SttProviderSection> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(l10n.speechSttCurrentCannotDelete)),
       );
-      return;
-    }
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(l10n.speechDeleteSttProvider),
-        content: Text(l10n.speechDeleteSttConfirm(config.name)),
-        actions: <Widget>[
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: Text(l10n.cancel),
-          ),
-          FilledButton.tonalIcon(
-            onPressed: () => Navigator.of(context).pop(true),
-            icon: const Icon(Icons.delete_outline),
-            label: Text(l10n.delete),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true) {
       return;
     }
     await _runSttOperation(() async {
@@ -676,16 +324,16 @@ class _SttProviderSectionState extends State<SttProviderSection> {
           initiallyExpanded: widget.initiallyExpanded,
           action: SettingsSectionAddButton(
             tooltip: l10n.speechAddSttProvider,
-            onPressed: () => _editSttProviderConfig(data, null),
+            onPressed: () => _openSttProviderWorkspace(data, null),
           ),
           children: <Widget>[
             _SttProviderManager(
               configs: data.sttConfigs,
               currentConfigId: data.currentSttConfigId,
-              onEdit: (config) => _editSttProviderConfig(data, config),
-              onDelete: (config) =>
-                  _deleteSttProviderConfig(config, data.currentSttConfigId),
-              onSetCurrent: _setCurrentSttConfigId,
+              providerCatalogEntries: data.sttProviderCatalogEntries,
+              modelsByProviderType: data.modelsByProviderType,
+              onOpenProvider: (config) =>
+                  _openSttProviderWorkspace(data, config),
             ),
           ],
         );
