@@ -3,6 +3,7 @@
 use operit_host_api::HostManager::HostManager;
 use operit_host_api::RuntimeStorageHost;
 use operit_store::db::AppDatabase::AppDatabase;
+use operit_store::repository::ChatHistoryManager::ChatHistoryManager;
 use operit_store::sync::SqlChatSyncStore::SqlChatSyncStore;
 use operit_store::RuntimeStorePaths::RuntimeStorePaths;
 use operit_store::SqliteStore::SqliteStoreError;
@@ -136,7 +137,23 @@ impl ChatBackupDirectoryService {
             .map_err(|e| e.to_string())?
             .establishRestoreBaseline(previous)
             .map_err(|e| e.to_string())?;
+        self.clearUnavailableCurrentChatSelection()?;
         Ok(info)
+    }
+
+    /// Clears the node-local selection only when the restored database has neither the
+    /// selected conversation nor its deletion tombstone; unexplained startup errors stay visible.
+    fn clearUnavailableCurrentChatSelection(&self) -> Result<(), String> {
+        let manager = ChatHistoryManager::default().map_err(|e| e.to_string())?;
+        let Some(chatId) = manager.currentChatIdFlow().map_err(|e| e.to_string())? else {
+            return Ok(());
+        };
+        if manager.chatExists(chatId.clone()).map_err(|e| e.to_string())?
+            || manager.chatIsDeleted(&chatId).map_err(|e| e.to_string())?
+        {
+            return Ok(());
+        }
+        manager.clearCurrentChatId().map_err(|e| e.to_string())
     }
 
     /// Removes one backup file selected by the retention policy.

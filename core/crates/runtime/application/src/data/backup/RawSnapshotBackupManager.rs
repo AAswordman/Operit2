@@ -383,6 +383,8 @@ mod tests {
             "runtime/identities/a/terminal/rootfs/image/sdcard/file",
             "runtime/ohos-vroot/rootfs/bin/sh",
             "runtime/config/preferences/terminal_profiles.json",
+            "runtime/sync/local_device_id",
+            "runtime/identities/a/sync/local_device_id",
         ] {
             source.host.writeBytes(path, b"source Host bytes").unwrap();
         }
@@ -409,6 +411,7 @@ mod tests {
             "runtime/identities/local/terminal/rootfs/local/bin/sh",
             "runtime/ohos-vroot/rootfs/bin/sh",
             "runtime/config/preferences/terminal_profiles.json",
+            "runtime/sync/local_device_id",
         ];
         for path in private { target.host.writeBytes(path, b"target Host bytes").unwrap(); }
         target.host.writeBytes("runtime/data/stale", b"stale data").unwrap();
@@ -426,6 +429,7 @@ mod tests {
             ("runtime/data/record", b"portable data".as_slice()),
             ("runtime/terminal/rootfs/source/bin/sh", b"source environment".as_slice()),
             ("runtime/config/preferences/terminal_profiles.json", b"source profiles".as_slice()),
+            ("runtime/sync/local_device_id", b"source identity".as_slice()),
             (SYSTEM_SECRETS, b"{}".as_slice()),
         ];
         let mut output = Cursor::new(Vec::new());
@@ -441,11 +445,14 @@ mod tests {
         let target = Fixture::new();
         let profiles = "runtime/config/preferences/terminal_profiles.json";
         target.host.writeBytes(profiles, b"target profiles").unwrap();
+        let identity = "runtime/sync/local_device_id";
+        target.host.writeBytes(identity, b"target identity").unwrap();
         let source = Arc::new(BytesSource(output.into_inner()));
         assert_eq!(target.manager().inspectSnapshotSource(source.clone()).unwrap().includes, vec!["runtime/data/record"]);
         target.manager().restoreSnapshotSource(source).unwrap();
         assert_eq!(target.host.readBytes("runtime/data/record").unwrap(), b"portable data");
         assert_eq!(target.host.readBytes(profiles).unwrap(), b"target profiles");
+        assert_eq!(target.host.readBytes(identity).unwrap(), b"target identity");
         assert!(!target.host.exists("runtime/terminal/rootfs/source").unwrap());
     }
 
