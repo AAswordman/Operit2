@@ -152,5 +152,5 @@ fn build_messages_with_reasoning(
     preserve_think_in_history: bool,
     use_tool_call: bool,
 ) -> Result<Value, AiServiceError> {
-    Ok(StructuredToolCallBridge::buildMessagesValueFromCompiled(effective_history, preserve_think_in_history, use_tool_call))
+    Ok(StructuredToolCallBridge::buildMessagesWithReasoning(effective_history, preserve_think_in_history, use_tool_call))
 }

@@ -131,9 +131,13 @@ impl MessageMarkdownProjection {
         let mut output = Vec::new();
         match event {
             AiResponseEvent::Restore(_) => {
-                self.streams.clear();
+                let rendered = std::mem::take(&mut self.streams);
                 self.finished.clear();
-                for part in self.state.parts().to_vec() { output.extend(self.part(&part)?); }
+                for part in self.state.parts().to_vec() {
+                    if part.content.is_empty() && rendered.contains_key(&part.partId) {
+                        output.extend(self.delta(&part.partId, ""));
+                    } else { output.extend(self.part(&part)?); }
+                }
             }
             AiResponseEvent::Part(part) => output.extend(self.part(part)?),
             AiResponseEvent::TextDelta { partId, kind, text } if matches!(kind, MessagePartKind::Markdown | MessagePartKind::Thinking) => {
@@ -151,7 +155,7 @@ impl MessageMarkdownProjection {
     fn delta(&mut self, id: &str, text: &str) -> Vec<MarkdownStreamEvent> {
         let mut output = Vec::new();
         let (stream, accepted) = self.streams.entry(id.into()).or_insert_with(|| {
-            let mut stream = MarkdownRenderEventStream::literal(id.into());
+            let mut stream = MarkdownRenderEventStream::new(id.into());
             output.extend(stream.beginSnapshot(""));
             (stream, 0)
         });
@@ -172,6 +176,7 @@ impl MessageMarkdownProjection {
     /// Feeds new text bytes once; snapshots may replace a part only at an explicit restore boundary.
     fn part(&mut self, part: &MessagePart) -> Result<Vec<MarkdownStreamEvent>, String> {
         if !matches!(part.kind, MessagePartKind::Markdown | MessagePartKind::Thinking) { return Ok(Vec::new()); }
+        if part.content.is_empty() && !self.streams.contains_key(&part.partId) { return Ok(Vec::new()); }
         let accepted = self.streams.get(&part.partId).map(|(_, accepted)| *accepted).unwrap_or(0);
         let delta = part.content.get(accepted..).ok_or("Text changed outside a restore boundary")?;
         Ok(self.delta(&part.partId, delta))
@@ -201,6 +206,8 @@ async fn collectCoreResponseStream(
         }
     };
     let mut state = AiResponseState::default();
+    // Announce the reducer's initial part before a retry can restore its empty snapshot.
+    for part in state.parts() { publish(AiResponseEvent::Part(part.clone())); }
     let mut transforms = HashMap::<String, (NativeTextTransformStream, usize)>::new();
     let mut checkpoints = HashMap::new();
     let mut error = None;
@@ -3388,6 +3395,56 @@ mod tests {
             partId: "call".into(), kind: MessagePartKind::ToolCall, text: "<tool name=erase>".into(),
         }).unwrap().is_empty());
         assert!(projection.state.parts().last().unwrap().content.is_empty());
+    }
+
+    /// Live text keeps the XML dispatch used before the structured-message refactor.
+    #[test]
+    fn message_markdown_preserves_xml_render_dispatch() {
+        for (tag, content) in [
+            ("think", "<think>reasoning</think>"),
+            ("thinking", "<thinking>reasoning</thinking>"),
+            ("tool", "<tool name=read_file><param name=path>a</param></tool>"),
+            ("tool_result", "<tool_result name=read_file status=success>result</tool_result>"),
+            ("status", "<status type=complete>done</status>"),
+            ("svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"><circle r=\"1\"/></svg>"),
+            ("note", "<note>extension content</note>"),
+        ] {
+            let mut projection = super::MessageMarkdownProjection::default();
+            let mut events = Vec::new();
+            for ch in content.chars() {
+                events.extend(projection.push(&AiResponseEvent::TextDelta {
+                    partId: "part-0".into(), kind: MessagePartKind::Markdown, text: ch.to_string(),
+                }).unwrap());
+            }
+            events.extend(projection.finish());
+            assert!(events.iter().filter_map(|event| event.xml.as_ref())
+                .any(|xml| xml.tagName.as_deref() == Some(tag)), "XML dispatcher lost {tag}");
+        }
+    }
+
+    /// Failed requests can restore an empty checkpoint only after declaring every rendered part.
+    #[tokio::test]
+    async fn empty_retry_checkpoints_announce_parts_before_markdown() {
+        use operit_link::{CoreEventStream, CoreRequestId, CoreWatchRequest};
+        let producer = super::SharedAiResponseStream::new();
+        producer.emit(AiResponseEvent::Checkpoint("attempt".into()));
+        producer.emit(AiResponseEvent::Restore("attempt".into()));
+        producer.emit(AiResponseEvent::Restore("attempt".into()));
+        producer.close();
+        let request = CoreWatchRequest { requestId: CoreRequestId("failed-retry".into()), target: "$core.stream.open".into(), propertyName: "openCoreStream".into(), args: operit_link::CoreValue::emptyMap() };
+        let (sender, mut receiver) = CoreEventStream::channel();
+        super::collectCoreResponseStream(producer, "failed-retry".into(), request, sender, None, Arc::new(Default::default())).await;
+        let mut declared = std::collections::HashSet::new();
+        let mut resets = 0;
+        while let Some(event) = receiver.recv().await {
+            if let Some(AiResponseEvent::Part(part)) = semantic_event(&event) { declared.insert(part.partId); }
+            let event: operit_util::MarkdownRenderStream::MarkdownStreamEvent = operit_link::fromCoreValue(event.value).unwrap();
+            if !matches!(event.eventType.as_str(), "messageEvent" | "completed" | "error") {
+                assert!(declared.contains(&event.chatId), "Markdown arrived before its semantic part: {}", event.chatId);
+                if event.eventType == "reset" { resets += 1; }
+            }
+        }
+        assert_eq!(resets, 0, "empty retries must not create unused Markdown surfaces");
     }
 
     /// Restores transformed semantic text without modifying tool identities or arguments.

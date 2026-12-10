@@ -459,7 +459,8 @@ impl DeepseekProvider {
         effectiveHistory: &[PromptTurn],
         useToolCall: bool,
     ) -> Result<Value, AiServiceError> {
-        let mut messages = StructuredToolCallBridge::buildMessagesValueForProvider(effectiveHistory, true, useToolCall);
+        let history = StructuredToolCallBridge::compileHistoryForProvider(effectiveHistory, useToolCall);
+        let mut messages = StructuredToolCallBridge::buildMessagesWithReasoning(history, true, useToolCall);
         self.open_ai_parent(false).rewrite_message_media_content(&mut messages);
         Ok(messages)
     }

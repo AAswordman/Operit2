@@ -31,7 +31,7 @@ import 'ThinkingPreviewBuffer.dart';
 import 'ToolDisplayComponents.dart';
 import 'XmlCanvasBlockComponents.dart';
 
-/// Reuses the established thinking and status visuals directly from semantic fields.
+/// Routes persisted thinking and status through the established XML renderer and extension hooks.
 class SemanticMessagePart extends StatelessWidget {
   const SemanticMessagePart({
     super.key,
@@ -52,37 +52,35 @@ class SemanticMessagePart extends StatelessWidget {
   final bool initialThinkingExpanded;
   final bool allowExpandedThinkingFullHeight;
 
-  /// Selects a renderer by the canonical kind; payload text never selects its own renderer.
+  /// Projects the declared part kind into the same XML entry used by live message blocks.
   @override
   Widget build(BuildContext context) {
-    switch (part.kind) {
-      case core_proxy.MessagePartKind.thinking:
-        return _ThinkPanel(
-          text: part.content,
-          textColor: textColor,
-          isStreaming: isStreaming,
-          liveSource: null,
-          onBodyActive: (_) {},
-          markdownEventStream: markdownEventStream,
-          initiallyExpanded: initialThinkingExpanded,
-          fullHeight: allowExpandedThinkingFullHeight,
-          splitMarkdownContent: splitMarkdownContent,
-        );
-      case core_proxy.MessagePartKind.status:
-        return _StatusChip(
-          parsed: _ParsedXml(
-            tagName: 'status',
-            attributes: part.attributes,
-            body: part.content,
-          ),
-          textColor: textColor,
-          isStreaming: isStreaming,
-        );
-      default:
-        throw StateError(
-          'SemanticMessagePart requires thinking or status data',
-        );
-    }
+    final tag = switch (part.kind) {
+      core_proxy.MessagePartKind.thinking => 'think',
+      core_proxy.MessagePartKind.status => 'status',
+      _ => throw StateError(
+        'SemanticMessagePart requires thinking or status data',
+      ),
+    };
+    final attributes = part.attributes.entries.map((entry) {
+      final value = entry.value
+          .replaceAll('&', '&amp;')
+          .replaceAll('"', '&quot;')
+          .replaceAll('<', '&lt;')
+          .replaceAll('>', '&gt;');
+      return ' ${entry.key}="$value"';
+    }).join();
+    return CustomXmlRenderer(
+      xmlContent: '<$tag$attributes>${part.content}</$tag>',
+      xmlAttributes: part.attributes,
+      xmlIsClosed: true,
+      xmlMarkdownEventStream: markdownEventStream,
+      isStreaming: isStreaming,
+      textColor: textColor,
+      initialThinkingExpanded: initialThinkingExpanded,
+      allowExpandedThinkingFullHeight: allowExpandedThinkingFullHeight,
+      splitMarkdownContent: splitMarkdownContent,
+    );
   }
 }
 

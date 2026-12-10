@@ -1203,7 +1203,7 @@ impl ChatServiceCore {
 
     /// Splits markdown content into stable render events for the client.
     pub fn splitMarkdownContent(&self, content: String) -> Vec<MarkdownStreamEvent> {
-        let mut events = MarkdownRenderEventStream::fromLiteralContent(content);
+        let mut events = MarkdownRenderEventStream::fromContent(content);
         let handler = self.runtimeToolHandler();
         for event in &mut events { handler.decorateToolDisplayEvent(event); }
         events

@@ -79,6 +79,16 @@ impl StructuredToolCallBridge {
 
     /// Encodes already compiled semantic turns without another history normalization pass.
     pub fn buildMessagesValueFromCompiled(history: Vec<PromptTurn>, preserveThinking: bool, native: bool) -> Value {
+        Self::encodeMessages(history, preserveThinking, native, false)
+    }
+
+    /// Replays reasoning in the required vendor field for either native or XML tool protocols.
+    pub(crate) fn buildMessagesWithReasoning(history: Vec<PromptTurn>, preserveThinking: bool, native: bool) -> Value {
+        Self::encodeMessages(history, preserveThinking, native, true)
+    }
+
+    /// Keeps thinking replay independent of the selected tool-call representation.
+    fn encodeMessages(history: Vec<PromptTurn>, preserveThinking: bool, native: bool, reasoningField: bool) -> Value {
         let mut messages = Vec::new();
         for turn in history {
             let role = match turn.kind {
@@ -87,8 +97,19 @@ impl StructuredToolCallBridge {
                 _ => "user",
             };
             if !native {
-                let parts: Vec<_> = turn.parts.into_iter().filter(|part| preserveThinking || part.kind != MessagePartKind::Thinking).collect();
-                messages.push(json!({"role": role, "content": format!("{}{}", turn.content, MessagePartCodec::assistantMarkup(&parts))}));
+                let mut reasoning = String::new();
+                let parts: Vec<_> = turn.parts.into_iter().filter(|part| {
+                    if part.kind != MessagePartKind::Thinking { return true; }
+                    if preserveThinking { reasoning.push_str(&part.content); }
+                    preserveThinking && !reasoningField
+                }).collect();
+                let content = format!("{}{}", turn.content, MessagePartCodec::assistantMarkup(&parts));
+                let mut message = json!({"role": role, "content": content});
+                if reasoningField && role == "assistant" {
+                    message["reasoning_content"] = json!(reasoning);
+                    if content.trim().is_empty() { message["content"] = json!("[Empty]"); }
+                }
+                messages.push(message);
                 continue;
             }
             if turn.kind == PromptTurnKind::TOOL_RESULT {
@@ -118,6 +139,12 @@ impl StructuredToolCallBridge {
             if !reasoning.is_empty() { message["reasoning_content"] = json!(reasoning); }
             if !calls.is_empty() { message["tool_calls"] = json!(calls); }
             if !providerData.is_empty() { message["operit_provider_data"] = json!(providerData); }
+            if reasoningField && role == "assistant" {
+                message["reasoning_content"] = json!(reasoning);
+                if text.trim().is_empty() {
+                    message["content"] = if calls.is_empty() { json!("[Empty]") } else { Value::Null };
+                }
+            }
             messages.push(message);
         }
         Value::Array(messages)

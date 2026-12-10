@@ -10,6 +10,7 @@ import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/common/markdown/MarkdownNodeGrouper.dart';
 import 'package:operit2/ui/common/markdown/StreamMarkdownRenderer.dart';
 import 'package:operit2/ui/common/markdown/StreamMarkdownRendererState.dart';
+import 'package:operit2/ui/common/markdown/XmlRenderPluginRegistry.dart';
 import 'package:operit2/ui/features/chat/components/part/CustomXmlRenderer.dart';
 import 'package:operit2/ui/features/chat/components/part/FileDiffDisplay.dart';
 import 'package:operit2/ui/features/chat/components/part/StructuredMessagePartRenderer.dart';
@@ -18,6 +19,101 @@ import 'package:operit2/ui/features/chat/components/part/ToolDisplayComponents.d
 
 /// Verifies semantic message parts keep the established XML render behavior.
 void main() {
+  testWidgets('persisted thinking and status retain XML extension dispatch', (
+    tester,
+  ) async {
+    XmlRenderPluginRegistry.register(
+      ({
+        required tagName,
+        required xmlContent,
+        required textColor,
+        required isStreaming,
+        required xmlStream,
+      }) => switch (xmlContent) {
+        '<think>xml-thinking-hook</think>' => const Text(
+          'thinking hook restored',
+        ),
+        '<status type="processing">xml-status-hook</status>' => const Text(
+          'status hook restored',
+        ),
+        _ => null,
+      },
+    );
+    await tester.pumpWidget(
+      _messagePartApp([
+        MessagePart(
+          partId: 'thinking',
+          sequence: 0,
+          kind: MessagePartKind.thinking,
+          content: 'xml-thinking-hook',
+          toolCallId: null,
+          toolName: null,
+          attributes: const {},
+        ),
+        MessagePart(
+          partId: 'status',
+          sequence: 1,
+          kind: MessagePartKind.status,
+          content: 'xml-status-hook',
+          toolCallId: null,
+          toolName: null,
+          attributes: const {'type': 'processing'},
+        ),
+      ], nodeGrouper: const NoopMarkdownNodeGrouper()),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('thinking hook restored'), findsOneWidget);
+    expect(find.text('status hook restored'), findsOneWidget);
+  });
+
+  testWidgets('failed request retries restore the declared empty text part', (
+    tester,
+  ) async {
+    final source = StreamController<MarkdownStreamEvent>();
+    addTearDown(source.close);
+    await tester.pumpWidget(
+      _messagePartApp(
+        const [],
+        nodeGrouper: const NoopMarkdownNodeGrouper(),
+        contentStream: source.stream,
+      ),
+    );
+    await tester.pumpAndSettle();
+    source.add(
+      _semanticEvent(
+        'part',
+        MessagePart(
+          partId: 'part-0',
+          sequence: 0,
+          kind: MessagePartKind.markdown,
+          content: '',
+          toolCallId: null,
+          toolName: null,
+          attributes: const {},
+        ).toJson(),
+      ),
+    );
+    source.add(_semanticEvent('checkpoint', 'request'));
+    for (var attempt = 0; attempt < 5; attempt++) {
+      source.add(_semanticEvent('restore', 'request'));
+      for (final type in ['reset', 'chunk']) {
+        source.add(
+          MarkdownStreamEvent.fromJson({
+            ..._markdownEvent(
+              type,
+              value: type == 'chunk' ? '' : null,
+            ).toJson(),
+            'chatId': 'part-0',
+          }),
+        );
+      }
+    }
+    source.add(_markdownEvent('error', value: 'provider rejected request'));
+    await tester.pump();
+    await tester.pump(markdownStreamRenderInterval);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'semantic retries remove abandoned calls and keep XML-looking prose literal',
     (tester) async {

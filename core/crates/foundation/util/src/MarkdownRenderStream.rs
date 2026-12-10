@@ -53,7 +53,6 @@ pub struct MarkdownXmlStreamEvent {
 
 pub struct MarkdownRenderEventStream {
     chatId: String,
-    literalText: bool,
     parentBlockId: Option<u64>,
     block: MarkdownGroupSession,
     nextBlockId: u64,
@@ -242,7 +241,6 @@ impl MarkdownRenderEventStream {
     pub fn new(chatId: String) -> Self {
         Self {
             chatId,
-            literalText: false,
             parentBlockId: None,
             block: MarkdownGroupSession::block(),
             nextBlockId: 0,
@@ -251,12 +249,11 @@ impl MarkdownRenderEventStream {
     }
 
     /// Creates a nested stream that continues the entire tree's block ID sequence.
-    fn child(chatId: String, parentBlockId: u64, nextBlockId: u64, literalText: bool) -> Self {
+    fn child(chatId: String, parentBlockId: u64, nextBlockId: u64) -> Self {
         Self {
             chatId,
-            literalText,
             parentBlockId: Some(parentBlockId),
-            block: MarkdownGroupSession::withLiteralText(literalText),
+            block: MarkdownGroupSession::block(),
             nextBlockId,
             activeBlock: None,
         }
@@ -267,22 +264,6 @@ impl MarkdownRenderEventStream {
         let mut events = stream.pushChunk(&content);
         events.extend(stream.finish());
         events
-    }
-
-    /// Parses an explicitly typed Markdown payload while keeping all XML-like text literal.
-    pub fn fromLiteralContent(content: String) -> Vec<MarkdownStreamEvent> {
-        let mut stream = Self::literal(String::new());
-        let mut events = stream.pushChunk(&content);
-        events.extend(stream.finish());
-        events
-    }
-
-    /// Creates an incremental Markdown surface for one explicitly typed text part.
-    pub fn literal(chatId: String) -> Self {
-        let mut stream = Self::new(chatId);
-        stream.literalText = true;
-        stream.block = MarkdownGroupSession::withLiteralText(true);
-        stream
     }
 
     /// Starts a self-contained snapshot and retains its parser state for later chunks.
@@ -308,10 +289,7 @@ impl MarkdownRenderEventStream {
     fn resetParser(&mut self) {
         let chatId = self.chatId.clone();
         let parentBlockId = self.parentBlockId;
-        let literalText = self.literalText;
         *self = Self::new(chatId);
-        self.literalText = literalText;
-        self.block = MarkdownGroupSession::withLiteralText(literalText);
         self.parentBlockId = parentBlockId;
     }
 
@@ -417,7 +395,6 @@ impl MarkdownRenderEventStream {
                         self.chatId.clone(),
                         block.id,
                         self.nextBlockId,
-                        self.literalText,
                     )));
                 }
                 events.push(inlineEvent(
@@ -449,7 +426,6 @@ impl MarkdownRenderEventStream {
                                 self.chatId.clone(),
                                 block.id,
                                 self.nextBlockId,
-                                self.literalText,
                             )));
                         }
                         let bodyChunk = xml.takeBodyChunk();
@@ -793,12 +769,6 @@ impl BlockPrefix {
 }
 
 impl MarkdownGroupSession {
-    /// Creates the block parser for the explicitly selected text rendering dialect.
-    fn withLiteralText(literalText: bool) -> Self {
-        let mut group = Self::block();
-        if literalText { group.session = NativeMarkdownSplitter::create_literal_block_session(); }
-        group
-    }
     /// Creates a block parser with a byte boundary for the empty input.
     fn block() -> Self {
         Self {

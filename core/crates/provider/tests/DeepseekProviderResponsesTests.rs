@@ -10,6 +10,41 @@ use crate::chat::llmprovider::ProviderMediaTestSupport::test_runtime_context;
 use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
 use operit_model::ToolPrompt::ToolPrompt;
 
+/// Both tool protocols replay typed thinking in DeepSeek's required field without parsing prose.
+#[test]
+fn chat_reasoning_replays_with_native_and_xml_tools() {
+    use operit_model::MessagePart::MessagePart;
+    let reasoning = "reasoning <think>literal</think> 中文";
+    let prose = "<think>ordinary prose</think>";
+    let parts = vec![
+        MessagePart::thinking("thinking".into(), 0, reasoning.into()),
+        MessagePart::markdown("text".into(), 1, prose.into()),
+        MessagePart { sequence: 2, ..MessagePart::nativeToolCall("call".into(), "call-id".into(), "read_file".into(),
+            operit_model::MessagePartData::ToolCallArguments::from_provider(json!({"path":"a"})).unwrap()) },
+        MessagePart::toolResult("result".into(), 3, Some("call-id".into()), "read_file".into(), "success".into(), "file".into()),
+    ];
+    for native in [false, true] {
+        let provider = DeepseekProvider::new(
+            "https://fixture.invalid/chat/completions".into(), String::new().into(), "test".into(),
+            "DEEPSEEK".into(), Vec::new(), false, false, false, Vec::new(), native,
+            test_runtime_context(),
+        );
+        let history = vec![
+            PromptTurn::from_parts(PromptTurnKind::ASSISTANT, parts.clone()),
+            PromptTurn::from_parts(PromptTurnKind::ASSISTANT, vec![MessagePart::thinking("only".into(), 0, "thinking only".into())]),
+            PromptTurn::new(PromptTurnKind::ASSISTANT, "without thinking"),
+        ];
+        let messages = provider.build_messages_with_reasoning(&history, native).unwrap();
+        assert_eq!(messages[0]["reasoning_content"], reasoning);
+        assert!(messages[0]["content"].as_str().unwrap().starts_with(prose));
+        assert_eq!(messages[0].get("tool_calls").is_some(), native);
+        assert_eq!(messages[1]["role"], if native { "tool" } else { "user" });
+        assert_eq!(messages[2]["reasoning_content"], "thinking only");
+        assert_eq!(messages[3]["reasoning_content"], "");
+        assert_eq!(parts[0].content, reasoning);
+    }
+}
+
 /// Exposes DeepSeek's transport counters when its wrapper has not completed collection.
 #[test]
 fn paused_deepseek_reads_active_parent_usage() {
