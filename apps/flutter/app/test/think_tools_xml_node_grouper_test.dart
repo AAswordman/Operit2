@@ -141,7 +141,7 @@ void main() {
   });
 
   group('ThinkToolsXmlNodeGrouper.group', () {
-    test('starts a separate group when a new thinking call follows tools', () {
+    test('keeps thinking and tools together until visible body text', () {
       final items = const ThinkToolsXmlNodeGrouper(showThinkingProcess: true)
           .group(<MarkdownNodeStable>[
             _xml('<think>first plan</think>'),
@@ -151,11 +151,9 @@ void main() {
             _xml('<tool name="grep_code"></tool>'),
           ], 'renderer');
 
-      expect(items, hasLength(2));
-      final first = items[0] as MarkdownGroupItem;
-      final second = items[1] as MarkdownGroupItem;
-      expect((first.startIndex, first.endIndexInclusive), (0, 2));
-      expect((second.startIndex, second.endIndexInclusive), (3, 4));
+      expect(items, hasLength(1));
+      final group = items.single as MarkdownGroupItem;
+      expect((group.startIndex, group.endIndexInclusive), (0, 4));
     });
 
     test('uses the starting stream node key instead of its mutable index', () {
@@ -179,7 +177,7 @@ void main() {
       expect(group.stableKey, 'think-tools-block-41');
     });
 
-    test('collapses a thinking block with two tool calls', () {
+    test('keeps thinking between two calls in the same body section', () {
       final items = const ThinkToolsXmlNodeGrouper(showThinkingProcess: true)
           .group(<MarkdownNodeStable>[
             _xml('<think>plan</think>'),
@@ -193,6 +191,23 @@ void main() {
       final group = items.single as MarkdownGroupItem;
       expect(group.startIndex, 0);
       expect(group.endIndexInclusive, 4);
+      expect(group.stableKey, 'think-tools-0');
+    });
+
+    test('keeps interleaved thinking in one body-section activity group', () {
+      final nodes = <MarkdownNodeStable>[
+        _xml('<think>first chain</think>'),
+        _xml('<tool name="read_file" />'),
+        _xml('<think>the tool result came back; planning the next call</think>'),
+        _xml('<tool name="grep_code" />'),
+        _xml(''),
+      ];
+      final items = const ThinkToolsXmlNodeGrouper(showThinkingProcess: true)
+          .group(nodes, 'renderer');
+
+      expect(items, hasLength(1));
+      final group = items.single as MarkdownGroupItem;
+      expect((group.startIndex, group.endIndexInclusive), (0, 4));
       expect(group.stableKey, 'think-tools-0');
     });
 
@@ -333,7 +348,7 @@ void main() {
       ),
       _xml('<custom>Visible content</custom>'),
     ]) {
-      test('keeps ${boundary.content} between separate activity groups', () {
+      test('starts separate activity groups at ${boundary.content}', () {
         final items = const ThinkToolsXmlNodeGrouper(showThinkingProcess: true)
             .group([
               _xml('<tool name="read_file"/>'),

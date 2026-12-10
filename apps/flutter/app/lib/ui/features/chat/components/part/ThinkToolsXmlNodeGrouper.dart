@@ -58,7 +58,7 @@ class ThinkToolsXmlNodeGrouper extends MarkdownNodeGrouper {
     );
   }
 
-  /// Groups each thinking/tool execution phase while keeping adjacent calls.
+  /// Groups thinking/tool activity between visible Markdown body sections.
   @override
   List<MarkdownGroupedItem> group(
     List<MarkdownNodeStable> nodes,
@@ -94,10 +94,6 @@ class ThinkToolsXmlNodeGrouper extends MarkdownNodeGrouper {
           break;
         }
         final nextTag = _extractXmlTagName(next);
-        if (hasCallOrSearch &&
-            (nextTag == 'think' || nextTag == 'thinking')) {
-          break;
-        }
         if (_isIgnorableXmlTagForToolGrouping(nextTag)) {
           j++;
           continue;
