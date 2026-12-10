@@ -1,8 +1,11 @@
 """Exercise USearch incremental builds without downloading or compiling dependencies."""
 from contextlib import ExitStack
+import contextlib
 import importlib.util
+import io
 from pathlib import Path
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -74,6 +77,109 @@ class USearchBuildTests(unittest.TestCase):
             BUILD.build()
         self.assertFalse((self.here.parent.parent / ".cache/usearch-build.json").exists())
         self.assertFalse(self.example.exists())
+
+
+class ExtractSourceTests(unittest.TestCase):
+    # Build an in-memory copy of the pinned source archive.
+    def archive(self, entries: list[tarfile.TarInfo]) -> bytes:
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:gz") as package:
+            for entry in entries:
+                package.addfile(entry, io.BytesIO(b"source") if entry.isfile() else None)
+        return buffer.getvalue()
+
+    # Members that escape by an absolute name must stay absolute in the archive.
+    def entry(self, name: str, *, kind: bytes = tarfile.REGTYPE, link: str = "", mode: int = 0o644) -> tarfile.TarInfo:
+        entry = tarfile.TarInfo(name if name.startswith("/") else f"USearch-revision/{name}")
+        entry.type = kind
+        entry.linkname = link
+        entry.mode = mode
+        entry.size = 0 if kind != tarfile.REGTYPE else len(b"source")
+        return entry
+
+    # Extraction without the filtered extraction backport. Where this
+    # interpreter has one, `legacy` hides it so the fallback is exercised.
+    def modes(self) -> list[bool]:
+        return [False] + ([True] if hasattr(tarfile, "data_filter") else [])
+
+    # Present tarfile as an interpreter without the filtered extraction
+    # backport does, so the fallback is exercised.
+    @contextlib.contextmanager
+    def without_filter_backport(self):
+        class LegacyTarfile:
+            def __getattr__(self, name):
+                if name == "data_filter":
+                    raise AttributeError(name)
+                return getattr(tarfile, name)
+
+        with patch.object(BUILD, "tarfile", LegacyTarfile()):
+            yield
+
+    def extract_into(self, content: bytes, destination: Path, legacy: bool) -> None:
+        with tarfile.open(fileobj=io.BytesIO(content), mode="r:gz") as package:
+            if legacy:
+                with self.without_filter_backport():
+                    BUILD.extract_source(package, destination)
+            else:
+                BUILD.extract_source(package, destination)
+
+    def extract(self, content: bytes, legacy: bool) -> Path:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        destination = Path(temporary.name)
+        self.extract_into(content, destination, legacy)
+        return destination
+
+    def unsafe_archives(self) -> list[list[tarfile.TarInfo]]:
+        return [
+            [self.entry("../escape.cpp")],
+            [self.entry("/absolute.cpp")],
+            [self.entry("link", kind=tarfile.SYMTYPE, link="../../etc/passwd")],
+            [self.entry("link", kind=tarfile.SYMTYPE, link="/etc/passwd")],
+            [self.entry("link", kind=tarfile.LNKTYPE, link="../escape")],
+            [self.entry("special", kind=tarfile.CHRTYPE)],
+            [self.entry("special", kind=tarfile.FIFOTYPE)],
+        ]
+
+    # Debian 12 ships Python 3.11.2, which has no `filter` argument.
+    def test_extracts_files_and_internal_links_without_the_filter_backport(self):
+        content = self.archive([
+            self.entry("lib.cpp", mode=0o6666),
+            self.entry("link", kind=tarfile.SYMTYPE, link="lib.cpp"),
+            self.entry("hard", kind=tarfile.LNKTYPE, link="USearch-revision/lib.cpp"),
+        ])
+        for legacy in self.modes():
+            with self.subTest(legacy=legacy):
+                destination = self.extract(content, legacy)
+                library = destination / "USearch-revision/lib.cpp"
+                self.assertEqual(library.read_bytes(), b"source")
+                self.assertEqual(library.stat().st_mode & 0o777, 0o644)
+                self.assertTrue((destination / "USearch-revision/link").is_symlink())
+                self.assertTrue((destination / "USearch-revision/hard").is_file())
+
+    def test_fallback_refuses_unsafe_members(self):
+        for entries in self.unsafe_archives():
+            with self.subTest(names=[entry.name for entry in entries]), self.assertRaises(tarfile.TarError):
+                self.extract(self.archive(entries), hasattr(tarfile, "data_filter"))
+
+    # An interpreter's own filter may refuse an unsafe member or sanitize its
+    # name; either way nothing may be written outside the destination.
+    def test_unsafe_members_never_land_outside_the_destination(self):
+        for entries in self.unsafe_archives():
+            content = self.archive(entries)
+            for legacy in self.modes():
+                with self.subTest(legacy=legacy, names=[entry.name for entry in entries]):
+                    temporary = tempfile.TemporaryDirectory()
+                    self.addCleanup(temporary.cleanup)
+                    destination = Path(temporary.name) / "destination"
+                    destination.mkdir()
+                    try:
+                        self.extract_into(content, destination, legacy)
+                    except tarfile.TarError:
+                        continue
+                    for path in destination.parent.rglob("*"):
+                        self.assertTrue(path == destination or path.resolve().is_relative_to(destination.resolve()),
+                                        f"escaped the destination: {path}")
 
 
 if __name__ == "__main__":
