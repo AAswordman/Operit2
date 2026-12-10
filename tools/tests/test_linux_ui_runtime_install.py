@@ -6,8 +6,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools/build_scripts"))
+import linux_ui_runtime as runtime
 
 
 @unittest.skipUnless(sys.platform == "linux", "requires Unix file-descriptor and shell semantics")
@@ -27,6 +30,14 @@ class LinuxRuntimeInstallTests(unittest.TestCase):
         return subprocess.run(["sh", "-s", "--", str(source), str(destination)],
             input="set -eu\n" + self.functions + '\ncopy_operit_directory "$1" "$2"\n',
             text=True, capture_output=True)
+
+    def test_loader_paths_cannot_escape_the_bundle(self):
+        """Exclude loader aliases and system libraries while preserving application sonames."""
+        listing = "/lib64/ld-linux.so.2 => /usr/lib64/ld-linux.so.2 (0)\nlibc.so.6 => /lib/libc.so.6 (0)\nlibapp.so => /usr/lib/libapp.so (0)"
+        with patch.object(runtime, "command", return_value=listing):
+            self.assertEqual(runtime.dependencies(Path("fixture")), [("libapp.so", Path("/usr/lib/libapp.so"))])
+        with patch.object(runtime, "command", return_value="libapp.so => not found"):
+            with self.assertRaises(RuntimeError): runtime.dependencies(Path("fixture"))
 
     def test_updates_libraries_atomically_while_old_file_is_open(self):
         """An existing mapped library must retain its bytes until its owner releases the inode."""

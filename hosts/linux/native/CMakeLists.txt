@@ -10,3 +10,7 @@ add_executable(operit-linux-ui-provider main.cc desktop.cc portal.cc video.cc pr
 target_link_libraries(operit-linux-ui-provider PRIVATE PkgConfig::DESKTOP nlohmann_json::nlohmann_json pthread)
 target_compile_options(operit-linux-ui-provider PRIVATE -Wall -Wextra)
 set_target_properties(operit-linux-ui-provider PROPERTIES INSTALL_RPATH "$ORIGIN/../lib")
+get_target_property(JSON_INCLUDES nlohmann_json::nlohmann_json INTERFACE_INCLUDE_DIRECTORIES)
+find_file(JSON_HEADER nlohmann/json.hpp PATHS ${JSON_INCLUDES} NO_DEFAULT_PATH NO_CACHE REQUIRED)
+file(GENERATE OUTPUT "$<TARGET_FILE:operit-linux-ui-provider>.json-dependency"
+  CONTENT "${JSON_HEADER}\n${nlohmann_json_VERSION}\n")

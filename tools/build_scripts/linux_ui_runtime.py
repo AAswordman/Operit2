@@ -7,7 +7,6 @@ import os
 import platform
 import re
 import shutil
-import shlex
 import subprocess
 from pathlib import Path
 
@@ -31,13 +30,8 @@ def dependencies(path: Path) -> list[tuple[str, Path]]:
     for line in command(["ldd", path]).splitlines():
         if "=> not found" in line:
             raise RuntimeError(f"Unresolved native desktop dependency in {path}: {line.strip()}")
-        match = re.match(r"\s*(\S+)\s+=>\s+(/\S+)", line)
-        if match:
-            # Merged-/usr systems print the loader as /lib64/ld-linux... => /usr/lib64/...;
-            # the first field is an absolute path there, not a soname, and appending it
-            # would redirect the copy onto the system loader itself.
-            if match[1].startswith("/"):
-                continue
+        match = re.match(r"\s*([^/\s]+)\s+=>\s+(/\S+)", line)
+        if match and not SYSTEM_LIBRARIES.fullmatch(match[1]):
             result.append((match[1], Path(match[2])))
     return result
 
@@ -50,28 +44,22 @@ def copy_library(source: Path, destination: Path) -> None:
 
 def bundle_runtime(binary: Path, destination: Path) -> None:
     """Ship an explicit media plugin set and its transitive libraries with the native provider."""
-    destination.mkdir(parents=True, exist_ok=True)
-    binaries = destination / "bin"
     libraries = destination / "lib"
-    binaries.mkdir(exist_ok=True)
-    copy_library(binary, binaries / "operit-linux-ui-provider")
+    copy_library(binary, destination / "bin/operit-linux-ui-provider")
+    json_header, json_version = binary.with_suffix(".json-dependency").read_text(encoding="utf-8").splitlines()
     plugin_dir = Path(command(["pkg-config", "--variable=pluginsdir", "gstreamer-1.0"]))
-    roots = [binary]
-    included = []
-    for name in PLUGINS:
-        source = plugin_dir / f"libgst{name}.so"
-        if not source.is_file():
-            raise RuntimeError(f"Build environment is missing required GStreamer plugin: {source}")
-        copy_library(source, libraries / "gstreamer-1.0" / source.name)
-        roots.append(source)
-        included.append({"name": name, "file": source.name})
     spa_root = Path(command(["pkg-config", "--variable=plugindir", "libspa-0.2"]))
-    support = spa_root / "support" / "libspa-support.so"
+    support = spa_root / "support/libspa-support.so"
     if not support.is_file():
         raise RuntimeError(f"Build environment is missing PipeWire SPA support: {support}")
-    for source in (spa_root / "support").glob("*.so"):
-        copy_library(source, libraries / "spa-0.2" / "support" / source.name)
-        roots.append(source)
+    roots = [binary]
+    for directory, sources in [("gstreamer-1.0", [plugin_dir / f"libgst{name}.so" for name in PLUGINS]),
+                               ("spa-0.2/support", (spa_root / "support").glob("*.so"))]:
+        for source in sources:
+            if not source.is_file():
+                raise RuntimeError(f"Build environment is missing required media plugin: {source}")
+            copy_library(source, libraries / directory / source.name)
+            roots.append(source)
     visited: set[Path] = set()
     packaged: dict[str, Path] = {}
     while roots:
@@ -81,8 +69,6 @@ def bundle_runtime(binary: Path, destination: Path) -> None:
             continue
         visited.add(resolved)
         for soname, dependency in dependencies(source):
-            if SYSTEM_LIBRARIES.fullmatch(soname):
-                continue
             if soname in packaged and packaged[soname].read_bytes() != dependency.read_bytes():
                 raise RuntimeError(f"Conflicting native runtime libraries: {soname}")
             copy_library(dependency, libraries / soname)
@@ -91,25 +77,12 @@ def bundle_runtime(binary: Path, destination: Path) -> None:
     manifest = {
         "architecture": platform.machine(),
         "gstreamer": command(["pkg-config", "--modversion", "gstreamer-1.0"]),
-        "nlohmann_json": command(["pkg-config", "--modversion", "nlohmann_json"]),
-        "plugins": included,
+        "nlohmann_json": json_version,
+        "plugins": [{"name": name, "file": f"libgst{name}.so"} for name in PLUGINS],
         "libraries": sorted(packaged),
     }
     (destination / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    json_flags = shlex.split(subprocess.check_output(["pkg-config", "--cflags-only-I", "nlohmann_json"],
-        env={**os.environ, "PKG_CONFIG_ALLOW_SYSTEM_CFLAGS": "1"}, text=True))
-    json_headers = {(Path(flag[2:]) / "nlohmann/json.hpp").resolve() for flag in json_flags
-                    if flag.startswith("-I") and (Path(flag[2:]) / "nlohmann/json.hpp").is_file()}
-    if not json_headers:
-        # Vendors may ship a pkg-config file with a non-relocatable prefix (ROCm's
-        # points at its CI build directory); scan standard include roots instead.
-        candidates = [Path(root) / "nlohmann/json.hpp" for root in ("/usr/include", "/usr/local/include")]
-        candidates += sorted(Path("/opt").glob("*/include/nlohmann/json.hpp"))
-        json_headers = {header.resolve() for header in candidates if header.is_file()}
-    if len(json_headers) != 1:
-        raise RuntimeError("Could not identify the nlohmann/json header for its distributor license notice")
-    json_header = json_headers.pop()
-    collect_notices([file for file in visited if file != binary.resolve()] + [json_header], destination / "licenses")
+    collect_notices([file for file in visited if file != binary.resolve()] + [Path(json_header)], destination / "licenses")
     (destination / "THIRD_PARTY_NOTICES.txt").write_text(
         "This runtime uses GStreamer (LGPL-2.1-or-later), GLib/GTK/AT-SPI (LGPL), "
         "PipeWire (MIT), X.Org libraries (MIT) and nlohmann/json (MIT).\n"
@@ -131,26 +104,24 @@ def collect_notices(files: list[Path], destination: Path) -> None:
             owner = command(["rpm", "-qf", "--qf", "%{NAME}", file])
             if owner in owners:
                 continue
-            owners.add(owner)
-            for name in command(["rpm", "-ql", owner]).splitlines():
-                source = Path(name)
-                if source.is_file() and source.is_relative_to("/usr/share/licenses"):
-                    copy_library(source, destination / owner / source.name)
+            notices = [Path(name) for name in command(["rpm", "-ql", owner]).splitlines()
+                       if Path(name).is_relative_to("/usr/share/licenses")]
         elif shutil.which("dpkg-query"):
             try:
                 listing = command(["dpkg-query", "-S", file])
             except subprocess.CalledProcessError:
-                # Debian keeps pre-usr-merge paths in the dpkg database while ldd
-                # reports the resolved /usr locations; retry with the alias stripped.
+                # Debian's package database may retain pre-usr-merge paths.
                 aliased = Path("/") / file.relative_to("/usr") if file.is_relative_to("/usr") else file
                 listing = command(["dpkg-query", "-S", aliased])
             owner = listing.split(": ", 1)[0].split(":", 1)[0]
-            if owner in owners:
-                continue
+            notices = [Path("/usr/share/doc") / owner / "copyright"]
+        else:
+            raise RuntimeError("Linux runtime license collection requires rpm or dpkg-query")
+        if owner not in owners:
+            for notice in notices:
+                if notice.is_file():
+                    copy_library(notice, destination / owner / notice.name)
             owners.add(owner)
-            copyright_file = Path("/usr/share/doc") / owner / "copyright"
-            if copyright_file.is_file():
-                copy_library(copyright_file, destination / owner / "copyright")
 
 
 def build_runtime(destination: Path, architecture: str | None = None) -> Path:
