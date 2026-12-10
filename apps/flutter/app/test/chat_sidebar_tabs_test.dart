@@ -2008,36 +2008,35 @@ void main() {
     );
   }
 
-  testWidgets(
-    'collapsed create reuses the current empty conversation instead of stacking one',
-    (tester) async {
-      final emptyChats = [
-        _chat('chat-a', workspaceId: null, messageCount: 0),
-        _chat('chat-b', workspaceId: null, messageCount: 3),
-      ];
-      final bridge = _registry(chats: emptyChats);
-      var activations = 0;
-      await tester.pumpWidget(
-        _nativeDrawer(
-          bridge,
-          expanded: false,
-          currentChatId: 'chat-a',
-          histories: emptyChats,
-          onActivated: () => activations++,
-        ),
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.byIcon(Icons.add_comment_outlined));
-      await tester.pumpAndSettle();
-      // The current empty conversation is kept: no new chat is created.
-      expect(
-        bridge.calls.where((call) => call.methodName == 'createNewChat'),
-        isEmpty,
-      );
-      expect(activations, 1);
-      expect(newChatIntroArmed.value, isTrue);
-    },
-  );
+  testWidgets('collapsed create delegates empty draft reuse to the core', (
+    tester,
+  ) async {
+    final emptyChats = [
+      _chat('chat-a', title: '', workspaceId: null, messageCount: 0),
+      _chat('chat-b', workspaceId: null, messageCount: 3),
+    ];
+    final bridge = _registry(chats: emptyChats);
+    var activations = 0;
+    await tester.pumpWidget(
+      _nativeDrawer(
+        bridge,
+        expanded: false,
+        currentChatId: 'chat-a',
+        histories: emptyChats,
+        onActivated: () => activations++,
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.add_comment_outlined));
+    await tester.pumpAndSettle();
+    // The core owns reuse and promotion for every new-chat entry point.
+    expect(
+      bridge.calls.where((call) => call.methodName == 'createNewChat'),
+      hasLength(1),
+    );
+    expect(activations, 1);
+    expect(newChatIntroArmed.value, isTrue);
+  });
 
   testWidgets(
     'collapsed creation respects committed plugin and workspace tab changes',
@@ -2666,7 +2665,6 @@ core.ToolPkgContainerRuntime _runtime(String owner) =>
       toolLifecycleHooks: const [],
       toolPermissionHooks: const [],
       networkTlsProfiles: false,
-      suspends: const [],
       promptInputHooks: const [],
       promptHistoryHooks: const [],
       promptEstimateHistoryHooks: const [],

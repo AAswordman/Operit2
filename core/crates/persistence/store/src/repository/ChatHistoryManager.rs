@@ -1429,6 +1429,23 @@ impl ChatHistoryManager {
         Ok(true)
     }
 
+    /// Reuses message-free drafts with blank or default titles in the requested workspace.
+    pub fn reuseEmptyChat(&self, currentChatId: Option<&str>, workspaceId: Option<&str>) -> ChatHistoryManagerResult<Option<String>> {
+        let messageCounts = self.chatDao.getMessageCountsByChatIdDirectly()?;
+        let candidate = self.chatDao.getAllChatsDirectly()?.into_iter()
+            .filter(|chat| matches!(chat.title.trim(), "" | "New Chat") && !messageCounts.contains_key(&chat.id) && chat.workspaceId.as_deref() == workspaceId)
+            .max_by_key(|chat| (Some(chat.id.as_str()) == currentChatId, chat.updatedAt));
+        let Some(chat) = candidate else { return Ok(None); };
+        self.moveChatToFront(&chat.id)?;
+        Ok(Some(chat.id))
+    }
+
+    /// Publishes a single chat's new activity and sidebar position without rewriting its contents.
+    pub fn moveChatToFront(&self, chatId: &str) -> ChatHistoryManagerResult<()> {
+        self.chatDao.moveChatToFront(chatId, currentTimeMillis())?;
+        self.recordChatMetadata(chatId)
+    }
+
     /// Builds an unpersisted chat draft with explicit plugin namespace objects.
     pub fn newChatDraft(
         &self,

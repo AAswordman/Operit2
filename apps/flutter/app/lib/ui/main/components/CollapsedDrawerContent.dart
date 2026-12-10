@@ -62,22 +62,6 @@ class CollapsedDrawerContent extends StatelessWidget {
         histories: histories,
         currentChatId: currentChatId,
       );
-      // Plain requests reuse an existing empty conversation first, so
-      // repeated new-chat taps stop stacking blank conversations.
-      final reusableChatId = await reusableEmptyChatId(
-        chatRuntimeHolderMain: clients.chatRuntimeHolderMain,
-        currentChatId: currentChatId,
-        workspaceId: workspaceId,
-      );
-      if (reusableChatId != null) {
-        if (reusableChatId != currentChatId) {
-          await clients.chatRuntimeHolderMain.switchChat(
-            chatId: reusableChatId,
-          );
-        }
-        onConversationActivated();
-        return;
-      }
       await clients.chatRuntimeHolderMain.createNewChat(
         setAsCurrentChat: true,
         sourceChatId: null,

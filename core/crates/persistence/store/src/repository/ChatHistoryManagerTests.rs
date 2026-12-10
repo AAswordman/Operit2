@@ -559,6 +559,54 @@ fn chatOrderFixture(name: &str) -> (ChatHistoryManager, Arc<AppDatabase>) {
     (manager, database)
 }
 
+/// Reuses only a truly blank draft, preserving named histories and emitting one metadata operation.
+#[test]
+fn new_chat_reuse_preserves_named_empty_history_and_promotes_only_the_draft() {
+    let _guard = DATABASE_MUTEX.lock().unwrap();
+    let (manager, database) = chatOrderFixture("reuse-blank-draft");
+    let mut draft = ChatEntity::new("draft".into(), String::new(), 5);
+    draft.displayOrder = 99;
+    draft.pluginExtensions.insert("fixture.owner".into(), serde_json::json!({"retained": true}));
+    database.chatDao().insertChat(draft.clone()).unwrap();
+    database.chatDao().insertChat(ChatEntity::new("named".into(), "Earlier conversation".into(), 500)).unwrap();
+    let named = database.chatDao().getAllChatsDirectly().unwrap().into_iter()
+        .filter(|chat| chat.id != "draft").collect::<Vec<_>>();
+    let operations: i64 = database.store().queryScalar("SELECT COUNT(*) FROM sync_sql_operations", sqliteParams![]).unwrap();
+
+    assert_eq!(manager.reuseEmptyChat(Some("named"), None).unwrap().as_deref(), Some("draft"));
+
+    assert_eq!(sidebarChatIds(&manager)[..2], ["pinned", "draft"]);
+    let promoted = database.chatDao().getChatById("draft").unwrap().unwrap();
+    assert!(promoted.updatedAt > draft.updatedAt);
+    assert_eq!(promoted, ChatEntity { updatedAt: promoted.updatedAt, displayOrder: promoted.displayOrder, ..draft });
+    for chat in named {
+        assert_eq!(database.chatDao().getChatById(&chat.id).unwrap().unwrap(), chat);
+    }
+    assert_eq!(database.store().queryScalar::<i64>("SELECT COUNT(*) FROM sync_sql_operations", sqliteParams![]).unwrap(), operations + 1);
+    let synced: i64 = database.store().queryScalar("SELECT COUNT(*) FROM sync_sql_chat_rows WHERE id='draft' AND displayOrder=?1 AND updatedAt=?2", sqliteParams![promoted.displayOrder, promoted.updatedAt]).unwrap();
+    assert_eq!(synced, 1);
+}
+
+/// Keeps workspace boundaries and current-draft priority while excluding even assistant-only histories.
+#[test]
+fn new_chat_reuse_respects_workspace_and_all_message_senders() {
+    let _guard = DATABASE_MUTEX.lock().unwrap();
+    let (manager, database) = chatOrderFixture("reuse-blank-workspace");
+    for (id, workspace, timestamp) in [("current", None, 1), ("newer", None, 2), ("bound", Some("workspace"), 3)] {
+        let mut chat = ChatEntity::new(id.into(), if id == "newer" { "New Chat".into() } else { String::new() }, timestamp);
+        chat.workspaceId = workspace.map(str::to_string);
+        database.chatDao().insertChat(chat).unwrap();
+    }
+    assert_eq!(manager.reuseEmptyChat(None, None).unwrap().as_deref(), Some("newer"));
+    assert_eq!(manager.reuseEmptyChat(Some("current"), None).unwrap().as_deref(), Some("current"));
+    assert_eq!(manager.reuseEmptyChat(Some("current"), Some("workspace")).unwrap().as_deref(), Some("bound"));
+    assert_eq!(manager.reuseEmptyChat(None, Some("missing")).unwrap(), None);
+    for id in ["current", "newer"] {
+        manager.addMessage(id.into(), ChatMessage::new_with_markdown_timestamp("ai".into(), "opening".into(), 100)).unwrap();
+    }
+    assert_eq!(manager.reuseEmptyChat(Some("current"), None).unwrap(), None);
+}
+
 /// Detaches one branch while retaining its messages, descendants, and all other metadata.
 #[test]
 fn promote_chat_to_root_preserves_contents_and_publishes_metadata() {
