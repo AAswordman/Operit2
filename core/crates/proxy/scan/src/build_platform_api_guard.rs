@@ -356,9 +356,9 @@ fn prohibited_segments_api(segments: &[String]) -> Option<&'static str> {
         [std, process, api, ..] if std == "std" && process == "process"
             && matches!(api.as_str(), "Command" | "Child") => Some("std::process subprocess API"),
         [std, sync, primitive, ..] if std == "std" && sync == "sync"
-            && matches!(primitive.as_str(), "Condvar" | "Barrier") => Some("blocking synchronization primitive"),
+            && matches!(primitive.as_str(), "Mutex" | "RwLock" | "Condvar" | "Barrier") => Some("blocking synchronization primitive"),
         [parking_lot, primitive, ..] if parking_lot == "parking_lot"
-            && matches!(primitive.as_str(), "Condvar" | "Barrier") => Some("blocking synchronization primitive"),
+            && matches!(primitive.as_str(), "Mutex" | "RwLock" | "Condvar" | "Barrier") => Some("blocking synchronization primitive"),
         [std, time, clock, ..]
             if std == "std"
                 && time == "time"
@@ -558,6 +558,21 @@ mod tests {
             vec!["blocking synchronization primitive"],
         );
         assert!(violations("#[cfg(test)] fn fixture() { changed.wait_timeout(state, timeout); }").is_empty());
+    }
+
+    /// Rejects synchronous locks through imports, aliases and qualified types while allowing async locks.
+    #[test]
+    fn synchronous_locks_use_the_existing_host_boundary_gate() {
+        for source in [
+            "use std::sync::{Mutex as Lock, RwLock};",
+            "use parking_lot::{Mutex, RwLock as Lock};",
+            "struct State { lock: std::sync::Mutex<u8> }",
+            "fn state() { parking_lot::RwLock::new(0); }",
+        ] {
+            assert_eq!(violations(source), vec!["blocking synchronization primitive"], "{source}");
+        }
+        assert!(violations("use tokio::sync::{Mutex, RwLock}; async fn run() { lock.lock().await; }").is_empty());
+        assert!(violations("#[cfg(test)] mod tests { use std::sync::{Mutex, RwLock}; }").is_empty());
     }
 
     /// Keeps cooperative channel and task waits valid while rejecting synchronous equivalents.
