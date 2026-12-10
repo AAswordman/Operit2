@@ -51,7 +51,7 @@ Latency measurements and reproduction instructions are in
 - `build_cli_<platform>.py`: CLI builds for Linux, macOS, and Windows.
 - `build_cli_current.py`: CLI build for the current host platform.
 - `build_relay.py`: standalone Windows x86_64 and static musl Linux x86_64 relay archives, using the shared release version. Run on the target host; Linux requires `rustup target add x86_64-unknown-linux-musl`. Deployment scripts, documentation and a build manifest are included; credentials are generated only when deployed.
-- `build_cli_linux_debian12.py`: glibc 2.36-compatible Linux CLI build inside a Debian 12 container (`containers/debian12/`). The image is provisioned through `podman run` + `commit`, avoiding kernel-overlayfs build-context mounts.
+- `build_cli_linux_debian12.py`: glibc 2.36-compatible Linux CLI build inside a Debian 12 container (`containers/debian12/`). The image is provisioned through `podman run` + `commit`, avoiding kernel-overlayfs build-context mounts. The container builds in a workspace mirrored from the tracked files and prepares every ignored path itself, so the result does not depend on host-installed tools or generated state.
 - `build_local.py`: existing current-host App/CLI/ESP32 dispatcher.
 - `build_apple_release.py`: Apple release asset dispatcher.
 - `build_esp32.py`: ESP32 firmware builder.
