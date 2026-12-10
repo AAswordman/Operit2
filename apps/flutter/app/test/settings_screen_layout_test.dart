@@ -1,12 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:operit_ui/operit_ui.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/ui/common/components/RetainedPage.dart';
 import 'package:operit2/ui/features/settings/about/AboutOperitScreen.dart';
 import 'package:operit2/ui/features/settings/components/SettingsCategoryList.dart';
 import 'package:operit2/ui/features/settings/models/SettingsModels.dart';
 import 'package:operit2/ui/features/settings/screens/SettingsScreen.dart';
+import 'package:operit2/ui/main/MainLayoutController.dart';
 import 'package:operit2/ui/main/TopBarController.dart';
+import 'package:operit2/ui/main/components/AppContent.dart';
 import 'package:operit2/ui/main/navigation/AppNavigationModels.dart';
 import 'package:operit2/ui/main/screens/OperitScreens.dart';
 import 'package:operit2/ui/main/screens/ScreenRouteRegistry.dart';
@@ -127,6 +130,131 @@ void main() {
     expect(tester.getSize(find.byType(AboutOperitScreen)).width, 340);
     expect(tester.state(find.byType(SettingsScreen)), same(state));
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('wide settings place detail top bar in right pane', (
+    tester,
+  ) async {
+    final availableWidth = ValueNotifier<double>(920);
+    final hidden = ValueNotifier<bool>(false);
+    final topBar = TopBarController();
+    addTearDown(availableWidth.dispose);
+    addTearDown(hidden.dispose);
+    addTearDown(topBar.dispose);
+
+    await _pumpSettings(tester, availableWidth, hidden, topBar);
+    await tester.pumpAndSettle();
+
+    expect(topBar.titleContent, isNull);
+    final detailTopBar = find.byType(ThemeTopBarChrome);
+    expect(detailTopBar, findsOneWidget);
+    expect(tester.getTopLeft(detailTopBar).dx, 260);
+    expect(tester.getSize(detailTopBar).width, 920 - 260);
+    expect(
+      find.descendant(of: detailTopBar, matching: find.text('About Operit')),
+      findsOneWidget,
+    );
+    expect(tester.getTopLeft(find.text('Settings')).dx, lessThan(260));
+
+    availableWidth.value = 600;
+    await tester.pumpAndSettle();
+    expect(find.byType(ThemeTopBarChrome), findsNothing);
+    expect(topBar.titleContent, isNotNull);
+  });
+
+  testWidgets('AppContent delegates wide settings top bar and back control', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(920, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final topBar = TopBarController();
+    final layout = MainLayoutController();
+    final entry = RouteEntry(
+      instanceId: 'settings-about',
+      routeId: ScreenRouteRegistry.routeIdOf(const SettingsScreenRoute()),
+      args: <String, Object?>{'category': SettingsCategory.about.name},
+    );
+    final router = AppRouterState(entry);
+    var wentBack = false;
+    NavigationEntrySpec? tappedAppBarEntry;
+    addTearDown(topBar.dispose);
+    addTearDown(layout.dispose);
+    addTearDown(router.dispose);
+
+    await tester.pumpWidget(
+      OperitTheme(
+        initialThemePreferenceSnapshot:
+            UserPreferencesManager.defaultThemePreferenceSnapshot,
+        initialThemeIsReady: false,
+        unconfiguredChildEnabled: true,
+        hostInteractionHostsEnabled: false,
+        child: MainLayoutScope(
+          controller: layout,
+          child: TopBarScope(
+            controller: topBar,
+            child: Scaffold(
+              body: AppContent(
+                routerState: router,
+                currentScreen: const SettingsScreenRoute(
+                  category: SettingsCategory.about,
+                ),
+                currentRouteEntry: entry,
+                currentRouteTitle: 'Settings',
+                useTabletLayout: true,
+                isTabletSidebarExpanded: false,
+                canGoBack: true,
+                enableNavigationAnimation: false,
+                isNavigatingBack: false,
+                topBarController: topBar,
+                appBarEntries: const <NavigationEntrySpec>[
+                  NavigationEntrySpec(
+                    entryId: 'appbar.sample',
+                    routeId: 'sample',
+                    surface: NavigationSurface.appBar,
+                    title: 'Sample Action',
+                    icon: Icons.extension_outlined,
+                  ),
+                ],
+                onGoBack: () => wentBack = true,
+                onNavigationButtonPressed: () {},
+                onAppBarEntrySelected: (selected) =>
+                    tappedAppBarEntry = selected,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final detailTopBar = find.byType(ThemeTopBarChrome);
+    expect(detailTopBar, findsOneWidget);
+    expect(tester.getTopLeft(detailTopBar).dx, 260);
+    expect(
+      find.descendant(of: detailTopBar, matching: find.text('About Operit')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: detailTopBar, matching: find.byIcon(Icons.arrow_back)),
+      findsNothing,
+    );
+
+    final backButton = find.byIcon(Icons.arrow_back);
+    expect(backButton, findsOneWidget);
+    expect(tester.getTopLeft(backButton).dx, lessThan(260));
+    await tester.tap(backButton);
+    expect(wentBack, isTrue);
+
+    final appBarButton = find.descendant(
+      of: detailTopBar,
+      matching: find.byIcon(Icons.extension_outlined),
+    );
+    expect(appBarButton, findsOneWidget);
+    await tester.tap(appBarButton);
+    expect(tappedAppBarEntry?.entryId, 'appbar.sample');
   });
 }
 

@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -179,27 +180,41 @@ class _DesktopWindowFrameState extends State<DesktopWindowFrame> {
               ),
             ),
           ),
-          Column(
-            children: [
-              SizedBox(
-                height: topInset,
-                child:
-                    !kIsWeb &&
-                        defaultTargetPlatform == TargetPlatform.windows &&
-                        topInset > 0
-                    ? const _DesktopWindowCaption()
-                    : null,
-              ),
-              Expanded(
-                child: topInset > 0
-                    ? MediaQuery.removePadding(
-                        context: context,
-                        removeTop: true,
-                        child: widget.child,
-                      )
-                    : widget.child,
-              ),
-            ],
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final captionHeight = constraints.hasBoundedHeight
+                  ? math.min(topInset, constraints.maxHeight)
+                  : topInset;
+              return Column(
+                children: [
+                  SizedBox(
+                    height: captionHeight,
+                    child:
+                        !kIsWeb &&
+                            defaultTargetPlatform == TargetPlatform.windows &&
+                            captionHeight > 0
+                        ? ClipRect(
+                            child: OverflowBox(
+                              alignment: Alignment.topCenter,
+                              minHeight: topInset,
+                              maxHeight: topInset,
+                              child: const _DesktopWindowCaption(),
+                            ),
+                          )
+                        : null,
+                  ),
+                  Expanded(
+                    child: topInset > 0
+                        ? MediaQuery.removePadding(
+                            context: context,
+                            removeTop: true,
+                            child: widget.child,
+                          )
+                        : widget.child,
+                  ),
+                ],
+              );
+            },
           ),
         ],
       ),
