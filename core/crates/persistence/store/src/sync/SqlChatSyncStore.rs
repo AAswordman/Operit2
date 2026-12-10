@@ -134,6 +134,7 @@ impl SqlChatSyncStore {
             tables: &["chats", "messages", "message_variants", "message_parts", "sync_sql_versions"],
             revisions: "SELECT opId,createdAt,originDeviceId,sequence FROM sync_sql_operations UNION SELECT id,business_time,origin,sequence FROM _operit_compacted",
             cleanup: "",
+            migrations: &[CHAT_STRUCTURED_PARTS_MIGRATION],
             restore_schema: None,
         }
     }
@@ -889,6 +890,15 @@ impl SqlChatSyncStore {
         })
     }
 
+}
+
+/// Declares the same format step used by the physical database upgrade and sealed history.
+pub(crate) const CHAT_STRUCTURED_PARTS_MIGRATION: crate::Transaction::SqlMigration =
+    crate::Transaction::SqlMigration { from: 8, apply: migrateChatParts };
+
+/// Converts the owner's message table through the existing semantic row migration.
+fn migrateChatParts(tx: &mut SqliteTransaction<'_>) -> Result<(), SqliteStoreError> {
+    crate::db::AppDatabase::migrateMessagePartTables(tx, &[("message_parts", "''")])
 }
 
 /// Decodes one versioned chat sync payload into the canonical structured representation.

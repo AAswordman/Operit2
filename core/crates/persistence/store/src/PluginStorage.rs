@@ -1448,7 +1448,7 @@ fn withSyncDataset<R>(host: Arc<dyn RuntimeSqliteHost>, path: &str, node: &str,
         owner: crate::Transaction::Owner { backend: crate::Transaction::Backend::Sql, path: path.into(), format: 1, layout: 1 },
         node: node.into(), tables: &names,
         cleanup: "DELETE FROM _operit_dirty",
-        restore_schema: Some(restoreSnapshotSchema),
+        migrations: &[], restore_schema: Some(restoreSnapshotSchema),
         revisions: "SELECT origin || ':' || sequence,created_at,origin,sequence FROM _operit_log UNION SELECT id,business_time,origin,sequence FROM _operit_compacted" })
 }
 

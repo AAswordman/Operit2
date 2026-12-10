@@ -17,7 +17,7 @@ fn staged_rows_keep_wire_order_and_multiplicity_but_project_distinct_contents() 
         let dataset = SqlDataset { store: &store, owner: Owner { backend: Backend::Sql,
             path: operit_util::RuntimeStorageLayout::SQLITE_DATABASE_PATH.into(), format: 1, layout: 1 },
             node: "authority".into(), tables: &["messages"],
-            revisions: "SELECT 'unused',0,'peer',1 WHERE 0", cleanup: "", restore_schema: None };
+            revisions: "SELECT 'unused',0,'peer',1 WHERE 0", cleanup: "", migrations: &[], restore_schema: None };
         let staged = dataset.snapshot().unwrap();
         let wire = serde_json::to_value(&staged).unwrap();
         assert_eq!(wire["data"]["values"]["messages"]["rows"], json!([
@@ -57,7 +57,7 @@ fn unchanged_sql_correction_updates_only_the_checkpoint_and_still_enforces_cas()
         }).unwrap();
         let dataset = SqlDataset { store: &store, owner: Owner { backend: Backend::Sql,
             path: "runtime/correction.sqlite".into(), format: 1, layout: 1 }, node: "authority".into(),
-            tables: &["business"], revisions: "SELECT 'unused',0,'peer',1 WHERE 0", cleanup: "", restore_schema: None };
+            tables: &["business"], revisions: "SELECT 'unused',0,'peer',1 WHERE 0", cleanup: "", migrations: &[], restore_schema: None };
         let original = dataset.snapshot().unwrap();
         let mut source = original.clone();
         source.covered.insert("other-history:1".into());
@@ -95,7 +95,7 @@ fn initialization_replays_current_local_edits_atomically() {
         let dataset = SqlDataset { store: &store, owner: Owner { backend: Backend::Sql,
             path: "runtime/atomic.sqlite".into(), format: 1, layout: 1 }, node: "receiver".into(),
             tables: &["business"], revisions: "SELECT 'local:'||id,id,'local',id FROM local_edits",
-            cleanup: "", restore_schema: None };
+            cleanup: "", migrations: &[], restore_schema: None };
         let source = dataset.snapshot().unwrap();
         let initializer = Initialization::from_snapshot(&source).operation("plugin_storage", false).unwrap();
         // Local edits arrive after the baseline was exported, before it is received.

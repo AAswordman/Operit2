@@ -203,7 +203,11 @@ fn historical_parts_migrate_tool_arguments_results_and_provider_metadata_once() 
 fn supplied_historical_database_migrates() {
     let root = std::path::PathBuf::from(std::env::var_os("OPERIT_MIGRATION_FIXTURE_ROOT").expect("isolated fixture root"));
     let host = Arc::new(NativeRuntimeStorageHost::new(root.join("runtime"), root.join("workspaces")));
-    AppDatabase::getDatabaseWithStorage(host, RuntimeStorePaths::default()).unwrap();
+    let database = AppDatabase::getDatabaseWithStorage(host.clone(), RuntimeStorePaths::default()).unwrap();
+    operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(host.clone()).initialize().unwrap();
+    let sync = operit_store::sync::SqlChatSyncStore::SqlChatSyncStore::newWithStorage(host, RuntimeStorePaths::default(), &database).unwrap();
+    assert!(!sync.syncManifest().unwrap().damaged);
+    assert!(sync.syncSnapshot().unwrap().damage.is_none());
 }
 
 /// Old parser bugs, malformed model output and every argument prefix remain readable after upgrade.

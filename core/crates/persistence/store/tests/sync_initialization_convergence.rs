@@ -41,7 +41,7 @@ fn dataset<'a>(
         tables: &["probe"],
         revisions: "SELECT CAST(id AS TEXT),id,'probe',id FROM probe",
         cleanup: "",
-        restore_schema: None,
+        migrations: &[], restore_schema: None,
     }
 }
 
@@ -77,6 +77,51 @@ fn large_snapshot(path: &str, bytes: usize) -> Snapshot {
     let mut data = Data::empty(Owner { backend: Backend::DataStore, path: path.into(), format: 1, layout: 1 });
     for row in 0..bytes / 4096 { data.values.insert(format!("row-{row:08}"), serde_json::Value::String("x".repeat(4096))); }
     Snapshot { damage: None, node: "memory-probe".into(), data, covered: BTreeSet::new(), generation: 0 }
+}
+
+/// Arbitrary SQL owners use ordered steps; missing steps and failed conversions leave no partial commit.
+#[test]
+fn sql_format_migrations_chain_without_rewriting_the_original() {
+    use operit_store::Transaction::SqlMigration;
+    let root = std::env::temp_dir().join(format!("operit-format-chain-{}", uuid::Uuid::new_v4()));
+    let host = Arc::new(NativeRuntimeStorageHost::new(root.join("runtime"), root.join("workspaces")));
+    let owner = Owner { backend: Backend::Sql, path: "runtime/probe.sqlite".into(), format: 1, layout: 1 };
+    let old = open_replica(&host, &owner.path, 1);
+    old.executeBatch("ALTER TABLE probe RENAME TO rows").unwrap();
+    let mut previous = dataset(&old, "old", owner.clone());
+    previous.tables = &["rows"];
+    previous.revisions = "SELECT CAST(id AS TEXT),id,'probe',id FROM rows";
+    let original = Initialization::from_snapshot(previous.snapshot().unwrap()).operation("plugin_storage", false).unwrap();
+    let new = open_replica(&host, "runtime/new.sqlite", 0);
+    new.executeBatch("ALTER TABLE probe RENAME TO rows; ALTER TABLE rows RENAME COLUMN content TO body; ALTER TABLE rows ADD COLUMN size INTEGER").unwrap();
+    let steps = [
+        SqlMigration { from: 1, apply: |tx| tx.execute("ALTER TABLE rows RENAME COLUMN content TO body", vec![]).map(|_| ()) },
+        SqlMigration { from: 2, apply: |tx| { tx.execute("ALTER TABLE rows ADD COLUMN size INTEGER", vec![])?; tx.execute("UPDATE rows SET size=length(body)", vec![])?; Ok(()) } },
+    ];
+    let mut current = dataset(&new, "new", Owner { format: 3, ..owner });
+    current.tables = previous.tables;
+    current.revisions = previous.revisions;
+    current.migrations = &steps[..1];
+    assert!(current.receive_initialization(&original, |_, _| Ok(())).unwrap_err().starts_with("Missing SQL format migration from 2"));
+    assert_eq!(new.queryScalar::<i64>("SELECT COUNT(*) FROM rows", vec![]).unwrap(), 0);
+    let failed = [SqlMigration { from: 1, apply: steps[0].apply }, SqlMigration { from: 2, apply: |tx| {
+        tx.execute("ALTER TABLE rows ADD COLUMN size INTEGER", vec![])?;
+        Err(operit_store::SqliteStore::SqliteStoreError::Message("conversion failed".into()))
+    } }];
+    current.migrations = &failed;
+    assert_eq!(current.receive_initialization(&original, |_, _| Ok(())).unwrap_err(), "conversion failed");
+    current.migrations = &steps;
+    assert!(current.receive_initialization(&original, |_, _| Ok(())).unwrap());
+    assert_eq!(new.queryScalar::<i64>("SELECT size FROM rows", vec![]).unwrap(), 2048);
+    assert_eq!(stored_initialization(&new), original);
+    assert!(!current.manifest(|_| Ok(())).unwrap().damaged);
+    new.executeBatch("UPDATE _operit_initialization_metadata SET data=json_set(data,'$.owner.format',1)").unwrap();
+    assert!(!current.manifest(|_| Ok(())).unwrap().damaged);
+    current.migrations = &steps[..1];
+    assert!(current.manifest(|_| Ok(())).unwrap().damaged);
+    current.migrations = &steps;
+    assert!(!current.receive_initialization(&original, |_, _| Ok(())).unwrap());
+    assert_eq!(stored_initialization(&new), original);
 }
 
 /// A blob-transported initialization must complete its journal reception under the

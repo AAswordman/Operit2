@@ -46,14 +46,20 @@ impl Drop for SqlSnapshot {
     }
 }
 impl SqlSnapshot {
-    pub(crate) fn new(storage: Arc<dyn RuntimeStorageHost>) -> Result<Self> {
+    /// Opens a private database whose logical table names cannot collide with snapshot bookkeeping.
+    fn staging(storage: Arc<dyn RuntimeStorageHost>) -> Result<Self> {
         let path = format!("runtime/sync/staging/{}.sqlite", uuid::Uuid::new_v4());
         let store = SqliteStore::openWithHost(Arc::new(StagingHost(storage.clone())), &path).map_err(|e|e.to_string())?;
         let snapshot = Self { store:Some(store), storage, path, columns:BTreeMap::new() };
+        snapshot.store().executeBatch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-2048; PRAGMA temp_store=FILE;").map_err(|e|e.to_string())?;
+        Ok(snapshot)
+    }
+    /// Creates the typed row carrier used by bounded snapshot readers and writers.
+    pub(crate) fn new(storage: Arc<dyn RuntimeStorageHost>) -> Result<Self> {
+        let snapshot = Self::staging(storage)?;
         // Store the row in canonical sort order without copying its payload into a second B-tree.
         // Raw snapshots preserve multiplicity; the content projection is already defined as distinct.
-        snapshot.store().executeBatch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-2048; PRAGMA temp_store=FILE;
-            CREATE TABLE rows(name TEXT NOT NULL,value TEXT NOT NULL,copies INTEGER NOT NULL DEFAULT 1,
+        snapshot.store().executeBatch("CREATE TABLE rows(name TEXT NOT NULL,value TEXT NOT NULL,copies INTEGER NOT NULL DEFAULT 1,
                 PRIMARY KEY(name,value)) WITHOUT ROWID;").map_err(|e|e.to_string())?;
         Ok(snapshot)
     }
@@ -93,6 +99,20 @@ impl SqlSnapshot {
         Ok(Arc::new(snapshot))
     }
     pub(crate) fn has_rows(&self) -> Result<bool> { self.store().queryOne("SELECT 1 FROM rows LIMIT 1",vec![]).map(|v|v.is_some()).map_err(|e|e.to_string()) }
+    /// Migrates a private typed SQL view while retaining the verified original bytes unchanged.
+    pub(crate) fn migrate(&self, tables: &[&str], migrate: impl FnOnce(&mut SqliteTransaction<'_>) -> std::result::Result<(), SqliteStoreError>) -> Result<Arc<Self>> {
+        let stage = Self::staging(self.storage.clone())?;
+        stage.store().transaction(|tx| {
+            for (name, columns) in &self.columns {
+                tx.execute(&format!("CREATE TABLE {}({})", sql_identifier(name),
+                    columns.iter().map(|column| sql_identifier(column)).collect::<Vec<_>>().join(",")), vec![])?;
+            }
+            let names = self.columns.keys().cloned().collect::<Vec<_>>();
+            self.install(tx, &names)?;
+            migrate(tx)?;
+            Self::capture(self.storage.clone(), tx, tables)
+        }).map_err(|error| error.to_string())
+    }
     pub(crate) fn insert(&self, name: &str, cells: &[Cell]) -> Result<()> {
         self.store().execute(INSERT_ROW,vec![SqliteValue::Text(name.into()),SqliteValue::Text(serde_json::to_string(&cells).map_err(|e|e.to_string())?)]).map_err(|e|e.to_string())?;
         Ok(())

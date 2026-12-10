@@ -706,7 +706,7 @@ fn disk_initializers_preserve_bytes_migrate_old_text_and_reject_changed_envelope
         fixture.store.execute("INSERT INTO business VALUES(1,?1)",vec![SqliteValue::Text("中文\\\"\n".repeat(8192))]).unwrap();
         let owner = SqlDataset { store:&fixture.store, owner:Owner { backend:Backend::Sql,
             path:"runtime/compaction.sqlite".into(),format:1,layout:1 },node:"probe".into(),tables:&["business"],
-            revisions:"SELECT 'peer:1',1,'peer',1",cleanup:"",restore_schema:None };
+            revisions:"SELECT 'peer:1',1,'peer',1",cleanup:"",migrations:&[],restore_schema:None };
         let snapshot = owner.snapshot().unwrap();
         let mut eager = snapshot.clone();
         eager.data = serde_json::from_slice(&serde_json::to_vec(&snapshot.data).unwrap()).unwrap();

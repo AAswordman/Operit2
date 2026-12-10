@@ -1585,6 +1585,13 @@ pub fn project_sql_alias_closure(value: &Value, local_columns: &[&str], source: 
     serde_json::to_value(table).map_err(|error| error.to_string())
 }
 
+/// One owner-declared conversion from `from` to `from + 1` on private logical SQL tables.
+#[cfg(feature = "full")]
+pub struct SqlMigration {
+    pub from: u32,
+    pub apply: fn(&mut crate::SqliteStore::SqliteTransaction<'_>) -> std::result::Result<(), crate::SqliteStore::SqliteStoreError>,
+}
+
 /// Logical SQL snapshots include only the owner's explicit synchronized tables, never physical pages.
 #[cfg(feature = "full")]
 pub struct SqlDataset<'a> {
@@ -1596,6 +1603,8 @@ pub struct SqlDataset<'a> {
     /// Returns immutable operation identity, business time, origin, sequence in that order.
     pub revisions: &'a str,
     pub cleanup: &'a str,
+    /// Explicit format steps shared by metadata interpretation and historical initialization.
+    pub migrations: &'a [SqlMigration],
     /// Restores an owner-validated declaration inside the same transaction as its rows.
     pub restore_schema: Option<fn(&mut crate::SqliteStore::SqliteTransaction<'_>, &Value) -> std::result::Result<(Vec<String>, bool), crate::SqliteStore::SqliteStoreError>>,
 }
@@ -1607,6 +1616,27 @@ pub(crate) fn sql_identifier(name: &str) -> String {
 
 #[cfg(feature = "full")]
 impl SqlDataset<'_> {
+    /// Advances declared format steps on private rows without changing history or business order.
+    fn migrate_data(&self, data: &mut Data) -> Result<()> {
+        let mut owner = data.owner.clone();
+        owner.format = self.owner.format;
+        if owner != self.owner || data.owner.format > owner.format { return Err("SQL snapshot owner or future format differs".into()); }
+        let steps = (data.owner.format..owner.format).map(|from| self.migrations.iter().find(|step| step.from == from)
+            .ok_or_else(|| format!("Missing SQL format migration from {from} for {}", owner.path))).collect::<Result<Vec<_>>>()?;
+        if !steps.is_empty() {
+            if data.sql.is_none() && !data.values.is_empty() {
+                data.sql = Some(sql_snapshot::SqlSnapshot::from_values(self.store.storage.clone()
+                    .ok_or("SQL host requires disk-backed synchronization staging")?, &data.values)?);
+                data.values.clear();
+            }
+            if let Some(sql) = &data.sql {
+                data.sql = Some(sql.migrate(self.tables, |tx| { for step in steps { (step.apply)(tx)?; } Ok(()) })?);
+            }
+            data.owner = owner;
+        }
+        Ok(())
+    }
+
     fn prepare(&self) -> Result<()> {
         compaction::prepare(self.store).map_err(|e|e.to_string())?;
         if self.store.queryOne("SELECT 1 FROM sqlite_master WHERE name='_operit_transaction_checkpoint'",vec![]).map_err(|e|e.to_string())?.is_none() { return Ok(()); }
@@ -1653,11 +1683,12 @@ impl SqlDataset<'_> {
         let mut damage = None;
         if let Some(row)=tx.queryOne("SELECT i.operation_id,m.data,i.original FROM _operit_initialization_metadata m LEFT JOIN _operit_transaction_initialization i ON m.id=i.id WHERE m.id=1",vec![])? {
             let metadata:Value=serde_json::from_str(&row.get::<_,String>(1)?).map_err(sql_error)?;
-            let owner:Owner=serde_json::from_value(metadata["owner"].clone()).map_err(sql_error)?;
+            let mut owner = Data::empty(serde_json::from_value(metadata["owner"].clone()).map_err(sql_error)?);
+            let compatible = self.migrate_data(&mut owner).is_ok();
             let original:Option<String>=row.get(2)?;
             let pending = metadata["pendingRestoration"] == Value::Bool(true);
             let fingerprint = original.as_ref().map(|original| format!("{:x}", Sha256::digest(original.as_bytes())));
-            if owner!=self.owner || (!pending && (fingerprint.is_none() || fingerprint.as_deref()!=metadata["originalFingerprint"].as_str())) {
+            if !compatible || (!pending && (fingerprint.is_none() || fingerprint.as_deref()!=metadata["originalFingerprint"].as_str())) {
                 damage=Some(digest(&metadata).map_err(sql_error)?);
             } else {
                 data.revision=serde_json::from_value(metadata["revision"].clone()).map_err(sql_error)?;
@@ -1788,8 +1819,9 @@ impl SqlDataset<'_> {
     }
 
     /// Selects and installs a decoded initializer against one transaction-local state.
-    pub(crate) fn receive_validated_initialization(&self,operation:&crate::SyncOperationStore::SyncOperation,initialization:compaction::Initialization,
+    pub(crate) fn receive_validated_initialization(&self,operation:&crate::SyncOperationStore::SyncOperation,mut initialization:compaction::Initialization,
         replay:impl FnOnce(&mut crate::SqliteStore::SqliteTransaction<'_>,&Snapshot)->std::result::Result<(),crate::SqliteStore::SqliteStoreError>)->Result<bool> {
+        self.migrate_data(&mut initialization.data)?;
         if initialization.data.owner != self.owner || operation.domain != self.domain() { return Err("Initialization owner differs".into()); }
         if self.coverage()?.contains(&operation.opId) { return Ok(false); }
         let source = Snapshot { damage: None, node: self.node.clone(), generation: 0,

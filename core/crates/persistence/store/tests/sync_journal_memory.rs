@@ -268,7 +268,7 @@ fn production_sync_memory_budget() {
     }).unwrap();
     let dataset = |store| operit_store::Transaction::SqlDataset { store, owner: Owner { backend: Backend::Sql,
         path: operit_util::RuntimeStorageLayout::SQLITE_DATABASE_PATH.into(), format: 1, layout: 1 }, node: "probe".into(), tables: &["probe"],
-        revisions: "SELECT CAST(id AS TEXT),0,'probe',id FROM probe", cleanup: "", restore_schema: None };
+        revisions: "SELECT CAST(id AS TEXT),0,'probe',id FROM probe", cleanup: "", migrations: &[], restore_schema: None };
     println!("SYNC_MEMORY sql_fixture_mib={sql_mib}");
     let ((wire, source_digest), snapshot_peak) = measured("sql_initialization_export_from_database", || {
         let source_data = dataset(&source).snapshot().unwrap();
