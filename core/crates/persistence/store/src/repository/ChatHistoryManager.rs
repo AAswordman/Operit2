@@ -74,6 +74,20 @@ const RUNTIME_CHAT_MESSAGES_UP_TO_SQL: &str = r#"
             ORDER BY messages.timestamp ASC
             "#;
 
+/// Compares the source revision of a summary while allowing later messages to be appended.
+pub fn summarySnapshotStillCurrent(snapshot: &[ChatMessage], current: &[ChatMessage]) -> bool {
+    snapshot.len() <= current.len()
+        && snapshot.iter().zip(current).all(|(captured, live)| {
+            captured.timestamp == live.timestamp
+                && captured.sender == live.sender
+                && captured.roleName == live.roleName
+                && captured.parts == live.parts
+                && captured.pluginExtensions == live.pluginExtensions
+                && captured.selectedVariantIndex == live.selectedVariantIndex
+                && captured.displayMode == live.displayMode
+        })
+}
+
 /// Builds persistence rows for every part in one message revision.
 fn messagePartEntities(
     chatId: &str,
@@ -903,11 +917,18 @@ impl ChatHistoryManager {
     }
 
     /// Persists message metadata, revision parts, chat ordering, and sync state atomically.
-    fn persistMessageLocked(
+    fn persistMessageLocked(&self, chatId: &str, message: ChatMessage) -> ChatHistoryManagerResult<ChatMessage> {
+        self.persistMessageIfHistoryUnchanged(chatId, message, None)?
+            .ok_or_else(|| ChatHistoryManagerError::IllegalState("Unconditional message persistence was skipped".into()))
+    }
+
+    /// Persists message metadata, revision parts, chat ordering, and sync state atomically.
+    fn persistMessageIfHistoryUnchanged(
         &self,
         chatId: &str,
         mut messageToPersist: ChatMessage,
-    ) -> ChatHistoryManagerResult<ChatMessage> {
+        expectedHistory: Option<&[ChatMessage]>,
+    ) -> ChatHistoryManagerResult<Option<ChatMessage>> {
         if messageToPersist.selectedVariantIndex < 0 {
             return Err(ChatHistoryManagerError::IllegalArgument(
                 "Variant index must be nonnegative".to_string(),
@@ -917,7 +938,23 @@ impl ChatHistoryManager {
         let variantIndex = messageToPersist.selectedVariantIndex;
         self.bindMessageFileContext(chatId, &mut messageToPersist)?;
         let updatedAt = currentTimeMillis();
-        self.syncStore.mutateMessage(chatId, timestamp, |transaction| {
+        let persisted = self.syncStore.mutateMessageIf(chatId, timestamp, |transaction| {
+            if let Some(expected) = expectedHistory {
+                let snapshot = MessageDao::getSnapshotInTransaction(
+                    transaction, chatId, RUNTIME_CHAT_MESSAGES_SQL, sqliteParams![chatId],
+                )?;
+                let current = self.hydrateMessages(snapshot.messages, snapshot.variants, snapshot.parts)
+                    .map_err(|error| SqliteStoreError::Message(error.to_string()))?
+                    .into_iter()
+                    .filter(|message| message.displayMode != operit_model::ChatMessageDisplayMode::ChatMessageDisplayMode::HIDDEN_PLACEHOLDER)
+                    .collect::<Vec<_>>();
+                if !summarySnapshotStillCurrent(expected, &current) {
+                    return Ok(None);
+                }
+                if transaction.queryOne("SELECT 1 FROM messages WHERE chatId = ?1 AND timestamp = ?2", sqliteParams![chatId, timestamp])?.is_some() {
+                    return Ok(None);
+                }
+            }
             let existing = transaction.queryOne(
                 "SELECT * FROM messages WHERE chatId = ?1 AND timestamp = ?2",
                 sqliteParams![chatId, timestamp],
@@ -955,9 +992,9 @@ impl ChatHistoryManager {
             } else if existing.is_none() || messageToPersist.sender != "ai" || messageToPersist.completedAt > 0 || variantIndex > 0 {
                 transaction.execute("UPDATE chats SET updatedAt = ?2 WHERE id = ?1", sqliteParams![chatId, updatedAt])?;
             }
-            Ok(())
+            Ok(Some(()))
         })?;
-        Ok(messageToPersist)
+        Ok(persisted.map(|()| messageToPersist))
     }
 
     /// Resolves an anchored message timestamp against the current stored neighbors.
@@ -1046,6 +1083,18 @@ impl ChatHistoryManager {
         Ok(Some(message))
     }
 
+    /// Inserts a summary only when its complete source prefix still matches within the write transaction.
+    pub fn addSummaryMessageIfHistoryUnchanged(
+        &self,
+        chatId: String,
+        message: ChatMessage,
+        beforeTimestamp: Option<i64>,
+        afterTimestamp: Option<i64>,
+        expectedHistory: &[ChatMessage],
+    ) -> ChatHistoryManagerResult<Option<ChatMessage>> {
+        self.addSummaryMessageBetweenSliceNeighborsImpl(chatId, message, beforeTimestamp, afterTimestamp, Some(expectedHistory))
+    }
+
     /// Inserts a summary message between two neighboring slice anchors.
     pub fn addSummaryMessageBetweenSliceNeighbors(
         &self,
@@ -1053,6 +1102,17 @@ impl ChatHistoryManager {
         message: ChatMessage,
         beforeTimestamp: Option<i64>,
         afterTimestamp: Option<i64>,
+    ) -> ChatHistoryManagerResult<Option<ChatMessage>> {
+        self.addSummaryMessageBetweenSliceNeighborsImpl(chatId, message, beforeTimestamp, afterTimestamp, None)
+    }
+
+    fn addSummaryMessageBetweenSliceNeighborsImpl(
+        &self,
+        chatId: String,
+        message: ChatMessage,
+        beforeTimestamp: Option<i64>,
+        afterTimestamp: Option<i64>,
+        expectedHistory: Option<&[ChatMessage]>,
     ) -> ChatHistoryManagerResult<Option<ChatMessage>> {
         let beforeMessage = if let Some(beforeTimestamp) = beforeTimestamp {
             self.messageDao
@@ -1093,7 +1153,7 @@ impl ChatHistoryManager {
         let messageToPersist =
             self.resolveAnchoredMessageLocked(&chatId, message, beforeTimestamp, afterTimestamp)?;
         if let Some(messageToPersist) = messageToPersist {
-            Ok(Some(self.persistMessageLocked(&chatId, messageToPersist)?))
+            self.persistMessageIfHistoryUnchanged(&chatId, messageToPersist, expectedHistory)
         } else {
             Ok(None)
         }

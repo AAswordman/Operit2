@@ -1,6 +1,7 @@
 use futures_util::future::{AbortHandle, Abortable, BoxFuture, Shared};
 use futures_util::FutureExt;
 use operit_store::ChatExecutionLease::ChatExecutionLease;
+use operit_store::repository::ChatHistoryManager::summarySnapshotStillCurrent;
 use operit_util::stream::Stream::Stream;
 use std::sync::Arc;
 use tokio::sync::oneshot;
@@ -56,20 +57,12 @@ struct ConversationSummaryRequest {
     chatProviderIdOverride: Option<String>,
     chatModelIdOverride: Option<String>,
     autoContinue: bool,
-    requireCurrentChat: bool,
     trigger: Option<SummaryTriggerContext>,
 }
 
 /// Uses the original snapshot while it remains a prefix, otherwise uses current history.
 fn summaryHistoryForExecution(snapshot: Vec<ChatMessage>, current: Vec<ChatMessage>) -> Vec<ChatMessage> {
-    if snapshot.len() <= current.len()
-        && snapshot.iter().zip(&current).all(|(captured, live)| {
-            captured.timestamp == live.timestamp
-                && captured.sender == live.sender
-                && captured.parts == live.parts
-                && captured.selectedVariantIndex == live.selectedVariantIndex
-        })
-    {
+    if summarySnapshotStillCurrent(&snapshot, &current) {
         snapshot
     } else {
         current
@@ -905,7 +898,6 @@ impl MessageCoordinationDelegate {
                         chatProviderIdOverride: Some(providerId),
                         chatModelIdOverride: Some(modelId),
                         autoContinue: false,
-                        requireCurrentChat: true,
                         trigger: Some(SummaryTriggerContext {
                             current_tokens: chat.currentWindowSize,
                             max_tokens: maxTokens,
@@ -967,7 +959,7 @@ impl MessageCoordinationDelegate {
                     chatId, participantId: Some(configuration.profile.id.clone()),
                     configuration: configuration.clone(), promptFunctionType: PromptFunctionType::CHAT,
                     chatProviderIdOverride: None, chatModelIdOverride: None,
-                    autoContinue: false, requireCurrentChat: false,
+                    autoContinue: false,
                     trigger: Some(SummaryTriggerContext {
                         current_tokens: window,
                         max_tokens: settings.context.maxContextTokens,
@@ -1177,6 +1169,7 @@ impl MessageCoordinationDelegate {
             workspaceFolders: self.chatHistoryDelegate.workspaceFolderPathsForChat(&chat),
             promptFunctionType: request.promptFunctionType.clone(),
         };
+        let summaryInput = messages.clone();
         let summary =
             AIMessageManager::summarizeMemory(
                 enhancedAiService, messages, request.autoContinue, request.chatId.clone(), &request.configuration, summaryOptions, progress, request.trigger, onNonFatalError,
@@ -1184,17 +1177,24 @@ impl MessageCoordinationDelegate {
                 .await
                 .map_err(|error| error.to_string())?
                 .ok_or_else(|| "No valid conversation summary was generated".to_string())?;
-        if request.requireCurrentChat
-            && self.chatHistoryDelegate.currentChatIdFlow.value().as_ref() != Some(&request.chatId)
-        {
+        let current = self.chatHistoryDelegate.getRuntimeChatHistory(request.chatId.clone());
+        if !summarySnapshotStillCurrent(&summaryInput, &current) {
+            AppLogger::v_with_level(
+                "MessageCoordinationDelegate",
+                &format!("chat.summary.discarded_stale chatId={}", request.chatId),
+                operit_util::AppLogger::VERBOSE_LEVEL_2,
+            );
             return Ok(());
         }
-        self.chatHistoryDelegate.addSummaryMessage(
+        if self.chatHistoryDelegate.addSummaryMessageIfHistoryUnchanged(
             summary,
             beforeTimestamp,
             afterTimestamp,
-            Some(request.chatId.clone()),
-        );
+            request.chatId.clone(),
+            &summaryInput,
+        ).is_none() {
+            return Ok(());
+        }
         self.refreshStableContextWindow(
             enhancedAiService,
             Some(request.chatId),
@@ -1249,7 +1249,6 @@ impl MessageCoordinationDelegate {
                 chatProviderIdOverride: self.currentChatProviderIdOverride.clone(),
                 chatModelIdOverride: self.currentChatModelIdOverride.clone(),
                 autoContinue: false,
-                requireCurrentChat: false,
                 trigger: None,
             },
         ) {
@@ -1309,7 +1308,6 @@ impl MessageCoordinationDelegate {
                     chatProviderIdOverride: request.chatProviderIdOverride.clone(),
                     chatModelIdOverride: request.chatModelIdOverride.clone(),
                     autoContinue: true,
-                    requireCurrentChat: false,
                     trigger: None,
                 },
             )?
@@ -1515,5 +1513,25 @@ mod automatic_summary_tests {
         assert_eq!(summaryHistoryForExecution(snapshot.clone(), changed.clone()), changed);
         let appended = vec![old, user.clone(), user];
         assert_eq!(summaryHistoryForExecution(snapshot.clone(), appended), snapshot);
+    }
+
+    /// A generated summary remains valid across appends, but not edits or revision changes.
+    #[test]
+    fn automatic_summary_rechecks_its_source_history_before_persisting() {
+        let checkpoint = ChatMessage::new_with_markdown_timestamp("summary".into(), "checkpoint".into(), 1);
+        let answer = ChatMessage::new_with_markdown_timestamp("ai".into(), "answer".into(), 2);
+        let snapshot = vec![checkpoint, answer.clone()];
+        let appended = vec![snapshot[0].clone(), answer.clone(), ChatMessage::new_with_markdown_timestamp(
+            "user".into(), "next question".into(), 3,
+        )];
+        assert!(summarySnapshotStillCurrent(&snapshot, &appended));
+
+        let edited = ChatMessage::new_with_markdown_timestamp("ai".into(), "edited answer".into(), 2);
+        assert!(!summarySnapshotStillCurrent(&snapshot, &[snapshot[0].clone(), edited]));
+
+        let mut anotherRevision = answer;
+        anotherRevision.selectedVariantIndex = 1;
+        assert!(!summarySnapshotStillCurrent(&snapshot, &[snapshot[0].clone(), anotherRevision]));
+        assert!(!summarySnapshotStillCurrent(&snapshot, &[snapshot[0].clone()]));
     }
 }

@@ -779,9 +779,26 @@ impl SqlChatSyncStore {
     where
         F: FnOnce(&mut SqliteTransaction<'_>) -> Result<(T, ChatSyncPayload), SqliteStoreError>,
     {
+        self.commitLocalOperationIf(entityType, entityId, operationName, semantics, |tx| {
+            action(tx).map(Some)
+        })?.ok_or_else(|| SqlChatSyncStoreError::Message("Unconditional mutation was skipped".into()))
+    }
+
+    /// Commits an authoritative mutation and its sync payload in the same transaction.
+    fn commitLocalOperationIf<T, F>(
+        &self,
+        entityType: &str,
+        entityId: &str,
+        operationName: &str,
+        semantics: SyncOperationSemantics,
+        action: F,
+    ) -> Result<Option<(T, SyncOperation)>, SqlChatSyncStoreError>
+    where
+        F: FnOnce(&mut SqliteTransaction<'_>) -> Result<Option<(T, ChatSyncPayload)>, SqliteStoreError>,
+    {
         let createdAt = currentTimeMillis()?;
         let result = self.store.transaction(|transaction| {
-            let (result, payload) = action(transaction)?;
+            let Some((result, payload)) = action(transaction)? else { return Ok(None); };
             for chatId in payloadChatIds(&payload) { requireLiveChatId(transaction, chatId)?; }
             let origin = localOrigin(transaction, &self.originDeviceId)?;
             let sequence = sequenceFor(transaction, &origin)? + 1;
@@ -801,9 +818,9 @@ impl SqlChatSyncStore {
             };
             insertOperation(transaction, &operation, &payload)?;
             observeOperation(transaction, &operation)?;
-            Ok((result, operation))
+            Ok(Some((result, operation)))
         })?;
-        publishSyncMutation();
+        if result.is_some() { publishSyncMutation(); }
         Ok(result)
     }
 
@@ -834,6 +851,29 @@ impl SqlChatSyncStore {
         )?;
         self.store.notifyInvalidated()?;
         Ok(result)
+    }
+
+    /// Skips both persistence and sync recording when the transaction-local guard rejects a write.
+    pub(crate) fn mutateMessageIf<T, F>(
+        &self,
+        chatId: &str,
+        timestamp: i64,
+        action: F,
+    ) -> Result<Option<T>, SqlChatSyncStoreError>
+    where
+        F: FnOnce(&mut SqliteTransaction<'_>) -> Result<Option<T>, SqliteStoreError>,
+    {
+        let result = self.commitLocalOperationIf(
+            "message", &format!("{chatId}:{timestamp}"), "upsert",
+            SyncOperationSemantics::EntityState,
+            |transaction| {
+                let Some(result) = action(transaction)? else { return Ok(None); };
+                let payload = extension_transactions::payloadInTransaction(transaction, chatId, Some(timestamp))?;
+                Ok(Some((result, payload)))
+            },
+        )?;
+        if result.is_some() { self.store.notifyInvalidated()?; }
+        Ok(result.map(|(value, _)| value))
     }
 
     /// Applies deletions and records their metadata and sync operation atomically.

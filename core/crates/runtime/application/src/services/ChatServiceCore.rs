@@ -1581,6 +1581,7 @@ impl ChatServiceCore {
             .loadChatMessageDepths(&chatId, &[messageTimestamp])
             .expect("message depth query must succeed")[0];
         let transformHandler = self.runtimeToolHandler();
+        self.chatHistoryDelegate.prepareChatForDestructiveMutation(chatId.clone());
         let editedMessage = match ToolPkgMessageTransformBridge::transform(
             &transformHandler, &chatId, editedMessage, "before_persist", depth, true,
         ).await {

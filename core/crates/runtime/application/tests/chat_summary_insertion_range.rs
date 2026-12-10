@@ -56,9 +56,12 @@ impl HostRuntimeTaskSchedulerHost for SummaryRangeScheduler {
     }
 }
 
+static TEST_LOCK: Mutex<()> = Mutex::new(());
+
 /// Verifies Kotlin's distinct summary-source and model-context boundaries against persisted history.
 #[test]
 fn summary_history_matches_kotlin_for_insertion_and_runtime_requests() {
+    let _test_guard = TEST_LOCK.lock().unwrap();
     let root = std::env::temp_dir().join(format!("operit-summary-range-{}", uuid::Uuid::new_v4()));
     let runtime = root.join("runtime");
     let workspaces = root.join("workspaces");
@@ -350,6 +353,149 @@ fn assert_display_window_boundaries(delegate: &mut ChatHistoryDelegate) {
     assert_eq!(delegate.currentChatMessagesSnapshot().len(), 10);
     assert!(delegate.hasOlderDisplayHistory);
     assert!(!delegate.hasNewerDisplayHistory);
+}
+
+/// Persists a background summary to its source chat without replacing the active chat view.
+#[test]
+fn background_summary_persists_to_source_chat_after_navigation() {
+    let _test_guard = TEST_LOCK.lock().unwrap();
+    let root = std::env::temp_dir().join(format!(
+        "operit-summary-background-{}",
+        uuid::Uuid::new_v4()
+    ));
+    let runtime = root.join("runtime");
+    let workspaces = root.join("workspaces");
+    std::fs::create_dir_all(&runtime).unwrap();
+
+    let host = Arc::new(NativeRuntimeStorageHost::new(runtime, workspaces));
+    setDefaultRuntimeStorageHost(host.clone());
+    setDefaultRuntimeSqliteHost(host);
+    setDefaultHostRuntimeTaskSchedulerHost(Arc::new(SummaryRangeScheduler::default()));
+    let database = AppDatabase::getDatabaseWithStorage(
+        operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(),
+        RuntimeStorePaths::default(),
+    )
+    .unwrap();
+    for (id, title, timestamp) in [("source-chat", "Source", 1), ("other-chat", "Other", 2)] {
+        database
+            .chatDao()
+            .insertChat(ChatEntity::new(id.into(), title.into(), timestamp))
+            .unwrap();
+    }
+    let manager =
+        operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(
+            operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(),
+            operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(),
+            RuntimeStorePaths::default(),
+        )
+        .unwrap();
+    let mut delegate = ChatHistoryDelegate::withManager(ChatSelectionMode::LOCAL_ONLY, manager);
+    for (chat_id, sender, content, timestamp) in [
+        ("source-chat", "user", "source request", 10),
+        ("source-chat", "ai", "source response", 20),
+        ("other-chat", "user", "other request", 30),
+    ] {
+        delegate
+            .chatHistoryManager
+            .addMessage(
+                chat_id.into(),
+                ChatMessage::new_with_markdown_timestamp(sender.into(), content.into(), timestamp),
+            )
+            .unwrap();
+    }
+
+    delegate
+        .currentChatIdFlow
+        .set_value(Some("other-chat".into()));
+    delegate.loadLatestCurrentChatDisplayWindow();
+    let active_before = delegate.currentChatMessagesSnapshot();
+    assert_eq!(
+        active_before
+            .iter()
+            .map(|message| message.timestamp)
+            .collect::<Vec<_>>(),
+        vec![30]
+    );
+
+    let summary = delegate
+        .addSummaryMessage(
+            ChatMessage::new_with_markdown_timestamp(
+                "summary".into(),
+                "source checkpoint".into(),
+                99,
+            ),
+            Some(10),
+            Some(20),
+            Some("source-chat".into()),
+        )
+        .expect("summary should be persisted to the source chat");
+
+    assert!(summary.timestamp > 10 && summary.timestamp < 20);
+    assert_eq!(
+        delegate.currentChatIdFlow.value().as_deref(),
+        Some("other-chat")
+    );
+    assert_eq!(delegate.currentChatMessagesSnapshot(), active_before);
+    let source_history = delegate
+        .chatHistoryManager
+        .loadChatMessagesRange("source-chat".into(), "asc".into(), 0, 30)
+        .unwrap();
+    assert_eq!(
+        source_history
+            .iter()
+            .map(|message| message.sender.as_str())
+            .collect::<Vec<_>>(),
+        vec!["user", "summary", "ai"]
+    );
+    assert_eq!(source_history[1].displayText(), "source checkpoint");
+    assert_eq!(
+        delegate
+            .chatHistoryManager
+            .loadChatMessagesRange("other-chat".into(), "asc".into(), 0, 40,)
+            .unwrap()
+            .iter()
+            .map(|message| message.timestamp)
+            .collect::<Vec<_>>(),
+        vec![30]
+    );
+}
+
+/// Rechecks persisted source revisions inside the same transaction that writes a summary and sync record.
+#[test]
+fn summary_commit_rejects_changed_source_without_recording_a_sync_mutation() {
+    let _test_guard = TEST_LOCK.lock().unwrap();
+    let root = std::env::temp_dir().join(format!("operit-summary-guard-{}", uuid::Uuid::new_v4()));
+    let host = Arc::new(NativeRuntimeStorageHost::new(root.join("runtime"), root.join("workspaces")));
+    std::fs::create_dir_all(root.join("runtime")).unwrap();
+    setDefaultRuntimeStorageHost(host.clone());
+    setDefaultRuntimeSqliteHost(host.clone());
+    setDefaultHostRuntimeTaskSchedulerHost(Arc::new(SummaryRangeScheduler::default()));
+    let database = AppDatabase::getDatabaseWithStorage(host.clone(), RuntimeStorePaths::default()).unwrap();
+    database.chatDao().insertChat(ChatEntity::new("source".into(), "Source".into(), 1)).unwrap();
+    let manager = operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(
+        host.clone(), host, RuntimeStorePaths::default(),
+    ).unwrap();
+    manager.addMessage("source".into(), ChatMessage::new_with_markdown_timestamp("user".into(), "question".into(), 10)).unwrap();
+    manager.addMessage("source".into(), ChatMessage::new_with_markdown_timestamp("ai".into(), "answer".into(), 20)).unwrap();
+    let source = manager.loadRuntimeChatMessages("source".into()).unwrap();
+    let summary = || ChatMessage::new_with_markdown_timestamp("summary".into(), "generated".into(), 99);
+
+    // The coordinator can finish its early check before another worker commits an edit.
+    assert!(operit_store::repository::ChatHistoryManager::summarySnapshotStillCurrent(&source, &source));
+    let writer = manager.clone();
+    std::thread::spawn(move || {
+        writer.addMessage("source".into(), ChatMessage::new_with_markdown_timestamp("ai".into(), "edited answer".into(), 20)).unwrap();
+    }).join().unwrap();
+    let clock = manager.syncClock().unwrap();
+    assert!(manager.addSummaryMessageIfHistoryUnchanged("source".into(), summary(), Some(20), None, &source).unwrap().is_none());
+    assert_eq!(manager.syncClock().unwrap(), clock, "rejected summary must not generate a sync operation");
+    assert!(manager.loadRuntimeChatMessages("source".into()).unwrap().iter().all(|m| m.sender != "summary"));
+
+    let edited_source = manager.loadRuntimeChatMessages("source".into()).unwrap();
+    manager.addMessage("source".into(), ChatMessage::new_with_markdown_timestamp("user".into(), "next question".into(), 40)).unwrap();
+    let saved = manager.addSummaryMessageIfHistoryUnchanged("source".into(), summary(), Some(20), None, &edited_source).unwrap().unwrap();
+    assert!(saved.timestamp > 20 && saved.timestamp < 40);
+    assert_eq!(manager.loadRuntimeChatMessages("source".into()).unwrap().last().unwrap().displayText(), "next question");
 }
 
 /// Encodes the real outgoing provider body from the same runtime projection used by chat sends.

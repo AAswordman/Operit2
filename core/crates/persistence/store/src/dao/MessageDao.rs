@@ -2,7 +2,7 @@ use crate::dao::MessagePartDao::mapMessagePartEntity;
 use crate::dao::MessageVariantDao::mapMessageVariantEntity;
 use crate::sqliteParams;
 use crate::PluginExtensions::{decodePluginExtensions, encodePluginExtensions};
-use crate::SqliteStore::{SqliteRow, SqliteRowGet, SqliteStore, SqliteStoreError, SqliteValue};
+use crate::SqliteStore::{SqliteRow, SqliteRowGet, SqliteStore, SqliteStoreError, SqliteTransaction, SqliteValue};
 
 use operit_model::ChatMessageLocatorPreview::ChatMessageLocatorPreview;
 use operit_model::MessageEntity::{ChatMessageCount, MessageEntity};
@@ -35,6 +35,17 @@ impl MessageDao {
         params: Vec<SqliteValue>,
     ) -> Result<MessageSnapshot, SqliteStoreError> {
         self.store.transaction(|transaction| {
+            Self::getSnapshotInTransaction(transaction, chatId, sql, params)
+        })
+    }
+
+    /// Reads a hydrated snapshot without opening a nested transaction.
+    pub(crate) fn getSnapshotInTransaction(
+        transaction: &mut SqliteTransaction<'_>,
+        chatId: &str,
+        sql: &str,
+        params: Vec<SqliteValue>,
+    ) -> Result<MessageSnapshot, SqliteStoreError> {
             let messages = transaction.queryRows(sql, params)?
                 .iter().map(mapMessageEntity).collect::<Result<Vec<_>, _>>()?;
             if messages.is_empty() {
@@ -52,7 +63,6 @@ impl MessageDao {
                 params,
             )?.iter().map(mapMessagePartEntity).collect::<Result<_, _>>()?;
             Ok(MessageSnapshot { messages, variants, parts })
-        })
     }
 
     /// Processes the exact persisted message record with explicit storage errors.
