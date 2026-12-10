@@ -888,9 +888,10 @@ impl operit_host_api::TerminalCommand::TerminalCommandExecution for Arm64Command
         result: HostResult<TerminalCommandOutput>,
         settled: HostResult<()>,
     ) -> HostResult<TerminalCommandOutput> {
-        if let Err(error) = settled {
-            self.host.closeSession(&self.sessionId)?;
-            return Err(error);
+        if result.is_err() || settled.is_err() {
+            if let Err(error) = self.host.closeSession(&self.sessionId) {
+                operit_host_api::logHostError("terminal-command-close", &error.message);
+            }
         }
         result
     }

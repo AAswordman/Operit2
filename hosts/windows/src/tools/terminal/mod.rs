@@ -702,51 +702,44 @@ impl operit_host_api::TerminalCommand::TerminalCommandExecution for CooperativeC
         expired: bool,
         onOutput: &mut dyn FnMut(&[u8]) -> HostResult<()>,
     ) -> std::task::Poll<HostResult<TerminalCommandOutput>> {
-        let result = (|| -> HostResult<Option<TerminalCommandOutput>> {
-            let previousLength = self.collected.len();
-            let readerError = self.commandOutput.pollDrain(context, &mut self.collected)?;
-            if self.collected.len() > previousLength {
-                onOutput(&self.collected[previousLength..])?;
-            }
-            if self.timeoutMs == 0 && self.collected.len() > PTY_OUTPUT_LIMIT {
-                self.collected
-                    .drain(..self.collected.len() - PTY_OUTPUT_LIMIT);
-            }
-            let (output, exitCode, timedOut) =
-                if let Some((marker, output)) = completedPtyPrompt(
-                    &self.collected, self.kind, self.renderer.clone(), Some(&self.commandEcho),
-                )? {
-                    self.workingDir = Some(marker.workingDir);
-                    (output, marker.exitCode, false)
-                } else {
-                    if let Some(error) = readerError {
-                        return Err(error);
-                    }
-                    if !expired {
-                        return Ok(None);
-                    }
-                    (
-                        dropCommandEcho(renderPtyOutput(&self.collected, self.renderer.clone()), &self.commandEcho),
-                        -1,
-                        true,
-                    )
-                };
-            Ok(Some(TerminalCommandOutput {
-                command: self.command.clone(),
-                output,
-                exitCode,
-                sessionId: self.sessionId.clone(),
-                platform: PLATFORM.to_string(),
-                terminal: TERMINAL.to_string(),
-                terminalType: self.terminalType.clone(),
-                timedOut,
-            }))
-        })();
-        match result {
-            Ok(Some(receipt)) => std::task::Poll::Ready(Ok(receipt)),
-            Ok(None) => std::task::Poll::Pending,
-            Err(error) => std::task::Poll::Ready(Err(error)),
+        let previousLength = self.collected.len();
+        let readerError = self.commandOutput.pollDrain(context, &mut self.collected)?;
+        if self.collected.len() > previousLength {
+            onOutput(&self.collected[previousLength..])?;
         }
+        if self.timeoutMs == 0 && self.collected.len() > PTY_OUTPUT_LIMIT {
+            self.collected
+                .drain(..self.collected.len() - PTY_OUTPUT_LIMIT);
+        }
+        let (output, exitCode, timedOut) =
+            if let Some((marker, output)) = completedPtyPrompt(
+                &self.collected, self.kind, self.renderer.clone(), Some(&self.commandEcho),
+            )? {
+                self.workingDir = Some(marker.workingDir);
+                (output, marker.exitCode, false)
+            } else {
+                if let Some(error) = readerError {
+                    return std::task::Poll::Ready(Err(error));
+                }
+                if !expired {
+                    return std::task::Poll::Pending;
+                }
+                (
+                    dropCommandEcho(renderPtyOutput(&self.collected, self.renderer.clone()), &self.commandEcho),
+                    -1,
+                    true,
+                )
+            };
+        std::task::Poll::Ready(Ok(TerminalCommandOutput {
+            command: self.command.clone(),
+            output,
+            exitCode,
+            sessionId: self.sessionId.clone(),
+            platform: PLATFORM.to_string(),
+            terminal: TERMINAL.to_string(),
+            terminalType: self.terminalType.clone(),
+            timedOut,
+        }))
     }
 
     /// Keeps execution lifetime independent from the foreground observation deadline.
@@ -773,29 +766,22 @@ impl operit_host_api::TerminalCommand::TerminalCommandExecution for CooperativeC
         context: &mut std::task::Context<'_>,
         expired: bool,
     ) -> std::task::Poll<HostResult<()>> {
-        let result = (|| -> HostResult<Option<()>> {
-            let readerError = self.commandOutput.pollDrain(context, &mut self.collected)?;
-            if let Some((marker, _)) = completedPtyPrompt(
-                &self.collected, self.kind, TerminalTextRenderer::new(self.renderer.rows, self.renderer.cols), None,
-            )? {
-                self.workingDir = Some(marker.workingDir);
-                return Ok(Some(()));
-            }
-            if let Some(error) = readerError {
-                return Err(error);
-            }
-            if expired {
-                return Err(HostError::new(
-                    "Timed out waiting for the interrupted terminal to become ready",
-                ));
-            }
-            Ok(None)
-        })();
-        match result {
-            Ok(Some(())) => std::task::Poll::Ready(Ok(())),
-            Ok(None) => std::task::Poll::Pending,
-            Err(error) => std::task::Poll::Ready(Err(error)),
+        let readerError = self.commandOutput.pollDrain(context, &mut self.collected)?;
+        if let Some((marker, _)) = completedPtyPrompt(
+            &self.collected, self.kind, TerminalTextRenderer::new(self.renderer.rows, self.renderer.cols), None,
+        )? {
+            self.workingDir = Some(marker.workingDir);
+            return std::task::Poll::Ready(Ok(()));
         }
+        if let Some(error) = readerError {
+            return std::task::Poll::Ready(Err(error));
+        }
+        if expired {
+            return std::task::Poll::Ready(Err(HostError::new(
+                "Timed out waiting for the interrupted terminal to become ready",
+            )));
+        }
+        std::task::Poll::Pending
     }
 
     /// Releases the busy flag only after completion, or closes an unresponsive session.
@@ -805,17 +791,12 @@ impl operit_host_api::TerminalCommand::TerminalCommandExecution for CooperativeC
         settled: HostResult<()>,
     ) -> HostResult<TerminalCommandOutput> {
         let mut state = self.host.lockState()?;
-        if let Err(error) = settled {
+        if result.is_err() || settled.is_err() {
             removeSessionMappings(&mut state, &self.sessionId);
             let removed = state.ptySessions.remove(&self.sessionId);
             drop(state);
             drop(removed);
-            return Err(HostError::new(format!(
-                "Terminal session {} closed because its command could not be interrupted: {}",
-                self.sessionId, error.message
-            )));
-        }
-        if let Some(session) = state.ptySessions.get_mut(&self.sessionId) {
+        } else if let Some(session) = state.ptySessions.get_mut(&self.sessionId) {
             session.commandRunning = false;
             if let Some(workingDir) = &self.workingDir {
                 session.workingDir = workingDir.clone();

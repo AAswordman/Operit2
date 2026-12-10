@@ -15,6 +15,14 @@ mod terminal_command;
 #[path = "../../../android/src/terminal.rs"]
 mod android_terminal;
 #[cfg(not(target_arch = "wasm32"))]
+use android_terminal as terminal;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "../../../android/src/terminal_storage.rs"]
+mod terminal_storage;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "../../../android/src/terminal_chroot.rs"]
+mod terminal_chroot;
+#[cfg(not(target_arch = "wasm32"))]
 #[path = "../../../android/src/runtime_common.rs"]
 mod runtime_common;
 #[cfg(not(target_arch = "wasm32"))]

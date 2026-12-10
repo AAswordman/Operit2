@@ -37,6 +37,26 @@ fn observe(host: Arc<dyn TerminalHost>, id: String) -> mpsc::Receiver<(operit_ho
     receive
 }
 
+/// A reader failure retires the real managed shell through either observation path.
+#[test]
+fn failed_managed_commands_retire_sessions() {
+    let host = host();
+    for asynchronous in [false, true] {
+        let session = host.createOrGetSession("reader-failure").unwrap();
+        let result = if asynchronous {
+            let (send, receive) = mpsc::channel();
+            host.clone().scheduleInSessionStreaming(
+                Arc::new(operit_host_native_common::NativeHostRuntimeTaskSchedulerHost::new()),
+                session.sessionId.clone(), "exit".into(), 3000,
+                Box::new(|_, _| Ok(())), Box::new(move |result| send.send(result).unwrap()),
+            ).unwrap();
+            receive.recv_timeout(Duration::from_secs(10)).unwrap()
+        } else { host.executeInSession(&session.sessionId, "exit", 3000) };
+        assert!(!result.unwrap_err().message.contains("interrupted"));
+        assert!(host.getSessionScreen(&session.sessionId).is_err());
+    }
+}
+
 /// A script without a trailing newline starts immediately and returns its real nonzero status.
 #[test]
 fn process_script_does_not_need_enter_or_a_prompt_marker() {

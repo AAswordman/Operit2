@@ -25,7 +25,7 @@ pub trait TerminalCommandExecution: Send {
     /// Registers an output wakeup until the interrupted shell acknowledges readiness.
     fn pollInterrupt(&mut self, context: &mut Context<'_>, expired: bool) -> Poll<HostResult<()>>;
 
-    /// Releases session ownership after completion or acknowledged interruption.
+    /// Retires failed sessions and preserves the command result after interrupt settlement.
     fn finish(
         self: Box<Self>,
         result: HostResult<TerminalCommandOutput>,
@@ -179,7 +179,7 @@ pub async fn observeTerminalCommand(
     )
     .await
     .and_then(|receipt| onOutput(&[], true).map(|_| receipt));
-    let settled = if needsInterrupt(&result) {
+    let settled = if result.as_ref().is_ok_and(|receipt| receipt.timedOut) {
         let (returned, started) =
             runTerminalBlocking(scheduler.clone(), "terminal-command-interrupt", move || {
                 let started = execution.beginInterrupt();
@@ -227,11 +227,6 @@ async fn waitForCommandEvent<T>(
         poll(context, expired)
     })
     .await
-}
-
-/// Requires interruption when observation failed or the command exceeded its execution deadline.
-fn needsInterrupt(result: &HostResult<TerminalCommandOutput>) -> bool {
-    result.as_ref().map_or(true, |receipt| receipt.timedOut)
 }
 
 /// Retains terminal bytes and terminal failures independently of a consumer's waiting strategy.
@@ -570,6 +565,7 @@ mod tests {
             let command = command(0);
             let output = command.output.clone();
             let finished = command.finished.clone();
+            let interrupted = command.interrupted.clone();
             let wake = Arc::new(EventWake::default());
             let waker = Waker::from(wake.clone());
             let mut context = Context::from_waker(&waker);
@@ -589,6 +585,7 @@ mod tests {
             };
             assert_eq!(result.is_ok(), finalOutput);
             assert!(finished.load(Ordering::SeqCst));
+            assert!(!interrupted.load(Ordering::SeqCst));
         }
     }
 }
