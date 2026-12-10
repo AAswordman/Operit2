@@ -1698,9 +1698,7 @@ impl ChatHistoryDelegate {
     #[allow(non_snake_case)]
     /// Deletes multiple messages from a chat by timestamp.
     pub fn deleteMessagesByTimestamps(&mut self, chatId: String, timestamps: Vec<i64>) {
-        for timestamp in timestamps {
-            self.deleteMessageByTimestamp(chatId.clone(), timestamp);
-        }
+        self.deleteMessagesInChatByTimestamps(chatId, timestamps);
     }
 
     #[allow(non_snake_case)]
@@ -1745,6 +1743,7 @@ impl ChatHistoryDelegate {
         let Some(chatId) = self.currentChatIdFlow.value() else {
             return;
         };
+        self.prepareChatForDestructiveMutation(chatId.clone());
         self.chatHistoryManager
             .deleteMessageVariant(chatId.clone(), timestamp, variantIndex)
             .expect("ChatHistoryManager.deleteMessageVariant must remove the requested variant");
@@ -1770,6 +1769,7 @@ impl ChatHistoryDelegate {
         let Some(chatId) = self.currentChatIdFlow.value() else {
             return;
         };
+        self.prepareChatForDestructiveMutation(chatId.clone());
         self.chatHistoryManager
             .selectMessageVariant(chatId.clone(), timestamp, selectedVariantIndex)
             .expect("ChatHistoryManager.selectMessageVariant must select the requested variant");
@@ -1787,6 +1787,7 @@ impl ChatHistoryDelegate {
         let chatId = chatIdOverride
             .or_else(|| self.currentChatIdFlow.value())
             .expect("No active chat");
+        self.prepareChatForDestructiveMutation(chatId.clone());
         let selectedVariantIndex = self
             .chatHistoryManager
             .addMessageVariant(chatId.clone(), timestamp, message)
@@ -2388,20 +2389,7 @@ impl ChatHistoryDelegate {
         let Some(chatId) = self.currentChatIdFlow.value() else {
             return;
         };
-        match timestampOfFirstDeletedMessage {
-            Some(timestamp) => {
-                self.chatHistoryManager
-                    .deleteMessagesFrom(chatId.clone(), timestamp)
-                    .expect("ChatHistoryManager.deleteMessagesFrom must succeed");
-                self.removeChatMessagesFrom(&chatId, timestamp);
-            }
-            None => {
-                self.chatHistoryManager
-                    .clearChatMessages(chatId.clone())
-                    .expect("ChatHistoryManager.clearChatMessages must succeed");
-                self.clearChatFlow(&chatId);
-            }
-        }
+        self.truncateChatHistoryForChat(chatId, timestampOfFirstDeletedMessage);
     }
 
     #[allow(non_snake_case)]

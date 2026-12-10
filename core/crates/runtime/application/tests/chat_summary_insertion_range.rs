@@ -56,9 +56,12 @@ impl HostRuntimeTaskSchedulerHost for SummaryRangeScheduler {
     }
 }
 
+static TEST_LOCK: Mutex<()> = Mutex::new(());
+
 /// Verifies Kotlin's distinct summary-source and model-context boundaries against persisted history.
 #[test]
 fn summary_history_matches_kotlin_for_insertion_and_runtime_requests() {
+    let _test_guard = TEST_LOCK.lock().unwrap();
     let root = std::env::temp_dir().join(format!("operit-summary-range-{}", uuid::Uuid::new_v4()));
     let runtime = root.join("runtime");
     let workspaces = root.join("workspaces");
@@ -350,6 +353,111 @@ fn assert_display_window_boundaries(delegate: &mut ChatHistoryDelegate) {
     assert_eq!(delegate.currentChatMessagesSnapshot().len(), 10);
     assert!(delegate.hasOlderDisplayHistory);
     assert!(!delegate.hasNewerDisplayHistory);
+}
+
+/// Persists a background summary to its source chat without replacing the active chat view.
+#[test]
+fn background_summary_persists_to_source_chat_after_navigation() {
+    let _test_guard = TEST_LOCK.lock().unwrap();
+    let root = std::env::temp_dir().join(format!(
+        "operit-summary-background-{}",
+        uuid::Uuid::new_v4()
+    ));
+    let runtime = root.join("runtime");
+    let workspaces = root.join("workspaces");
+    std::fs::create_dir_all(&runtime).unwrap();
+
+    let host = Arc::new(NativeRuntimeStorageHost::new(runtime, workspaces));
+    setDefaultRuntimeStorageHost(host.clone());
+    setDefaultRuntimeSqliteHost(host);
+    setDefaultHostRuntimeTaskSchedulerHost(Arc::new(SummaryRangeScheduler::default()));
+    let database = AppDatabase::getDatabaseWithStorage(
+        operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(),
+        RuntimeStorePaths::default(),
+    )
+    .unwrap();
+    for (id, title, timestamp) in [("source-chat", "Source", 1), ("other-chat", "Other", 2)] {
+        database
+            .chatDao()
+            .insertChat(ChatEntity::new(id.into(), title.into(), timestamp))
+            .unwrap();
+    }
+    let manager =
+        operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(
+            operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(),
+            operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(),
+            RuntimeStorePaths::default(),
+        )
+        .unwrap();
+    let mut delegate = ChatHistoryDelegate::withManager(ChatSelectionMode::LOCAL_ONLY, manager);
+    for (chat_id, sender, content, timestamp) in [
+        ("source-chat", "user", "source request", 10),
+        ("source-chat", "ai", "source response", 20),
+        ("other-chat", "user", "other request", 30),
+    ] {
+        delegate
+            .chatHistoryManager
+            .addMessage(
+                chat_id.into(),
+                ChatMessage::new_with_markdown_timestamp(sender.into(), content.into(), timestamp),
+            )
+            .unwrap();
+    }
+
+    delegate
+        .currentChatIdFlow
+        .set_value(Some("other-chat".into()));
+    delegate.loadLatestCurrentChatDisplayWindow();
+    let active_before = delegate.currentChatMessagesSnapshot();
+    assert_eq!(
+        active_before
+            .iter()
+            .map(|message| message.timestamp)
+            .collect::<Vec<_>>(),
+        vec![30]
+    );
+
+    let summary = delegate
+        .addSummaryMessage(
+            ChatMessage::new_with_markdown_timestamp(
+                "summary".into(),
+                "source checkpoint".into(),
+                99,
+            ),
+            Some(10),
+            Some(20),
+            Some("source-chat".into()),
+        )
+        .expect("summary should be persisted to the source chat");
+
+    assert!(summary.timestamp > 10 && summary.timestamp < 20);
+    assert_eq!(
+        delegate.currentChatIdFlow.value().as_deref(),
+        Some("other-chat")
+    );
+    assert_eq!(delegate.currentChatMessagesSnapshot(), active_before);
+    let source_history = delegate
+        .chatHistoryManager
+        .loadChatMessagesRange("source-chat".into(), "asc".into(), 0, 30)
+        .unwrap();
+    assert_eq!(
+        source_history
+            .iter()
+            .map(|message| message.sender.as_str())
+            .collect::<Vec<_>>(),
+        vec!["user", "summary", "ai"]
+    );
+    assert_eq!(source_history[1].displayText(), "source checkpoint");
+    assert_eq!(
+        delegate
+            .chatHistoryManager
+            .loadChatMessagesRange("other-chat".into(), "asc".into(), 0, 40,)
+            .unwrap()
+            .iter()
+            .map(|message| message.timestamp)
+            .collect::<Vec<_>>(),
+        vec![30]
+    );
 }
 
 /// Encodes the real outgoing provider body from the same runtime projection used by chat sends.
