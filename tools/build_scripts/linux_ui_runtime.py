@@ -33,6 +33,11 @@ def dependencies(path: Path) -> list[tuple[str, Path]]:
             raise RuntimeError(f"Unresolved native desktop dependency in {path}: {line.strip()}")
         match = re.match(r"\s*(\S+)\s+=>\s+(/\S+)", line)
         if match:
+            # Merged-/usr systems print the loader as /lib64/ld-linux... => /usr/lib64/...;
+            # the first field is an absolute path there, not a soname, and appending it
+            # would redirect the copy onto the system loader itself.
+            if match[1].startswith("/"):
+                continue
             result.append((match[1], Path(match[2])))
     return result
 
@@ -95,6 +100,12 @@ def bundle_runtime(binary: Path, destination: Path) -> None:
         env={**os.environ, "PKG_CONFIG_ALLOW_SYSTEM_CFLAGS": "1"}, text=True))
     json_headers = {(Path(flag[2:]) / "nlohmann/json.hpp").resolve() for flag in json_flags
                     if flag.startswith("-I") and (Path(flag[2:]) / "nlohmann/json.hpp").is_file()}
+    if not json_headers:
+        # Vendors may ship a pkg-config file with a non-relocatable prefix (ROCm's
+        # points at its CI build directory); scan standard include roots instead.
+        candidates = [Path(root) / "nlohmann/json.hpp" for root in ("/usr/include", "/usr/local/include")]
+        candidates += sorted(Path("/opt").glob("*/include/nlohmann/json.hpp"))
+        json_headers = {header.resolve() for header in candidates if header.is_file()}
     if len(json_headers) != 1:
         raise RuntimeError("Could not identify the nlohmann/json header for its distributor license notice")
     json_header = json_headers.pop()
