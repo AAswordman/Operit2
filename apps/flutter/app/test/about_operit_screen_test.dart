@@ -25,6 +25,16 @@ void main() {
 
     expect(find.text('flutter_math_fork'), findsOneWidget);
     expect(find.text('AGPL-3.0'), findsWidgets);
+    await tester.scrollUntilVisible(
+      find.text('HarmonyOS Sans SC'),
+      150,
+      scrollable: find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(Scrollable),
+      ),
+    );
+    expect(find.text('HarmonyOS Sans SC'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('about page preserves the exact installed build number', (

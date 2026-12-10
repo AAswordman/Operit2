@@ -1,19 +1,12 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import path from 'node:path';
-import vm from 'node:vm';
 import test from 'node:test';
-
-const root = new URL('../../', import.meta.url);
-const require = createRequire(new URL('.ci-tools/typescript/package.json', root));
-const ts = require('typescript');
+import { loadModule } from '../../plugins/packages/buildin/character_cards/tests/runtime.mjs';
 
 /** Runs production TypeScript in a retained realm, with only Host boundaries replaced. */
 function fixture(persisted = null) {
   const files = new Map(), reads = [], writes = [], calls = [], hooks = [], channels = new Map();
   const state = { settings: persisted, messages: [], failAppend: false, summaryError: false, toasts: [] };
-  const context = vm.createContext({
+  const main = loadModule('../coding_suite/src/main.ts', {
     console,
     PluginConfig: {
       /** Retains the same memory-backed settings object as the actual plugin runtime. */
@@ -55,29 +48,12 @@ function fixture(persisted = null) {
           return channels.get(channel)(request);
         },
       },
-      registerSystemPromptComposeHook(hook) { hooks.push({ kind: 'compose', ...hook }); },
-      registerPromptFinalizeHook(hook) { hooks.push({ kind: 'send', ...hook }); },
-      registerPromptEstimateFinalizeHook(hook) { hooks.push({ kind: 'estimate', ...hook }); },
-      registerChatMessageHook(hook) { hooks.push({ kind: 'message', ...hook }); },
-      registerHostEventHook(hook) { hooks.push({ kind: 'clock', ...hook }); },
+      ...Object.fromEntries([
+        ['SystemPromptCompose', 'compose'], ['PromptInput', 'input'], ['PromptFinalize', 'send'], ['PromptEstimateFinalize', 'estimate'], ['ChatMessage', 'message'], ['HostEvent', 'clock'],
+      ].map(([name, kind]) => [`register${name}Hook`, hook => hooks.push({ kind, ...hook })])),
       registerUiRoute() {}, registerNavigationEntry() {},
     },
   });
-  const modules = new Map();
-  /** Loads the real module graph without writing any application build output. */
-  function load(name) {
-    if (modules.has(name)) return modules.get(name).exports;
-    const module = { exports: {} };
-    modules.set(name, module);
-    const source = readFileSync(new URL(`plugins/packages/buildin/coding_suite/src/${name}.ts`, root), 'utf8');
-    const javascript = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS } }).outputText;
-    vm.runInContext(`(function(require,module,exports){${javascript}\n})`, context)(specifier => {
-      assert.ok(specifier.startsWith('./'));
-      return load(path.posix.normalize(specifier.slice(2)).replace(/\.js$/, ''));
-    }, module, module.exports);
-    return module.exports;
-  }
-  const main = load('main');
   main.registerToolPkg();
   /** Composes a fresh system prompt and records its destination at the actual send boundary. */
   async function send(input = event()) {
@@ -87,7 +63,7 @@ function fixture(persisted = null) {
     } });
     return result;
   }
-  return { state, files, reads, writes, calls, hooks, main, load, send };
+  return { state, files, reads, writes, calls, hooks, main, send };
 }
 
 /** Constructs the system-composition hook payload with authoritative VFS roots. */
@@ -117,7 +93,7 @@ test('fresh AGENTS.md and plain prompt edits appear without reading the timeline
   assert.match(result.systemPrompt, /Use Host APIs/);
   assert.match(result.systemPrompt, /Project timeline:/);
   assert.doesNotMatch(result.systemPrompt, /PRIVATE OLD MEMORY/);
-  assert.ok(result.systemPrompt.startsWith(f.load('config').DEFAULT_PROMPT));
+  assert.ok(result.systemPrompt.startsWith(f.state.settings.prompt));
   assert.ok(result.systemPrompt.endsWith('\n\nHost prompt'));
   assert.equal(result.preparedHistory, undefined);
   assert.deepEqual(f.reads, [path]);
@@ -141,6 +117,21 @@ test('send and independent estimates compose the same single system prompt witho
   assert.equal(second.preparedHistory, undefined);
   assert.equal(secondEvent.eventPayload.systemPrompt, 'Host prompt');
   assert.equal(f.state.settings.bindings['chat-a'].workspace, '/operitapp/workspaces/project');
+});
+
+test('time is persisted as an input attachment and never regenerated at send time', async () => {
+  const f = fixture(), input = f.hooks.find(hook => hook.kind === 'input');
+  const payload = { stage: 'before_process', chatId: 'chat-a', processedInput: 'Fix cancellation' };
+  const persisted = JSON.parse(JSON.stringify({ content: await input.function({ eventPayload: payload }) }));
+  assert.match(persisted.content, /^Fix cancellation\n\n<attachment id="coding_time" filename="Time" type="text\/plain" size="37">Current time \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z<\/attachment>$/);
+  assert.equal(await input.function({ eventPayload: { ...payload, processedInput: persisted.content } }), null);
+  for (const processedInput of [persisted.content, 'Next question']) {
+    assert.equal(await f.main.onCodingBinding({ eventPayload: { ...event().eventPayload,
+      stage: 'before_send_to_model', processedInput } }), null);
+  }
+  for (const patch of [{ stage: 'after_process' }, { chatId: null }, { processedInput: '  ' }]) {
+    assert.equal(await input.function({ eventPayload: { ...payload, ...patch } }), null);
+  }
 });
 
 test('functional MEMORY calls and unrelated prompt stages do no context reads or writes', async () => {
@@ -252,7 +243,6 @@ test('memory model failure retains a retryable job and does not reject reply or 
 test('clearing coding context preserves the host system prompt and queues no memory work', async () => {
   const f = fixture();
   await f.send();
-  assert.equal(f.state.settings.prompt, f.load('config').DEFAULT_PROMPT);
   await f.main.settingsRequest({ action: 'save', prompt: '', memoryEnabled: false });
   const input = event();
   const result = await f.send(input);

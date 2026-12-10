@@ -14,6 +14,14 @@ import 'support/semantic_markdown_fixture.dart';
 
 /// Verifies prepared font propagation through real application and message widgets.
 void main() {
+  testWidgets('bundled default font reaches messages and global text', (
+    tester,
+  ) async {
+    await _mountMessages(tester, ThemePreferenceDefaults.snapshot, null);
+    _expectMessageFonts(tester, 'HarmonyOS Sans SC');
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('global font reaches text outside Material surfaces', (
     tester,
   ) async {
@@ -84,7 +92,7 @@ void main() {
   }
 
   testWidgets(
-    'explicit user bubble font reaches selectable text and measurement',
+    'explicit user bubble font reaches rendered text and measurement',
     (tester) async {
       final visual = (await tester.runAsync(
         () => _visual(user: kCascadiaMonoFontId),
@@ -97,12 +105,14 @@ void main() {
         'bubbleShowAvatar': false,
       });
       await _mountMessages(tester, settings, visual);
-      final user = tester.widget<EditableText>(find.byType(EditableText));
-      expect(user.style.fontFamily, visual.resources.user.family);
-      final context = tester.element(find.byType(SelectableText));
+      final user = tester
+          .widgetList<RichText>(find.byType(RichText))
+          .singleWhere((text) => text.text.toPlainText() == 'User 自定义字体');
+      expect(user.text.style!.fontFamily, visual.resources.user.family);
+      final context = tester.element(find.text('User 自定义字体'));
       expect(
         Theme.of(context).textTheme.bodyMedium!.fontFamily,
-        user.style.fontFamily,
+        user.text.style!.fontFamily,
       );
       expect(tester.takeException(), isNull);
     },
@@ -139,7 +149,7 @@ Future<PreparedThemeVisual> _visual({
 Future<void> _mountMessages(
   WidgetTester tester,
   ThemePreferenceSnapshot settings,
-  PreparedThemeVisual visual,
+  PreparedThemeVisual? visual,
 ) async {
   await tester.pumpWidget(
     MaterialApp(
@@ -178,9 +188,11 @@ Future<void> _mountMessages(
 
 /// Checks final rendered text styles rather than the parent theme alone.
 void _expectMessageFonts(WidgetTester tester, String family) {
-  final user = tester.widget<EditableText>(find.byType(EditableText));
-  expect(user.style.fontFamily, family);
   final texts = tester.widgetList<RichText>(find.byType(RichText));
+  final user = texts.singleWhere(
+    (text) => text.text.toPlainText() == 'User 自定义字体',
+  );
+  expect(user.text.style!.fontFamily, family);
   final heading = texts.singleWhere((text) => text.text.toPlainText() == '标题');
   expect(heading.text.style!.fontFamily, family);
   final bold = texts

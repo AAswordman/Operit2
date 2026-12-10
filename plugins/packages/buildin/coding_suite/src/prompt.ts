@@ -36,13 +36,20 @@ export async function onCodingPrompt(event: ToolPkg.SystemPromptComposeHookEvent
     return content === "" ? null : { systemPrompt: content + "\n\n" + payload.systemPrompt };
 }
 
-/** Records the memory destination and adds the send time to the current model input. */
+/** Adds a stable time attachment before the host persists the user message. */
+export function onCodingInput(event: ToolPkg.PromptInputHookEvent): string | null {
+    const { stage, chatId, processedInput } = event.eventPayload;
+    if (stage !== "before_process" || !chatId || !processedInput?.trim() || processedInput.includes('<attachment id="coding_time"')) return null;
+    const content = "Current time " + new Date().toISOString();
+    return `${processedInput}\n\n<attachment id="coding_time" filename="Time" type="text/plain" size="${content.length}">${content}</attachment>`;
+}
+
+/** Records the memory destination without changing the persisted model input. */
 export async function onCodingBinding(event: ToolPkg.PromptFinalizeHookEvent): Promise<ToolPkg.PromptHookObjectResult | null> {
     const payload = event.eventPayload;
     if (payload.stage !== "before_send_to_model" || payload.promptFunctionType !== "CHAT" || !payload.chatId) return null;
     await ToolPkg.ipc.call("coding.binding", { chatId: payload.chatId, binding: promptBinding(payload.metadata) }, { targetRuntime: "main" });
-    if (!payload.processedInput) return null;
-    return { processedInput: `${payload.processedInput}\n\n[Supplementary information] Current time ${new Date().toISOString()}` };
+    return null;
 }
 
 /** Persists the executing conversation's authoritative destination in the main runtime. */

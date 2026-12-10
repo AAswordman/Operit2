@@ -524,7 +524,6 @@ class _TerminalWorkstationCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final accentColor = colorScheme.onSurfaceVariant;
 
     return Card.filled(
       margin: EdgeInsets.zero,
@@ -599,11 +598,7 @@ class _TerminalWorkstationCard extends StatelessWidget {
                     for (final session in sessions.take(3))
                       Padding(
                         padding: const EdgeInsets.only(bottom: 6),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 5,
-                          ),
+                        child: Ink(
                           decoration: BoxDecoration(
                             color: colorScheme.surface.withValues(alpha: 0.5),
                             borderRadius: BorderRadius.circular(6),
@@ -613,69 +608,66 @@ class _TerminalWorkstationCard extends StatelessWidget {
                               ),
                             ),
                           ),
-                          child: Row(
-                            children: <Widget>[
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: <Widget>[
-                                    Text(
-                                      session.title.isNotEmpty
-                                          ? session.title
-                                          : '终端会话',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: theme.textTheme.bodySmall
-                                          ?.copyWith(
-                                            color: colorScheme.onSurface,
-                                            fontWeight: FontWeight.w500,
-                                            fontSize: 11,
+                          child: InkWell(
+                            onTap: () => onSelectSession?.call(session),
+                            borderRadius: BorderRadius.circular(6),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 5,
+                              ),
+                              child: Row(
+                                children: <Widget>[
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: <Widget>[
+                                        Text(
+                                          session.title.isNotEmpty
+                                              ? session.title
+                                              : '终端会话',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: theme.textTheme.bodySmall
+                                              ?.copyWith(
+                                                color: colorScheme.onSurface,
+                                                fontWeight: FontWeight.w500,
+                                                fontSize: 11,
+                                              ),
+                                        ),
+                                        if (session.workingDir.isNotEmpty)
+                                          Text(
+                                            '${session.owner?.label ?? '本设备 · ${session.platform}'}\n${session.workingDir}',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: theme.textTheme.labelSmall
+                                                ?.copyWith(
+                                                  color: colorScheme
+                                                      .onSurfaceVariant,
+                                                  fontSize: 9.5,
+                                                ),
                                           ),
+                                      ],
                                     ),
-                                    if (session.workingDir.isNotEmpty)
-                                      Text(
-                                        '${session.owner?.label ?? '本设备 · ${session.platform}'}\n${session.workingDir}',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: theme.textTheme.labelSmall
-                                            ?.copyWith(
-                                              color:
-                                                  colorScheme.onSurfaceVariant,
-                                              fontSize: 9.5,
-                                            ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  if (onCloseSession != null)
+                                    InkWell(
+                                      onTap: () =>
+                                          onCloseSession?.call(session),
+                                      borderRadius: BorderRadius.circular(4),
+                                      child: const Padding(
+                                        padding: EdgeInsets.all(2),
+                                        child: Icon(
+                                          Icons.close_rounded,
+                                          size: 13,
+                                        ),
                                       ),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                              InkWell(
-                                onTap: () => onSelectSession?.call(session),
-                                borderRadius: BorderRadius.circular(4),
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 3,
-                                  ),
-                                  child: Text(
-                                    '切换',
-                                    style: TextStyle(
-                                      color: accentColor,
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w500,
                                     ),
-                                  ),
-                                ),
+                                ],
                               ),
-                              if (onCloseSession != null)
-                                InkWell(
-                                  onTap: () => onCloseSession?.call(session),
-                                  borderRadius: BorderRadius.circular(4),
-                                  child: const Padding(
-                                    padding: EdgeInsets.all(2),
-                                    child: Icon(Icons.close_rounded, size: 13),
-                                  ),
-                                ),
-                            ],
+                            ),
                           ),
                         ),
                       ),
@@ -729,7 +721,6 @@ class _BrowserWorkstationCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final accentColor = colorScheme.onSurfaceVariant;
     final browserStore = WorkspaceBrowserViewStore.instance;
 
     return Card.filled(
@@ -804,11 +795,7 @@ class _BrowserWorkstationCard extends StatelessWidget {
                     for (final tab in tabs.take(3))
                       Padding(
                         padding: const EdgeInsets.only(bottom: 6),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 5,
-                          ),
+                        child: Ink(
                           decoration: BoxDecoration(
                             color: colorScheme.surface.withValues(alpha: 0.5),
                             borderRadius: BorderRadius.circular(6),
@@ -818,69 +805,66 @@ class _BrowserWorkstationCard extends StatelessWidget {
                               ),
                             ),
                           ),
-                          child: Row(
-                            children: <Widget>[
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: <Widget>[
-                                    Text(
-                                      tab.title.isNotEmpty
-                                          ? tab.title
-                                          : '浏览器页面',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: theme.textTheme.bodySmall
-                                          ?.copyWith(
-                                            color: colorScheme.onSurface,
-                                            fontWeight: FontWeight.w500,
-                                            fontSize: 11,
+                          child: InkWell(
+                            onTap: () => onSelectBrowserTab?.call(tab),
+                            borderRadius: BorderRadius.circular(6),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 5,
+                              ),
+                              child: Row(
+                                children: <Widget>[
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: <Widget>[
+                                        Text(
+                                          tab.title.isNotEmpty
+                                              ? tab.title
+                                              : '浏览器页面',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: theme.textTheme.bodySmall
+                                              ?.copyWith(
+                                                color: colorScheme.onSurface,
+                                                fontWeight: FontWeight.w500,
+                                                fontSize: 11,
+                                              ),
+                                        ),
+                                        if (tab.url.isNotEmpty)
+                                          Text(
+                                            '${tab.owner?.label ?? ''}\n${tab.url}',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: theme.textTheme.labelSmall
+                                                ?.copyWith(
+                                                  color: colorScheme
+                                                      .onSurfaceVariant,
+                                                  fontSize: 9.5,
+                                                ),
                                           ),
+                                      ],
                                     ),
-                                    if (tab.url.isNotEmpty)
-                                      Text(
-                                        '${tab.owner?.label ?? ''}\n${tab.url}',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: theme.textTheme.labelSmall
-                                            ?.copyWith(
-                                              color:
-                                                  colorScheme.onSurfaceVariant,
-                                              fontSize: 9.5,
-                                            ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  if (onCloseBrowserSession != null)
+                                    InkWell(
+                                      onTap: () =>
+                                          onCloseBrowserSession?.call(tab),
+                                      borderRadius: BorderRadius.circular(4),
+                                      child: const Padding(
+                                        padding: EdgeInsets.all(2),
+                                        child: Icon(
+                                          Icons.close_rounded,
+                                          size: 13,
+                                        ),
                                       ),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                              InkWell(
-                                onTap: () => onSelectBrowserTab?.call(tab),
-                                borderRadius: BorderRadius.circular(4),
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 3,
-                                  ),
-                                  child: Text(
-                                    '切换',
-                                    style: TextStyle(
-                                      color: accentColor,
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w500,
                                     ),
-                                  ),
-                                ),
+                                ],
                               ),
-                              if (onCloseBrowserSession != null)
-                                InkWell(
-                                  onTap: () => onCloseBrowserSession?.call(tab),
-                                  borderRadius: BorderRadius.circular(4),
-                                  child: const Padding(
-                                    padding: EdgeInsets.all(2),
-                                    child: Icon(Icons.close_rounded, size: 13),
-                                  ),
-                                ),
-                            ],
+                            ),
                           ),
                         ),
                       ),

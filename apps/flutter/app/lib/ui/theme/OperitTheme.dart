@@ -409,7 +409,7 @@ class _OperitThemeState extends State<OperitTheme> {
                   Brightness.dark,
                   _controller.themePreferenceSnapshot,
                 ),
-                // Startup and repair use system typography while font assets are being prepared.
+                // Bundled typography is available before custom font preparation.
                 fontFamily: _defaultFontFamily,
                 fontFamilyFallback: _defaultFontFamilyFallback,
                 themeMode: themeMode,
@@ -1931,25 +1931,8 @@ bool _usesFontAsset(String fontType) =>
 final ThemeFontRegistry _customFontRegistry = ThemeFontRegistry();
 final Map<String, String> _loadedCustomFontFamilies = <String, String>{};
 
-const String _defaultFontFamily = 'Aptos';
-
-// Resolve Chinese glyphs explicitly on iOS before other fallback families.
-List<String> get _defaultFontFamilyFallback =>
-    defaultTargetPlatform == TargetPlatform.iOS
-    ? const <String>['PingFang SC', ..._defaultFontFamilyFallbackBase]
-    : _defaultFontFamilyFallbackBase;
-
-const List<String> _defaultFontFamilyFallbackBase = <String>[
-  'Calibri',
-  'Segoe UI',
-  'Microsoft YaHei UI',
-  'Microsoft YaHei',
-  'SimHei',
-  'Noto Sans CJK SC',
-  'Source Han Sans SC',
-  'Roboto',
-  'Arial',
-];
+const String _defaultFontFamily = 'HarmonyOS Sans SC';
+const List<String> _defaultFontFamilyFallback = <String>[];
 
 const List<String> _serifFontFamilyFallback = <String>[
   'Times New Roman',

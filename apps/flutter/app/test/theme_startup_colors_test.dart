@@ -37,8 +37,14 @@ void main() {
           final scheme = Theme.of(
             tester.element(find.byType(RuntimeBootstrapScreen)),
           ).colorScheme;
+          expect(
+            Theme.of(
+              tester.element(find.byType(RuntimeBootstrapScreen)),
+            ).textTheme.bodyMedium?.fontFamily,
+            'HarmonyOS Sans SC',
+          );
           expect(scheme.brightness, brightness);
-          expect(scheme.primary, custom ? Color(seed!) : expected.primary);
+          expect(scheme.primary, custom ? Color(seed) : expected.primary);
           if (custom) {
             expect(
               scheme.primary,

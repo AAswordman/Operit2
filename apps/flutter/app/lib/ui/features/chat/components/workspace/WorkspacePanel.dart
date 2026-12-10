@@ -2215,18 +2215,6 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
         );
       }
     }
-    if (tab.kind == WorkspaceTabKind.terminal) {
-      final sessionId = tab.terminalSessionId;
-      if (sessionId != null && sessionId.trim().isNotEmpty) {
-        unawaited(_closeManualTerminalSession(sessionId, owner: tab.owner));
-      }
-    }
-    if (tab.kind == WorkspaceTabKind.browser) {
-      final sessionId = tab.browserSessionId;
-      if (sessionId != null && sessionId.trim().isNotEmpty) {
-        WorkspaceBrowserViewStore.forOwner(tab.owner).closeSession(sessionId);
-      }
-    }
     if (tab.kind == WorkspaceTabKind.webVisit) {
       final request = tab.webVisitRequest;
       if (request != null) {

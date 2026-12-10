@@ -341,7 +341,8 @@ void main() {
       expect(find.byTooltip('新建终端'), findsOneWidget);
       expect(find.text('session-2'), findsOneWidget);
       expect(find.text('session-3'), findsNothing);
-      await tester.tap(find.text('切换').first);
+      expect(find.text('切换'), findsNothing);
+      await tester.tap(find.text('session-0'));
       await tester.tap(find.byIcon(Icons.close_rounded).first);
       expect(find.text('4 个终端'), findsNothing);
       expect(find.text('管理全部'), findsOneWidget);
