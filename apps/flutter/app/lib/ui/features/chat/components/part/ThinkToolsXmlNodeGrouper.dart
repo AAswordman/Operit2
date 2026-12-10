@@ -76,7 +76,9 @@ class ThinkToolsXmlNodeGrouper extends MarkdownNodeGrouper {
         continue;
       }
 
-      if (!_isGroupActivityTag(_extractXmlTagName(node))) {
+      final nodeTag = _extractXmlTagName(node);
+      if (!_isGroupActivityTag(nodeTag) &&
+          !_isEmptyXmlGroupingSeparatorNode(node)) {
         out.add(MarkdownSingleItem(i));
         i++;
         continue;
@@ -94,7 +96,8 @@ class ThinkToolsXmlNodeGrouper extends MarkdownNodeGrouper {
           break;
         }
         final nextTag = _extractXmlTagName(next);
-        if (_isIgnorableXmlTagForToolGrouping(nextTag)) {
+        if (_isEmptyXmlGroupingSeparatorNode(next) ||
+            _isIgnorableXmlTagForToolGrouping(nextTag)) {
           j++;
           continue;
         }
@@ -118,8 +121,10 @@ class ThinkToolsXmlNodeGrouper extends MarkdownNodeGrouper {
         );
         i = j;
       } else {
-        out.add(MarkdownSingleItem(i));
-        i++;
+        while (i < j) {
+          out.add(MarkdownSingleItem(i));
+          i++;
+        }
       }
     }
 
@@ -817,6 +822,13 @@ String? _extractToolNameFromToolOrResult(MarkdownNodeStable node) {
 
 bool _isIgnorableXmlTagForToolGrouping(String? tag) {
   return tag == 'meta';
+}
+
+/// Identifies an empty XML layout block between activity nodes.
+bool _isEmptyXmlGroupingSeparatorNode(MarkdownNodeStable node) {
+  return node.type == MarkdownNodeType.xmlBlock &&
+      node.content.trim().isEmpty &&
+      _extractXmlTagName(node) == null;
 }
 
 /// Identifies layout-only Markdown nodes inside one XML grouping sequence.

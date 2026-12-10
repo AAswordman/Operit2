@@ -211,6 +211,30 @@ void main() {
       expect(group.stableKey, 'think-tools-0');
     });
 
+    test('groups tool activity across empty XML blocks', () {
+      final nodes = <MarkdownNodeStable>[
+        _xml('<tool name="read_file" />'),
+        _break(),
+        _xml(''),
+        _xml('<think>plan next call</think>'),
+        _xml('<tool_result name="read_file">ok</tool_result>'),
+        _break(),
+        _xml(''),
+        _xml('<tool name="grep_code" />'),
+        _xml('<tool_result name="grep_code">found</tool_result>'),
+        _break(),
+        _xml(''),
+      ];
+      final items = const ThinkToolsXmlNodeGrouper(
+        showThinkingProcess: true,
+      ).group(nodes, 'renderer');
+
+      expect(items, hasLength(1));
+      final group = items.single as MarkdownGroupItem;
+      expect(group.startIndex, 0);
+      expect(group.endIndexInclusive, nodes.length - 1);
+    });
+
     test('collapses four calls followed by four results into one group', () {
       final items = const ThinkToolsXmlNodeGrouper(showThinkingProcess: true)
           .group(<MarkdownNodeStable>[
