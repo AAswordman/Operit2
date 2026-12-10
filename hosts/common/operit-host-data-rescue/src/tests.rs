@@ -167,6 +167,7 @@ fn rescue_excludes_host_storage_and_preserves_destination_environments() {
         "runtime/ohos-vroot/rootfs/bin/sh",
         "runtime/identities/a/config/preferences/terminal_profiles.json",
         "runtime/sync/local_device_id",
+        "runtime/identities/a/sync/local_device_id",
     ];
     for path in private { source.write(path, b"source Host bytes"); }
     #[cfg(unix)]
@@ -225,21 +226,20 @@ fn rescue_import_ignores_archived_host_storage_and_nodes() {
     let target = Fixture::new();
     let private = "runtime/identities/a/terminal/rootfs/target/bin/sh";
     target.write(private, b"target environment");
-    let identity = "runtime/sync/local_device_id";
-    target.write(identity, b"target identity");
+    target.write("runtime/sync/local_device_id", b"target identity");
     let mut importing = target.session(None);
     let id = transfer(&json!({"fileReference": archive_path}), &mut importing);
     let manifest = importing.execute(json!({"operation":"inspect", "archiveId":id})).unwrap();
+    importing.execute(json!({"operation":"restore", "archiveId":id})).unwrap();
+    assert_eq!(fs::read(target.0.join("runtime/sync/local_device_id")).unwrap(), b"target identity");
     assert_eq!(manifest["files"].as_array().unwrap().len(), 2);
     assert!(manifest["metadata"]["storageNodes"].as_array().unwrap().iter().all(|node| {
         !Path::new(node["path"].as_str().unwrap()).strip_prefix("runtime").is_ok_and(is_host_private_runtime_path)
     }));
-    importing.execute(json!({"operation":"restore", "archiveId":id})).unwrap();
     assert_eq!(fs::read(target.0.join("runtime/data/record")).unwrap(), b"portable data");
     assert_eq!(fs::read(target.0.join(private)).unwrap(), b"target environment");
     assert!(!target.0.join("runtime/identities/a/terminal/rootfs/source").exists());
     assert!(!target.0.join("runtime/config/preferences/terminal_profiles.json").exists());
-    assert_eq!(fs::read(target.0.join(identity)).unwrap(), b"target identity");
 }
 
 /// Finds legacy staging beside a selected runtime outside the default application layout.

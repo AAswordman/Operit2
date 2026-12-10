@@ -1,7 +1,7 @@
 #![allow(non_snake_case)]
 
 use operit_host_api::HostManager::HostManager;
-use operit_host_api::RuntimeStorageHost;
+use operit_host_api::{RuntimeSqliteHost, RuntimeStorageHost};
 use operit_store::db::AppDatabase::AppDatabase;
 use operit_store::repository::ChatHistoryManager::ChatHistoryManager;
 use operit_store::sync::SqlChatSyncStore::SqlChatSyncStore;
@@ -23,6 +23,7 @@ pub struct ChatBackupSnapshot {
 #[derive(Clone)]
 pub struct ChatBackupDirectoryService {
     storage: Arc<dyn RuntimeStorageHost>,
+    sqlite: Arc<dyn RuntimeSqliteHost>,
     files: VisualFileSystem,
     database: Arc<AppDatabase>,
 }
@@ -30,12 +31,14 @@ pub struct ChatBackupDirectoryService {
 impl ChatBackupDirectoryService {
     /// Binds directory operations to the local runtime's storage and VFS.
     pub fn getInstance(host: &HostManager) -> Result<Self, String> {
+        let sqlite = host.runtimeSqliteHost.clone().ok_or("Backup SQLite Host is unavailable")?;
         let database = AppDatabase::getDatabaseWithStorage(
-            host.runtimeSqliteHost.clone().ok_or("Backup SQLite Host is unavailable")?,
+            sqlite.clone(),
             RuntimeStorePaths::default(),
         ).map_err(|error| error.to_string())?;
         Ok(Self {
             database,
+            sqlite,
             storage: host
                 .runtimeStorageHost
                 .clone()
@@ -141,19 +144,17 @@ impl ChatBackupDirectoryService {
         Ok(info)
     }
 
-    /// Clears the node-local selection only when the restored database has neither the
-    /// selected conversation nor its deletion tombstone; unexplained startup errors stay visible.
+    /// Clears a missing selection in the restored runtime, matching history startup.
     fn clearUnavailableCurrentChatSelection(&self) -> Result<(), String> {
-        let manager = ChatHistoryManager::default().map_err(|e| e.to_string())?;
-        let Some(chatId) = manager.currentChatIdFlow().map_err(|e| e.to_string())? else {
-            return Ok(());
-        };
-        if manager.chatExists(chatId.clone()).map_err(|e| e.to_string())?
-            || manager.chatIsDeleted(&chatId).map_err(|e| e.to_string())?
-        {
-            return Ok(());
+        let manager = ChatHistoryManager::getInstanceWithStorage(
+            self.storage.clone(), self.sqlite.clone(), RuntimeStorePaths::default(),
+        ).map_err(|e| e.to_string())?;
+        if let Some(chatId) = manager.currentChatIdFlow().map_err(|e| e.to_string())? {
+            if !manager.chatExists(chatId).map_err(|e| e.to_string())? {
+                manager.clearCurrentChatId().map_err(|e| e.to_string())?;
+            }
         }
-        manager.clearCurrentChatId().map_err(|e| e.to_string())
+        Ok(())
     }
 
     /// Removes one backup file selected by the retention policy.

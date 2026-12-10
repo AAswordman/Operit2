@@ -41,6 +41,8 @@ finish before replacement. The source backup remains in the external folder.
 Recovery replaces every table in the database, including synchronization state
 and usage data. It does not create a safety backup or restore records through the
 synchronization correction transaction.
+The current conversation selection is retained only if it exists in the restored
+database; otherwise, the service clears it.
 
 ## Restored synchronization baseline
 
