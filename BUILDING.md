@@ -324,7 +324,8 @@ assets, and artifact naming match `build_cli_linux.py`; the release-standard
 x86_64 musl build stays available there. The driver rejects a packaged
 binary that references glibc symbols newer than 2.36.
 
-Prerequisites: `podman` (rootless, preferred) or `docker`. The image is
+Prerequisites: `git`, Python 3, and `podman` (rootless, preferred) or
+`docker`; nothing else has to be installed on the host. The image is
 provisioned by running `containers/debian12/image-setup.sh` in a scratch
 container and committing it, so kernels without the overlayfs module (where
 `podman build` cannot mount its build context) are supported; container
@@ -350,13 +351,29 @@ python3 tools/build_scripts/build_cli_linux_debian12.py \
   --env npm_config_registry=https://registry.npmmirror.com
 ```
 
+The container never builds in your checkout. The driver mirrors the files git
+tracks, including uncommitted edits, into the git-ignored
+`tools/release/work/debian12/workspace/` and mounts that directory as
+`/work`; untracked files are not part of the build until they are `git add`-ed
+(the driver lists them). Every ignored path is prepared inside the container
+instead of inherited from the host: the `.venv/bin/python` link the packaging
+scripts address, the TypeScript compiler and Corepack cache under
+`.ci-tools`, the Emscripten SDK for the USearch WASM module (installed on
+demand), package `node_modules`, the generated models.dev catalog, and the
+synchronized plugin assets. The result therefore does not depend on what the
+host has installed or generated, and the build itself never writes into the
+checkout. Emscripten publishes no Linux arm64 binaries: on a fresh workspace,
+build the x86_64 target before an aarch64-only build (`--arches all` already
+keeps x86_64 first) so the USearch module is cached.
+
 Rust is not baked into the image. The driver provisions rustup (toolchain
 version from `RUST_TOOLCHAIN_VERSION`, defaulting to the release-pinned
 1.95.0), the cargo cache, and the pnpm store under the git-ignored
 `tools/release/work/debian12/`, so image rebuilds do not re-download the
-toolchain or crates. The aarch64 target cross-compiles with
-`gcc-aarch64-linux-gnu` and needs no additional sysroot. `--shell` opens the
-container with the same mounts for debugging.
+toolchain or crates. The pinned toolchain is installed and selected on every
+build, so an older cache cannot select a different compiler. The aarch64
+target cross-compiles with `gcc-aarch64-linux-gnu` and needs no additional
+sysroot. `--shell` opens the container with the same mounts for debugging.
 
 ## Local CLI Checks
 

@@ -156,8 +156,11 @@ def build_runtime(destination: Path, architecture: str | None = None) -> Path:
         if not image_exists(runtime, native_ui_image_tag(architecture), extra_env):
             build_image(runtime, args, extra_env, architecture)
         relative = destination.resolve().relative_to(ROOT)
+        # The container builds in its own workspace, so the runtime is copied
+        # back for the caller.
         run_in_container(runtime, args, ["python3", "/work/tools/build_scripts/linux_ui_runtime.py",
-            "--architecture", architecture, "--destination", "/work/" + relative.as_posix()], extra_env, architecture)
+            "--architecture", architecture, "--destination", "/work/" + relative.as_posix()], extra_env, architecture,
+            export_paths=(relative.as_posix(),))
         return destination
     build = ROOT / "tools/release/work/linux-ui" / actual
     subprocess.run(["cmake", "-S", str(ROOT / "hosts/linux/native"), "-B", str(build), "-DCMAKE_BUILD_TYPE=Release"], check=True)
