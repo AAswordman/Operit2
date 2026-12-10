@@ -1487,5 +1487,4 @@ mod automatic_summary_tests {
         let appended = vec![old, user.clone(), user];
         assert!(summarySnapshotStillCurrent(&snapshot, &appended));
     }
-
 }

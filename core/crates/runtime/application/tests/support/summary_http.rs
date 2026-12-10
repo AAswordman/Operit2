@@ -67,4 +67,3 @@ impl HttpHost for SummaryHttpHost {
         panic!("summary fixture must not download files")
     }
 }
-
