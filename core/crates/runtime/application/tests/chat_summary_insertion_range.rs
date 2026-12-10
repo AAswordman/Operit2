@@ -460,6 +460,44 @@ fn background_summary_persists_to_source_chat_after_navigation() {
     );
 }
 
+/// Rechecks persisted source revisions inside the same transaction that writes a summary and sync record.
+#[test]
+fn summary_commit_rejects_changed_source_without_recording_a_sync_mutation() {
+    let _test_guard = TEST_LOCK.lock().unwrap();
+    let root = std::env::temp_dir().join(format!("operit-summary-guard-{}", uuid::Uuid::new_v4()));
+    let host = Arc::new(NativeRuntimeStorageHost::new(root.join("runtime"), root.join("workspaces")));
+    std::fs::create_dir_all(root.join("runtime")).unwrap();
+    setDefaultRuntimeStorageHost(host.clone());
+    setDefaultRuntimeSqliteHost(host.clone());
+    setDefaultHostRuntimeTaskSchedulerHost(Arc::new(SummaryRangeScheduler::default()));
+    let database = AppDatabase::getDatabaseWithStorage(host.clone(), RuntimeStorePaths::default()).unwrap();
+    database.chatDao().insertChat(ChatEntity::new("source".into(), "Source".into(), 1)).unwrap();
+    let manager = operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(
+        host.clone(), host, RuntimeStorePaths::default(),
+    ).unwrap();
+    manager.addMessage("source".into(), ChatMessage::new_with_markdown_timestamp("user".into(), "question".into(), 10)).unwrap();
+    manager.addMessage("source".into(), ChatMessage::new_with_markdown_timestamp("ai".into(), "answer".into(), 20)).unwrap();
+    let source = manager.loadRuntimeChatMessages("source".into()).unwrap();
+    let summary = || ChatMessage::new_with_markdown_timestamp("summary".into(), "generated".into(), 99);
+
+    // The coordinator can finish its early check before another worker commits an edit.
+    assert!(operit_store::repository::ChatHistoryManager::summarySnapshotStillCurrent(&source, &source));
+    let writer = manager.clone();
+    std::thread::spawn(move || {
+        writer.addMessage("source".into(), ChatMessage::new_with_markdown_timestamp("ai".into(), "edited answer".into(), 20)).unwrap();
+    }).join().unwrap();
+    let clock = manager.syncClock().unwrap();
+    assert!(manager.addSummaryMessageIfHistoryUnchanged("source".into(), summary(), Some(20), None, &source).unwrap().is_none());
+    assert_eq!(manager.syncClock().unwrap(), clock, "rejected summary must not generate a sync operation");
+    assert!(manager.loadRuntimeChatMessages("source".into()).unwrap().iter().all(|m| m.sender != "summary"));
+
+    let edited_source = manager.loadRuntimeChatMessages("source".into()).unwrap();
+    manager.addMessage("source".into(), ChatMessage::new_with_markdown_timestamp("user".into(), "next question".into(), 40)).unwrap();
+    let saved = manager.addSummaryMessageIfHistoryUnchanged("source".into(), summary(), Some(20), None, &edited_source).unwrap().unwrap();
+    assert!(saved.timestamp > 20 && saved.timestamp < 40);
+    assert_eq!(manager.loadRuntimeChatMessages("source".into()).unwrap().last().unwrap().displayText(), "next question");
+}
+
 /// Encodes the real outgoing provider body from the same runtime projection used by chat sends.
 fn provider_request(history: Vec<ChatMessage>) -> serde_json::Value {
     let profile = serde_json::json!({

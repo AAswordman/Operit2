@@ -2480,6 +2480,24 @@ impl ChatHistoryDelegate {
         Some(persisted)
     }
 
+    /// Conditionally saves a generated summary without separating source validation from its write.
+    pub fn addSummaryMessageIfHistoryUnchanged(
+        &mut self,
+        summaryMessage: ChatMessage,
+        beforeTimestamp: Option<i64>,
+        afterTimestamp: Option<i64>,
+        chatId: String,
+        expectedHistory: &[ChatMessage],
+    ) -> Option<ChatMessage> {
+        let persisted = self.chatHistoryManager.addSummaryMessageIfHistoryUnchanged(
+            chatId.clone(), summaryMessage, beforeTimestamp, afterTimestamp, expectedHistory,
+        ).expect("ChatHistoryManager.addSummaryMessageIfHistoryUnchanged must succeed")?;
+        if self.currentChatIdFlow.value().as_ref() == Some(&chatId) {
+            self.reloadCurrentChatDisplayHistory(chatId);
+        }
+        Some(persisted)
+    }
+
     #[allow(non_snake_case)]
     /// Finds the insertion position after the latest AI message.
     pub fn findProperSummaryPosition(&self, messages: Vec<ChatMessage>) -> usize {

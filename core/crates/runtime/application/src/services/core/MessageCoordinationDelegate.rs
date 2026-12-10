@@ -1,6 +1,7 @@
 use futures_util::future::{AbortHandle, Abortable, BoxFuture, Shared};
 use futures_util::FutureExt;
 use operit_store::ChatExecutionLease::ChatExecutionLease;
+use operit_store::repository::ChatHistoryManager::summarySnapshotStillCurrent;
 use operit_util::stream::Stream::Stream;
 use std::sync::Arc;
 use tokio::sync::oneshot;
@@ -66,19 +67,6 @@ fn summaryHistoryForExecution(snapshot: Vec<ChatMessage>, current: Vec<ChatMessa
     } else {
         current
     }
-}
-
-fn summarySnapshotStillCurrent(snapshot: &[ChatMessage], current: &[ChatMessage]) -> bool {
-    snapshot.len() <= current.len()
-        && snapshot.iter().zip(current).all(|(captured, live)| {
-            captured.timestamp == live.timestamp
-                && captured.sender == live.sender
-                && captured.roleName == live.roleName
-                && captured.parts == live.parts
-                && captured.pluginExtensions == live.pluginExtensions
-                && captured.selectedVariantIndex == live.selectedVariantIndex
-                && captured.displayMode == live.displayMode
-        })
 }
 
 /// Separates optional history scheduling from the token guard needed during every persisted tool loop.
@@ -1198,12 +1186,15 @@ impl MessageCoordinationDelegate {
             );
             return Ok(());
         }
-        self.chatHistoryDelegate.addSummaryMessage(
+        if self.chatHistoryDelegate.addSummaryMessageIfHistoryUnchanged(
             summary,
             beforeTimestamp,
             afterTimestamp,
-            Some(request.chatId.clone()),
-        );
+            request.chatId.clone(),
+            &summaryInput,
+        ).is_none() {
+            return Ok(());
+        }
         self.refreshStableContextWindow(
             enhancedAiService,
             Some(request.chatId),
