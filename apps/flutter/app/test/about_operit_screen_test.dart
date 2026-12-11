@@ -17,7 +17,29 @@ void main() {
 
     expect(find.text(operitAppDisplayName), findsWidgets);
     expect(find.text('版本 2.0.0+15'), findsOneWidget);
+    expect(
+      find.text(
+        'Operit2 是连接你个人设备空间的开源 Agent Core。同一个 Agent 运行在手机、桌面与终端上，上下文、任务与工作空间跨设备持续同步。',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('官方网站'), findsOneWidget);
+    expect(find.text('operit.app'), findsOneWidget);
+    expect(find.text('Wiki'), findsOneWidget);
+    expect(find.text('luojiaping.github.io/Operit2-wiki'), findsOneWidget);
     expect(find.text('项目源码'), findsOneWidget);
+    expect(find.text('QQ 频道'), findsOneWidget);
+    expect(find.text('#腾讯频道：OperitAI2025'), findsOneWidget);
+    expect(find.text('X'), findsOneWidget);
+    expect(find.text('@OperitAI'), findsOneWidget);
+    expect(find.text('Discord'), findsOneWidget);
+    expect(find.text('discord.gg/sWWErVxpD7'), findsOneWidget);
+
+    await tester.tap(find.bySemanticsLabel('AAswordman'));
+    await tester.pumpAndSettle();
+    expect(find.text('没有您的付出，我们无法构建Operit'), findsOneWidget);
+    expect(find.text('@AAswordman'), findsOneWidget);
+    expect(find.text('1379 次提交'), findsNothing);
 
     await tester.ensureVisible(find.text('开源许可证'));
     await tester.tap(find.text('开源许可证'));

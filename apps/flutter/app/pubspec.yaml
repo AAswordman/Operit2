@@ -201,6 +201,7 @@ flutter:
   assets:
     - android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
     - assets/images/operit_avatar.png
+    - assets/images/contributors/
     - assets/model_logos/
     - assets/operit/plugins/buildin/
     - assets/operit/plugins/external/

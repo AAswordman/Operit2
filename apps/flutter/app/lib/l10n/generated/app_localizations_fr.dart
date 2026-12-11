@@ -8035,7 +8035,34 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get aboutAppDescription =>
-      'Un espace de travail IA pour le terminal et le bureau, avec des discussions, espaces de travail, outils, plugins, MCP, connexions distantes et accès Web.';
+      'Operit2 est un Agent Core open source qui relie votre espace personnel d’appareils. Le même Agent s’exécute sur mobile, bureau et terminal avec une synchronisation continue du contexte, des tâches et des espaces de travail.';
+
+  @override
+  String get aboutWebsite => 'Site officiel';
+
+  @override
+  String get aboutWiki => 'Wiki';
+
+  @override
+  String get aboutContributorsWallTitle =>
+      'Nous n’aurions pas pu construire Operit sans vous';
+
+  @override
+  String get aboutRoleCoreMaintainer => 'Mainteneur principal';
+
+  @override
+  String get aboutRoleContributor => 'Contributeur';
+
+  @override
+  String get aboutQqChannel => 'Salon QQ';
+
+  @override
+  String get aboutCopyChannelId => 'Copier l’ID du salon';
+
+  @override
+  String aboutChannelIdCopied(String id) {
+    return 'ID du salon copié : $id';
+  }
 
   @override
   String get aboutReadingVersion => 'Lecture des informations de version…';

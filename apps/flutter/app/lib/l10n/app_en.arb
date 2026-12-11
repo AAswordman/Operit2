@@ -4072,7 +4072,22 @@
   "settingsCategoryAboutSubtitle": "Version, project, and license",
   "settingsCategoryAboutDescription": "View the Operit2 version, project links, and open source licenses.",
   "aboutUpdateSection": "Updates",
-  "aboutAppDescription": "An AI workbench for terminal and desktop, with conversations, workspaces, tools, plugins, MCP, remote connections, and web access.",
+  "aboutAppDescription": "Operit2 is an open-source Agent Core connecting your personal device space. The same Agent runs across phone, desktop, and terminal with continuous cross-device sync for context, tasks, and workspaces.",
+  "aboutWebsite": "Official Website",
+  "aboutWiki": "Wiki",
+  "aboutContributorsWallTitle": "We couldn’t build Operit without you",
+  "aboutRoleCoreMaintainer": "Core Maintainer",
+  "aboutRoleContributor": "Contributor",
+  "aboutQqChannel": "QQ Channel",
+  "aboutCopyChannelId": "Copy channel ID",
+  "aboutChannelIdCopied": "Copied channel ID: {id}",
+  "@aboutChannelIdCopied": {
+    "placeholders": {
+      "id": {
+        "type": "String"
+      }
+    }
+  },
   "aboutReadingVersion": "Reading version information…",
   "aboutUpToDate": "You’re on the latest version",
   "aboutCheckingUpdates": "Checking for updates…",
