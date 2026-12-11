@@ -1,56 +1,55 @@
 struct ParsedOperit1Snapshot {
     archive: Operit1SnapshotArchive,
     configs: Vec<Operit1ModelConfig>,
-    chatMapping: Operit1FunctionConfigMapping,
+    chatMapping: Option<Operit1FunctionConfigMapping>,
 }
 
 impl Operit1SnapshotImportManager {
-    /// Adopts every source configuration and function binding using the existing provider import transaction.
+    /// Imports valid providers independently of optional function bindings.
     fn importAllModelConfigsFromParsed(
         &self,
         parsed: &ParsedOperit1Snapshot,
+        issues: &mut Vec<String>,
     ) -> Result<Operit1ModelConfigImportResult, String> {
-        use crate::data::preferences::FunctionalConfigManager::FunctionModelBinding;
         let providers = parsed.configs.iter()
             .map(|config| buildOperit1ProviderProfile(config, operit1ProviderId(&config.id)))
             .collect::<Result<Vec<_>, _>>()?;
-        let raw = requiredPreferenceString(
-            &parsed.archive.datastorePreferences[ENTRY_FUNCTIONAL_CONFIGS],
-            KEY_FUNCTION_CONFIG_MAPPING,
-            "Operit1 snapshot is missing function model mappings",
-        )?;
-        let mappings: HashMap<FunctionType, Value> = serde_json::from_str(raw)
-            .map_err(|error| format!("Operit1 function model mappings are invalid: {error}"))?;
-        let mut bindings = HashMap::new();
-        for (function, value) in mappings {
-            let mapping = decodeFunctionMapping(value)?;
-            let (config, modelIndex) = parsed.resolveModelBinding(&mapping.configId, mapping.modelIndex)?;
-            let modelIds = splitModelIds(&config.modelName);
-            let modelId = modelIds.get(modelIndex)
-                .cloned().ok_or_else(|| {
-                    format!("Operit1 功能绑定的配置没有模型：{function:?}/{}", config.id)
-                })?;
-            bindings.insert(
-                function,
-                FunctionModelBinding::new(operit1ProviderId(&config.id), modelId),
-            );
+        if providers.iter().all(|provider| provider.models.is_empty()) {
+            return Err("Operit1 快照中没有配置任何模型，无法迁移模型绑定".to_string());
         }
-        let chat = bindings.get(&FunctionType::CHAT)
-            .ok_or("Operit1 function model mappings are missing CHAT")?;
-        let provider = providers.iter().find(|provider| provider.id == chat.providerId)
-            .ok_or("Operit1 chat provider is missing")?;
-        let content = serde_json::to_string(&providers).map_err(|error| error.to_string())?;
         let manager = ModelConfigManager::withStorage(self.storageHost.clone());
-        manager.importAllProvidersFromBackupContent(&content)?;
-        let importedProvider = manager.getProviderProfile(&provider.id)
-            .map_err(|error| error.to_string())?;
-        let result = operit1ModelImportResult(
-            &importedProvider,
-            chat.modelId.clone(),
-            providers.iter().map(|provider| provider.models.len() as i32).sum(),
-        );
-        FunctionalConfigManager::withStorage(self.storageHost.clone())
-            .saveFunctionModelBinding(bindings).map_err(|error| error.to_string())?;
+        manager.importAllProvidersFromBackupContent(&serde_json::to_string(&providers).map_err(|error| error.to_string())?)?;
+        let mut result = Operit1ModelConfigImportResult {
+            providerId: String::new(), providerTypeId: String::new(), providerName: String::new(), modelId: String::new(),
+            importedModelCount: providers.iter().map(|provider| provider.models.len() as i32).sum(),
+            chatBindingUpdated: false, skippedFields: Vec::new(),
+        };
+        let mut bindings = HashMap::new();
+        let mappings = parsed.archive.datastorePreferences.get(ENTRY_FUNCTIONAL_CONFIGS)
+            .ok_or_else(|| "Missing function model mappings".to_string())
+            .and_then(|preferences| requiredPreferenceString(preferences, KEY_FUNCTION_CONFIG_MAPPING, "Missing function model mappings"))
+            .and_then(|raw| serde_json::from_str::<HashMap<String, Value>>(raw).map_err(|error| error.to_string()));
+        match mappings {
+            Err(error) => issues.push(format!("model_config/bindings: {error}")),
+            Ok(mappings) => for (name, value) in mappings {
+                let outcome = (|| -> Result<(), String> {
+                    let function: FunctionType = serde_json::from_value(Value::String(name.clone())).map_err(|error| error.to_string())?;
+                    let mapping = decodeFunctionMapping(value)?;
+                    let (config, index) = parsed.resolveModelBinding(&mapping.configId, mapping.modelIndex)?;
+                    let model = splitModelIds(&config.modelName)[index].clone();
+                    let providerId = operit1ProviderId(&config.id);
+                    bindings.insert(function.clone(), crate::data::preferences::FunctionalConfigManager::FunctionModelBinding::new(providerId.clone(), model.clone()));
+                    if function == FunctionType::CHAT {
+                        result = operit1ModelImportResult(&manager.getProviderProfile(&providerId).map_err(|error| error.to_string())?, model, result.importedModelCount);
+                    }
+                    Ok(())
+                })();
+                if let Err(error) = outcome { issues.push(format!("model_config/bindings/{name}: {error}")); }
+            },
+        }
+        if !bindings.is_empty() {
+            FunctionalConfigManager::withStorage(self.storageHost.clone()).saveFunctionModelBinding(bindings).map_err(|error| error.to_string())?;
+        }
         Ok(result)
     }
 }
@@ -113,22 +112,22 @@ fn operit1ModelImportResult(
 impl ParsedOperit1Snapshot {
     /// Parses importer metadata from an immutable range-readable snapshot source.
     fn fromSource(source: Arc<dyn ArchiveSource>) -> Result<Self, String> {
-        let archive = Operit1SnapshotArchive::fromSource(source)?;
-        let configs = archive
-            .modelConfigJsons
-            .iter()
-            .map(|config| {
-                serde_json::from_value(config.value.clone())
-                    .map_err(|error| format!("模型配置「{}」格式不正确：{error}", config.id))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let chatMapping = decodeFunctionMapping(archive.chatMappingJson.clone())?;
-
-        Ok(Self {
-            archive,
-            configs,
-            chatMapping,
-        })
+        let mut archive = Operit1SnapshotArchive::fromSource(source)?;
+        let mut configs = Vec::new();
+        for config in &archive.modelConfigJsons {
+            let decoded = serde_json::from_value::<Operit1ModelConfig>(config.value.clone())
+                .map_err(|error| error.to_string())
+                .and_then(|value| { buildOperit1ProviderProfile(&value, operit1ProviderId(&value.id))?; Ok(value) });
+            match decoded {
+                Ok(value) => configs.push(value),
+                Err(error) => archive.issues.push(format!("model_configs/{}: {error}", config.id)),
+            }
+        }
+        let chatMapping = match decodeFunctionMapping(archive.chatMappingJson.clone()) {
+            Ok(mapping) => Some(mapping),
+            Err(error) => { archive.issues.push(format!("functional_configs/CHAT: {error}")); None }
+        };
+        Ok(Self { archive, configs, chatMapping })
     }
 
     /// Copies one archive entry to a caller-owned output stream.
@@ -204,23 +203,33 @@ impl ParsedOperit1Snapshot {
             importedFileCount,
             importedExternalFileCount,
             detectedDomains,
+            issues: {
+                let mut issues = self.archive.issues.clone();
+                if let Some(mapping) = &self.chatMapping {
+                    if let Err(error) = self.resolveModelBinding(&mapping.configId, mapping.modelIndex) {
+                        issues.push(format!("model_config/CHAT: {error}"));
+                    }
+                }
+                issues
+            },
         })
     }
 
     /// Previews the effective chat binding using the same resolution as full snapshot import.
     #[allow(non_snake_case)]
     fn modelConfigPreview(&self) -> Result<Operit1ModelConfigSnapshotPreview, String> {
-        let (chatConfig, chatModelIndex) = self.resolveModelBinding(
-            &self.chatMapping.configId, self.chatMapping.modelIndex,
-        )?;
+        let selected = self.chatMapping.as_ref()
+            .map(|mapping| self.resolveModelBinding(&mapping.configId, mapping.modelIndex))
+            .transpose();
+        let selected = match selected { Ok(value) => value, Err(_) => None };
         let configs = self
             .configs
             .iter()
             .map(|config| {
                 let providerBinding = config.providerBinding()?;
                 let modelIds = splitModelIds(&config.modelName);
-                let selectedModelIndex = (chatConfig.id == config.id)
-                    .then_some(chatModelIndex as i32);
+                let selectedModelIndex = selected
+                    .filter(|(chat, _)| chat.id == config.id).map(|(_, index)| index as i32);
                 let selectedModelId =
                     selectedModelIndex.and_then(|index| modelIds.get(index as usize).cloned());
                 Ok(Operit1ModelConfigPreview {
@@ -236,7 +245,7 @@ impl ParsedOperit1Snapshot {
             })
             .collect::<Result<Vec<_>, String>>()?;
 
-        let chatConfigId = Some(chatConfig.id.clone());
+        let chatConfigId = selected.map(|(config, _)| config.id.clone());
         let chatConfig = configs
             .iter()
             .find(|config| Some(&config.configId) == chatConfigId.as_ref());
@@ -260,7 +269,7 @@ impl ParsedOperit1Snapshot {
             .configs
             .into_iter()
             .find(|config| config.selectedModelId.is_some())
-            .ok_or_else(|| format!("快照里没有聊天模型配置：{}", self.chatMapping.configId))
+            .ok_or_else(|| "快照里没有可用的聊天模型配置".to_string())
     }
 
     /// Preserves valid bindings and replaces missing or empty bindings with the first configured model.

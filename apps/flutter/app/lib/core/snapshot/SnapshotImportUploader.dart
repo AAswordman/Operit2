@@ -38,9 +38,12 @@ class SnapshotImportSession {
   }
 
   /// Imports this uploaded Operit1 snapshot into the selected Runtime.
-  Future<core_proxy.Operit1SnapshotImportResult> commitOperit1() {
+  Future<core_proxy.Operit1SnapshotImportResult> commitOperit1({
+    List<String>? sections,
+  }) {
     return clients.servicesSnapshotImportManager.importOperit1Snapshot(
       archive: archive,
+      sections: sections,
     );
   }
 

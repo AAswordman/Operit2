@@ -113,6 +113,74 @@ void main() {
     expect(find.text('快照导入失败\nInvalid snapshot'), findsOneWidget);
     expect(_pickButton(tester).onPressed, isNotNull);
   });
+
+  testWidgets('users can select all sections or individual sections', (
+    tester,
+  ) async {
+    Set<String>? selected;
+    await _pumpImportPage(
+      tester,
+      snapshot: _preview,
+      sections: {'chats'},
+      onSectionsChanged: (value) => selected = value,
+    );
+    expect(
+      tester
+          .widget<CheckboxListTile>(find.widgetWithText(CheckboxListTile, '聊天'))
+          .value,
+      isTrue,
+    );
+    expect(
+      tester
+          .widget<CheckboxListTile>(
+            find.widgetWithText(CheckboxListTile, 'TTS 供应商'),
+          )
+          .value,
+      isFalse,
+    );
+    await tester.tap(find.text('导入全部'));
+    await tester.pump();
+    expect(
+      selected,
+      containsAll([
+        'chats',
+        'files',
+        'characters',
+        'preferences',
+        'speech',
+        'model_config',
+        'statistics',
+      ]),
+    );
+    await _pumpImportPage(
+      tester,
+      snapshot: _preview,
+      sections: selected!,
+      onSectionsChanged: (value) => selected = value,
+    );
+    await tester.tap(find.text('TTS 供应商'));
+    await tester.pump();
+    expect(selected, isNot(contains('speech')));
+    expect(selected, contains('chats'));
+  });
+
+  testWidgets('section selection is locked while migration runs', (
+    tester,
+  ) async {
+    await _pumpImportPage(
+      tester,
+      snapshot: _preview,
+      importing: true,
+      sections: {'chats'},
+      onSectionsChanged: (_) => fail('Selection must stay locked'),
+    );
+    for (final tile in tester.widgetList<CheckboxListTile>(
+      find.byType(CheckboxListTile),
+    )) {
+      expect(tile.onChanged, isNull);
+    }
+    expect(tester.takeException(), isNull);
+  });
 }
 
 Future<void> _pumpImportPage(
@@ -122,6 +190,8 @@ Future<void> _pumpImportPage(
   core.Operit1SnapshotPreview? snapshot,
   core.Operit1SnapshotImportProgress? progress,
   String? errorText,
+  Set<String> sections = const {},
+  ValueChanged<Set<String>>? onSectionsChanged,
 }) async {
   await tester.pumpWidget(
     MaterialApp(
@@ -137,6 +207,8 @@ Future<void> _pumpImportPage(
           progress: progress,
           onPickSnapshot: () {},
           errorText: errorText,
+          sections: sections,
+          onSectionsChanged: onSectionsChanged,
         ),
       ),
     ),
@@ -182,4 +254,5 @@ const _preview = core.Operit1SnapshotPreview(
   importedFileCount: 3,
   importedExternalFileCount: 1,
   detectedDomains: ['chat'],
+  issues: [],
 );

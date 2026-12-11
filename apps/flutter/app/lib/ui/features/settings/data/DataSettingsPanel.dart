@@ -22,6 +22,7 @@ import '../../../../core/runtime/RuntimeBootstrapManager.dart';
 import '../../../../core/snapshot/SnapshotImportUploader.dart';
 import '../../../../l10n/generated/app_localizations.dart';
 import '../../../common/StorageDirectorySelectionError.dart';
+import '../../../common/Operit1SnapshotImportFlow.dart';
 import '../../../common/ChatBackupRestorePanel.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
 import '../../../theme/OperitGlassSurface.dart';
@@ -41,8 +42,6 @@ const XTypeGroup _diagnosticLogFileTypeGroup = XTypeGroup(
   label: 'Diagnostic log',
   extensions: <String>['log', 'txt'],
 );
-
-const String _operit1SnapshotImportLogTag = 'Operit1SnapshotImport';
 
 class DataSettingsPanel extends StatefulWidget {
   const DataSettingsPanel({
@@ -66,54 +65,10 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
   bool _busy = false;
   bool _exportingLogs = false;
   String? _activeTransfer;
-  StreamSubscription<Operit1SnapshotImportProgress>?
-  _operit1ImportProgressSubscription;
-  Operit1SnapshotImportProgress? _operit1ImportProgress;
-
   @override
   void initState() {
     super.initState();
     _future = _load();
-  }
-
-  /// Stops observing import progress when the settings panel is removed.
-  @override
-  void dispose() {
-    _operit1ImportProgressSubscription?.cancel();
-    super.dispose();
-  }
-
-  /// Observes Runtime stages for the active Operit1 snapshot import.
-  void _subscribeOperit1ImportProgress() {
-    if (_operit1ImportProgressSubscription != null) {
-      return;
-    }
-    _operit1ImportProgressSubscription = widget
-        .clients
-        .servicesSnapshotImportManager
-        .operit1SnapshotImportProgressFlow()
-        .listen(
-          (progress) {
-            if (!mounted) {
-              return;
-            }
-            setState(() => _operit1ImportProgress = progress);
-          },
-          onError: (Object error, StackTrace stackTrace) {
-            ClientLogger.e(
-              'settings snapshot progress observation failed',
-              tag: _operit1SnapshotImportLogTag,
-              error: error,
-              stackTrace: stackTrace,
-            );
-            _operit1ImportProgressSubscription = null;
-          },
-          onDone: () {
-            // Core watch streams are one-shot and close after the terminal
-            // event. Clear the handle so a later import can subscribe again.
-            _operit1ImportProgressSubscription = null;
-          },
-        );
   }
 
   /// Loads runtime details independently of backup and file transfer actions.
@@ -295,7 +250,6 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
         setState(() {
           _busy = false;
           _activeTransfer = null;
-          _operit1ImportProgress = null;
         });
       }
     }
@@ -306,7 +260,6 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
     final title = _activeTransfer;
     setState(() {
       _activeTransfer = null;
-      _operit1ImportProgress = null;
     });
     final confirmed = await showReview();
     if (confirmed != true || !mounted) return false;
@@ -356,91 +309,78 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
     );
   }
 
-  /// Shows progress while the selected Operit1 file is read and migrated.
-  void _setOperit1ImportProgress({
-    required String title,
-    required String detail,
-    required double progress,
-  }) {
-    if (!mounted) return;
-    setState(() {
-      _operit1ImportProgress = Operit1SnapshotImportProgress(
-        stage: '',
-        title: title,
-        detail: detail,
-        progress: progress,
-        active: true,
-      );
-    });
-  }
-
-  /// Selects, previews, and imports a complete Operit1 snapshot into the current data.
+  /// Opens the shared migration page with selection, live progress and a persistent result.
   Future<void> _importOperit1Snapshot() {
     final l10n = AppLocalizations.of(context)!;
     return _runTransfer(
       l10n.settingsDataImportOperit1Snapshot,
       l10n.settingsDataOperit1SnapshotImportError,
       () async {
-        final file = await SelectedFileInput.pickSnapshot();
-        if (file == null) return;
-        if (!mounted) {
-          await file.close();
-          return;
-        }
-        var lastUploadPercent = -1;
-        final session = await SnapshotImportUploader(widget.clients).stage(
-          file,
-          onProgress: (uploadedBytes, totalBytes) {
-            final percent = totalBytes == 0
-                ? 100
-                : 100 * uploadedBytes ~/ totalBytes;
-            if (percent == lastUploadPercent) return;
-            lastUploadPercent = percent;
-            _setOperit1ImportProgress(
-              title: l10n.settingsDataReadingSnapshot,
-              detail: file.name,
-              progress: 0.18 * percent / 100,
-            );
-          },
-        );
-        try {
-          _setOperit1ImportProgress(
-            title: l10n.settingsDataPreparingPreview,
-            detail: file.name,
-            progress: 0.20,
-          );
-          final preview = await session.completeOperit1();
-          if (!mounted) return;
-          final confirmed = await _confirmTransfer(
-            () => _Operit1SnapshotImportDialog.show(
-              context: context,
-              fileName: file.name,
-              preview: preview,
-              byteCount: session.byteLength,
-            ),
-          );
-          if (!confirmed) return;
-          _subscribeOperit1ImportProgress();
-          final result = await session.commitOperit1();
-          await widget.clients.application
-              .packageManager()
-              .loadAvailablePackages();
-          if (mounted) {
-            _showMessage(
-              l10n.settingsDataOperit1ImportResult(
-                result.importedChats,
-                result.importedMessages,
+        final key = GlobalKey<Operit1SnapshotImportFlowState>();
+        var busy = false;
+        var ready = false;
+        await showDialog<void>(
+          context: context,
+          barrierDismissible: false,
+          builder: (dialogContext) => StatefulBuilder(
+            builder: (context, update) => PopScope(
+              canPop: !busy,
+              child: Dialog(
+                child: SizedBox(
+                  width: 640,
+                  height: MediaQuery.sizeOf(context).height * 0.85,
+                  child: Column(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Text(
+                          l10n.settingsDataImportOperit1Snapshot,
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
+                      ),
+                      Expanded(
+                        child: Operit1SnapshotImportFlow(
+                          key: key,
+                          clients: widget.clients,
+                          onStateChanged: (working, available) => update(() {
+                            busy = working;
+                            ready = available;
+                          }),
+                          onImported: () async {
+                            Navigator.of(dialogContext).pop();
+                          },
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: [
+                            TextButton(
+                              onPressed: busy
+                                  ? null
+                                  : () => Navigator.of(dialogContext).pop(),
+                              child: Text(l10n.cancel),
+                            ),
+                            const SizedBox(width: 12),
+                            FilledButton(
+                              onPressed: busy || !ready
+                                  ? null
+                                  : () => key.currentState?.importSnapshot(),
+                              child: Text(
+                                l10n.settingsDataOperit1SnapshotImportAction,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
-            );
-          }
-        } finally {
-          try {
-            await _operit1ImportProgressSubscription?.cancel();
-            _operit1ImportProgressSubscription = null;
-          } finally {
-            await session.discard();
-          }
-        }
+            ),
+          ),
+        );
       },
     );
   }
@@ -734,34 +674,26 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
     required String title,
     String? description,
     required VoidCallback onTap,
-    Widget? progress,
   }) {
     final working = _activeTransfer == title;
     final theme = Theme.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        ListTile(
-          contentPadding: EdgeInsets.zero,
-          visualDensity: VisualDensity.compact,
-          leading: Icon(icon, size: 20, color: theme.colorScheme.primary),
-          titleTextStyle: theme.textTheme.bodyMedium?.copyWith(
-            color: theme.colorScheme.onSurface,
-            fontWeight: OperitFontWeight.bold,
-          ),
-          subtitleTextStyle: theme.textTheme.bodySmall?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
-          ),
-          title: Text(title),
-          subtitle: description == null ? null : Text(description),
-          trailing: working
-              ? const M3LoadingIndicator(size: 20)
-              : const Icon(Icons.chevron_right),
-          onTap: _busy ? null : onTap,
-        ),
-        if (working && progress != null)
-          Padding(padding: const EdgeInsets.only(bottom: 12), child: progress),
-      ],
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      visualDensity: VisualDensity.compact,
+      leading: Icon(icon, size: 20, color: theme.colorScheme.primary),
+      titleTextStyle: theme.textTheme.bodyMedium?.copyWith(
+        color: theme.colorScheme.onSurface,
+        fontWeight: OperitFontWeight.bold,
+      ),
+      subtitleTextStyle: theme.textTheme.bodySmall?.copyWith(
+        color: theme.colorScheme.onSurfaceVariant,
+      ),
+      title: Text(title),
+      subtitle: description == null ? null : Text(description),
+      trailing: working
+          ? const M3LoadingIndicator(size: 20)
+          : const Icon(Icons.chevron_right),
+      onTap: _busy ? null : onTap,
     );
   }
 
@@ -781,7 +713,6 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
   ) {
     final l10n = AppLocalizations.of(context)!;
     final colorScheme = Theme.of(context).colorScheme;
-    final operit1Progress = _operit1ImportProgress;
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
       children: [
@@ -814,11 +745,6 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
               title: l10n.settingsDataImportOperit1Snapshot,
               description: l10n.settingsDataImportOperit1Description,
               onTap: _importOperit1Snapshot,
-              progress: operit1Progress == null
-                  ? null
-                  : _Operit1SnapshotImportProgressPanel(
-                      progress: operit1Progress,
-                    ),
             ),
             const Divider(height: 1),
             _action(
@@ -1323,134 +1249,6 @@ class _RawSnapshotRestoreDialog extends StatelessWidget {
         FilledButton(
           onPressed: () => Navigator.of(context).pop(true),
           child: Text(l10n.settingsDataSnapshotRestoreConfirmAction),
-        ),
-      ],
-    );
-  }
-}
-
-class _Operit1SnapshotImportDialog extends StatelessWidget {
-  const _Operit1SnapshotImportDialog({
-    required this.fileName,
-    required this.preview,
-    required this.byteCount,
-  });
-
-  final String fileName;
-  final Operit1SnapshotPreview preview;
-  final int byteCount;
-
-  /// Shows the pre-import summary for an Operit1 snapshot.
-  static Future<bool?> show({
-    required BuildContext context,
-    required String fileName,
-    required Operit1SnapshotPreview preview,
-    required int byteCount,
-  }) {
-    return showDialog<bool>(
-      context: context,
-      builder: (context) => _Operit1SnapshotImportDialog(
-        fileName: fileName,
-        preview: preview,
-        byteCount: byteCount,
-      ),
-    );
-  }
-
-  /// Builds the Operit1 import confirmation dialog.
-  @override
-  Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
-    return AlertDialog(
-      title: Text(l10n.settingsDataImportOperit1Snapshot),
-      scrollable: true,
-      content: SizedBox(
-        width: 560,
-        child: Text(
-          l10n.settingsDataOperit1SnapshotImportConfirmMessage(
-            fileName,
-            preview.formatVersion,
-            preview.modelConfig.chatModelId ?? '-',
-            preview.chatCount,
-            preview.messageCount,
-            preview.importedFileCount + preview.importedExternalFileCount,
-            byteCount,
-          ),
-        ),
-      ),
-      actions: <Widget>[
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(false),
-          child: Text(l10n.cancel),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.of(context).pop(true),
-          child: Text(l10n.settingsDataOperit1SnapshotImportAction),
-        ),
-      ],
-    );
-  }
-}
-
-class _Operit1SnapshotImportProgressPanel extends StatelessWidget {
-  const _Operit1SnapshotImportProgressPanel({required this.progress});
-
-  final Operit1SnapshotImportProgress progress;
-
-  /// Builds the active Operit1 import stage and its completion percentage.
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-    final value = progress.progress.clamp(0.0, 1.0).toDouble();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        Row(
-          children: <Widget>[
-            Expanded(
-              child: Text(
-                progress.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: textTheme.labelLarge?.copyWith(
-                  color: colorScheme.onSurface,
-                  fontWeight: OperitFontWeight.bold,
-                  letterSpacing: 0,
-                ),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Text(
-              '${(value * 100).round()}%',
-              style: textTheme.labelMedium?.copyWith(
-                color: colorScheme.primary,
-                fontWeight: OperitFontWeight.bold,
-                letterSpacing: 0,
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(999),
-          child: LinearProgressIndicator(
-            value: value,
-            minHeight: 6,
-            backgroundColor: colorScheme.surfaceContainerHighest.withValues(
-              alpha: 0.72,
-            ),
-          ),
-        ),
-        const SizedBox(height: 8),
-        Text(
-          progress.detail,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: textTheme.bodySmall?.copyWith(
-            color: colorScheme.onSurfaceVariant,
-            height: 1.35,
-          ),
         ),
       ],
     );

@@ -152,6 +152,7 @@ impl SnapshotImportManager {
     pub async fn importOperit1Snapshot(
         &self,
         archive: StagedArchive,
+        sections: Option<Vec<String>>,
     ) -> Result<Operit1SnapshotImportResult, String> {
         let source = self.archiveTransferManager.openStagedArchive(&archive)?;
         let importer = self.operit1Importer();
@@ -172,7 +173,7 @@ impl SnapshotImportManager {
                             progress: 0.04,
                             active: true,
                         });
-                        let _ = resultSender.send(importer.importSnapshotSource(source));
+                        let _ = resultSender.send(importer.importSnapshotSource(source, sections.unwrap_or_else(|| ["model_config", "speech", "preferences", "files", "characters", "chats", "statistics"].map(str::to_string).to_vec())));
                     })
                 }),
             )

@@ -7035,7 +7035,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get onboardingImportInProgress => '正在导入快照内容，请稍候。';
 
   @override
-  String get onboardingImportContinueHelp => '点击继续后会开始迁移整份快照。';
+  String get onboardingImportContinueHelp => '选择需要迁移的部分后，点击继续开始导入。';
 
   @override
   String get onboardingEndpoint => '服务地址';
@@ -8551,4 +8551,26 @@ class AppLocalizationsZh extends AppLocalizations {
   ) {
     return '$description $versions';
   }
+
+  @override
+  String get snapshotImportSelectAll => '导入全部';
+
+  @override
+  String get snapshotImportPreferences => '偏好与主题';
+
+  @override
+  String get snapshotImportCharacters => '角色、提示词与记忆';
+
+  @override
+  String get snapshotImportSelectionHelp =>
+      '勾选需要迁移的部分。出现错误会跳过对应内容并继续，结束后可查看详细结果。未选择资源文件时，历史附件可能无法打开；未选择模型时，请另外配置模型。';
+
+  @override
+  String get snapshotImportResult => '导入结果';
+
+  @override
+  String get snapshotImportProcessed => '已处理';
+
+  @override
+  String get snapshotImportIssues => '发现的问题与跳过内容（请核对详情）';
 }

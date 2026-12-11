@@ -10,13 +10,14 @@ import 'package:flutter/services.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../core/bridge/ProxyCoreRuntimeBridge.dart';
-import '../../../core/host/SelectedFileInput.dart' show SelectedFileInput;
 import '../../../core/logging/ClientLogger.dart';
 import '../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../../core/runtime/RuntimeBootstrapManager.dart';
 import '../../../core/backup/ChatBackupService.dart';
-import '../../../core/snapshot/SnapshotImportUploader.dart';
+import '../../common/Operit1SnapshotImportFlow.dart';
+export '../../common/Operit1SnapshotImportFlow.dart'
+    show OnboardingSnapshotImportPage;
 import '../../../l10n/generated/app_localizations.dart';
 import '../../common/StorageDirectorySelectionError.dart';
 import '../../common/DeviceSpaceDiscoveryPanel.dart';
@@ -41,8 +42,6 @@ enum _AiSetupPage {
   deviceSpace,
   restore,
 }
-
-const String _operit1SnapshotImportLogTag = 'Operit1SnapshotImport';
 
 void registerOnboardingStartupRoute(StartupRouteRegistry registry) {
   registry.register(const OnboardingStartupRouteStrategy());
@@ -220,23 +219,18 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
   bool _savingStorage = false;
   bool _savingModel = false;
   bool _loadingModels = false;
-  bool _readingOperit1Snapshot = false;
-  bool _importingOperit1Snapshot = false;
+  bool _operit1Busy = false;
+  bool _operit1Ready = false;
+  final _operit1Key = GlobalKey<Operit1SnapshotImportFlowState>();
   bool _requestingPermission = false;
   bool _preparingLocalSetup = false;
   bool _deviceSpaceDiscoveryBusy = false;
   bool _chatBackupRestored = false;
   bool _chatRestoreBusy = false;
-  StreamSubscription<core_proxy.Operit1SnapshotImportProgress>?
-  _operit1ImportProgressSubscription;
   String? _selectedProviderTypeId;
   String? _configuredProviderId;
   String? _selectedModelId;
   _AiSetupStartMode? _selectedStartMode;
-  core_proxy.Operit1SnapshotPreview? _operit1Snapshot;
-  core_proxy.Operit1SnapshotImportProgress? _operit1ImportProgress;
-  SnapshotImportSession? _operit1SnapshotSession;
-  String? _operit1SnapshotFileName;
   List<core_proxy.ProviderCatalogEntry> _catalogEntries =
       const <core_proxy.ProviderCatalogEntry>[];
   List<core_proxy.AvailableProviderModel> _availableModels =
@@ -389,12 +383,7 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
   void dispose() {
     ChatBackupService.instance.removeListener(_backupChanged);
     WidgetsBinding.instance.removeObserver(this);
-    final session = _operit1SnapshotSession;
-    if (session != null) {
-      unawaited(session.discard());
-    }
     _agreementCountdownTimer?.cancel();
-    _operit1ImportProgressSubscription?.cancel();
     _introAnimationController.dispose();
     _introExitController.dispose();
     _pageController.dispose();
@@ -543,37 +532,6 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
     }
   }
 
-  /// Starts observing native Operit1 import progress for an active import.
-  void _subscribeOperit1ImportProgress() {
-    if (_operit1ImportProgressSubscription != null) {
-      return;
-    }
-    _operit1ImportProgressSubscription = widget
-        .clients
-        .servicesSnapshotImportManager
-        .operit1SnapshotImportProgressFlow()
-        .listen(
-          (progress) {
-            if (!mounted ||
-                !_importingOperit1Snapshot ||
-                progress.stage == 'idle') {
-              return;
-            }
-            setState(() {
-              _operit1ImportProgress = progress;
-            });
-          },
-          onError: (Object error) {
-            if (!mounted) {
-              return;
-            }
-            setState(() {
-              _setupError = '$error';
-            });
-          },
-        );
-  }
-
   /// Starts the agreement confirmation countdown when its page becomes visible.
   void _startAgreementCountdown() {
     if (_agreementWaitSeconds == 0 || _agreementCountdownTimer != null) {
@@ -647,7 +605,7 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
   }
 
   Future<void> _goToPreviousPage() async {
-    if (_chatRestoreBusy) return;
+    if (_chatRestoreBusy || _operit1Busy) return;
     if (_currentPage == 0) {
       return;
     }
@@ -719,7 +677,7 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
       return;
     }
     if (_isImportPage) {
-      await _saveOperit1Import();
+      await _operit1Key.currentState?.importSnapshot();
       return;
     }
     if (_isDeviceSpacePage) {
@@ -1033,186 +991,6 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
     }
   }
 
-  Future<void> _pickOperit1Snapshot() async {
-    final l10n = AppLocalizations.of(context)!;
-    final previousSession = _operit1SnapshotSession;
-    SnapshotImportSession? stagedSession;
-    ClientLogger.v(
-      'snapshot selection started',
-      tag: _operit1SnapshotImportLogTag,
-      verboseLevel: VerboseLevel.level2,
-    );
-    setState(() {
-      _readingOperit1Snapshot = true;
-      _setupError = null;
-      _operit1Snapshot = null;
-      _operit1ImportProgress = core_proxy.Operit1SnapshotImportProgress(
-        stage: 'select',
-        title: l10n.onboardingPickSnapshot,
-        detail: l10n.onboardingPickSnapshotHelp,
-        progress: 0,
-        active: true,
-      );
-      _operit1SnapshotSession = null;
-      _operit1SnapshotFileName = null;
-    });
-    try {
-      if (previousSession != null) {
-        await previousSession.discard();
-      }
-      final file = await SelectedFileInput.pickSnapshot();
-      if (file == null) {
-        return;
-      }
-      ClientLogger.v(
-        'snapshot selected name=${file.name} bytes=${file.byteLength}',
-        tag: _operit1SnapshotImportLogTag,
-        verboseLevel: VerboseLevel.level2,
-      );
-      if (!mounted) {
-        await file.close();
-        return;
-      }
-      setState(() {
-        _operit1SnapshotFileName = file.name;
-      });
-      var lastUploadPercent = -1;
-      final session = await SnapshotImportUploader(widget.clients).stage(
-        file,
-        onProgress: (uploadedBytes, totalBytes) {
-          final uploadPercent = totalBytes <= 0
-              ? 0
-              : (uploadedBytes * 100 / totalBytes).floor().clamp(0, 100);
-          if (!mounted || uploadPercent == lastUploadPercent) {
-            return;
-          }
-          lastUploadPercent = uploadPercent;
-          setState(() {
-            _operit1ImportProgress = core_proxy.Operit1SnapshotImportProgress(
-              stage: 'upload',
-              title: l10n.onboardingUploadSnapshot,
-              detail: l10n.onboardingUploadProgress(uploadPercent),
-              progress: uploadPercent / 100,
-              active: true,
-            );
-          });
-        },
-      );
-      stagedSession = session;
-      if (mounted) {
-        setState(() {
-          _operit1ImportProgress = core_proxy.Operit1SnapshotImportProgress(
-            stage: 'inspect',
-            title: l10n.onboardingInspectSnapshot,
-            detail: l10n.onboardingInspectSnapshotHelp,
-            progress: 0,
-            active: true,
-          );
-        });
-      }
-      ClientLogger.v(
-        'snapshot upload completed bytes=${session.byteLength}; inspection started',
-        tag: _operit1SnapshotImportLogTag,
-        verboseLevel: VerboseLevel.level3,
-      );
-      final snapshot = await session.completeOperit1();
-      ClientLogger.i(
-        'snapshot inspection completed format=${snapshot.formatVersion} configs=${snapshot.modelConfig.configs.length} chats=${snapshot.chatCount} messages=${snapshot.messageCount}',
-        tag: _operit1SnapshotImportLogTag,
-      );
-      if (!mounted) {
-        await session.discard();
-        return;
-      }
-      setState(() {
-        _operit1Snapshot = snapshot;
-        _operit1SnapshotSession = session;
-        _operit1SnapshotFileName = file.name;
-      });
-    } catch (error, stackTrace) {
-      ClientLogger.e(
-        'snapshot selection, upload, or inspection failed',
-        tag: _operit1SnapshotImportLogTag,
-        error: error,
-        stackTrace: stackTrace,
-      );
-      final session = stagedSession;
-      if (session != null) {
-        await session.discard();
-      }
-      if (!mounted) {
-        return;
-      }
-      setState(() {
-        _setupError = '$error';
-      });
-    } finally {
-      if (mounted) {
-        setState(() {
-          _readingOperit1Snapshot = false;
-          _operit1ImportProgress = null;
-        });
-      }
-    }
-  }
-
-  Future<void> _saveOperit1Import() async {
-    final l10n = AppLocalizations.of(context)!;
-    final session = _operit1SnapshotSession;
-    if (session == null) {
-      setState(() {
-        _setupError = l10n.onboardingSnapshotRequired;
-      });
-      return;
-    }
-
-    setState(() {
-      _importingOperit1Snapshot = true;
-      _operit1ImportProgress = core_proxy.Operit1SnapshotImportProgress(
-        stage: 'prepare',
-        title: l10n.onboardingPrepareImport,
-        detail: l10n.onboardingPrepareMigration,
-        progress: 0,
-        active: true,
-      );
-      _setupError = null;
-    });
-    try {
-      ClientLogger.i(
-        'snapshot import started bytes=${session.byteLength}',
-        tag: _operit1SnapshotImportLogTag,
-      );
-      _subscribeOperit1ImportProgress();
-      final result = await session.commitOperit1();
-      await widget.clients.application.packageManager().loadAvailablePackages();
-      ClientLogger.i(
-        'snapshot import completed chats=${result.importedChats} messages=${result.importedMessages} memories=${result.importedMemories} files=${result.importedFiles + result.importedExternalFiles + result.importedWorkspaceFiles}',
-        tag: _operit1SnapshotImportLogTag,
-      );
-      await session.discard();
-      await widget.onComplete();
-    } catch (error, stackTrace) {
-      ClientLogger.e(
-        'snapshot import failed',
-        tag: _operit1SnapshotImportLogTag,
-        error: error,
-        stackTrace: stackTrace,
-      );
-      if (!mounted) {
-        return;
-      }
-      setState(() {
-        _setupError = '$error';
-      });
-    } finally {
-      if (mounted) {
-        setState(() {
-          _importingOperit1Snapshot = false;
-        });
-      }
-    }
-  }
-
   /// Completes onboarding without joining another device space.
   Future<void> _completeDeviceSpaceSetup() async {
     await widget.onComplete();
@@ -1290,15 +1068,14 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
             _configuredProviderId!.isNotEmpty &&
             _selectedModelId != null &&
             _selectedModelId!.isNotEmpty);
-    final importReady = !_isImportPage || _operit1Snapshot != null;
+    final importReady = !_isImportPage || _operit1Ready;
     final deviceSpaceReady = !_isDeviceSpacePage || !_deviceSpaceDiscoveryBusy;
     final canGoForward =
         !_chatRestoreBusy &&
         (!_isRestorePage || _chatBackupRestored) &&
         !_savingModel &&
         !_loadingModels &&
-        !_readingOperit1Snapshot &&
-        !_importingOperit1Snapshot &&
+        !_operit1Busy &&
         !_requestingPermission &&
         !_savingStorage &&
         !_preparingLocalSetup &&
@@ -1451,14 +1228,18 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
                                     errorText: _setupError,
                                   );
                                 case _AiSetupPage.import:
-                                  return OnboardingSnapshotImportPage(
-                                    snapshot: _operit1Snapshot,
-                                    fileName: _operit1SnapshotFileName,
-                                    reading: _readingOperit1Snapshot,
-                                    importing: _importingOperit1Snapshot,
-                                    progress: _operit1ImportProgress,
-                                    onPickSnapshot: _pickOperit1Snapshot,
-                                    errorText: _setupError,
+                                  return Operit1SnapshotImportFlow(
+                                    key: _operit1Key,
+                                    clients: widget.clients,
+                                    onStateChanged: (busy, ready) {
+                                      if (mounted) {
+                                        setState(() {
+                                          _operit1Busy = busy;
+                                          _operit1Ready = ready;
+                                        });
+                                      }
+                                    },
+                                    onImported: widget.onComplete,
                                   );
                                 case _AiSetupPage.deviceSpace:
                                   return _AiSetupDeviceSpacePage(
@@ -1537,12 +1318,7 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
       return _savingModel ? l10n.onboardingSaving : l10n.onboardingContinue;
     }
     if (_isImportPage) {
-      if (_readingOperit1Snapshot) {
-        return l10n.onboardingReading;
-      }
-      return _importingOperit1Snapshot
-          ? l10n.onboardingImporting
-          : l10n.onboardingContinue;
+      return _operit1Busy ? l10n.onboardingImporting : l10n.onboardingContinue;
     }
     if (_isDeviceSpacePage) {
       return _deviceSpaceDiscoveryBusy
@@ -2672,324 +2448,6 @@ class _StoragePathField extends StatelessWidget {
         fontFamilyFallback: operitCodeFontFamilyFallbackOf(context),
         fontSize: 13,
         letterSpacing: 0,
-      ),
-    );
-  }
-}
-
-/// Displays snapshot staging and migration progress in the onboarding flow.
-class OnboardingSnapshotImportPage extends StatelessWidget {
-  const OnboardingSnapshotImportPage({
-    super.key,
-    required this.snapshot,
-    required this.fileName,
-    required this.reading,
-    required this.importing,
-    required this.progress,
-    required this.onPickSnapshot,
-    required this.errorText,
-  });
-
-  final core_proxy.Operit1SnapshotPreview? snapshot;
-  final String? fileName;
-  final bool reading;
-  final bool importing;
-  final core_proxy.Operit1SnapshotImportProgress? progress;
-  final VoidCallback onPickSnapshot;
-  final String? errorText;
-
-  @override
-  /// Builds the current-format snapshot preview and import error details.
-  Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
-    final colorScheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-    final preview = snapshot;
-    final importProgress = reading || importing
-        ? progress ??
-              core_proxy.Operit1SnapshotImportProgress(
-                stage: 'prepare',
-                title: l10n.onboardingPrepareImport,
-                detail: l10n.onboardingPrepareSnapshotHelp,
-                progress: 0,
-                active: true,
-              )
-        : null;
-    return Align(
-      alignment: Alignment.topCenter,
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 560),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              _SetupSectionHeader(
-                icon: Icons.move_to_inbox_rounded,
-                eyebrow: l10n.onboardingImportSetup,
-                title: l10n.settingsDataImportOperit1Snapshot,
-                description: l10n.onboardingImportSnapshotHelp,
-              ),
-              const SizedBox(height: 22),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: FilledButton.tonalIcon(
-                  onPressed: reading || importing ? null : onPickSnapshot,
-                  icon: reading
-                      ? const SizedBox.square(
-                          dimension: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.folder_open_rounded, size: 18),
-                  label: Text(
-                    reading
-                        ? l10n.onboardingReadingSnapshot
-                        : l10n.onboardingPickSnapshotFile,
-                  ),
-                ),
-              ),
-              if (fileName != null) ...<Widget>[
-                const SizedBox(height: 12),
-                Text(
-                  fileName!,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: textTheme.bodyMedium?.copyWith(
-                    color: colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
-              if (importProgress != null) ...<Widget>[
-                const SizedBox(height: 18),
-                Semantics(
-                  liveRegion: true,
-                  child: _Operit1ImportProgressPanel(progress: importProgress),
-                ),
-              ],
-              if (preview != null) ...<Widget>[
-                const SizedBox(height: 18),
-                Text(
-                  l10n.onboardingMigrationContents,
-                  style: textTheme.titleSmall?.copyWith(
-                    color: colorScheme.onSurface,
-                    fontWeight: OperitFontWeight.bold,
-                    letterSpacing: 0,
-                  ),
-                ),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 10,
-                  children: <Widget>[
-                    _SnapshotMetricChip(
-                      label: l10n.onboardingModelSetup,
-                      value: '${preview.modelConfig.configs.length}',
-                    ),
-                    _SnapshotMetricChip(
-                      label: l10n.onboardingChats,
-                      value: '${preview.chatCount}',
-                    ),
-                    _SnapshotMetricChip(
-                      label: l10n.onboardingMessages,
-                      value: '${preview.messageCount}',
-                    ),
-                    _SnapshotMetricChip(
-                      label: l10n.onboardingPreferenceFiles,
-                      value: '${preview.datastoreFiles.length}',
-                    ),
-                    _SnapshotMetricChip(
-                      label: l10n.onboardingResourceFiles,
-                      value: '${preview.importedFileCount}',
-                    ),
-                    _SnapshotMetricChip(
-                      label: l10n.onboardingExternalResources,
-                      value: '${preview.importedExternalFileCount}',
-                    ),
-                  ],
-                ),
-                if (preview.detectedDomains.isNotEmpty) ...<Widget>[
-                  const SizedBox(height: 14),
-                  Text(
-                    preview.detectedDomains.join(' / '),
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                    style: textTheme.bodySmall?.copyWith(
-                      color: colorScheme.onSurfaceVariant,
-                      height: 1.36,
-                    ),
-                  ),
-                ],
-                if (preview.modelConfig.chatModelId != null) ...<Widget>[
-                  const SizedBox(height: 12),
-                  Text(
-                    l10n.onboardingDefaultChatModel(
-                      preview.modelConfig.chatModelId!,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: textTheme.bodySmall?.copyWith(
-                      color: colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 14),
-                Text(
-                  importing
-                      ? l10n.onboardingImportInProgress
-                      : l10n.onboardingImportContinueHelp,
-                  style: textTheme.bodyMedium?.copyWith(
-                    color: colorScheme.onSurfaceVariant,
-                    height: 1.36,
-                  ),
-                ),
-              ],
-              if (errorText != null) ...<Widget>[
-                const SizedBox(height: 12),
-                Semantics(
-                  liveRegion: true,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: colorScheme.errorContainer,
-                      borderRadius: BorderRadius.circular(18),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.all(14),
-                      child: Text(
-                        l10n.onboardingImportFailed(errorText!),
-                        style: textTheme.bodyMedium?.copyWith(
-                          color: colorScheme.onErrorContainer,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _Operit1ImportProgressPanel extends StatelessWidget {
-  const _Operit1ImportProgressPanel({required this.progress});
-
-  final core_proxy.Operit1SnapshotImportProgress progress;
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-    final value = progress.progress.clamp(0.0, 1.0).toDouble();
-    final indeterminate = const <String>{
-      'select',
-      'prepare',
-      'inspect',
-    }.contains(progress.stage);
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        Row(
-          children: <Widget>[
-            Expanded(
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 180),
-                child: Text(
-                  progress.title,
-                  key: ValueKey<String>(progress.stage),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: textTheme.labelLarge?.copyWith(
-                    color: colorScheme.onSurface,
-                    fontWeight: OperitFontWeight.bold,
-                    letterSpacing: 0,
-                  ),
-                ),
-              ),
-            ),
-            if (!indeterminate) ...<Widget>[
-              const SizedBox(width: 12),
-              Text(
-                '${(value * 100).round()}%',
-                style: textTheme.labelMedium?.copyWith(
-                  color: colorScheme.primary,
-                  fontWeight: OperitFontWeight.bold,
-                  letterSpacing: 0,
-                ),
-              ),
-            ],
-          ],
-        ),
-        const SizedBox(height: 8),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(999),
-          child: LinearProgressIndicator(
-            value: indeterminate ? null : value,
-            minHeight: 6,
-            backgroundColor: colorScheme.surfaceContainerHighest.withValues(
-              alpha: 0.72,
-            ),
-          ),
-        ),
-        const SizedBox(height: 8),
-        AnimatedSwitcher(
-          duration: const Duration(milliseconds: 180),
-          child: Text(
-            progress.detail,
-            key: ValueKey<String>('${progress.stage}:${progress.detail}'),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: textTheme.bodySmall?.copyWith(
-              color: colorScheme.onSurfaceVariant,
-              height: 1.35,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _SnapshotMetricChip extends StatelessWidget {
-  const _SnapshotMetricChip({required this.label, required this.value});
-
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.48),
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Text(
-              value,
-              style: textTheme.labelLarge?.copyWith(
-                color: colorScheme.primary,
-                fontWeight: OperitFontWeight.bold,
-                letterSpacing: 0,
-              ),
-            ),
-            const SizedBox(width: 6),
-            Text(
-              label,
-              style: textTheme.labelMedium?.copyWith(
-                color: colorScheme.onSurfaceVariant,
-                letterSpacing: 0,
-              ),
-            ),
-          ],
-        ),
       ),
     );
   }

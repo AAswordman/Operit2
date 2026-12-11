@@ -56,6 +56,7 @@ pub(crate) struct Operit1SnapshotArchive {
     pub(crate) datastorePreferences: BTreeMap<String, HashMap<String, Operit1PreferenceValue>>,
     pub(crate) modelConfigJsons: Vec<Operit1SnapshotModelConfigJson>,
     pub(crate) chatMappingJson: Value,
+    pub(crate) issues: Vec<String>,
 }
 
 impl Operit1SnapshotArchive {
@@ -69,17 +70,19 @@ impl Operit1SnapshotArchive {
         }
         let mut entries = BTreeMap::new();
         let mut datastorePreferences = BTreeMap::new();
+        let mut issues = Vec::new();
         for index in 0..archive.len() {
-            let mut file = archive.by_index(index).map_err(|error| error.to_string())?;
+            let mut file = match archive.by_index(index) {
+                Ok(file) => file,
+                Err(error) => { issues.push(format!("ZIP entry #{index}: {error}")); continue; }
+            };
             if file.is_dir() {
                 continue;
             }
             let name = file.name().to_string();
             if let Err(error) = validateSnapshotEntryPath(&name) {
-                AppLogger::w(
-                    "Operit1SnapshotImport",
-                    &format!("Skipping snapshot entry: {error}"),
-                );
+                AppLogger::w("Operit1SnapshotImport", &format!("Skipping snapshot entry: {error}"));
+                issues.push(error);
                 continue;
             }
             let entry = Operit1SnapshotEntry {
@@ -88,14 +91,17 @@ impl Operit1SnapshotArchive {
             };
             if isDataStoreEntry(&name) {
                 if file.size() > MAX_DATASTORE_ENTRY_BYTES {
-                    return Err(format!(
+                    issues.push(format!(
                         "Operit1 DataStore entry exceeds the {MAX_DATASTORE_ENTRY_BYTES}-byte limit: {name}"
                     ));
+                    continue;
                 }
                 let mut bytes = Vec::new();
-                file.read_to_end(&mut bytes)
-                    .map_err(|error| error.to_string())?;
-                datastorePreferences.insert(name.clone(), decodeDataStorePreferences(&bytes)?);
+                match file.read_to_end(&mut bytes).map_err(|error| error.to_string())
+                    .and_then(|_| decodeDataStorePreferences(&bytes)) {
+                    Ok(preferences) => { datastorePreferences.insert(name.clone(), preferences); }
+                    Err(error) => issues.push(format!("{name}: {error}")),
+                }
             }
             if entries.insert(name.clone(), entry).is_some() {
                 return Err(format!(
@@ -112,45 +118,29 @@ impl Operit1SnapshotArchive {
                 manifest.formatVersion
             ));
         }
-        let modelPreferences = datastorePreferences
-            .get(ENTRY_MODEL_CONFIGS)
-            .ok_or_else(|| "Operit1 snapshot is missing model configurations".to_string())?;
-        let configIds: Vec<String> = serde_json::from_str(requiredPreferenceString(
-            modelPreferences,
-            KEY_CONFIG_LIST,
-            "Operit1 snapshot is missing the model configuration list",
-        )?)
-        .map_err(|error| format!("Operit1 model configuration list is invalid: {error}"))?;
-        if configIds.is_empty() {
-            return Err("Operit1 snapshot model configuration list is empty".to_string());
-        }
         let mut modelConfigJsons = Vec::new();
-        for configId in configIds {
-            let key = format!("config_{configId}");
-            let value = serde_json::from_str(requiredPreferenceString(
-                modelPreferences,
-                &key,
-                &format!("Operit1 snapshot is missing model configuration: {configId}"),
-            )?)
-            .map_err(|error| format!("Operit1 model configuration is invalid: {error}"))?;
-            modelConfigJsons.push(Operit1SnapshotModelConfigJson {
-                id: configId,
-                value,
-            });
+        if let Some(preferences) = datastorePreferences.get(ENTRY_MODEL_CONFIGS) {
+            let configs = requiredPreferenceString(preferences, KEY_CONFIG_LIST, "Missing model configuration list")
+                .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).map_err(|error| error.to_string()));
+            match configs {
+                Err(error) => issues.push(format!("model_configs: {error}")),
+                Ok(ids) => for id in ids {
+                    match requiredPreferenceString(preferences, &format!("config_{id}"), "Missing model configuration")
+                        .and_then(|raw| serde_json::from_str(raw).map_err(|error| error.to_string())) {
+                        Ok(value) => modelConfigJsons.push(Operit1SnapshotModelConfigJson { id, value }),
+                        Err(error) => issues.push(format!("model_configs/{id}: {error}")),
+                    }
+                },
+            }
         }
-        let functionalPreferences = datastorePreferences
-            .get(ENTRY_FUNCTIONAL_CONFIGS)
-            .ok_or_else(|| "Operit1 snapshot is missing functional configurations".to_string())?;
-        let functionalMapping: Value = serde_json::from_str(requiredPreferenceString(
-            functionalPreferences,
-            KEY_FUNCTION_CONFIG_MAPPING,
-            "Operit1 snapshot is missing function model mappings",
-        )?)
-        .map_err(|error| format!("Operit1 function model mappings are invalid: {error}"))?;
-        let chatMappingJson = functionalMapping
-            .get("CHAT")
-            .cloned()
-            .ok_or_else(|| "Operit1 function model mappings are missing CHAT".to_string())?;
+        let mut chatMappingJson = Value::Null;
+        if let Some(preferences) = datastorePreferences.get(ENTRY_FUNCTIONAL_CONFIGS) {
+            match requiredPreferenceString(preferences, KEY_FUNCTION_CONFIG_MAPPING, "Missing function model mappings")
+                .and_then(|raw| serde_json::from_str::<Value>(raw).map_err(|error| error.to_string())) {
+                Ok(mapping) => chatMappingJson = mapping["CHAT"].clone(),
+                Err(error) => issues.push(format!("functional_configs: {error}")),
+            }
+        }
         Ok(Self {
             archive,
             manifest,
@@ -158,6 +148,7 @@ impl Operit1SnapshotArchive {
             datastorePreferences,
             modelConfigJsons,
             chatMappingJson,
+            issues,
         })
     }
 

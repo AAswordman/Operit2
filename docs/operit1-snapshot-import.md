@@ -20,7 +20,22 @@ readers. Source selection now depends only on the Room source version. Future
 changes to chat records must update the archive projection and its tests alongside
 the archive model and store writer.
 
-Regression coverage checks all three supported source versions, rejection of
-unsupported versions (including Operit2 versions 30 and 32 used as source versions),
-current archive metadata, preservation of the source version, and projection of
-chat data from complete snapshot fixtures.
+Both onboarding and Data & Backup use the same staging, selection, progress and
+result page. Users can select all sections or choose model settings, speech,
+preferences, resources, characters and memory, chats, and usage statistics.
+`sections: null` selects all sections; an empty or unknown selection is rejected
+before writes. Each selected section runs independently and reports failures.
+
+Invalid DataStore payloads and model entries are excluded during inspection and
+reported in `issues`. Missing model settings or an unreadable Room database no
+longer prevent previewing the other sections. Resource files, preference files,
+usage rows and chats are processed independently; chat persistence reuses the
+store's batch traversal and per-chat transaction. Container identity, manifest
+version, duplicate-entry and path validation remain enforced.
+
+Results include actual successful counters, `completedSections`, and `issues`.
+“Processed” sections can contain skipped items; the result page retains their
+reasons and identifies sections that may have partially written before failing.
+Regression coverage includes supported Room versions, damaged model payloads,
+section selection, invalid speech followed by healthy resource/chat imports,
+and malformed chat workspace paths followed by healthy chats.

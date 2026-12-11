@@ -4079,5 +4079,12 @@
   "extensionDependencyMinVersion": "Version requise ≥ {version}",
   "extensionDependencyMaxVersion": "Version requise ≤ {version}",
   "extensionDependencyInstalledVersion": "Version installée : v{version}",
-  "extensionDependencyDescriptionWithVersions": "{description} {versions}"
+  "extensionDependencyDescriptionWithVersions": "{description} {versions}",
+  "snapshotImportSelectAll": "Tout importer",
+  "snapshotImportPreferences": "Préférences et thèmes",
+  "snapshotImportCharacters": "Personnages, prompts et souvenirs",
+  "snapshotImportSelectionHelp": "Choisissez les sections à migrer. Les erreurs sont ignorées et signalées à la fin. Sans les ressources, les anciennes pièces jointes peuvent être indisponibles ; configurez les modèles séparément si vous ne les importez pas.",
+  "snapshotImportResult": "Résultats de l’importation",
+  "snapshotImportProcessed": "Traité",
+  "snapshotImportIssues": "Problèmes et contenus ignorés (veuillez consulter les détails)"
 }

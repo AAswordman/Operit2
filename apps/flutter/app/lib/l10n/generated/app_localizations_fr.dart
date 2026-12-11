@@ -9197,4 +9197,27 @@ class AppLocalizationsFr extends AppLocalizations {
   ) {
     return '$description $versions';
   }
+
+  @override
+  String get snapshotImportSelectAll => 'Tout importer';
+
+  @override
+  String get snapshotImportPreferences => 'Préférences et thèmes';
+
+  @override
+  String get snapshotImportCharacters => 'Personnages, prompts et souvenirs';
+
+  @override
+  String get snapshotImportSelectionHelp =>
+      'Choisissez les sections à migrer. Les erreurs sont ignorées et signalées à la fin. Sans les ressources, les anciennes pièces jointes peuvent être indisponibles ; configurez les modèles séparément si vous ne les importez pas.';
+
+  @override
+  String get snapshotImportResult => 'Résultats de l’importation';
+
+  @override
+  String get snapshotImportProcessed => 'Traité';
+
+  @override
+  String get snapshotImportIssues =>
+      'Problèmes et contenus ignorés (veuillez consulter les détails)';
 }

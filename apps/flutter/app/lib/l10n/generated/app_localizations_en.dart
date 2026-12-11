@@ -8997,4 +8997,27 @@ class AppLocalizationsEn extends AppLocalizations {
   ) {
     return '$description $versions';
   }
+
+  @override
+  String get snapshotImportSelectAll => 'Import all';
+
+  @override
+  String get snapshotImportPreferences => 'Preferences and themes';
+
+  @override
+  String get snapshotImportCharacters => 'Characters, prompts and memories';
+
+  @override
+  String get snapshotImportSelectionHelp =>
+      'Select the sections to migrate. Errors are skipped and reported when processing finishes. Historical attachments may be unavailable without resource files; configure models separately if you omit model settings.';
+
+  @override
+  String get snapshotImportResult => 'Import results';
+
+  @override
+  String get snapshotImportProcessed => 'Processed';
+
+  @override
+  String get snapshotImportIssues =>
+      'Issues and skipped content (please review the details)';
 }

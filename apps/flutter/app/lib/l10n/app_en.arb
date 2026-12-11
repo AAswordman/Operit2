@@ -4590,5 +4590,12 @@
   "extensionDependencyInstalledVersion": "Installed v{version}",
   "@extensionDependencyInstalledVersion": {"placeholders": {"version": {"type": "String"}}},
   "extensionDependencyDescriptionWithVersions": "{description} {versions}",
-  "@extensionDependencyDescriptionWithVersions": {"placeholders": {"description": {"type": "String"}, "versions": {"type": "String"}}}
+  "@extensionDependencyDescriptionWithVersions": {"placeholders": {"description": {"type": "String"}, "versions": {"type": "String"}}},
+  "snapshotImportSelectAll": "Import all",
+  "snapshotImportPreferences": "Preferences and themes",
+  "snapshotImportCharacters": "Characters, prompts and memories",
+  "snapshotImportSelectionHelp": "Select the sections to migrate. Errors are skipped and reported when processing finishes. Historical attachments may be unavailable without resource files; configure models separately if you omit model settings.",
+  "snapshotImportResult": "Import results",
+  "snapshotImportProcessed": "Processed",
+  "snapshotImportIssues": "Issues and skipped content (please review the details)"
 }

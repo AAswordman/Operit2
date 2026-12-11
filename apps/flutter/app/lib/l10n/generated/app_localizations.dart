@@ -15642,6 +15642,48 @@ abstract class AppLocalizations {
     String description,
     String versions,
   );
+
+  /// No description provided for @snapshotImportSelectAll.
+  ///
+  /// In en, this message translates to:
+  /// **'Import all'**
+  String get snapshotImportSelectAll;
+
+  /// No description provided for @snapshotImportPreferences.
+  ///
+  /// In en, this message translates to:
+  /// **'Preferences and themes'**
+  String get snapshotImportPreferences;
+
+  /// No description provided for @snapshotImportCharacters.
+  ///
+  /// In en, this message translates to:
+  /// **'Characters, prompts and memories'**
+  String get snapshotImportCharacters;
+
+  /// No description provided for @snapshotImportSelectionHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Select the sections to migrate. Errors are skipped and reported when processing finishes. Historical attachments may be unavailable without resource files; configure models separately if you omit model settings.'**
+  String get snapshotImportSelectionHelp;
+
+  /// No description provided for @snapshotImportResult.
+  ///
+  /// In en, this message translates to:
+  /// **'Import results'**
+  String get snapshotImportResult;
+
+  /// No description provided for @snapshotImportProcessed.
+  ///
+  /// In en, this message translates to:
+  /// **'Processed'**
+  String get snapshotImportProcessed;
+
+  /// No description provided for @snapshotImportIssues.
+  ///
+  /// In en, this message translates to:
+  /// **'Issues and skipped content (please review the details)'**
+  String get snapshotImportIssues;
 }
 
 class _AppLocalizationsDelegate

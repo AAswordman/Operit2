@@ -5,16 +5,17 @@ fn buildChatArchiveFromOperit1Database<F>(
     connection: &mut dyn RuntimeSqliteConnection,
     fileImportPlan: &SnapshotFileImportPlan,
     onMessageParsed: &mut F,
+    issues: &mut Vec<String>,
 ) -> Result<OperitChatArchive, String>
 where
     F: FnMut(usize),
 {
     match sourceSchema {
         Operit1RoomSchemaVersion::V10 => {
-            buildChatArchiveFromOperit1RoomV10Database(connection, fileImportPlan, onMessageParsed)
+            buildChatArchiveFromOperit1RoomV10Database(connection, fileImportPlan, onMessageParsed, issues)
         }
         Operit1RoomSchemaVersion::V20 | Operit1RoomSchemaVersion::V21 => {
-            buildChatArchiveFromOperit1RoomV20Database(connection, fileImportPlan, onMessageParsed)
+            buildChatArchiveFromOperit1RoomV20Database(connection, fileImportPlan, onMessageParsed, issues)
         }
     }
 }
@@ -24,6 +25,7 @@ fn buildChatArchiveFromOperit1RoomV10Database<F>(
     connection: &mut dyn RuntimeSqliteConnection,
     fileImportPlan: &SnapshotFileImportPlan,
     onMessageParsed: &mut F,
+    issues: &mut Vec<String>,
 ) -> Result<OperitChatArchive, String>
 where
     F: FnMut(usize),
@@ -62,8 +64,11 @@ where
                 pinned: false,
             })
         })
-        .collect::<Result<Vec<_>, String>>()?;
-    archiveFromOperit1Chats(chatRows, fileImportPlan, |chatId, chatIndex| {
+        .filter_map(|row: Result<Operit1ChatRow, String>| match row {
+            Ok(chat) => Some(chat),
+            Err(error) => { issues.push(format!("chats/metadata: {error}")); None }
+        }).collect();
+    archiveFromOperit1Chats(chatRows, fileImportPlan, issues, |chatId, chatIndex| {
         let mut onMessageForChat = || onMessageParsed(chatIndex);
         readOperit1RoomV10Messages(connection, chatId, &mut onMessageForChat)
     })
@@ -74,6 +79,7 @@ fn buildChatArchiveFromOperit1RoomV20Database<F>(
     connection: &mut dyn RuntimeSqliteConnection,
     fileImportPlan: &SnapshotFileImportPlan,
     onMessageParsed: &mut F,
+    issues: &mut Vec<String>,
 ) -> Result<OperitChatArchive, String>
 where
     F: FnMut(usize),
@@ -112,8 +118,11 @@ where
                 pinned: sqliteRowI64(row, 14, "chats.pinned")? != 0,
             })
         })
-        .collect::<Result<Vec<_>, String>>()?;
-    archiveFromOperit1Chats(chatRows, fileImportPlan, |chatId, chatIndex| {
+        .filter_map(|row: Result<Operit1ChatRow, String>| match row {
+            Ok(chat) => Some(chat),
+            Err(error) => { issues.push(format!("chats/metadata: {error}")); None }
+        }).collect();
+    archiveFromOperit1Chats(chatRows, fileImportPlan, issues, |chatId, chatIndex| {
         let mut onMessageForChat = || onMessageParsed(chatIndex);
         readOperit1RoomV20Messages(connection, chatId, &mut onMessageForChat)
     })
@@ -146,6 +155,7 @@ fn rewriteOperit1ChatWorkspacePath(
 fn archiveFromOperit1Chats<F>(
     chatRows: Vec<Operit1ChatRow>,
     fileImportPlan: &SnapshotFileImportPlan,
+    issues: &mut Vec<String>,
     mut readMessages: F,
 ) -> Result<OperitChatArchive, String>
 where
@@ -156,52 +166,59 @@ where
     let mut pathToId = std::collections::BTreeMap::<String, String>::new();
     let timestamp = currentTimeMillis();
     for (chatIndex, chat) in chatRows.into_iter().enumerate() {
-        let mut messages = readMessages(&chat.id, chatIndex + 1)?;
-        migrateOperit1MessageTimestampIdentities(&mut messages)?;
-        let path = rewriteOperit1ChatWorkspacePath(chat.workspace.as_deref(), fileImportPlan)
-            .map_err(|error| format!("Operit1 chat {} workspace: {error}", chat.id))?;
-        let workspaceId = match path {
-            None => None,
-            Some(path) => {
-                let id = if let Some(id) = pathToId.get(&path) {
-                    id.clone()
-                } else {
-                    let folderName = operit_model::Workspace::Workspace::folderNameFromPath(&path)?;
-                    let workspace = operit_model::Workspace::Workspace::fromSingleFolder(
-                        folderName.clone(),
-                        folderName,
-                        path.clone(),
-                        timestamp,
-                    );
-                    workspace.validate()?;
-                    let id = workspace.id.clone();
-                    pathToId.insert(path, id.clone());
-                    workspaces.push(workspace);
-                    id
-                };
-                Some(id)
-            }
-        };
-        chats.push(OperitArchivedChat {
-            id: chat.id,
-            title: chat.title,
-            group: chat.group,
-            pluginExtensions: std::collections::BTreeMap::from([(
-                crate::data::backup::CharacterPluginMigration::LEGACY_BINDING_NAMESPACE.to_string(),
-                serde_json::json!({"characterCardName":chat.characterCardName,"characterGroupId":chat.characterGroupId}),
-            )]),
-            messages,
-            createdAt: epochMillisToLocalDateTimeString(chat.createdAt)?,
-            updatedAt: epochMillisToLocalDateTimeString(chat.updatedAt)?,
-            inputTokens: chat.inputTokens,
-            outputTokens: chat.outputTokens,
-            currentWindowSize: chat.currentWindowSize,
-            displayOrder: chat.displayOrder,
-            workspaceId,
-            parentChatId: chat.parentChatId,
-            locked: chat.locked,
-            pinned: chat.pinned,
-        });
+        let chatId = chat.id.clone();
+        let outcome = (|| -> Result<OperitArchivedChat, String> {
+            let mut messages = readMessages(&chat.id, chatIndex + 1)?;
+            migrateOperit1MessageTimestampIdentities(&mut messages)?;
+            let path = rewriteOperit1ChatWorkspacePath(chat.workspace.as_deref(), fileImportPlan)
+                .map_err(|error| format!("Operit1 chat {} workspace: {error}", chat.id))?;
+            let workspaceId = match path {
+                None => None,
+                Some(path) => {
+                    let id = if let Some(id) = pathToId.get(&path) {
+                        id.clone()
+                    } else {
+                        let folderName = operit_model::Workspace::Workspace::folderNameFromPath(&path)?;
+                        let workspace = operit_model::Workspace::Workspace::fromSingleFolder(
+                            folderName.clone(),
+                            folderName,
+                            path.clone(),
+                            timestamp,
+                        );
+                        workspace.validate()?;
+                        let id = workspace.id.clone();
+                        pathToId.insert(path, id.clone());
+                        workspaces.push(workspace);
+                        id
+                    };
+                    Some(id)
+                }
+            };
+            Ok(OperitArchivedChat {
+                id: chat.id,
+                title: chat.title,
+                group: chat.group,
+                pluginExtensions: std::collections::BTreeMap::from([(
+                    crate::data::backup::CharacterPluginMigration::LEGACY_BINDING_NAMESPACE.to_string(),
+                    serde_json::json!({"characterCardName":chat.characterCardName,"characterGroupId":chat.characterGroupId}),
+                )]),
+                messages,
+                createdAt: epochMillisToLocalDateTimeString(chat.createdAt)?,
+                updatedAt: epochMillisToLocalDateTimeString(chat.updatedAt)?,
+                inputTokens: chat.inputTokens,
+                outputTokens: chat.outputTokens,
+                currentWindowSize: chat.currentWindowSize,
+                displayOrder: chat.displayOrder,
+                workspaceId,
+                parentChatId: chat.parentChatId,
+                locked: chat.locked,
+                pinned: chat.pinned,
+            })
+        })();
+        match outcome {
+            Ok(chat) => chats.push(chat),
+            Err(error) => issues.push(format!("chats/{chatId}: {error}")),
+        }
     }
     Ok(OperitChatArchive {
         archiveType: ARCHIVE_TYPE.to_string(),

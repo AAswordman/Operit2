@@ -125,6 +125,7 @@ pub struct Operit1SnapshotPreview {
     pub importedExternalFileCount: i32,
     /// Reports domains actually detected in the source, including legacy domains that restoration never adopts.
     pub detectedDomains: Vec<String>,
+    pub issues: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -135,11 +136,13 @@ pub struct Operit1DataStoreFilePreview {
     pub keyCount: i32,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[allow(non_snake_case)]
 /// Counters returned after importing a full Operit1 snapshot.
 pub struct Operit1SnapshotImportResult {
-    pub modelConfig: Operit1ModelConfigImportResult,
+    pub modelConfig: Option<Operit1ModelConfigImportResult>,
+    pub completedSections: Vec<String>,
+    pub issues: Vec<String>,
     pub importedDatastoreFiles: i32,
     pub importedDatastoreKeys: i32,
     pub importedChats: i32,
@@ -193,7 +196,7 @@ impl Operit1SnapshotImportProgress {
             stage: "completed".to_string(),
             title: "导入完成".to_string(),
             detail: format!(
-                "已迁移 {} 个聊天、{} 条消息、{} 条统计记录和 {} 个资源文件。角色卡和记忆已导入插件。",
+                "已迁移 {} 个聊天、{} 条消息、{} 条统计记录和 {} 个资源文件。请查看各部分的导入结果。",
                 result.importedChats,
                 result.importedMessages,
                 result.importedTokenUsageRecords,
@@ -353,8 +356,11 @@ impl Operit1SnapshotImportManager {
         source: Arc<dyn ArchiveSource>,
     ) -> Result<Operit1SnapshotPreview, String> {
         let result = (|| {
-            let parsed = ParsedOperit1Snapshot::fromSource(source)?;
-            let databaseCounts = self.databaseCounts(&parsed)?;
+            let mut parsed = ParsedOperit1Snapshot::fromSource(source)?;
+            let databaseCounts = match self.databaseCounts(&parsed) {
+                Ok(counts) => counts,
+                Err(error) => { parsed.archive.issues.push(format!("chats: {error}")); (0, 0) }
+            };
             parsed.preview(databaseCounts)
         })();
         match &result {
@@ -382,14 +388,15 @@ impl Operit1SnapshotImportManager {
     pub(crate) fn importSnapshotSource(
         &self,
         source: Arc<dyn ArchiveSource>,
+        sections: Vec<String>,
     ) -> Result<Operit1SnapshotImportResult, String> {
         AppLogger::i("Operit1SnapshotImport", "full snapshot import started");
-        let result = self.importSnapshotSourceInner(source);
+        let result = self.importSnapshotSourceInner(source, sections);
         match &result {
             Ok(imported) => AppLogger::i(
                 "Operit1SnapshotImport",
                 &format!(
-                    "full snapshot import completed chats={} messages={} adoptedMemories={} files={}; character and memory records adopted by plugin storage",
+                    "snapshot sections processed chats={} messages={} adoptedMemories={} files={}",
                     imported.importedChats,
                     imported.importedMessages,
                     imported.importedMemories,
@@ -398,10 +405,12 @@ impl Operit1SnapshotImportManager {
                         + imported.importedWorkspaceFiles,
                 ),
             ),
-            Err(error) => AppLogger::e(
-                "Operit1SnapshotImport",
-                &format!("full snapshot import failed: {error}"),
-            ),
+            Err(error) => {
+                publishOperit1SnapshotImportProgress(Operit1SnapshotImportProgress {
+                    stage: "failed".to_string(), title: "导入失败".to_string(), detail: error.clone(), progress: 0.0, active: false,
+                });
+                AppLogger::e("Operit1SnapshotImport", &format!("full snapshot import failed: {error}"))
+            },
         };
         result
     }
@@ -410,72 +419,58 @@ impl Operit1SnapshotImportManager {
     fn importSnapshotSourceInner(
         &self,
         source: Arc<dyn ArchiveSource>,
+        sections: Vec<String>,
     ) -> Result<Operit1SnapshotImportResult, String> {
-        publishOperit1SnapshotImportProgress(Operit1SnapshotImportProgress::stage(
-            "parse",
-            "解析快照",
-            "正在读取清单、配置和数据索引。",
-            0.08,
-        ));
+        const SECTIONS: [&str; 7] = ["model_config", "speech", "preferences", "files", "characters", "chats", "statistics"];
+        if sections.is_empty() || sections.iter().any(|section| !SECTIONS.contains(&section.as_str())) {
+            return Err("请选择有效的导入部分".to_string());
+        }
         let parsed = ParsedOperit1Snapshot::fromSource(source)?;
-        publishOperit1SnapshotImportProgress(Operit1SnapshotImportProgress::stage(
-            "model_config",
-            "迁移模型配置",
-            "正在写入全部供应商、密钥和功能模型绑定。",
-            0.22,
-        ));
-        let modelConfig = self.importAllModelConfigsFromParsed(&parsed)?;
-        let fileImportPlan = SnapshotFileImportPlan::new();
-        publishOperit1SnapshotImportProgress(Operit1SnapshotImportProgress::stage(
-            "structured_preferences",
-            "迁移语音配置",
-            "正在写入 TTS 配置；角色卡、提示词、角色组和记忆写入插件存储。",
-            0.36,
-        ));
-        self.importSpeechPreferences(&parsed)?;
-        publishOperit1SnapshotImportProgress(Operit1SnapshotImportProgress::stage(
-            "preferences",
-            "迁移偏好设置",
-            "正在写入主题、功能映射和数据存储偏好。",
-            0.50,
-        ));
-        let (importedDatastoreFiles, importedDatastoreKeys) =
-            self.importDataStorePreferences(&parsed, &fileImportPlan)?;
-        publishOperit1SnapshotImportProgress(Operit1SnapshotImportProgress::stage(
-            "files",
-            "迁移资源文件",
-            "正在复制工作区、附件和外部资源。",
-            0.60,
-        ));
-        let fileImportResult = self.importSnapshotFiles(&parsed)?;
-        publishOperit1SnapshotImportProgress(Operit1SnapshotImportProgress::stage(
-            "chats",
-            "迁移聊天记录",
-            "正在导入历史会话和消息。",
-            0.64,
-        ));
-        let (importedChats, importedMessages, importedMemories, importedMemoryLinks) =
-            self.importChatDatabase(&parsed, &fileImportPlan)?;
-        let (importedTokenUsageRecords, importedTokenStatsModels) =
-            self.importTokenStatistics(&parsed)?;
-        let result = Operit1SnapshotImportResult {
-            modelConfig,
-            importedDatastoreFiles,
-            importedDatastoreKeys,
-            importedChats,
-            importedMessages,
-            importedTokenUsageRecords,
-            importedTokenStatsModels,
-            importedMemories,
-            importedMemoryLinks,
-            importedFiles: fileImportResult.importedFiles,
-            importedExternalFiles: fileImportResult.importedExternalFiles,
-            importedWorkspaces: fileImportResult.importedWorkspaces,
-            importedWorkspaceFiles: fileImportResult.importedWorkspaceFiles,
-        };
-        crate::data::preferences::BuiltinPluginPreferences::enableImportedCharacters(
-            self.storageHost.clone(),
-        )?;
+        let plan = SnapshotFileImportPlan::new();
+        let mut result = Operit1SnapshotImportResult { issues: parsed.archive.issues.clone(), ..Default::default() };
+        for (index, section) in SECTIONS.iter().enumerate() {
+            if !sections.iter().any(|selected| selected == section) { continue; }
+            publishOperit1SnapshotImportProgress(Operit1SnapshotImportProgress::stage(
+                section, ["迁移模型配置", "迁移语音配置", "迁移偏好设置", "迁移资源文件", "迁移角色和记忆", "迁移聊天记录", "迁移用量统计"][index], "正在导入所选部分，异常内容将跳过并记录。", index as f32 / SECTIONS.len() as f32,
+            ));
+            let outcome = (|| -> Result<(), String> {
+                match *section {
+                    "model_config" => result.modelConfig = Some(self.importAllModelConfigsFromParsed(&parsed, &mut result.issues)?),
+                    "speech" => self.importSpeechPreferences(&parsed)?,
+                    "preferences" => (result.importedDatastoreFiles, result.importedDatastoreKeys) =
+                        self.importDataStorePreferences(&parsed, &plan, &mut result.issues)?,
+                    "files" => {
+                        let files = self.importSnapshotFiles(&parsed, &mut result.issues)?;
+                        result.importedFiles = files.importedFiles;
+                        result.importedExternalFiles = files.importedExternalFiles;
+                        result.importedWorkspaces = files.importedWorkspaces;
+                        result.importedWorkspaceFiles = files.importedWorkspaceFiles;
+                    }
+                    "characters" => {
+                        let mut references = OperitChatArchive { archiveType: ARCHIVE_TYPE.to_string(), formatVersion: CURRENT_FORMAT_VERSION,
+                            exportedAt: currentTimeMillis(), workspaces: Vec::new(), chats: Vec::new() };
+                        if parsed.archive.hasEntry(ENTRY_DATABASE) {
+                            match self.withStagedOperit1ChatDatabase(&parsed, |connection, schema| {
+                                buildChatArchiveFromOperit1Database(schema, connection, &plan, &mut |_| {}, &mut result.issues)
+                            }) {
+                                Ok(archive) => references = archive,
+                                Err(error) => result.issues.push(format!("characters/chat_references: {error}")),
+                            }
+                        }
+                        (result.importedMemories, result.importedMemoryLinks) = self.importCharactersAndMemory(&parsed, &plan, &references)?;
+                        crate::data::preferences::BuiltinPluginPreferences::enableImportedCharacters(self.storageHost.clone())?;
+                    }
+                    "chats" => (result.importedChats, result.importedMessages) = self.importChatDatabase(&parsed, &plan, &mut result.issues)?,
+                    "statistics" => (result.importedTokenUsageRecords, result.importedTokenStatsModels) = self.importTokenStatistics(&parsed, &mut result.issues)?,
+                    _ => unreachable!(),
+                }
+                Ok(())
+            })();
+            match outcome {
+                Ok(()) => result.completedSections.push(section.to_string()),
+                Err(error) => result.issues.push(format!("{section}: {error}（本部分可能已有内容写入，请核对结果）")),
+            }
+        }
         publishOperit1SnapshotImportProgress(Operit1SnapshotImportProgress::completed(&result));
         Ok(result)
     }
@@ -568,106 +563,100 @@ impl Operit1SnapshotImportManager {
         &self,
         parsed: &ParsedOperit1Snapshot,
         fileImportPlan: &SnapshotFileImportPlan,
+        issues: &mut Vec<String>,
     ) -> Result<(i32, i32), String> {
-        let paths = self.paths.clone();
-        let mappings = datastorePreferenceMappings(&paths);
-        let mappedFileCount = mappings
-            .iter()
-            .filter(|(entryName, _)| {
-                parsed
-                    .archive
-                    .datastorePreferences
-                    .get(*entryName)
-                    .is_some_and(|preferences| {
-                        preferences
-                            .keys()
-                            .any(|key| !isOperit1UnadoptedPreferenceKey(key))
-                    })
-            })
-            .count();
+        let mappings = datastorePreferenceMappings(&self.paths);
+        let mappedFileCount = mappings.keys().filter(|entry| {
+            parsed.archive.datastorePreferences.get(*entry).is_some_and(|preferences|
+                preferences.keys().any(|key| !isOperit1UnadoptedPreferenceKey(key)))
+        }).count();
         let mut fileCount = 0;
         let mut keyCount = 0;
         for (entryName, filePath) in mappings {
             let Some(preferences) = parsed.archive.datastorePreferences.get(&entryName) else {
                 continue;
             };
-            let encodedPreferences = adoptedOperit1PreferenceEntries(preferences, fileImportPlan)?;
-            if encodedPreferences.is_empty() {
-                continue;
-            }
-            let mut adopted = operit_store::PreferencesDataStore::emptyPreferences();
-            for (key, value) in &encodedPreferences {
-                adopted.set(&stringPreferencesKey(key), value.clone());
-            }
-            let store = match entryName.as_str() {
-                "payload/files/datastore/user_preferences.preferences_pb" => {
+            let outcome = (|| -> Result<usize, String> {
+                let encodedPreferences = adoptedOperit1PreferenceEntries(preferences, fileImportPlan)?;
+                if encodedPreferences.is_empty() { return Ok(0); }
+                let mut adopted = operit_store::PreferencesDataStore::emptyPreferences();
+                for (key, value) in &encodedPreferences {
+                    adopted.set(&stringPreferencesKey(key), value.clone());
+                }
+                let store = match entryName.as_str() {
+                    "payload/files/datastore/user_preferences.preferences_pb" => {
+                        use crate::data::preferences::UserPreferencesManager::UserPreferencesManager;
+                        UserPreferencesManager::migratePreferences(1, &mut adopted)
+                            .map_err(|error| error.to_string())?;
+                        UserPreferencesManager::store(self.storageHost.clone())
+                    }
+                    "payload/files/datastore/api_settings.preferences_pb" => {
+                        use crate::data::preferences::ApiPreferences::ApiPreferences;
+                        ApiPreferences::migratePreferences(1, &mut adopted)
+                            .map_err(|error| error.to_string())?;
+                        ApiPreferences::store(self.storageHost.clone())
+                    }
+                    "payload/files/datastore/github_auth_preferences.preferences_pb" => {
+                        use crate::data::preferences::GitHubAuthPreferences::GitHubAuthPreferences;
+                        migrateOperit1GitHubUserInfo(&mut adopted)?;
+                        GitHubAuthPreferences::migratePreferences(1, &mut adopted)
+                            .map_err(|error| error.to_string())?;
+                        (*GitHubAuthPreferences::store(self.storageHost.clone())).clone()
+                    }
+                    _ => PreferencesDataStore::newWithStoragePath(self.storageHost.clone(), filePath),
+                };
+                for (key, value) in preferences
+                    .iter()
+                    .filter(|(key, _)| !isOperit1UnadoptedPreferenceKey(key))
+                {
+                    if !matches!(value, Operit1PreferenceValue::String(_)) {
+                        let (key, value) = value.toTargetNativePreferenceEntry(key, fileImportPlan)?;
+                        adopted.set(&stringPreferencesKey(&key), value);
+                    }
+                }
+                if entryName == ENTRY_USER_PREFERENCES {
                     use crate::data::preferences::UserPreferencesManager::UserPreferencesManager;
-                    UserPreferencesManager::migratePreferences(1, &mut adopted)
+                    use crate::data::preferences::ThemePreferenceSnapshot::{migrationThemeDefaults, readThemePreferenceSnapshot, snapshotFields};
+                    crate::data::preferences::ThemePreferenceSnapshot::migrateLegacyThemePreferences(&mut adopted, true)
                         .map_err(|error| error.to_string())?;
-                    UserPreferencesManager::store(self.storageHost.clone())
+                    if let Err(error) = readThemePreferenceSnapshot(&adopted, &migrationThemeDefaults().map_err(|error| error.to_string())?) {
+                        issues.push(format!("preferences/theme: {error}（已跳过不兼容的外观设置）"));
+                        for field in snapshotFields() {
+                            adopted.remove(&stringPreferencesKey(field.preference_key));
+                        }
+                        adopted.remove(&stringPreferencesKey("use_system_theme"));
+                    }
+                    for version in [2, 3] {
+                        UserPreferencesManager::migratePreferences(version, &mut adopted)
+                            .map_err(|error| error.to_string())?;
+                    }
                 }
-                "payload/files/datastore/api_settings.preferences_pb" => {
-                    use crate::data::preferences::ApiPreferences::ApiPreferences;
-                    ApiPreferences::migratePreferences(1, &mut adopted)
-                        .map_err(|error| error.to_string())?;
-                    ApiPreferences::store(self.storageHost.clone())
-                }
-                "payload/files/datastore/github_auth_preferences.preferences_pb" => {
-                    use crate::data::preferences::GitHubAuthPreferences::GitHubAuthPreferences;
-                    migrateOperit1GitHubUserInfo(&mut adopted)?;
-                    GitHubAuthPreferences::migratePreferences(1, &mut adopted)
-                        .map_err(|error| error.to_string())?;
-                    (*GitHubAuthPreferences::store(self.storageHost.clone())).clone()
-                }
-                _ => PreferencesDataStore::newWithStoragePath(self.storageHost.clone(), filePath),
-            };
-            for (key, value) in preferences
-                .iter()
-                .filter(|(key, _)| !isOperit1UnadoptedPreferenceKey(key))
-            {
-                if !matches!(value, Operit1PreferenceValue::String(_)) {
-                    let (key, value) = value.toTargetNativePreferenceEntry(key, fileImportPlan)?;
-                    adopted.set(&stringPreferencesKey(&key), value);
-                }
-            }
-            if entryName == ENTRY_USER_PREFERENCES {
-                use crate::data::preferences::UserPreferencesManager::UserPreferencesManager;
-                use crate::data::preferences::ThemePreferenceSnapshot::{migrationThemeDefaults, readThemePreferenceSnapshot, snapshotFields};
-                crate::data::preferences::ThemePreferenceSnapshot::migrateLegacyThemePreferences(&mut adopted, true)
+                store
+                    .edit(|target| {
+                        for (key, value) in adopted.iterEntries() {
+                            target.set(&stringPreferencesKey(key), value.clone());
+                        }
+                        if entryName == ENTRY_USER_PREFERENCES {
+                            // Imported ordinary appearance does not belong to the target's selected saved theme.
+                            target.set(&stringPreferencesKey("active_theme_config_id"), Value::Null);
+                        }
+                    })
                     .map_err(|error| error.to_string())?;
-                if let Err(error) = readThemePreferenceSnapshot(&adopted, &migrationThemeDefaults().map_err(|error| error.to_string())?) {
-                    AppLogger::w("Operit1SnapshotImport", &format!("Skipping incompatible legacy appearance: {error}"));
-                    for field in snapshotFields() {
-                        adopted.remove(&stringPreferencesKey(field.preference_key));
-                    }
-                    adopted.remove(&stringPreferencesKey("use_system_theme"));
-                }
-                for version in [2, 3] {
-                    UserPreferencesManager::migratePreferences(version, &mut adopted)
-                        .map_err(|error| error.to_string())?;
-                }
+                Ok(encodedPreferences.len())
+            })();
+            match outcome {
+                Ok(0) => continue,
+                Ok(count) => { fileCount += 1; keyCount += count as i32; }
+                Err(error) => { issues.push(format!("preferences/{entryName}: {error}")); continue; }
             }
-            store
-                .edit(|target| {
-                    for (key, value) in adopted.iterEntries() {
-                        target.set(&stringPreferencesKey(key), value.clone());
-                    }
-                    if entryName == ENTRY_USER_PREFERENCES {
-                        // Imported ordinary appearance does not belong to the target's selected saved theme.
-                        target.set(&stringPreferencesKey("active_theme_config_id"), Value::Null);
-                    }
-                })
-                .map_err(|error| error.to_string())?;
-            fileCount += 1;
-            keyCount += encodedPreferences.len() as i32;
             publishOperit1SnapshotCountedProgress(
                 "preferences",
                 "迁移偏好设置",
                 format!(
                     "已写入 {fileCount}/{mappedFileCount} 个偏好文件，累计 {keyCount} 个配置项。"
                 ),
-                0.50,
-                0.64,
+                2.0 / 7.0,
+                3.0 / 7.0,
                 fileCount as usize,
                 mappedFileCount,
             );
@@ -677,8 +666,8 @@ impl Operit1SnapshotImportManager {
                 "preferences",
                 "迁移偏好设置",
                 "快照没有可迁移的数据存储偏好文件。".to_string(),
-                0.50,
-                0.64,
+                2.0 / 7.0,
+                3.0 / 7.0,
                 0,
                 0,
             );
@@ -692,7 +681,8 @@ impl Operit1SnapshotImportManager {
         &self,
         parsed: &ParsedOperit1Snapshot,
         fileImportPlan: &SnapshotFileImportPlan,
-    ) -> Result<(i32, i32, i32, i32), String> {
+        issues: &mut Vec<String>,
+    ) -> Result<(i32, i32), String> {
         self.withStagedOperit1ChatDatabase(parsed, |connection, sourceSchema| {
             let (totalChatCount, totalMessageCount) = operit1ChatDatabaseCounts(connection)?;
             let mut parsedMessageCount = 0usize;
@@ -708,8 +698,8 @@ impl Operit1SnapshotImportManager {
                         format!(
                             "正在解析聊天：{parsedChatCount}/{totalChatCount} 个会话，{parsedMessageCount}/{totalMessageCount} 条消息。"
                         ),
-                        0.64,
-                        0.71,
+                        5.0 / 7.0,
+                        0.79,
                         parsedMessageCount,
                         totalMessageCount as usize,
                     );
@@ -720,72 +710,40 @@ impl Operit1SnapshotImportManager {
                 connection,
                 fileImportPlan,
                 &mut onMessageParsed,
+                issues,
             )?;
-            let (memoryCount, linkCount) = self.importCharactersAndMemory(parsed, fileImportPlan, &archive)?;
-            resolveOperit1ArchiveBindings(&mut archive, self.sqliteHost.clone(), self.storageHost.clone())?;
-            let importedChatIds = archive
-                .chats
-                .iter()
-                .map(|chat| chat.id.clone())
-                .collect::<Vec<_>>();
-            let chatCount = archive.chats.len() as i32;
-            let messageCount = archive
-                .chats
-                .iter()
-                .map(|chat| chat.messages.len() as i32)
-                .sum();
-            publishOperit1SnapshotCountedProgress(
-                "chats",
-                "迁移聊天记录",
-                format!("解析完成，正在写入 {chatCount} 个会话和 {messageCount} 条消息。"),
-                0.64,
-                0.71,
-                1,
-                1,
-            );
-            let manager =
-                ChatHistoryManager::getInstanceWithStorage(self.storageHost.clone(), self.sqliteHost.clone(), self.paths.clone()).map_err(|error| error.to_string())?;
-            let mut persistedChatProgressThrottle = Operit1SnapshotProgressThrottle::new();
-            manager
-                .importChatArchiveWithProgress(archive, |persistedChats, totalChats, _| {
-                    if persistedChatProgressThrottle.shouldPublish(persistedChats, totalChats) {
-                        publishOperit1SnapshotCountedProgress(
-                            "chats",
-                            "迁移聊天记录",
-                            format!(
-                                "正在写入聊天：{persistedChats}/{totalChats} 个会话，{messageCount} 条消息已解析。"
-                            ),
-                            0.71,
-                            0.78,
-                            persistedChats,
-                            totalChats,
-                        );
-                    }
-                })
-                .map_err(|error| error.to_string())?;
-            publishOperit1ArchiveBindings(
-                &importedChatIds,
-                self.sqliteHost.clone(),
-                self.storageHost.clone(),
-            )?;
-            if chatCount == 0 {
-                publishOperit1SnapshotCountedProgress(
-                    "chats",
-                    "迁移聊天记录",
-                    "快照没有可导入的聊天记录。".to_string(),
-                    0.71,
-                    0.78,
-                    0,
-                    0,
-                );
+            if let Err(error) = resolveOperit1ArchiveBindings(&mut archive, self.sqliteHost.clone(), self.storageHost.clone()) {
+                issues.push(format!("chats/character_bindings: {error}"));
             }
-            Ok((chatCount, messageCount, memoryCount, linkCount))
+            let manager = ChatHistoryManager::getInstanceWithStorage(self.storageHost.clone(), self.sqliteHost.clone(), self.paths.clone())
+                .map_err(|error| error.to_string())?;
+            let importedChatIds = archive.chats.iter().map(|chat| chat.id.clone()).collect::<Vec<_>>();
+            let mut skipped = HashSet::new();
+            let mut chatCount = 0;
+            let mut messageCount = 0;
+            let mut progressThrottle = Operit1SnapshotProgressThrottle::new();
+            manager.importChatArchiveWithSkipped(archive, |processed, total, messages| {
+                chatCount += 1;
+                messageCount += messages as i32;
+                if progressThrottle.shouldPublish(processed, total) {
+                    publishOperit1SnapshotCountedProgress("chats", "迁移聊天记录", format!("已处理 {processed}/{total} 个会话，已导入 {messageCount} 条消息"), 0.79, 0.85, processed, total);
+                }
+            }, |id, error| {
+                issues.push(format!("chats/{id}: {error}（可能已部分写入，请核对）"));
+                skipped.insert(id);
+            }).map_err(|error| error.to_string())?;
+            for id in importedChatIds.into_iter().filter(|id| !skipped.contains(id)) {
+                if let Err(error) = publishOperit1ArchiveBindings(&[id.clone()], self.sqliteHost.clone(), self.storageHost.clone()) {
+                    issues.push(format!("chats/{id}/bindings: {error}"));
+                }
+            }
+            Ok((chatCount, messageCount))
         })
     }
 
     #[allow(non_snake_case)]
     /// Imports the OP1 v21 token ledger and pricing identities without deriving usage from chats.
-    fn importTokenStatistics(&self, parsed: &ParsedOperit1Snapshot) -> Result<(i32, i32), String> {
+    fn importTokenStatistics(&self, parsed: &ParsedOperit1Snapshot, issues: &mut Vec<String>) -> Result<(i32, i32), String> {
         self.withStagedOperit1ChatDatabase(parsed, |connection, sourceSchema| {
             if sourceSchema != Operit1RoomSchemaVersion::V21 {
                 return Ok((0, 0));
@@ -815,8 +773,10 @@ impl Operit1SnapshotImportManager {
                 )
                 .map_err(|error| error.to_string())?;
             let statisticsStore = UsageStatisticsStore::new(self.storageHost.clone(), self.sqliteHost.clone());
-            for row in &usageRows {
-                statisticsStore.recordTokenUsage(
+            let mut usageCount = 0;
+            let mut pricingCount = 0;
+            for (index, row) in usageRows.iter().enumerate() {
+                let outcome = (|| statisticsStore.recordTokenUsage(
                     sqliteRowOptionalString(row, 0, "token_usage_records.importKey")?,
                     sqliteRowOptionalI64(row, 1, "token_usage_records.occurredAtMs")?,
                     sqliteRowString(row, 2, "token_usage_records.configId")?,
@@ -828,10 +788,14 @@ impl Operit1SnapshotImportManager {
                     sqliteRowOptionalI64(row, 8, "token_usage_records.cacheWriteTokens")?,
                     sqliteRowOptionalI64(row, 9, "token_usage_records.totalInputTokens")?,
                     sqliteRowOptionalI64(row, 10, "token_usage_records.outputTokens")?,
-                )?;
+                ))();
+                match outcome {
+                    Ok(_) => usageCount += 1,
+                    Err(error) => issues.push(format!("statistics/usage/{index}: {error}")),
+                }
             }
-            for row in &pricingRows {
-                statisticsStore.upsertTokenStatsModel(TokenStatsModel {
+            for (index, row) in pricingRows.iter().enumerate() {
+                let outcome = (|| statisticsStore.upsertTokenStatsModel(TokenStatsModel {
                     configId: sqliteRowString(row, 0, "token_stats_models.configId")?,
                     provider: sqliteRowString(row, 1, "token_stats_models.provider")?,
                     model: sqliteRowString(row, 2, "token_stats_models.model")?,
@@ -862,9 +826,13 @@ impl Operit1SnapshotImportManager {
                         9,
                         "token_stats_models.pricePerRequest",
                     )?,
-                })?;
+                }))();
+                match outcome {
+                    Ok(_) => pricingCount += 1,
+                    Err(error) => issues.push(format!("statistics/pricing/{index}: {error}")),
+                }
             }
-            Ok((usageRows.len() as i32, pricingRows.len() as i32))
+            Ok((usageCount, pricingCount))
         })
     }
 
@@ -873,62 +841,39 @@ impl Operit1SnapshotImportManager {
     fn importSnapshotFiles(
         &self,
         parsed: &ParsedOperit1Snapshot,
+        issues: &mut Vec<String>,
     ) -> Result<Operit1SnapshotFileImportResult, String> {
         let copyPlan = buildSnapshotFileCopyPlan(parsed)?;
         let totalFileCount = copyPlan.items.len();
-        let sourceEntries = copyPlan
-            .items
-            .iter()
-            .map(|item| item.sourceEntry.clone())
-            .collect::<Vec<_>>();
-        let mut copiedFileCount = 0usize;
-        let mut copyBuffer = vec![0; ARCHIVE_ENTRY_COPY_BUFFER_BYTES];
-        let mut fileProgressThrottle = Operit1SnapshotProgressThrottle::new();
-        parsed
-            .archive
-            .copyEntriesTo(&sourceEntries, |index, entryName, reader| {
-                let item = copyPlan.items.get(index).ok_or_else(|| {
-                    format!("Operit1 snapshot copy plan is missing entry index: {index}")
-                })?;
-                writeArchiveReaderToStorage(
-                    self.storageWriteHost.as_ref(),
-                    reader,
-                    &item.targetPath,
-                    &mut copyBuffer,
-                )?;
-                copiedFileCount += 1;
-                if fileProgressThrottle.shouldPublish(copiedFileCount, totalFileCount) {
-                    publishOperit1SnapshotCountedProgress(
-                        "files",
-                        "迁移资源文件",
-                        format!(
-                            "正在复制资源：{copiedFileCount}/{totalFileCount} 个文件（{entryName}）。"
-                        ),
-                        0.90,
-                        1.0,
-                        copiedFileCount,
-                        totalFileCount,
-                    );
+        let mut imported = Operit1SnapshotFileImportResult { importedFiles: 0, importedExternalFiles: 0, importedWorkspaces: 0, importedWorkspaceFiles: 0 };
+        let mut workspaceIds = BTreeSet::new();
+        let mut progressThrottle = Operit1SnapshotProgressThrottle::new();
+        for (index, item) in copyPlan.items.iter().enumerate() {
+            match writeArchiveEntryToStorage(self.storageWriteHost.as_ref(), parsed, &item.sourceEntry, &item.targetPath) {
+                Ok(()) => {
+                    if item.sourceEntry.starts_with(ENTRY_WORKSPACE_FILES_PREFIX) {
+                        imported.importedWorkspaceFiles += 1;
+                        if let Some(id) = item.targetPath.split('/').nth(1) { workspaceIds.insert(id.to_string()); }
+                    } else if item.sourceEntry.starts_with(ENTRY_EXTERNAL_FILES_PREFIX) { imported.importedExternalFiles += 1; }
+                    else { imported.importedFiles += 1; }
                 }
-                Ok(())
-            })?;
+                Err(error) => issues.push(format!("files/{}: {error}", item.sourceEntry)),
+            }
+            if progressThrottle.shouldPublish(index + 1, totalFileCount) { publishOperit1SnapshotCountedProgress("files", "迁移资源文件", format!("已处理 {}/{} 个资源文件", index + 1, totalFileCount), 3.0 / 7.0, 4.0 / 7.0, index + 1, totalFileCount); }
+        }
+        imported.importedWorkspaces = workspaceIds.len() as i32;
         if totalFileCount == 0 {
             publishOperit1SnapshotCountedProgress(
                 "files",
                 "迁移资源文件",
                 "快照没有可迁移的资源文件。".to_string(),
-                0.90,
-                1.0,
+                3.0 / 7.0,
+                4.0 / 7.0,
                 0,
                 0,
             );
         }
-        Ok(Operit1SnapshotFileImportResult {
-            importedFiles: copyPlan.importedFiles,
-            importedExternalFiles: copyPlan.importedExternalFiles,
-            importedWorkspaces: copyPlan.workspaceIds.len() as i32,
-            importedWorkspaceFiles: copyPlan.importedWorkspaceFiles,
-        })
+        Ok(imported)
     }
 
     /// Stages one snapshot entry for an operation and removes it after that operation completes.

@@ -750,7 +750,7 @@ impl ChatHistoryManager {
     ) -> ChatHistoryManagerResult<ChatImportResult> {
         let archive: OperitChatArchive = serde_json::from_str(&jsonString)
             .map_err(|error| ChatHistoryManagerError::IllegalArgument(error.to_string()))?;
-        self.importChatArchive(archive, |_, _, _| {})
+        self.importChatArchive(archive, |_, _, _| {}, |_, error| Err(error))
     }
 
     /// Imports one validated chat archive and reports each persisted chat.
@@ -762,17 +762,36 @@ impl ChatHistoryManager {
     where
         F: FnMut(usize, usize, usize),
     {
-        self.importChatArchive(archive, onChatPersisted)
+        self.importChatArchive(archive, onChatPersisted, |_, error| Err(error))
     }
 
-    /// Validates and imports a chat archive while invoking its persistence callback.
-    fn importChatArchive<F>(
+    /// Imports independent chats in one pass and reports failed chats without interrupting later records.
+    pub fn importChatArchiveWithSkipped<F, S>(
         &self,
         archive: OperitChatArchive,
-        mut onChatPersisted: F,
+        onChatPersisted: F,
+        mut onChatSkipped: S,
     ) -> ChatHistoryManagerResult<ChatImportResult>
     where
         F: FnMut(usize, usize, usize),
+        S: FnMut(String, String),
+    {
+        self.importChatArchive(archive, onChatPersisted, |id, error| {
+            onChatSkipped(id, error.to_string());
+            Ok(())
+        })
+    }
+
+    /// Validates and imports a chat archive while invoking its persistence callback.
+    fn importChatArchive<F, S>(
+        &self,
+        archive: OperitChatArchive,
+        mut onChatPersisted: F,
+        mut onChatError: S,
+    ) -> ChatHistoryManagerResult<ChatImportResult>
+    where
+        F: FnMut(usize, usize, usize),
+        S: FnMut(String, ChatHistoryManagerError) -> ChatHistoryManagerResult<()>,
     {
         if archive.archiveType != ARCHIVE_TYPE {
             return Err(ChatHistoryManagerError::IllegalArgument(format!(
@@ -805,13 +824,19 @@ impl ChatHistoryManager {
         for archivedChat in archive.chats {
             let messageCount = archivedChat.messages.len();
             processedChatCount += 1;
-            let isNewChat = existingIds.insert(archivedChat.id.clone());
+            let id = archivedChat.id.clone();
+            let isNewChat = !existingIds.contains(&id);
+            if let Err(error) = self.saveArchivedChat(archivedChat, isNewChat) {
+                onChatError(id, error)?;
+                counters.skippedCount += 1;
+                continue;
+            }
+            existingIds.insert(id);
             if !isNewChat {
                 counters.updatedCount += 1;
             } else {
                 counters.newCount += 1;
             }
-            self.saveArchivedChat(archivedChat, isNewChat)?;
             onChatPersisted(processedChatCount, totalChatCount, messageCount);
         }
         Ok(ChatImportResult {
