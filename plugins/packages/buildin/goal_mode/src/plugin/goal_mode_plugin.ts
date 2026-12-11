@@ -81,31 +81,18 @@ function parseGoalReviewResult(text: string): GoalReviewResult {
   return { decision, reason: value.reason, missing: value.missing };
 }
 
-/** Sends one follow-up message without blocking the persisted-message hook. */
-function sendGoalFollowup(chatId: string, message: string): void {
-  void Tools.Chat.sendMessage({ kind: "submit", chatId, runtime: "main", input: { text: message, attachments: [], replyToMessageTimestamp: null }, turn: { kind: "execute" }, notifyReply: false }).catch((error) => {
-    const detail = error instanceof Error ? error.message : String(error);
-    void Tools.System.toast(`Goal follow-up failed: ${detail}`);
-  });
-}
-
-/** Sends the next instruction that follows one goal review decision. */
+/** Completes the goal or sends a follow-up with the automatic-trigger placeholder without blocking the persisted-message hook. */
 async function applyGoalReviewDecision(chatId: string, review: GoalReviewResult): Promise<void> {
   if (review.decision === "completed") {
     await GoalService.status(chatId, "completed");
     return;
   }
-  if (review.decision === "incomplete") {
-    sendGoalFollowup(
-      chatId,
-      `请继续完成当前 Goal。复核结果：${review.reason}\n仍缺少：${review.missing}`,
-    );
-    return;
-  }
-  sendGoalFollowup(
-    chatId,
-    "请重新对照当前 Goal，逐项检查你刚才的结果是否真正完成目标。只补充实际缺失内容，并在最后明确说明仍未完成的部分。",
-  );
+  const message = review.decision === "incomplete"
+    ? `请继续完成当前 Goal。复核结果：${review.reason}\n仍缺少：${review.missing}`
+    : "请重新对照当前 Goal，逐项检查你刚才的结果是否真正完成目标。只补充实际缺失内容，并在最后明确说明仍未完成的部分。";
+  void Tools.Chat.sendMessage({ kind: "submit", chatId, runtime: "main", input: { text: message, attachments: [], replyToMessageTimestamp: null }, turn: { kind: "execute", hideUserMessage: true }, notifyReply: false }).catch((error) => {
+    void Tools.System.toast(`Goal follow-up failed: ${error instanceof Error ? error.message : String(error)}`);
+  });
 }
 
 /** Reviews one persisted assistant response and applies the resulting goal transition. */

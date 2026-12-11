@@ -200,7 +200,7 @@ pub struct ChatTurnInput {
     pub replyToMessageTimestamp: JsNullable<i64>,
 }
 
-/// Selects real user-only persistence or one explicitly selected execution participant.
+/// Selects user-only persistence or execution; hideUserMessage shows an automatic-trigger marker while preserving context.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[allow(non_snake_case)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -208,7 +208,7 @@ pub enum ChatInitialTurn {
     #[serde(rename = "record_only")]
     RecordOnly,
     #[serde(rename = "execute")]
-    Execute { participantId: Option<String> },
+    Execute { participantId: Option<String>, hideUserMessage: Option<bool> },
 }
 
 /// Controls summary scheduling for an explicitly continued user turn.
@@ -266,7 +266,7 @@ impl ChatSendRequest {
                         return Err("Chat attachment requires its complete original identity and metadata".to_string());
                     }
                 }
-                if let ChatInitialTurn::Execute { participantId: Some(id) } = turn {
+                if let ChatInitialTurn::Execute { participantId: Some(id), .. } = turn {
                     if id.trim().is_empty() { return Err("Execution participantId cannot be blank".to_string()); }
                 }
             }
@@ -602,6 +602,17 @@ pub struct ChatSendMessageOptions {
 mod chat_extension_contract_tests {
     use super::{ChatCreateOptions, ChatExtensionTarget, ChatSendRequest, ChatSummaryPolicy, JsOptional, JsonObject};
     use serde_json::json;
+
+    /// Accepts hidden automatic execution while keeping ordinary submissions visible by default.
+    #[test]
+    fn execution_accepts_optional_hidden_user_message() {
+        for turn in [json!({"kind":"execute"}), json!({"kind":"execute","hideUserMessage":false}), json!({"kind":"execute","hideUserMessage":true})] {
+            let request: ChatSendRequest = serde_json::from_value(json!({"kind":"submit","chatId":"chat","runtime":"main",
+                "input":{"text":"Continue","attachments":[],"replyToMessageTimestamp":null},"turn":turn,"notifyReply":false})).unwrap();
+            request.validate().unwrap();
+            assert_eq!(serde_json::to_value(request).unwrap()["turn"]["hideUserMessage"], turn["hideUserMessage"]);
+        }
+    }
 
     /// Requires an explicit summary policy on every continuation and preserves both supported wire values.
     #[test]

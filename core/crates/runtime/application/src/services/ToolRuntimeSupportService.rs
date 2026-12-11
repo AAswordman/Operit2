@@ -1284,7 +1284,7 @@ async fn runAdmittedChatTurn(
     };
     if admitted.cancelled.load(Ordering::Acquire) { return Ok(cancelledBeforeNativeTurn(admitted)); }
     let chatId = &admitted.handle.chatId;
-    let (participantId, message, attachments, replyTimestamp, continuation) = match &admitted.work {
+    let (participantId, message, attachments, replyTimestamp, continuation, hideUserMessage) = match &admitted.work {
         AdmittedChatTurnWork::Submit { input, turn } => {
             let attachments = input.attachments.iter().map(|attachment| operit_model::AttachmentInfo::AttachmentInfo {
                 vfsPath: attachment.vfsPath.as_value().cloned(),
@@ -1334,11 +1334,11 @@ async fn runAdmittedChatTurn(
                     runtime.observeStats();
                     return result;
                 }
-                ChatInitialTurn::Execute { participantId } => (participantId.clone(), text, attachments, input.replyToMessageTimestamp.as_value().copied(), None),
+                ChatInitialTurn::Execute { participantId, hideUserMessage } => (participantId.clone(), text, attachments, input.replyToMessageTimestamp.as_value().copied(), None, *hideUserMessage == Some(true)),
             }
         }
         AdmittedChatTurnWork::Continue { userMessageTimestamp, participantId, .. } =>
-            (Some(participantId.clone()), String::new(), Vec::new(), None, Some(ChatTurnContinuation { userMessageTimestamp: *userMessageTimestamp })),
+            (Some(participantId.clone()), String::new(), Vec::new(), None, Some(ChatTurnContinuation { userMessageTimestamp: *userMessageTimestamp }), false),
     };
     let submission = {
         let mut runtime = holder.lock().await;
@@ -1350,7 +1350,7 @@ async fn runAdmittedChatTurn(
             continuation, nativeExecutionId: Some(admitted.handle.executionId.clone()), outputObserver: admitted.outputObserver.clone(), deferSequenceCompletion: true,
             deferSummary: matches!(admitted.work, AdmittedChatTurnWork::Continue { .. }),
             chatInputSubmitRequestedHandled: true, chatInputSubmittedHandled: true,
-            notifyReply: Some(false), ..ChatTurnOptions::default()
+            notifyReply: Some(false), hideUserMessage, ..ChatTurnOptions::default()
         };
         core.startUserMessage(PromptFunctionType::CHAT, participantId, Some(chatId.clone()),
             message, None, None, None, attachments, reply, options, Some(admitted.lease.clone()))

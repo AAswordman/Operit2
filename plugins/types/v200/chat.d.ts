@@ -198,9 +198,9 @@ export namespace Chat {
   }
 
   /**
-   * Selects real user-only persistence or one explicitly selected execution participant.
+   * Selects user-only persistence or execution; hideUserMessage shows an automatic-trigger marker while preserving context.
    */
-  export type InitialTurn = { kind: "record_only"; } | { kind: "execute"; participantId?: string; };
+  export type InitialTurn = { kind: "record_only"; } | { kind: "execute"; participantId?: string; hideUserMessage?: boolean; };
 
   /**
    * Controls summary scheduling for an explicitly continued user turn.

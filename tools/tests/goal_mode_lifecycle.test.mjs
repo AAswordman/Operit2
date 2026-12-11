@@ -12,7 +12,7 @@ function runtime(records = new Map(), decision = 'completed') {
   let version = 0;
   const key = (collection, id) => JSON.stringify([collection, id]);
   const context = vm.createContext({
-    console, Icons: { Assignment: 'assignment' },
+    console, Icons: { Assignment: 'assignment' }, getLang: () => 'en',
     ToolPkg: {
       route: () => method => method,
       getSpaceDataDir: () => 'runtime/space/plugins/goal_mode',
@@ -135,8 +135,8 @@ test('accepted goals survive runtime reload and completed replies are reviewed o
   assert.equal(messages.length, 0);
 });
 
-test('an incomplete review keeps the goal active and requests the actual missing work', async () => {
-  const { plugin, service, messages } = runtime(new Map(), 'incomplete');
+for (const decision of ['incomplete', 'insufficient']) test(`an ${decision} review continues through a hidden automatic trigger`, async () => {
+  const { plugin, service, messages } = runtime(new Map(), decision);
   await service.set(chatId, 'Check the release');
   await plugin.onChatMessagePersisted({ eventName: 'message_persisted', eventPayload: {
     chatId, sender: 'ai', timestamp: 321, completedAt: 654, content: 'Prepared a draft.',
@@ -144,7 +144,8 @@ test('an incomplete review keeps the goal active and requests the actual missing
   assert.equal((await service.read(chatId)).status, 'active');
   assert.equal(messages.length, 1);
   assert.equal(messages[0].chatId, chatId);
-  assert.match(messages[0].input.text, /Run the final check/);
+  assert.equal(messages[0].turn.hideUserMessage, true);
+  assert.match(messages[0].input.text, decision === 'incomplete' ? /Run the final check/ : /逐项检查/);
 });
 
 test('pause, resume and clear update the panel and supervision together', async () => {
