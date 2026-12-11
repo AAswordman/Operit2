@@ -15721,22 +15721,21 @@ AppLocalizations lookupAppLocalizations(Locale locale) {
     'that was used.',
   );
 
-  /// Automatically stop voice input
-  String get speechVoiceInputAutomatic;
+  /// Voice input pause allowance
+  String get speechVoiceInputPauseTitle;
 
-  /// Silence timeout
+  /// Recording ends after a pause longer than this; the leftmost notch keeps stopping manual.
+  String get speechVoiceInputPauseDescription;
+
+  /// Pause allowance
   String get speechVoiceInputSilenceTime;
+
+  /// Manual
+  String get speechVoiceInputManual;
 
   /// {seconds} s
   String speechVoiceInputSeconds(int seconds);
 
-  /// When you stop speaking, recording ends automatically after the selected time. You can also stop it anytime.
-  String get speechVoiceInputModeDescription;
-
-  /// Applies to the next recording. Both modes keep the 2-minute safety limit; recognized text returns to the draft without sending.
-  String get speechVoiceInputCaptureLimit;
-
   /// Could not save voice input settings: {error}
   String speechVoiceInputSaveFailed(String error);
-
 }

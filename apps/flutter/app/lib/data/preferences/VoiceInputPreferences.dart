@@ -58,7 +58,7 @@ class VoiceInputPreferences {
             previous.silenceSeconds == next.silenceSeconds,
       );
 
-  /// Saves both fields atomically, preserving the time when switching to manual.
+  /// Saves both fields atomically as one complete snapshot.
   Future<void> save(VoiceInputSettings settings) async {
     _validateSeconds(settings.silenceSeconds);
     await _clients.preferencesPreferenceStorageManager.setPreferences(

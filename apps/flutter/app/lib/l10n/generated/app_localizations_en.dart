@@ -9022,22 +9022,20 @@ class AppLocalizationsEn extends AppLocalizations {
       'Issues and skipped content (please review the details)';
 
   @override
-  String get speechVoiceInputAutomatic => 'Automatically stop voice input';
+  String get speechVoiceInputPauseTitle => 'Voice input pause allowance';
 
   @override
-  String get speechVoiceInputSilenceTime => 'Silence timeout';
+  String get speechVoiceInputPauseDescription => 'Recording ends after a pause longer than this; the leftmost notch keeps stopping manual.';
+
+  @override
+  String get speechVoiceInputSilenceTime => 'Pause allowance';
+
+  @override
+  String get speechVoiceInputManual => 'Manual';
 
   @override
   String speechVoiceInputSeconds(int seconds) => '$seconds s';
 
   @override
-  String get speechVoiceInputModeDescription =>
-      'When you stop speaking, recording ends automatically after the selected time. You can also stop it anytime.';
-
-  @override
-  String get speechVoiceInputCaptureLimit => 'Applies to the next recording. Both modes keep the 2-minute safety limit; recognized text returns to the draft without sending.';
-
-  @override
   String speechVoiceInputSaveFailed(String error) => 'Could not save voice input settings: $error';
-
 }

@@ -11,8 +11,10 @@ import 'package:operit2/ui/theme/OperitTheme.dart';
 import 'support/voice_input_preferences.dart';
 
 const _chatInputCardKey = ValueKey('settings.globalBehavior.chatInput');
-const _automaticKey = ValueKey('settings.voiceInputAutomaticStop');
 const _secondsKey = ValueKey('settings.voiceInputSilenceSeconds');
+
+// Only the chat-input card owns the voice slider; other cards keep their own.
+final _voiceCard = find.byKey(_chatInputCardKey);
 
 Widget _app(VoiceInputPreferenceBridge bridge) => MaterialApp(
   locale: const Locale('en'),
@@ -32,127 +34,24 @@ Widget _app(VoiceInputPreferenceBridge bridge) => MaterialApp(
   ),
 );
 
-Future<void> _tapVisible(WidgetTester tester, Finder finder) async {
-  await tester.ensureVisible(finder);
-  await tester.pumpAndSettle();
-  await tester.tap(finder);
-  await tester.pumpAndSettle();
-}
-
 Finder _slider() => find.descendant(
   of: find.byKey(_secondsKey),
   matching: find.byType(Slider),
 );
 
+Future<void> _showSlider(WidgetTester tester) async {
+  await tester.ensureVisible(_slider());
+  await tester.pumpAndSettle();
+}
+
 void main() {
-  testWidgets('native switch and slider persist, manual keeps slider disabled without losing time', (
+  testWidgets('single slider covers manual and automatic without a switch', (
     tester,
   ) async {
     final bridge = VoiceInputPreferenceBridge();
     await tester.pumpWidget(_app(bridge));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.byKey(_automaticKey));
-    await tester.pumpAndSettle();
-    expect(
-      find.descendant(
-        of: find.byKey(_chatInputCardKey),
-        matching: find.byKey(_automaticKey),
-      ),
-      findsOneWidget,
-    );
-    final toggle = tester.widget<SwitchListTile>(find.byKey(_automaticKey));
-    expect(toggle.value, isFalse);
-    expect(toggle.contentPadding, EdgeInsets.zero);
-    expect(toggle.dense, isTrue);
-    expect(toggle.visualDensity, VisualDensity.compact);
-    final sliderInManualMode = tester.widget<Slider>(_slider());
-    expect(sliderInManualMode.value, 3);
-    expect(sliderInManualMode.onChanged, isNull);
-    expect(sliderInManualMode.onChangeEnd, isNull);
-    expect(
-      tester.getTopLeft(_slider()).dy,
-      greaterThan(tester.getTopLeft(find.byKey(_automaticKey)).dy),
-    );
-    expect(find.byKey(_secondsKey), findsOneWidget);
-    expect(find.text('Silence duration · 3 s'), findsOneWidget);
-    final sharedModeDescription = find.text(
-      'When you stop speaking, recording ends automatically after the selected time. You can also stop it anytime.',
-    );
-    expect(sharedModeDescription, findsOneWidget);
-    expect(find.byType(DropdownButtonFormField<VoiceInputStopMode>), findsNothing);
-    final chatInputTitle = tester.getTopLeft(find.text('Chat input'));
-    final automaticTitle = tester.getTopLeft(
-      find.text('Automatically stop voice input'),
-    );
-    expect(automaticTitle.dy, greaterThan(chatInputTitle.dy));
-
-    await _tapVisible(tester, find.byKey(_automaticKey));
-    var slider = tester.widget<Slider>(_slider());
-    expect(slider.onChanged, isNotNull);
-    expect(slider.value, 3);
-    expect(slider.min, 1);
-    expect(slider.max, 10);
-    expect(slider.divisions, 9);
-    final writesBeforeDrag = bridge.writes.length;
-    slider.onChanged!(7);
-    await tester.pump();
-    expect(tester.widget<Slider>(_slider()).value, 7);
-    expect(bridge.writes.length, writesBeforeDrag);
-    slider.onChangeEnd!(7);
-    await tester.pumpAndSettle();
-    expect((await bridge.preferences.load()).silenceSeconds, 7);
-
-    await _tapVisible(tester, find.byKey(_automaticKey));
-    slider = tester.widget<Slider>(_slider());
-    expect(slider.onChanged, isNull);
-    expect(slider.onChangeEnd, isNull);
-    expect(slider.value, 7);
-    expect(sharedModeDescription, findsOneWidget);
-    expect((await bridge.preferences.load()).silenceSeconds, 7);
-    await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pumpAndSettle();
-    expect(bridge.activeWatches, 0);
-    await tester.pumpWidget(_app(bridge));
-    await tester.pumpAndSettle();
-    await _tapVisible(tester, find.byKey(_automaticKey));
-    slider = tester.widget<Slider>(_slider());
-    expect(slider.onChanged, isNotNull);
-    expect(slider.onChangeEnd, isNotNull);
-    expect(slider.value, 7);
-    expect(sharedModeDescription, findsOneWidget);
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('failed mode saves retain the committed switch and show the error', (
-    tester,
-  ) async {
-    final bridge = VoiceInputPreferenceBridge()
-      ..writeError = StateError('disk full');
-    await tester.pumpWidget(_app(bridge));
-    await tester.pumpAndSettle();
-    await _tapVisible(tester, find.byKey(_automaticKey));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('disk full'), findsOneWidget);
-    expect(tester.widget<SwitchListTile>(find.byKey(_automaticKey)).value, isFalse);
-    final slider = tester.widget<Slider>(_slider());
-    expect(slider.onChanged, isNull);
-    expect(slider.onChangeEnd, isNull);
-    expect(bridge.writes, isEmpty);
-  });
-
-  testWidgets('failed duration save restores committed time after drag preview', (
-    tester,
-  ) async {
-    final bridge = VoiceInputPreferenceBridge();
-    bridge.publish({
-      'voice_input_stop_mode': 'automatic',
-      'voice_input_silence_seconds': 3,
-    });
-    bridge.writeError = StateError('disk full');
-    await tester.pumpWidget(_app(bridge));
-    await tester.pumpAndSettle();
-    await tester.ensureVisible(_slider());
-    await tester.pumpAndSettle();
+    await _showSlider(tester);
     expect(
       find.descendant(
         of: find.byKey(_chatInputCardKey),
@@ -160,26 +59,110 @@ void main() {
       ),
       findsOneWidget,
     );
+    expect(find.text('Voice input pause allowance'), findsOneWidget);
+    expect(
+      find.text(
+        'Recording ends after a pause longer than this; the leftmost notch keeps stopping manual.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Pause allowance · Manual'), findsOneWidget);
+    expect(
+      find.descendant(of: _voiceCard, matching: find.byType(SwitchListTile)),
+      findsNWidgets(2), // Enter-send and long-paste switches remain, voice has none.
+    );
+    expect(find.text('Automatically stop voice input'), findsNothing);
+
+    var slider = tester.widget<Slider>(_slider());
+    expect(slider.value, 0);
+    expect(slider.min, 0);
+    expect(slider.max, 10);
+    expect(slider.divisions, 10);
+    expect(slider.onChanged, isNotNull);
+
+    // Drag to 7: preview updates without a write, release commits automatic.
+    final writesBeforeDrag = bridge.writes.length;
+    slider.onChanged!(7);
+    await tester.pump();
+    expect(tester.widget<Slider>(_slider()).value, 7);
+    expect(find.text('Pause allowance · 7 s'), findsOneWidget);
+    expect(bridge.writes.length, writesBeforeDrag);
+    slider.onChangeEnd!(7);
+    await tester.pumpAndSettle();
+    final auto = await bridge.preferences.load();
+    expect(auto.stopMode, VoiceInputStopMode.automatic);
+    expect(auto.silenceSeconds, 7);
+
+    // Back to the leftmost notch: manual; no hidden seconds are kept.
+    slider = tester.widget<Slider>(_slider());
+    slider.onChangeEnd!(0);
+    await tester.pumpAndSettle();
+    final manual = await bridge.preferences.load();
+    expect(manual.stopMode, VoiceInputStopMode.manual);
+    expect(manual.silenceSeconds, VoiceInputSettings.defaultSilenceSeconds);
+    expect(find.text('Pause allowance · Manual'), findsOneWidget);
+
+    // Remount restores the committed manual notch.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    expect(bridge.activeWatches, 0);
+    await tester.pumpWidget(_app(bridge));
+    await tester.pumpAndSettle();
+    await _showSlider(tester);
+    slider = tester.widget<Slider>(_slider());
+    expect(slider.value, 0);
+    slider.onChangeEnd!(7);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Slider>(_slider()).value, 7);
+    expect((await bridge.preferences.load()).silenceSeconds, 7);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('committed automatic seconds open on their own notch', (
+    tester,
+  ) async {
+    final bridge = VoiceInputPreferenceBridge();
+    bridge.publish({
+      'voice_input_stop_mode': 'automatic',
+      'voice_input_silence_seconds': 5,
+    });
+    await tester.pumpWidget(_app(bridge));
+    await tester.pumpAndSettle();
+    await _showSlider(tester);
+    expect(tester.widget<Slider>(_slider()).value, 5);
+    expect(find.text('Pause allowance · 5 s'), findsOneWidget);
+  });
+
+  testWidgets('failed save restores the committed notch and shows the error', (
+    tester,
+  ) async {
+    final bridge = VoiceInputPreferenceBridge()
+      ..writeError = StateError('disk full');
+    await tester.pumpWidget(_app(bridge));
+    await tester.pumpAndSettle();
+    await _showSlider(tester);
     final slider = tester.widget<Slider>(_slider());
     slider.onChanged!(8);
     await tester.pump();
     expect(tester.widget<Slider>(_slider()).value, 8);
     slider.onChangeEnd!(8);
     await tester.pumpAndSettle();
-    expect(tester.widget<Slider>(_slider()).value, 3);
-    expect((await bridge.preferences.load()).silenceSeconds, 3);
+    expect(tester.widget<Slider>(_slider()).value, 0);
+    expect(find.text('Pause allowance · Manual'), findsOneWidget);
     expect(find.textContaining('disk full'), findsOneWidget);
+    expect((await bridge.preferences.load()).stopMode, VoiceInputStopMode.manual);
     expect(bridge.writes, isEmpty);
   });
 
-  testWidgets('pending save disables controls and may finish after disposal', (
+  testWidgets('pending save disables the slider and may finish after disposal', (
     tester,
   ) async {
     final pending = Completer<void>();
     final bridge = VoiceInputPreferenceBridge()..pendingWrite = pending.future;
     await tester.pumpWidget(_app(bridge));
     await tester.pumpAndSettle();
-    await _tapVisible(tester, find.byKey(_automaticKey));
+    await _showSlider(tester);
+    tester.widget<Slider>(_slider()).onChangeEnd!(3);
     await tester.pump();
     final slider = tester.widget<Slider>(_slider());
     expect(slider.onChanged, isNull);
@@ -187,7 +170,9 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     pending.complete();
     await tester.pumpAndSettle();
-    expect((await bridge.preferences.load()).stopMode, VoiceInputStopMode.automatic);
+    final saved = await bridge.preferences.load();
+    expect(saved.stopMode, VoiceInputStopMode.automatic);
+    expect(saved.silenceSeconds, 3);
     expect(bridge.activeWatches, 0);
     expect(tester.takeException(), isNull);
   });
@@ -204,7 +189,8 @@ void main() {
     bridge.readError = null;
     await tester.tap(find.text('Retry'));
     await tester.pumpAndSettle();
-    expect(tester.widget<SwitchListTile>(find.byKey(_automaticKey)).value, isFalse);
+    await _showSlider(tester);
+    expect(tester.widget<Slider>(_slider()).value, 0);
     expect(bridge.writes, isEmpty);
   });
 }

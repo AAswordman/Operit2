@@ -2,7 +2,10 @@
 
 part of 'GlobalBehaviorSettingsPanel.dart';
 
-/// Chat recording behavior displayed inside the global chat-input settings card.
+/// Chat recording pause allowance inside the global chat-input settings card.
+///
+/// One slider covers both stop modes: the leftmost notch keeps stopping fully
+/// manual, every other notch ends the recording after that many quiet seconds.
 class VoiceInputBehaviorControl extends StatefulWidget {
   const VoiceInputBehaviorControl({
     super.key,
@@ -19,7 +22,7 @@ class VoiceInputBehaviorControl extends StatefulWidget {
 class _VoiceInputBehaviorControlState extends State<VoiceInputBehaviorControl> {
   late Stream<VoiceInputSettings> _settings;
   bool _saving = false;
-  int? _draftSilenceSeconds;
+  int? _draftNotch;
 
   @override
   void initState() {
@@ -35,8 +38,14 @@ class _VoiceInputBehaviorControlState extends State<VoiceInputBehaviorControl> {
 
   void _observe() {
     _settings = widget.preferences.watch();
-    _draftSilenceSeconds = null;
+    _draftNotch = null;
   }
+
+  /// Slider position: 0 is manual, 1–10 are automatic silence seconds.
+  static int _notchOf(VoiceInputSettings settings) =>
+      settings.stopMode == VoiceInputStopMode.automatic
+      ? settings.silenceSeconds
+      : 0;
 
   Future<void> _save(VoiceInputSettings settings) async {
     if (_saving) return;
@@ -54,7 +63,7 @@ class _VoiceInputBehaviorControlState extends State<VoiceInputBehaviorControl> {
         setState(() {
           _saving = false;
           // A failed write restores the committed value, not the drag preview.
-          _draftSilenceSeconds = null;
+          _draftNotch = null;
         });
       }
     }
@@ -63,6 +72,7 @@ class _VoiceInputBehaviorControlState extends State<VoiceInputBehaviorControl> {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
+    final colorScheme = Theme.of(context).colorScheme;
     return StreamBuilder<VoiceInputSettings>(
       stream: _settings,
       builder: (context, snapshot) {
@@ -87,68 +97,57 @@ class _VoiceInputBehaviorControlState extends State<VoiceInputBehaviorControl> {
             ),
           );
         }
-        final automatic = settings.stopMode == VoiceInputStopMode.automatic;
-        final seconds = _draftSilenceSeconds ?? settings.silenceSeconds;
+        final notch = _draftNotch ?? _notchOf(settings);
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            SwitchListTile(
-              key: const ValueKey('settings.voiceInputAutomaticStop'),
-              contentPadding: EdgeInsets.zero,
-              dense: true,
-              visualDensity: VisualDensity.compact,
-              title: Text(l10n.speechVoiceInputAutomatic),
-              subtitle: Text(l10n.speechVoiceInputModeDescription),
-              value: automatic,
-              onChanged: _saving
-                  ? null
-                  : (enabled) => unawaited(
-                      _save(
-                        VoiceInputSettings(
-                          stopMode: enabled
-                              ? VoiceInputStopMode.automatic
-                              : VoiceInputStopMode.manual,
-                          silenceSeconds: settings.silenceSeconds,
-                        ),
-                      ),
-                    ),
+            Text(
+              l10n.speechVoiceInputPauseTitle,
+              style: Theme.of(context).textTheme.bodyLarge,
+            ),
+            Padding(
+              padding: const EdgeInsets.only(top: 2, bottom: 4),
+              child: Text(
+                l10n.speechVoiceInputPauseDescription,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: colorScheme.onSurfaceVariant,
+                ),
+              ),
             ),
             _GlobalBehaviorValueSlider(
               key: const ValueKey('settings.voiceInputSilenceSeconds'),
-              enabled: automatic && !_saving,
+              enabled: !_saving,
               label: l10n.speechVoiceInputSilenceTime,
               combineLabelAndValue: true,
-              value: seconds.toDouble(),
-              min: VoiceInputSettings.minimumSilenceSeconds.toDouble(),
+              value: notch.toDouble(),
+              min: 0,
               max: VoiceInputSettings.maximumSilenceSeconds.toDouble(),
-              divisions:
-                  VoiceInputSettings.maximumSilenceSeconds -
-                  VoiceInputSettings.minimumSilenceSeconds,
-              valueText: l10n.speechVoiceInputSeconds(seconds),
+              divisions: VoiceInputSettings.maximumSilenceSeconds,
+              valueText: notch == 0
+                  ? l10n.speechVoiceInputManual
+                  : l10n.speechVoiceInputSeconds(notch),
               onChanged: _saving
                   ? null
-                  : (value) => setState(
-                      () => _draftSilenceSeconds = value.round(),
-                    ),
+                  : (value) => setState(() => _draftNotch = value.round()),
               onChangeEnd: _saving
                   ? null
-                  : (value) => unawaited(
-                      _save(
-                        VoiceInputSettings(
-                          stopMode: settings.stopMode,
-                          silenceSeconds: value.round(),
+                  : (value) {
+                      final next = value.round();
+                      unawaited(
+                        _save(
+                          VoiceInputSettings(
+                            stopMode: next == 0
+                                ? VoiceInputStopMode.manual
+                                : VoiceInputStopMode.automatic,
+                            // The notch is the whole setting: manual stores the default
+                            // seconds, so nothing hidden is remembered.
+                            silenceSeconds: next == 0
+                                ? VoiceInputSettings.defaultSilenceSeconds
+                                : next,
+                          ),
                         ),
-                      ),
-                    ),
-            ),
-            Padding(
-              padding: const EdgeInsets.only(top: 4, bottom: 4),
-              child: Text(
-                l10n.speechVoiceInputCaptureLimit,
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
-              ),
+                      );
+                    },
             ),
           ],
         );

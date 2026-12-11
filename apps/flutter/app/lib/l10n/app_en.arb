@@ -4598,11 +4598,11 @@
   "snapshotImportResult": "Import results",
   "snapshotImportProcessed": "Processed",
   "snapshotImportIssues": "Issues and skipped content (please review the details)",
-  "speechVoiceInputAutomatic": "Automatically stop voice input",
-  "speechVoiceInputSilenceTime": "Silence timeout",
+  "speechVoiceInputPauseTitle": "Voice input pause allowance",
+  "speechVoiceInputPauseDescription": "Recording ends after a pause longer than this; the leftmost notch keeps stopping manual.",
+  "speechVoiceInputSilenceTime": "Pause allowance",
+  "speechVoiceInputManual": "Manual",
   "speechVoiceInputSeconds": "{seconds} s",
-  "speechVoiceInputModeDescription": "When you stop speaking, recording ends automatically after the selected time. You can also stop it anytime.",
-  "speechVoiceInputCaptureLimit": "Applies to the next recording. Both modes keep the 2-minute safety limit; recognized text returns to the draft without sending.",
   "speechVoiceInputSaveFailed": "Could not save voice input settings: {error}",
   "@speechVoiceInputSeconds": {
     "placeholders": {

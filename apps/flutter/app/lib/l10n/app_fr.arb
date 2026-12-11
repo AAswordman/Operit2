@@ -4087,10 +4087,24 @@
   "snapshotImportResult": "Résultats de l’importation",
   "snapshotImportProcessed": "Traité",
   "snapshotImportIssues": "Problèmes et contenus ignorés (veuillez consulter les détails)",
-  "speechVoiceInputAutomatic": "Arrêt automatique de la saisie vocale",
-  "speechVoiceInputSilenceTime": "Durée du silence",
+  "speechVoiceInputPauseTitle": "Tolérance de pause de la saisie vocale",
+  "speechVoiceInputPauseDescription": "L’enregistrement s’arrête après une pause plus longue que ce délai ; le cran le plus à gauche garde l’arrêt manuel.",
+  "speechVoiceInputSilenceTime": "Tolérance de pause",
+  "speechVoiceInputManual": "Manuel",
   "speechVoiceInputSeconds": "{seconds} s",
-  "speechVoiceInputModeDescription": "Lorsque vous cessez de parler, l’enregistrement s’arrête automatiquement après le délai choisi. Vous pouvez aussi l’arrêter à tout moment.",
-  "speechVoiceInputCaptureLimit": "Applicable au prochain enregistrement. Les deux modes gardent la limite de sécurité de 2 minutes ; le texte reconnu revient au brouillon sans être envoyé.",
-  "speechVoiceInputSaveFailed": "Impossible d’enregistrer les réglages de saisie vocale : {error}"
+  "speechVoiceInputSaveFailed": "Impossible d’enregistrer les réglages de saisie vocale : {error}",
+  "@speechVoiceInputSeconds": {
+    "placeholders": {
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
+  "@speechVoiceInputSaveFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  }
 }
