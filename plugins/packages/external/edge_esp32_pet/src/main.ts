@@ -1,5 +1,5 @@
-import type { ComposeDslContext, ComposeNode } from "../../../../types/compose-dsl";
-import { connectDevice, discoverDevices, releaseScene, sendMood, type Esp32Target } from "./driver";
+import type { ComposeDslContext, ComposeNode } from "../../../../types/v201/compose-dsl";
+import { connectDevice, discoverDevices, releaseScene, synchronizeMood, type Esp32Target } from "./driver";
 import { Esp32Service, type Task } from "./service";
 
 const ROUTE = "toolpkg:com.operit.edge_esp32_pet:ui:studio";
@@ -34,7 +34,7 @@ function owner(): Esp32Service {
     },
     /** Reads approval presence without sending details to the ESP32. */
     approvals() { return ToolPkg.toolPermissions.list(); },
-    send: sendMood,
+    send: synchronizeMood,
     /** Schedules the single completion transition in the plugin host. */
     schedule(work, delay) { const timer = setTimeout(work, delay); return () => clearTimeout(timer); },
   });
@@ -87,6 +87,9 @@ export function onPermissions(event: ToolPkg.ToolPermissionHookEvent): Promise<v
 
 /** Restores task synchronization on activation and releases it on termination. */
 export function onLifecycle(event: ToolPkg.AppLifecycleHookEvent): Promise<void> { return owner().lifecycle(event.eventName); }
+
+/** Reconciles volatile scenes after a device reconnects without a new task event. */
+export function onRefresh(): Promise<void> { return owner().refresh(); }
 
 /** Loads the last verified ESP32 from this plugin's own environment. */
 function selectedDevice(ctx: ComposeDslContext): Esp32Target | null {
@@ -165,6 +168,8 @@ export function registerToolPkg(): boolean {
   ToolPkg.registerNavigationEntry({ id: "esp32_studio", route: ROUTE, surface: "main_sidebar_plugins", title: TITLE, icon: "Pets", order: 148 });
   ToolPkg.registerChatRuntimeHook({ id: "esp32_tasks", function: onRuntime });
   ToolPkg.registerToolPermissionHook({ id: "esp32_approvals", function: onPermissions });
+  ToolPkg.registerHostEventHook({ id: "esp32_scene", source: "interval",
+    trigger: { kind: "interval", intervalMs: 5000 }, function: onRefresh });
   for (const event of ["application_on_create", "application_on_foreground", "application_on_terminate"] as const)
     ToolPkg.registerAppLifecycleHook({ id: event, event, function: onLifecycle });
   return true;

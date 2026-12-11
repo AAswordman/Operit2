@@ -35,3 +35,5 @@ node edge/boards/esp32/editor/node_modules/typescript/bin/tsc -p plugins/package
 node --test plugins/packages/external/edge_esp32_pet/tests/*.test.mjs
 .venv/Scripts/python.exe -X utf8 -c "from pathlib import Path; from plugins.tools.sync_plugin_packages import _pack_toolpkg_folder; root=Path.cwd(); _pack_toolpkg_folder(root, root/'plugins/packages/external/edge_esp32_pet', root/'plugins/.out/edge_esp32_pet.toolpkg')"
 ```
+
+任务状态由 Core 保留；插件每 5 秒核对已选且在线设备的实际场景。相同场景保持播放，设备重启或场景丢失后重新同步，无需切回应用前台。

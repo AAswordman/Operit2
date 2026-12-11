@@ -15,6 +15,7 @@ runInNewContext(compile('../src/assets.ts'),{module:assets,exports:assets.export
 const packs = assets.exports.PACKS;
 function fixture(nodes = [], fail = '') {
   const calls = [], module = {exports:{}};
+  let config = {layers:[{asset:'other:pet'}]};
   const caps = {protocol:1,configuration:{transient:true},animation:{local:true,maxFrames:16},formats:{pack:'ESP1',compressedAsset:'ESR1',paletteMax:64},
     limits:{packBytes:8192,cacheBytes:16384,packs:2,assetsPerPack:4},screen:{width:320,height:240},reserved:{h:24},cache:{packs:[]}};
   async function sceneCall(node,method,args={}) {
@@ -22,12 +23,13 @@ function fixture(nodes = [], fail = '') {
     if(method===fail) throw Error('failed '+method);
     if(method==='capabilities')return caps;
     if(method==='pack.begin')return {upload:'token'};
-    if(method==='config.read')return {layers:[{asset:'other:pet'}]};
+    if(method==='config.read')return config;
+    if(method==='config.show')config=args;
     return {};
   }
   runInNewContext(compile('../src/driver.ts'),{module,exports:module.exports,require(name){return name==='./assets'?assets.exports:{sceneCall};},
     toolCall:async()=>JSON.stringify({currentNodeId:'local',nodes})});
-  return {driver:module.exports,calls,caps};
+  return {driver:module.exports,calls,caps,clearScene(){config={enabled:false,layers:[]};}};
 }
 const node = (id,overrides={})=>({nodeId:id,displayName:id,platform:'esp32',model:'ESP32-2432S028',reachable:true,...overrides});
 test('discovers only directly reachable ESP32 Space nodes and verifies capabilities',async()=>{
@@ -50,7 +52,7 @@ test('uploads only the next mood at native pixel scale and reuses its cached pac
   const pack=packs.find(p=>p.moods.includes('thinking'));
   f.caps.cache.packs=[{id:pack.id,sha256:pack.sha256}];f.calls.length=0;
   await f.driver.sendMood({nodeId:'esp',label:'Cat'},'thinking');
-  assert.equal(f.calls.length,2);assert.equal(f.calls.at(-1).args.layers[0].asset,'task-cat-v2-thinking:cat');
+  assert.deepEqual(f.calls.map(c=>c.method),['capabilities','config.read']);
 });
 test('reclaims only owned resources and keeps an active scene until new assets commit',async()=>{
   const f=fixture(); f.caps.cache.packs=[{id:'task-cat-v1-0',sha256:'old'},{id:'another-plugin',sha256:'other'}];
@@ -91,4 +93,29 @@ test('incomplete or undersized capability replies cannot select a device',async(
     const f=fixture([node('esp')]);change(f.caps);
     await assert.rejects(f.driver.connectDevice('esp'),/容量/);
   }
+});
+
+test('unchanged mood restores a lost scene and rebooted asset cache', async()=>{
+  const f=fixture(); const target={nodeId:'esp',label:'Cat'};
+  await f.driver.sendMood(target,'thinking');
+  const pack=packs.find(p=>p.moods.includes('thinking'));
+  f.caps.cache.packs=[{id:pack.id,sha256:pack.sha256}];
+  f.clearScene(); f.calls.length=0;
+  await f.driver.sendMood(target,'thinking');
+  assert.equal(f.calls.filter(c=>c.method==='config.show').length,1);
+  assert.equal(f.calls.filter(c=>c.method==='pack.begin').length,0);
+  f.clearScene(); f.caps.cache.packs=[]; f.calls.length=0;
+  await f.driver.sendMood(target,'thinking');
+  assert.equal(f.calls.filter(c=>c.method==='pack.commit').length,1);
+  assert.equal(f.calls.at(-1).method,'config.show');
+});
+
+test('scene synchronization skips offline nodes and resumes when reachable', async()=>{
+  const target={nodeId:'esp',label:'Cat'};
+  const offline=fixture([node('esp',{reachable:false})]);
+  await offline.driver.synchronizeMood(target,'idle');
+  assert.equal(offline.calls.length,0);
+  const online=fixture([node('esp')]);
+  await online.driver.synchronizeMood(target,'idle');
+  assert.equal(online.calls.at(-1).method,'config.show');
 });

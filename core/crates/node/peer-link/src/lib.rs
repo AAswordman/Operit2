@@ -140,6 +140,16 @@ pub trait PeerLink: Send + Sync {
         HostPeerLink::listenerCapabilities(host)
     }
 
+    /// Frames a negotiated ICE session only when the selected carrier supports it.
+    fn connectIce(
+        &self,
+        _source: PeerEndpoint,
+        _target: PeerEndpoint,
+        _session: Arc<dyn operit_host_api::IceSession>,
+    ) -> Result<Arc<dyn PeerConnection>, String> {
+        Err("Selected Link does not support ICE connections".into())
+    }
+
     /// Supplies node-local credentials only to carriers that support relay dialing.
     async fn connectRelay(
         &self,

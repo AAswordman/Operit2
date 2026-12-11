@@ -8,6 +8,18 @@ impl<'de> Deserializer<'de> for CoreValue {
     }
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
         match self {
+            CoreValue::Snapshot(snapshot) => {
+                // Preserve the same shared-value extension that a byte carrier decodes.
+                // The frame holds only a reference; the immutable payload stays retained.
+                let (frame, buffers) = crate::codec::captureLinkBuffers(||
+                    crate::encodeLink(CoreValue::Snapshot(snapshot)));
+                let frame = frame.map_err(|error| de::Error::custom(error.to_string()))?;
+                crate::codec::withLinkBuffers(buffers.into(), || {
+                    let mut decoder = rmp_serde::Deserializer::new(frame.as_slice());
+                    serde::Deserializer::deserialize_any(&mut decoder, visitor)
+                        .map_err(|error| de::Error::custom(error.to_string()))
+                })
+            }
             CoreValue::Null => visitor.visit_unit(),
             CoreValue::Bool(v) => visitor.visit_bool(v),
             CoreValue::Signed(v) if v >= 0 => visitor.visit_u64(v as u64),
@@ -25,7 +37,7 @@ impl<'de> Deserializer<'de> for CoreValue {
         }
     }
     fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        match self {
+        match self.materialize().map_err(|error| de::Error::custom(error.to_string()))? {
             CoreValue::Null => visitor.visit_none(),
             v => visitor.visit_some(v),
         }
@@ -42,7 +54,7 @@ impl<'de> Deserializer<'de> for CoreValue {
         _: &'static str,
         visitor: V,
     ) -> Result<V::Value, Error> {
-        match self {
+        match self.materialize().map_err(|error| de::Error::custom(error.to_string()))? {
             CoreValue::List(v) if v.is_empty() => visitor.visit_unit(),
             v => v.deserialize_any(visitor),
         }
@@ -53,7 +65,7 @@ impl<'de> Deserializer<'de> for CoreValue {
         _: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Error> {
-        match self {
+        match self.materialize().map_err(|error| de::Error::custom(error.to_string()))? {
             CoreValue::String(name) => {
                 visitor.visit_enum(de::value::StringDeserializer::<Error>::new(name))
             }
@@ -65,7 +77,7 @@ impl<'de> Deserializer<'de> for CoreValue {
         }
     }
     fn deserialize_i128<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        match self {
+        match self.materialize().map_err(|error| de::Error::custom(error.to_string()))? {
             CoreValue::Signed(v) => visitor.visit_i128(v as i128),
             CoreValue::Unsigned(v) => visitor.visit_i128(v as i128),
             CoreValue::Bytes(v) => visitor.visit_i128(i128::from_be_bytes(
@@ -75,7 +87,7 @@ impl<'de> Deserializer<'de> for CoreValue {
         }
     }
     fn deserialize_u128<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        match self {
+        match self.materialize().map_err(|error| de::Error::custom(error.to_string()))? {
             CoreValue::Signed(v) => visitor.visit_u128(v as i128 as u128),
             CoreValue::Unsigned(v) => visitor.visit_u128(v as u128),
             CoreValue::Bytes(v) => visitor.visit_u128(u128::from_be_bytes(
@@ -85,7 +97,7 @@ impl<'de> Deserializer<'de> for CoreValue {
         }
     }
     fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        match self {
+        match self.materialize().map_err(|error| de::Error::custom(error.to_string()))? {
             CoreValue::Bytes(v) => {
                 visit_value_sequence(ValueSequence::Bytes { bytes: v, index: 0 }, visitor)
             }
@@ -94,7 +106,7 @@ impl<'de> Deserializer<'de> for CoreValue {
         }
     }
     fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        match self {
+        match self.materialize().map_err(|error| de::Error::custom(error.to_string()))? {
             CoreValue::Map(v) => visit_value_map(v, visitor),
             _ => Err(error("expected map")),
         }
@@ -116,7 +128,7 @@ impl<'de> Deserializer<'de> for CoreValue {
         _: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Error> {
-        match self {
+        match self.materialize().map_err(|error| de::Error::custom(error.to_string()))? {
             CoreValue::Map(v) => visit_value_map(v, visitor),
             CoreValue::List(v) => visit_value_sequence(ValueSequence::Values(v.into_iter()), visitor),
             CoreValue::Bytes(v) => visit_value_sequence(ValueSequence::Bytes { bytes: v, index: 0 }, visitor),
@@ -124,10 +136,10 @@ impl<'de> Deserializer<'de> for CoreValue {
         }
     }
     fn deserialize_bool<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        match self { CoreValue::Bool(value) => visitor.visit_bool(value), _ => Err(error("expected bool")) }
+        match self.materialize().map_err(|error| de::Error::custom(error.to_string()))? { CoreValue::Bool(value) => visitor.visit_bool(value), _ => Err(error("expected bool")) }
     }
     fn deserialize_i64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        match self {
+        match self.materialize().map_err(|error| de::Error::custom(error.to_string()))? {
             CoreValue::Signed(value) if value >= 0 => visitor.visit_u64(value as u64),
             CoreValue::Signed(value) => visitor.visit_i64(value),
             CoreValue::Unsigned(value) => visitor.visit_u64(value),
@@ -145,7 +157,7 @@ impl<'de> Deserializer<'de> for CoreValue {
     fn deserialize_f32<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> { self.deserialize_i64(visitor) }
     fn deserialize_f64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> { self.deserialize_i64(visitor) }
     fn deserialize_string<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        match self {
+        match self.materialize().map_err(|error| de::Error::custom(error.to_string()))? {
             CoreValue::String(value) => visitor.visit_string(value),
             CoreValue::Bytes(value) => crate::codec::withDecodeSource(value, |bytes| visitor.visit_bytes(bytes)),
             _ => Err(error("expected string")),
@@ -155,7 +167,7 @@ impl<'de> Deserializer<'de> for CoreValue {
     fn deserialize_char<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> { self.deserialize_string(visitor) }
     fn deserialize_identifier<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> { self.deserialize_string(visitor) }
     fn deserialize_bytes<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        match self {
+        match self.materialize().map_err(|error| de::Error::custom(error.to_string()))? {
             CoreValue::String(value) => visitor.visit_string(value),
             CoreValue::Bytes(value) => crate::codec::withDecodeSource(value, |bytes| visitor.visit_bytes(bytes)),
             CoreValue::List(value) => visit_value_sequence(ValueSequence::Values(value.into_iter()), visitor),
@@ -164,7 +176,7 @@ impl<'de> Deserializer<'de> for CoreValue {
     }
     fn deserialize_byte_buf<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> { self.deserialize_bytes(visitor) }
     fn deserialize_unit<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        match self { CoreValue::Null => visitor.visit_unit(), _ => Err(error("expected unit")) }
+        match self.materialize().map_err(|error| de::Error::custom(error.to_string()))? { CoreValue::Null => visitor.visit_unit(), _ => Err(error("expected unit")) }
     }
     fn deserialize_ignored_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
         visitor.visit_unit()

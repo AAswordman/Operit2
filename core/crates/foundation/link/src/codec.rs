@@ -656,11 +656,14 @@ impl<'a> FieldCursor<'a> {
                     }
                 }
             }
-            // CoreValue supports only the established shared-buffer extension.
+            // Preserve both shared byte buffers and immutable structured snapshots.
             Ext8 | Ext16 | Ext32 => {
                 let length = self.number(match marker { Ext8 => 1, Ext16 => 2, _ => 4 })?;
                 let tag = self.take(1)?[0] as i8;
-                Value::Bytes(resolve_shared_bytes(tag, self.take(length)?).map_err(|_| Self::invalid())?)
+                let bytes = resolve_shared_bytes(tag, self.take(length)?).map_err(|_| Self::invalid())?;
+                if tag == SHARED_VALUE_EXT {
+                    crate::CoreLinkSnapshot::new(bytes).map(Value::Snapshot)?
+                } else { Value::Bytes(bytes) }
             }
             _ => return Err(Self::invalid()),
         })

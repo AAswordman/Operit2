@@ -2013,6 +2013,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "chrono",
+ "futures-channel",
  "http",
  "http-body-util",
  "js-sys",
@@ -2034,7 +2035,6 @@ dependencies = [
  "operit-host-native-scheduler",
  "operit-host-native-storage",
  "tokio",
- "uuid",
 ]
 
 [[package]]
@@ -2134,7 +2134,7 @@ dependencies = [
 name = "operit-model"
 version = "2.0.0-preview.17"
 dependencies = [
- "base64",
+ "base64 0.22.1",
  "chrono",
  "operit-host-api",
  "operit-link",
@@ -2220,6 +2220,7 @@ dependencies = [
  "chrono",
  "json5",
  "operit-host-api",
+ "operit-model",
  "operit-plugin-sdk-codegen",
  "operit-plugin-sdk-macros",
  "operit-plugin-theme",
@@ -2293,7 +2294,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "similar",
  "thiserror 1.0.69",
  "tokio",
  "url",
@@ -2355,9 +2355,10 @@ dependencies = [
 
 [[package]]
 name = "operit-runtime"
-version = "2.0.0-preview.48"
+version = "2.0.0-preview.51"
 dependencies = [
  "aes",
+ "arc-swap",
  "async-trait",
  "base64 0.22.1",
  "chrono",
@@ -2418,6 +2419,7 @@ dependencies = [
  "operit-host-api",
  "operit-model",
  "operit-util",
+ "operit-vfs",
  "regex",
  "serde",
  "serde_bytes",
@@ -4381,6 +4383,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
+name = "unicode-linebreak"
+version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3b09c83c3c29d37506a3e260c08c03743a6bb66a9cd432c6934ab501a190571f"
+
+[[package]]
 name = "unicode-normalization"
 version = "0.1.26"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4388,12 +4396,6 @@ checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
 dependencies = [
  "tinyvec",
 ]
-
-[[package]]
-name = "unicode-linebreak"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b09c83c3c29d37506a3e260c08c03743a6bb66a9cd432c6934ab501a190571f"
 
 [[package]]
 name = "unicode-segmentation"

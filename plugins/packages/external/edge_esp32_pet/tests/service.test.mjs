@@ -35,10 +35,10 @@ function event(chatId, state, activeChatIds = []) {
   return { chatId, state, isActive: activeChatIds.includes(chatId), activeChatIds };
 }
 
-test('restores live work, deduplicates frames, and completes once before idle', async () => {
+test('restores live work and completes once before idle', async () => {
   const f = fixture([{ chatId: 'a', state: 'executing_tool', active: true }]);
   await f.service.lifecycle('application_on_create'); assert.equal(f.latest(), 'working');
-  await f.service.runtime(event('a', 'executing_tool', ['a'])); assert.equal(f.calls.length, 1);
+  await f.service.runtime(event('a', 'executing_tool', ['a'])); assert.equal(f.calls.length, 2);
   await f.service.runtime(event('a', 'processing', ['a'])); assert.equal(f.latest(), 'thinking');
   await f.service.runtime(event('a', 'completed')); assert.equal(f.latest(), 'completed');
   assert.equal(f.timers[0].delay, 3000);
@@ -109,4 +109,24 @@ test('restart reads fresh state instead of reviving a terminated task', async ()
   await f.service.lifecycle('application_on_terminate');
   snapshot.length = 0;
   await f.service.lifecycle('application_on_create'); assert.equal(f.latest(), 'idle');
+});
+
+// A successful earlier write does not prove a volatile remote scene still exists.
+test('refresh restores an unchanged mood without a new task or foreground event', async () => {
+  const f = fixture();
+  await f.service.runtime(event('a', 'processing', ['a']));
+  f.calls.length = 0;
+  const refreshing = f.service.refresh();
+  assert.equal(f.service.refresh(), refreshing);
+  await refreshing;
+  assert.equal(f.latest(), 'thinking');
+  f.failure(true);
+  await assert.rejects(f.service.refresh(), /disconnected/);
+  f.failure(false);
+  await f.service.refresh();
+  assert.equal(f.calls.length, 2);
+  await f.service.lifecycle('application_on_terminate');
+  const count = f.calls.length;
+  await f.service.refresh();
+  assert.equal(f.calls.length, count);
 });

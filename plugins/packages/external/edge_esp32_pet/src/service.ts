@@ -20,8 +20,8 @@ export class Esp32Service {
   private finish: (() => void) | null = null;
   private ready = false;
   private stopped = false;
-  private sent = "";
   private tail: Promise<unknown> = Promise.resolve();
+  private refreshing: Promise<void> | null = null;
 
   /** Binds native calls and timers without starting work during registration. */
   constructor(private readonly port: Port) {}
@@ -52,13 +52,10 @@ export class Esp32Service {
     return this.completed ? "completed" : "idle";
   }
 
-  /** Sends only changed moods and records success after the device acknowledges. */
+  /** Reconciles the desired mood against the device-owned scene. */
   private async publish(): Promise<void> {
     if (!this.target || this.stopped) return;
-    const mood = this.mood(), key = `${this.target.nodeId}:${mood}`;
-    if (key === this.sent) return;
-    await this.port.send(this.target, mood);
-    this.sent = key;
+    await this.port.send(this.target, this.mood());
   }
 
   /** Restores the persisted selection or migrates the studio's previous selection. */
@@ -76,9 +73,17 @@ export class Esp32Service {
       await this.initialize();
       await this.port.save(target);
       this.target = target;
-      this.sent = "";
       await this.publish();
     });
+  }
+
+  /** Restores a device scene after reconnect, even when no task changes. */
+  refresh(): Promise<void> {
+    return this.refreshing ??= this.enqueue(async () => {
+      if (this.stopped) return;
+      await this.initialize();
+      await this.publish();
+    }).finally(() => { this.refreshing = null; });
   }
 
   /** Applies the authoritative active-chat list without parsing message text. */
@@ -116,13 +121,12 @@ export class Esp32Service {
     return this.enqueue(async () => {
       if (event === "application_on_terminate") {
         this.stopped = true; this.finish?.(); this.finish = null;
-        this.ready = false; this.tasks.clear(); this.pending = []; this.completed = false; this.sent = "";
+        this.ready = false; this.tasks.clear(); this.pending = []; this.completed = false;
         if (this.target) await this.port.send(this.target, "idle");
         return;
       }
       this.stopped = false;
       await this.initialize();
-      this.sent = "";
       await this.publish();
     });
   }

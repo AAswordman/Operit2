@@ -1343,23 +1343,20 @@ impl CoreSpaceStore {
             if record.nodeId == local || current.get(&record.nodeId).is_some_and(|old| old.updatedAt >= record.updatedAt) {
                 continue;
             }
-            self.importTopologyRecord(&record)?;
+            self.writeTopologyRecord(&record)?;
         }
         Ok(())
     }
 
-    /// Stores one imported topology announcement without staging a local
-    /// operation. Snapshots already deliver these records over an
-    /// authenticated synchronization channel; publishing the import again
-    /// under this device's origin would echo every member's announcement back
-    /// to every peer and keep idle snapshots churning.
-    fn importTopologyRecord(&self, record: &CoreSpaceTopologyRecord) -> Result<(), String> {
+    /// Stores leased local or imported topology without advancing durable business clocks.
+    fn writeTopologyRecord(&self, record: &CoreSpaceTopologyRecord) -> Result<(), String> {
         let (key, value) = self.topologyRecordValue(record)?;
         let store = self.recordStore(format!(
             "{RUNTIME_SPACE_TOPOLOGY_DIR_PATH}/{}.preferences.json", record.nodeId));
         (self.importTopologyFn)(&store, key, value).map_err(|error| error.to_string())
     }
 
+    /// Preserves the constructor's scope while publishing topology without a sync operation.
     fn importTopologyWithScope<const NODE_LOCAL: bool>(
         store: &PreferencesDataStore, key: &'static str, value: serde_json::Value,
     ) -> Result<(), PreferencesDataStoreError> {
@@ -1413,20 +1410,6 @@ impl CoreSpaceStore {
             Ok((CORE_SPACE_RECORD_KEY,
                 serde_json::to_value(record).map_err(|error| error.to_string())?))
         }
-    }
-
-    /// Publishes leased connection state without appending durable business replication operations.
-    fn writeTopologyRecord(&self, record: &CoreSpaceTopologyRecord) -> Result<(), String> {
-        let (key, value) = self.topologyRecordValue(record)?;
-        let mut preferences = emptyPreferences();
-        preferences.set(&stringPreferencesKey(key), value);
-        self.replaceRecord(
-            format!(
-                "{RUNTIME_SPACE_TOPOLOGY_DIR_PATH}/{}.preferences.json",
-                record.nodeId
-            ), preferences,
-        )
-
     }
 
     /// Writes one synchronized device availability announcement owned by its device identity.

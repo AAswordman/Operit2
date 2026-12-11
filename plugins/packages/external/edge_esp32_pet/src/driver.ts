@@ -50,6 +50,11 @@ function owned(id: string): boolean {
   return PACKS.some(pack => pack.id === id) || id === 'task-cat-v1-0' || id === 'task-cat-v1-1';
 }
 
+/** Synchronizes only a selected device that is currently reachable in this Space. */
+export async function synchronizeMood(target: Esp32Target, mood: Mood): Promise<void> {
+  if ((await nodes()).some(node => node.nodeId === target.nodeId)) await sendMood(target, mood);
+}
+
 /** Upload the next mood, swap scenes, then reclaim our previous pack. */
 export async function sendMood(target: Esp32Target, mood: Mood): Promise<void> {
   const pack = PACKS.find(pack => (pack.moods as readonly string[]).includes(mood));
@@ -57,9 +62,16 @@ export async function sendMood(target: Esp32Target, mood: Mood): Promise<void> {
   const caps = await sceneCall(target.nodeId, 'capabilities');
   if (caps.formats?.compressedAsset !== 'ESR1') throw Error('请更新 ESP32 固件以支持原版任务猫动画');
   const cached = caps.cache.packs.find((entry: { id: string; sha256: string }) => entry.id === pack.id && entry.sha256 === pack.sha256);
+  const rectHeight = caps.screen.height - caps.reserved.h;
+  const scale = Math.min(8, Math.floor(caps.screen.width / pack.width), Math.floor(rectHeight / pack.height));
+  const scene = { enabled: true, background: 0x1083,
+    layers: [{ asset: `${pack.id}:cat`, x: Math.floor(caps.screen.width / 2), y: Math.floor(rectHeight / 2),
+      scale, anchor: 'center', play: true, loop: true }] };
+  const config = await sceneCall(target.nodeId, 'config.read');
+  if (cached && config.enabled === scene.enabled && config.background === scene.background && config.layers?.length === 1 &&
+      Object.entries(scene.layers[0]).every(([key, value]) => config.layers[0][key] === value)) return;
   const removed = new Set<string>();
   if (!cached) {
-    const config = await sceneCall(target.nodeId, 'config.read');
     for (const entry of caps.cache.packs) {
       if (owned(entry.id) && !config.layers?.some((layer: {asset: string}) => layer.asset.startsWith(`${entry.id}:`))) {
         await sceneCall(target.nodeId, 'pack.remove', { packId: entry.id }); removed.add(entry.id);
@@ -74,11 +86,7 @@ export async function sendMood(target: Esp32Target, mood: Mood): Promise<void> {
       throw error;
     }
   }
-  const rectHeight = caps.screen.height - caps.reserved.h;
-  const scale = Math.min(8, Math.floor(caps.screen.width / pack.width), Math.floor(rectHeight / pack.height));
-  await sceneCall(target.nodeId, 'config.show', { enabled: true, background: 0x1083,
-    layers: [{ asset: `${pack.id}:cat`, x: Math.floor(caps.screen.width / 2), y: Math.floor(rectHeight / 2),
-      scale, anchor: 'center', play: true, loop: true }] });
+  await sceneCall(target.nodeId, 'config.show', scene);
   for (const entry of caps.cache.packs) {
     if (entry.id !== pack.id && owned(entry.id) && !removed.has(entry.id)) {
       try { await sceneCall(target.nodeId, 'pack.remove', { packId: entry.id }); }

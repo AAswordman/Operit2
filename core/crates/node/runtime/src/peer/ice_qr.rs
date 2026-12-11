@@ -309,7 +309,7 @@ impl HostRuntimePeerService {
                 address: String::new(),
             },
             exchange.session.clone(),
-        );
+        ).map_err(error)?;
         let invitation = exchange.invitation.clone();
         let deadline = if exchange.offer.is_some() {
             LIFETIME

@@ -27,12 +27,6 @@ impl Default for HostPeerLink {
 }
 
 impl HostPeerLink {
-    /// Frames an already negotiated Host ICE session for the peer authentication protocol.
-    pub fn connectIce(&self, source: PeerEndpoint, target: PeerEndpoint, session: Arc<dyn operit_host_api::IceSession>) -> Arc<dyn PeerConnection> {
-        stream::FramedPeerConnection::new(source, target, PeerTransport::Ice,
-            Arc::new(IceBytes(session)), self.maxMessageBytes)
-    }
-
     /// Dials a private relay group using explicit node-local credentials and the configured frame limit.
     pub async fn connectRelay(
         &self,
@@ -87,6 +81,12 @@ impl HostPeerLink {
 
 #[async_trait]
 impl PeerLink for HostPeerLink {
+    /// Frames an already negotiated Host ICE session for the peer authentication protocol.
+    fn connectIce(&self, source: PeerEndpoint, target: PeerEndpoint, session: Arc<dyn operit_host_api::IceSession>) -> Result<Arc<dyn PeerConnection>, String> {
+        Ok(stream::FramedPeerConnection::new(source, target, PeerTransport::Ice,
+            Arc::new(IceBytes(session)), self.maxMessageBytes))
+    }
+
     async fn connectRelay(
         &self,
         host: Arc<HostManager>,
