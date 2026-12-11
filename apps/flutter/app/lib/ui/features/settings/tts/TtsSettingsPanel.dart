@@ -12,10 +12,10 @@ import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../../../l10n/generated/app_localizations.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
 import '../../../theme/OperitFormStyles.dart';
-import '../../../theme/OperitGlassSurface.dart';
 import '../../chat/tts/TtsPlaybackController.dart';
 import '../components/ApiKeyTextField.dart';
 import '../components/SettingsControlStyles.dart';
+import '../components/SettingsSatinControls.dart';
 import '../model/ProviderLogo.dart';
 import '../model/ProviderTypePicker.dart';
 
@@ -135,10 +135,14 @@ class _TtsProviderSectionState extends State<TtsProviderSection> {
         final data = snapshot.data!;
         final currentConfigId = _currentTtsConfigId;
         final groups = _ttsProviderGroups(data.configs);
-        return _SectionCard(
+        return SatinCollapsibleSectionCard(
           title: l10n.speechTtsProviders,
-          icon: Icons.record_voice_over_outlined,
           initiallyExpanded: widget.initiallyExpanded,
+          leadingBuilder: (context, expanded, hovered) => SatinAiGlyph(
+            kind: SatinAiGlyphKind.ttsWave,
+            active: expanded,
+            hovered: hovered,
+          ),
           action: SettingsSectionAddButton(
             tooltip: l10n.speechAddTtsProvider,
             onPressed: () => _createProviderConfig(data.providerCatalogEntries),
@@ -322,10 +326,14 @@ class _SttProviderSectionState extends State<SttProviderSection> {
           );
         }
         final data = snapshot.data!;
-        return _SectionCard(
+        return SatinCollapsibleSectionCard(
           title: l10n.speechSttProviders,
-          icon: Icons.mic_outlined,
           initiallyExpanded: widget.initiallyExpanded,
+          leadingBuilder: (context, expanded, hovered) => SatinAiGlyph(
+            kind: SatinAiGlyphKind.sttMic,
+            active: expanded,
+            hovered: hovered,
+          ),
           action: SettingsSectionAddButton(
             tooltip: l10n.speechAddSttProvider,
             onPressed: () => _openSttProviderWorkspace(data, null),

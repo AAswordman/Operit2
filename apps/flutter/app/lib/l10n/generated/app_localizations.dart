@@ -13664,8 +13664,56 @@ abstract class AppLocalizations {
   /// No description provided for @aboutAppDescription.
   ///
   /// In en, this message translates to:
-  /// **'An AI workbench for terminal and desktop, with conversations, workspaces, tools, plugins, MCP, remote connections, and web access.'**
+  /// **'Operit2 is an open-source Agent Core connecting your personal device space. The same Agent runs across phone, desktop, and terminal with continuous cross-device sync for context, tasks, and workspaces.'**
   String get aboutAppDescription;
+
+  /// No description provided for @aboutWebsite.
+  ///
+  /// In en, this message translates to:
+  /// **'Official Website'**
+  String get aboutWebsite;
+
+  /// No description provided for @aboutWiki.
+  ///
+  /// In en, this message translates to:
+  /// **'Wiki'**
+  String get aboutWiki;
+
+  /// No description provided for @aboutContributorsWallTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'We couldn’t build Operit without you'**
+  String get aboutContributorsWallTitle;
+
+  /// No description provided for @aboutRoleCoreMaintainer.
+  ///
+  /// In en, this message translates to:
+  /// **'Core Maintainer'**
+  String get aboutRoleCoreMaintainer;
+
+  /// No description provided for @aboutRoleContributor.
+  ///
+  /// In en, this message translates to:
+  /// **'Contributor'**
+  String get aboutRoleContributor;
+
+  /// No description provided for @aboutQqChannel.
+  ///
+  /// In en, this message translates to:
+  /// **'QQ Channel'**
+  String get aboutQqChannel;
+
+  /// No description provided for @aboutCopyChannelId.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy channel ID'**
+  String get aboutCopyChannelId;
+
+  /// No description provided for @aboutChannelIdCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'Copied channel ID: {id}'**
+  String aboutChannelIdCopied(String id);
 
   /// No description provided for @aboutReadingVersion.
   ///

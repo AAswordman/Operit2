@@ -7443,7 +7443,33 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get aboutAppDescription =>
-      '面向终端与桌面的 AI 工作台，提供聊天会话、工作区、工具、插件、MCP、远程连接和 Web 访问。';
+      'Operit2 是连接你个人设备空间的开源 Agent Core。同一个 Agent 运行在手机、桌面与终端上，上下文、任务与工作空间跨设备持续同步。';
+
+  @override
+  String get aboutWebsite => '官方网站';
+
+  @override
+  String get aboutWiki => 'Wiki';
+
+  @override
+  String get aboutContributorsWallTitle => '没有您的付出，我们无法构建Operit';
+
+  @override
+  String get aboutRoleCoreMaintainer => '核心维护者';
+
+  @override
+  String get aboutRoleContributor => '贡献者';
+
+  @override
+  String get aboutQqChannel => 'QQ 频道';
+
+  @override
+  String get aboutCopyChannelId => '复制频道号';
+
+  @override
+  String aboutChannelIdCopied(String id) {
+    return '已复制频道号：$id';
+  }
 
   @override
   String get aboutReadingVersion => '正在读取版本信息…';

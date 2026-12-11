@@ -9,7 +9,10 @@
     "zh": "独立命令执行与持久交互终端；一次性命令收集输出后立即关闭会话，交互终端显式关闭。",
     "en": "Independent command processes and persistent interactive terminals. One-shot command sessions close immediately after output collection; interactive terminals require explicit close."
   },
+  "logo": "package_logo",
   "enabled_by_default": true,
   "subpackages": [{ "id": "super_admin", "entry": "dist/tools.js" }],
-  "resources": []
+  "resources": [
+    { "key": "package_logo", "path": "resources/logo.svg", "mime": "image/svg+xml" }
+  ]
 }

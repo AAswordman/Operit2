@@ -12,7 +12,6 @@ import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../../../l10n/generated/app_localizations.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
 import '../../../common/components/OperitDialog.dart';
-import '../../../theme/OperitGlassSurface.dart';
 import '../components/SettingsControlStyles.dart';
 import '../components/SettingsSatinControls.dart';
 
@@ -229,10 +228,11 @@ class _ToolSettingsPanelState extends State<ToolSettingsPanel>
               ],
             );
 
-            final advancedCard = _SatinCollapsibleSectionCard(
+            final advancedCard = SatinCollapsibleSectionCard(
               icon: Icons.tune_rounded,
               title: l10n.settingsToolsAdvanced,
               initiallyExpanded: false,
+              margin: EdgeInsets.zero,
               summaryChip:
                   '${data.host.displayName} · ${data.host.platform.value}',
               children: <Widget>[
@@ -1631,174 +1631,6 @@ class _NumberInputDialogState extends State<_NumberInputDialog> {
             return null;
           },
         ),
-      ),
-    );
-  }
-}
-
-class _SatinCollapsibleSectionCard extends StatefulWidget {
-  const _SatinCollapsibleSectionCard({
-    required this.icon,
-    required this.title,
-    required this.children,
-    this.summaryChip,
-    this.initiallyExpanded = true,
-  });
-
-  final IconData icon;
-  final String title;
-  final String? summaryChip;
-  final List<Widget> children;
-  final bool initiallyExpanded;
-
-  @override
-  State<_SatinCollapsibleSectionCard> createState() =>
-      _SatinCollapsibleSectionCardState();
-}
-
-class _SatinCollapsibleSectionCardState
-    extends State<_SatinCollapsibleSectionCard> {
-  late bool _expanded = widget.initiallyExpanded;
-  bool _hovered = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    final isDark = theme.brightness == Brightness.dark;
-    final satin = SettingsSatinPalette.of(theme);
-    final radius = BorderRadius.circular(14);
-
-    return OperitGlassSurface(
-      color: colorScheme.surfaceContainerHigh.withValues(
-        alpha: isDark ? 0.26 : 0.56,
-      ),
-      borderRadius: radius,
-      border: Border.all(
-        color: colorScheme.onSurface.withValues(alpha: isDark ? 0.065 : 0.08),
-        width: 0.9,
-      ),
-      material: true,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          MouseRegion(
-            cursor: SystemMouseCursors.click,
-            onEnter: (_) {
-              if (!_hovered) setState(() => _hovered = true);
-            },
-            onExit: (_) {
-              if (_hovered) setState(() => _hovered = false);
-            },
-            child: InkWell(
-              borderRadius: _expanded
-                  ? const BorderRadius.vertical(top: Radius.circular(14))
-                  : radius,
-              onTap: () => setState(() => _expanded = !_expanded),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(13, 11, 13, 11),
-                child: Row(
-                  children: <Widget>[
-                    Container(
-                      width: 22,
-                      height: 22,
-                      decoration: BoxDecoration(
-                        color: colorScheme.primary.withValues(
-                          alpha: isDark ? 0.14 : 0.11,
-                        ),
-                        borderRadius: BorderRadius.circular(6.5),
-                      ),
-                      child: Icon(
-                        widget.icon,
-                        size: 13.5,
-                        color: colorScheme.primary,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        widget.title,
-                        style: SettingsControlStyles.sectionTitleTextStyle(
-                          context,
-                        ).copyWith(fontSize: 13.5, letterSpacing: 0.15),
-                      ),
-                    ),
-                    if (widget.summaryChip != null) ...<Widget>[
-                      DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: satin.trackFill.withValues(alpha: 0.72),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(
-                            color: satin.trackBorder.withValues(alpha: 0.45),
-                            width: 0.75,
-                          ),
-                        ),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 3,
-                          ),
-                          child: Text(
-                            widget.summaryChip!,
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: OperitFontWeight.medium,
-                              color: colorScheme.onSurfaceVariant,
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                    ],
-                    AnimatedContainer(
-                      duration: const Duration(milliseconds: 160),
-                      width: 24,
-                      height: 24,
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(7),
-                        color: _hovered
-                            ? colorScheme.primary.withValues(
-                                alpha: isDark ? 0.14 : 0.10,
-                              )
-                            : colorScheme.onSurface.withValues(
-                                alpha: isDark ? 0.05 : 0.05,
-                              ),
-                      ),
-                      child: AnimatedRotation(
-                        turns: _expanded ? 0.5 : 0.0,
-                        duration: const Duration(milliseconds: 220),
-                        curve: Curves.easeOutCubic,
-                        child: Icon(
-                          Icons.keyboard_arrow_down_rounded,
-                          size: 17,
-                          color: _hovered
-                              ? colorScheme.primary
-                              : colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          AnimatedSize(
-            duration: const Duration(milliseconds: 220),
-            curve: Curves.easeOutCubic,
-            alignment: Alignment.topCenter,
-            child: _expanded
-                ? Padding(
-                    padding: const EdgeInsets.fromLTRB(13, 0, 13, 13),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      mainAxisSize: MainAxisSize.min,
-                      children: widget.children,
-                    ),
-                  )
-                : const SizedBox.shrink(),
-          ),
-        ],
       ),
     );
   }

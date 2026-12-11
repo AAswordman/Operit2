@@ -17,10 +17,9 @@ import '../../../common/ApiErrorText.dart';
 import '../../../common/ThinkingLevelText.dart';
 import '../../../common/ModelDisplayName.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
-import '../../../main/components/SidebarMoreMenu.dart';
-import '../../../theme/OperitGlassSurface.dart';
 import '../components/ApiKeyTextField.dart';
 import '../components/SettingsControlStyles.dart';
+import '../components/SettingsSatinControls.dart';
 import 'CodexLoginDialog.dart';
 import 'ApiKeyPoolEditor.dart';
 import 'ModelConnectionTestCapabilities.dart';
@@ -257,10 +256,14 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel>
               ),
               const SizedBox(height: 12),
             ],
-            _SectionCard(
+            SatinCollapsibleSectionCard(
               title: l10n.settingsModelProvidersSection,
-              icon: Icons.dns_outlined,
               initiallyExpanded: true,
+              leadingBuilder: (context, expanded, hovered) => SatinAiGlyph(
+                kind: SatinAiGlyphKind.llmCore,
+                active: expanded,
+                hovered: hovered,
+              ),
               action: SettingsSectionAddButton(
                 tooltip: l10n.settingsModelAddProvider,
                 onPressed: _createProvider,
@@ -283,10 +286,14 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel>
               clients: widget.clients,
               initiallyExpanded: false,
             ),
-            _SectionCard(
+            SatinCollapsibleSectionCard(
               title: l10n.settingsModelFunctionMappingsSection,
-              icon: Icons.tune_outlined,
               initiallyExpanded: false,
+              leadingBuilder: (context, expanded, hovered) => SatinAiGlyph(
+                kind: SatinAiGlyphKind.modelRouting,
+                active: expanded,
+                hovered: hovered,
+              ),
               children: <Widget>[
                 _FunctionMappingGroups(
                   data: data,
@@ -8719,73 +8726,6 @@ class _DeleteProviderConfirmDialog extends StatelessWidget {
           child: Text(l10n.settingsModelDeleteProviderConfirmAction),
         ),
       ],
-    );
-  }
-}
-
-class _SectionCard extends StatelessWidget {
-  const _SectionCard({
-    required this.title,
-    required this.children,
-    this.icon,
-    this.action,
-    this.initiallyExpanded = true,
-  });
-
-  final String title;
-  final List<Widget> children;
-  final IconData? icon;
-  final Widget? action;
-  final bool initiallyExpanded;
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final radius = BorderRadius.circular(12);
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: Material(
-        color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.36),
-        shape: RoundedRectangleBorder(
-          borderRadius: radius,
-          side: BorderSide(
-            color: colorScheme.outlineVariant.withValues(alpha: 0.18),
-          ),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: OperitGlassSurface(
-          color: Colors.transparent,
-          borderRadius: radius,
-          material: true,
-          clip: false,
-          child: ExpansionTile(
-            initiallyExpanded: initiallyExpanded,
-            tilePadding: const EdgeInsets.symmetric(horizontal: 14),
-            childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
-            shape: RoundedRectangleBorder(borderRadius: radius),
-            collapsedShape: RoundedRectangleBorder(borderRadius: radius),
-            title: Row(
-              children: <Widget>[
-                if (icon != null) ...<Widget>[
-                  Icon(icon, size: 18, color: colorScheme.onSurfaceVariant),
-                  const SizedBox(width: 8),
-                ],
-                Expanded(
-                  child: Text(
-                    title,
-                    style: SettingsControlStyles.sectionTitleTextStyle(context),
-                  ),
-                ),
-                if (action != null) ...<Widget>[
-                  action!,
-                  const SizedBox(width: 4),
-                ],
-              ],
-            ),
-            children: children,
-          ),
-        ),
-      ),
     );
   }
 }
