@@ -2559,6 +2559,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsModelClaudeCacheDescription =>
       '为显式缓存断点设置 1 小时 TTL；关闭时使用默认 TTL。';
 
+
   @override
   String get settingsModelSummaryThresholdDescription =>
       '上下文占用达到这个比例时自动总结，填 0 关闭。';
@@ -8557,4 +8558,25 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get workspaceShareFile => '分享文件';
+
+  @override
+  String get speechVoiceInputAutomatic => '语音输入自动停止';
+
+  @override
+  String get speechVoiceInputSilenceTime => '静音等待时间';
+
+  @override
+  String speechVoiceInputSeconds(int seconds) => '$seconds 秒';
+
+  @override
+  String get speechVoiceInputManualHint => '说话停顿不会结束录音，说完后点击停止。';
+
+  @override
+  String get speechVoiceInputAutomaticHint => '说话后连续静音达到所选时长便结束，也可以随时手动停止。';
+
+  @override
+  String get speechVoiceInputCaptureLimit => '修改从下次录音生效。两种模式均保留单次最长 2 分钟的保护限制；识别结果回填输入框，不会自动发送。';
+
+  @override
+  String speechVoiceInputSaveFailed(String error) => '语音输入设置保存失败：$error';
 }

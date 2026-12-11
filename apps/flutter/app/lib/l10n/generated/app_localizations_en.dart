@@ -2663,6 +2663,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsModelClaudeCacheDescription =>
       'Sets a 1-hour TTL on explicit cache breakpoints; when off, the default TTL applies.';
 
+
   @override
   String get settingsModelSummaryThresholdDescription =>
       'Summarize when the context fills to this share. 0 turns summaries off.';
@@ -9003,4 +9004,25 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get workspaceShareFile => 'Share file';
+
+  @override
+  String get speechVoiceInputAutomatic => 'Automatically stop voice input';
+
+  @override
+  String get speechVoiceInputSilenceTime => 'Silence timeout';
+
+  @override
+  String speechVoiceInputSeconds(int seconds) => '$seconds s';
+
+  @override
+  String get speechVoiceInputManualHint => 'Pauses do not stop recording. Tap Stop when finished.';
+
+  @override
+  String get speechVoiceInputAutomaticHint => 'Recording ends after continuous silence following speech. You can also stop manually.';
+
+  @override
+  String get speechVoiceInputCaptureLimit => 'Applies to the next recording. Both modes keep the 2-minute safety limit; recognized text returns to the draft without sending.';
+
+  @override
+  String speechVoiceInputSaveFailed(String error) => 'Could not save voice input settings: $error';
 }

@@ -4081,5 +4081,12 @@
   "extensionDependencyInstalledVersion": "Version installée : v{version}",
   "extensionDependencyDescriptionWithVersions": "{description} {versions}",
   "workspaceCopyAll": "Copier tout le texte",
-  "workspaceShareFile": "Partager le fichier"
+  "workspaceShareFile": "Partager le fichier",
+  "speechVoiceInputAutomatic": "Arrêt automatique de la saisie vocale",
+  "speechVoiceInputSilenceTime": "Durée du silence",
+  "speechVoiceInputSeconds": "{seconds} s",
+  "speechVoiceInputManualHint": "Les pauses n’arrêtent pas l’enregistrement. Appuyez sur Arrêter une fois terminé.",
+  "speechVoiceInputAutomaticHint": "L’enregistrement s’arrête après le silence choisi suivant la parole. Vous pouvez aussi l’arrêter manuellement.",
+  "speechVoiceInputCaptureLimit": "Applicable au prochain enregistrement. Les deux modes gardent la limite de sécurité de 2 minutes ; le texte reconnu revient au brouillon sans être envoyé.",
+  "speechVoiceInputSaveFailed": "Impossible d’enregistrer les réglages de saisie vocale : {error}"
 }

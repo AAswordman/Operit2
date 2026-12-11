@@ -2710,6 +2710,7 @@ class AppLocalizationsFr extends AppLocalizations {
   String get settingsModelClaudeCacheDescription =>
       'Définit un TTL d\'une heure sur les points de cache explicites ; désactivé, le TTL par défaut s\'applique.';
 
+
   @override
   String get settingsModelSummaryThresholdDescription =>
       'Résume lorsque le contexte atteint cette proportion. 0 désactive les résumés.';
@@ -9203,4 +9204,25 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get workspaceShareFile => 'Partager le fichier';
+
+  @override
+  String get speechVoiceInputAutomatic => 'Arrêt automatique de la saisie vocale';
+
+  @override
+  String get speechVoiceInputSilenceTime => 'Durée du silence';
+
+  @override
+  String speechVoiceInputSeconds(int seconds) => '$seconds s';
+
+  @override
+  String get speechVoiceInputManualHint => 'Les pauses n’arrêtent pas l’enregistrement. Appuyez sur Arrêter une fois terminé.';
+
+  @override
+  String get speechVoiceInputAutomaticHint => 'L’enregistrement s’arrête après le silence choisi suivant la parole. Vous pouvez aussi l’arrêter manuellement.';
+
+  @override
+  String get speechVoiceInputCaptureLimit => 'Applicable au prochain enregistrement. Les deux modes gardent la limite de sécurité de 2 minutes ; le texte reconnu revient au brouillon sans être envoyé.';
+
+  @override
+  String speechVoiceInputSaveFailed(String error) => 'Impossible d’enregistrer les réglages de saisie vocale : $error';
 }

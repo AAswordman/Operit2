@@ -4838,6 +4838,7 @@ abstract class AppLocalizations {
   /// **'Sets a 1-hour TTL on explicit cache breakpoints; when off, the default TTL applies.'**
   String get settingsModelClaudeCacheDescription;
 
+
   /// No description provided for @settingsModelSummaryThresholdDescription.
   ///
   /// In en, this message translates to:
@@ -15654,6 +15655,27 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Share file'**
   String get workspaceShareFile;
+
+  /// Automatically stop voice input
+  String get speechVoiceInputAutomatic;
+
+  /// Silence timeout
+  String get speechVoiceInputSilenceTime;
+
+  /// {seconds} s
+  String speechVoiceInputSeconds(int seconds);
+
+  /// Pauses do not stop recording. Tap Stop when finished.
+  String get speechVoiceInputManualHint;
+
+  /// Recording ends after continuous silence following speech. You can also stop manually.
+  String get speechVoiceInputAutomaticHint;
+
+  /// Applies to the next recording. Both modes keep the 2-minute safety limit; recognized text returns to the draft without sending.
+  String get speechVoiceInputCaptureLimit;
+
+  /// Could not save voice input settings: {error}
+  String speechVoiceInputSaveFailed(String error);
 }
 
 class _AppLocalizationsDelegate
