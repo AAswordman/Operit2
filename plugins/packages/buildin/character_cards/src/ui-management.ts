@@ -2,7 +2,7 @@ import type { ComposeDslContext, ComposeNode } from "../../../../types/v201/comp
 import type { BindableChat, Card, Snapshot, StoreValues } from "./model";
 import { renderManagedEntityScreen, type ManagedEntityRequest, type NativeEntityInput } from "./ui-entity-native";
 import { initializationRecoveryUi } from "./ui-initialization-recovery";
-import { nativeUi, readUiJson, uiRequest, uiState } from "./ui-controls";
+import { nativeUi, readUiImport, uiRequest, uiState } from "./ui-controls";
 import { renderMemoryWorkspace, type MemoryTarget } from "./ui-memory-workspace";
 import { groupPortrait, renderGroupAvatar } from "./group-avatar";
 import { requireChatSelection } from "./chat-bindings";
@@ -106,7 +106,7 @@ export function renderManagement(ctx: ComposeDslContext, view: "characters" | "m
       case "delete-store": return [ui.text(format("deleteSharedMemoryLibraryThisAffectsTheLinkedCharacters", panel.name)), ui.primary("store-delete-confirm", text("delete2"), () => act(async () => update({ snapshot: await uiRequest({ action: "deleteStore", id: panel.id }), panel: null })))];
       case "import": return [...(panel.entity === "card" ? [ui.choose("import-format", text("characterFormat"), panel.format, [{ id: "operit", label: "Operit JSON" }, { id: "tavern", label: "Tavern JSON" }], format => update({ panel: { ...panel, format: format as "operit" | "tavern" } }))] : []),
         ui.text(panel.entity === "card" ? (text("chooseACharacterCardJsonFileOperitAndTavernFormatsAreSupported")) : (text("chooseAnOperitJsonFileExportedFromAGroup"))),
-        ui.primary("import-submit", text("chooseJsonFileAndImport"), () => act(async () => { const current = live.current.panel; if (current?.type !== "import") return; const content = await readUiJson(ctx); if (content === null) return; update({ snapshot: await uiRequest(current.entity === "card" ? { action: "importCharacter", format: current.format, content } : { action: "importGroup", content }), panel: null, notice: text("importComplete") }); }))];
+        ui.primary("import-submit", text("chooseJsonFileAndImport"), () => act(async () => { const current = live.current.panel; if (current?.type !== "import") return; const imported = await readUiImport(ctx, current.entity === "card" ? current.format : undefined); if (imported === null) return; update({ snapshot: await uiRequest(current.entity === "card" ? { action: "importCharacter", ...imported } : { action: "importGroup", content: imported.content }), panel: null, notice: text("importComplete") }); }))];
       case "binding": {
         const draft = panel.draft, snapshot = state.snapshot!;
         const query = draft.query.trim().toLocaleLowerCase();

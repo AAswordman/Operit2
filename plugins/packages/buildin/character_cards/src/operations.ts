@@ -15,6 +15,7 @@ import { decodeCharacterImport, decodeGroupImport, encodeCharacterExport } from 
 import { readThemeChoices } from "./selection-application";
 import { independentConfigurations } from "./selection-settings";
 import { uuid } from "./identity";
+import { readAvatarImport, saveAvatar } from "./image-source";
 import { autoCategorizeMemory, updateChatMemory } from "./memory-jobs/analysis";
 import { rebuildMemoryEmbeddings } from "./memory-jobs/embeddings";
 import { MEMORY_SEARCH_THRESHOLD } from "./memory-search";
@@ -774,9 +775,7 @@ export async function dispatch(
         host,
       );
     case "importCharacter": {
-      const tags = await host.listTags();
-      const plan = decodeCharacterImport(request.content, request.format, tags);
-      await saveCharacter(plan.card, true, plan.tagChanges, host);
+      await importCharacter(request, host);
       return snapshot(host);
     }
     case "exportCharacter": {
@@ -965,7 +964,7 @@ const handlers: DomainHandlers = {
   /** Serializes the plugin-owned character interchange representation. */
   "character.export": async (input, host) => { const card = await host.getCharacter(input.id), tags = await host.listTags(); return { id: input.id, format: input.format, content: encodeCharacterExport(card, input.format, tags) }; },
   /** Parses and stages interchange imports in the plugin before full canonical persistence. */
-  "character.import": async (input, host) => { const plan = decodeCharacterImport(input.content, input.format, await host.listTags()); return saveCharacter(plan.card, true, plan.tagChanges, host); },
+  "character.import": importCharacter,
   /** Exports the actual canonical records using the original manager backup format. */
   "character.exportBackup": async (_input, host) => ({ content: await exportCharacterBackup(host) }),
   /** Validates the backup in the plugin before invoking canonical identity-preserving restore. */
@@ -1131,4 +1130,16 @@ export function executeDomain<K extends DomainOperation>(operation: K & Reposito
 /** Preserves the handler's input and output correlation for repository-owned operations. */
 export function executeDomain<K extends RepositoryDomainOperation>(operation: K, input: DomainInput<K>, host: CharacterRepository): Promise<DomainOutput<K>> {
   return handlers[operation](parseDomainPayload(operation, input), host);
+}
+
+/** Imports through one canonical path and copies PNG bytes before publishing the avatar reference. */
+async function importCharacter(input: DomainInput<"character.import">, host: CharacterRepository): Promise<Card> {
+  const plan = decodeCharacterImport(input.content, input.format, await host.listTags());
+  const card = await saveCharacter(plan.card, true, plan.tagChanges, host);
+  if (input.avatarBase64 !== undefined) {
+    const contentBase64 = input.avatarBase64, padding = contentBase64.endsWith("==") ? 2 : contentBase64.endsWith("=") ? 1 : 0;
+    const avatarUri = await saveAvatar(readAvatarImport({ contentBase64, size: contentBase64.length / 4 * 3 - padding }));
+    return host.updateCharacter({ ...card, avatarUri });
+  }
+  return card;
 }

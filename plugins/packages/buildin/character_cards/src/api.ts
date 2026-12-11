@@ -284,7 +284,7 @@ export interface DomainOperations {
   "character.setActive": { input: IdParams; output: ActivationResult };
   "character.combine": { input: { id: string; promptFunctionType?: "CHAT" | "VOICE"; additionalTagIds?: string[] }; output: { id: string; promptFunctionType: "CHAT" | "VOICE"; additionalTagIds: string[]; prompt: string } };
   "character.export": { input: { id: string; format: CharacterFormat }; output: { id: string; format: CharacterFormat; content: string } };
-  "character.import": { input: { format: CharacterFormat; content: string }; output: CharacterRecord };
+  "character.import": { input: { format: CharacterFormat; content: string; avatarBase64?: string }; output: CharacterRecord };
   "character.exportBackup": { input: EmptyParams; output: { content: string } };
   "character.importBackup": { input: { content: string }; output: BackupImportResult };
   "group.list": { input: EmptyParams; output: GroupRecord[] };

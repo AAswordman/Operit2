@@ -1,6 +1,6 @@
 import type { CharacterChanges, CharacterRecord, DomainInput, DomainOperation, DomainOutput, GroupChanges, GroupRecord, MemoryRecord, TagChanges, TagRecord } from "./api";
 import { jsonValue, parseCharacterChanges, parseDomainPayload, parseGroupChanges, parseJsonObject, parseMemoryIdentifier, parseTagChanges, record } from "./domain";
-import { parseImportSource, readImportSource } from "./import-source";
+import { parseImportSource, readImportSource, readCharacterImport } from "./import-source";
 import { dispatchDomain } from "./service-runtime";
 import { ACTIVE_PROMPT_USAGE, CHARACTER_MEMORY_USAGE, CHARACTER_USAGE, GROUP_USAGE, ITEM_USAGE, LINK_USAGE, MEMORY_USAGE, MOUNT_USAGE, SHARED_MEMORY_USAGE, TAG_USAGE, UNMOUNT_USAGE, USER_USAGE } from "./command-spec";
 import type { CommandFamily } from "./command-spec";
@@ -223,8 +223,11 @@ export function parseCharacterCommand(args: readonly string[]): CommandInvocatio
     case "import": {
       arity(args, 3, 3, CHARACTER_USAGE[11]);
       const payload = parseDomainPayload("character.import", { format: args[1], content: args[2] });
-      /** Returns the full character created by the importer. */
-      return invocation("character.import", payload, value => result(characterText(value), value));
+      const source = parseImportSource(args[2]);
+      if (source.kind === "inline") return invocation("character.import", payload, value => result(characterText(value), value));
+      return { kind: "deferred", async execute(): Promise<ToolPkg.CoreCommandResult> {
+        return invocation("character.import", await readCharacterImport(source, payload.format), value => result(characterText(value), value)).execute();
+      } };
     }
     case "export-backup": {
       arity(args, 1, 1, CHARACTER_USAGE[12]);

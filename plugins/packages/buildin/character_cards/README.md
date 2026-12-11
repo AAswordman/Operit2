@@ -431,7 +431,10 @@ placeholder controls:
   contributions and its threshold decision; normal retrieval filters the same results.
 - Backup export/import includes full records, chunks, relationships, settings and USER.md.
   Relationship tools query exact IDs or endpoint titles directly in SQLite.
-- Character imports select Operit or Tavern JSON; exports invoke the corresponding
+- Character imports accept Operit/Tavern JSON and Tavern PNG (`tEXt` metadata,
+  `ccv3` preferred over `chara`). PNG imports also copy the original image into
+  shared avatar storage; deleting the selected source does not remove the avatar.
+  PNG avatars use the existing 8 MiB limit. Exports invoke the corresponding
   production serializer. Preview avatars use the existing host-loaded image resources.
   Export dialogs only report success after the real host file operation acknowledges it.
 

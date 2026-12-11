@@ -1,6 +1,8 @@
 import type { ComposeDslContext, ComposeNode } from "../../../../types/v201/compose-dsl";
 import type { Request, RequestOutput } from "./model";
 import { text } from "./lang.js";
+import { readCharacterImport, readImportSource } from "./import-source";
+import type { CharacterFormat, DomainInput } from "./api";
 
 /** Calls the sole main-runtime service; UI runtimes never own persistence. */
 export function uiRequest<R extends Request>(input: R): Promise<RequestOutput<R>> {
@@ -16,15 +18,13 @@ export function uiState<T extends object>(ctx: ComposeDslContext, key: string, i
   return { state, live, update };
 }
 
-/** Reads one explicitly selected JSON document through the host VFS boundary. */
-export async function readUiJson(ctx: ComposeDslContext): Promise<string | null> {
-  const result = await ctx.openFilePicker({ picker: "document", allowMultiple: false, mimeTypes: ["application/json"] });
+/** Reads one selected JSON document or character PNG through the same VFS import boundary. */
+export async function readUiImport(ctx: ComposeDslContext, format?: CharacterFormat): Promise<DomainInput<"character.import"> | null> {
+  const result = await ctx.openFilePicker({ picker: "document", allowMultiple: false, mimeTypes: format === undefined ? ["application/json"] : ["application/json", "image/png"] });
   if (result.cancelled) return null;
-  if (result.files.length !== 1) throw new Error("请选择一个 JSON 文件");
-  const file = await Tools.Files.read(result.files[0].path);
-  const content = file.content.replace(/^\uFEFF/, "");
-  if (content.trim() === "") throw new Error("所选 JSON 文件为空");
-  return content;
+  if (result.files.length !== 1) throw new Error("请选择一个文件 / Select one file");
+  const source = { kind: "file" as const, path: result.files[0].path };
+  return format === undefined ? { format: "operit", content: await readImportSource(source) } : readCharacterImport(source, format);
 }
 
 /** Validates numeric drafts only on submission so incomplete input remains editable. */
