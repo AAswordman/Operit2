@@ -20,6 +20,7 @@ import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../data/preferences/UserPreferencesManager.dart';
+import '../../../../data/preferences/VoiceInputPreferences.dart';
 import '../../../../l10n/generated/app_localizations.dart';
 import '../../../common/contributions/ChatAttachmentResult.dart';
 import '../../../common/contributions/EmbeddedContributionDialog.dart';
@@ -304,6 +305,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     selectedConfigId: () =>
         _viewModel.clients.preferencesSttConfigManager.getSelectedSttConfigId(),
     commit: _commitVoiceTranscript,
+    loadSettings: VoiceInputPreferences(clients: _viewModel.clients).load,
   );
   late final Map<String?, TextEditingValue> _inputDraftsByChatId;
   final List<ChatUiMessage> _messages = <ChatUiMessage>[];

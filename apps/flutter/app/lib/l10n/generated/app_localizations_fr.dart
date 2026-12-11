@@ -9220,4 +9220,24 @@ class AppLocalizationsFr extends AppLocalizations {
   @override
   String get snapshotImportIssues =>
       'Problèmes et contenus ignorés (veuillez consulter les détails)';
+
+  @override
+  String get speechVoiceInputAutomatic => 'Arrêt automatique de la saisie vocale';
+
+  @override
+  String get speechVoiceInputSilenceTime => 'Durée du silence';
+
+  @override
+  String speechVoiceInputSeconds(int seconds) => '$seconds s';
+
+  @override
+  String get speechVoiceInputModeDescription =>
+      'Lorsque vous cessez de parler, l’enregistrement s’arrête automatiquement après le délai choisi. Vous pouvez aussi l’arrêter à tout moment.';
+
+  @override
+  String get speechVoiceInputCaptureLimit => 'Applicable au prochain enregistrement. Les deux modes gardent la limite de sécurité de 2 minutes ; le texte reconnu revient au brouillon sans être envoyé.';
+
+  @override
+  String speechVoiceInputSaveFailed(String error) => 'Impossible d’enregistrer les réglages de saisie vocale : $error';
+
 }

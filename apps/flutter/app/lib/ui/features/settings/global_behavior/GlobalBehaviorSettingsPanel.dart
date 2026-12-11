@@ -5,14 +5,22 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../../../data/preferences/UserPreferencesManager.dart';
+import '../../../../data/preferences/VoiceInputPreferences.dart';
 import '../../../../l10n/generated/app_localizations.dart';
 import '../../../main/layout/NavigationLayoutMetrics.dart';
 import '../../../theme/OperitGlassSurface.dart';
 import '../components/SettingsControlStyles.dart';
 import 'AppLanguageControl.dart';
 
+part 'VoiceInputBehaviorControl.dart';
+
 class GlobalBehaviorSettingsPanel extends StatelessWidget {
-  const GlobalBehaviorSettingsPanel({super.key});
+  const GlobalBehaviorSettingsPanel({
+    super.key,
+    this.voiceInputPreferences = const VoiceInputPreferences(),
+  });
+
+  final VoiceInputPreferences voiceInputPreferences;
 
   /// Builds application language and global chat behavior settings.
   @override
@@ -30,10 +38,13 @@ class GlobalBehaviorSettingsPanel extends StatelessWidget {
           children: const <Widget>[_ChatScrollNavigatorSideControl()],
         ),
         _GlobalBehaviorSectionCard(
+          key: const ValueKey('settings.globalBehavior.chatInput'),
           title: l10n.settingsGlobalBehaviorChatInputSection,
-          children: const <Widget>[
-            _EnterSendsMessageControl(),
-            _LongPastedTextBehaviorControl(),
+          children: <Widget>[
+            const _EnterSendsMessageControl(),
+            const _LongPastedTextBehaviorControl(),
+            const SizedBox(height: 8),
+            VoiceInputBehaviorControl(preferences: voiceInputPreferences),
           ],
         ),
       ],
@@ -70,6 +81,7 @@ class _ChatScrollNavigatorSideControl extends StatelessWidget {
 
 class _GlobalBehaviorSectionCard extends StatelessWidget {
   const _GlobalBehaviorSectionCard({
+    super.key,
     required this.title,
     required this.children,
   });
@@ -277,6 +289,7 @@ class _LongPastedTextBehaviorControlState
 
 class _GlobalBehaviorValueSlider extends StatelessWidget {
   const _GlobalBehaviorValueSlider({
+    super.key,
     required this.label,
     required this.value,
     required this.min,
@@ -285,6 +298,8 @@ class _GlobalBehaviorValueSlider extends StatelessWidget {
     required this.valueText,
     required this.onChanged,
     required this.onChangeEnd,
+    this.enabled = true,
+    this.combineLabelAndValue = false,
   });
 
   final String label;
@@ -293,25 +308,36 @@ class _GlobalBehaviorValueSlider extends StatelessWidget {
   final double max;
   final int divisions;
   final String valueText;
-  final ValueChanged<double> onChanged;
-  final ValueChanged<double> onChangeEnd;
+  final ValueChanged<double>? onChanged;
+  final ValueChanged<double>? onChangeEnd;
+  final bool enabled;
+  final bool combineLabelAndValue;
 
   /// Builds a labeled slider with its selected value.
   @override
   Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final disabledColor = colorScheme.onSurface.withValues(alpha: 0.38);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Column(
         children: <Widget>[
           Row(
             children: <Widget>[
-              Expanded(child: Text(label)),
-              Text(
-                valueText,
-                style: TextStyle(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+              Expanded(
+                child: Text(
+                  combineLabelAndValue ? '$label · $valueText' : label,
                 ),
               ),
+              if (!combineLabelAndValue)
+                Text(
+                  valueText,
+                  style: TextStyle(
+                    color: enabled
+                        ? colorScheme.onSurfaceVariant
+                        : disabledColor,
+                  ),
+                ),
             ],
           ),
           Slider(
@@ -320,8 +346,8 @@ class _GlobalBehaviorValueSlider extends StatelessWidget {
             max: max,
             divisions: divisions,
             label: valueText,
-            onChanged: onChanged,
-            onChangeEnd: onChangeEnd,
+            onChanged: enabled ? onChanged : null,
+            onChangeEnd: enabled ? onChangeEnd : null,
           ),
         ],
       ),

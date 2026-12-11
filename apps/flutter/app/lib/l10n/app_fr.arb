@@ -4086,5 +4086,11 @@
   "snapshotImportSelectionHelp": "Choisissez les sections à migrer. Les erreurs sont ignorées et signalées à la fin. Sans les ressources, les anciennes pièces jointes peuvent être indisponibles ; configurez les modèles séparément si vous ne les importez pas.",
   "snapshotImportResult": "Résultats de l’importation",
   "snapshotImportProcessed": "Traité",
-  "snapshotImportIssues": "Problèmes et contenus ignorés (veuillez consulter les détails)"
+  "snapshotImportIssues": "Problèmes et contenus ignorés (veuillez consulter les détails)",
+  "speechVoiceInputAutomatic": "Arrêt automatique de la saisie vocale",
+  "speechVoiceInputSilenceTime": "Durée du silence",
+  "speechVoiceInputSeconds": "{seconds} s",
+  "speechVoiceInputModeDescription": "Lorsque vous cessez de parler, l’enregistrement s’arrête automatiquement après le délai choisi. Vous pouvez aussi l’arrêter à tout moment.",
+  "speechVoiceInputCaptureLimit": "Applicable au prochain enregistrement. Les deux modes gardent la limite de sécurité de 2 minutes ; le texte reconnu revient au brouillon sans être envoyé.",
+  "speechVoiceInputSaveFailed": "Impossible d’enregistrer les réglages de saisie vocale : {error}"
 }

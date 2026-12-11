@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/logging/ClientLogger.dart';
+import 'package:operit2/data/preferences/VoiceInputPreferences.dart';
 import 'package:operit2/ui/features/chat/voice_input/ChatVoiceInputSession.dart';
 import 'package:record/record.dart';
 
@@ -162,6 +165,170 @@ void main() {
       await _waitFor(() => session.phase == ChatVoiceInputPhase.idle);
       expect(core.finished, <String>['session-local-stt']);
       expect(committed, <String>['remind me to water the ferns']);
+    });
+
+    // The default is manual, so this also fails against the original 1.2 s code.
+    test('manual mode ignores a pause longer than the maximum auto timeout', () async {
+      final core = FakeChatVoiceInputCore()..finalTranscript = 'finished';
+      final committed = <String>[];
+      final session = ChatVoiceInputSession(
+        core: core,
+        selectedConfigId: () async => 'local-stt',
+        commit: committed.add,
+      );
+      addTearDown(session.dispose);
+      await session.start();
+      await microphone.started.future;
+      await Future<void>.delayed(Duration.zero);
+      microphone.emit(10, 1200);
+      microphone.emit(600, 0); // 12 seconds of PCM, not a wall-clock sleep.
+      await _waitFor(() => core.pushedBytes.length >= 2);
+      expect(session.phase, ChatVoiceInputPhase.listening);
+      expect(core.finished, isEmpty);
+      await session.stop();
+      await _waitFor(() => committed.isNotEmpty);
+      expect(committed, <String>['finished']);
+      expect(core.finished, <String>['session-local-stt']);
+    });
+
+    for (final seconds in <int>[1, 3, 10]) {
+      test('automatic mode stops at $seconds seconds, not one frame earlier', () async {
+        final core = FakeChatVoiceInputCore()..finalTranscript = 'finished';
+        final committed = <String>[];
+        final session = ChatVoiceInputSession(
+          core: core,
+          selectedConfigId: () async => 'local-stt',
+          commit: committed.add,
+          loadSettings: () async => VoiceInputSettings(
+            stopMode: VoiceInputStopMode.automatic,
+            silenceSeconds: seconds,
+          ),
+        );
+        addTearDown(session.dispose);
+        await session.start();
+        await microphone.started.future;
+        await Future<void>.delayed(Duration.zero);
+        microphone.emit(10, 1200);
+        microphone.emit(seconds * 50 - 1, 0);
+        await _waitFor(() => core.pushedBytes.length >= 2);
+        expect(session.phase, ChatVoiceInputPhase.listening);
+        expect(core.finished, isEmpty);
+        microphone.emit(1, 0);
+        await _waitFor(() => committed.isNotEmpty);
+        expect(committed, <String>['finished']);
+        expect(core.finished, <String>['session-local-stt']);
+      });
+    }
+
+    test('automatic mode permits manual stop and silence resets on speech', () async {
+      final core = FakeChatVoiceInputCore()..finalTranscript = 'finished';
+      final committed = <String>[];
+      final session = ChatVoiceInputSession(
+        core: core,
+        selectedConfigId: () async => 'local-stt',
+        commit: committed.add,
+        loadSettings: () async => const VoiceInputSettings(stopMode: VoiceInputStopMode.automatic),
+      );
+      addTearDown(session.dispose);
+      await session.start();
+      await microphone.started.future;
+      await Future<void>.delayed(Duration.zero);
+      microphone.emit(10, 1200);
+      microphone.emit(100, 0);
+      microphone.emit(10, 1200);
+      microphone.emit(100, 0);
+      await _waitFor(() => core.pushedBytes.length >= 4);
+      expect(session.phase, ChatVoiceInputPhase.listening);
+      await session.stop();
+      await _waitFor(() => committed.isNotEmpty);
+      expect(core.finished, <String>['session-local-stt']);
+    });
+
+    test('settings are fixed for a capture and read again on the next start', () async {
+      var settings = const VoiceInputSettings();
+      var loads = 0;
+      final core = FakeChatVoiceInputCore()..finalTranscript = 'finished';
+      final committed = <String>[];
+      final session = ChatVoiceInputSession(
+        core: core,
+        selectedConfigId: () async => 'local-stt',
+        commit: committed.add,
+        loadSettings: () async { loads++; return settings; },
+      );
+      addTearDown(session.dispose);
+      await session.start();
+      await microphone.started.future;
+      await Future<void>.delayed(Duration.zero);
+      settings = const VoiceInputSettings(stopMode: VoiceInputStopMode.automatic, silenceSeconds: 1);
+      microphone.emit(10, 1200);
+      microphone.emit(100, 0);
+      await _waitFor(() => core.pushedBytes.length >= 2);
+      expect(session.phase, ChatVoiceInputPhase.listening);
+      expect(loads, 1);
+      await session.stop();
+      await _waitFor(() => committed.length == 1);
+      microphone = FakeRecordPlatform();
+      RecordPlatform.instance = microphone;
+      await session.start();
+      await microphone.started.future;
+      await Future<void>.delayed(Duration.zero);
+      microphone.emit(10, 1200);
+      microphone.emit(50, 0);
+      await _waitFor(() => committed.length == 2);
+      expect(loads, 2);
+    });
+
+    test('preference errors do not start recording or silently use defaults', () async {
+      final core = FakeChatVoiceInputCore();
+      final error = StateError('preference storage unavailable');
+      final session = ChatVoiceInputSession(
+        core: core,
+        selectedConfigId: () async => 'local-stt',
+        commit: (_) => fail('nothing was recorded'),
+        loadSettings: () async => throw error,
+      );
+      addTearDown(session.dispose);
+      await session.start();
+      expect(session.phase, ChatVoiceInputPhase.error);
+      expect(session.problem!.error, same(error));
+      expect(core.started, isEmpty);
+      expect(microphone.started.isCompleted, isFalse);
+    });
+
+    test('stop while reading settings never opens a late microphone', () async {
+      final pending = Completer<VoiceInputSettings>();
+      final core = FakeChatVoiceInputCore();
+      final session = ChatVoiceInputSession(
+        core: core,
+        selectedConfigId: () async => 'local-stt',
+        commit: (_) => fail('nothing was recorded'),
+        loadSettings: () => pending.future,
+      );
+      addTearDown(session.dispose);
+      final starting = session.start();
+      await session.stop();
+      pending.complete(const VoiceInputSettings());
+      await starting;
+      expect(session.phase, ChatVoiceInputPhase.idle);
+      expect(core.started, isEmpty);
+      expect(microphone.started.isCompleted, isFalse);
+    });
+
+    test('dispose while reading settings never opens a late microphone', () async {
+      final pending = Completer<VoiceInputSettings>();
+      final core = FakeChatVoiceInputCore();
+      final session = ChatVoiceInputSession(
+        core: core,
+        selectedConfigId: () async => 'local-stt',
+        commit: (_) => fail('nothing was recorded'),
+        loadSettings: () => pending.future,
+      );
+      final starting = session.start();
+      session.dispose();
+      pending.complete(const VoiceInputSettings());
+      await starting;
+      expect(core.started, isEmpty);
+      expect(microphone.started.isCompleted, isFalse);
     });
 
     test('ends with an error when no speech configuration is selected', () async {

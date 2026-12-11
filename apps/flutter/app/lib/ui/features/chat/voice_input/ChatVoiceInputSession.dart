@@ -8,6 +8,7 @@ import 'package:flutter/widgets.dart';
 import '../../../../core/host/LocalSpeechRecorder.dart';
 import '../../../../core/host/RuntimeWindowRecording.dart';
 import '../../../../core/logging/ClientLogger.dart';
+import '../../../../data/preferences/VoiceInputPreferences.dart';
 import 'ChatVoiceWave.dart';
 
 /// Lifecycle of one voice input session in the chat composer.
@@ -149,17 +150,16 @@ class ChatVoiceInputSession extends ChangeNotifier {
     required ChatVoiceInputCore core,
     required Future<String?> Function() selectedConfigId,
     required void Function(String text) commit,
+    Future<VoiceInputSettings> Function()? loadSettings,
   }) : _core = core,
        _selectedConfigId = selectedConfigId,
+       _loadSettings = loadSettings,
        _commit = commit;
 
   static const String _logTag = 'LocalSTT';
 
   /// Audio delivered to Core per push, 160 ms of 16 kHz mono PCM16.
   static const int _pushBytes = LocalSpeechRecorder.sampleRate * 320 ~/ 1000;
-
-  /// Trailing silence that ends the capture after speech, 1.2 s.
-  static const int _trailingSilenceMs = 1200;
 
   /// Longest capture accepted from one voice session, 120 s.
   static const int _maxCaptureMs = 120000;
@@ -182,6 +182,7 @@ class ChatVoiceInputSession extends ChangeNotifier {
 
   final ChatVoiceInputCore _core;
   final Future<String?> Function() _selectedConfigId;
+  final Future<VoiceInputSettings> Function()? _loadSettings;
   final void Function(String text) _commit;
   final Stopwatch _elapsed = Stopwatch();
   final BytesBuilder _pendingPcm = BytesBuilder();
@@ -235,13 +236,16 @@ class ChatVoiceInputSession extends ChangeNotifier {
     _pendingPcm.clear();
     _finishing = false;
     _setPhase(ChatVoiceInputPhase.listening);
-    final configId = await _selectedConfigId();
-    if (generation != _generation) return;
-    if (configId == null) {
-      _fail(const ChatVoiceInputProblem.missingConfiguration());
-      return;
-    }
     try {
+      // Read one committed snapshot per capture; edits apply to the next one.
+      final settings = await _loadSettings?.call() ?? const VoiceInputSettings();
+      if (generation != _generation) return;
+      final configId = await _selectedConfigId();
+      if (generation != _generation) return;
+      if (configId == null) {
+        _fail(const ChatVoiceInputProblem.missingConfiguration());
+        return;
+      }
       final sessionId = await _core.startStreamSession(configId: configId);
       if (generation != _generation) {
         unawaited(_core.cancelStreamSession(sessionId: sessionId).catchError((_) {}));
@@ -261,7 +265,7 @@ class ChatVoiceInputSession extends ChangeNotifier {
           );
       final capture = RuntimeWindowRecording(
         _maxCaptureMs,
-        _trailingSilenceMs,
+        settings.silenceMilliseconds,
         onChunk: _queuePcm,
       );
       _capture = capture;
