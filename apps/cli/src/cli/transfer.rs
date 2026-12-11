@@ -264,7 +264,7 @@ async fn import_operit1_snapshot(core: &mut CliCore, path: Option<&String>) -> R
             .await
             .map_err(|error| error.to_string())?;
         core.services_snapshot_import_manager()
-            .importOperit1Snapshot(archive.clone())
+            .importOperit1Snapshot(archive.clone(), None)
             .await
             .map_err(|error| error.to_string())
     }
@@ -279,11 +279,9 @@ async fn import_operit1_snapshot(core: &mut CliCore, path: Option<&String>) -> R
         println!("Imported files: {}", result.importedFiles);
         println!("Imported external files: {}", result.importedExternalFiles);
         println!("Imported workspaces: {}", result.importedWorkspaces);
-        if !result.modelConfig.skippedFields.is_empty() {
-            println!(
-                "Skipped fields: {}",
-                result.modelConfig.skippedFields.join(", ")
-            );
+        let skipped = result.modelConfig.iter().flat_map(|config| &config.skippedFields);
+        for issue in result.issues.iter().chain(skipped) {
+            println!("Import issue: {issue}");
         }
     }
     Ok(())
