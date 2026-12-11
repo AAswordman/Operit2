@@ -279,9 +279,20 @@ export class WebViewPlatformView extends PlatformView {
     return true;
   }
 
+  /** Answers every native window request, respecting the current owner settings. */
   onWindowNew = (event: ESObject): void => {
-    if (this.webChromeClient) {
-      this.webChromeClient.onCreateWindow(this, event.isAlert, event.isUserTrigger, event.handler);
+    const settings = this.getWebSettings();
+    if (this.documentStartScriptHostDisposed || !settings.getSupportMultipleWindows() ||
+      (event.isUserTrigger !== true && !settings.getJavaScriptCanOpenWindowsAutomatically()) ||
+      this.webChromeClient === null) {
+      event.handler.setWebController(null);
+      return;
+    }
+    try {
+      this.webChromeClient.onCreateWindow(this, event.isAlert, event.isUserTrigger, event.targetUrl, event.handler);
+    } catch (error) {
+      event.handler.setWebController(null);
+      Log.e(TAG, 'Failed to create WebView window: ' + error);
     }
   }
 
@@ -433,6 +444,8 @@ export class WebViewPlatformView extends PlatformView {
 
   /** Rejects pending script-host registration when the native view is destroyed. */
   dispose(): void {
+    this.dialogController?.close();
+    this.dialogController = null;
     this.onNativeDownloadDispose?.();
     this.onNativeDownloadDispose = undefined;
     this.documentStartScriptHostDisposed = true;

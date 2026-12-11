@@ -13,6 +13,7 @@ class _TerminalLifecycleBridge extends OperitRuntimeBridge {
   final events = StreamController<CoreEvent>();
   final calls = <String>[];
   var closed = false;
+  var watches = 0;
   Uint8List? writtenBytes;
 
   /// Models a host that rejects a second release of the same PTY.
@@ -25,11 +26,11 @@ class _TerminalLifecycleBridge extends OperitRuntimeBridge {
         return encodeCoreLink({'Ok': writtenBytes!.length});
       case 'pollTerminalPtyExit':
         if (closed) throw StateError('PTY session does not exist');
-        return Uint8List.fromList([0x92, 0, 7]);
+        return encodeCoreLink({'Ok': 7});
       case 'closeTerminalPty':
         if (closed) throw StateError('PTY session does not exist');
         closed = true;
-        return Uint8List.fromList([0x92, 0, 0xc0]);
+        return encodeCoreLink({'Ok': null});
       default:
         throw StateError('Unexpected terminal call: ${request.methodName}');
     }
@@ -37,7 +38,10 @@ class _TerminalLifecycleBridge extends OperitRuntimeBridge {
 
   /// Emits output completion independently of host session ownership.
   @override
-  Stream<CoreEvent> watchStream(CoreWatchRequest request) => events.stream;
+  Stream<CoreEvent> watchStream(CoreWatchRequest request) {
+    watches++;
+    return events.stream;
+  }
 
   /// Rejects unused bridge operations in this session ownership fixture.
   @override
@@ -54,8 +58,10 @@ void main() {
         'session',
         clients: GeneratedCoreProxyClients(bridge),
       );
+      expect(bridge.watches, 0);
       final bytes = Uint8List.fromList([0, 255, 195, 169, 27, 91]);
       final received = process.output.first;
+      expect(bridge.watches, 1);
       bridge.events.add(
         CoreEvent.raw(
           requestId: null,

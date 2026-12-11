@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use operit_host_api::HostManager::HostManager;
 use operit_host_ohos_native::{
-    createRuntimeHostManager, OhosBluetoothHost, OhosManagedRuntimeHost, OhosRuntimeStorageHost,
+    createRuntimeHostManager, OhosBluetoothHost, OhosManagedRuntimeHost, OhosRuntimeStorageHost, OhosSecretStore,
     OhosTerminalHost,
 };
 use operit_link::LinkDeviceInfo;
@@ -18,12 +18,14 @@ use crate::FlutterOwnerCapabilities::{
 
 /// Creates OpenHarmony hosts with every owner callback fixed during assembly.
 pub(crate) fn create_host_context(startup: &BridgeStartup) -> Result<HostManager, String> {
-    let StartupMetadata::OpenHarmonyDevice { systemLanguageCode, bundleName, .. } = &startup.metadata else {
+    let StartupMetadata::OpenHarmonyDevice { systemLanguageCode, bundleName, filesDir, .. } = &startup.metadata else {
         return Err("OpenHarmony startup requires its owner device metadata".to_string());
     };
     if systemLanguageCode.trim().is_empty() {
         return Err("OpenHarmony owner system language is empty".to_string());
     }
+    crate::PlatformRuntimeAbi::NativeDataRescue::acquire_runtime_lease(&filesDir.join("runtime"))?;
+    let secrets = OhosSecretStore::for_runtime(filesDir.clone()).map_err(|error| error.to_string())?;
     let language = systemLanguageCode.clone();
     let terminal = Arc::new(
         OhosTerminalHost::new(startup.runtimeRoot.clone(), startup.workspaceRoot.clone(), bundleName)
@@ -56,6 +58,7 @@ pub(crate) fn create_host_context(startup: &BridgeStartup) -> Result<HostManager
         Arc::new(ownerSendNotification),
         managed,
     )
+    .withHostSecretStore(Arc::new(secrets))
     .withTerminalHost(terminal)
     .withBluetoothHost(Arc::new(OhosBluetoothHost::fromController(Arc::new(
         |command, params| Box::pin(ownerBluetooth(command, params)),
@@ -97,11 +100,12 @@ impl crate::OperitFlutterBridge {
         systemLanguageCode: String,
         model: String,
         bundleName: String,
+        filesDir: PathBuf,
     ) -> Result<Self, String> {
         crate::PlatformRuntimeFactory::startBridge(BridgeStartup {
             runtimeRoot,
             workspaceRoot,
-            metadata: StartupMetadata::OpenHarmonyDevice { model, systemLanguageCode, bundleName },
+            metadata: StartupMetadata::OpenHarmonyDevice { model, systemLanguageCode, bundleName, filesDir },
         })
     }
 }
@@ -110,7 +114,7 @@ impl crate::OperitFlutterBridge {
 pub(crate) fn rescue_secret_store(
     default_runtime: &std::path::Path,
 ) -> Result<Option<std::sync::Arc<dyn operit_host_api::HostSecretStore>>, String> {
-    Ok(None)
+    Ok(Some(Arc::new(OhosSecretStore::from_default_runtime(default_runtime).map_err(|error| error.to_string())?)))
 }
 
 /// Retains the OHOS owner handle before a platform worker starts blocking document work.

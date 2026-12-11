@@ -554,7 +554,9 @@ class _StreamingStructuredMessageRendererState
           mergeRender: const NoopMarkdownNodeMergeRender(),
           xmlNodeStreams: {
             for (var i = 0; i < nodes.length; i++)
-              if (nodes[i].isStreaming) i: const Stream<String>.empty(),
+              // Group lifetime follows the reply; individual cursors follow their part.
+              if (live && nodes[i].type == MarkdownNodeType.xmlBlock)
+                i: const Stream<String>.empty(),
           },
           xmlMarkdownEventStreams: {
             for (var i = 0; i < nodes.length; i++)

@@ -8,6 +8,7 @@ export class WebViewSettings implements WebSettings {
   private domStorageEnabled: boolean = false;
   private javaScriptCanOpenWindows: boolean = false;
   private multipleWindowsEnabled: boolean = false;
+  private windowSettingsListeners: Set<(automatic: boolean, multiple: boolean) => void> = new Set();
   private backgroundColor: string = '';
   private javaScriptEnabled: boolean = false;
   private mediaRequiresUserGesture: boolean = false;
@@ -33,6 +34,7 @@ export class WebViewSettings implements WebSettings {
 
   setJavaScriptCanOpenWindowsAutomatically(flag: boolean): void {
     this.javaScriptCanOpenWindows = flag;
+    this.notifyWindowSettings();
   }
 
   getJavaScriptCanOpenWindowsAutomatically(): boolean {
@@ -41,10 +43,24 @@ export class WebViewSettings implements WebSettings {
 
   setSupportMultipleWindows(support: boolean): void {
     this.multipleWindowsEnabled = support;
+    this.notifyWindowSettings();
   }
 
   getSupportMultipleWindows(): boolean {
     return this.multipleWindowsEnabled;
+  }
+
+  /** Observes window settings until the component that registered it detaches. */
+  onWindowSettingsChanged(callback: (automatic: boolean, multiple: boolean) => void): () => void {
+    this.windowSettingsListeners.add(callback);
+    return (): void => { this.windowSettingsListeners.delete(callback); };
+  }
+
+  /** Propagates changed window permissions to attached native Web components. */
+  private notifyWindowSettings(): void {
+    this.windowSettingsListeners.forEach((callback: (automatic: boolean, multiple: boolean) => void): void => {
+      callback(this.javaScriptCanOpenWindows, this.multipleWindowsEnabled);
+    });
   }
 
   setBackgroundColor(color: number): void {

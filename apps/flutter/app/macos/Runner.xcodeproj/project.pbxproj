@@ -612,7 +612,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				HEADER_SEARCH_PATHS = ("$(inherited)", "$(PROJECT_DIR)/../../../../hosts/ios/linux-runtime/include",);
+				HEADER_SEARCH_PATHS = ("$(inherited)", "$(PROJECT_DIR)/../../../../hosts/common/operit-linux-runtime/backends/arm64/include",);
 				LIBRARY_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(DERIVED_FILE_DIR)/Arm64Runtime",
@@ -760,7 +760,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				HEADER_SEARCH_PATHS = ("$(inherited)", "$(PROJECT_DIR)/../../../../hosts/ios/linux-runtime/include",);
+				HEADER_SEARCH_PATHS = ("$(inherited)", "$(PROJECT_DIR)/../../../../hosts/common/operit-linux-runtime/backends/arm64/include",);
 				LIBRARY_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(DERIVED_FILE_DIR)/Arm64Runtime",
@@ -799,7 +799,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				HEADER_SEARCH_PATHS = ("$(inherited)", "$(PROJECT_DIR)/../../../../hosts/ios/linux-runtime/include",);
+				HEADER_SEARCH_PATHS = ("$(inherited)", "$(PROJECT_DIR)/../../../../hosts/common/operit-linux-runtime/backends/arm64/include",);
 				LIBRARY_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(DERIVED_FILE_DIR)/Arm64Runtime",

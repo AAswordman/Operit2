@@ -38,7 +38,7 @@ def main():
         }))
         runner = REPO / 'apps/flutter/app/macos/Runner'
         run(['xcrun', '--sdk', 'macosx', 'clang++', '-std=c++17', '-fobjc-arc', '-O2', '-arch', 'arm64',
-             '-mmacosx-version-min=13.0', '-I', REPO / 'hosts/ios/linux-runtime/include', '-I', runner,
+             '-mmacosx-version-min=13.0', '-I', REPO / 'hosts/common/operit-linux-runtime/backends/arm64/include', '-I', runner,
              REPO / 'tools/tests/fixtures/arm64_macos_smoke.mm', runner / 'Arm64TerminalBridge.mm',
              runner / 'Arm64RootFilesystem.mm', artifacts / 'liboperit_arm64.a',
              '-framework', 'Foundation', '-lz', '-lresolv', '-o', executable])

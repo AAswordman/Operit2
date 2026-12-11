@@ -26,7 +26,9 @@
     },
     {
       "name": "permission_pasteboard_reason",
-      "value": "Used to attach images pasted into the chat input."
-    }
+      "value": "Used to read text and images pasted into the chat input."
+    },
+    { "name": "clipboard_paste_image_prompt", "value": "Tap Paste to attach clipboard images." },
+    { "name": "clipboard_paste_cancel", "value": "Cancel" }
   ]
 }

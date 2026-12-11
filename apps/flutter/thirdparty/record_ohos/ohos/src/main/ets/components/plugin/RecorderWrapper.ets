@@ -134,9 +134,9 @@ export class RecorderWrapper {
   }
 
   /** Pauses the active recorder. */
-  pause(result: MethodResult) {
+  async pause(result: MethodResult): Promise<void> {
     try {
-      this.recorder!.pause()
+      await this.recorder!.pause()
       result.success(null)
     } catch (e) {
       result.error("record", e.message, null)
@@ -175,9 +175,9 @@ export class RecorderWrapper {
   }
 
   /** Resumes the active recorder. */
-  resume(result: MethodResult) {
+  async resume(result: MethodResult): Promise<void> {
     try {
-      this.recorder!.resume()
+      await this.recorder!.resume()
       result.success(null)
     } catch (e) {
       result.error(this.TAG + " record", e, "")

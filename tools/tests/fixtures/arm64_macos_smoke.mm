@@ -7,7 +7,7 @@
 #define ORT_TEST_FREE operit_macos_arm64_terminal_free
 #include "arm64_async_command.h"
 
-#include "../../../hosts/ios/linux-runtime/tests/native_descriptor_budget.h"
+#include "../../../hosts/common/operit-linux-runtime/backends/arm64/tests/native_descriptor_budget.h"
 
 // Isolate Foundation's Application Support lookup without changing production
 // root preparation or touching the developer's installed application data.

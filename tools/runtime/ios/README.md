@@ -1,7 +1,7 @@
 # iOS Runtime Tooling
 
 The active terminal backend is the independent AArch64 Linux runtime in
-[`hosts/ios/linux-runtime`](../../../hosts/ios/linux-runtime/README.md).
+[`hosts/common/operit-linux-runtime/backends/arm64`](../../../hosts/common/operit-linux-runtime/backends/arm64/README.md).
 [`arm64/`](arm64/README.md) owns its builds, pinned Alpine input, verified archive
 import, complete development root generation, static libraries and XCFramework.
 Production CPU and Linux compatibility code belongs to the host runtime tree.
@@ -20,4 +20,4 @@ its ARM64 forks.
 Run `python3 tools/tests/run_arm64_simulator_smoke.py` on a booted ARM64 simulator
 to exercise the production installer and bridge. Broader runtime commands and
 current limitations are in the [ARM64 tooling guide](arm64/README.md) and
-[runtime status](../../../hosts/ios/linux-runtime/docs/status-and-migration.md).
+[runtime status](../../../hosts/common/operit-linux-runtime/backends/arm64/docs/status-and-migration.md).

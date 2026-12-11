@@ -57,16 +57,25 @@ export class MethodCallHandlerImpl implements MethodCallHandler {
     }
     switch (call.method) {
       case "start":
-        this.permissionManager.checkPermission().then(async (granted: boolean) => {
-          if (!granted) {
-            result.error(this.TAG + " record", "Microphone permission denied.", null);
-            return;
-          }
+        try {
           let config = this.getRecordConfig(call);
-          recorder?.startRecordingToFile(config, result);
-        }).catch((error: Error) => {
-          result.error(this.TAG + " record", "Permission check failed: " + error.message, null);
-        })
+          if (config.encoder !== AudioEncoder.aacLc) {
+            result.error(this.TAG + " record", `${config.encoder} not supported in file mode.`, null);
+            break;
+          }
+          this.permissionManager.checkPermission().then(async (granted: boolean) => {
+            if (!granted) {
+              result.error(this.TAG + " record", "Microphone permission denied.", null);
+              return;
+            }
+            recorder?.startRecordingToFile(config, result);
+          }).catch((error: Error) => {
+            result.error(this.TAG + " record", "Permission check failed: " + error.message, null);
+          })
+        } catch (e) {
+          const error = e as Error;
+          result.error(this.TAG + " record", "Cannot create recording configuration.", error.message)
+        }
         break;
       case "startStream":
         try {
@@ -121,9 +130,11 @@ export class MethodCallHandlerImpl implements MethodCallHandler {
         this.disposeRecorder(recorder, recorderId);
         result.success(null)
         break;
-      case "isEncoderSupported":
-        result.success(true);
+      case "isEncoderSupported": {
+        const encoder: string = call.argument('encoder');
+        result.success(encoder === AudioEncoder.aacLc || encoder === AudioEncoder.pcm16bits);
         break;
+      }
       default:
         result.notImplemented()
         break;

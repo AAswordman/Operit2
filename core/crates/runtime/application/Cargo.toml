@@ -11,6 +11,7 @@ embedded-plugin-assets = []
 javascript = ["dep:operit-js-bridge", "operit-tools/javascript"]
 
 [dependencies]
+arc-swap = "1.9.5"
 operit-vfs = { version = "0.1.0", path = "../../foundation/vfs" }
 operit-edge-contract = { path = "../../../../edge/sdk/contract" }
 async-trait.workspace = true

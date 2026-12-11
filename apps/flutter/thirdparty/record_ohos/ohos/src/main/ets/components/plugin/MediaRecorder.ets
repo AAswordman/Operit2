@@ -211,28 +211,18 @@ export class MediaRecorder implements IRecorder {
 
   /** Maps one record encoder id to an OHOS codec MIME type. */
   getEncoder(encoder: string): media.CodecMimeType {
-    switch (encoder) {
-      case AudioEncoder.aacLc:
-        return media.CodecMimeType.AUDIO_AAC;
-      case AudioEncoder.aacEld:
-        return media.CodecMimeType.AUDIO_AAC;
-      case AudioEncoder.aacHe:
-        return media.CodecMimeType.AUDIO_AAC;
-      default:
-        throw new Error(`Unsupported OHOS file encoder: ${encoder}`);
+    if (encoder !== AudioEncoder.aacLc) {
+      throw new Error(`Unsupported OHOS file encoder: ${encoder}`);
     }
+    return media.CodecMimeType.AUDIO_AAC;
   }
 
   /** Maps one record encoder id to an OHOS container format. */
   getFormat(encoder: string): media.ContainerFormatType {
-    switch (encoder) {
-      case AudioEncoder.aacLc:
-      case AudioEncoder.aacEld:
-      case AudioEncoder.aacHe:
-        return media.ContainerFormatType.CFT_MPEG_4A;
-      default:
-        throw new Error(`Unsupported OHOS file encoder: ${encoder}`);
+    if (encoder !== AudioEncoder.aacLc) {
+      throw new Error(`Unsupported OHOS file encoder: ${encoder}`);
     }
+    return media.ContainerFormatType.CFT_MPEG_4A;
   }
 
   /** Opens one output file and returns its native descriptor. */

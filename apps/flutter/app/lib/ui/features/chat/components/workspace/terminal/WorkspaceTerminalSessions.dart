@@ -48,9 +48,6 @@ extension WorkspaceTerminalSessionInfoPresentation
   String get title => sessionName.trim();
 }
 
-/// Uses the generated Core terminal screen directly in Flutter.
-typedef WorkspaceTerminalScreen = core_proxy.RuntimeTerminalScreen;
-
 class WorkspaceTerminalSessions {
   const WorkspaceTerminalSessions({
     this.targetNodeId,
@@ -79,11 +76,6 @@ class WorkspaceTerminalSessions {
     );
   }
 
-  /// Returns the host-declared terminal type for manual PTY creation.
-  Future<String> defaultTerminalType() {
-    return _terminal.defaultTerminalType(targetNodeId: targetNodeId);
-  }
-
   /// Returns every terminal type exposed by the active runtime host.
   Future<core_proxy.RuntimeTerminalInfo> terminalInfo() {
     return _terminal.terminalInfo(targetNodeId: targetNodeId);
@@ -106,24 +98,6 @@ class WorkspaceTerminalSessions {
       workingDir: workingDirectory,
       rows: rows,
       cols: columns,
-    );
-  }
-
-  Future<WorkspaceTerminalScreen> getSessionScreen(String sessionId) async {
-    return _terminal.getTerminalSessionScreen(
-      sessionId: sessionId,
-      targetNodeId: targetNodeId,
-    );
-  }
-
-  Future<void> inputSession({
-    required String sessionId,
-    required String input,
-  }) async {
-    await _terminal.inputTerminalSession(
-      sessionId: sessionId,
-      input: input,
-      targetNodeId: targetNodeId,
     );
   }
 

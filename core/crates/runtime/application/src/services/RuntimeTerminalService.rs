@@ -1,4 +1,5 @@
 use operit_link::CoreBuffer;
+use arc_swap::ArcSwap;
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -113,13 +114,7 @@ pub struct RuntimeTerminalService {
 /// Stream wrapper exposing PTY output to Kotlin-style collectors.
 pub struct RuntimeTerminalPtyOutputStream {
     upstream: MutableSharedStreamImpl<CoreBuffer>,
-}
-
-impl RuntimeTerminalPtyOutputStream {
-    /// Wraps a shared PTY output stream.
-    pub fn new(upstream: MutableSharedStreamImpl<CoreBuffer>) -> Self {
-        Self { upstream }
-    }
+    command: Option<Arc<str>>,
 }
 
 impl Stream for RuntimeTerminalPtyOutputStream {
@@ -127,22 +122,23 @@ impl Stream for RuntimeTerminalPtyOutputStream {
 
     /// Collects PTY output asynchronously until the host closes the stream.
     fn collect<'a>(&'a mut self, collector: &'a mut dyn FnMut(Self::Item)) -> CollectFuture<'a> {
-        self.upstream.collect(collector)
+        Box::pin(async move {
+            if let Some(command) = &self.command {
+                collector(CoreBuffer(format!("[command]\r\n{}\r\n\r\n", command.replace("\r\n", "\n").replace('\n', "\r\n")).into_bytes().into()));
+            }
+            self.upstream.collect(collector).await;
+        })
     }
 }
 
-#[derive(Clone)]
-struct TerminalPtyOutputEntry {
-    stream: MutableSharedStreamImpl<CoreBuffer>,
-}
-
-static TERMINAL_PTY_OUTPUT_STREAMS: OnceLock<Mutex<HashMap<String, TerminalPtyOutputEntry>>> =
+static TERMINAL_PTY_OUTPUT_STREAMS: OnceLock<ArcSwap<HashMap<String, RuntimeTerminalPtyOutputStream>>> =
     OnceLock::new();
 static TERMINAL_SESSIONS_FLOW: OnceLock<MutableStateFlow<Vec<RuntimeTerminalSessionInfo>>> =
     OnceLock::new();
 
-fn terminal_pty_output_streams() -> &'static Mutex<HashMap<String, TerminalPtyOutputEntry>> {
-    TERMINAL_PTY_OUTPUT_STREAMS.get_or_init(|| Mutex::new(HashMap::new()))
+/// Returns lock-free snapshots so output reads cannot wait for session registration or teardown.
+fn terminal_pty_output_streams() -> &'static ArcSwap<HashMap<String, RuntimeTerminalPtyOutputStream>> {
+    TERMINAL_PTY_OUTPUT_STREAMS.get_or_init(|| ArcSwap::from_pointee(HashMap::new()))
 }
 
 fn terminal_sessions_flow() -> &'static MutableStateFlow<Vec<RuntimeTerminalSessionInfo>> {
@@ -196,13 +192,35 @@ pub fn publish_terminal_sessions_for_host(
     publish_terminal_sessions(terminalHost)
 }
 
-fn close_terminal_pty_output_stream(sessionId: &str) {
-    let entry = terminal_pty_output_streams()
-        .lock()
-        .expect("terminal pty output streams mutex poisoned")
-        .remove(sessionId);
+/// Releases the presentation stream only after the session owner has closed the host.
+pub(crate) fn close_terminal_pty_output_stream(sessionId: &str) {
+    let previous = terminal_pty_output_streams().rcu(|streams| {
+        let mut streams = HashMap::clone(streams);
+        streams.remove(sessionId);
+        streams
+    });
+    if let Some(entry) = previous.get(sessionId) {
+        entry.upstream.close();
+    }
+}
+
+/// Registers command output before publishing a session, with the observer as its sole reader.
+pub(crate) fn register_terminal_command_output(sessionId: &str, command: &str) {
+    let entry = RuntimeTerminalPtyOutputStream { upstream: MutableSharedStreamImpl::new(512), command: Some(command.into()) };
+    terminal_pty_output_streams().rcu(|streams| {
+        let mut streams = HashMap::clone(streams);
+        streams.insert(sessionId.into(), entry.clone());
+        streams
+    });
+}
+
+/// Fans out the observer's original bytes without consuming another host output channel.
+pub(crate) fn publish_terminal_command_output(sessionId: &str, bytes: &[u8]) {
+    if bytes.is_empty() { return; }
+    let entry = terminal_pty_output_streams().load()
+        .get(sessionId).filter(|entry| entry.command.is_some()).cloned();
     if let Some(entry) = entry {
-        entry.stream.close();
+        entry.upstream.emit(CoreBuffer(bytes.to_vec().into()));
     }
 }
 
@@ -655,7 +673,7 @@ impl RuntimeTerminalService {
         targetNodeId: Option<String>,
     ) -> RuntimeTerminalPtyOutputStream {
         let _ = targetNodeId;
-        RuntimeTerminalPtyOutputStream::new(self.ensureTerminalPtyOutputStream(sessionId))
+        self.ensureTerminalPtyOutputStream(sessionId)
     }
 
     #[allow(non_snake_case)]
@@ -762,23 +780,21 @@ impl RuntimeTerminalService {
     }
 
     #[allow(non_snake_case)]
+    /// Shares observer-owned command output or starts the sole reader for an interactive PTY.
     fn ensureTerminalPtyOutputStream(
         &self,
         sessionId: String,
-    ) -> MutableSharedStreamImpl<CoreBuffer> {
-        let mut streams = terminal_pty_output_streams()
-            .lock()
-            .expect("terminal pty output streams mutex poisoned");
-        if let Some(entry) = streams.get(&sessionId) {
-            return entry.stream.clone();
+    ) -> RuntimeTerminalPtyOutputStream {
+        if let Some(entry) = terminal_pty_output_streams().load().get(&sessionId) {
+            return entry.clone();
         }
-        let stream = MutableSharedStreamImpl::new(512);
-        streams.insert(
-            sessionId.clone(),
-            TerminalPtyOutputEntry {
-                stream: stream.clone(),
-            },
-        );
+        let stream = RuntimeTerminalPtyOutputStream { upstream: MutableSharedStreamImpl::new(512), command: None };
+        let previous = terminal_pty_output_streams().rcu(|streams| {
+            let mut streams = HashMap::clone(streams);
+            streams.entry(sessionId.clone()).or_insert_with(|| stream.clone());
+            streams
+        });
+        if let Some(entry) = previous.get(&sessionId) { return entry.clone(); }
         let taskScheduler = self
             .context
             .hostRuntimeTaskSchedulerHost
@@ -788,7 +804,7 @@ impl RuntimeTerminalService {
             self.terminalHost.clone(),
             taskScheduler,
             sessionId,
-            stream.clone(),
+            stream.upstream.clone(),
         );
         stream
     }
@@ -815,6 +831,33 @@ fn resolve_terminal_working_dir(
 #[cfg(test)]
 mod binary_output_tests {
     use super::*;
+
+    /// Reopening command viewers replays the script and bytes without stealing or duplicating live output.
+    #[tokio::test]
+    async fn command_viewers_share_replay_and_live_bytes() {
+        let id = format!("command-view-{}", uuid::Uuid::new_v4());
+        register_terminal_command_output(&id, "printf first\nprintf second");
+        publish_terminal_command_output(&id, b"first\r\n");
+        let mut first = terminal_pty_output_streams().load().get(&id).unwrap().clone();
+        let mut reopened = first.clone();
+        let (mut received, mut replayed) = (Vec::new(), Vec::new());
+        let mut collect_first = |bytes: CoreBuffer| received.extend_from_slice(bytes.as_ref());
+        let mut collect_reopened = |bytes: CoreBuffer| replayed.extend_from_slice(bytes.as_ref());
+        let mut live = first.collect(&mut collect_first);
+        assert!(futures_util::poll!(&mut live).is_pending());
+        publish_terminal_command_output(&id, &[0, 255, 195, 169, 27]);
+        publish_terminal_command_output(&id, &[0, 255, 195, 169, 27]);
+        let mut replay = reopened.collect(&mut collect_reopened);
+        assert!(futures_util::poll!(&mut replay).is_pending());
+        close_terminal_pty_output_stream(&id);
+        live.await;
+        replay.await;
+        let mut expected = b"[command]\r\nprintf first\r\nprintf second\r\n\r\nfirst\r\n".to_vec();
+        expected.extend_from_slice(&[0, 255, 195, 169, 27, 0, 255, 195, 169, 27]);
+        assert_eq!(received, expected);
+        assert_eq!(replayed, expected);
+        assert!(!terminal_pty_output_streams().load().contains_key(&id));
+    }
 
     /// Verifies the actual stream item serializes as binary rather than an integer array.
     #[test]

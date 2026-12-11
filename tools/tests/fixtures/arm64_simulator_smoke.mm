@@ -5,7 +5,7 @@
 #define ORT_TEST_FREE operit_ios_arm64_terminal_free
 #include "arm64_async_command.h"
 
-#include "../../../hosts/ios/linux-runtime/tests/native_descriptor_budget.h"
+#include "../../../hosts/common/operit-linux-runtime/backends/arm64/tests/native_descriptor_budget.h"
 
 static void Check(bool condition, NSString *message) {
   if (!condition) throw std::runtime_error(message.UTF8String ?: "ARM64 simulator check failed");

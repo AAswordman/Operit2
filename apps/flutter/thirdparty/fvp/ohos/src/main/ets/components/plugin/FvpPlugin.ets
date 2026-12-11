@@ -28,6 +28,7 @@ export default class FvpPlugin implements FlutterPlugin, MethodCallHandler {
   }
 
   onAttachedToEngine(binding: FlutterPluginBinding): void {
+    fvpNative.nativeSetApplicationName(binding.getApplicationContext().applicationInfo.name);
     this.binding = binding;
     this.channel = new MethodChannel(binding.getBinaryMessenger(), 'fvp');
     this.channel.setMethodCallHandler(this);

@@ -287,9 +287,17 @@ void main() {
     });
   }
 
-  testWidgets(
-    'live execution group fades in and result updates retain its row',
-    (tester) async {
+  for (final (ending, override) in <(String, bool?)>[
+    ('answer', null),
+    ('completed', null),
+    ('error', null),
+    ('closed', null),
+    ('completed', false),
+    ('completed', true),
+  ]) {
+    testWidgets('execution stays open between parts: $ending / $override', (
+      tester,
+    ) async {
       final source = StreamController<MarkdownStreamEvent>();
       addTearDown(source.close);
       await tester.pumpWidget(
@@ -301,49 +309,127 @@ void main() {
           ),
         ),
       );
-      source.add(
-        _semanticEvent(
-          'part',
-          _activityPart(MessagePartKind.toolCall).toJson(),
-        ),
-      );
-      await tester.pump();
-      await tester.pump(markdownStreamRenderInterval);
-      final group = find
-          .ancestor(
-            of: find.byType(ToolCallRow),
-            matching: find.byType(FadeTransition),
-          )
-          .first;
-      expect(tester.widget<FadeTransition>(group).opacity.value, 0);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 800));
-      expect(tester.widget<FadeTransition>(group).opacity.value, 1);
-      final rowState = tester.state(find.byType(ToolCallRow));
-      source.add(
-        _semanticEvent(
-          'part',
-          MessagePart(
-            partId: 'result',
-            sequence: 1,
-            kind: MessagePartKind.toolResult,
-            content: 'done',
-            toolCallId: 'call-1',
-            toolName: 'read_file',
-            attributes: const {'status': 'success'},
-          ).toJson(),
-        ),
-      );
-      await tester.pump();
-      await tester.pump(markdownStreamRenderInterval);
-      expect(tester.state(find.byType(ToolCallRow)), same(rowState));
-      expect(tester.widget<FadeTransition>(group).opacity.value, 1);
-      source.add(_markdownEvent('completed'));
+
+      /// Lets frame batching and disclosure animations finish between events.
+      Future<void> publish(MarkdownStreamEvent event) async {
+        source.add(event);
+        await tester.pump();
+        await tester.pump(markdownStreamRenderInterval);
+        await tester.pump(const Duration(milliseconds: 300));
+      }
+
+      for (var round = 0; round < 3; round++) {
+        final thinkingId = 'thinking-$round';
+        await publish(
+          _semanticEvent('part', {
+            ..._activityPart(MessagePartKind.thinking).toJson(),
+            'partId': thinkingId,
+            'sequence': round * 3,
+          }),
+        );
+        if (override != false || round == 0) {
+          expect(find.byType(StreamingCursor), findsOneWidget);
+        }
+        await publish(
+          MarkdownStreamEvent.fromJson({
+            ..._markdownEvent('completed').toJson(),
+            'chatId': thinkingId,
+          }),
+        );
+        expect(find.byType(StreamingCursor), findsNothing);
+        if (round > 0) {
+          expect(find.textContaining('Executing'), findsOneWidget);
+          expect(
+            find.byType(ToolCallRow),
+            override == false ? findsNothing : findsNWidgets(round),
+          );
+        }
+        await publish(
+          _semanticEvent('part', {
+            ..._activityPart(MessagePartKind.toolCall).toJson(),
+            'partId': 'call-$round',
+            'toolCallId': 'call-$round',
+            'sequence': round * 3 + 1,
+          }),
+        );
+        if (round == 0) {
+          final fade = find
+              .ancestor(
+                of: find.byType(ToolCallRow),
+                matching: find.byType(FadeTransition),
+              )
+              .first;
+          expect(
+            tester.widget<FadeTransition>(fade).opacity.value,
+            lessThan(1),
+          );
+          await tester.pump(const Duration(milliseconds: 800));
+          expect(tester.widget<FadeTransition>(fade).opacity.value, 1);
+          if (override != null) {
+            await tester.tap(find.textContaining('Executing').first);
+            await tester.pump(const Duration(milliseconds: 300));
+            if (override) {
+              await tester.tap(find.textContaining('Executing').first);
+              await tester.pump(const Duration(milliseconds: 300));
+            }
+          }
+        }
+        final row = find.byType(ToolCallRow).last;
+        final rowState = override == false ? null : tester.state(row);
+        if (override != false) {
+          expect(tester.widget<ToolCallRow>(row).isStreaming, isTrue);
+        }
+        await publish(
+          _semanticEvent('part', {
+            ..._activityPart(MessagePartKind.toolCall).toJson(),
+            'kind': 'tool_result',
+            'partId': 'result-$round',
+            'toolCallId': 'call-$round',
+            'sequence': round * 3 + 2,
+            'content': 'done',
+          }),
+        );
+        expect(find.textContaining('Executing'), findsOneWidget);
+        expect(find.textContaining('Completed'), findsNothing);
+        expect(
+          find.byType(ToolCallRow),
+          override == false ? findsNothing : findsNWidgets(round + 1),
+        );
+        if (override != false) {
+          expect(tester.state(row), same(rowState));
+          expect(tester.widget<ToolCallRow>(row).isStreaming, isFalse);
+          expect(
+            tester.widget<ToolCallRow>(row).presentation.isSuccess,
+            isTrue,
+            reason: 'XML results without status denote success',
+          );
+        }
+        expect(find.byType(StreamingCursor), findsNothing);
+      }
+      if (ending == 'closed') {
+        await tester.runAsync(() => source.close());
+      } else {
+        await publish(
+          ending == 'answer'
+              ? _semanticEvent('text_delta', {
+                  'partId': 'answer',
+                  'kind': 'markdown',
+                  'text': 'answer',
+                })
+              : _markdownEvent(ending),
+        );
+      }
       await tester.pumpAndSettle();
-      expect(find.textContaining('执行中'), findsNothing);
+      expect(find.textContaining('Executing'), findsNothing);
+      expect(find.textContaining('Completed'), findsOneWidget);
+      expect(
+        find.byType(ToolCallRow),
+        override == true ? findsNWidgets(3) : findsNothing,
+      );
       await tester.pumpWidget(const SizedBox.shrink());
-    },
-  );
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets(
     'thinking stops its live animation when the answer starts or fails',
@@ -391,84 +477,6 @@ void main() {
       expect(find.byType(StreamingCursor), findsNothing);
       expect(find.textContaining('request rejected'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
-    },
-  );
-
-  testWidgets(
-    'part completion and tool results remove their cursors before the message ends',
-    (tester) async {
-      final source = StreamController<MarkdownStreamEvent>();
-      addTearDown(source.close);
-      await tester.pumpWidget(
-        _messagePartApp(
-          const [],
-          contentStream: source.stream,
-          nodeGrouper: const NoopMarkdownNodeGrouper(),
-        ),
-      );
-      source.add(
-        _semanticEvent(
-          'part',
-          _activityPart(MessagePartKind.thinking).toJson(),
-        ),
-      );
-      await tester.pump();
-      await tester.pump(markdownStreamRenderInterval);
-      expect(find.byType(StreamingCursor), findsOneWidget);
-      source.add(
-        MarkdownStreamEvent.fromJson({
-          ..._markdownEvent('completed').toJson(),
-          'chatId': 'activity',
-        }),
-      );
-      await tester.pump();
-      await tester.pump(markdownStreamRenderInterval);
-      expect(
-        tester
-            .widget<SemanticMessagePart>(find.byType(SemanticMessagePart))
-            .isStreaming,
-        isFalse,
-      );
-      expect(find.byType(StreamingCursor), findsNothing);
-      source.add(
-        _semanticEvent('part', {
-          ..._activityPart(MessagePartKind.toolCall).toJson(),
-          'partId': 'call',
-          'sequence': 1,
-        }),
-      );
-      await tester.pump();
-      await tester.pump(markdownStreamRenderInterval);
-      expect(
-        tester.widget<ToolCallRow>(find.byType(ToolCallRow)).isStreaming,
-        isTrue,
-      );
-      source.add(
-        _semanticEvent(
-          'part',
-          MessagePart(
-            partId: 'result',
-            sequence: 2,
-            kind: MessagePartKind.toolResult,
-            content: 'done',
-            toolCallId: 'call-1',
-            toolName: 'read_file',
-            attributes: const {},
-          ).toJson(),
-        ),
-      );
-      await tester.pump();
-      await tester.pump(markdownStreamRenderInterval);
-      final row = tester.widget<ToolCallRow>(find.byType(ToolCallRow));
-      expect(row.isStreaming, isFalse);
-      expect(
-        row.presentation.isSuccess,
-        isTrue,
-        reason: 'XML results without status denote success',
-      );
-      expect(find.byType(StreamingCursor), findsNothing);
-      await tester.pumpWidget(const SizedBox.shrink());
-      expect(tester.takeException(), isNull);
     },
   );
 
@@ -1218,46 +1226,28 @@ void main() {
     await tester.pumpWidget(
       _messagePartApp(
         <MessagePart>[
-          MessagePart(
-            partId: 'thinking-1',
-            sequence: 0,
-            kind: MessagePartKind.thinking,
-            content: 'need current time',
-            toolCallId: null,
-            toolName: null,
-            attributes: <String, String>{},
-          ),
-          MessagePart(
-            partId: 'tool-call-1',
-            sequence: 1,
-            kind: MessagePartKind.toolCall,
-            arguments: const ToolCallArguments(values: {}),
-            content: '',
-            toolCallId: 'call-1',
-            toolName: 'daily_life:get_current_time',
-            attributes: <String, String>{},
-          ),
-          MessagePart(
-            partId: 'tool-result-1',
-            sequence: 2,
-            kind: MessagePartKind.toolResult,
-            content: '03:08 AM',
-            toolCallId: 'call-1',
-            toolName: 'daily_life:get_current_time',
-            attributes: <String, String>{
+          _activityPart(MessagePartKind.thinking),
+          MessagePart.fromJson({
+            ..._activityPart(MessagePartKind.toolCall).toJson(),
+            'partId': 'tool-call-1',
+            'sequence': 1,
+          }),
+          MessagePart.fromJson({
+            ..._activityPart(MessagePartKind.toolCall).toJson(),
+            'partId': 'tool-result-1',
+            'sequence': 2,
+            'kind': 'tool_result',
+            'content': '03:08 AM',
+            'attributes': <String, String>{
               'status': 'SUCCESS',
               'display': '{"label":{"en":"Edit"},"resultRenderer":"fileDiff"}',
             },
-          ),
-          MessagePart(
-            partId: 'thinking-2',
-            sequence: 3,
-            kind: MessagePartKind.thinking,
-            content: 'answer in Chinese',
-            toolCallId: null,
-            toolName: null,
-            attributes: <String, String>{},
-          ),
+          }),
+          MessagePart.fromJson({
+            ..._activityPart(MessagePartKind.thinking).toJson(),
+            'partId': 'thinking-2',
+            'sequence': 3,
+          }),
         ],
         locale: const Locale('zh'),
         nodeGrouper: const ThinkToolsXmlNodeGrouper(showThinkingProcess: true),

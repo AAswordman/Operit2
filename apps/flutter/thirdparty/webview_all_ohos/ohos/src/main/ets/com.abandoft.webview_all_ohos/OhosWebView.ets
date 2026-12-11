@@ -46,12 +46,22 @@ export struct OhosWebView {
   controller: web_webview.WebviewController = this.webView.getController();
 
   @State textZoomRatio: number = this.webView.getWebSettings().getTextZoom();
+  @State automaticWindows: boolean = this.webView.getWebSettings().getJavaScriptCanOpenWindowsAutomatically();
+  @State multipleWindows: boolean = this.webView.getWebSettings().getSupportMultipleWindows();
   @State disposed: boolean = false;
   @State documentStartScripts: Array<ScriptItem> = [];
   private scriptCommits: Set<DocumentStartScriptCommit> = new Set();
+  private removeWindowSettingsListener?: () => void;
 
   /** Binds deterministic script registration to this native Web component. */
   aboutToAppear(): void {
+    const settings = this.webView.getWebSettings();
+    this.automaticWindows = settings.getJavaScriptCanOpenWindowsAutomatically();
+    this.multipleWindows = settings.getSupportMultipleWindows();
+    this.removeWindowSettingsListener = settings.onWindowSettingsChanged((automatic: boolean, multiple: boolean): void => {
+      this.automaticWindows = automatic;
+      this.multipleWindows = multiple;
+    });
     this.documentStartScripts = this.webView.getDocumentStartScripts();
     this.webView.bindDocumentStartScriptHost((scripts: Array<ScriptItem>): Promise<void> => this.commitDocumentStartScripts(scripts));
     this.webView.getWebSettings().onTextZoomChanged((ratio: number) => {
@@ -82,6 +92,8 @@ export struct OhosWebView {
 
   /** Rejects pending frame acknowledgements when the component disappears. */
   aboutToDisappear(): void {
+    this.removeWindowSettingsListener?.();
+    this.removeWindowSettingsListener = undefined;
     this.webView.unbindDocumentStartScriptHost();
     this.cancelScriptCommits();
   }
@@ -102,8 +114,8 @@ export struct OhosWebView {
           .keyboardAvoidMode(WebKeyboardAvoidMode.RESIZE_VISUAL)
           .backgroundColor(this.webView.getWebSettings().getBackgroundColor())
           .domStorageAccess(this.webView.getWebSettings().getDomStorageEnabled())
-          .allowWindowOpenMethod(this.webView.getWebSettings().getJavaScriptCanOpenWindowsAutomatically())
-          .multiWindowAccess(false)
+          .allowWindowOpenMethod(this.automaticWindows)
+          .multiWindowAccess(this.multipleWindows)
           .javaScriptAccess(this.webView.getWebSettings().getJavaScriptEnabled())
           .runJavaScriptOnDocumentStart(this.documentStartScripts)
           .mediaPlayGestureAccess(this.webView.getWebSettings().getMediaPlaybackRequiresUserGesture())

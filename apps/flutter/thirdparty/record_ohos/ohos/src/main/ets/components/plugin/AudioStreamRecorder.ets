@@ -34,7 +34,7 @@ export class AudioStreamRecorder implements IRecorder {
   private readonly readDataHandler = (buffer: ArrayBuffer): void => {
     this.onReadData(buffer);
   };
-  private releasePromise: Promise<void> | null = null;
+  private operation: Promise<void> = Promise.resolve();
 
   /** Creates a PCM stream recorder bound to state and chunk event handlers. */
   constructor(
@@ -53,21 +53,20 @@ export class AudioStreamRecorder implements IRecorder {
   /** Creates and starts an AudioCapturer for one PCM stream configuration. */
   async startAsync(config: RecordConfig): Promise<void> {
     this.validateStreamEncoder(config);
-    await this.ensureReleased();
-
-    const options = buildStreamCapturerOptions(config);
-    this.audioCapturer = await audio.createAudioCapturer(options);
-
-    this.audioCapturer.on('readData', this.readDataHandler);
-
-    await this.startCapturer();
-    this.maxAmplitude = -160.0;
-    this.updateState(RecordState.RECORD);
+    await this.enqueue(async (): Promise<void> => {
+      await this.releaseCapturer();
+      const options = buildStreamCapturerOptions(config);
+      this.audioCapturer = await audio.createAudioCapturer(options);
+      this.audioCapturer.on('readData', this.readDataHandler);
+      await this.startCapturer();
+      this.maxAmplitude = -160.0;
+      this.updateState(RecordState.RECORD);
+    });
   }
 
   /** Stops capture and reports an empty path for stream mode. */
   stop(callback?: (path: string) => void): void {
-    this.ensureReleased().then(() => {
+    this.enqueue((): Promise<void> => this.releaseCapturer()).then(() => {
       this.updateState(RecordState.STOP);
       if (callback) {
         callback('');
@@ -83,7 +82,7 @@ export class AudioStreamRecorder implements IRecorder {
 
   /** Cancels active stream capture and publishes the stopped state. */
   cancel(): void {
-    this.ensureReleased().then(() => {
+    this.enqueue((): Promise<void> => this.releaseCapturer()).then(() => {
       this.updateState(RecordState.STOP);
     }).catch((error: BusinessError) => {
       console.error(this.TAG + ' cancel failed: ' + error.message);
@@ -91,23 +90,22 @@ export class AudioStreamRecorder implements IRecorder {
     });
   }
 
-  /** Pauses chunk delivery while leaving the AudioCapturer active. */
-  pause(): void {
-    if (!this.isRecording || this.isPaused) {
-      return;
-    }
-
-    // AudioCapturer has no pause API on OHOS — drop chunks in onReadData instead.
-    this.updateState(RecordState.PAUSE);
+  /** Stops microphone capture while retaining the capturer for resumption. */
+  async pause(): Promise<void> {
+    await this.enqueue(async (): Promise<void> => {
+      if (!this.isRecording || this.isPaused || this.audioCapturer === null) return;
+      await this.audioCapturer.stop();
+      this.updateState(RecordState.PAUSE);
+    });
   }
 
-  /** Resumes chunk delivery from the active AudioCapturer. */
-  resume(): void {
-    if (!this.isRecording || !this.isPaused) {
-      return;
-    }
-
-    this.updateState(RecordState.RECORD);
+  /** Restarts microphone capture after a completed pause. */
+  async resume(): Promise<void> {
+    await this.enqueue(async (): Promise<void> => {
+      if (!this.isRecording || !this.isPaused || this.audioCapturer === null) return;
+      await this.startCapturer();
+      this.updateState(RecordState.RECORD);
+    });
   }
 
   /** Returns current and maximum PCM amplitude in decibels. */
@@ -117,26 +115,21 @@ export class AudioStreamRecorder implements IRecorder {
 
   /** Starts asynchronous release without waiting for completion. */
   dispose(): void {
-    this.ensureReleased().catch((error: BusinessError) => {
+    this.disposeAsync().catch((error: BusinessError) => {
       console.error(this.TAG + ' dispose failed: ' + error.message);
     });
   }
 
   /** Releases the AudioCapturer and waits for completion. */
   async disposeAsync(): Promise<void> {
-    await this.ensureReleased();
+    await this.enqueue((): Promise<void> => this.releaseCapturer());
   }
 
-  /** Returns the single in-flight capturer release operation. */
-  private ensureReleased(): Promise<void> {
-    if (this.releasePromise != null) {
-      return this.releasePromise;
-    }
-
-    this.releasePromise = this.releaseCapturer().finally(() => {
-      this.releasePromise = null;
-    });
-    return this.releasePromise;
+  /** Serializes native lifecycle operations while preserving each caller's error. */
+  private enqueue(action: () => Promise<void>): Promise<void> {
+    const result = this.operation.then(action);
+    this.operation = result.then((): void => {}, (_error: Error): void => {});
+    return result;
   }
 
   /** Requires PCM16 because record streams expose raw sample bytes. */
@@ -228,14 +221,14 @@ export class AudioStreamRecorder implements IRecorder {
 
     capturer.off('readData', this.readDataHandler);
 
-    await new Promise<void>((resolve) => {
-      capturer.stop((err: BusinessError) => {
-        if (err) {
-          console.error(this.TAG + ' capturer stop failed: ' + err.message);
-        }
-        resolve();
+    if (capturer.state === audio.AudioState.STATE_RUNNING || capturer.state === audio.AudioState.STATE_PAUSED) {
+      await new Promise<void>((resolve) => {
+        capturer.stop((err: BusinessError) => {
+          if (err) console.error(this.TAG + ' capturer stop failed: ' + err.message);
+          resolve();
+        });
       });
-    });
+    }
 
     await capturer.release();
   }

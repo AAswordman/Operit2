@@ -229,20 +229,20 @@ on those hosts; CI configuration alone cannot upgrade an end user's machine.
 ## iOS Runtime Source Pins
 
 The iOS runtime is built from the independent C++ sources under
-`hosts/ios/linux-runtime`. It has no iSH or external ARM64 emulator dependency.
-`tools/runtime/ios/arm64/build.sh` builds the host CLI, iOS device/simulator static
+`hosts/common/operit-linux-runtime/backends/arm64`. It has no iSH or external ARM64 emulator dependency.
+`tools/runtime/linux/arm64/build.sh` builds the host CLI, iOS device/simulator static
 libraries and `OperitArm64.xcframework`. Runner invokes the same build through
 `apps/flutter/app/ios/build_arm64_runtime.sh`.
 
 | Component | Pin | Source and integrity |
 | --- | --- | --- |
-| Runtime | Repository sources, C++17 | `hosts/ios/linux-runtime/CMakeLists.txt` |
-| Alpine minirootfs | 3.23.6, aarch64 | Archive URL and SHA-256 in `tools/runtime/ios/arm64/rootfs.json` |
-| Alpine packages | v3.23 main/community, aarch64 | Signed APK packages installed by `tools/runtime/ios/arm64/build_rootfs_linux.sh` |
+| Runtime | Repository sources, C++17 | `hosts/common/operit-linux-runtime/backends/arm64/CMakeLists.txt` |
+| Alpine minirootfs | 3.23.6, aarch64 | Archive URL and SHA-256 in `tools/runtime/linux/arm64/rootfs.json` |
+| Alpine packages | v3.23 main/community, aarch64 | Signed APK packages installed by `tools/runtime/linux/arm64/build_rootfs_linux.sh` |
 | Node.js | Major 24 | Installed APK database checked by `tools/runtime/node24/verify_alpine_node24.py` |
 
 Build the complete development root on Linux using
-`sudo bash tools/runtime/ios/arm64/build_rootfs_linux.sh`. The script supports
+`sudo bash tools/runtime/linux/arm64/build_rootfs_linux.sh`. The script supports
 native AArch64 Linux and x86_64 Linux with qemu-user-static/binfmt configured for
 the build. QEMU is a build tool and is not embedded in the iOS app. The resulting
 `Runner/arm64-rootfs.tar.gz` and SHA-256 sidecar are consumed by the iOS workflow.

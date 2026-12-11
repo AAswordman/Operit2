@@ -8,6 +8,10 @@
 #include <native_window/external_window.h>
 #include <rawfile/raw_file_manager.h>
 #include <mdk/Player.h>
+#include <bundle/native_interface_bundle.h>
+#include <atomic>
+#include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <unordered_map>
 #include "live_decoder_oh.h"
@@ -27,6 +31,43 @@ public:
 };
 
 static unordered_map<int64_t, shared_ptr<TexturePlayer>> players;
+static_assert(atomic<const char*>::is_always_lock_free);
+static atomic<const char*> applicationName{nullptr};
+
+/// Retains the real owner bundle name before Dart can initialize MDK licensing.
+static napi_value NativeSetApplicationName(napi_env env, napi_callback_info info)
+{
+    size_t argc = 1, length = 0;
+    napi_value argument = nullptr;
+    if (napi_get_cb_info(env, info, &argc, &argument, nullptr, nullptr) != napi_ok || argc != 1 ||
+        napi_get_value_string_utf8(env, argument, nullptr, 0, &length) != napi_ok || !length || length > 255) {
+        napi_throw_error(env, nullptr, "FVP requires its owner application name");
+        return nullptr;
+    }
+    auto name = static_cast<char*>(malloc(length + 1));
+    if (!name || napi_get_value_string_utf8(env, argument, name, length + 1, &length) != napi_ok) {
+        free(name);
+        napi_throw_error(env, nullptr, "Cannot retain the FVP owner application name");
+        return nullptr;
+    }
+    const char* previous = nullptr;
+    if (!applicationName.compare_exchange_strong(previous, name)) {
+        const bool same = strcmp(previous, name) == 0;
+        free(name);
+        if (!same) napi_throw_error(env, nullptr, "FVP application identity cannot change");
+    }
+    return nullptr;
+}
+
+/// Supplies only MDK's renamed lookup with a caller-owned copy of the true bundle name.
+extern "C" __attribute__((visibility("default")))
+OH_NativeBundle_ApplicationInfo FV_NativeBundle_GetCurrentApplicationInfo()
+{
+    const auto name = applicationName.load();
+    if (!name) abort();
+    // MDK uses the bundle name for licensing and discards the fingerprint.
+    return {strdup(name), nullptr};
+}
 
 // nativeSetSurface(playerHandle: number, texId: number, surfaceId: number, w: number, h: number): void
 static napi_value NativeSetSurface(napi_env env, napi_callback_info info)
@@ -110,6 +151,7 @@ static napi_value NativeSetResourceManager(napi_env env, napi_callback_info info
 static napi_value Init(napi_env env, napi_value exports)
 {
     napi_property_descriptor desc[] = {
+        { "nativeSetApplicationName", nullptr, NativeSetApplicationName, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "nativeSetSurface", nullptr, NativeSetSurface, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "nativeSetResourceManager", nullptr, NativeSetResourceManager, nullptr, nullptr, nullptr, napi_default, nullptr },
     };

@@ -57,7 +57,7 @@
 - 11 月 24 日 01:18，Mac16,10 / macOS 27.2.1。
 - 主线程处于 `NSApplication terminate:` → `exit` → `__cxa_finalize_ranges`，正在运行全局对象析构。
 - 同时后台终端 pump 在线程 75 调用 `Machine::poll_runtime_events` → `InotifyFile::service_all` → `std::mutex::lock`，抛出 `std::system_error` 后 abort。
-- 当前 `hosts/ios/linux-runtime/src/linux/events/inotify.cpp` 的 `instances()` 仍返回有静态析构的注册表，后台 pump 与退出阶段注册表生命周期竞争是有栈和源码支持的重点方向。
+- 当前 `hosts/common/operit-linux-runtime/backends/arm64/src/linux/events/inotify.cpp` 的 `instances()` 仍返回有静态析构的注册表，后台 pump 与退出阶段注册表生命周期竞争是有栈和源码支持的重点方向。
 - 本次未修改关闭流程，也没有复现退出竞争；需要以后台终端仍活动时退出为回归场景，检查停止/排空任务与全局注册表生命周期。
 
 ### 六条 sandbox 初始化失败

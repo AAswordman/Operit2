@@ -1,0 +1,13 @@
+[package]
+name = "operit-ohos-secret-store-tests"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+fs2 = "0.4"
+getrandom = "0.2"
+libc = "0.2"
+sha2 = "0.10"
+tempfile = "3"
+zeroize = "1"

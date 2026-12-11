@@ -2152,6 +2152,9 @@ name = "operit-host-ohos-native"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "fs2",
+ "getrandom 0.2.17",
+ "libc",
  "libloading",
  "operit-host-api",
  "operit-host-local-inference",
@@ -2163,6 +2166,7 @@ dependencies = [
  "tar",
  "tempfile",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

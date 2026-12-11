@@ -1,7 +1,7 @@
 //! Native offline ABI; all target selection remains behind platform_runtime.
 use operit_host_data_rescue::{NativeRescueSession, RescueProgress, StorageLease};
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -10,6 +10,18 @@ static RESCUE_SESSION: OnceLock<Mutex<Option<NativeRescueSession>>> = OnceLock::
 
 static JOB: Mutex<Option<RescueJob>> = Mutex::new(None);
 static NEXT_JOB: AtomicU64 = AtomicU64::new(1);
+
+/// Retains the process-wide storage lease that excludes offline rescue.
+pub(crate) fn acquire_runtime_lease(default_runtime: &Path) -> Result<(), String> {
+    let mut lease = RUNTIME_LEASE
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .map_err(|error| error.to_string())?;
+    if lease.is_none() {
+        *lease = Some(StorageLease::acquire(default_runtime, false)?);
+    }
+    Ok(())
+}
 
 /// Retains one task result independently of the long-running session lock.
 struct RescueJob {
@@ -125,13 +137,7 @@ fn dispatch(default_runtime: PathBuf, request: Value) -> Result<Value, String> {
         return Ok(json!({"rescue": false}));
     }
     if request["operation"] == "runtimeLease" {
-        let mut lease = RUNTIME_LEASE
-            .get_or_init(|| Mutex::new(None))
-            .lock()
-            .map_err(|error| error.to_string())?;
-        if lease.is_none() {
-            *lease = Some(StorageLease::acquire(&default_runtime, false)?);
-        }
+        acquire_runtime_lease(&default_runtime)?;
         return Ok(Value::Null);
     }
     if request["operation"] == "stopNormalProcess" {

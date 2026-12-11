@@ -63,6 +63,13 @@ drain period. A descendant retaining the PTY cannot hold the parent's receipt
 indefinitely. Termux and the browser relay likewise observe the child separately
 from output EOF. Retained command output is bounded to the latest 1 MiB.
 
+The publishing wrapper registers command presentation before announcing the
+session. Its process observer is the only Host output reader and fans the original
+bytes out to workspace viewers. Each viewer receives the submitted script as a
+presentation header, retained output, then live bytes; the header is independent
+of output replay eviction. This header never enters SDK receipts or AI output.
+Interactive PTYs continue to use the shared asynchronous output reader.
+
 ## Foreground waiting and cleanup
 
 Super Admin consumes SDK `runStream` through actual process completion. The

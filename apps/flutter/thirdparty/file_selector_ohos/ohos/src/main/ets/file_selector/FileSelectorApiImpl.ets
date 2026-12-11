@@ -16,7 +16,7 @@ import MethodChannel, { MethodResult } from '@ohos/flutter_ohos/src/main/ets/plu
 import MethodCall from '@ohos/flutter_ohos/src/main/ets/plugin/common/MethodCall';
 import { AbilityPluginBinding } from '@ohos/flutter_ohos/src/main/ets/embedding/engine/plugins/ability/AbilityPluginBinding';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { filePicker } from './FIleSelectorUtil'
+import { filePicker, pickerFileSuffixes } from './FIleSelectorUtil'
 import { pickSandboxDirectory } from './OhosDirectoryPicker';
 
 const TAG = "FileSelectorApiImpl";
@@ -68,11 +68,11 @@ export class FileSelectorApiImpl {
   ): Promise<void> {
     try {
       const options = new picker.DocumentSaveOptions();
-      if (initialDirectory != null) options.defaultFilePathUri = initialDirectory;
+      if (initialDirectory != null) options.defaultFilePathUri = new fileUri.FileUri(initialDirectory).toString();
       if (suggestedName != null) options.newFileNames = [suggestedName];
-      if (allowedTypes.getExtensions().length > 0) {
-        options.fileSuffixChoices = allowedTypes.getExtensions().map((extension: string): string => `.${extension}`);
-      }
+      const suffixes = pickerFileSuffixes(allowedTypes);
+      if (suffixes.length > 100) throw new Error('OpenHarmony supports at most 100 save suffix choices');
+      if (suffixes.length > 0) options.fileSuffixChoices = suffixes;
       const pickerResult = await new picker.DocumentViewPicker(this.binding.getAbility().context).save(options);
       result.success(pickerResult.length == 0 ? null : pickerResult[0]);
     } catch (error) {

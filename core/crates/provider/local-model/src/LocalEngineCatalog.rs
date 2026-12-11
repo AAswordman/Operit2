@@ -241,12 +241,16 @@ fn ohosArtifact(
     byteSize: u64,
 ) -> LocalEngineArtifact {
     let archiveRoot = format!("sherpa-onnx-v{SHERPA_ONNX_ENGINE_VERSION}-ohos-{ohosAbi}");
+    let delivery = match &architecture {
+        LocalArchitecture::Aarch64 | LocalArchitecture::X86_64 => LocalEngineDelivery::Embedded,
+        _ => LocalEngineDelivery::DownloadArchive,
+    };
     LocalEngineArtifact {
         target: LocalPlatformTarget {
             platform: LocalPlatform::Ohos,
             architecture,
         },
-        delivery: LocalEngineDelivery::DownloadArchive,
+        delivery,
         url: format!(
             "https://github.com/k2-fsa/sherpa-onnx/releases/download/v{SHERPA_ONNX_ENGINE_VERSION}/{archiveRoot}.tar.bz2"
         ),

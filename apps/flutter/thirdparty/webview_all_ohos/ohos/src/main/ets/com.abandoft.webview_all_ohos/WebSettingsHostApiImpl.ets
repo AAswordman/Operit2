@@ -8,6 +8,7 @@ export interface WebSettings {
   getJavaScriptCanOpenWindowsAutomatically(): boolean;
   setSupportMultipleWindows(support: boolean): void;
   getSupportMultipleWindows(): boolean;
+  onWindowSettingsChanged(callback: (automatic: boolean, multiple: boolean) => void): () => void;
   setBackgroundColor(color: number): void;
   getBackgroundColor(): string;
   setJavaScriptEnabled(flag: boolean): void;

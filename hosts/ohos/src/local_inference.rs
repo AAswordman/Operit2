@@ -8,7 +8,12 @@ use operit_host_api::{
     HostError, HostResult, LocalInferenceHost, LocalSttInferenceHostRequest,
     LocalSttInferenceHostResponse, LocalTtsInferenceHostRequest, LocalTtsInferenceHostResponse,
 };
-use operit_local_models::LocalModelManifest::LocalModelDriver;
+use operit_local_models::{
+    LocalEngineCatalog::LocalEngineCatalog,
+    LocalEngineManifest::{LocalEngineDelivery, LocalPlatform, LocalPlatformTarget},
+    LocalModelManifest::LocalModelDriver,
+    LocalModelProvider::ResolvedLocalModelRuntime,
+};
 
 #[derive(Clone, Debug, Default)]
 pub struct OhosLocalInferenceHost;
@@ -308,8 +313,6 @@ type DestroyOnlineRecognizerResult = unsafe extern "C" fn(*const SherpaOnnxOnlin
 fn transcribeStreamingTransducer(
     request: LocalSttInferenceHostRequest,
 ) -> HostResult<LocalSttInferenceHostResponse> {
-    validateOptions(&request.optionsJson, "STT")?;
-    let engineDirectory = requiredDirectory(&request.engineLibraryDirectory)?;
     let modelDirectory = requiredDirectory(&request.modelDirectory)?;
     let audioPath = requiredFile(Path::new(&request.audioPath))?;
     let driver = requiredStreamingTransducerDriver(&request.driverJson)?;
@@ -393,7 +396,8 @@ fn transcribeStreamingTransducer(
             rule_fsts: empty.as_ptr(),
         },
     };
-    let (_onnxRuntimeLibrary, library) = loadSherpaLibraries(&engineDirectory)?;
+    let (_onnxRuntimeLibrary, library) =
+        loadSherpaLibraries(&request.engineLibraryDirectory, &request.optionsJson)?;
     unsafe { runStreamingTranscription(&library, &config, audioPathValue.as_ptr()) }
 }
 
@@ -401,11 +405,9 @@ fn transcribeStreamingTransducer(
 fn synthesizeTts(
     request: LocalTtsInferenceHostRequest,
 ) -> HostResult<LocalTtsInferenceHostResponse> {
-    validateOptions(&request.optionsJson, "TTS")?;
     let text = requiredText(&request.text)?.to_string();
     let speed = requiredSpeed(request.speed)?;
     let speaker = requiredSpeaker(&request.voice)?;
-    let engineDirectory = requiredDirectory(&request.engineLibraryDirectory)?;
     let modelDirectory = requiredDirectory(&request.modelDirectory)?;
     let outputPath = requiredOutputPath(&request.outputPath)?;
     let driver = requiredTtsDriver(&request.driverJson)?;
@@ -414,7 +416,8 @@ fn synthesizeTts(
     let outputValue = pathCString(&outputPath)?;
     let empty = CString::new("").map_err(cStringError)?;
     let threadCount = nativeThreadCount()?;
-    let (_onnxRuntimeLibrary, library) = loadSherpaLibraries(&engineDirectory)?;
+    let (_onnxRuntimeLibrary, library) =
+        loadSherpaLibraries(&request.engineLibraryDirectory, &request.optionsJson)?;
 
     match driver {
         LocalModelDriver::SherpaOnnxVits {
@@ -743,23 +746,48 @@ unsafe fn loadSymbol<'a, T>(library: &'a Library, name: &[u8]) -> HostResult<Sym
     })
 }
 
-/// Loads the installed ONNX Runtime dependency and Sherpa C API in dependency order.
-fn loadSherpaLibraries(engineDirectory: &Path) -> HostResult<(Library, Library)> {
-    let onnxRuntimePath = requiredFile(&engineDirectory.join("libonnxruntime.so"))?;
-    let sherpaPath = requiredFile(&engineDirectory.join("libsherpa-onnx-c-api.so"))?;
-    let onnxRuntimeLibrary = unsafe { Library::new(&onnxRuntimePath) }.map_err(|error| {
-        HostError::new(format!(
-            "failed to load installed OHOS ONNX Runtime library {}: {error}",
-            onnxRuntimePath.display()
-        ))
-    })?;
-    let sherpaLibrary = unsafe { Library::new(&sherpaPath) }.map_err(|error| {
-        HostError::new(format!(
-            "failed to load installed OHOS Sherpa ONNX library {}: {error}",
-            sherpaPath.display()
-        ))
-    })?;
+/// Loads the exact application-packaged speech engine in dependency order.
+fn loadSherpaLibraries(engineDirectory: &str, optionsJson: &str) -> HostResult<(Library, Library)> {
+    let target = LocalPlatformTarget::current().map_err(HostError::new)?;
+    validateBundledSpeechEngine(engineDirectory, optionsJson, &target)?;
+    let onnxRuntimeLibrary = unsafe { Library::new("libonnxruntime.so") }
+        .map_err(|error| HostError::new(format!("failed to load packaged OHOS ONNX Runtime: {error}")))?;
+    let sherpaLibrary = unsafe { Library::new("libsherpa-onnx-c-api.so") }
+        .map_err(|error| HostError::new(format!("failed to load packaged OHOS Sherpa ONNX: {error}")))?;
     Ok((onnxRuntimeLibrary, sherpaLibrary))
+}
+
+/// Validates engine identity and retains the existing directory check for archived installs.
+fn validateBundledSpeechEngine(
+    engineDirectory: &str,
+    optionsJson: &str,
+    target: &LocalPlatformTarget,
+) -> HostResult<()> {
+    let runtime: ResolvedLocalModelRuntime = serde_json::from_str(optionsJson)
+        .map_err(|error| HostError::new(format!("OHOS speech engine metadata is invalid: {error}")))?;
+    let bundled = LocalEngineCatalog::sherpaOnnx();
+    let expected = bundled.artifactForTarget(target);
+    let mut actual = runtime.engine.artifact.clone();
+    let delivery = actual.delivery;
+    actual.delivery = LocalEngineDelivery::Embedded;
+    if target.platform != LocalPlatform::Ohos
+        || runtime.engine.manifest.id != bundled.id
+        || runtime.engine.manifest.version != bundled.version
+        || expected.is_none_or(|artifact| artifact.delivery != LocalEngineDelivery::Embedded || *artifact != actual)
+    {
+        return Err(HostError::new("OHOS packaged speech engine identity or target does not match"));
+    }
+    match delivery {
+        LocalEngineDelivery::Embedded => {
+            if engineDirectory != format!("embedded:{}@{}", bundled.id, bundled.version) {
+                return Err(HostError::new("OHOS packaged speech engine marker does not match"));
+            }
+        }
+        LocalEngineDelivery::DownloadArchive => {
+            requiredDirectory(engineDirectory)?;
+        }
+    }
+    Ok(())
 }
 
 /// Parses one exact local TTS model driver value.
@@ -772,21 +800,6 @@ fn requiredTtsDriver(driverJson: &str) -> HostResult<LocalModelDriver> {
 fn requiredStreamingTransducerDriver(driverJson: &str) -> HostResult<LocalModelDriver> {
     serde_json::from_str(driverJson)
         .map_err(|error| HostError::new(format!("OHOS local STT driver JSON is invalid: {error}")))
-}
-
-/// Validates the structured local inference options object.
-fn validateOptions(optionsJson: &str, capability: &str) -> HostResult<()> {
-    let value: serde_json::Value = serde_json::from_str(optionsJson).map_err(|error| {
-        HostError::new(format!(
-            "OHOS local {capability} options JSON is invalid: {error}"
-        ))
-    })?;
-    if !value.is_object() {
-        return Err(HostError::new(format!(
-            "OHOS local {capability} options must be a JSON object"
-        )));
-    }
-    Ok(())
 }
 
 /// Returns non-empty synthesis text.
@@ -947,4 +960,91 @@ fn cStringError(error: std::ffi::NulError) -> HostError {
 /// Converts one filesystem error into a host error.
 fn ioError(error: std::io::Error) -> HostError {
     HostError::new(format!("OHOS local inference filesystem error: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use operit_local_models::{
+        LocalEngineManifest::{LocalArchitecture, LocalEngineArchiveFormat, LocalEngineArtifact},
+        LocalModelCatalog::LocalModelCatalog,
+        LocalModelRegistry::{InstalledLocalEngine, InstalledLocalModel},
+    };
+
+    /// Constructs the exact installed engine metadata supplied by the existing registry.
+    fn runtime(delivery: LocalEngineDelivery) -> (LocalPlatformTarget, ResolvedLocalModelRuntime) {
+        let target = LocalPlatformTarget {
+            platform: LocalPlatform::Ohos,
+            architecture: LocalArchitecture::X86_64,
+        };
+        let manifest = LocalEngineCatalog::sherpaOnnx();
+        let artifact = match delivery {
+            LocalEngineDelivery::Embedded => manifest.artifactForTarget(&target).unwrap().clone(),
+            LocalEngineDelivery::DownloadArchive => LocalEngineArtifact {
+                target: target.clone(),
+                delivery,
+                url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.2/sherpa-onnx-v1.13.2-ohos-x86_64.tar.bz2".into(),
+                sha256: "08912ff3de6b6d37b6c82793c5bf69c09eaa1b8c78674ecfbb968debbfdb0353".into(),
+                byteSize: 6_293_399,
+                archiveFormat: LocalEngineArchiveFormat::TarBz2,
+                archiveRoot: "sherpa-onnx-v1.13.2-ohos-x86_64".into(),
+                sttExecutable: None,
+                ttsExecutable: None,
+                androidLibraryDir: None,
+                ohosLibraryDir: Some("lib".into()),
+                iosFrameworkDir: None,
+                webRuntimeDir: None,
+            },
+        };
+        let model = InstalledLocalModel {
+            manifest: LocalModelCatalog::sherpaOnnxVitsTts(),
+            storagePath: "runtime/models/test".into(),
+            installedAtMs: 11,
+            verifiedAtMs: Some(12),
+        };
+        let engine = InstalledLocalEngine {
+            manifest,
+            artifact,
+            storagePath: "runtime/engines/test".into(),
+            installedAtMs: 21,
+            verifiedAtMs: Some(22),
+        };
+        (target, ResolvedLocalModelRuntime {
+            model, engine, modelDirectory: String::new(), engineDirectory: String::new(),
+            engineRuntimeDirectory: String::new(),
+        })
+    }
+
+    /// Accepts both the existing archived registration and the bundled engine marker.
+    #[test]
+    fn bundledEngineAcceptsKnownLegacyAndEmbeddedRegistrations() {
+        let directory = tempfile::tempdir().unwrap();
+        let (target, legacy) = runtime(LocalEngineDelivery::DownloadArchive);
+        let original = legacy.clone();
+        let options = serde_json::to_string(&legacy).unwrap();
+        assert!(validateBundledSpeechEngine(directory.path().to_str().unwrap(), &options, &target).is_ok());
+        assert!(validateBundledSpeechEngine(directory.path().join("missing").to_str().unwrap(), &options, &target).is_err());
+        assert_eq!(legacy, original);
+        let (_, embedded) = runtime(LocalEngineDelivery::Embedded);
+        let options = serde_json::to_string(&embedded).unwrap();
+        assert!(validateBundledSpeechEngine("embedded:sherpa-onnx@1.13.2", &options, &target).is_ok());
+        assert!(validateBundledSpeechEngine("embedded:sherpa-onnx@other", &options, &target).is_err());
+    }
+
+    /// Rejects mismatched engine identity, artifacts and platform targets.
+    #[test]
+    fn bundledEngineRejectsOtherVersionsAndTargets() {
+        let (target, mut installed) = runtime(LocalEngineDelivery::Embedded);
+        installed.engine.manifest.version.push_str("-other");
+        let marker = "embedded:sherpa-onnx@1.13.2";
+        assert!(validateBundledSpeechEngine(marker, &serde_json::to_string(&installed).unwrap(), &target).is_err());
+        let (_, mut installed) = runtime(LocalEngineDelivery::Embedded);
+        installed.engine.artifact.sha256 = "0".repeat(64);
+        assert!(validateBundledSpeechEngine(marker, &serde_json::to_string(&installed).unwrap(), &target).is_err());
+        let (_, installed) = runtime(LocalEngineDelivery::Embedded);
+        let other = LocalPlatformTarget { platform: LocalPlatform::Ohos, architecture: LocalArchitecture::Aarch64 };
+        assert!(validateBundledSpeechEngine(marker, &serde_json::to_string(&installed).unwrap(), &other).is_err());
+        let other = LocalPlatformTarget { platform: LocalPlatform::Windows, architecture: LocalArchitecture::X86_64 };
+        assert!(validateBundledSpeechEngine(marker, &serde_json::to_string(&installed).unwrap(), &other).is_err());
+    }
 }

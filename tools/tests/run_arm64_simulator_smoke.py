@@ -29,9 +29,9 @@ def main():
     parser.add_argument('--library', type=Path, help='use an existing simulator static library instead of building')
     options = parser.parse_args()
     archive = options.archive.resolve(strict=True)
-    build = REPO / 'tools/runtime/ios/arm64/build/simulator-smoke'
+    build = REPO / 'tools/runtime/linux/arm64/build/simulator-smoke'
     if not options.skip_build and not options.library:
-        run(['bash', REPO / 'tools/runtime/ios/arm64/build.sh', 'ios-simulator'],
+        run(['bash', REPO / 'tools/runtime/linux/arm64/build.sh', 'ios-simulator'],
             env={**os.environ, 'OPERIT_ARM64_BUILD_DIR': str(build), 'OPERIT_ARM64_JOBS': '6'})
     library = options.library.resolve(strict=True) if options.library else build / 'liboperit_arm64.a'
     sdk = subprocess.check_output(['xcrun', '--sdk', 'iphonesimulator', '--show-sdk-path'], text=True).strip()
@@ -42,7 +42,7 @@ def main():
         runner = REPO / 'apps/flutter/app/ios/Runner'
         run(['xcrun', '--sdk', 'iphonesimulator', 'clang++', '-std=c++17', '-fobjc-arc', '-O2',
              '-arch', 'arm64', '-mios-simulator-version-min=16.4', '-isysroot', sdk,
-             '-I', REPO / 'hosts/ios/linux-runtime/include', '-I', runner,
+             '-I', REPO / 'hosts/common/operit-linux-runtime/backends/arm64/include', '-I', runner,
              REPO / 'tools/tests/fixtures/arm64_simulator_smoke.mm', runner / 'Arm64RootFilesystem.mm',
              library, '-lresolv', '-lz', '-framework', 'Foundation', '-o', executable])
         run(['codesign', '--force', '--sign', '-', executable])

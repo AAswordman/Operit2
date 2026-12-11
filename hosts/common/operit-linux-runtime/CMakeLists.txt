@@ -1,0 +1,12 @@
+cmake_minimum_required(VERSION 3.20)
+project(OperitLinuxRuntime LANGUAGES C CXX ASM)
+
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$" OR OHOS_ARCH STREQUAL "arm64-v8a")
+  add_subdirectory(backends/arm64)
+  add_library(operit_linux_runtime ALIAS operit_arm64)
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$" OR OHOS_ARCH STREQUAL "x86_64")
+  add_subdirectory(backends/ish)
+  add_library(operit_linux_runtime ALIAS operit_ish)
+else()
+  message(FATAL_ERROR "Unsupported Linux runtime host architecture: ${CMAKE_SYSTEM_PROCESSOR}")
+endif()

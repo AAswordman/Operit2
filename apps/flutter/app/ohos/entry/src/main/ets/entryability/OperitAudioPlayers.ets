@@ -201,10 +201,11 @@ export class OperitAudioPlayers {
       case 'setPlaybackRate': {
         const rate = call.argument('playbackRate') as number;
         const rates = new Map<number, media.PlaybackSpeed>([
+          [0.125, media.PlaybackSpeed.SPEED_FORWARD_0_125_X], [0.25, media.PlaybackSpeed.SPEED_FORWARD_0_25_X],
           [0.5, media.PlaybackSpeed.SPEED_FORWARD_0_50_X], [0.75, media.PlaybackSpeed.SPEED_FORWARD_0_75_X],
           [1, media.PlaybackSpeed.SPEED_FORWARD_1_00_X], [1.25, media.PlaybackSpeed.SPEED_FORWARD_1_25_X],
           [1.5, media.PlaybackSpeed.SPEED_FORWARD_1_50_X], [1.75, media.PlaybackSpeed.SPEED_FORWARD_1_75_X],
-          [2, media.PlaybackSpeed.SPEED_FORWARD_2_00_X]
+          [2, media.PlaybackSpeed.SPEED_FORWARD_2_00_X], [3, media.PlaybackSpeed.SPEED_FORWARD_3_00_X]
         ]);
         const speed = rates.get(rate);
         if (speed === undefined) throw new Error(`Unsupported audio playback rate: ${rate}`);

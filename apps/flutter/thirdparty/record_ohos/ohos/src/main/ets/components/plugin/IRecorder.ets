@@ -30,12 +30,12 @@ export interface IRecorder {
   /**
    * Pauses the recording if currently running.
    */
-  pause(): void;
+  pause(): Promise<void>;
 
   /**
    * Resumes the recording if currently paused.
    */
-  resume(): void;
+  resume(): Promise<void>;
 
   /**
    * Gets the state the of recording

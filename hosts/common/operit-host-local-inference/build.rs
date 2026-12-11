@@ -88,6 +88,8 @@ fn main() {
                     "CMAKE_TOOLCHAIN_FILE",
                     sdk.join("build/cmake/ohos.toolchain.cmake"),
                 )
+                // Use one explicit libc++ directory across OHOS SDK layouts.
+                .cxxflag("-nostdinc++")
                 .define(
                     "CMAKE_CXX_STANDARD_INCLUDE_DIRECTORIES",
                     sdk.join("llvm/include/c++/v1"),

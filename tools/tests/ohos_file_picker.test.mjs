@@ -25,8 +25,6 @@ function fixture() {
       async save(options) { calls.push(['save', options]); if (failure) throw failure; return saved; }
     },
   };
-  const util = stripTypeScriptTypes(read('FIleSelectorUtil.ets').replace(/^import .*;\s*/gm, '').replace('export function', 'function'));
-  const filePicker = new Function('picker', `${util}\nreturn filePicker;`)(picker);
   const channels = new Map();
   class Channel {
     constructor(_messenger, name) { channels.set(name, this); }
@@ -46,9 +44,34 @@ function fixture() {
     constructor(uri) {
       calls.push(['filename', uri]);
       if (uriFailure) throw uriFailure;
-      this.name = { 'file://docs/project.zip': 'project.zip', 'file://docs/provider/encoded%2Ftoken': '中文 文档.zip' }[uri];
+      this.uri = uri.startsWith('/') ? `file://app${uri.replaceAll(' ', '%20')}` : uri;
+      this.name = { 'file://docs/project.zip': 'project.zip', 'file://docs/provider/encoded%2Ftoken': '中文 文档.zip',
+        'file://docs/photo.JPG': 'photo.JPG', 'file://docs/clip.mp4': 'clip.mp4',
+        'file://docs/notes.txt': 'notes.txt' }[uri];
     }
+    toString() { return this.uri; }
   } };
+  const descriptors = {
+    'general.pdf': { mimeTypes: ['application/pdf'], filenameExtensions: ['.pdf'] },
+    'general.text': { mimeTypes: ['text/plain'], filenameExtensions: ['.txt', 'text'] },
+    'general.jpeg': { mimeTypes: ['image/jpeg'], filenameExtensions: ['.jpeg', '.jpg'] },
+    'general.png': { mimeTypes: ['image/png'], filenameExtensions: ['.png'] },
+    'general.mp4': { mimeTypes: ['video/mp4'], filenameExtensions: ['.mp4'] },
+    'general.mp3': { mimeTypes: ['audio/mpeg'], filenameExtensions: ['.mp3'] },
+    'flexible.unknown': { mimeTypes: ['application/unknown'], filenameExtensions: [] },
+  };
+  const uniformTypeDescriptor = {
+    UniformDataType: { PDF: 'general.pdf', TEXT: 'general.text', JPEG: 'general.jpeg',
+      PNG: 'general.png', MP4: 'general.mp4', MP3: 'general.mp3', UNKNOWN: 'general.unregistered' },
+    getUniformDataTypesByMIMEType(mime) {
+      return { 'application/pdf': ['general.pdf'], 'text/plain': ['general.text'],
+        'application/unknown': ['flexible.unknown'] }[mime] ?? [];
+    },
+    getTypeDescriptor(id) { return descriptors[id] ?? null; },
+  };
+  const util = stripTypeScriptTypes(read('FIleSelectorUtil.ets').replace(/^import .*;\s*/gm, '').replace(/^export (?=(?:async )?function)/gm, ''));
+  const { filePicker, pickerFileSuffixes } = new Function('picker', 'fileUri', 'uniformTypeDescriptor',
+    `${util}\nreturn { filePicker, pickerFileSuffixes };`)(picker, fileUri, uniformTypeDescriptor);
   /// Simulates the platform dialog opening and reports its exact native failure.
   function pickSandboxDirectory() {
     if (dialogFailure) throw dialogFailure;
@@ -56,15 +79,15 @@ function fixture() {
   }
   const text = read('FileSelectorApiImpl.ets');
   const impl = stripTypeScriptTypes(text.slice(text.indexOf('const TAG =')).replace('export class', 'class'), { mode: 'transform' });
-  const FileSelectorApiImpl = new Function('fs', 'fileUri', 'picker', 'filePicker', 'Log', 'FileResponse', 'FileSelectorApiCodec',
+  const FileSelectorApiImpl = new Function('fs', 'fileUri', 'picker', 'filePicker', 'pickerFileSuffixes', 'Log', 'FileResponse', 'FileSelectorApiCodec',
     'BasicMessageChannel', 'MethodChannel', 'pickSandboxDirectory', `${impl}\nreturn FileSelectorApiImpl;`)(
-    fs, fileUri, picker, filePicker, { d() {}, i() {}, e() {} }, FileResponse, { INSTANCE: {} }, Channel, Channel,
+    fs, fileUri, picker, filePicker, pickerFileSuffixes, { d() {}, i() {}, e() {} }, FileResponse, { INSTANCE: {} }, Channel, Channel,
     pickSandboxDirectory);
   const binding = { getAbility: () => ({ context: abilityContext }) };
   new FileSelectorApiImpl(binding).setup({}, binding);
-  const types = { extensions: ['zip', 'json'], getExtensions() { return this.extensions; } };
+  const types = { extensions: ['zip', 'json'], mimeTypes: [], getExtensions() { return this.extensions; } };
   return {
-    calls, types, abilityContext,
+    calls, types, abilityContext, pickerFileSuffixes,
     select(value) { selected = value; },
     save(value) { saved = value; },
     fail(value) { failure = value; },
@@ -83,7 +106,7 @@ test('single and multiple selection preserve cancellation and requested extensio
   assert.deepEqual(await f.request('openFile', [null, f.types]), [null]);
   assert.deepEqual(await f.request('openFiles', [null, f.types]), [[]]);
   assert.equal(f.calls[0][1], f.abilityContext);
-  assert.deepEqual(f.calls[1][1].fileSuffixFilters, ['.zip', '.json']);
+  assert.deepEqual(f.calls[1][1].fileSuffixFilters, ['.zip,.json']);
   assert.equal(f.calls[1][1].maxSelectNumber, 1);
   assert.equal('defaultFilePathUri' in f.calls[1][1], false);
   f.select(['file://docs/project.zip']);
@@ -168,4 +191,122 @@ test('save cancellation and selected destination retain optional parameters', as
   assert.deepEqual(options.fileSuffixChoices, ['.zip', '.json']);
   f.save(['file://docs/result.zip']);
   assert.deepEqual(await f.request('getSavePath', ['file://docs/', 'result.zip', f.types]), ['file://docs/result.zip']);
+});
+
+test('converts sandbox paths to initial-directory URIs for opening and saving', async () => {
+  const f = fixture();
+  const directory = '/data/storage/el2/base/files/My folder';
+  for (const method of ['openFile', 'openFiles', 'getSavePath']) {
+    const args = method === 'getSavePath' ? [directory, 'result.zip', f.types] : [directory, f.types];
+    await f.request(method, args);
+  }
+  const pickerOptions = f.calls.filter(call => call[0] === 'select' || call[0] === 'save');
+  assert.deepEqual(pickerOptions.map(call => call[1].defaultFilePathUri), [
+    'file://app/data/storage/el2/base/files/My%20folder',
+    'file://app/data/storage/el2/base/files/My%20folder',
+    'file://app/data/storage/el2/base/files/My%20folder',
+  ]);
+});
+
+test('maps registered MIME-only requests to the system picker suffix filters', async () => {
+  const f = fixture();
+  const types = { extensions: [], mimeTypes: ['APPLICATION/PDF', 'text/plain'] };
+  await f.request('openFile', [null, types]);
+  await f.request('openFiles', [null, types]);
+  await f.request('getSavePath', [null, 'result.pdf', types]);
+  const pickerOptions = f.calls.filter(call => call[0] === 'select' || call[0] === 'save');
+  assert.deepEqual(pickerOptions[0][1].fileSuffixFilters, ['.pdf,.txt,.text']);
+  assert.deepEqual(pickerOptions[1][1].fileSuffixFilters, ['.pdf,.txt,.text']);
+  assert.deepEqual(pickerOptions[2][1].fileSuffixChoices, ['.pdf', '.txt', '.text']);
+  f.select(['file://docs/project.zip']);
+  assert.equal((await f.request('openFile', [null, types]))[0].mimeType, '*/*');
+});
+
+test('combines explicit extensions and MIME suffixes for opening and saving', async () => {
+  const f = fixture();
+  const types = { extensions: ['opsnapshot', '.pdf'], mimeTypes: ['application/pdf', 'text/plain'] };
+  await f.request('openFile', [null, types]);
+  await f.request('openFiles', [null, types]);
+  await f.request('getSavePath', [null, 'result.pdf', types]);
+  const options = f.calls.filter(call => call[0] === 'select' || call[0] === 'save');
+  assert.deepEqual(options[0][1].fileSuffixFilters, ['.opsnapshot,.pdf,.txt,.text']);
+  assert.deepEqual(options[1][1].fileSuffixFilters, ['.opsnapshot,.pdf,.txt,.text']);
+  assert.deepEqual(options[2][1].fileSuffixChoices, ['.opsnapshot', '.pdf', '.txt', '.text']);
+});
+
+test('rejects unsupported MIME-only filters and preserves explicit unrestricted requests', async () => {
+  for (const mime of ['chemical/*', 'application/unknown', 'application/not-registered']) {
+    const f = fixture();
+    const types = { extensions: [], mimeTypes: [mime] };
+    for (const method of ['openFile', 'openFiles', 'getSavePath']) {
+      const args = method === 'getSavePath' ? [null, null, types] : [null, types];
+      const result = await f.request(method, args);
+      assert.match(result[1], /cannot filter/);
+    }
+    assert.equal(f.calls.some(call => call[0] === 'select' || call[0] === 'save'), false);
+  }
+  const f = fixture();
+  const types = { extensions: ['zip'], mimeTypes: ['image/*', '*/*'] };
+  await f.request('openFile', [null, types]);
+  assert.equal('fileSuffixFilters' in f.calls.find(call => call[0] === 'select')[1], false);
+});
+
+test('reports unsupported MIME even when explicit extensions are provided', async () => {
+  for (const mime of ['chemical/*', 'application/not-registered']) {
+    const f = fixture();
+    const result = await f.request('openFile', [null, { extensions: ['txt'], mimeTypes: [mime] }]);
+    assert.match(result[1], /cannot filter/);
+    assert.equal(f.calls.some(call => call[0] === 'select'), false);
+  }
+});
+
+test('expands system MIME wildcards for actual photo, video, audio and mixed calls', async () => {
+  const cases = [
+    [{ extensions: ['jpg', 'jpeg', 'png', 'webp', 'bmp', 'gif', 'heic', 'heif'], mimeTypes: ['image/*'] },
+      '.jpg,.jpeg,.png,.webp,.bmp,.gif,.heic,.heif'],
+    [{ extensions: ['mp4', 'mov', 'm4v', 'avi', 'mkv', 'webm', '3gp'], mimeTypes: ['video/*'] },
+      '.mp4,.mov,.m4v,.avi,.mkv,.webm,.3gp'],
+    [{ extensions: ['mp3', 'wav', 'ogg', 'opus', 'flac', 'aac', 'm4a', 'aiff'], mimeTypes: ['audio/*'] },
+      '.mp3,.wav,.ogg,.opus,.flac,.aac,.m4a,.aiff'],
+    [{ extensions: ['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif', 'bmp', 'tif', 'tiff',
+      'mp4', 'mov', 'm4v', 'avi', 'mkv', 'webm', '3gp'], mimeTypes: ['image/*', 'video/*'] },
+      '.jpg,.jpeg,.png,.gif,.webp,.heic,.heif,.bmp,.tif,.tiff,.mp4,.mov,.m4v,.avi,.mkv,.webm,.3gp'],
+    [{ extensions: [], mimeTypes: ['IMAGE/*'] }, '.jpeg,.jpg,.png'],
+  ];
+  for (const [types, expected] of cases) {
+    const f = fixture();
+    assert.deepEqual(f.pickerFileSuffixes(types), expected.split(','));
+    for (const method of ['openFile', 'openFiles']) {
+      const result = await f.request(method, [null, types]);
+      assert.equal(result.length, 1);
+      assert.equal('fileSuffixFilters' in f.calls.filter(call => call[0] === 'select').at(-1)[1], false);
+    }
+    await f.request('getSavePath', [null, 'result', types]);
+    assert.deepEqual(f.calls.filter(call => call[0] === 'save').at(-1)[1].fileSuffixChoices, expected.split(','));
+  }
+});
+
+test('validates every wildcard selection by URI filename while preserving cancellation', async () => {
+  const f = fixture();
+  const types = { extensions: ['jpg', 'mp4'], mimeTypes: ['image/*', 'video/*'] };
+  assert.deepEqual(await f.request('openFiles', [null, types]), [[]]);
+  f.select(['file://docs/photo.JPG', 'file://docs/clip.mp4']);
+  const [accepted] = await f.request('openFiles', [null, types]);
+  assert.deepEqual(accepted.map(file => file.name), ['photo.JPG', 'clip.mp4']);
+  f.select(['file://docs/photo.JPG', 'file://docs/notes.txt']);
+  const rejected = await f.request('openFiles', [null, types]);
+  assert.match(rejected[1], /does not match the requested file types/);
+  const single = await f.request('openFile', [null, types]);
+  assert.match(single[1], /does not match the requested file types/);
+});
+
+test('rejects more than 100 exact suffixes instead of silently truncating', async () => {
+  const f = fixture();
+  const types = { extensions: Array.from({ length: 101 }, (_, i) => `ext${i}`), mimeTypes: [] };
+  const result = await f.request('openFile', [null, types]);
+  assert.match(result[1], /at most 100/);
+  assert.equal(f.calls.some(call => call[0] === 'select'), false);
+  const save = await f.request('getSavePath', [null, 'result', types]);
+  assert.match(save[1], /at most 100/);
+  assert.equal(f.calls.some(call => call[0] === 'save'), false);
 });

@@ -25,6 +25,9 @@ impl operit_host_api::TerminalHost for RuntimeSessionPublishingTerminalHost {
     /// Publishes fresh interactive and command processes without shell bootstrap commands.
     fn openTerminalSession(&self, request: &operit_host_api::TerminalSessionRequest) -> HostResult<operit_host_api::TerminalSessionInfo> {
         let session = self.inner.openTerminalSession(request)?;
+        if let Some(command) = &request.command {
+            super::RuntimeTerminalService::register_terminal_command_output(&session.sessionId, command);
+        }
         self.publish_sessions()?;
         Ok(session)
     }
@@ -172,8 +175,11 @@ impl operit_host_api::TerminalHost for RuntimeSessionPublishingTerminalHost {
         })
     }
 
+    /// Publishes the process observer's bytes to workspace viewers before returning them unchanged.
     fn readPtySession(&self, sessionId: &str) -> operit_host_api::HostResult<Vec<u8>> {
-        self.inner.readPtySession(sessionId)
+        let bytes = self.inner.readPtySession(sessionId)?;
+        super::RuntimeTerminalService::publish_terminal_command_output(sessionId, &bytes);
+        Ok(bytes)
     }
 
     /// Writes bytes to a PTY session on the wrapped host.
@@ -203,6 +209,7 @@ impl operit_host_api::TerminalHost for RuntimeSessionPublishingTerminalHost {
     /// Closes a PTY session and publishes the updated session list.
     fn closePtySession(&self, sessionId: &str) -> operit_host_api::HostResult<()> {
         self.inner.closePtySession(sessionId)?;
+        super::RuntimeTerminalService::close_terminal_pty_output_stream(sessionId);
         self.publish_sessions()
     }
 
@@ -346,6 +353,7 @@ impl operit_host_api::TerminalHost for RuntimeSessionPublishingTerminalHost {
         sessionId: &str,
     ) -> operit_host_api::HostResult<operit_host_api::TerminalCloseOutput> {
         let output = self.inner.closeSession(sessionId)?;
+        if output.success { super::RuntimeTerminalService::close_terminal_pty_output_stream(sessionId); }
         self.publish_sessions()?;
         Ok(output)
     }
@@ -357,6 +365,7 @@ impl operit_host_api::TerminalHost for RuntimeSessionPublishingTerminalHost {
         sessionName: &str,
     ) -> operit_host_api::HostResult<operit_host_api::TerminalCloseOutput> {
         let output = self.inner.closeSessionIfIdle(sessionId, sessionName)?;
+        if output.success { super::RuntimeTerminalService::close_terminal_pty_output_stream(sessionId); }
         self.publish_sessions()?;
         Ok(output)
     }

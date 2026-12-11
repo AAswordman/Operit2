@@ -26,30 +26,6 @@ abstract class WorkspacePtyProcess {
   void kill();
 }
 
-/// Starts a new workspace PTY session and attaches to its output stream.
-Future<WorkspacePtyProcess> startWorkspacePty({
-  required String sessionName,
-  required String terminal,
-  required String terminalType,
-  required String workingDirectory,
-  required int rows,
-  required int columns,
-}) async {
-  final terminalService = const GeneratedCoreProxyClients(
-    ProxyCoreRuntimeBridge(),
-  ).servicesRuntimeTerminalService;
-  final sessionId = await terminalService.startTerminalPty(
-    targetNodeId: null,
-    sessionName: sessionName,
-    terminal: terminal,
-    terminalType: terminalType,
-    workingDir: workingDirectory,
-    rows: rows,
-    cols: columns,
-  );
-  return _BridgeWorkspacePtyProcess(terminalService, sessionId);
-}
-
 /// Attaches to an existing workspace PTY session.
 WorkspacePtyProcess attachWorkspacePty(
   String sessionId, {
@@ -72,11 +48,15 @@ class _BridgeWorkspacePtyProcess implements WorkspacePtyProcess {
     this._terminal,
     this._sessionId, {
     this.targetNodeId,
-  }) {
+  });
+
+  /// Starts replay only when the terminal view is ready to receive every byte.
+  void _listen() {
+    if (_closed) return;
     _outputSubscription = _terminal
         .terminalPtyOutput(targetNodeId: targetNodeId, sessionId: _sessionId)
         .listen(
-          _handleEvent,
+          _output.add,
           onError: _handleOutputError,
           onDone: _handleOutputDone,
         );
@@ -85,13 +65,11 @@ class _BridgeWorkspacePtyProcess implements WorkspacePtyProcess {
   final GeneratedServicesRuntimeTerminalServiceCoreProxy _terminal;
   final String _sessionId;
   final String? targetNodeId;
-  final _output = StreamController<Uint8List>.broadcast();
+  late final _output = StreamController<Uint8List>(onListen: _listen);
   final _exitCode = Completer<int>();
   StreamSubscription<Uint8List>? _outputSubscription;
   Timer? _resizeTimer;
   bool _closed = false;
-  int? _pendingRows;
-  int? _pendingColumns;
 
   /// Returns the runtime session identifier.
   @override
@@ -131,33 +109,21 @@ class _BridgeWorkspacePtyProcess implements WorkspacePtyProcess {
     if (_closed) {
       return;
     }
-    _pendingRows = rows;
-    _pendingColumns = columns;
     _resizeTimer?.cancel();
-    _resizeTimer = Timer(const Duration(milliseconds: 80), _flushResize);
-  }
-
-  /// Flushes the latest terminal size after resize events settle briefly.
-  void _flushResize() {
-    if (_closed) {
-      return;
-    }
-    final rows = _pendingRows;
-    final columns = _pendingColumns;
-    if (rows == null || columns == null) {
-      return;
-    }
-    unawaited(
-      _terminal
-          .resizeTerminalPty(
-            targetNodeId: targetNodeId,
-            sessionId: _sessionId,
-            rows: rows,
-            cols: columns,
-          )
-          .catchError((Object error, StackTrace stackTrace) {
-            _handleOutputError(error, stackTrace);
-          }),
+    _resizeTimer = Timer(
+      const Duration(milliseconds: 80),
+      () => unawaited(
+        _terminal
+            .resizeTerminalPty(
+              targetNodeId: targetNodeId,
+              sessionId: _sessionId,
+              rows: rows,
+              cols: columns,
+            )
+            .catchError((Object error, StackTrace stackTrace) {
+              _handleOutputError(error, stackTrace);
+            }),
+      ),
     );
   }
 
@@ -174,14 +140,6 @@ class _BridgeWorkspacePtyProcess implements WorkspacePtyProcess {
     if (!_exitCode.isCompleted) {
       _exitCode.complete(-1);
     }
-  }
-
-  /// Handles one generated terminal output value.
-  void _handleEvent(Uint8List value) {
-    if (_closed || _output.isClosed) {
-      return;
-    }
-    _output.add(value);
   }
 
   /// Converts stream errors into terminal process completion.

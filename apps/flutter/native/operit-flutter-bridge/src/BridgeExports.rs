@@ -118,6 +118,7 @@ pub unsafe extern "C" fn operit_flutter_bridge_create_ohos_with_bundle(
     system_language_code: *const c_char,
     device_model: *const c_char,
     bundle_name: *const c_char,
+    files_dir: *const c_char,
     resource_manager: *mut std::ffi::c_void,
 ) -> *mut OperitFlutterBridge {
     let resources = match operit_host_ohos_native::OhosBundledResourceHost::new(resource_manager) {
@@ -193,12 +194,24 @@ pub unsafe extern "C" fn operit_flutter_bridge_create_ohos_with_bundle(
             return std::ptr::null_mut();
         }
     };
+    if files_dir.is_null() {
+        set_last_create_error("OpenHarmony files directory pointer is null".to_string());
+        return std::ptr::null_mut();
+    }
+    let files_dir = match CStr::from_ptr(files_dir).to_str() {
+        Ok(value) if !value.is_empty() => PathBuf::from(value),
+        _ => {
+            set_last_create_error("OpenHarmony files directory is empty or invalid UTF-8".to_string());
+            return std::ptr::null_mut();
+        }
+    };
     match OperitFlutterBridge::new_with_storage_roots(
         runtime_root,
         workspace_root,
         system_language_code,
         device_model,
         bundle_name,
+        files_dir,
     ) {
         Ok(bridge) => Arc::into_raw(Arc::new(bridge)) as *mut OperitFlutterBridge,
         Err(error) => {

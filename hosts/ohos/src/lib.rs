@@ -17,6 +17,8 @@ mod http;
 mod local_inference;
 mod managed_runtime;
 mod storage;
+#[cfg(any(target_env = "ohos", test))]
+mod secrets;
 mod system_operation;
 mod terminal;
 mod tts_playback;
@@ -31,6 +33,8 @@ pub use operit_host_ohos_javascript::createJavaScriptRuntimeHost;
 pub use operit_host_native_scheduler::NativeHostRuntimeEventSchedulerHost as OhosHostRuntimeEventSchedulerHost;
 pub use operit_host_native_common::NativeHostRuntimeTaskSchedulerHost as OhosHostRuntimeTaskSchedulerHost;
 pub use storage::OhosRuntimeStorageHost;
+#[cfg(any(target_env = "ohos", test))]
+pub use secrets::OhosSecretStore;
 pub use system_operation::{
     OhosLanguageReader, OhosNotificationSender, OhosScreenshotCapturer, OhosSystemController, OhosSystemOperationHost,
     OhosTextRecognizer,

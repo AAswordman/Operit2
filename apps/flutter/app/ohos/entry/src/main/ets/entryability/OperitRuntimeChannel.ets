@@ -23,6 +23,7 @@ import media from '@ohos.multimedia.media';
 import notificationManager from '@ohos.notificationManager';
 import pasteboard from '@ohos.pasteboard';
 import connection from '@ohos.net.connection';
+import { BusinessError } from '@kit.BasicServicesKit';
 import promptAction from '@ohos.promptAction';
 import util from '@ohos.util';
 import window from '@ohos.window';
@@ -32,11 +33,16 @@ import MethodChannel, {
 } from '@ohos/flutter_ohos/src/main/ets/plugin/common/MethodChannel';
 import runtimeNative from 'liboperit_runtime_ohos.so';
 import resourceManager from '@ohos.resourceManager';
+import { requestClipboardPaste } from './OperitClipboardPasteDialog';
 
 const CHANNEL = 'operit/runtime';
 const OHOS_VROOT_RAWFILE_DIRECTORY = 'ohos-vroot';
 const OHOS_VROOT_ROOTFS_ARCHIVE = 'alpine-minirootfs-3.23.6-aarch64.tar.gz';
 const OHOS_VROOT_ROOTFS_SHA256 = 'alpine-minirootfs-3.23.6-aarch64.tar.gz.sha256';
+const CLIPBOARD_IMAGE_MIME_TYPES: Array<string> = [
+  'image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif', 'image/bmp',
+  'image/heic', 'image/heif', 'image/tiff', 'image/svg+xml', 'image/x-icon'
+];
 
 interface RescueLaunchMode {
   rescue: boolean;
@@ -201,6 +207,28 @@ interface StoragePaths {
   workspaceRoot: string;
 }
 
+interface RuntimeBootstrapIdentity {
+  id: string;
+  name: string;
+  createdAt: number;
+}
+
+interface RuntimeBootstrapConfig {
+  confirmed: boolean;
+  runtimeRoot: string;
+  workspaceRoot: string;
+  identities: Array<RuntimeBootstrapIdentity>;
+  activeIdentityId: string;
+  updatedAt: number;
+  chatBackupDirectory?: string | null;
+  startupThemeMode?: string | null;
+}
+
+interface RuntimeBootstrapResponse {
+  ok: boolean;
+  value?: string | null;
+}
+
 interface OnboardingRequirementStatus {
   id: string;
   status: string;
@@ -261,7 +289,7 @@ interface RuntimeNativeModule {
   renderPdf(handle: bigint, request: string): Promise<string>;
   /** Creates Core on a worker using owner-supplied startup identity. */
   create(runtimeRoot: string, workspaceRoot: string, systemLanguageCode: string, deviceModel: string,
-    bundleName: string, resources: resourceManager.ResourceManager): Promise<bigint>;
+    bundleName: string, filesDir: string, resources: resourceManager.ResourceManager): Promise<bigint>;
   /** Reads the client bootstrap record before the native Runtime is created. */
   runtimeBootstrapRead(defaultRuntimeRoot: string): string;
   /** Writes the client bootstrap record before the native Runtime is created. */
@@ -285,9 +313,15 @@ export class OperitRuntimeChannel {
   private static pendingNotificationActivations: Array<JsonPayload> = [];
   private static notificationActivationReceiverReady: boolean = false;
   private channel: MethodChannel;
+  private clipboardRead: Promise<Array<ClipboardImagePayload>> | null = null;
+  private cancelClipboardPaste: (() => void) | null = null;
   private context: common.UIAbilityContext;
   private runtimeHandle: bigint = BigInt(0);
   private runtimeCreation: Promise<bigint> | null = null;
+  private persistedRuntimeRoots: StoragePaths | null = null;
+  private waitingRuntime: Promise<bigint> | null = null;
+  private resolveRootsWaiter: (() => void) | null = null;
+  private rejectRootsWaiter: ((error: Error) => void) | null = null;
   private destroyed: boolean = false;
   private runtimeRoot: string = '';
   private workspaceRoot: string = '';
@@ -386,6 +420,7 @@ export class OperitRuntimeChannel {
 
   /// Updates the active WindowStage used by window-bound owner operations.
   setWindowStage(windowStage: window.WindowStage | null): void {
+    if (this.windowStage !== windowStage) this.cancelClipboardPaste?.();
     this.windowStage = windowStage;
   }
 
@@ -419,15 +454,19 @@ export class OperitRuntimeChannel {
           }
           return;
         }
-        case 'runtimeBootstrapRead':
-          result.success(nativeBridge.runtimeBootstrapRead(this.defaultStoragePaths().runtimeRoot));
+        case 'runtimeBootstrapRead': {
+          const response = nativeBridge.runtimeBootstrapRead(this.defaultStoragePaths().runtimeRoot);
+          this.recordPersistedRuntimeRoots(response);
+          result.success(response);
           return;
-        case 'runtimeBootstrapWrite':
-          result.success(nativeBridge.runtimeBootstrapWrite(
-            this.defaultStoragePaths().runtimeRoot,
-            this.requiredStringArg(call, 'runtimeBootstrapWrite')
-          ));
+        }
+        case 'runtimeBootstrapWrite': {
+          const content = this.requiredStringArg(call, 'runtimeBootstrapWrite');
+          const response = nativeBridge.runtimeBootstrapWrite(this.defaultStoragePaths().runtimeRoot, content);
+          this.recordPersistedRuntimeRoots(response, content);
+          result.success(response);
           return;
+        }
         case 'localRuntimeStoragePaths':
           result.success(this.storagePaths(call));
           return;
@@ -449,7 +488,7 @@ export class OperitRuntimeChannel {
               result.success(null);
             })
             .catch((error: Object): void => {
-              result.error('APPLICATION_TERMINATION_ERROR', `${error}`, null);
+              result.error('APPLICATION_RESTART_ERROR', `${error}`, null);
             });
           return;
         case 'connectCoreFfi':
@@ -586,6 +625,10 @@ export class OperitRuntimeChannel {
   /// Releases the native runtime bridge handle.
   destroy(): void {
     this.destroyed = true;
+    this.rejectRootsWaiter?.(new Error('Runtime channel has been destroyed'));
+    this.resolveRootsWaiter = null;
+    this.rejectRootsWaiter = null;
+    this.cancelClipboardPaste?.();
     this.releaseHostEventMonitoring();
     if (this.runtimeHandle !== BigInt(0)) {
       nativeBridge.destroy(this.runtimeHandle);
@@ -593,10 +636,12 @@ export class OperitRuntimeChannel {
     }
   }
 
-  /// Releases runtime resources and terminates the OpenHarmony ability.
+  /// Restarts the process with the current UI ability while preserving failure handling.
   private async restartApplication(): Promise<void> {
-    this.destroy();
-    await this.context.terminateSelf();
+    this.context.getApplicationContext().restartApp({
+      bundleName: this.context.abilityInfo.bundleName,
+      abilityName: this.context.abilityInfo.name
+    });
   }
 
   /// Returns default OpenHarmony runtime storage paths.
@@ -625,6 +670,66 @@ export class OperitRuntimeChannel {
     this.assertNativeStorageRoots(roots);
     this.runtimeRoot = roots.runtimeRoot;
     this.workspaceRoot = roots.workspaceRoot;
+    this.releaseWaitingRuntime();
+  }
+
+  /// Remembers only a successfully persisted, valid identity-specific configuration.
+  private recordPersistedRuntimeRoots(response: string, content?: string): void {
+    try {
+      const result = JSON.parse(response) as RuntimeBootstrapResponse;
+      if (result.ok !== true) return;
+      const value = content === undefined ? result.value : content;
+      this.persistedRuntimeRoots = value === null || value === undefined ? null : this.persistedRoots(value);
+    } catch (_) {
+      this.persistedRuntimeRoots = null;
+    }
+    this.releaseWaitingRuntime();
+  }
+
+  /// Resolves the same identity paths that the Flutter bootstrap passes to the Host.
+  private persistedRoots(content: string): StoragePaths | null {
+    const config = JSON.parse(content) as RuntimeBootstrapConfig;
+    if (config.confirmed !== true || typeof config.runtimeRoot !== 'string' ||
+      typeof config.workspaceRoot !== 'string' || typeof config.activeIdentityId !== 'string' ||
+      !Array.isArray(config.identities) || !Number.isInteger(config.updatedAt)) return null;
+    if (config.chatBackupDirectory !== undefined && config.chatBackupDirectory !== null &&
+      typeof config.chatBackupDirectory !== 'string') return null;
+    if (config.startupThemeMode !== undefined && config.startupThemeMode !== null &&
+      config.startupThemeMode !== 'system' && config.startupThemeMode !== 'light' &&
+      config.startupThemeMode !== 'dark') return null;
+    const runtimeRoot = config.runtimeRoot;
+    const workspaceRoot = config.workspaceRoot;
+    const identity = config.activeIdentityId;
+    if (runtimeRoot.trim().length === 0 || workspaceRoot.trim().length === 0 ||
+      !/^identity-[a-z0-9-]+$/.test(identity)) return null;
+    const ids = new Set<string>();
+    for (const item of config.identities) {
+      if (item === null || typeof item.id !== 'string' || !/^identity-[a-z0-9-]+$/.test(item.id) ||
+        typeof item.name !== 'string' || item.name.trim().length > 80 ||
+        !Number.isInteger(item.createdAt) || item.createdAt <= 0 || ids.has(item.id)) return null;
+      ids.add(item.id);
+    }
+    if (!ids.has(identity)) return null;
+    const suffix = `identities/${identity}`;
+    const resolvedRuntime = `${runtimeRoot}${runtimeRoot.endsWith('/') ? '' : '/'}${suffix}`.trim();
+    const resolvedWorkspace = `${workspaceRoot}${workspaceRoot.endsWith('/') ? '' : '/'}${suffix}`.trim();
+    if (!resolvedRuntime.startsWith('/') || !resolvedWorkspace.startsWith('/')) return null;
+    return { runtimeRoot: resolvedRuntime, workspaceRoot: resolvedWorkspace };
+  }
+
+  /// Checks whether the selected roots match the successfully stored identity.
+  private storageRootsReady(): boolean {
+    const roots = this.persistedRuntimeRoots;
+    return roots !== null && roots.runtimeRoot === this.runtimeRoot && roots.workspaceRoot === this.workspaceRoot;
+  }
+
+  /// Wakes pending runtime calls after the selected roots match the persisted identity.
+  private releaseWaitingRuntime(): void {
+    if (!this.destroyed && this.storageRootsReady()) {
+      this.resolveRootsWaiter?.();
+      this.resolveRootsWaiter = null;
+      this.rejectRootsWaiter = null;
+    }
   }
 
   /// Keeps all channels in this process on the roots used for native creation.
@@ -645,6 +750,22 @@ export class OperitRuntimeChannel {
   private ensureRuntimeHandle(): Promise<bigint> {
     if (this.destroyed) {
       return Promise.reject(new Error('Runtime channel has been destroyed'));
+    }
+    if (this.runtimeCreation !== null) return this.runtimeCreation;
+    if (!this.storageRootsReady()) {
+      if (this.waitingRuntime === null) {
+        this.waitingRuntime = new Promise<void>((resolve, reject): void => {
+          this.resolveRootsWaiter = resolve;
+          this.rejectRootsWaiter = reject;
+        }).then((): Promise<bigint> => {
+          this.waitingRuntime = null;
+          return this.ensureRuntimeHandle();
+        }, (error: Error): bigint => {
+          this.waitingRuntime = null;
+          throw error;
+        });
+      }
+      return this.waitingRuntime;
     }
     if (this.runtimeCreation === null) {
       this.runtimeCreation = this.createRuntimeHandle().catch((error: Error): bigint => {
@@ -674,6 +795,7 @@ export class OperitRuntimeChannel {
         i18n.System.getSystemLocale(),
         deviceInfo.productModel,
         this.context.abilityInfo.bundleName,
+        this.context.filesDir,
         this.context.resourceManager
       );
       if (this.destroyed) {
@@ -685,7 +807,8 @@ export class OperitRuntimeChannel {
       return handle;
     } catch (error) {
       this.releaseHostEventMonitoring();
-      throw error;
+      if (error instanceof Error) throw error;
+      throw new Error(`${error}`);
     }
   }
 
@@ -799,7 +922,8 @@ export class OperitRuntimeChannel {
       this.bluetoothMonitoringInstalled = true;
     } catch (error) {
       this.releaseBluetoothMonitoring();
-      throw error;
+      if (error instanceof Error) throw error;
+      throw new Error(`${error}`);
     }
   }
 
@@ -1207,46 +1331,71 @@ export class OperitRuntimeChannel {
     };
   }
 
-  /// Reads PixelMap records from the OpenHarmony pasteboard as PNG payloads.
+  /// Shares one complete image read and encoding across concurrent paste requests.
   private async readClipboardImages(): Promise<Array<ClipboardImagePayload>> {
+    if (this.clipboardRead === null) this.clipboardRead = this.loadClipboardImages();
+    const request = this.clipboardRead;
+    try { return await request; }
+    finally { if (this.clipboardRead === request) this.clipboardRead = null; }
+  }
+
+  /// Reads encoded images and PixelMaps from the pasteboard.
+  private async loadClipboardImages(): Promise<Array<ClipboardImagePayload>> {
     const images = new Array<ClipboardImagePayload>();
     const clipboard = pasteboard.getSystemPasteboard();
-    if (!clipboard.hasDataType(pasteboard.MIMETYPE_PIXELMAP)) return images;
-    const permissions: Array<Permissions> = ['ohos.permission.READ_PASTEBOARD'];
-    if (!this.hasAllPermissions(permissions)) {
-      const status = await abilityAccessCtrl.createAtManager().requestPermissionsFromUser(this.context, permissions);
-      if (status.authResults[0] !== abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED) {
-        throw new Error('Pasteboard access was not authorized');
-      }
+    const formats = [...CLIPBOARD_IMAGE_MIME_TYPES, pasteboard.MIMETYPE_PIXELMAP];
+    const availableTypes = await clipboard.getMimeTypes();
+    if (!formats.some((type: string): boolean => availableTypes.includes(type))) return images;
+    const stage = this.windowStage;
+    if (this.destroyed || stage === null) throw new Error('Clipboard image paste window is unavailable');
+    let cancel: (() => void) | null = null;
+    try {
+      const mainWindow = await new Promise<window.Window>((resolve, reject): void => {
+        cancel = (): void => reject(new Error('Clipboard image paste was cancelled'));
+        this.cancelClipboardPaste = cancel;
+        stage.getMainWindow().then(resolve, reject);
+      });
+      if (this.destroyed || this.windowStage !== stage) throw new Error('Clipboard image paste window was destroyed');
+      await new Promise<void>((resolve, reject): void => {
+        cancel = requestClipboardPaste(mainWindow.getUIContext(), resolve, reject);
+        this.cancelClipboardPaste = cancel;
+      });
+    } finally {
+      if (this.cancelClipboardPaste === cancel) this.cancelClipboardPaste = null;
     }
+    if (this.destroyed || this.windowStage !== stage) throw new Error('Clipboard image paste window was destroyed');
     const data = await clipboard.getData();
     const recordCount = data.getRecordCount();
     for (let index = 0; index < recordCount; index += 1) {
+      if (this.destroyed || this.windowStage !== stage) throw new Error('Clipboard image paste window was destroyed');
       const record = data.getRecord(index);
-      if (record.getValidTypes([pasteboard.MIMETYPE_PIXELMAP]).length === 0) {
-        continue;
+      const available = record.getValidTypes(formats);
+      const format = formats.find((type: string): boolean => available.includes(type));
+      if (format === undefined) continue;
+      const value = await record.getData(format);
+      if (format === pasteboard.MIMETYPE_PIXELMAP) {
+        images.push({ mimeType: 'image/png', bytes: await this.packPasteboardPixelMap(value as image.PixelMap) });
+      } else {
+        if (!(value instanceof ArrayBuffer)) throw new Error(`Invalid ${format} pasteboard record`);
+        images.push({ mimeType: format, bytes: value });
       }
-      images.push({
-        mimeType: 'image/png',
-        bytes: await this.packPasteboardPixelMap(await record.getData(pasteboard.MIMETYPE_PIXELMAP) as image.PixelMap)
-      });
     }
+    if (this.destroyed || this.windowStage !== stage) throw new Error('Clipboard image paste window was destroyed');
     return images;
   }
 
   /// Packs one OpenHarmony pasteboard PixelMap record into PNG bytes.
   private async packPasteboardPixelMap(pixelMap: image.PixelMap): Promise<ArrayBuffer> {
-    const packer = image.createImagePacker();
     try {
-      return await packer.packing(pixelMap, {
-        format: 'image/png',
-        quality: 100,
-        bufferSize: 20 * 1024 * 1024
-      });
-    } finally {
-      await packer.release();
-      await pixelMap.release();
-    }
+      const packer = image.createImagePacker();
+      try {
+        return await packer.packing(pixelMap, {
+          format: 'image/png',
+          quality: 100,
+          bufferSize: 20 * 1024 * 1024
+        });
+      } finally { await packer.release(); }
+    } finally { await pixelMap.release(); }
   }
 
   /// Captures the active OpenHarmony window into a PNG file.

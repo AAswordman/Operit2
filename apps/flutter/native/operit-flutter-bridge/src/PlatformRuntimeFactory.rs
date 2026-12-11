@@ -34,6 +34,7 @@ pub(crate) enum StartupMetadata {
         model: String,
         systemLanguageCode: String,
         bundleName: String,
+        filesDir: PathBuf,
     },
 }
 

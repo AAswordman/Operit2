@@ -1,0 +1,16 @@
+# Pinned dependencies installed by tools/runtime/linux/prepare_sources.py.
+/backends/ish/upstream/
+/third_party/sqlite/
+
+# Local builds, unpacked guests and generated reports.
+/build*/
+/rootfs/
+/reports/
+/CMakeFiles/
+/CMakeCache.txt
+/cmake_install.cmake
+/compile_commands.json
+/Testing/
+*.a
+*.so
+*.dylib

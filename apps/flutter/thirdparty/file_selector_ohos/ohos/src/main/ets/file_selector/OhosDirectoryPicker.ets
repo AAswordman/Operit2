@@ -59,7 +59,7 @@ export function pickSandboxDirectory(context: common.UIAbilityContext, initialDi
     });
   } catch (error) {
     content.dispose();
-    throw error;
+    throw error as Error;
   }
   return (): void => finish(null);
 }

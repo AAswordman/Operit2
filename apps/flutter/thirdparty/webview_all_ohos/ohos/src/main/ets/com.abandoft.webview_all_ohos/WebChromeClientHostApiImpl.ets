@@ -26,6 +26,7 @@ export interface WebChromeClient {
     webView: WebViewPlatformView,
     isDialog: boolean,
     isUserGesture: boolean,
+    targetUrl: string,
     handler: ControllerHandler
   ): void;
   onJsAlert(webView: WebViewPlatformView, url: string, message: string, result: JsResult): boolean;
@@ -93,16 +94,21 @@ export class WebChromeClientHostApiImpl {
 struct PopupWebView {
   controller?: CustomDialogController;
   webViewController: web_webview.WebviewController = new web_webview.WebviewController();
+  @State currentUrl: string = '';
 
   build() {
-    Web({ src: '', controller: this.webViewController })
-      .javaScriptAccess(true)
-      .multiWindowAccess(false)
-      .onWindowExit(() => {
-        if (this.controller) {
-          this.controller.close();
-        }
-      })
+    Column() {
+      Text(this.currentUrl).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+      Web({ src: '', controller: this.webViewController })
+        .javaScriptAccess(true)
+        .multiWindowAccess(false)
+        .onPageBegin((event: ESObject): void => { this.currentUrl = event.url as string; })
+        .onWindowExit(() => {
+          if (this.controller) {
+            this.controller.close();
+          }
+        })
+    }
   }
 }
 
@@ -167,6 +173,7 @@ class OhosWebChromeClient implements WebChromeClient {
     webView: WebViewPlatformView,
     _isDialog: boolean,
     _isUserGesture: boolean,
+    targetUrl: string,
     handler: ControllerHandler
   ): void {
     const existingDialog = webView.getDialogController();
@@ -175,11 +182,16 @@ class OhosWebChromeClient implements WebChromeClient {
     }
     const webViewController = new web_webview.WebviewController();
     const dialogController = new CustomDialogController({
-      builder: PopupWebView({ webViewController: webViewController })
+      builder: PopupWebView({ webViewController: webViewController, currentUrl: targetUrl })
     });
-    webView.setDialogController(dialogController);
-    dialogController.open();
-    handler.setWebController(webViewController);
+    try {
+      dialogController.open();
+      handler.setWebController(webViewController);
+      webView.setDialogController(dialogController);
+    } catch (error) {
+      dialogController.close();
+      throw error as Error;
+    }
   }
 
   onJsAlert(_webView: WebViewPlatformView, url: string, message: string, result: JsResult): boolean {

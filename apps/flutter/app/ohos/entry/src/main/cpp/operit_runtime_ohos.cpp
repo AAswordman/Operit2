@@ -15,7 +15,7 @@ namespace {
 
 using BridgeHandle = void*;
 using BridgeCreateOhos =
-    BridgeHandle (*)(const char*, const char*, const char*, const char*, const char*, void*);
+    BridgeHandle (*)(const char*, const char*, const char*, const char*, const char*, const char*, void*);
 using BridgeCreateError = char* (*)();
 using BridgeDestroy = void (*)(BridgeHandle);
 
@@ -76,10 +76,10 @@ class OperitBridgeLibrary {
   /// Creates one Rust runtime bridge handle.
   BridgeHandle Create(const std::string& runtime_root, const std::string& workspace_root,
                       const std::string& system_language_code, const std::string& device_model,
-                      const std::string& bundle_name, NativeResourceManager* resources) {
+                      const std::string& bundle_name, const std::string& files_dir, NativeResourceManager* resources) {
     return create_with_storage_roots_(runtime_root.c_str(), workspace_root.c_str(),
                                       system_language_code.c_str(), device_model.c_str(),
-                                      bundle_name.c_str(), resources);
+                                      bundle_name.c_str(), files_dir.c_str(), resources);
   }
 
   /// Returns the last Rust runtime bridge creation error.
@@ -336,6 +336,7 @@ struct OwnerWork {
   std::string system_language_code;
   std::string device_model;
   std::string bundle_name;
+  std::string files_dir;
   std::string request;
   std::string response;
   std::string error;
@@ -358,7 +359,7 @@ void ExecuteOwnerWork(napi_env, void* data) {
         }
         work->handle = g_bridge_library.Create(work->root, work->workspace_root,
                                                work->system_language_code, work->device_model,
-                                               work->bundle_name, work->resources.release());
+                                               work->bundle_name, work->files_dir, work->resources.release());
         if (work->handle == nullptr) work->error = g_bridge_library.CreateError();
         break;
       case OwnerOperation::DataRescue:
@@ -407,10 +408,10 @@ napi_value QueueOwnerWork(napi_env env, std::unique_ptr<OwnerWork> work) {
 /// Creates the runtime on a native worker with immutable owner metadata.
 napi_value Create(napi_env env, napi_callback_info info) {
   if (!EnsureBridgeReady(env)) return nullptr;
-  auto args = CallbackArgs(env, info, 6);
-  if (args.size() != 6) return ThrowError(env, "create expects storage roots, system language, device model, bundle name, and resource manager");
+  auto args = CallbackArgs(env, info, 7);
+  if (args.size() != 7) return ThrowError(env, "create expects storage roots, owner metadata, files directory, and resource manager");
   auto work = std::make_unique<OwnerWork>();
-  work->resources.reset(OH_ResourceManager_InitNativeResourceManager(env, args[5]));
+  work->resources.reset(OH_ResourceManager_InitNativeResourceManager(env, args[6]));
   if (work->resources == nullptr) return ThrowError(env, "Cannot retain application resource manager");
   work->operation = OwnerOperation::CreateRuntime;
   work->root = ReadString(env, args[0]);
@@ -418,6 +419,7 @@ napi_value Create(napi_env env, napi_callback_info info) {
   work->system_language_code = ReadString(env, args[2]);
   work->device_model = ReadString(env, args[3]);
   work->bundle_name = ReadString(env, args[4]);
+  work->files_dir = ReadString(env, args[5]);
   return QueueOwnerWork(env, std::move(work));
 }
 

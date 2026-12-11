@@ -13,7 +13,7 @@ source = source.slice(0, source.indexOf('@Component\nstruct SandboxDirectoryDial
 const script = new vm.Script(`${stripTypeScriptTypes(source)}\nglobalThis.pick = pickSandboxDirectory;`);
 
 /// Creates a controllable UI-context and executes the actual dialog lifecycle code.
-function createPicker() {
+function createPicker(syncFailure) {
   let resolveOpen;
   let rejectOpen;
   const open = new Promise((resolve, reject) => { resolveOpen = resolve; rejectOpen = reject; });
@@ -24,14 +24,18 @@ function createPicker() {
     dispose() { state.disposed++; }
   }
   const prompt = {
-    openCustomDialog(content, value) { options = value; return open; },
+    openCustomDialog(content, value) { options = value; if (syncFailure) throw syncFailure; return open; },
     async closeCustomDialog() { state.closed++; },
   };
   const ui = { getPromptAction: () => prompt };
   const context = { filesDir: '/sandbox/files', windowStage: { getMainWindowSync: () => ({ getUIContext: () => ui }) } };
   const runtime = { ComponentContent, OhosLocalDirectoryAccess: class {}, wrapBuilder: (builder) => builder, console };
   script.runInNewContext(runtime);
-  state.cancel = runtime.pick(context, null, (value) => state.values.push(value), (error) => state.failures.push(error));
+  try {
+    state.cancel = runtime.pick(context, null, (value) => state.values.push(value), (error) => state.failures.push(error));
+  } catch (error) {
+    state.thrown = error;
+  }
   state.select = (value) => state.content.params.complete(value);
   state.dismiss = () => options.onWillDismiss({});
   state.resolveOpen = resolveOpen;
@@ -71,6 +75,14 @@ test('opening failure propagates instead of being mistaken for cancellation', as
   assert.equal(picker.disposed, 1);
   picker.cancel();
   assert.equal(picker.values.length, 0);
+});
+
+test('synchronous opening failure preserves the original error and disposes its content', () => {
+  const failure = Object.assign(new Error('window unavailable'), { code: 1300002 });
+  const picker = createPicker(failure);
+  assert.equal(picker.thrown, failure);
+  assert.equal(picker.disposed, 1);
+  assert.deepEqual(picker.failures, []);
 });
 
 test('a transient directory listing failure can be retried explicitly', async () => {

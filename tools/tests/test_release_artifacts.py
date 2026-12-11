@@ -160,7 +160,7 @@ class ReleaseArtifactTests(unittest.TestCase):
             stack.enter_context(patch.object(sys, "argv", ["build_flutter_ohos.py"]))
             stack.enter_context(patch.object(build_flutter_ohos, "OHOS_PROJECT_DIR", self.root))
             for operation in (
-                "verify_ohos_sdk_preflight", "prepare_plugin_assets", "build_ohos_rust_bridge",
+                "verify_ohos_sdk_preflight", "prepare_plugin_assets", "build_ohos_rust_bridge", "stage_ohos_sherpa_libraries",
                 "ohos_hvigor_env", "flutter_pub_get", "prepare_ohos_package_dependencies",
                 "build_unsigned_ohos_hap", "verify_ohos_hap_native_libraries",
                 "package_ohos_terminal_hnp", "sign_ohos_hap",
