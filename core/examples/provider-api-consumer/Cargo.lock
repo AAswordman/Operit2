@@ -1001,6 +1001,7 @@ dependencies = [
 name = "operit-model"
 version = "2.0.0-preview.17"
 dependencies = [
+ "base64",
  "chrono",
  "operit-host-api",
  "operit-link",

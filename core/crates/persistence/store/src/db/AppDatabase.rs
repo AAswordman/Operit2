@@ -1519,9 +1519,7 @@ fn MIGRATION_33_34(database: &AppDatabase) -> Result<(), SqliteStoreError> {
 
 /// Applies the same semantic conversion to stored rows and validated historical SQL initializers.
 pub(crate) fn migrateMessagePartTables(transaction: &mut crate::SqliteStore::SqliteTransaction<'_>, tables: &[(&str, &str)]) -> Result<(), SqliteStoreError> {
-    use base64::Engine;
     use operit_model::MessagePartData::{MessageProviderData, ToolArgumentValue, ToolCallArguments};
-    use operit_util::ChatMarkupRegex::{attr_value, tag_body, tag_ranges};
     use serde_json::Value;
     use std::collections::{BTreeMap, HashMap, VecDeque};
 
@@ -1600,24 +1598,7 @@ pub(crate) fn migrateMessagePartTables(transaction: &mut crate::SqliteStore::Sql
                     incomplete = true;
                 }
             } else if kind == "markdown" {
-                for (start, end) in tag_ranges(&content, "meta").into_iter().rev() {
-                    let tag = &content[start..end];
-                    let Some(provider) = attr_value(tag, "provider") else { continue; };
-                    if !matches!(provider.as_str(), "openai:responses_reasoning" | "openai:responses_output_item" | "gemini:thought_signature") { continue; }
-                    let decoded = tag_body(tag, "meta").ok_or("Historical provider metadata has no body".to_string())
-                        .and_then(|raw| base64::engine::general_purpose::STANDARD.decode(raw.trim()).map_err(|error| error.to_string()));
-                    let converted = decoded.and_then(|decoded| {
-                        match provider.as_str() {
-                            "gemini:thought_signature" if data.geminiThoughtSignature.is_none() => data.geminiThoughtSignature = Some(String::from_utf8(decoded).map_err(|error| error.to_string())?),
-                            "gemini:thought_signature" => return Err("Multiple historical thought signatures".into()),
-                            "openai:responses_reasoning" => data.responsesReasoning.insert(0, serde_json::from_slice(&decoded).map_err(|error| error.to_string())?),
-                            "openai:responses_output_item" => data.responsesOutputItems.insert(0, serde_json::from_slice(&decoded).map_err(|error| error.to_string())?),
-                            _ => unreachable!("provider metadata was selected above"),
-                        }
-                        Ok(())
-                    });
-                    if converted.is_ok() { content.replace_range(start..end, ""); }
-                }
+                data = MessagePartCodec::extractLegacyProviderData(&mut content);
             } else if !matches!(kind.as_str(), "thinking" | "status") {
                 kind = "markdown".into();
             }

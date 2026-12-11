@@ -906,7 +906,8 @@ void main() {
     'keeps literal tags in result bodies and displays legacy errors',
     (tester) async {
       const source =
-          '<content>before</content>after</content><error>literal</error>';
+          '<content>before</content>after</content><error>literal</error>'
+          '<tool_result>nested</tool_result></tool>&quot;&gt;&amp;';
       await tester.pumpWidget(
         _messagePartApp(<MessagePart>[
           MessagePart(
@@ -937,6 +938,30 @@ void main() {
       expect(rows[1].presentation.result, '<error>before</error>after</error>');
     },
   );
+
+  testWidgets('provider replay data never enters visible Markdown', (tester) async {
+    await tester.pumpWidget(
+      _messagePartApp([
+        MessagePart(
+          partId: 'body', sequence: 0, kind: MessagePartKind.markdown,
+          content: 'visible answer', toolCallId: null, toolName: null,
+          attributes: const {},
+          providerData: const MessageProviderData(
+            geminiThoughtSignature: 'PRIVATE-SIGNATURE',
+            responsesReasoning: [ResponseReasoning(
+              reasoningId: 'r1', encryptedContent: 'PRIVATE-REASONING',
+            )],
+          ),
+        ),
+      ], nodeGrouper: const NoopMarkdownNodeGrouper()),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.widget<StreamMarkdownRenderer>(
+      find.byType(StreamMarkdownRenderer),
+    ).content, 'visible answer');
+    expect(find.textContaining('PRIVATE-'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('renders semantic thinking with the shared thinking panel', (
     tester,

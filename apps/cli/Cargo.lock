@@ -3853,6 +3853,7 @@ dependencies = [
 name = "operit-model"
 version = "2.0.0-preview.17"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "operit-host-api",
  "operit-link",

@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
 
-use operit_util::ChatMarkupRegex::{attr_value, tag_ranges, ChatMarkupRegex};
+use base64::Engine;
+use operit_util::ChatMarkupRegex::{attr_value, tag_body, tag_ranges, ChatMarkupRegex};
 
 use super::MessagePart::{MessagePart, MessagePartKind};
+use super::MessagePartData::MessageProviderData;
 
 /// Converts protocol markup at an integration boundary into canonical message parts.
 pub struct MessagePartCodec;
@@ -33,11 +35,13 @@ impl MessagePartCodec {
             })
     }
 
-    /// Removes the retired content envelope only when importing legacy text storage.
+    /// Converts retired text envelopes and protocol metadata at the legacy import boundary.
     pub fn parseLegacyAssistantMarkupForImport(content: &str) -> Vec<MessagePart> {
         let mut parts = Self::parseAssistantMarkupForHistory(content);
         for part in &mut parts {
-            if part.kind == MessagePartKind::ToolResult {
+            if part.kind == MessagePartKind::Markdown {
+                part.providerData = Self::extractLegacyProviderData(&mut part.content);
+            } else if part.kind == MessagePartKind::ToolResult {
                 let payload = part.content.trim();
                 if let Some(body) = payload.strip_prefix("<content>")
                     .and_then(|body| body.strip_suffix("</content>"))
@@ -47,6 +51,30 @@ impl MessagePartCodec {
             }
         }
         parts
+    }
+
+    /// Converts recognized historical protocol records without reclassifying native text or tool payloads.
+    pub fn extractLegacyProviderData(content: &mut String) -> MessageProviderData {
+        let mut data = MessageProviderData::default();
+        for (start, end) in tag_ranges(content, "meta").into_iter().rev() {
+            let tag = &content[start..end];
+            let Some(provider) = attr_value(tag, "provider") else { continue; };
+            if !matches!(provider.as_str(), "openai:responses_reasoning" | "openai:responses_output_item" | "gemini:thought_signature") { continue; }
+            let decoded = tag_body(tag, "meta").ok_or("Historical provider metadata has no body".to_string())
+                .and_then(|raw| base64::engine::general_purpose::STANDARD.decode(raw.trim()).map_err(|error| error.to_string()));
+            let converted = decoded.and_then(|decoded| {
+                match provider.as_str() {
+                    "gemini:thought_signature" if data.geminiThoughtSignature.is_none() => data.geminiThoughtSignature = Some(String::from_utf8(decoded).map_err(|error| error.to_string())?),
+                    "gemini:thought_signature" => return Err("Multiple historical thought signatures".into()),
+                    "openai:responses_reasoning" => data.responsesReasoning.insert(0, serde_json::from_slice(&decoded).map_err(|error| error.to_string())?),
+                    "openai:responses_output_item" => data.responsesOutputItems.insert(0, serde_json::from_slice(&decoded).map_err(|error| error.to_string())?),
+                    _ => unreachable!("provider metadata was selected above"),
+                }
+                Ok(())
+            });
+            if converted.is_ok() { content.replace_range(start..end, ""); }
+        }
+        data
     }
 
     /// Serializes canonical parts for a text-only provider protocol boundary.
@@ -671,6 +699,39 @@ fn asciiCaseInsensitiveSuffixPrefixLength(content: &str, closingTag: &str) -> us
 #[cfg(test)]
 mod tests {
     use super::{AssistantMarkupStreamState, MessagePartCodec, MessagePartKind};
+
+    /// Legacy imports keep protocol signatures out of visible text without stripping ordinary markup or tool output.
+    #[test]
+    fn legacy_import_separates_provider_metadata_from_visible_text() {
+        let metadata = "<meta provider=\"gemini:thought_signature\">c2lnbmF0dXJl</meta>";
+        let literal = "<meta charset=\"utf-8\">HTML &quot; &gt;";
+        let source = format!("{metadata}answer{literal}<tool_result_old name=\"read_file\" status=\"success\"><content>{metadata}</content></tool_result_old>tail");
+        let parts = MessagePartCodec::parseLegacyAssistantMarkupForImport(&source);
+        assert_eq!(MessagePartCodec::visibleText(&parts), format!("answer{literal}tail"));
+        assert_eq!(parts[0].providerData.geminiThoughtSignature.as_deref(), Some("signature"));
+        assert_eq!(parts[1].kind, MessagePartKind::ToolResult);
+        assert_eq!(parts[1].content, metadata);
+        assert!(parts[1].providerData.is_empty());
+        let stored = serde_json::to_string(&parts).unwrap();
+        assert_eq!(serde_json::from_str::<Vec<super::MessagePart>>(&stored).unwrap(), parts);
+    }
+
+    /// Responses replay data survives legacy import in order, while malformed metadata remains lossless text.
+    #[test]
+    fn legacy_import_retains_responses_replay_and_unrecognized_text() {
+        use base64::Engine;
+        let encode = |value: serde_json::Value| base64::engine::general_purpose::STANDARD.encode(value.to_string());
+        let first = encode(serde_json::json!({"reasoning_id":"first", "encrypted_content":"opaque"}));
+        let second = encode(serde_json::json!({"reasoning_id":"second"}));
+        let output = encode(serde_json::json!({"type":"web_search_call", "id":"search"}));
+        let literal = "<meta provider=\"other\">keep</meta><meta charset=\"utf-8\"/><meta provider=\"openai:responses_reasoning\">not-base64</meta>";
+        let parts = MessagePartCodec::parseLegacyAssistantMarkupForImport(&format!("<meta provider=\"openai:responses_reasoning\">{first}</meta>answer<meta provider=\"openai:responses_reasoning\">{second}</meta><meta provider=\"openai:responses_output_item\">{output}</meta>{literal}"));
+        assert_eq!(MessagePartCodec::visibleText(&parts), format!("answer{literal}"));
+        let data = &parts[0].providerData;
+        assert_eq!(data.responsesReasoning.iter().map(|item| item.reasoning_id.as_str()).collect::<Vec<_>>(), ["first", "second"]);
+        assert_eq!(data.responsesReasoning[0].encrypted_content.as_deref(), Some("opaque"));
+        assert_eq!(data.responsesOutputItems[0].id.as_deref(), Some("search"));
+    }
 
     #[test]
     fn tool_results_preserve_literal_tags_through_streaming_and_storage() {

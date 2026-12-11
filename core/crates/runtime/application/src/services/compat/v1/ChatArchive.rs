@@ -296,6 +296,23 @@ mod tests {
         assert_eq!(revision.parts.iter().find(|part| part.toolName.as_deref() == Some("read_file")).unwrap().content, source);
     }
 
+    /// The real archive decoder normalizes protocol metadata in both base and alternate legacy replies.
+    #[test]
+    fn legacy_archive_import_keeps_provider_data_out_of_reply_text() {
+        let metadata = "<meta provider=\"gemini:thought_signature\">c2lnbmF0dXJl</meta>";
+        let archive = decode_archive(&serde_json::to_vec(&json!({
+            "archiveType":"operit_chat_archive", "formatVersion":2,
+            "chats":[{"id":"legacy", "title":"Imported", "createdAt":"2024-07-03T09:00:00.000", "updatedAt":"2024-07-03T09:00:01.000",
+                "messages":[{"baseMessage":{"sender":"ai", "timestamp":42, "content":format!("{metadata}answer"), "selectedVariantIndex":1},
+                    "variants":[{"variantIndex":1, "content":format!("{metadata}revised")}]}]}]
+        })).unwrap()).unwrap();
+        let message = &archive.chats[0].messages[0];
+        for (parts, expected) in [(&message.baseMessage.parts, "answer"), (&message.variants[0].parts, "revised")] {
+            assert_eq!(MessagePartCodec::visibleText(parts), expected);
+            assert_eq!(parts[0].providerData.geminiThoughtSignature.as_deref(), Some("signature"));
+        }
+    }
+
     /// Runs one legacy payload through the real import store and checks its selected reply and summary.
     #[test]
     #[ignore = "Uses isolated global storage hosts and must run in its own test process"]
