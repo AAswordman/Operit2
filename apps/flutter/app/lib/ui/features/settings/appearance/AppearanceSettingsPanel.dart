@@ -9,7 +9,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:fvp/fvp.dart' show FvpCreateCancelledException;
 import 'package:operit_ui/operit_ui.dart'
-    show
+    show OperitFontWeight,
         ThemeAssetFailure,
         ThemeAssetFailureKind,
         ThemeAssetPurpose,
@@ -493,7 +493,7 @@ class _AppearanceThemeEditorState extends State<_AppearanceThemeEditor>
                   child: Text(
                     l10n.settingsAppearanceLivePreviewTitle,
                     style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w600,
+                      fontWeight: OperitFontWeight.medium,
                     ),
                   ),
                 ),
@@ -1019,7 +1019,7 @@ class _AppearanceThemeEditorState extends State<_AppearanceThemeEditor>
                                   overflow: TextOverflow.ellipsis,
                                   style: theme.textTheme.labelSmall?.copyWith(
                                     fontSize: 11.5,
-                                    fontWeight: FontWeight.w600,
+                                    fontWeight: OperitFontWeight.medium,
                                     color: scheme.onSurface.withValues(
                                       alpha: 0.88,
                                     ),
@@ -1164,7 +1164,7 @@ class _AppearanceThemeEditorState extends State<_AppearanceThemeEditor>
                             l10n.settingsAppearanceAvatarSection,
                             style: theme.textTheme.labelSmall?.copyWith(
                               fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
+                              fontWeight: OperitFontWeight.medium,
                               color: scheme.onSurfaceVariant,
                             ),
                           ),
@@ -1669,7 +1669,7 @@ class _AppearanceHeaderBar extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.titleSmall?.copyWith(
                         color: scheme.onSurface,
-                        fontWeight: FontWeight.w700,
+                        fontWeight: OperitFontWeight.bold,
                       ),
                     ),
                   ),
@@ -1917,8 +1917,8 @@ class _AppearanceCategorySegmentState extends State<_AppearanceCategorySegment> 
                   theme.textTheme.labelMedium?.copyWith(
                     color: color,
                     fontWeight: widget.selected
-                        ? FontWeight.w700
-                        : FontWeight.w500,
+                        ? OperitFontWeight.bold
+                        : OperitFontWeight.medium,
                     fontSize: 12.2,
                     letterSpacing: widget.selected ? 0.1 : 0.0,
                   ) ??
@@ -1991,7 +1991,7 @@ class _EditorHeaderActionButton extends StatelessWidget {
                       label!,
                       style: theme.textTheme.labelMedium?.copyWith(
                         color: accent ? satin.primaryLabelColor : scheme.onSurface,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: OperitFontWeight.medium,
                         fontSize: 12,
                       ),
                     ),
@@ -2086,7 +2086,7 @@ class _StudioBridgeFooterState extends State<_StudioBridgeFooter> {
                       style: theme.textTheme.labelSmall?.copyWith(
                         fontSize: 11.5,
                         color: scheme.onSurface.withValues(alpha: 0.84),
-                        fontWeight: FontWeight.w500,
+                        fontWeight: OperitFontWeight.medium,
                       ),
                     ),
                   ),
@@ -2099,7 +2099,7 @@ class _StudioBridgeFooterState extends State<_StudioBridgeFooter> {
                         style: theme.textTheme.labelSmall?.copyWith(
                           fontSize: 11,
                           color: scheme.primary,
-                          fontWeight: FontWeight.w700,
+                          fontWeight: OperitFontWeight.bold,
                         ),
                       ),
                       const SizedBox(width: 3),
@@ -2162,7 +2162,10 @@ class _ChatAppearanceLivePreviewStage extends StatelessWidget {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            Row(
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: <Widget>[
                 Container(
                   width: 7,
@@ -2176,7 +2179,7 @@ class _ChatAppearanceLivePreviewStage extends StatelessWidget {
                 Text(
                   l10n.settingsAppearanceLivePreviewTitle,
                   style: theme.textTheme.labelLarge?.copyWith(
-                    fontWeight: FontWeight.w700,
+                    fontWeight: OperitFontWeight.bold,
                   ),
                 ),
                 if (showHint) ...<Widget>[
@@ -2187,7 +2190,6 @@ class _ChatAppearanceLivePreviewStage extends StatelessWidget {
                         : 'Click stage regions to jump',
                   ),
                 ],
-                const Spacer(),
                 if (showBrightnessToggle) ...<Widget>[
                   ThemeShowcaseSegmentedGroup<Brightness?>(
                     value: brightnessOverride,
@@ -2329,7 +2331,7 @@ class _MobileLivePreviewPanel extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.labelLarge?.copyWith(
-                    fontWeight: FontWeight.w700,
+                    fontWeight: OperitFontWeight.bold,
                   ),
                 ),
               ),
@@ -2351,7 +2353,7 @@ class _MobileLivePreviewPanel extends StatelessWidget {
                     child: Text(
                       isZh ? '侧栏' : 'Sidebar',
                       style: theme.textTheme.labelSmall?.copyWith(
-                        fontWeight: FontWeight.w600,
+                        fontWeight: OperitFontWeight.medium,
                         color: showSidebarDrawer
                             ? scheme.onPrimaryContainer
                             : scheme.onSurfaceVariant,
@@ -3243,7 +3245,7 @@ class _ThemeImageCropDialogState extends State<_ThemeImageCropDialog> {
                         fontFeatures: const <FontFeature>[
                           FontFeature.tabularFigures(),
                         ],
-                        fontWeight: FontWeight.w600,
+                        fontWeight: OperitFontWeight.medium,
                       ),
                     ),
                   ),
@@ -4772,6 +4774,8 @@ class _FontSlotSectionState extends State<_FontSlotSection> {
           alignment: Alignment.topCenter,
           child: AnimatedSwitcher(
             duration: const Duration(milliseconds: 180),
+            transitionBuilder: (child, animation) =>
+                FadeTransition(opacity: animation, child: child),
             switchInCurve: Curves.easeOutCubic,
             switchOutCurve: Curves.easeInCubic,
             child: activeDetail,
@@ -4823,7 +4827,7 @@ class _FontSpecimenCardState extends State<_FontSpecimenCard> {
       style: TextStyle(
         fontFamily: widget.fontFamily,
         fontSize: widget.bubbleFrame ? 14 : 18,
-        fontWeight: FontWeight.w700,
+        fontWeight: OperitFontWeight.bold,
         height: 1.0,
         letterSpacing: widget.specimenText == '</>' ? -0.6 : 0.0,
         color: specimenColor,
@@ -4898,8 +4902,8 @@ class _FontSpecimenCardState extends State<_FontSpecimenCard> {
                   style: theme.textTheme.labelSmall?.copyWith(
                     fontSize: 11.5,
                     fontWeight: widget.selected
-                        ? FontWeight.w700
-                        : FontWeight.w600,
+                        ? OperitFontWeight.bold
+                        : OperitFontWeight.medium,
                     color: widget.selected
                         ? satin.primaryLabelColor
                         : scheme.onSurface,
@@ -5036,7 +5040,7 @@ class _SatinFontAssetTileState extends State<_SatinFontAssetTile> {
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.labelSmall?.copyWith(
                         fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: OperitFontWeight.medium,
                         color: scheme.onSurface,
                       ),
                     ),
@@ -5298,8 +5302,8 @@ class _ColorPresetTileState extends State<_ColorPresetTile> {
                         ? satin.primaryLabelColor
                         : colorScheme.onSurfaceVariant,
                     fontWeight: widget.selected
-                        ? FontWeight.w700
-                        : FontWeight.w500,
+                        ? OperitFontWeight.bold
+                        : OperitFontWeight.medium,
                   ),
                   child: widget.label,
                 ),
@@ -5938,8 +5942,8 @@ class _MessageColorPresetPillState extends State<_MessageColorPresetPill> {
                         fontSize: 10.5,
                         height: 1.15,
                         fontWeight: widget.selected
-                            ? FontWeight.w700
-                            : FontWeight.w500,
+                            ? OperitFontWeight.bold
+                            : OperitFontWeight.medium,
                         color: widget.selected
                             ? satin.primaryLabelColor
                             : scheme.onSurfaceVariant,
@@ -6168,7 +6172,7 @@ class _CompactColorChipCardState extends State<_CompactColorChipCard> {
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.labelSmall?.copyWith(
                           fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
+                          fontWeight: OperitFontWeight.medium,
                           color: scheme.onSurface,
                         ),
                       ),
@@ -6384,7 +6388,7 @@ class _BubbleColorChipTile extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.labelSmall?.copyWith(
                           fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
+                          fontWeight: OperitFontWeight.medium,
                           color: scheme.onSurface,
                         ),
                       ),
@@ -6609,7 +6613,7 @@ class _ColorPickerDialogState extends State<_ColorPickerDialog> {
               autocorrect: false,
               enableSuggestions: false,
               style: theme.textTheme.bodyMedium?.copyWith(
-                fontWeight: FontWeight.w600,
+                fontWeight: OperitFontWeight.medium,
                 fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
               ),
               decoration: InputDecoration(
@@ -6704,7 +6708,7 @@ class _ColorPickerDialogState extends State<_ColorPickerDialog> {
                           decimal: isHsv,
                         ),
                         style: theme.textTheme.labelMedium?.copyWith(
-                          fontWeight: FontWeight.w600,
+                          fontWeight: OperitFontWeight.medium,
                           color: scheme.onSurface,
                           fontFeatures: const <FontFeature>[
                             FontFeature.tabularFigures(),
@@ -6849,7 +6853,7 @@ class _ColorPickerDialogState extends State<_ColorPickerDialog> {
                                   hexText,
                                   style: theme.textTheme.titleSmall?.copyWith(
                                     fontSize: 13.5,
-                                    fontWeight: FontWeight.w700,
+                                    fontWeight: OperitFontWeight.bold,
                                     letterSpacing: 0.4,
                                     color: onPreviewColor,
                                     fontFeatures: const <FontFeature>[
@@ -6894,7 +6898,7 @@ class _ColorPickerDialogState extends State<_ColorPickerDialog> {
                                   : (isZh ? '亮面' : 'Light'),
                               style: theme.textTheme.labelSmall?.copyWith(
                                 fontSize: 10,
-                                fontWeight: FontWeight.w600,
+                                fontWeight: OperitFontWeight.medium,
                                 color: onPreviewColor.withValues(alpha: 0.9),
                               ),
                             ),
@@ -6958,7 +6962,7 @@ class _ColorPickerDialogState extends State<_ColorPickerDialog> {
               Text(
                 l10n.settingsAppearancePresets,
                 style: theme.textTheme.labelMedium?.copyWith(
-                  fontWeight: FontWeight.w700,
+                  fontWeight: OperitFontWeight.bold,
                   color: scheme.onSurfaceVariant,
                 ),
               ),
@@ -7045,7 +7049,7 @@ class _PickerModeTab extends StatelessWidget {
           label,
           style: theme.textTheme.labelSmall?.copyWith(
             fontSize: 11,
-            fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+            fontWeight: selected ? OperitFontWeight.bold : OperitFontWeight.medium,
             color: selected ? satin.primaryLabelColor : scheme.onSurfaceVariant,
           ),
         ),
@@ -7401,7 +7405,7 @@ class _ColorChannelScrubBarState extends State<_ColorChannelScrubBar> {
                           widget.label,
                           style: theme.textTheme.labelSmall?.copyWith(
                             fontSize: 11,
-                            fontWeight: FontWeight.w700,
+                            fontWeight: OperitFontWeight.bold,
                             color: Colors.white.withValues(alpha: 0.94),
                             shadows: const <Shadow>[
                               Shadow(color: Color(0x99000000), blurRadius: 3),
@@ -7642,7 +7646,7 @@ class _InlineSurfaceRegionMatrix extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.labelMedium?.copyWith(
                     color: scheme.onSurfaceVariant,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: OperitFontWeight.medium,
                   ),
                 ),
               ),
@@ -7869,7 +7873,7 @@ class _CompactSelectorBlock extends StatelessWidget {
           overflow: TextOverflow.ellipsis,
           style: theme.textTheme.labelSmall?.copyWith(
             fontSize: 11.5,
-            fontWeight: FontWeight.w600,
+            fontWeight: OperitFontWeight.medium,
             color: theme.colorScheme.onSurfaceVariant,
           ),
         ),
@@ -7962,8 +7966,8 @@ class _SatinToggleChipState extends State<_SatinToggleChip> {
                       style: theme.textTheme.labelSmall?.copyWith(
                         fontSize: 11.8,
                         fontWeight: widget.value
-                            ? FontWeight.w600
-                            : FontWeight.w500,
+                            ? OperitFontWeight.medium
+                            : OperitFontWeight.medium,
                         color: widget.value
                             ? satin.primaryLabelColor
                             : scheme.onSurface.withValues(alpha: 0.86),
@@ -7979,8 +7983,8 @@ class _SatinToggleChipState extends State<_SatinToggleChip> {
                       style: theme.textTheme.labelSmall?.copyWith(
                         fontSize: 11.8,
                         fontWeight: widget.value
-                            ? FontWeight.w600
-                            : FontWeight.w500,
+                            ? OperitFontWeight.medium
+                            : OperitFontWeight.medium,
                         color: widget.value
                             ? satin.primaryLabelColor
                             : scheme.onSurface.withValues(alpha: 0.86),
@@ -8212,7 +8216,7 @@ class _BubbleImageSatinCard extends StatelessWidget {
                             overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.labelMedium?.copyWith(
                               fontSize: 12,
-                              fontWeight: FontWeight.w600,
+                              fontWeight: OperitFontWeight.medium,
                               color: scheme.onSurface,
                             ),
                           ),
@@ -8250,7 +8254,7 @@ class _BubbleImageSatinCard extends StatelessWidget {
                           chooseLabel,
                           style: theme.textTheme.labelSmall?.copyWith(
                             fontSize: 11,
-                            fontWeight: FontWeight.w600,
+                            fontWeight: OperitFontWeight.medium,
                             color: scheme.onSurface,
                           ),
                         ),
@@ -8430,7 +8434,7 @@ class _AppearanceFieldBlock extends StatelessWidget {
               child: Text(
                 label,
                 style: textTheme.bodyMedium?.copyWith(
-                  fontWeight: FontWeight.w600,
+                  fontWeight: OperitFontWeight.medium,
                   color: colorScheme.onSurface,
                 ),
               ),
@@ -8561,7 +8565,7 @@ class _BackgroundMediaSelector extends StatelessWidget {
                               : 'Canvas Stage · Image or Looping Video',
                           style: theme.textTheme.labelSmall?.copyWith(
                             fontSize: 11,
-                            fontWeight: FontWeight.w500,
+                            fontWeight: OperitFontWeight.medium,
                             color: scheme.onSurfaceVariant,
                           ),
                         ),
@@ -8753,7 +8757,7 @@ class _BackgroundMediaSelector extends StatelessWidget {
                                 style: const TextStyle(
                                   color: Colors.white,
                                   fontSize: 11,
-                                  fontWeight: FontWeight.w600,
+                                  fontWeight: OperitFontWeight.medium,
                                   height: 1.2,
                                 ),
                               ),
@@ -9115,7 +9119,7 @@ class _BackgroundMediaPickTileState extends State<_BackgroundMediaPickTile> {
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.bodySmall?.copyWith(
                             fontSize: 12,
-                            fontWeight: FontWeight.w600,
+                            fontWeight: OperitFontWeight.medium,
                             color: scheme.onSurface,
                           ),
                         ),
@@ -9190,7 +9194,7 @@ class _MediaDockChip extends StatelessWidget {
                 label,
                 style: theme.textTheme.labelSmall?.copyWith(
                   fontSize: 11.5,
-                  fontWeight: FontWeight.w600,
+                  fontWeight: OperitFontWeight.medium,
                   color: emphasized
                       ? satin.primaryLabelColor
                       : scheme.onSurface,
@@ -9252,7 +9256,7 @@ class _MediaSwitchPill extends StatelessWidget {
                 label,
                 style: theme.textTheme.labelSmall?.copyWith(
                   fontSize: 11,
-                  fontWeight: FontWeight.w600,
+                  fontWeight: OperitFontWeight.medium,
                   color: active
                       ? satin.primaryLabelColor
                       : scheme.onSurfaceVariant,
@@ -9329,6 +9333,8 @@ class _SidebarBackgroundEditor extends StatelessWidget {
       alignment: Alignment.topCenter,
       child: AnimatedSwitcher(
         duration: const Duration(milliseconds: 180),
+        transitionBuilder: (child, animation) =>
+            FadeTransition(opacity: animation, child: child),
         switchInCurve: Curves.easeOutCubic,
         switchOutCurve: Curves.easeInCubic,
         child: !hasImage || imageUri == null
@@ -9476,7 +9482,7 @@ class _SidebarBackgroundEditor extends StatelessWidget {
                                                     ?.copyWith(
                                                       fontSize: 10.5,
                                                       fontWeight:
-                                                          FontWeight.w600,
+                                                          OperitFontWeight.medium,
                                                       color: enabled
                                                           ? satin
                                                                 .primaryLabelColor
@@ -9496,7 +9502,7 @@ class _SidebarBackgroundEditor extends StatelessWidget {
                                           style: theme.textTheme.bodySmall
                                               ?.copyWith(
                                                 fontSize: 12.5,
-                                                fontWeight: FontWeight.w600,
+                                                fontWeight: OperitFontWeight.medium,
                                                 color: scheme.onSurface,
                                               ),
                                         ),
@@ -9727,7 +9733,7 @@ class _SidebarColorPickTileState extends State<_SidebarColorPickTile> {
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.bodySmall?.copyWith(
                             fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
+                            fontWeight: OperitFontWeight.medium,
                             color: scheme.onSurface,
                           ),
                         ),
@@ -9953,7 +9959,7 @@ class _SidebarColorDockChip extends StatelessWidget {
                     '#$hex',
                     style: theme.textTheme.labelSmall?.copyWith(
                       fontSize: 11,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: OperitFontWeight.medium,
                       color: scheme.onSurface,
                       fontFeatures: const <FontFeature>[
                         FontFeature.tabularFigures(),
@@ -9997,7 +10003,7 @@ class _SubGroupLabel extends StatelessWidget {
       text,
       style: Theme.of(context).textTheme.labelMedium?.copyWith(
         color: colorScheme.onSurfaceVariant,
-        fontWeight: FontWeight.w700,
+        fontWeight: OperitFontWeight.bold,
       ),
     );
   }

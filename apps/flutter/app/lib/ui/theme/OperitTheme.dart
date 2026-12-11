@@ -500,7 +500,17 @@ class _OperitMaterialApp extends StatelessWidget {
               child: DesktopWindowFrame(
                 snapshot: themePreferenceSnapshot,
                 zoom: zoom,
-                child: materialChild!,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: <Widget>[
+                    Positioned.fill(child: materialChild!),
+                    Positioned.fill(
+                      child: Overlay.wrap(
+                        child: const Stack(children: [TtsFloatingPanel()]),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -527,7 +537,6 @@ class _OperitMaterialApp extends StatelessWidget {
                 child: child,
               ),
             ),
-            const TtsFloatingPanel(),
             RuntimeActivityOverlay(
               key: const ValueKey<String>('runtime-activity-overlay'),
               enabled: hostInteractionHostsEnabled,
@@ -2057,50 +2066,22 @@ ColorScheme operitColorScheme(
     return scheme;
   }
 
-  // Hand-tuned Obsidian Slate × Luminous Cobalt palette for default dark mode.
-  final isDefaultDark =
-      brightness == Brightness.dark && !themePreferenceSnapshot.useCustomColors;
-  if (isDefaultDark) {
-    scheme = scheme.copyWith(
-      primary: const Color(0xFF5C89F4),
-      onPrimary: const Color(0xFFFFFFFF),
-      primaryContainer: const Color(0xFF213252),
-      onPrimaryContainer: const Color(0xFFE6EEFF),
-      secondary: const Color(0xFF8CA5D6),
-      onSecondary: const Color(0xFF0E1729),
-      secondaryContainer: const Color(0xFF243047),
-      onSecondaryContainer: const Color(0xFFE3ECFF),
-      tertiary: const Color(0xFF9B95F9),
-      onTertiary: const Color(0xFF141133),
-      tertiaryContainer: const Color(0xFF2C294D),
-      onTertiaryContainer: const Color(0xFFE8E6FF),
-      error: const Color(0xFFF26D78),
-      onError: const Color(0xFF29080D),
-      errorContainer: const Color(0xFF4A1D24),
-      onErrorContainer: const Color(0xFFFFDADE),
-      inversePrimary: const Color(0xFF2B59C3),
-      surfaceTint: const Color(0xFF5C89F4),
-    );
-  }
-
-  // Decouple neutral surface tones from seed color to eliminate muddy gray tint,
-  // providing a layered Obsidian Slate dark palette and crisp neutral light palette.
+  // Decouple neutral surface tones from seed color to eliminate cyan/teal tint,
+  // providing a clean, professional neutral dark palette and crisp neutral light palette.
   if (brightness == Brightness.dark) {
     return scheme.copyWith(
-      surface: const Color(0xFF13161D),
-      surfaceDim: const Color(0xFF0D0F14),
-      surfaceBright: const Color(0xFF2E3544),
-      surfaceContainerLowest: const Color(0xFF0A0C10),
-      surfaceContainerLow: const Color(0xFF0E1117),
-      surfaceContainer: const Color(0xFF181C24),
-      surfaceContainerHigh: const Color(0xFF1E232D),
-      surfaceContainerHighest: const Color(0xFF252B37),
-      outline: const Color(0xFF565E70),
-      outlineVariant: const Color(0xFF2A303D),
-      onSurface: const Color(0xFFF1F3F8),
-      onSurfaceVariant: const Color(0xFF98A0B0),
-      inverseSurface: const Color(0xFFE5E8F0),
-      onInverseSurface: const Color(0xFF161922),
+      surface: const Color(0xFF161616),
+      surfaceDim: const Color(0xFF121212),
+      surfaceBright: const Color(0xFF262626),
+      surfaceContainerLowest: const Color(0xFF0D0E10),
+      surfaceContainerLow: const Color(0xFF131314),
+      surfaceContainer: const Color(0xFF18181A),
+      surfaceContainerHigh: const Color(0xFF202023),
+      surfaceContainerHighest: const Color(0xFF26272B),
+      outline: const Color(0xFF4C4D53),
+      outlineVariant: const Color(0xFF262628),
+      onSurface: const Color(0xFFECECEC),
+      onSurfaceVariant: const Color(0xFFA0A1A7),
     );
   } else {
     return scheme.copyWith(
@@ -2124,7 +2105,6 @@ ColorScheme operitColorScheme(
 bool _isGrayscaleThemeColor(Color color) =>
     color.r == color.g && color.g == color.b;
 
-/// Prefers white accent content and reserves black for bright backgrounds
-/// where white text falls below legible contrast.
+/// Prefers white accent content and reserves black for very light backgrounds.
 Color _themeAccentForeground(Color background) =>
-    background.computeLuminance() >= 0.55 ? Colors.black : Colors.white;
+    background.computeLuminance() >= 0.6 ? Colors.black : Colors.white;

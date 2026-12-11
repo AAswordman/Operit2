@@ -9,12 +9,13 @@ import 'package:operit2/core/logging/ClientLogger.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
+import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/common/markdown/EnhancedCodeBlock.dart';
 import 'package:operit2/ui/common/markdown/MarkdownImageRenderer.dart';
 import 'package:operit2/ui/features/chat/components/ChatArea.dart';
 import 'package:operit2/ui/features/chat/components/attachments/ChatMessageImageAttachments.dart';
 import 'package:operit2/ui/features/chat/components/part/CustomXmlRenderer.dart';
-import 'package:operit2/ui/features/chat/components/part/ToolCallResultMergeRender.dart';
+import 'package:operit2/ui/features/chat/components/part/ToolDisplayComponents.dart';
 import 'package:operit2/ui/features/chat/components/style/bubble/BubbleAiMessageComposable.dart';
 import 'package:operit2/ui/features/chat/components/style/bubble/BubbleSurface.dart';
 import 'package:operit2/ui/features/chat/components/style/bubble/BubbleUserMessageComposable.dart';
@@ -157,8 +158,7 @@ void main() {
               final avatarFinder = _avatar(root);
               expect(
                 avatarFinder,
-                avatar ? findsOneWidget : findsNothing,
-              );
+                avatar ? findsOneWidget : findsNothing);
               if (avatar) {
                 final avatarRect = tester.getRect(avatarFinder);
                 expect(avatarRect.size, const Size(32, 32));
@@ -290,11 +290,15 @@ void main() {
             expect(metadata.top, greaterThanOrEqualTo(after.bottom));
             expect(metadata.left, closeTo(after.left, 0.01));
             expect(metadata.width, lessThanOrEqualTo(after.width + 0.01));
-            expect(find.text('补充信息'), findsOneWidget);
+              final l10n = AppLocalizations.of(
+                tester.element(find.byType(BubbleSurface)),
+              )!;
+              expect(find.text(l10n.attachmentContext), findsOneWidget);
             expect(tester.takeException(), isNull);
             await tester.pumpWidget(const SizedBox.shrink());
           }
-        });
+        },
+        );
       }
     }
   }
@@ -366,8 +370,7 @@ void main() {
     );
 
     testWidgets('table cells and code gutter keep their separate insets $padding', (
-      tester,
-    ) async {
+      tester) async {
       await _mount(
         tester,
         _snapshot(left: padding, right: padding),
@@ -395,7 +398,8 @@ void main() {
       );
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
-    });
+    },
+    );
   }
 
   for (final source in [
@@ -412,15 +416,8 @@ void main() {
         message: _message(content: source),
       );
       final tool = source.startsWith('<tool ');
-      if (tool && find.byType(MergedToolCallResultRow).evaluate().isEmpty) {
-        await tester.tap(find.byIcon(Icons.keyboard_arrow_right));
-        // A tool without a result keeps its streaming cursor animated.
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 500));
-      }
       final block = find.byType(
-        tool ? MergedToolCallResultRow : CustomXmlRenderer,
-      ).first;
+        tool ? CompactToolDisplay : CustomXmlRenderer).first;
       final before = tester.getTopLeft(block).dx;
       _previewInsets(tester, {
         'bubbleAiContentPaddingLeft': 12.0,
@@ -488,8 +485,7 @@ ThemePreferenceSnapshot _snapshot({
 
 ChatUiMessage _message({
   bool user = false,
-  required String content,
-}) => ChatUiMessage(
+  required String content}) => ChatUiMessage(
   pluginExtensions: const {},
   sender: user ? 'user' : 'ai',
   parts: [
@@ -553,9 +549,9 @@ Future<void> _mount(
       child: Builder(
         builder: (context) => Scaffold(
           body: MediaQuery(
-            data: MediaQuery.of(context).copyWith(
-              textScaler: TextScaler.linear(systemScale),
-            ),
+            data: MediaQuery.of(context,
+            ).copyWith(
+              textScaler: TextScaler.linear(systemScale)),
             child: Align(
               alignment: Alignment.topLeft,
               child: SizedBox(
@@ -614,8 +610,7 @@ Finder _richText(String text) => find.byWidgetPredicate(
 
 void _previewInsets(WidgetTester tester, Map<String, Object?> updates) {
   final controller = OperitTheme.of(
-    tester.element(find.byType(BubbleSurface)),
-  );
+    tester.element(find.byType(BubbleSurface)));
   controller.setInitialThemePreferenceSnapshot(
     ThemePreferenceSnapshot.fromJson({
       ...controller.themePreferenceSnapshot.toJson(),

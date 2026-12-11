@@ -932,12 +932,14 @@ class _ThinkPanelState extends State<_ThinkPanel> {
                                 ),
                         ),
                         const SizedBox(width: ChatActivityRowStyle.iconGap),
-                        _ThinkingTitle(
-                          text: thinkingTitle,
-                          color: widget.isStreaming
-                              ? theme.colorScheme.primary
-                              : theme.colorScheme.onSurfaceVariant,
-                          streaming: widget.isStreaming,
+                        Flexible(
+                          child: _ThinkingTitle(
+                            text: thinkingTitle,
+                            color: widget.isStreaming
+                                ? theme.colorScheme.primary
+                                : theme.colorScheme.onSurfaceVariant,
+                            streaming: widget.isStreaming,
+                          ),
                         ),
                         if (!_expanded && previewText.isNotEmpty) ...<Widget>[
                           Padding(
@@ -1147,7 +1149,12 @@ class _ThinkingTitleState extends State<_ThinkingTitle>
     final style = ChatActivityRowStyle.textStyle(
       context,
     ).copyWith(color: widget.color);
-    final text = Text(widget.text, style: style);
+    final text = Text(
+      widget.text,
+      style: style,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+    );
     if (!widget.streaming) {
       return text;
     }
@@ -1178,7 +1185,12 @@ class _ThinkingTitleState extends State<_ThinkingTitle>
                       stops: const <double>[0.0, 0.5, 1.0],
                     ).createShader(bounds);
                   },
-                  child: Text(widget.text, style: highlightStyle),
+                  child: Text(
+                    widget.text,
+                    style: highlightStyle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
               ),
             ),

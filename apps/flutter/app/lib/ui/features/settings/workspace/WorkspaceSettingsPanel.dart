@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 import 'package:flutter/services.dart';
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
@@ -296,7 +297,7 @@ class _BoundChatsMetricTile extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 13,
-                      fontWeight: FontWeight.w500,
+                      fontWeight: OperitFontWeight.medium,
                       color: scheme.onSurface,
                     ),
                   ),
@@ -343,7 +344,7 @@ class _BoundChatsMetricTile extends StatelessWidget {
                   '$boundCount / $totalCount',
                   style: TextStyle(
                     fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: OperitFontWeight.medium,
                     fontFeatures: const <ui.FontFeature>[
                       ui.FontFeature.tabularFigures(),
                     ],
@@ -401,7 +402,7 @@ class _WorkspaceRootPathTile extends StatelessWidget {
                     label,
                     style: TextStyle(
                       fontSize: 11.5,
-                      fontWeight: FontWeight.w500,
+                      fontWeight: OperitFontWeight.medium,
                       color: scheme.onSurfaceVariant.withValues(alpha: 0.80),
                     ),
                   ),
@@ -477,6 +478,8 @@ class _CopyPathButtonState extends State<_CopyPathButton> {
       onPressed: _copy,
       icon: AnimatedSwitcher(
         duration: const Duration(milliseconds: 160),
+        transitionBuilder: (child, animation) =>
+            FadeTransition(opacity: animation, child: child),
         child: Icon(
           _copied ? Icons.check_rounded : Icons.copy_rounded,
           key: ValueKey<bool>(_copied),
@@ -537,7 +540,7 @@ class _UnboundWorkspaceCard extends StatelessWidget {
                   '${selectedWorkspaceNames.length} / ${workspaces.length}',
                   style: TextStyle(
                     fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: OperitFontWeight.medium,
                     fontFeatures: const <ui.FontFeature>[
                       ui.FontFeature.tabularFigures(),
                     ],
@@ -596,7 +599,7 @@ class _UnboundWorkspaceCard extends StatelessWidget {
                   ),
                   style: TextStyle(
                     fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: OperitFontWeight.medium,
                     color: colorScheme.onSurface,
                   ),
                 ),
@@ -610,7 +613,7 @@ class _UnboundWorkspaceCard extends StatelessWidget {
                   ),
                   textStyle: const TextStyle(
                     fontSize: 12,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: OperitFontWeight.medium,
                   ),
                 ),
                 onPressed: deleteInProgress ? null : onSelectAll,
@@ -625,7 +628,7 @@ class _UnboundWorkspaceCard extends StatelessWidget {
                   ),
                   textStyle: const TextStyle(
                     fontSize: 12,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: OperitFontWeight.medium,
                   ),
                 ),
                 onPressed: selectedWorkspaceNames.isEmpty || deleteInProgress
@@ -760,7 +763,7 @@ class _UnboundWorkspaceRow extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 13,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: OperitFontWeight.medium,
                         color: colorScheme.onSurface,
                       ),
                     ),

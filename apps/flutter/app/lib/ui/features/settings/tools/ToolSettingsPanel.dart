@@ -3,6 +3,7 @@
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 import 'package:flutter/services.dart';
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
@@ -394,7 +395,7 @@ class _ModeHeaderTag extends StatelessWidget {
           label,
           style: TextStyle(
             fontSize: 11.5,
-            fontWeight: FontWeight.w600,
+            fontWeight: OperitFontWeight.medium,
             color: accent,
           ),
         ),
@@ -485,6 +486,9 @@ class _PermissionModeInsightTile extends StatelessWidget {
             Expanded(
               child: AnimatedSwitcher(
                 duration: const Duration(milliseconds: 180),
+                // Let the switcher key each transition independently when a mode repeats.
+                transitionBuilder: (child, animation) =>
+                    FadeTransition(opacity: animation, child: child),
                 layoutBuilder: (currentChild, previousChildren) => Stack(
                   alignment: AlignmentDirectional.centerStart,
                   children: <Widget>[
@@ -716,7 +720,7 @@ class _HostAuthorizationTile extends StatelessWidget {
                         requirement.title,
                         style: TextStyle(
                           fontSize: 13,
-                          fontWeight: FontWeight.w600,
+                          fontWeight: OperitFontWeight.medium,
                           color: colorScheme.onSurface,
                         ),
                       ),
@@ -737,7 +741,7 @@ class _HostAuthorizationTile extends StatelessWidget {
                               l10n.onboardingOptional,
                               style: TextStyle(
                                 fontSize: 10.5,
-                                fontWeight: FontWeight.w500,
+                                fontWeight: OperitFontWeight.medium,
                                 color: colorScheme.onSurfaceVariant,
                               ),
                             ),
@@ -760,7 +764,7 @@ class _HostAuthorizationTile extends StatelessWidget {
                               _statusLabel(requirement.status, l10n),
                               style: TextStyle(
                                 fontSize: 10.5,
-                                fontWeight: FontWeight.w600,
+                                fontWeight: OperitFontWeight.medium,
                                 color: statusColor,
                               ),
                             ),
@@ -811,7 +815,7 @@ class _HostAuthorizationTile extends StatelessWidget {
                     : colorScheme.onSurfaceVariant.withValues(alpha: 0.55),
                 textStyle: const TextStyle(
                   fontSize: 12,
-                  fontWeight: FontWeight.w600,
+                  fontWeight: OperitFontWeight.medium,
                 ),
               ),
               onPressed: requirement.canRequest && !requesting
@@ -917,7 +921,7 @@ class _TimeoutSettingTileState extends State<_TimeoutSettingTile> {
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               fontSize: 13,
-                              fontWeight: FontWeight.w500,
+                              fontWeight: OperitFontWeight.medium,
                               color: scheme.onSurface,
                             ),
                           ),
@@ -969,7 +973,7 @@ class _TimeoutSettingTileState extends State<_TimeoutSettingTile> {
                               '${widget.seconds}s',
                               style: TextStyle(
                                 fontSize: 12,
-                                fontWeight: FontWeight.w600,
+                                fontWeight: OperitFontWeight.medium,
                                 fontFeatures: const <ui.FontFeature>[
                                   ui.FontFeature.tabularFigures(),
                                 ],
@@ -1024,11 +1028,7 @@ class _TimerDialGlyphPainter extends CustomPainter {
       Offset(size.width * 0.57, size.height * 0.24),
       stroke,
     );
-    canvas.drawLine(
-      center,
-      Offset(center.dx + 3.2, center.dy - 2.6),
-      stroke,
-    );
+    canvas.drawLine(center, Offset(center.dx + 3.2, center.dy - 2.6), stroke);
   }
 
   @override
@@ -1115,22 +1115,13 @@ class _PermissionChain extends StatelessWidget {
     final mode = _modeFor(activeMode, l10n);
 
     final steps = <(String, String)>[
-      (
-        l10n.settingsToolsIsolation,
-        _hostIsolationDescription(data.host, l10n),
-      ),
+      (l10n.settingsToolsIsolation, _hostIsolationDescription(data.host, l10n)),
       (
         l10n.onboardingPermissions,
         '${data.host.displayName} · ${data.host.platform.value}',
       ),
-      (
-        l10n.settingsToolsRestrictions,
-        '${mode.label} · ${mode.description}',
-      ),
-      (
-        l10n.settingsToolsConfirmCalls,
-        l10n.settingsToolsConfirmDirectCalls,
-      ),
+      (l10n.settingsToolsRestrictions, '${mode.label} · ${mode.description}'),
+      (l10n.settingsToolsConfirmCalls, l10n.settingsToolsConfirmDirectCalls),
     ];
 
     return DecoratedBox(
@@ -1193,9 +1184,7 @@ class _ChainStep extends StatelessWidget {
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(6.5),
-                  color: scheme.primary.withValues(
-                    alpha: isDark ? 0.14 : 0.10,
-                  ),
+                  color: scheme.primary.withValues(alpha: isDark ? 0.14 : 0.10),
                   border: Border.all(
                     color: scheme.primary.withValues(
                       alpha: isDark ? 0.34 : 0.28,
@@ -1207,7 +1196,7 @@ class _ChainStep extends StatelessWidget {
                   index,
                   style: TextStyle(
                     fontSize: 10.5,
-                    fontWeight: FontWeight.w700,
+                    fontWeight: OperitFontWeight.bold,
                     fontFeatures: const <ui.FontFeature>[
                       ui.FontFeature.tabularFigures(),
                     ],
@@ -1238,7 +1227,7 @@ class _ChainStep extends StatelessWidget {
                   title,
                   style: TextStyle(
                     fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: OperitFontWeight.medium,
                     color: scheme.onSurface,
                   ),
                 ),
@@ -1391,7 +1380,7 @@ class _CapabilityPill extends StatelessWidget {
               '$label · $statusText',
               style: TextStyle(
                 fontSize: 11.5,
-                fontWeight: FontWeight.w500,
+                fontWeight: OperitFontWeight.medium,
                 color: scheme.onSurface.withValues(alpha: 0.88),
               ),
             ),
@@ -1429,7 +1418,7 @@ class _InfoRow extends StatelessWidget {
             value,
             style: TextStyle(
               fontSize: 12,
-              fontWeight: FontWeight.w600,
+              fontWeight: OperitFontWeight.medium,
               color: colorScheme.onSurface.withValues(alpha: 0.90),
             ),
           ),
@@ -1742,7 +1731,7 @@ class _SatinCollapsibleSectionCardState
                             widget.summaryChip!,
                             style: TextStyle(
                               fontSize: 11,
-                              fontWeight: FontWeight.w500,
+                              fontWeight: OperitFontWeight.medium,
                               color: colorScheme.onSurfaceVariant,
                             ),
                           ),

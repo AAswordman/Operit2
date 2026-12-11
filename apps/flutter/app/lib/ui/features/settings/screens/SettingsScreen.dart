@@ -353,7 +353,7 @@ class _SettingsSidebarHeader extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: Theme.of(context).textTheme.titleMedium?.copyWith(
                   color: foregroundColor,
-                  fontWeight: FontWeight.w700,
+                  fontWeight: OperitFontWeight.bold,
                 ),
               ),
             ),

@@ -181,7 +181,7 @@ class _ThemeCreationDialogState extends State<ThemeCreationDialog> {
               Text(
                 l10n.settingsAppearanceThemeConfigName,
                 style: theme.textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w700,
+                  fontWeight: OperitFontWeight.bold,
                 ),
               ),
               const SizedBox(height: 10),
@@ -237,7 +237,7 @@ class _ThemeCreationDialogState extends State<ThemeCreationDialog> {
                 child: Text(
                   l10n.settingsAppearanceLivePreviewTitle,
                   style: theme.textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w700,
+                    fontWeight: OperitFontWeight.bold,
                   ),
                 ),
               ),
@@ -261,7 +261,7 @@ class _ThemeCreationDialogState extends State<ThemeCreationDialog> {
                       modeText,
                       style: theme.textTheme.labelSmall?.copyWith(
                         color: scheme.onSurfaceVariant,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: OperitFontWeight.medium,
                       ),
                     ),
                   ],
@@ -462,7 +462,7 @@ class _ThemeCreationDialogState extends State<ThemeCreationDialog> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.bodyMedium?.copyWith(
-                            fontWeight: FontWeight.w600,
+                            fontWeight: OperitFontWeight.medium,
                           ),
                         ),
                         if (subtitle != null) ...[
@@ -521,7 +521,7 @@ class _ThemeCreationDialogState extends State<ThemeCreationDialog> {
         Text(
           l10n.settingsAppearanceThemeConfigSource,
           style: theme.textTheme.titleSmall?.copyWith(
-            fontWeight: FontWeight.w700,
+            fontWeight: OperitFontWeight.bold,
           ),
         ),
         const SizedBox(height: 10),
@@ -542,7 +542,7 @@ class _ThemeCreationDialogState extends State<ThemeCreationDialog> {
           Text(
             l10n.settingsAppearanceThemeConfigSavedSources,
             style: theme.textTheme.titleSmall?.copyWith(
-              fontWeight: FontWeight.w700,
+              fontWeight: OperitFontWeight.bold,
             ),
           ),
           const SizedBox(height: 10),
@@ -562,7 +562,7 @@ class _ThemeCreationDialogState extends State<ThemeCreationDialog> {
           Text(
             l10n.settingsAppearanceThemeConfigPluginSources,
             style: theme.textTheme.titleSmall?.copyWith(
-              fontWeight: FontWeight.w700,
+              fontWeight: OperitFontWeight.bold,
             ),
           ),
           const SizedBox(height: 10),

@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../data/preferences/UserPreferencesManager.dart';
 import '../../../../l10n/generated/app_localizations.dart';
@@ -359,7 +360,7 @@ class _BehaviorSwitchRowState extends State<_BehaviorSwitchRow> {
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.labelMedium?.copyWith(
                     fontSize: 12.6,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: OperitFontWeight.medium,
                     color: scheme.onSurface,
                   ),
                 ),

@@ -3,6 +3,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 import 'package:flutter/rendering.dart' show ScrollDirection;
 
 import '../../../../../l10n/generated/app_localizations.dart';
@@ -459,7 +460,7 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
                                         : widget.textColor.withValues(
                                             alpha: 0.7,
                                           ),
-                                    fontWeight: FontWeight.w500,
+                                    fontWeight: OperitFontWeight.medium,
                                   ),
                             ),
                           ),

@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../theme/OperitGlassSurface.dart';
 import 'SettingsControlStyles.dart';
@@ -342,8 +343,8 @@ class _SatinSegmentItem extends StatelessWidget {
                       theme.textTheme.labelSmall?.copyWith(
                         fontSize: compact ? 11.2 : 12,
                         fontWeight: selected
-                            ? FontWeight.w700
-                            : FontWeight.w500,
+                            ? OperitFontWeight.bold
+                            : OperitFontWeight.medium,
                         color: labelColor,
                       ) ??
                       TextStyle(color: labelColor),
@@ -498,7 +499,7 @@ class _SatinSwitchTileState extends State<SatinSwitchTile> {
                     color: widget.value
                         ? satin.primaryLabelColor
                         : scheme.onSurface,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: OperitFontWeight.medium,
                     fontSize: 12.2,
                   ),
                 ),
@@ -797,8 +798,8 @@ class _SatinScrubCapsuleState extends State<SatinScrubCapsule> {
                           style: theme.textTheme.labelSmall?.copyWith(
                             fontSize: 11.5,
                             fontWeight: _dragging
-                                ? FontWeight.w700
-                                : FontWeight.w600,
+                                ? OperitFontWeight.bold
+                                : OperitFontWeight.medium,
                             color: _dragging
                                 ? scheme.onSurface
                                 : scheme.onSurface.withValues(alpha: 0.88),
@@ -836,7 +837,7 @@ class _SatinScrubCapsuleState extends State<SatinScrubCapsule> {
                             widget.valueText,
                             style: theme.textTheme.labelSmall?.copyWith(
                               fontSize: 10.5,
-                              fontWeight: FontWeight.w600,
+                              fontWeight: OperitFontWeight.medium,
                               color: _dragging
                                   ? satin.primaryLabelColor
                                   : widget.isActiveValue

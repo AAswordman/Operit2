@@ -4,7 +4,7 @@ import 'dart:async';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
-import 'package:operit_ui/operit_ui.dart' show PreparedThemeVisual;
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight, PreparedThemeVisual;
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
@@ -256,11 +256,13 @@ class _ThemeConfigurationControlState extends State<ThemeConfigurationControl> {
       children: [
         Row(
           children: [
-            Text(
-              l10n.settingsAppearanceThemeLibrary,
-              style: theme.textTheme.titleSmall?.copyWith(
-                color: scheme.onSurfaceVariant,
-                fontWeight: FontWeight.w700,
+            Expanded(
+              child: Text(
+                l10n.settingsAppearanceThemeLibrary,
+                style: theme.textTheme.titleSmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                  fontWeight: OperitFontWeight.bold,
+                ),
               ),
             ),
             const SizedBox(width: 8),
@@ -274,7 +276,7 @@ class _ThemeConfigurationControlState extends State<ThemeConfigurationControl> {
                 '$totalCount',
                 style: theme.textTheme.labelSmall?.copyWith(
                   color: scheme.onSurfaceVariant,
-                  fontWeight: FontWeight.w600,
+                  fontWeight: OperitFontWeight.medium,
                 ),
               ),
             ),

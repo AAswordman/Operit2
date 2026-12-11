@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../data/preferences/UserPreferencesManager.dart';
 import '../../../../l10n/generated/app_localizations.dart';
@@ -92,8 +93,6 @@ class _AppLanguageControlState extends State<AppLanguageControl> {
     final l10n = AppLocalizations.of(context)!;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final satin = SettingsSatinPalette.of(theme);
-
     return ValueListenableBuilder<AppLanguage>(
       valueListenable: UserPreferencesManager.appLanguage,
       builder: (context, language, _) {
@@ -122,7 +121,7 @@ class _AppLanguageControlState extends State<AppLanguageControl> {
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.labelMedium?.copyWith(
                         fontSize: 12.6,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: OperitFontWeight.medium,
                         color: scheme.onSurface,
                       ),
                     ),
@@ -284,8 +283,8 @@ class _LanguageChoiceTileState extends State<_LanguageChoiceTile> {
                           style: theme.textTheme.labelMedium?.copyWith(
                             fontSize: 12.5,
                             fontWeight: widget.selected
-                                ? FontWeight.w700
-                                : FontWeight.w600,
+                                ? OperitFontWeight.bold
+                                : OperitFontWeight.medium,
                             color: widget.selected
                                 ? satin.primaryLabelColor
                                 : scheme.onSurface,
@@ -298,7 +297,7 @@ class _LanguageChoiceTileState extends State<_LanguageChoiceTile> {
                     codeTag,
                     style: theme.textTheme.labelSmall?.copyWith(
                       fontSize: 10,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: OperitFontWeight.medium,
                       letterSpacing: 0.4,
                       color: scheme.onSurfaceVariant.withValues(alpha: 0.78),
                     ),
@@ -364,7 +363,7 @@ class _LanguageScriptGlyph extends StatelessWidget {
           script,
           style: theme.textTheme.labelSmall?.copyWith(
             fontSize: language == AppLanguage.system ? 9.5 : 10.5,
-            fontWeight: FontWeight.w700,
+            fontWeight: OperitFontWeight.bold,
             letterSpacing: -0.2,
             color: active ? satin.primaryLabelColor : scheme.onSurfaceVariant,
           ),

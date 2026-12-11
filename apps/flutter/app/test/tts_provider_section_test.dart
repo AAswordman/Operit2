@@ -1,4 +1,6 @@
 import 'dart:async';
+
+import 'package:operit2/ui/features/chat/tts/TtsFloatingPanel.dart';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -16,7 +18,8 @@ import 'package:operit2/ui/theme/OperitTheme.dart';
 
 /// Verifies global voice selection preserves the existing provider widget tree.
 void main() {
-  testWidgets('HTTP TTS reports missing JSON fields before saving', (tester) async {
+  testWidgets('HTTP TTS reports missing JSON fields before saving', (tester,
+  ) async {
     final bridge = _TtsSettingsBridge();
     await _pumpSection(tester, bridge);
     await tester.tap(find.byTooltip('添加 TTS 供应商'));
@@ -34,13 +37,15 @@ void main() {
     await tester.tap(save);
     await tester.pumpAndSettle();
     expect(find.textContaining('Headers JSON.name'), findsOneWidget);
-    expect(bridge.calls.where((call) => call.methodName == 'createTtsConfig'), isEmpty);
+    expect(bridge.calls.where((call) => call.methodName == 'createTtsConfig'), isEmpty,
+    );
 
     await tester.enterText(headers, '[{"name":"X-Test","value":"1"}]');
     await tester.tap(save);
     await tester.pumpAndSettle();
     expect(find.textContaining('响应管道 JSON[1].path'), findsOneWidget);
-    await tester.enterText(pipeline, r'[{"stepType":"parse_json","path":""},{"stepType":"pick","path":"$.audio_files[0].url"},{"stepType":"http_get","path":""}]');
+    await tester.enterText(pipeline, r'[{"stepType":"parse_json","path":""},{"stepType":"pick","path":"$.audio_files[0].url"},{"stepType":"http_get","path":""}]',
+    );
     await tester.tap(save);
     await tester.pumpAndSettle();
     final saved = bridge.configs.last;
@@ -53,7 +58,8 @@ void main() {
 
   testWidgets(
     'single-layer cards open workspace and update global selection',
-    (tester) async {
+    (tester,
+  ) async {
       final bridge = _TtsSettingsBridge();
       await _pumpSection(tester, bridge);
       await tester.tap(find.text('TTS 供应商'));
@@ -85,8 +91,7 @@ void main() {
       expect(tester.state(find.byType(ExpansionTile)), same(sectionState));
       expect(tester.getSize(find.byType(TtsProviderSection)), sectionSize);
       expect(tester.takeException(), isNull);
-    },
-  );
+    });
 
   testWidgets(
     'inactive TTS deletion uses only the independent configuration manager',
@@ -171,7 +176,10 @@ void main() {
     await tester.pumpAndSettle();
 
     final preview = find.byTooltip('试听');
-    final close = find.byTooltip('关闭');
+    final close = find.descendant(
+      of: find.byType(TtsFloatingPanel),
+      matching: find.byTooltip('关闭'),
+    );
     await tester.tap(preview);
     await tester.pump();
     expect(bridge.calls.last.methodName, 'playAudio');

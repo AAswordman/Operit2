@@ -204,7 +204,7 @@ class _ShowcaseControlStrip extends StatelessWidget {
                       l10n.settingsAppearanceThemeActive,
                       style: theme.textTheme.labelSmall?.copyWith(
                         color: scheme.primary,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: OperitFontWeight.medium,
                       ),
                     ),
                   ],
@@ -361,7 +361,7 @@ class _ShowcaseSegmentPill extends StatelessWidget {
                 label,
                 style: theme.textTheme.labelSmall?.copyWith(
                   color: selected ? scheme.onSurface : scheme.onSurfaceVariant,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  fontWeight: OperitFontWeight.medium,
                 ),
               ),
             ],
@@ -632,7 +632,7 @@ class _MiniDesktopSidebar extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w700,
+                          fontWeight: OperitFontWeight.bold,
                         ),
                       ),
                     ),
@@ -719,7 +719,7 @@ class _MiniSidebarRow extends StatelessWidget {
           color: selected
               ? scheme.onSecondaryContainer
               : scheme.onSurfaceVariant,
-          fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+          fontWeight: OperitFontWeight.medium,
         ),
       ),
     );

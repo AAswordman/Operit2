@@ -143,10 +143,7 @@ class _ChatAppearancePreviewState extends State<ChatAppearancePreview> {
           )
         : _wrapHotspot(
             widget.onTapBackground,
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: messages,
-            ),
+            Padding(padding: const EdgeInsets.all(16), child: messages),
           );
     return ClipRRect(
       borderRadius: BorderRadius.circular(widget.fillHeight ? 0 : 14),
@@ -156,23 +153,29 @@ class _ChatAppearancePreviewState extends State<ChatAppearancePreview> {
         muteVideo: true,
         // Preview gestures must not focus the editor, send messages, open
         // menus, or activate links. Only explicit inspect hotspots handle taps.
-        child: Column(
-          mainAxisSize: widget.fillHeight
-              ? MainAxisSize.max
-              : MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            scrollableTranscript,
-            if (widget.showInputPreview)
-              _wrapHotspot(
-                widget.onTapInput,
-                IgnorePointer(
-                  child: ExcludeFocus(
-                    child: _buildInput(l10n, snapshot),
+        child: LayoutBuilder(
+          builder: (context, constraints) => Column(
+            mainAxisSize: widget.fillHeight
+                ? MainAxisSize.max
+                : MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              scrollableTranscript,
+              if (widget.showInputPreview)
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: constraints.maxHeight),
+                  child: SingleChildScrollView(
+                    primary: false,
+                    child: _wrapHotspot(
+                      widget.onTapInput,
+                      IgnorePointer(
+                        child: ExcludeFocus(child: _buildInput(l10n, snapshot)),
+                      ),
+                    ),
                   ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
       ),
     );

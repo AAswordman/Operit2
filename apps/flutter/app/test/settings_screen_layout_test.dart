@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit_ui/operit_ui.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
+import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/common/components/RetainedPage.dart';
 import 'package:operit2/ui/features/settings/about/AboutOperitScreen.dart';
 import 'package:operit2/ui/features/settings/components/SettingsCategoryList.dart';
@@ -95,8 +96,7 @@ void main() {
   }
 
   testWidgets('cached settings retain layout until reactivated after resizing', (
-    tester,
-  ) async {
+    tester) async {
     final availableWidth = ValueNotifier<double>(920);
     final hidden = ValueNotifier<bool>(false);
     final topBar = TopBarController();
@@ -109,7 +109,8 @@ void main() {
 
     hidden.value = true;
     await tester.pumpAndSettle();
-    for (final width in <double>[800, 760, 744, 640, 520, 340, 520, 760, 920]) {
+    for (final width in <double>[800, 760, 744, 640, 520, 340, 520, 760, 920,
+      ]) {
       availableWidth.value = width;
       await tester.pump();
       expect(
@@ -130,7 +131,8 @@ void main() {
     expect(tester.getSize(find.byType(AboutOperitScreen)).width, 340);
     expect(tester.state(find.byType(SettingsScreen)), same(state));
     expect(tester.takeException(), isNull);
-  });
+  },
+  );
 
   testWidgets('wide settings place detail top bar in right pane', (
     tester,
@@ -151,7 +153,12 @@ void main() {
     expect(tester.getTopLeft(detailTopBar).dx, 260);
     expect(tester.getSize(detailTopBar).width, 920 - 260);
     expect(
-      find.descendant(of: detailTopBar, matching: find.text('About Operit')),
+      find.descendant(of: detailTopBar, matching: find.text(
+          AppLocalizations.of(
+            tester.element(detailTopBar),
+          )!.settingsCategoryAboutTitle,
+        ),
+      ),
       findsOneWidget,
     );
     expect(tester.getTopLeft(find.text('Settings')).dx, lessThan(260));
@@ -234,11 +241,17 @@ void main() {
     expect(detailTopBar, findsOneWidget);
     expect(tester.getTopLeft(detailTopBar).dx, 260);
     expect(
-      find.descendant(of: detailTopBar, matching: find.text('About Operit')),
+      find.descendant(of: detailTopBar, matching: find.text(
+          AppLocalizations.of(
+            tester.element(detailTopBar),
+          )!.settingsCategoryAboutTitle,
+        ),
+      ),
       findsOneWidget,
     );
     expect(
-      find.descendant(of: detailTopBar, matching: find.byIcon(Icons.arrow_back)),
+      find.descendant(of: detailTopBar, matching: find.byIcon(Icons.arrow_back),
+      ),
       findsNothing,
     );
 

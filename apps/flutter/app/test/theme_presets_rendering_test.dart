@@ -31,17 +31,12 @@ void main() {
       test('${preset.id} retains M3 tone roles in $brightness', () {
         final snapshot = _presetSnapshot(preset);
         final scheme = operitColorScheme(brightness, snapshot);
-        expect(themeColorPresetForSnapshot(snapshot)?.id, preset.id);
-        if (brightness == Brightness.dark && preset.id == 'default') {
-          expect(scheme.primary, const Color(0xFF5C89F4));
-          expect(scheme.primaryContainer, const Color(0xFF213252));
-          expect(scheme.secondaryContainer, const Color(0xFF243047));
-        } else {
-          final expected = ColorScheme.fromSeed(
+        final expected = ColorScheme.fromSeed(
             seedColor: Color(preset.primaryColor ?? 0xFF3B82F6),
             brightness: brightness,
             dynamicSchemeVariant: DynamicSchemeVariant.tonalSpot,
-          );
+        );
+        expect(themeColorPresetForSnapshot(snapshot)?.id, preset.id);
           for (final (actual, reference) in [
             (scheme.primary, expected.primary),
             (scheme.onPrimary, expected.onPrimary),
@@ -54,7 +49,6 @@ void main() {
             (scheme.tertiaryContainer, expected.tertiaryContainer),
           ]) {
             expect(actual, reference);
-          }
         }
         expect(scheme.primary, isNot(scheme.primaryContainer));
         expect(scheme.secondary, isNot(scheme.secondaryContainer));

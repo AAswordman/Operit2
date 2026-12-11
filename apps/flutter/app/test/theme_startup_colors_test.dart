@@ -33,12 +33,6 @@ void main() {
             brightness: brightness,
             dynamicSchemeVariant: DynamicSchemeVariant.tonalSpot,
           );
-          final expectedBrand = brightness == Brightness.dark && !custom
-              ? operitColorScheme(
-                  brightness,
-                  UserPreferencesManager.defaultThemePreferenceSnapshot,
-                )
-              : expected;
           await _pumpStartup(tester, snapshot, mode);
           final scheme = Theme.of(
             tester.element(find.byType(RuntimeBootstrapScreen)),
@@ -50,7 +44,7 @@ void main() {
             'HarmonyOS Sans SC',
           );
           expect(scheme.brightness, brightness);
-          expect(scheme.primary, custom ? Color(seed) : expectedBrand.primary);
+          expect(scheme.primary, custom ? Color(seed) : expected.primary);
           if (custom) {
             expect(
               scheme.primary,
@@ -64,7 +58,7 @@ void main() {
           }
           expect(
             scheme.secondary,
-            custom ? const Color(0xFF15985D) : expectedBrand.secondary,
+            custom ? const Color(0xFF15985D) : expected.secondary,
           );
           _expectLogoAndProgress(tester, scheme.primary);
         },

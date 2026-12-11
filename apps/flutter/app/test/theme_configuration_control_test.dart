@@ -25,6 +25,21 @@ import 'package:operit2/ui/common/components/OperitDialog.dart';
 import 'package:operit2/ui/common/markdown/StreamMarkdownRenderer.dart';
 import 'package:operit_ui/operit_ui.dart' show buildOperitThemeData;
 
+/// Opens creation after scrolling through the library's lazily built cards.
+Future<void> _openCreation(WidgetTester tester) async {
+  final create = find.byKey(const ValueKey('theme-config-create'));
+  await tester.scrollUntilVisible(
+    create,
+    200,
+    scrollable: find.descendant(
+      of: find.byKey(const PageStorageKey('theme-library-scroll')),
+      matching: find.byType(Scrollable),
+    ).first,
+  );
+  await tester.pumpAndSettle();
+  await tester.tap(create);
+}
+
 /// Verifies the real named-theme selector and generated proxy calls without a platform runtime.
 void main() {
   setUp(ClientLogger.initialize);
@@ -72,7 +87,6 @@ void main() {
     await tester.pumpAndSettle();
     final dialog = find.byType(Dialog).last;
     final save = find.widgetWithText(FilledButton, l10n.save).last;
-    final sliders = find.descendant(of: dialog, matching: find.byType(Slider));
     final fields = find.descendant(
       of: dialog,
       matching: find.byType(TextField),
@@ -92,7 +106,6 @@ void main() {
     expect(value(0), '209.8');
     await tester.enterText(fields.at(0), '180');
     await tester.pumpAndSettle();
-    expect(tester.widget<Slider>(sliders.first).value, 180);
     await mode('RGB');
     expect([value(0), value(1), value(2)], ['51', '204', '204']);
     await tester.enterText(fields.at(0), '256');
@@ -132,33 +145,30 @@ void main() {
     }
 
     await mode('RGB');
-    await tester.tap(sliders.at(1));
+    await tester.tap(find.descendant(of: dialog, matching: find.text('G')));
     await tester.pumpAndSettle();
     final green = int.parse(value(1));
     expect(green, isNot(157));
+    final saved = ModalRoute.of<Color>(tester.element(dialog))!.popped;
     await tester.tap(save);
     await tester.pumpAndSettle();
     final hex = (0x26008F | (green << 8)).toRadixString(16).toUpperCase();
-    expect(find.text('#$hex'), findsOneWidget);
-    await tester.tap(primary);
-    await tester.pumpAndSettle();
     final savedColor = Color(
       (originalColor & 0xFF000000) | int.parse(hex, radix: 16),
     );
-    expect(
-      tester
-          .widgetList<DecoratedBox>(
-            find.descendant(of: dialog, matching: find.byType(DecoratedBox)),
-          )
-          .any((box) => (box.decoration as BoxDecoration).color == savedColor),
-      isTrue,
-    );
+    expect(await saved, savedColor);
+    expect(find.byType(Dialog), findsNothing);
+
+    await tester.tap(primary);
+    await tester.pumpAndSettle();
+    final cancelled = ModalRoute.of<Color>(tester.element(dialog))!.popped;
     await mode('HEX');
     await tester.enterText(fields.first, '#FFFFFF');
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(TextButton, l10n.cancel).last);
     await tester.pumpAndSettle();
-    expect(find.text('#$hex'), findsOneWidget);
+    expect(await cancelled, isNull);
+    expect(find.byType(Dialog), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -199,6 +209,33 @@ void main() {
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets('font sections can be revisited before their transition ends', (
+    tester,
+  ) async {
+    await _pumpEditor(tester, _ThemeBridge(), size: const Size(1000, 800));
+    await tester.tap(
+      find.byKey(const ValueKey('appearance-editor-tab:typography')),
+    );
+    await tester.pumpAndSettle();
+    final l10n = AppLocalizations.of(
+      tester.element(find.byKey(const ValueKey('appearance-editor-tabs'))),
+    )!;
+    for (final label in [
+      l10n.settingsAppearanceCodeFontSection,
+      l10n.settingsAppearanceBubbleFontSection,
+      l10n.settingsAppearanceNormalFontSection,
+      l10n.settingsAppearanceCodeFontSection,
+      l10n.settingsAppearanceBubbleFontSection,
+      l10n.settingsAppearanceNormalFontSection,
+    ]) {
+      await tester.tap(find.text(label).first);
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(tester.takeException(), isNull);
+    }
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
   for (final size in [const Size(390, 844), const Size(1000, 600)]) {
     testWidgets('initial loading stays a thin top bar at $size', (
       tester,
@@ -226,7 +263,7 @@ void main() {
     (tester) async {
       final bridge = _ThemeBridge()..packages.add(_templatePackage());
       await _mount(tester, bridge, size: const Size(1000, 800));
-      await tester.tap(find.byKey(const ValueKey('theme-config-create')));
+      await _openCreation(tester);
       await tester.pumpAndSettle();
       final dialog = find.byType(Dialog);
       expect(
@@ -236,7 +273,12 @@ void main() {
         ),
         findsNothing,
       );
-      expect(find.text('Default appearance'), findsOneWidget);
+      expect(find.descendant(
+          of: find.byKey(const ValueKey('theme-source-defaults')),
+          matching: find.text('Default appearance'),
+        ),
+        findsOneWidget,
+      );
       expect(find.text('Current appearance'), findsOneWidget);
       expect(find.text('Inherit a saved configuration'), findsOneWidget);
       expect(find.text('Use a plugin template'), findsOneWidget);
@@ -289,7 +331,7 @@ void main() {
         ),
       );
       await _mount(tester, bridge, size: const Size(320, 500));
-      await tester.tap(find.byKey(const ValueKey('theme-config-create')));
+      await _openCreation(tester);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       expect(find.text('Create').hitTestable(), findsOneWidget);
@@ -326,7 +368,7 @@ void main() {
     (tester) async {
       final bridge = _ThemeBridge();
       await _mount(tester, bridge, size: const Size(1100, 500));
-      await tester.tap(find.byKey(const ValueKey('theme-config-create')));
+      await _openCreation(tester);
       await tester.pumpAndSettle();
       expect(
         find.byKey(const ValueKey('theme-creation-details-scroll')),
@@ -532,7 +574,7 @@ void main() {
   ) async {
     final bridge = _ThemeBridge();
     await _mount(tester, bridge);
-    await tester.tap(find.byKey(const ValueKey('theme-config-create')));
+    await _openCreation(tester);
     await tester.pumpAndSettle();
     expect(
       find.descendant(
@@ -573,7 +615,7 @@ void main() {
         updatedAt: 2,
       );
       await _mount(tester, bridge);
-      await tester.tap(find.byKey(const ValueKey('theme-config-create')));
+      await _openCreation(tester);
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextFormField), 'Fresh theme');
       await tester.tap(find.text('Create'));
@@ -607,7 +649,7 @@ void main() {
         updatedAt: 2,
       );
       await _mount(tester, bridge);
-      await tester.tap(find.byKey(const ValueKey('theme-config-create')));
+      await _openCreation(tester);
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextFormField), 'Inherited');
       final source = find.byKey(const ValueKey('theme-source-config:day'));
@@ -816,7 +858,7 @@ void main() {
           edited.add(name);
         },
       );
-      await tester.tap(find.byKey(const ValueKey('theme-config-create')));
+      await _openCreation(tester);
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextFormField), 'My new theme');
       await tester.tap(find.text('Create'));
@@ -904,8 +946,7 @@ void main() {
       expect(tester.state(previewFinder), same(previewState));
       expect(
         _listState(tester, 'theme').position.pixels,
-        greaterThan(0),
-      );
+        greaterThan(0));
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     },
@@ -913,7 +954,8 @@ void main() {
 
   testWidgets(
     'mobile preview collapses to a pinned bar and expands back',
-    (tester) async {
+    (tester,
+  ) async {
       final bridge = _ThemeBridge();
       await _pumpEditor(tester, bridge);
       expect(find.byType(ChatAppearancePreview), findsOneWidget);
@@ -933,8 +975,7 @@ void main() {
       expect(find.byType(ChatAppearancePreview), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
-    },
-  );
+    });
 
   testWidgets(
     'short mobile editor defaults to the collapsed bar without overflowing',
@@ -954,14 +995,14 @@ void main() {
 
   testWidgets(
     'settings scroll position survives the wide and narrow switch',
-    (tester) async {
+    (tester,
+  ) async {
       final bridge = _ThemeBridge();
       await _pumpEditor(tester, bridge, size: const Size(1000, 800));
       final wideState = _listState(tester, 'theme');
       final wideOffset = 400.0.clamp(
         0.0,
-        wideState.position.maxScrollExtent,
-      );
+        wideState.position.maxScrollExtent);
       wideState.position.jumpTo(wideOffset);
       await tester.pumpAndSettle();
       expect(wideState.position.pixels, wideOffset);
@@ -979,8 +1020,7 @@ void main() {
       );
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
-    },
-  );
+    });
 
   testWidgets(
     'mobile editor stays pinned and overflow-free at large text scale',
@@ -1108,20 +1148,22 @@ void main() {
   });
 
   testWidgets('installed plugin theme packs render in shelf with import actions', (
-    tester,
-  ) async {
+    tester) async {
     final bridge = _ThemeBridge()..packages.add(_templatePackage());
     await _mount(tester, bridge, size: const Size(920, 760));
     await tester.pumpAndSettle();
 
     expect(
-      find.byKey(const ValueKey('theme-plugin-template:dev.example.plugin:night')),
+      find.byKey(const ValueKey('theme-plugin-template:dev.example.plugin:night'),
+        ),
       findsOneWidget,
     );
-    expect(find.byKey(const ValueKey('theme-import-toolpkg')), findsOneWidget);
+    expect(find.byKey(const ValueKey('theme-import-toolpkg')), findsOneWidget,
+      );
     expect(find.byKey(const ValueKey('theme-open-market')), findsOneWidget);
     expect(tester.takeException(), isNull);
-  });
+  },
+  );
 
   if (const bool.fromEnvironment('THEME_DESIGN_CAPTURE')) {
     testWidgets('capture the actual monochrome theme editor', (tester) async {
@@ -1161,7 +1203,8 @@ void main() {
           final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
           final folder = Platform.environment['OPERIT_THEME_RENDER_DIR']!;
           await Directory(folder).create(recursive: true);
-          await File('$folder/monochrome-${mode.name}.png')
+          await File('$folder/monochrome-${mode.name}.png',
+          )
               .writeAsBytes(bytes!.buffer.asUint8List());
           image.dispose();
         });
@@ -1304,7 +1347,7 @@ void main() {
         findsNothing,
       );
       await capture('01-theme-library');
-      await tester.tap(find.byKey(const ValueKey('theme-config-create')));
+      await _openCreation(tester);
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextFormField), '我的新主题');
       await tester.tap(
@@ -1339,7 +1382,7 @@ void main() {
       tester.view.physicalSize = const Size(1100, 500);
       await tester.binding.setSurfaceSize(const Size(1100, 500));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('theme-config-create')));
+      await _openCreation(tester);
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextFormField), '自适应主题');
       await capture('06-create-theme-short-window');
@@ -1443,9 +1486,9 @@ Future<void> _pumpEditor(
     unconfiguredChildEnabled: true,
     hostInteractionHostsEnabled: false,
     child: MediaQuery(
-      data: MediaQueryData.fromView(tester.view).copyWith(
-        textScaler: TextScaler.linear(textScale),
-      ),
+      data: MediaQueryData.fromView(tester.view,
+      ).copyWith(
+        textScaler: TextScaler.linear(textScale)),
       child: Scaffold(
         body: AppearanceSettingsPanel(
           clients: GeneratedCoreProxyClients(bridge),
@@ -1461,14 +1504,12 @@ Future<void> _pumpEditor(
   await tester.pumpAndSettle();
   expect(
     find.byKey(const ValueKey('appearance-editor-tabs')),
-    findsOneWidget,
-  );
+    findsOneWidget);
 }
 
 /// Locates one category's settings list by its persistent storage identity.
 Finder _settingsList(String storageId) => find.byKey(
-  PageStorageKey<String>('appearance-settings-list:$storageId'),
-);
+  PageStorageKey<String>('appearance-settings-list:$storageId'));
 
 /// Reaches the scrollable state inside one category's settings list.
 ScrollableState _listState(WidgetTester tester, String storageId) {

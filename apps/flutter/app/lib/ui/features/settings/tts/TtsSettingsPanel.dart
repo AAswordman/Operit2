@@ -3,6 +3,7 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/link/CoreLinkProtocol.dart';
@@ -110,6 +111,9 @@ class _TtsProviderSectionState extends State<TtsProviderSection> {
       initialCurrentConfigId: currentConfigId,
       providerCatalogEntries: providerCatalogEntries,
       onChanged: _reload,
+      onCurrentChanged: (id) {
+        if (mounted) setState(() => _currentTtsConfigId = id);
+      },
     );
   }
 

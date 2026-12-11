@@ -10,6 +10,7 @@ class _TtsProviderWorkspace extends StatefulWidget {
     required this.initialCurrentConfigId,
     required this.providerCatalogEntries,
     required this.onChanged,
+    required this.onCurrentChanged,
   });
 
   final GeneratedCoreProxyClients clients;
@@ -17,6 +18,7 @@ class _TtsProviderWorkspace extends StatefulWidget {
   final String initialCurrentConfigId;
   final List<core_proxy.TtsProviderCatalogEntry> providerCatalogEntries;
   final VoidCallback onChanged;
+  final ValueChanged<String> onCurrentChanged;
 
   static Future<void> open({
     required BuildContext context,
@@ -25,6 +27,7 @@ class _TtsProviderWorkspace extends StatefulWidget {
     required String initialCurrentConfigId,
     required List<core_proxy.TtsProviderCatalogEntry> providerCatalogEntries,
     required VoidCallback onChanged,
+    required ValueChanged<String> onCurrentChanged,
   }) {
     return showDialog<void>(
       context: context,
@@ -34,6 +37,7 @@ class _TtsProviderWorkspace extends StatefulWidget {
         initialCurrentConfigId: initialCurrentConfigId,
         providerCatalogEntries: providerCatalogEntries,
         onChanged: onChanged,
+        onCurrentChanged: onCurrentChanged,
       ),
     );
   }
@@ -164,7 +168,7 @@ class _TtsProviderWorkspaceState extends State<_TtsProviderWorkspace> {
         _currentConfigId = currentId;
         _statusMessage = null;
       });
-      widget.onChanged();
+      widget.onCurrentChanged(currentId);
     } catch (error) {
       _setStatus('$error', isError: true);
     }
@@ -695,7 +699,7 @@ class _TtsProviderWorkspaceState extends State<_TtsProviderWorkspace> {
                       ? l10n.speechCustomTtsVoice
                       : l10n.speechAddTtsVoice,
                   style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w700,
+                    fontWeight: OperitFontWeight.bold,
                   ),
                 ),
               ),
@@ -751,7 +755,7 @@ class _TtsProviderWorkspaceState extends State<_TtsProviderWorkspace> {
                                     style: Theme.of(context)
                                         .textTheme
                                         .bodyMedium
-                                        ?.copyWith(fontWeight: FontWeight.w600),
+                                        ?.copyWith(fontWeight: OperitFontWeight.medium),
                                   ),
                                   const SizedBox(height: 2),
                                   Text(
@@ -1118,7 +1122,7 @@ class _TtsWorkspaceVoiceCardState extends State<_TtsWorkspaceVoiceCard> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: Theme.of(context).textTheme.bodyMedium
-                              ?.copyWith(fontWeight: FontWeight.w600),
+                              ?.copyWith(fontWeight: OperitFontWeight.medium),
                         ),
                         const SizedBox(height: 4),
                         _TtsVoiceMeta(config: config),
@@ -1433,7 +1437,7 @@ class _TtsCreateWorkspaceState extends State<_TtsCreateWorkspace> {
         header: Text(
           l10n.speechNewTtsProvider,
           style: Theme.of(context).textTheme.titleMedium?.copyWith(
-            fontWeight: FontWeight.w700,
+            fontWeight: OperitFontWeight.bold,
           ),
         ),
         body: Padding(

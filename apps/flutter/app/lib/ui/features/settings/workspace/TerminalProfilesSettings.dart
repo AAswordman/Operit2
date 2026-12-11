@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 import 'package:flutter/services.dart';
 
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
@@ -1003,7 +1004,7 @@ class _SatinAddProfileButtonState extends State<_SatinAddProfileButton> {
                       widget.label,
                       style: TextStyle(
                         fontSize: 12,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: OperitFontWeight.medium,
                         color: _hovered && widget.enabled
                             ? scheme.onSurface
                             : scheme.onSurface.withValues(alpha: 0.9),
@@ -1072,7 +1073,7 @@ class _SatinRefreshIconButton extends StatelessWidget {
                       label,
                       style: TextStyle(
                         fontSize: 12,
-                        fontWeight: FontWeight.w500,
+                        fontWeight: OperitFontWeight.medium,
                         color: scheme.onSurfaceVariant,
                       ),
                     ),
@@ -1278,8 +1279,8 @@ class _TerminalProfileTileState extends State<_TerminalProfileTile> {
                                   style: TextStyle(
                                     fontSize: 13.5,
                                     fontWeight: active
-                                        ? FontWeight.w600
-                                        : FontWeight.w500,
+                                        ? OperitFontWeight.medium
+                                        : OperitFontWeight.medium,
                                     color: scheme.onSurface,
                                   ),
                                 ),

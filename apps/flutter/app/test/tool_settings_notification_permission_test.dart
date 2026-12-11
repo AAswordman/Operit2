@@ -74,7 +74,8 @@ void main() {
         hostInteractionHostsEnabled: false,
         child: Scaffold(
           body: ToolSettingsPanel(
-            clients: GeneratedCoreProxyClients(_SettingsBridge(requirementAction)),
+            clients: GeneratedCoreProxyClients(_SettingsBridge(requirementAction),
+            ),
           ),
         ),
       ),
@@ -103,6 +104,28 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets(
+    'rapid permission changes can return to a mode and leave settings',
+    (tester) async {
+      await pumpSettings(tester);
+      for (final icon in [
+        Icons.verified_user_outlined,
+        Icons.edit_note_rounded,
+        Icons.visibility_outlined,
+        Icons.verified_user_outlined,
+        Icons.edit_note_rounded,
+        Icons.visibility_outlined,
+      ]) {
+        await tester.tap(find.byIcon(icon));
+        await tester.pump(const Duration(milliseconds: 20));
+        expect(tester.takeException(), isNull);
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('returning from system settings refreshes the authorization', (
     tester,
   ) async {
@@ -122,8 +145,7 @@ void main() {
   });
 
   testWidgets('pending authorization disables repeated requests across refreshes', (
-    tester,
-  ) async {
+    tester) async {
     pendingRequest = Completer<void>();
     await pumpSettings(tester);
     final button = find.widgetWithText(FilledButton, '去授权');
@@ -144,7 +166,8 @@ void main() {
     expect(requests, hasLength(1));
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
-  });
+  },
+  );
 
   for (final state in ['Missing', 'Satisfied', 'Unavailable']) {
     testWidgets('system settings remain manageable when status is $state', (
@@ -195,9 +218,14 @@ class _SettingsBridge extends OperitRuntimeBridge {
   _SettingsBridge(this.requirementAction);
 
   final String requirementAction;
+  String permissionMode = 'ReadOnly';
 
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
+    if (request.methodName == 'saveAiPermissionMode') {
+      permissionMode = (request.args as Map)['mode'] as String;
+      return encodeCoreLink({'Ok': null});
+    }
     final Object value = switch (request.methodName) {
       'runtimeHostDescriptor' => {
         'id': 'macos',
@@ -243,7 +271,7 @@ class _SettingsBridge extends OperitRuntimeBridge {
           },
         ],
       },
-      'getAiPermissionMode' => 'ReadOnly',
+      'getAiPermissionMode' => permissionMode,
       'getMcpStartupTimeoutSeconds' => 30,
       'getToolPkgPreHookTimeoutSeconds' => 30,
       _ => throw StateError('Unexpected Core call: ${request.methodName}'),
