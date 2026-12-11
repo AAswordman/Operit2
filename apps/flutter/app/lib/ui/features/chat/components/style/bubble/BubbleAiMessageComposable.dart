@@ -31,6 +31,7 @@ class BubbleAiMessageComposable extends StatefulWidget {
   const BubbleAiMessageComposable({
     super.key,
     required this.message,
+    this.thinkingDurationPreferences,
     required this.backgroundColor,
     required this.textColor,
     this.surfaceStyle = ThemeSurfaceStyle.normal,
@@ -52,6 +53,7 @@ class BubbleAiMessageComposable extends StatefulWidget {
   });
 
   final ChatUiMessage message;
+  final UserPreferencesManager? thinkingDurationPreferences;
   final Color backgroundColor;
   final Color textColor;
   final ThemeSurfaceStyle surfaceStyle;
@@ -158,6 +160,10 @@ class _BubbleAiMessageComposableState extends State<BubbleAiMessageComposable> {
     final nodeGrouper = ThinkToolsXmlNodeGrouper(
       showThinkingProcess: showThinkingProcess,
       forceExpandGroups: widget.expandThinkToolsGroups,
+      loadPersistedDuration: widget.thinkingDurationPreferences
+          ?.loadThinkingGroupDuration,
+      savePersistedDuration: widget.thinkingDurationPreferences
+          ?.saveThinkingGroupDuration,
     );
     final effectiveBubbleImageStyle = widget.bubbleImageStyle;
     final bubbleShape = widget.bubbleRoundedCornersEnabled
