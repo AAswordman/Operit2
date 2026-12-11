@@ -17,6 +17,7 @@ import '../../../common/ApiErrorText.dart';
 import '../../../common/ThinkingLevelText.dart';
 import '../../../common/ModelDisplayName.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
+import '../../../main/components/SidebarMoreMenu.dart';
 import '../components/ApiKeyTextField.dart';
 import '../components/SettingsControlStyles.dart';
 import '../components/SettingsSatinControls.dart';

@@ -29,7 +29,7 @@ import '../../common/ChatBackupRestorePanel.dart';
 import '../../common/components/CommonNetworkErrorView.dart';
 import '../../main/navigation/StartupRouteStrategy.dart';
 import '../../theme/OperitFormStyles.dart';
-import 'AgreementCatalog.dart';
+import 'OnboardingAgreement.dart';
 
 enum _AiSetupPage {
   intro,
@@ -58,20 +58,6 @@ class OnboardingStartupRouteStrategy extends StartupRouteStrategy {
   static const String _guideSeenKey = 'ai_setup_guide_seen';
   static const String _agreementAcceptedVersionKey =
       'accepted_agreement_version';
-  // 协议版本不再硬编码：它与正文资产同源，来自 assets/legal/agreement/index.json，
-  // 避免「正文改了但版本号没动」导致用户被默认为已同意新条款。
-  static AgreementCatalog? _agreementCatalogCache;
-
-  /// Returns the bundled agreement catalog, loading it once per process.
-  static Future<AgreementCatalog> _agreementCatalog() async {
-    final cached = _agreementCatalogCache;
-    if (cached != null) {
-      return cached;
-    }
-    final catalog = await AgreementCatalog.load();
-    _agreementCatalogCache = catalog;
-    return catalog;
-  }
 
   @override
   Future<StartupRouteDecision?> resolve() async {
@@ -85,13 +71,10 @@ class OnboardingStartupRouteStrategy extends StartupRouteStrategy {
         return null;
       }
     }
-    // 协议正文与版本来自同一份资产，页面与同意记录因此不会漂移。
-    final agreementCatalog = await _agreementCatalog();
     return StartupRouteDecision(
       builder: (context, complete) => _AiSetupGuidePage(
         clients: _clients,
         agreementRequired: !agreementAccepted,
-        agreementCatalog: agreementCatalog,
         onComplete: () => _finishGuide(complete),
         onSkip: () => _finishGuide(complete),
       ),
@@ -133,17 +116,15 @@ class OnboardingStartupRouteStrategy extends StartupRouteStrategy {
           fileName: _preferencesFileName,
           key: _agreementAcceptedVersionKey,
         );
-    final catalog = await _agreementCatalog();
-    return acceptedVersion == catalog.currentVersion;
+    return acceptedVersion == OnboardingAgreement.version;
   }
 
   /// Persists acceptance of the current agreement version.
-  static Future<void> _markCurrentAgreementAccepted() async {
-    final catalog = await _agreementCatalog();
-    await _clients.preferencesPreferenceStorageManager.setPreference(
+  static Future<void> _markCurrentAgreementAccepted() {
+    return _clients.preferencesPreferenceStorageManager.setPreference(
       fileName: _preferencesFileName,
       key: _agreementAcceptedVersionKey,
-      value: catalog.currentVersion,
+      value: OnboardingAgreement.version,
     );
   }
 
@@ -202,14 +183,12 @@ class _AiSetupGuidePage extends StatefulWidget {
   const _AiSetupGuidePage({
     required this.clients,
     required this.agreementRequired,
-    required this.agreementCatalog,
     required this.onComplete,
     required this.onSkip,
   });
 
   final GeneratedCoreProxyClients clients;
   final bool agreementRequired;
-  final AgreementCatalog agreementCatalog;
   final Future<void> Function() onComplete;
   final Future<void> Function() onSkip;
 
@@ -1155,9 +1134,8 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
                                     exitAnimation: _introExitController,
                                   );
                                 case _AiSetupPage.agreement:
-                                  return _AiSetupAgreementPage(
+                                  return OnboardingAgreementPage(
                                     waitSeconds: _agreementWaitSeconds,
-                                    catalog: widget.agreementCatalog,
                                   );
                                 case _AiSetupPage.permission:
                                   return _AiSetupPermissionPage(
@@ -1922,12 +1900,14 @@ class _SetupSectionHeader extends StatelessWidget {
                 child: Icon(icon, color: colorScheme.primary, size: 18),
               ),
               const SizedBox(width: 10),
-              Text(
-                eyebrow,
-                style: textTheme.labelLarge?.copyWith(
-                  color: colorScheme.primary,
-                  fontWeight: OperitFontWeight.bold,
-                  letterSpacing: 0,
+              Flexible(
+                child: Text(
+                  eyebrow,
+                  style: textTheme.labelLarge?.copyWith(
+                    color: colorScheme.primary,
+                    fontWeight: OperitFontWeight.bold,
+                    letterSpacing: 0,
+                  ),
                 ),
               ),
             ],
@@ -2075,14 +2055,12 @@ class _AiSetupDeviceSpacePage extends StatelessWidget {
   }
 }
 
-class _AiSetupAgreementPage extends StatelessWidget {
-  const _AiSetupAgreementPage({
-    required this.waitSeconds,
-    required this.catalog,
-  });
+/// Renders the selected application's agreement without changing its consent version.
+class OnboardingAgreementPage extends StatelessWidget {
+  /// Creates the scrollable agreement view with the existing acceptance countdown.
+  const OnboardingAgreementPage({super.key, required this.waitSeconds});
 
   final int waitSeconds;
-  final AgreementCatalog catalog;
 
   /// Builds the user agreement and privacy policy reading view.
   @override
@@ -2103,10 +2081,7 @@ class _AiSetupAgreementPage extends StatelessWidget {
     );
 
     final l10n = AppLocalizations.of(context)!;
-
-    // 语言选择是显式查表：没有该语言的正文时回退到英语，而不是中文。
-    // 让看不懂中文的用户读到中文法律条款不构成有效告知。
-    final body = catalog.bodyFor(l10n.localeName);
+    final paragraphs = OnboardingAgreement.paragraphs[l10n.localeName]!;
 
     return Align(
       alignment: Alignment.topCenter,
@@ -2126,7 +2101,9 @@ class _AiSetupAgreementPage extends StatelessWidget {
                 ),
                 const SizedBox(height: 12),
                 Text(
-                  l10n.onboardingAgreementVersion(body.version),
+                  l10n.onboardingAgreementVersion(
+                    OnboardingAgreement.version,
+                  ),
                   style: textTheme.labelMedium?.copyWith(
                     color: colorScheme.onSurfaceVariant,
                     letterSpacing: 0,
@@ -2154,12 +2131,23 @@ class _AiSetupAgreementPage extends StatelessWidget {
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
-                    children: _buildAgreementBody(
-                      body,
-                      bodyStyle,
-                      headingStyle,
-                      boldBodyStyle,
-                    ),
+                    children: [
+                      for (var i = 0; i < paragraphs.length; i++) ...[
+                        if (i == 6)
+                          const Padding(
+                            padding: EdgeInsets.symmetric(vertical: 22),
+                            child: Divider(),
+                          )
+                        else if (i > 0)
+                          SizedBox(height: i == 1 ? 10 : i <= 7 ? 12 : 14),
+                        Text(
+                          paragraphs[i],
+                          style: i == 0 || i == 6
+                              ? headingStyle
+                              : i == 2 ? boldBodyStyle : bodyStyle,
+                        ),
+                      ],
+                    ],
                   ),
                 ),
               ],
@@ -2168,37 +2156,6 @@ class _AiSetupAgreementPage extends StatelessWidget {
         ),
       ),
     );
-  }
-
-  /// Renders the localized agreement paragraphs.
-  ///
-  /// Paragraph roles come from the bundled asset, so adding a language never
-  /// requires touching this widget.
-  List<Widget> _buildAgreementBody(
-    AgreementBody body,
-    TextStyle? bodyStyle,
-    TextStyle? headingStyle,
-    TextStyle? boldBodyStyle,
-  ) {
-    final widgets = <Widget>[];
-    for (var index = 0; index < body.paragraphs.length; index++) {
-      final paragraph = body.paragraphs[index];
-      if (index > 0) {
-        final isHeading = paragraph.role == AgreementParagraph.roleHeading;
-        widgets.add(SizedBox(height: isHeading ? 18 : 12));
-      }
-      widgets.add(
-        Text(
-          paragraph.text,
-          style: switch (paragraph.role) {
-            AgreementParagraph.roleHeading => headingStyle,
-            AgreementParagraph.roleBold => boldBodyStyle,
-            _ => bodyStyle,
-          },
-        ),
-      );
-    }
-    return widgets;
   }
 }
 
