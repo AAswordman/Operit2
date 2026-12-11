@@ -192,6 +192,8 @@ class MarkdownNodeStable {
     this.xmlChildren = const <MarkdownXmlChildStable>[],
     this.xmlIsClosed,
     this.liveXmlSource,
+    this.activityStartedAtMs,
+    this.activityCompletedAtMs,
   });
 
   final MarkdownNodeType type;
@@ -209,6 +211,10 @@ class MarkdownNodeStable {
   final bool? xmlIsClosed;
   final LiveXmlSource? liveXmlSource;
 
+  /// Transient presentation timing; never part of the stored message model.
+  final int? activityStartedAtMs;
+  final int? activityCompletedAtMs;
+
   @override
   bool operator ==(Object other) {
     return identical(this, other) ||
@@ -217,6 +223,8 @@ class MarkdownNodeStable {
             other.content == content &&
             other.isStreaming == isStreaming &&
             other.stableKey == stableKey &&
+            other.activityStartedAtMs == activityStartedAtMs &&
+            other.activityCompletedAtMs == activityCompletedAtMs &&
             other.headerLevel == headerLevel &&
             other.sourcePrefix == sourcePrefix &&
             other.linkUrl == linkUrl &&
@@ -236,6 +244,8 @@ class MarkdownNodeStable {
       content,
       isStreaming,
       stableKey,
+      activityStartedAtMs,
+      activityCompletedAtMs,
       headerLevel,
       sourcePrefix,
       linkUrl,

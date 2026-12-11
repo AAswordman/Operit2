@@ -46,23 +46,17 @@ Widget _renderGroup(
   Widget Function(Widget child)? wrap,
   TargetPlatform? platform,
   VoidCallback? onMerge,
-  String rendererId = 'activity-test',
-  Future<int?> Function(String key)? loadPersistedDuration,
-  Future<void> Function(String key, int seconds)? savePersistedDuration,
 }) {
-  final grouper = ThinkToolsXmlNodeGrouper(
-    showThinkingProcess: true,
-    loadPersistedDuration: loadPersistedDuration,
-    savePersistedDuration: savePersistedDuration,
-  );
-  final group = grouper.group(nodes, rendererId).first as MarkdownGroupItem;
+  const grouper = ThinkToolsXmlNodeGrouper(showThinkingProcess: true);
+  final group =
+      grouper.group(nodes, 'activity-test').first as MarkdownGroupItem;
   final lastVisibleIndex = nodes.lastIndexWhere(
     (node) => node.content.trim().isNotEmpty,
   );
   final content = grouper.renderGroup(
     group: group,
     nodes: nodes,
-    rendererId: rendererId,
+    rendererId: 'activity-test',
     isVisible: true,
     isLastNode: group.endIndexInclusive == lastVisibleIndex,
     textColor: Colors.black,
@@ -99,65 +93,23 @@ Widget _renderGroup(
 }
 
 void main() {
-  testWidgets('keeps the execution clock across widget recreation', (
+  testWidgets('keeps activity time in transient presentation nodes', (
     tester,
   ) async {
-    await tester.pumpWidget(
-      _renderGroup([_tool], rendererId: 'recreate-clock-test'),
+    const completedTool = MarkdownNodeStable(
+      stableKey: 'historical-call',
+      type: MarkdownNodeType.xmlBlock,
+      content: 'run',
+      xmlTagName: 'tool',
+      activityStartedAtMs: 1000,
+      activityCompletedAtMs: 43000,
+      isStreaming: false,
     );
-    await tester.pump();
-    await tester.pump(const Duration(seconds: 2));
-
-    // Unmounting the widget (page refresh / hot reload) must not stop the
-    // shared stopwatch or lose elapsed time.
-    await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pump(const Duration(seconds: 2));
-    await tester.pumpWidget(
-      _renderGroup([_tool], rendererId: 'recreate-clock-test'),
-    );
-    await tester.pump();
-    await tester.pump(const Duration(seconds: 1));
-
-    expect(find.textContaining('Executing (5s)'), findsOneWidget);
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
-
-  testWidgets('restores the last persisted reading after process restart', (
-    tester,
-  ) async {
-    // Simulates a fresh process: no in-memory stopwatch, only the snapshot.
-    await tester.pumpWidget(
-      _renderGroup(
-        [_tool, _lineBreak],
-        live: false,
-        rendererId: 'persisted-reading-test',
-        loadPersistedDuration: (key) async => 42,
-      ),
-    );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pumpWidget(_renderGroup([completedTool], live: false));
     expect(find.textContaining('Completed (42s)'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
-  });
-
-  testWidgets('saves elapsed seconds as a snapshot while executing', (
-    tester,
-  ) async {
-    final saved = <String, int>{};
-    await tester.pumpWidget(
-      _renderGroup(
-        [_tool],
-        rendererId: 'snapshot-save-test',
-        savePersistedDuration: (key, seconds) async {
-          saved[key] = seconds;
-        },
-      ),
-    );
-    await tester.pump();
-    await tester.pump(const Duration(seconds: 3));
-    await tester.pump();
-    expect(saved.values.last, greaterThanOrEqualTo(3));
-    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(_renderGroup([completedTool], live: false));
+    expect(find.textContaining('Completed (42s)'), findsOneWidget);
   });
 
   testWidgets('execution clock ticks do not regenerate the group body', (

@@ -1798,7 +1798,7 @@ impl EnhancedAIService {
             "provider response task schedule start",
             operit_util::AppLogger::VERBOSE_LEVEL_5,
         );
-        let responseStream = SharedAiResponseStream::new();
+        let responseStream = SharedAiResponseStream::timed();
         let toolRuntimeContext = toolRuntimeContextForConfiguration(
             &runtime.chatConfiguration,
             options.chatId.clone(),

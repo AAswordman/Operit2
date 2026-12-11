@@ -280,6 +280,7 @@ async fn collectCoreResponseStream(
                 }
                 publish(AiResponseEvent::RoundCommitted);
             }
+            AiResponseEvent::Timing { .. } => publish(event),
         }
     };
     tokio::select! {

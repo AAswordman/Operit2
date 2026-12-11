@@ -68,6 +68,8 @@ class _StreamingStructuredMessageRendererState
   List<core_proxy.MessagePart> _parts = [];
   final Map<String, StringBuffer> _textBuffers = {};
   final Set<String> _dirtyText = {};
+  final Map<String, int> _activityStarts = {};
+  int? _activityCompletedAtMs;
   final Map<String, List<core_proxy.MessagePart>> _checkpoints = {};
   final Map<String, StreamMarkdownRendererState> _markdownStates = {};
   final Map<String, ReplayMarkdownEventStream> _markdownStreams = {};
@@ -138,6 +140,8 @@ class _StreamingStructuredMessageRendererState
     }
     _markdownStreams.clear();
     _checkpoints.clear();
+    _activityStarts.clear();
+    _activityCompletedAtMs = null;
     _subscription = source.listen(
       _onEvent,
       onError: (Object error) {
@@ -237,11 +241,19 @@ class _StreamingStructuredMessageRendererState
             _textBuffers.clear();
             _dirtyText.clear();
             final retained = {for (final part in _parts) part.partId};
+            _activityStarts.removeWhere((id, _) => !retained.contains(id));
             for (final id in _markdownStreams.keys.toList()) {
               if (!retained.contains(id)) _markdownStreams.remove(id)!.close();
             }
           case 'round_committed':
             break;
+          case 'timing':
+            if (event.completed) {
+              _activityCompletedAtMs = event.atMs;
+            } else {
+              _activityStarts[event.partId] = event.atMs;
+            }
+            _layoutDirty = true;
           default:
             throw StateError('Unknown message event: ${event.tag}');
         }
@@ -520,6 +532,8 @@ class _StreamingStructuredMessageRendererState
       nodes.add(
         MarkdownNodeStable(
           stableKey: part.partId,
+          activityStartedAtMs: _activityStarts[part.partId],
+          activityCompletedAtMs: _activityCompletedAtMs,
           type: part.kind == core_proxy.MessagePartKind.markdown
               ? MarkdownNodeType.plainText
               : MarkdownNodeType.xmlBlock,

@@ -3,7 +3,6 @@
 import 'package:flutter/material.dart';
 
 import '../../../../../common/markdown/StreamMarkdownRenderer.dart';
-import '../../../../../data/preferences/UserPreferencesManager.dart';
 import '../../../viewmodel/ChatViewModel.dart';
 import 'BubbleAiMessageComposable.dart';
 import 'BubbleSurface.dart';
@@ -14,7 +13,6 @@ class BubbleStyleChatMessage extends StatelessWidget {
   const BubbleStyleChatMessage({
     super.key,
     required this.message,
-    this.thinkingDurationPreferences,
     required this.userMessageColor,
     required this.aiMessageColor,
     required this.userTextColor,
@@ -46,7 +44,6 @@ class BubbleStyleChatMessage extends StatelessWidget {
   });
 
   final ChatUiMessage message;
-  final UserPreferencesManager? thinkingDurationPreferences;
   final Color userMessageColor;
   final Color aiMessageColor;
   final Color userTextColor;
@@ -95,7 +92,6 @@ class BubbleStyleChatMessage extends StatelessWidget {
       case 'ai':
         return BubbleAiMessageComposable(
           message: message,
-          thinkingDurationPreferences: thinkingDurationPreferences,
           backgroundColor: aiMessageColor,
           textColor: aiTextColor,
           surfaceStyle: aiSurfaceStyle,

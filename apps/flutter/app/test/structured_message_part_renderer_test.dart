@@ -22,6 +22,61 @@ import 'package:operit2/ui/features/chat/components/part/ToolDisplayComponents.d
 
 /// Verifies semantic message parts keep the established XML render behavior.
 void main() {
+  testWidgets('replays producer timing after execution ends offscreen', (
+    tester,
+  ) async {
+    final source = ReplayMarkdownEventStream();
+    await tester.pumpWidget(
+      _messagePartApp(
+        const [],
+        contentStream: source.stream,
+        nodeGrouper: const ThinkToolsXmlNodeGrouper(showThinkingProcess: true),
+      ),
+    );
+    source.add(
+      _semanticEvent('part', _activityPart(MessagePartKind.toolCall).toJson()),
+    );
+    source.add(
+      _semanticEvent('timing', {
+        'partId': 'activity',
+        'atMs': 1000,
+        'completed': false,
+      }),
+    );
+    source.add(_semanticEvent('round_committed', const {}));
+    await tester.pump();
+    await tester.pump(markdownStreamRenderInterval);
+    await tester.pumpWidget(const SizedBox.shrink());
+    source.add(
+      _semanticEvent('timing', {
+        'partId': 'activity',
+        'atMs': 43000,
+        'completed': true,
+      }),
+    );
+    source.add(_markdownEvent('completed'));
+    source.close();
+    await tester.pumpWidget(
+      _messagePartApp(
+        const [],
+        contentStream: source.stream,
+        nodeGrouper: const ThinkToolsXmlNodeGrouper(showThinkingProcess: true),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(markdownStreamRenderInterval);
+    expect(find.textContaining('Completed (42s)'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(
+      _messagePartApp(
+        [_activityPart(MessagePartKind.toolCall)],
+        nodeGrouper: const ThinkToolsXmlNodeGrouper(showThinkingProcess: true),
+      ),
+    );
+    expect(find.textContaining('Completed ('), findsNothing);
+    expect(find.textContaining('Completed'), findsOneWidget);
+  });
+
   testWidgets(
     'text deltas rebuild only their part and never rerun message grouping',
     (tester) async {
@@ -939,26 +994,38 @@ void main() {
     },
   );
 
-  testWidgets('provider replay data never enters visible Markdown', (tester) async {
+  testWidgets('provider replay data never enters visible Markdown', (
+    tester,
+  ) async {
     await tester.pumpWidget(
       _messagePartApp([
         MessagePart(
-          partId: 'body', sequence: 0, kind: MessagePartKind.markdown,
-          content: 'visible answer', toolCallId: null, toolName: null,
+          partId: 'body',
+          sequence: 0,
+          kind: MessagePartKind.markdown,
+          content: 'visible answer',
+          toolCallId: null,
+          toolName: null,
           attributes: const {},
           providerData: const MessageProviderData(
             geminiThoughtSignature: 'PRIVATE-SIGNATURE',
-            responsesReasoning: [ResponseReasoning(
-              reasoningId: 'r1', encryptedContent: 'PRIVATE-REASONING',
-            )],
+            responsesReasoning: [
+              ResponseReasoning(
+                reasoningId: 'r1',
+                encryptedContent: 'PRIVATE-REASONING',
+              ),
+            ],
           ),
         ),
       ], nodeGrouper: const NoopMarkdownNodeGrouper()),
     );
     await tester.pumpAndSettle();
-    expect(tester.widget<StreamMarkdownRenderer>(
-      find.byType(StreamMarkdownRenderer),
-    ).content, 'visible answer');
+    expect(
+      tester
+          .widget<StreamMarkdownRenderer>(find.byType(StreamMarkdownRenderer))
+          .content,
+      'visible answer',
+    );
     expect(find.textContaining('PRIVATE-'), findsNothing);
     expect(tester.takeException(), isNull);
   });
@@ -1397,45 +1464,6 @@ void main() {
       lessThan(tester.getTopLeft(markdownB).dy),
     );
   });
-
-  testWidgets(
-    'restores persisted execution duration on historical message header',
-    (tester) async {
-      await tester.pumpWidget(
-        _messagePartApp(
-          <MessagePart>[
-            MessagePart(
-              partId: 'thinking-1',
-              sequence: 0,
-              kind: MessagePartKind.thinking,
-              content: 'plan time lookup',
-              toolCallId: null,
-              toolName: null,
-              attributes: <String, String>{},
-            ),
-            MessagePart(
-              partId: 'call-1',
-              sequence: 1,
-              kind: MessagePartKind.toolCall,
-              arguments: const ToolCallArguments(values: {}),
-              content: '',
-              toolCallId: 'call-1',
-              toolName: 'daily_life:get_current_time',
-              attributes: <String, String>{},
-            ),
-          ],
-          locale: const Locale('zh'),
-          nodeGrouper: const ThinkToolsXmlNodeGrouper(
-            showThinkingProcess: true,
-            defaultCompletedDuration: Duration(seconds: 75),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.text('已完成 (1min 15s) · 1 次思考 · 1 次调用'), findsOneWidget);
-    },
-  );
 }
 
 /// Wraps structured parts in the localized Material test surface.

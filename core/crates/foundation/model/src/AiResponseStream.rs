@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -34,6 +34,9 @@ pub enum AiResponseEvent {
     Restore(String),
     #[serde(rename = "round_committed")]
     RoundCommitted,
+    /// Records producer time for the current part, independently of observers.
+    #[serde(rename = "timing")]
+    Timing { partId: String, atMs: i64, completed: bool },
 }
 
 /// Reduces the same events for provider rounds, persistence and presentation.
@@ -43,6 +46,7 @@ pub struct AiResponseState {
     checkpoints: HashMap<String, (u64, Vec<MessagePart>)>,
     checkpointSequence: u64,
     committedParts: usize,
+    timedParts: HashSet<String>,
 }
 
 impl Default for AiResponseState {
@@ -53,6 +57,7 @@ impl Default for AiResponseState {
             checkpoints: HashMap::new(),
             checkpointSequence: 0,
             committedParts: 0,
+            timedParts: HashSet::new(),
         }
     }
 }
@@ -165,6 +170,7 @@ impl AiResponseState {
                     .ok_or_else(|| format!("Response checkpoint is missing: {id}"))?
                     .clone();
                 self.parts = parts;
+                self.timedParts.retain(|id| self.parts.iter().any(|part| part.partId == *id));
                 self.checkpoints.retain(|_, (saved, _)| *saved <= sequence);
             }
             AiResponseEvent::RoundCommitted => {
@@ -177,6 +183,9 @@ impl AiResponseState {
                 }
                 self.committedParts = self.parts.len();
                 self.checkpoints.clear();
+            }
+            AiResponseEvent::Timing { partId, .. } => {
+                self.timedParts.insert(partId.clone());
             }
         }
         Ok(())
@@ -246,6 +255,7 @@ pub struct SharedAiResponseStream {
     state: Arc<Mutex<AiResponseState>>,
     failure: TerminalFailureState,
     closed: Arc<AtomicBool>,
+    timed: bool,
 }
 
 impl Default for SharedAiResponseStream {
@@ -256,6 +266,7 @@ impl Default for SharedAiResponseStream {
             state: Default::default(),
             failure: TerminalFailureState::new(),
             closed: Arc::new(AtomicBool::new(false)),
+            timed: false,
         }
     }
 }
@@ -264,6 +275,11 @@ impl SharedAiResponseStream {
     /// Creates an empty semantic response stream.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Records timing only at the owning reply stream, spanning all provider rounds and tools.
+    pub fn timed() -> Self {
+        Self { timed: true, ..Self::default() }
     }
 
     /// Applies and publishes an update while preserving producer order across subscribers.
@@ -279,11 +295,25 @@ impl SharedAiResponseStream {
         }
         if let Err(error) = state.apply(&event) {
             self.failure.set(error);
-            self.closed.store(true, Ordering::Release);
-            self.events.close();
+            drop(state);
+            self.close();
             return false;
         }
-        self.events.try_emit(event)
+        let startedPart = if self.timed && event.has_model_output() {
+            let id = match &event {
+                AiResponseEvent::Part(part) => &part.partId,
+                AiResponseEvent::TextDelta { partId, .. } => partId,
+                _ => &state.parts.last().expect("response has a part").partId,
+            };
+            (!state.timedParts.contains(id)).then(|| id.clone())
+        } else { None };
+        let accepted = self.events.try_emit(event);
+        if let Some(partId) = startedPart {
+            let timing = AiResponseEvent::Timing { partId, atMs: operit_host_api::TimeUtils::currentTimeMillis(), completed: false };
+            state.apply(&timing).expect("timing preserves semantic state");
+            self.events.try_emit(timing);
+        }
+        accepted
     }
 
     /// Returns a structured snapshot without serialization or reparsing.
@@ -297,8 +327,13 @@ impl SharedAiResponseStream {
 
     /// Ends event delivery after success, failure or cancellation.
     pub fn close(&self) {
-        let _state = self.state.lock().expect("response state mutex poisoned");
-        self.closed.store(true, Ordering::Release);
+        let mut state = self.state.lock().expect("response state mutex poisoned");
+        if self.closed.swap(true, Ordering::AcqRel) { return; }
+        if self.timed {
+            let timing = AiResponseEvent::Timing { partId: state.parts.last().unwrap().partId.clone(), atMs: operit_host_api::TimeUtils::currentTimeMillis(), completed: true };
+            state.apply(&timing).expect("timing preserves semantic state");
+            self.events.try_emit(timing);
+        }
         self.events.close();
     }
 
@@ -391,6 +426,29 @@ pub async fn collect_response_parts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Keeps timing in stream replay only; persisted parts and their JSON contain no timing state.
+    #[test]
+    fn timing_never_enters_message_snapshots() {
+        let stream = SharedAiResponseStream::timed();
+        stream.emit(AiResponseEvent::thinking("plan"));
+        stream.emit(AiResponseEvent::Checkpoint("retry".into()));
+        stream.emit(AiResponseEvent::text("discarded"));
+        stream.emit(AiResponseEvent::Restore("retry".into()));
+        stream.emit(AiResponseEvent::RoundCommitted);
+        stream.close();
+        let mut replayed = AiResponseState::default();
+        for event in stream.events.replay_cache() { replayed.apply(&event).unwrap(); }
+        assert_eq!(replayed.parts(), stream.current_parts());
+        assert!(replayed.parts().iter().all(|part| part.attributes.is_empty()));
+        let restored: Vec<MessagePart> = serde_json::from_str(&serde_json::to_string(replayed.parts()).unwrap()).unwrap();
+        assert_eq!(restored, stream.current_parts());
+        assert!(stream.events.replay_cache().iter().any(|event| matches!(event, AiResponseEvent::Timing { completed: true, .. })));
+        let completed = stream.current_parts();
+        stream.close();
+        assert!(!stream.try_emit(AiResponseEvent::text("late")));
+        assert_eq!(stream.current_parts(), completed);
+    }
 
     /// Allows argument progress only on an announced incomplete call, preserving rollback and completion boundaries.
     #[test]

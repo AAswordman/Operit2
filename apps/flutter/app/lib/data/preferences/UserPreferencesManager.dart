@@ -805,31 +805,6 @@ class UserPreferencesManager {
     'customUserAvatarUri': customUserAvatarUri,
   });
 
-  static const String _thinkingDurationFileName = 'chat_thinking_durations';
-  static const String _thinkingDurationPrefix = 'group_';
-
-  Future<int?> loadThinkingGroupDuration(String key) async {
-    final values = await _clients.preferencesPreferenceStorageManager
-        .getPreferences(
-          fileName: _thinkingDurationFileName,
-          keys: <String>[_thinkingDurationPreferenceKey(key)],
-        );
-    final value = values[_thinkingDurationPreferenceKey(key)];
-    return value is int && value >= 0 ? value : null;
-  }
-
-  Future<void> saveThinkingGroupDuration(String key, int seconds) {
-    return _clients.preferencesPreferenceStorageManager.setPreferences(
-      fileName: _thinkingDurationFileName,
-      values: <String, Object?>{
-        _thinkingDurationPreferenceKey(key): seconds,
-      },
-    );
-  }
-
-  String _thinkingDurationPreferenceKey(String key) =>
-      '$_thinkingDurationPrefix${Uri.encodeComponent(key)}';
-
   Future<Map<String, Object?>> _getValues(List<String> keys) {
     return _clients.preferencesPreferenceStorageManager.getPreferences(
       fileName: _fileName,
