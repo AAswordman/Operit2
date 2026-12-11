@@ -1397,7 +1397,7 @@
   "settingsToolsMcpStartupTimeout": "MCP startup timeout",
   "settingsToolsMcpStartupTimeoutSeconds": "Wait seconds",
   "settingsToolsToolPkgPreHookTimeout": "ToolPkg pre-hook timeout",
-  "settingsToolsToolPkgPreHookDescription": "One ToolPkg pre-hook chain has {seconds} seconds in total.",
+  "settingsToolsToolPkgPreHookDescription": "Each plugin's tool-call interception hooks share {seconds} seconds.",
   "@settingsToolsToolPkgPreHookDescription": {
     "placeholders": {
       "seconds": {
@@ -1405,7 +1405,7 @@
       }
     }
   },
-  "settingsToolsToolPkgPreHookTimeoutSeconds": "Total seconds",
+  "settingsToolsToolPkgPreHookTimeoutSeconds": "Per-plugin seconds",
   "settingsWorkspaceCurrentDesign": "Current workspace structure",
   "settingsWorkspaceCurrentDesignDescription": "Workspaces are bound to chats. Terminal sessions and browser sessions are global sessions shown flat inside the workspace.",
   "settingsWorkspaceOpenChat": "Return to chat workspace",
