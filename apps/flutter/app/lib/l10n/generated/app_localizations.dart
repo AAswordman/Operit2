@@ -15720,4 +15720,22 @@ AppLocalizations lookupAppLocalizations(Locale locale) {
     'on GitHub with a reproducible sample app and the gen-l10n configuration '
     'that was used.',
   );
+
+  /// Voice input pause allowance
+  String get speechVoiceInputPauseTitle;
+
+  /// Recording ends after a pause longer than this; the leftmost notch keeps stopping manual.
+  String get speechVoiceInputPauseDescription;
+
+  /// Pause allowance
+  String get speechVoiceInputSilenceTime;
+
+  /// Manual
+  String get speechVoiceInputManual;
+
+  /// {seconds} s
+  String speechVoiceInputSeconds(int seconds);
+
+  /// Could not save voice input settings: {error}
+  String speechVoiceInputSaveFailed(String error);
 }

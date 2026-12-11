@@ -12,7 +12,7 @@ ChatVoiceInputSession createIdleVoiceInputSession() => ChatVoiceInputSession(
 
 /// Records what a voice session asks of Core and feeds it scripted transcripts.
 class FakeChatVoiceInputCore implements ChatVoiceInputCore {
-  final partials = StreamController<String>();
+  final partials = StreamController<String>.broadcast();
   final started = <String>[];
   final pushedBytes = <int>[];
   final finished = <String>[];

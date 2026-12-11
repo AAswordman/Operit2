@@ -4086,5 +4086,25 @@
   "snapshotImportSelectionHelp": "Choisissez les sections à migrer. Les erreurs sont ignorées et signalées à la fin. Sans les ressources, les anciennes pièces jointes peuvent être indisponibles ; configurez les modèles séparément si vous ne les importez pas.",
   "snapshotImportResult": "Résultats de l’importation",
   "snapshotImportProcessed": "Traité",
-  "snapshotImportIssues": "Problèmes et contenus ignorés (veuillez consulter les détails)"
+  "snapshotImportIssues": "Problèmes et contenus ignorés (veuillez consulter les détails)",
+  "speechVoiceInputPauseTitle": "Tolérance de pause de la saisie vocale",
+  "speechVoiceInputPauseDescription": "L’enregistrement s’arrête après une pause plus longue que ce délai ; le cran le plus à gauche garde l’arrêt manuel.",
+  "speechVoiceInputSilenceTime": "Tolérance de pause",
+  "speechVoiceInputManual": "Manuel",
+  "speechVoiceInputSeconds": "{seconds} s",
+  "speechVoiceInputSaveFailed": "Impossible d’enregistrer les réglages de saisie vocale : {error}",
+  "@speechVoiceInputSeconds": {
+    "placeholders": {
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
+  "@speechVoiceInputSaveFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  }
 }

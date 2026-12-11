@@ -3978,5 +3978,25 @@
   "snapshotImportSelectionHelp": "勾选需要迁移的部分。出现错误会跳过对应内容并继续，结束后可查看详细结果。未选择资源文件时，历史附件可能无法打开；未选择模型时，请另外配置模型。",
   "snapshotImportResult": "导入结果",
   "snapshotImportProcessed": "已处理",
-  "snapshotImportIssues": "发现的问题与跳过内容（请核对详情）"
+  "snapshotImportIssues": "发现的问题与跳过内容（请核对详情）",
+  "speechVoiceInputPauseTitle": "语音输入留白时间",
+  "speechVoiceInputPauseDescription": "停顿超过设定时长后自动结束录音；最左档为手动停止。",
+  "speechVoiceInputSilenceTime": "留白时间",
+  "speechVoiceInputManual": "手动",
+  "speechVoiceInputSeconds": "{seconds} 秒",
+  "speechVoiceInputSaveFailed": "语音输入设置保存失败：{error}",
+  "@speechVoiceInputSeconds": {
+    "placeholders": {
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
+  "@speechVoiceInputSaveFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  }
 }

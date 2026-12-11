@@ -25,14 +25,18 @@ class FakeRecordPlatform extends RecordPlatform {
   }
 
   @override
-  Future<String?> stop(String id) async => null;
+  Future<String?> stop(String id) async {
+    // A real platform stop ends its PCM stream before the stop call resolves.
+    await samples.close();
+    return null;
+  }
 
   @override
   Future<void> cancel(String id) async {}
 
   @override
   Future<void> dispose(String id) async {
-    await samples.close();
+    if (!samples.isClosed) await samples.close();
   }
 
   @override

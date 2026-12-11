@@ -8573,4 +8573,22 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get snapshotImportIssues => '发现的问题与跳过内容（请核对详情）';
+
+  @override
+  String get speechVoiceInputPauseTitle => '语音输入留白时间';
+
+  @override
+  String get speechVoiceInputPauseDescription => '停顿超过设定时长后自动结束录音；最左档为手动停止。';
+
+  @override
+  String get speechVoiceInputSilenceTime => '留白时间';
+
+  @override
+  String get speechVoiceInputManual => '手动';
+
+  @override
+  String speechVoiceInputSeconds(int seconds) => '$seconds 秒';
+
+  @override
+  String speechVoiceInputSaveFailed(String error) => '语音输入设置保存失败：$error';
 }

@@ -7,13 +7,21 @@ import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../data/preferences/UserPreferencesManager.dart';
+import '../../../../data/preferences/VoiceInputPreferences.dart';
 import '../../../../l10n/generated/app_localizations.dart';
 import '../../../main/layout/NavigationLayoutMetrics.dart';
 import '../components/SettingsSatinControls.dart';
 import 'AppLanguageControl.dart';
 
+part 'VoiceInputBehaviorControl.dart';
+
 class GlobalBehaviorSettingsPanel extends StatelessWidget {
-  const GlobalBehaviorSettingsPanel({super.key});
+  const GlobalBehaviorSettingsPanel({
+    super.key,
+    this.voiceInputPreferences = const VoiceInputPreferences(),
+  });
+
+  final VoiceInputPreferences voiceInputPreferences;
 
   /// Builds application language and global chat behavior settings.
   @override
@@ -48,40 +56,39 @@ class GlobalBehaviorSettingsPanel extends StatelessWidget {
           icon: Icons.keyboard_outlined,
           title: l10n.settingsGlobalBehaviorChatInputSection,
           margin: EdgeInsets.zero,
-          children: isWide
-              ? <Widget>[
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      const Expanded(
-                        child: _EnterSendsMessageControl(minHeight: 78),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 4,
-                        ),
-                        child: Container(
-                          width: 0.8,
-                          height: 82,
-                          color: dividerColor,
-                        ),
-                      ),
-                      const Expanded(child: _LongPastedTextBehaviorControl()),
-                    ],
+          children: <Widget>[
+            if (isWide)
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  const Expanded(
+                    child: _EnterSendsMessageControl(minHeight: 78),
                   ),
-                ]
-              : <Widget>[
-                  const _EnterSendsMessageControl(),
                   Padding(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
+                      horizontal: 10,
                       vertical: 4,
                     ),
-                    child: Container(height: 0.8, color: dividerColor),
+                    child: Container(
+                      width: 0.8,
+                      height: 82,
+                      color: dividerColor,
+                    ),
                   ),
-                  const _LongPastedTextBehaviorControl(),
+                  const Expanded(child: _LongPastedTextBehaviorControl()),
                 ],
+              )
+            else ...<Widget>[
+              const _EnterSendsMessageControl(),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                child: Container(height: 0.8, color: dividerColor),
+              ),
+              const _LongPastedTextBehaviorControl(),
+            ],
+            const Divider(height: 20),
+            VoiceInputBehaviorControl(preferences: voiceInputPreferences),
+          ],
         );
 
         return ListView(
@@ -97,10 +104,7 @@ class GlobalBehaviorSettingsPanel extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 10),
-            ] else ...<Widget>[
-              languageCard,
-              chatLayoutCard,
-            ],
+            ] else ...<Widget>[languageCard, chatLayoutCard],
             chatInputCard,
           ],
         );
@@ -270,8 +274,7 @@ class _LongPastedTextBehaviorControlState
                     height: 34,
                     child: SatinScrubCapsule(
                       icon: Icons.straighten_outlined,
-                      label:
-                          l10n.settingsGlobalBehaviorLongPastedTextThreshold,
+                      label: l10n.settingsGlobalBehaviorLongPastedTextThreshold,
                       valueText: l10n
                           .settingsGlobalBehaviorLongPastedTextThresholdValue(
                             settings.threshold,
