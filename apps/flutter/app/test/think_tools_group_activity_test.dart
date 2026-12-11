@@ -1,1 +1,510 @@
-aW1wb3J0ICdkYXJ0OmFzeW5jJzsKCmltcG9ydCAncGFja2FnZTpmbHV0dGVyL2dlc3R1cmVzLmRhcnQnOwppbXBvcnQgJ3BhY2thZ2U6Zmx1dHRlci9tYXRlcmlhbC5kYXJ0JzsKaW1wb3J0ICdwYWNrYWdlOmZsdXR0ZXJfdGVzdC9mbHV0dGVyX3Rlc3QuZGFydCc7CmltcG9ydCAncGFja2FnZTpvcGVyaXQyL3VpL2NvbW1vbi9tYXJrZG93bi9NYXJrZG93bk5vZGVHcm91cGVyLmRhcnQnOwppbXBvcnQgJ3BhY2thZ2U6b3Blcml0Mi91aS9jb21tb24vaW50ZXJhY3Rpb25zL0NoYWluZWRTY3JvbGxDb250cm9sbGVyLmRhcnQnOwppbXBvcnQgJ3BhY2thZ2U6b3Blcml0Mi91aS9mZWF0dXJlcy9jaGF0L2NvbXBvbmVudHMvcGFydC9UaGlua1Rvb2xzWG1sTm9kZUdyb3VwZXIuZGFydCc7Cgpjb25zdCBfdG9vbCA9IE1hcmtkb3duTm9kZVN0YWJsZSgKICB0eXBlOiBNYXJrZG93bk5vZGVUeXBlLnhtbEJsb2NrLAogIGNvbnRlbnQ6ICc8dG9vbCBuYW1lPSJjdXN0b206cnVuIi8+JywKICBpc1N0cmVhbWluZzogdHJ1ZSwKICB4bWxUYWdOYW1lOiAndG9vbCcsCiAgeG1sQXR0cmlidXRlczogeyduYW1lJzogJ2N1c3RvbTpydW4nfSwKICB4bWxJc0Nsb3NlZDogdHJ1ZSwKKTsKY29uc3QgX3RoaW5rID0gTWFya2Rvd25Ob2RlU3RhYmxlKAogIHR5cGU6IE1hcmtkb3duTm9kZVR5cGUueG1sQmxvY2ssCiAgY29udGVudDogJzx0aGluaz5wbGFuPC90aGluaz4nLAogIGlzU3RyZWFtaW5nOiBmYWxzZSwKICB4bWxUYWdOYW1lOiAndGhpbmsnLAogIHhtbElzQ2xvc2VkOiB0cnVlLAopOwpjb25zdCBfbGluZUJyZWFrID0gTWFya2Rvd25Ob2RlU3RhYmxlKAogIHR5cGU6IE1hcmtkb3duTm9kZVR5cGUuaHRtbEJyZWFrLAogIGNvbnRlbnQ6ICdcbicsCiAgaXNTdHJlYW1pbmc6IGZhbHNlLAopOwpjb25zdCBfd2hpdGVzcGFjZSA9IE1hcmtkb3duTm9kZVN0YWJsZSgKICB0eXBlOiBNYXJrZG93bk5vZGVUeXBlLnBsYWluVGV4dCwKICBjb250ZW50OiAnIFxuICcsCiAgaXNTdHJlYW1pbmc6IGZhbHNlLAopOwpjb25zdCBfYW5zd2VyID0gTWFya2Rvd25Ob2RlU3RhYmxlKAogIHR5cGU6IE1hcmtkb3duTm9kZVR5cGUucGxhaW5UZXh0LAogIGNvbnRlbnQ6ICdBbnN3ZXInLAogIGlzU3RyZWFtaW5nOiB0cnVlLAopOwoKLy8vIFN1cHBsaWVzIGdyb3VwIGlucHV0cyB3aXRob3V0IGRlcGVuZGluZyBvbiB0b29sIHByZXNlbnRhdGlvbiBvciBnZW5lcmF0ZWQgcnVudGltZSBjbGllbnRzLgpXaWRnZXQgX3JlbmRlckdyb3VwKAogIExpc3Q8TWFya2Rvd25Ob2RlU3RhYmxlPiBub2RlcywgewogIGJvb2wgbGl2ZSA9IHRydWUsCiAgTGlzdDxXaWRnZXQ+IGJvZHkgPSBjb25zdCBbVGV4dCgnVG9vbCBib2R5JyldLAogIFdpZGdldCBGdW5jdGlvbihXaWRnZXQgY2hpbGQpPyB3cmFwLAogIFRhcmdldFBsYXRmb3JtPyBwbGF0Zm9ybSwKICBWb2lkQ2FsbGJhY2s/IG9uTWVyZ2UsCiAgU3RyaW5nIHJlbmRlcmVySWQgPSAnYWN0aXZpdHktdGVzdCcsCiAgRnV0dXJlPGludD8+IEZ1bmN0aW9uKFN0cmluZyBrZXkpPyBsb2FkUGVyc2lzdGVkRHVyYXRpb24sCiAgRnV0dXJlPHZvaWQ+IEZ1bmN0aW9uKFN0cmluZyBrZXksIGludCBzZWNvbmRzKT8gc2F2ZVBlcnNpc3RlZER1cmF0aW9uLAp9KSB7CiAgZmluYWwgZ3JvdXBlciA9IFRoaW5rVG9vbHNYbWxOb2RlR3JvdXBlcigKICAgIHNob3dUaGlua2luZ1Byb2Nlc3M6IHRydWUsCiAgICBsb2FkUGVyc2lzdGVkRHVyYXRpb246IGxvYWRQZXJzaXN0ZWREdXJhdGlvbiwKICAgIHNhdmVQZXJzaXN0ZWREdXJhdGlvbjogc2F2ZVBlcnNpc3RlZER1cmF0aW9uLAogICk7CiAgZmluYWwgZ3JvdXAgPSBncm91cGVyLmdyb3VwKG5vZGVzLCByZW5kZXJlcklkKS5maXJzdCBhcyBNYXJrZG93bkdyb3VwSXRlbTsKICBmaW5hbCBsYXN0VmlzaWJsZUluZGV4ID0gbm9kZXMubGFzdEluZGV4V2hlcmUoCiAgICAobm9kZSkgPT4gbm9kZS5jb250ZW50LnRyaW0oKS5pc05vdEVtcHR5LAogICk7CiAgZmluYWwgY29udGVudCA9IGdyb3VwZXIucmVuZGVyR3JvdXAoCiAgICBncm91cDogZ3JvdXAsCiAgICBub2Rlczogbm9kZXMsCiAgICByZW5kZXJlcklkOiByZW5kZXJlcklkLAogICAgaXNWaXNpYmxlOiB0cnVlLAogICAgaXNMYXN0Tm9kZTogZ3JvdXAuZW5kSW5kZXhJbmNsdXNpdmUgPT0gbGFzdFZpc2libGVJbmRleCwKICAgIHRleHRDb2xvcjogQ29sb3JzLmJsYWNrLAogICAgeG1sUmVuZGVyZXI6CiAgICAgICAgKHsKICAgICAgICAgIHJlcXVpcmVkIHhtbENvbnRlbnQsCiAgICAgICAgICByZXF1aXJlZCBpc1N0cmVhbWluZywKICAgICAgICAgIHJlcXVpcmVkIHRleHRDb2xvciwKICAgICAgICAgIHhtbFN0cmVhbSwKICAgICAgICAgIHhtbE1hcmtkb3duRXZlbnRTdHJlYW0sCiAgICAgICAgICByZW5kZXJJbnN0YW5jZUtleSwKICAgICAgICB9KSA9PiBjb25zdCBTaXplZEJveC5zaHJpbmsoKSwKICAgIG1lcmdlUmVuZGVyOgogICAgICAgICh7CiAgICAgICAgICByZXF1aXJlZCBzdGFydEluZGV4LAogICAgICAgICAgcmVxdWlyZWQgZW5kSW5kZXhJbmNsdXNpdmUsCiAgICAgICAgICByZXF1aXJlZCByZW5kZXJJbnN0YW5jZUtleVByZWZpeCwKICAgICAgICAgIHJlcXVpcmVkIHNob3VsZFJlbmRlck5vZGUsCiAgICAgICAgfSkgewogICAgICAgICAgb25NZXJnZT8uY2FsbCgpOwogICAgICAgICAgcmV0dXJuIGJvZHk7CiAgICAgICAgfSwKICAgIHhtbFN0cmVhbVJlc29sdmVyOiAoaW5kZXgpID0+CiAgICAgICAgbGl2ZSAmJiBpbmRleCA9PSAwID8gY29uc3QgU3RyZWFtPFN0cmluZz4uZW1wdHkoKSA6IG51bGwsCiAgICB4bWxNYXJrZG93bkV2ZW50U3RyZWFtUmVzb2x2ZXI6IChfKSA9PiBudWxsLAogICAgb25MaW5rQ2xpY2s6IG51bGwsCiAgICBmaWxsTWF4V2lkdGg6IHRydWUsCiAgICB0ZXh0U3R5bGU6IGNvbnN0IFRleHRTdHlsZSgpLAogICk7CiAgcmV0dXJuIE1hdGVyaWFsQXBwKAogICAgdGhlbWU6IHBsYXRmb3JtID09IG51bGwgPyBudWxsIDogVGhlbWVEYXRhKHBsYXRmb3JtOiBwbGF0Zm9ybSksCiAgICBob21lOiBTY2FmZm9sZChib2R5OiB3cmFwPy5jYWxsKGNvbnRlbnQpID8/IGNvbnRlbnQpLAogICk7Cn0KCnZvaWQgbWFpbigpIHsKICB0ZXN0V2lkZ2V0cygna2VlcHMgdGhlIGV4ZWN1dGlvbiBjbG9jayBhY3Jvc3Mgd2lkZ2V0IHJlY3JlYXRpb24nLCAoCiAgICB0ZXN0ZXIsCiAgKSBhc3luYyB7CiAgICBhd2FpdCB0ZXN0ZXIucHVtcFdpZGdldCgKICAgICAgX3JlbmRlckdyb3VwKFtfdG9vbF0sIHJlbmRlcmVySWQ6ICdyZWNyZWF0ZS1jbG9jay10ZXN0JyksCiAgICApOwogICAgYXdhaXQgdGVzdGVyLnB1bXAoKTsKICAgIGF3YWl0IHRlc3Rlci5wdW1wKGNvbnN0IER1cmF0aW9uKHNlY29uZHM6IDIpKTsKCiAgICAvLyBVbm1vdW50aW5nIHRoZSB3aWRnZXQgKHBhZ2UgcmVmcmVzaCAvIGhvdCByZWxvYWQpIG11c3Qgbm90IHN0b3AgdGhlCiAgICAvLyBzaGFyZWQgc3RvcHdhdGNoIG9yIGxvc2UgZWxhcHNlZCB0aW1lLgogICAgYXdhaXQgdGVzdGVyLnB1bXBXaWRnZXQoY29uc3QgU2l6ZWRCb3guc2hyaW5rKCkpOwogICAgYXdhaXQgdGVzdGVyLnB1bXAoY29uc3QgRHVyYXRpb24oc2Vjb25kczogMikpOwogICAgYXdhaXQgdGVzdGVyLnB1bXBXaWRnZXQoCiAgICAgIF9yZW5kZXJHcm91cChbX3Rvb2xdLCByZW5kZXJlcklkOiAncmVjcmVhdGUtY2xvY2stdGVzdCcpLAogICAgKTsKICAgIGF3YWl0IHRlc3Rlci5wdW1wKCk7CiAgICBhd2FpdCB0ZXN0ZXIucHVtcChjb25zdCBEdXJhdGlvbihzZWNvbmRzOiAxKSk7CgogICAgZXhwZWN0KGZpbmQudGV4dENvbnRhaW5pbmcoJ0V4ZWN1dGluZyAoNXMpJyksIGZpbmRzT25lV2lkZ2V0KTsKICAgIGF3YWl0IHRlc3Rlci5wdW1wV2lkZ2V0KGNvbnN0IFNpemVkQm94LnNocmluaygpKTsKICB9KTsKCiAgdGVzdFdpZGdldHMoJ3Jlc3RvcmVzIHRoZSBsYXN0IHBlcnNpc3RlZCByZWFkaW5nIGFmdGVyIHByb2Nlc3MgcmVzdGFydCcsICgKICAgIHRlc3RlciwKICApIGFzeW5jIHsKICAgIC8vIFNpbXVsYXRlcyBhIGZyZXNoIHByb2Nlc3M6IG5vIGluLW1lbW9yeSBzdG9wd2F0Y2gsIG9ubHkgdGhlIHNuYXBzaG90LgogICAgYXdhaXQgdGVzdGVyLnB1bXBXaWRnZXQoCiAgICAgIF9yZW5kZXJHcm91cCgKICAgICAgICBbX3Rvb2wsIF9saW5lQnJlYWtdLAogICAgICAgIGxpdmU6IGZhbHNlLAogICAgICAgIHJlbmRlcmVySWQ6ICdwZXJzaXN0ZWQtcmVhZGluZy10ZXN0JywKICAgICAgICBsb2FkUGVyc2lzdGVkRHVyYXRpb246IChrZXkpIGFzeW5jID0+IDQyLAogICAgICApLAogICAgKTsKICAgIGF3YWl0IHRlc3Rlci5wdW1wKCk7CiAgICBhd2FpdCB0ZXN0ZXIucHVtcChjb25zdCBEdXJhdGlvbihtaWxsaXNlY29uZHM6IDI1MCkpOwogICAgZXhwZWN0KGZpbmQudGV4dENvbnRhaW5pbmcoJ0NvbXBsZXRlZCAoNDJzKScpLCBmaW5kc09uZVdpZGdldCk7CiAgICBhd2FpdCB0ZXN0ZXIucHVtcFdpZGdldChjb25zdCBTaXplZEJveC5zaHJpbmsoKSk7CiAgfSk7CgogIHRlc3RXaWRnZXRzKCdzYXZlcyBlbGFwc2VkIHNlY29uZHMgYXMgYSBzbmFwc2hvdCB3aGlsZSBleGVjdXRpbmcnLCAoCiAgICB0ZXN0ZXIsCiAgKSBhc3luYyB7CiAgICBmaW5hbCBzYXZlZCA9IDxTdHJpbmcsIGludD57fTsKICAgIGF3YWl0IHRlc3Rlci5wdW1wV2lkZ2V0KAogICAgICBfcmVuZGVyR3JvdXAoCiAgICAgICAgW190b29sXSwKICAgICAgICByZW5kZXJlcklkOiAnc25hcHNob3Qtc2F2ZS10ZXN0JywKICAgICAgICBzYXZlUGVyc2lzdGVkRHVyYXRpb246IChrZXksIHNlY29uZHMpIGFzeW5jIHsKICAgICAgICAgIHNhdmVkW2tleV0gPSBzZWNvbmRzOwogICAgICAgIH0sCiAgICAgICksCiAgICApOwogICAgYXdhaXQgdGVzdGVyLnB1bXAoKTsKICAgIGF3YWl0IHRlc3Rlci5wdW1wKGNvbnN0IER1cmF0aW9uKHNlY29uZHM6IDMpKTsKICAgIGF3YWl0IHRlc3Rlci5wdW1wKCk7CiAgICBleHBlY3Qoc2F2ZWQudmFsdWVzLmxhc3QsIGdyZWF0ZXJUaGFuT3JFcXVhbFRvKDMpKTsKICAgIGF3YWl0IHRlc3Rlci5wdW1wV2lkZ2V0KGNvbnN0IFNpemVkQm94LnNocmluaygpKTsKICB9KTsKCiAgdGVzdFdpZGdldHMoJ2V4ZWN1dGlvbiBjbG9jayB0aWNrcyBkbyBub3QgcmVnZW5lcmF0ZSB0aGUgZ3JvdXAgYm9keScsICgKICAgIHRlc3RlciwKICApIGFzeW5jIHsKICAgIHZhciBtZXJnZXMgPSAwOwogICAgYXdhaXQgdGVzdGVyLnB1bXBXaWRnZXQoX3JlbmRlckdyb3VwKFtfdG9vbF0sIG9uTWVyZ2U6ICgpID0+IG1lcmdlcysrKSk7CiAgICBhd2FpdCB0ZXN0ZXIucHVtcCgpOwogICAgZmluYWwgYmVmb3JlID0gbWVyZ2VzOwogICAgZm9yICh2YXIgdGljayA9IDA7IHRpY2sgPCAzOyB0aWNrKyspIHsKICAgICAgYXdhaXQgdGVzdGVyLnB1bXAoY29uc3QgRHVyYXRpb24oc2Vjb25kczogMSkpOwogICAgICBhd2FpdCB0ZXN0ZXIucHVtcCgpOwogICAgfQogICAgZXhwZWN0KG1lcmdlcywgYmVmb3JlKTsKICAgIGV4cGVjdChmaW5kLnRleHQoJ1Rvb2wgYm9keScpLCBmaW5kc09uZVdpZGdldCk7CiAgICBhd2FpdCB0ZXN0ZXIucHVtcFdpZGdldChjb25zdCBTaXplZEJveC5zaHJpbmsoKSk7CiAgfSk7CgogIEZ1dHVyZTxTY3JvbGxQb3NpdGlvbj4gcHVtcFNjcm9sbGFibGVHcm91cChXaWRnZXRUZXN0ZXIgdGVzdGVyKSBhc3luYyB7CiAgICBhd2FpdCB0ZXN0ZXIucHVtcFdpZGdldCgKICAgICAgX3JlbmRlckdyb3VwKFtfdG9vbF0sIGJvZHk6IGNvbnN0IFtTaXplZEJveChoZWlnaHQ6IDE2MDApXSksCiAgICApOwogICAgYXdhaXQgdGVzdGVyLnB1bXAoKTsKICAgIGZpbmFsIHBvc2l0aW9uID0gdGVzdGVyCiAgICAgICAgLnN0YXRlPFNjcm9sbGFibGVTdGF0ZT4oZmluZC5ieVR5cGUoU2Nyb2xsYWJsZSkpCiAgICAgICAgLnBvc2l0aW9uOwogICAgZXhwZWN0KHBvc2l0aW9uLmV4dGVudEFmdGVyLCAwKTsKICAgIHJldHVybiBwb3NpdGlvbjsKICB9CgogIEZ1dHVyZTx2b2lkPiBhcHBlbmRPdXRwdXQoV2lkZ2V0VGVzdGVyIHRlc3RlcikgYXN5bmMgewogICAgYXdhaXQgdGVzdGVyLnB1bXBXaWRnZXQoCiAgICAgIF9yZW5kZXJHcm91cChbX3Rvb2xdLCBib2R5OiBjb25zdCBbU2l6ZWRCb3goaGVpZ2h0OiAxODAwKV0pLAogICAgKTsKICAgIGF3YWl0IHRlc3Rlci5wdW1wKCk7CiAgfQoKICBmb3IgKGZpbmFsIHRyYWNrcGFkIGluIFtmYWxzZSwgdHJ1ZV0pIHsKICAgIGZvciAoZmluYWwgY2hhaW5lZElubmVyIGluIFt0cnVlLCBmYWxzZV0pIHsKICAgICAgdGVzdFdpZGdldHMoCiAgICAgICAgJ3RocmVlIGxpdmUgbGF5ZXJzIGhhbmQgb2ZmICR7dHJhY2twYWQgPyAicGFuIiA6ICJ3aGVlbCJ9IGZyb20gJHtjaGFpbmVkSW5uZXIgPyAiY2hhaW5lZCIgOiAib3JkaW5hcnkifSBjb250ZW50IHRvIGNoYXQnLAogICAgICAgICh0ZXN0ZXIpIGFzeW5jIHsKICAgICAgICAgIGZpbmFsIG91dGVyID0gU2Nyb2xsQ29udHJvbGxlcigpOwogICAgICAgICAgZmluYWwgaW5uZXIgPSBjaGFpbmVkSW5uZXIKICAgICAgICAgICAgICA/IENoYWluZWRTY3JvbGxDb250cm9sbGVyKCkKICAgICAgICAgICAgICA6IFNjcm9sbENvbnRyb2xsZXIoKTsKICAgICAgICAgIGFkZFRlYXJEb3duKG91dGVyLmRpc3Bvc2UpOwogICAgICAgICAgYWRkVGVhckRvd24oaW5uZXIuZGlzcG9zZSk7CiAgICAgICAgICBhd2FpdCB0ZXN0ZXIucHVtcFdpZGdldCgKICAgICAgICAgICAgX3JlbmRlckdyb3VwKAogICAgICAgICAgICAgIFtfdG9vbF0sCiAgICAgICAgICAgICAgcGxhdGZvcm06IFRhcmdldFBsYXRmb3JtLm1hY09TLAogICAgICAgICAgICAgIGJvZHk6IFsKICAgICAgICAgICAgICAgIGNvbnN0IFNpemVkQm94KGhlaWdodDogODAwKSwKICAgICAgICAgICAgICAgIFNpemVkQm94KAogICAgICAgICAgICAgICAgICBoZWlnaHQ6IDE2MCwKICAgICAgICAgICAgICAgICAgY2hpbGQ6IFNpbmdsZUNoaWxkU2Nyb2xsVmlldygKICAgICAgICAgICAgICAgICAgICBrZXk6IGNvbnN0IFZhbHVlS2V5KCdkZWVwLWJvZHknKSwKICAgICAgICAgICAgICAgICAgICBjb250cm9sbGVyOiBpbm5lciwKICAgICAgICAgICAgICAgICAgICBwaHlzaWNzOiBjb25zdCBDbGFtcGluZ1Njcm9sbFBoeXNpY3MoKSwKICAgICAgICAgICAgICAgICAgICBjaGlsZDogY29uc3QgU2l6ZWRCb3goaGVpZ2h0OiA4MDApLAogICAgICAgICAgICAgICAgICApLAogICAgICAgICAgICAgICAgKSwKICAgICAgICAgICAgICBdLAogICAgICAgICAgICAgIHdyYXA6IChjaGlsZCkgPT4gQ2hhaW5lZFNjcm9sbFNjb3BlKAogICAgICAgICAgICAgICAgY2hpbGQ6IFNpemVkQm94KAogICAgICAgICAgICAgICAgICBoZWlnaHQ6IDUwMCwKICAgICAgICAgICAgICAgICAgY2hpbGQ6IEN1c3RvbVNjcm9sbFZpZXcoCiAgICAgICAgICAgICAgICAgICAgY29udHJvbGxlcjogb3V0ZXIsCiAgICAgICAgICAgICAgICAgICAgcGh5c2ljczogY29uc3QgQ2xhbXBpbmdTY3JvbGxQaHlzaWNzKCksCiAgICAgICAgICAgICAgICAgICAgc2xpdmVyczogWwogICAgICAgICAgICAgICAgICAgICAgU2xpdmVyVG9Cb3hBZGFwdGVyKGNoaWxkOiBjaGlsZCksCiAgICAgICAgICAgICAgICAgICAgICBjb25zdCBTbGl2ZXJUb0JveEFkYXB0ZXIoY2hpbGQ6IFNpemVkQm94KGhlaWdodDogMTAwMCkpLAogICAgICAgICAgICAgICAgICAgIF0sCiAgICAgICAgICAgICAgICAgICksCiAgICAgICAgICAgICAgICApLAogICAgICAgICAgICAgICksCiAgICAgICAgICAgICksCiAgICAgICAgICApOwogICAgICAgICAgYXdhaXQgdGVzdGVyLnB1bXAoKTsKICAgICAgICAgIGZpbmFsIG1pZGRsZSA9IHRlc3RlcgogICAgICAgICAgICAgIC5zdGF0ZTxTY3JvbGxhYmxlU3RhdGU+KAogICAgICAgICAgICAgICAgZmluZAogICAgICAgICAgICAgICAgICAgIC5kZXNjZW5kYW50KAogICAgICAgICAgICAgICAgICAgICAgb2Y6IGZpbmQuYnlUeXBlKExpc3RWaWV3KSwKICAgICAgICAgICAgICAgICAgICAgIG1hdGNoaW5nOiBmaW5kLmJ5VHlwZShTY3JvbGxhYmxlKSwKICAgICAgICAgICAgICAgICAgICApCiAgICAgICAgICAgICAgICAgICAgLmZpcnN0LAogICAgICAgICAgICAgICkKICAgICAgICAgICAgICAucG9zaXRpb247CiAgICAgICAgICBtaWRkbGUuanVtcFRvKG1pZGRsZS5tYXhTY3JvbGxFeHRlbnQgLSAxNCk7CiAgICAgICAgICBtaWRkbGUucG9pbnRlclNjcm9sbCgtMSk7CiAgICAgICAgICBpbm5lci5qdW1wVG8oaW5uZXIucG9zaXRpb24ubWF4U2Nyb2xsRXh0ZW50IC0gMTApOwogICAgICAgICAgYXdhaXQgdGVzdGVyLnB1bXAoKTsKICAgICAgICAgIGZpbmFsIHBvaW50ID0gdGVzdGVyLmdldENlbnRlcigKICAgICAgICAgICAgZmluZC5ieUtleShjb25zdCBWYWx1ZUtleSgnZGVlcC1ib2R5JykpLAogICAgICAgICAgKTsKICAgICAgICAgIGlmICh0cmFja3BhZCkgewogICAgICAgICAgICBmaW5hbCBnZXN0dXJlID0gYXdhaXQgdGVzdGVyLmNyZWF0ZUdlc3R1cmUoCiAgICAgICAgICAgICAga2luZDogUG9pbnRlckRldmljZUtpbmQudHJhY2twYWQsCiAgICAgICAgICAgICk7CiAgICAgICAgICAgIGF3YWl0IGdlc3R1cmUucGFuWm9vbVN0YXJ0KHBvaW50KTsKICAgICAgICAgICAgYXdhaXQgZ2VzdHVyZS5wYW5ab29tVXBkYXRlKHBvaW50LCBwYW46IGNvbnN0IE9mZnNldCgwLCAtMjApKTsKICAgICAgICAgICAgYXdhaXQgZ2VzdHVyZS5wYW5ab29tVXBkYXRlKHBvaW50LCBwYW46IGNvbnN0IE9mZnNldCgwLCAtMTAwKSk7CiAgICAgICAgICAgIGF3YWl0IHRlc3Rlci5wdW1wKCk7CiAgICAgICAgICAgIGV4cGVjdChvdXRlci5vZmZzZXQsIGdyZWF0ZXJUaGFuKDApKTsKICAgICAgICAgICAgZmluYWwgYmVmb3JlID0gb3V0ZXIub2Zmc2V0OwogICAgICAgICAgICBhd2FpdCBnZXN0dXJlLnBhblpvb21VcGRhdGUocG9pbnQsIHBhbjogY29uc3QgT2Zmc2V0KDAsIC0xMzApKTsKICAgICAgICAgICAgYXdhaXQgdGVzdGVyLnB1bXAoKTsKICAgICAgICAgICAgZXhwZWN0KG91dGVyLm9mZnNldCwgY2xvc2VUbyhiZWZvcmUgKyAzMCwgMC4wMSkpOwogICAgICAgICAgICBhd2FpdCBnZXN0dXJlLnBhblpvb21FbmQoKTsKICAgICAgICAgIH0gZWxzZSB7CiAgICAgICAgICAgIGF3YWl0IHRlc3Rlci5zZW5kRXZlbnRUb0JpbmRpbmcoCiAgICAgICAgICAgICAgUG9pbnRlclNjcm9sbEV2ZW50KAogICAgICAgICAgICAgICAgcG9zaXRpb246IHBvaW50LAogICAgICAgICAgICAgICAgc2Nyb2xsRGVsdGE6IGNvbnN0IE9mZnNldCgwLCAxMDApLAogICAgICAgICAgICAgICksCiAgICAgICAgICAgICk7CiAgICAgICAgICAgIGF3YWl0IHRlc3Rlci5wdW1wKCk7CiAgICAgICAgICAgIGV4cGVjdChvdXRlci5vZmZzZXQsIDc1KTsKICAgICAgICAgIH0KICAgICAgICAgIGV4cGVjdChpbm5lci5vZmZzZXQsIGlubmVyLnBvc2l0aW9uLm1heFNjcm9sbEV4dGVudCk7CiAgICAgICAgICBleHBlY3QobWlkZGxlLnBpeGVscywgbWlkZGxlLm1heFNjcm9sbEV4dGVudCk7CiAgICAgICAgICBhd2FpdCB0ZXN0ZXIucHVtcFdpZGdldChjb25zdCBTaXplZEJveC5zaHJpbmsoKSk7CiAgICAgICAgfSwKICAgICAgKTsKICAgIH0KICB9CgogIHRlc3RXaWRnZXRzKCd3aGVlbCBzY3JvbGxpbmcgdXAgcGF1c2VzIGxpdmUgZ3JvdXAgZm9sbG93aW5nIHVudGlsIGJvdHRvbScsICgKICAgIHRlc3RlciwKICApIGFzeW5jIHsKICAgIGZpbmFsIHBvc2l0aW9uID0gYXdhaXQgcHVtcFNjcm9sbGFibGVHcm91cCh0ZXN0ZXIpOwogICAgZmluYWwgYm90dG9tID0gcG9zaXRpb24ucGl4ZWxzOwogICAgZmluYWwgY2VudGVyID0gdGVzdGVyLmdldENlbnRlcihmaW5kLmJ5VHlwZShMaXN0VmlldykpOwogICAgYXdhaXQgdGVzdGVyLnNlbmRFdmVudFRvQmluZGluZygKICAgICAgUG9pbnRlclNjcm9sbEV2ZW50KHBvc2l0aW9uOiBjZW50ZXIsIHNjcm9sbERlbHRhOiBjb25zdCBPZmZzZXQoMCwgLTIwKSksCiAgICApOwogICAgYXdhaXQgdGVzdGVyLnB1bXAoKTsKICAgIGV4cGVjdChwb3NpdGlvbi5waXhlbHMsIGNsb3NlVG8oYm90dG9tIC0gMjAsIDAuMSkpOwoKICAgIGF3YWl0IGFwcGVuZE91dHB1dCh0ZXN0ZXIpOwogICAgZXhwZWN0KHBvc2l0aW9uLnBpeGVscywgY2xvc2VUbyhib3R0b20gLSAyMCwgMC4xKSk7CiAgICBhd2FpdCB0ZXN0ZXIucHVtcChjb25zdCBEdXJhdGlvbihzZWNvbmRzOiAxKSk7CiAgICBleHBlY3QocG9zaXRpb24ucGl4ZWxzLCBjbG9zZVRvKGJvdHRvbSAtIDIwLCAwLjEpKTsKCiAgICBhd2FpdCB0ZXN0ZXIuc2VuZEV2ZW50VG9CaW5kaW5nKAogICAgICBQb2ludGVyU2Nyb2xsRXZlbnQocG9zaXRpb246IGNlbnRlciwgc2Nyb2xsRGVsdGE6IGNvbnN0IE9mZnNldCgwLCAxMDAwMCkpLAogICAgKTsKICAgIGF3YWl0IHRlc3Rlci5wdW1wKCk7CiAgICBleHBlY3QocG9zaXRpb24uZXh0ZW50QWZ0ZXIsIDApOwogICAgYXdhaXQgdGVzdGVyLnB1bXBXaWRnZXQoCiAgICAgIF9yZW5kZXJHcm91cChbX3Rvb2xdLCBib2R5OiBjb25zdCBbU2l6ZWRCb3goaGVpZ2h0OiAyMDAwKV0pLAogICAgKTsKICAgIGF3YWl0IHRlc3Rlci5wdW1wKCk7CiAgICBleHBlY3QocG9zaXRpb24uZXh0ZW50QWZ0ZXIsIDApOwogICAgYXdhaXQgdGVzdGVyLnB1bXBXaWRnZXQoY29uc3QgU2l6ZWRCb3guc2hyaW5rKCkpOwogIH0pOwoKICB0ZXN0V2lkZ2V0cygnYSBzbG93IHVwd2FyZCBkcmFnIHlpZWxkcyB0byB0aGUgdXNlciBiZWZvcmUgbGVhdmluZyBib3R0b20nLCAoCiAgICB0ZXN0ZXIsCiAgKSBhc3luYyB7CiAgICBmaW5hbCBwb3NpdGlvbiA9IGF3YWl0IHB1bXBTY3JvbGxhYmxlR3JvdXAodGVzdGVyKTsKICAgIGZpbmFsIGJvdHRvbSA9IHBvc2l0aW9uLnBpeGVsczsKICAgIGZpbmFsIGdlc3R1cmUgPSBhd2FpdCB0ZXN0ZXIuc3RhcnRHZXN0dXJlKAogICAgICB0ZXN0ZXIuZ2V0Q2VudGVyKGZpbmQuYnlUeXBlKExpc3RWaWV3KSksCiAgICApOwogICAgYXdhaXQgZ2VzdHVyZS5tb3ZlQnkoY29uc3QgT2Zmc2V0KDAsIDMwKSk7CiAgICBhd2FpdCB0ZXN0ZXIucHVtcCgpOwogICAgYXdhaXQgZ2VzdHVyZS5tb3ZlQnkoY29uc3QgT2Zmc2V0KDAsIDEwKSk7CiAgICBhd2FpdCB0ZXN0ZXIucHVtcCgpOwogICAgZXhwZWN0KHBvc2l0aW9uLnBpeGVscywgbGVzc1RoYW4oYm90dG9tKSk7CiAgICBleHBlY3QocG9zaXRpb24uZXh0ZW50QWZ0ZXIsIGxlc3NUaGFuKDgwKSk7CiAgICBmaW5hbCByZWFkaW5nT2Zmc2V0ID0gcG9zaXRpb24ucGl4ZWxzOwoKICAgIGF3YWl0IGFwcGVuZE91dHB1dCh0ZXN0ZXIpOwogICAgZXhwZWN0KHBvc2l0aW9uLnBpeGVscywgY2xvc2VUbyhyZWFkaW5nT2Zmc2V0LCAwLjEpKTsKICAgIGF3YWl0IGdlc3R1cmUudXAoKTsKICAgIGF3YWl0IHRlc3Rlci5wdW1wKGNvbnN0IER1cmF0aW9uKHNlY29uZHM6IDEpKTsKICAgIGV4cGVjdChwb3NpdGlvbi5waXhlbHMsIGxlc3NUaGFuKGJvdHRvbSkpOwogICAgYXdhaXQgdGVzdGVyLnB1bXBXaWRnZXQoY29uc3QgU2l6ZWRCb3guc2hyaW5rKCkpOwogIH0pOwoKICB0ZXN0V2lkZ2V0cygnYW4gdW50b3VjaGVkIGxpdmUgZ3JvdXAga2VlcHMgZm9sbG93aW5nIGFwcGVuZGVkIG91dHB1dCcsICgKICAgIHRlc3RlciwKICApIGFzeW5jIHsKICAgIGZpbmFsIHBvc2l0aW9uID0gYXdhaXQgcHVtcFNjcm9sbGFibGVHcm91cCh0ZXN0ZXIpOwogICAgZmluYWwgYm90dG9tID0gcG9zaXRpb24ucGl4ZWxzOwogICAgYXdhaXQgYXBwZW5kT3V0cHV0KHRlc3Rlcik7CiAgICBleHBlY3QocG9zaXRpb24ucGl4ZWxzLCBncmVhdGVyVGhhbihib3R0b20pKTsKICAgIGV4cGVjdChwb3NpdGlvbi5leHRlbnRBZnRlciwgMCk7CiAgICBhd2FpdCB0ZXN0ZXIucHVtcFdpZGdldChjb25zdCBTaXplZEJveC5zaHJpbmsoKSk7CiAgfSk7CgogIGZvciAoZmluYWwga2luZCBpbiBbUG9pbnRlckRldmljZUtpbmQudG91Y2gsIFBvaW50ZXJEZXZpY2VLaW5kLnRyYWNrcGFkXSkgewogICAgdGVzdFdpZGdldHMoJ2EgJGtpbmQgY29udGFjdCBob2xkcyBvZmYgZ3JvdXAganVtcHMgYmVmb3JlIGRyYWdnaW5nJywgKAogICAgICB0ZXN0ZXIsCiAgICApIGFzeW5jIHsKICAgICAgZmluYWwgcG9zaXRpb24gPSBhd2FpdCBwdW1wU2Nyb2xsYWJsZUdyb3VwKHRlc3Rlcik7CiAgICAgIGZpbmFsIGJvdHRvbSA9IHBvc2l0aW9uLnBpeGVsczsKICAgICAgZmluYWwgZ2VzdHVyZSA9IGF3YWl0IHRlc3Rlci5zdGFydEdlc3R1cmUoCiAgICAgICAgdGVzdGVyLmdldENlbnRlcihmaW5kLmJ5VHlwZShMaXN0VmlldykpLAogICAgICAgIGtpbmQ6IGtpbmQsCiAgICAgICk7CiAgICAgIGF3YWl0IGFwcGVuZE91dHB1dCh0ZXN0ZXIpOwogICAgICBleHBlY3QocG9zaXRpb24ucGl4ZWxzLCBib3R0b20pOwogICAgICBhd2FpdCB0ZXN0ZXIucHVtcChjb25zdCBEdXJhdGlvbihzZWNvbmRzOiAxKSk7CiAgICAgIGV4cGVjdChwb3NpdGlvbi5waXhlbHMsIGJvdHRvbSk7CgogICAgICAvLyBBIHN0YXRpb25hcnkgY29udGFjdCBvbmx5IHBhdXNlcyBmb2xsb3dpbmcgZm9yIHRoZSBnZXN0dXJlIGxpZmV0aW1lLgogICAgICBhd2FpdCBnZXN0dXJlLnVwKCk7CiAgICAgIGF3YWl0IHRlc3Rlci5wdW1wKCk7CiAgICAgIGV4cGVjdChwb3NpdGlvbi5leHRlbnRBZnRlciwgMCk7CiAgICAgIGF3YWl0IHRlc3Rlci5wdW1wV2lkZ2V0KGNvbnN0IFNpemVkQm94LnNocmluaygpKTsKICAgIH0pOwogIH0KCiAgdGVzdFdpZGdldHMoJ25lc3RlZCBjb250ZW50IHNjcm9sbGluZyBkb2VzIG5vdCBjaGFuZ2UgZ3JvdXAgZm9sbG93IGludGVudCcsICgKICAgIHRlc3RlciwKICApIGFzeW5jIHsKICAgIGZpbmFsIGlubmVyU2Nyb2xsID0gU2Nyb2xsQ29udHJvbGxlcihpbml0aWFsU2Nyb2xsT2Zmc2V0OiAxMDApOwogICAgYWRkVGVhckRvd24oaW5uZXJTY3JvbGwuZGlzcG9zZSk7CiAgICBXaWRnZXQgZ3JvdXAoZG91YmxlIGhlaWdodCkgPT4gX3JlbmRlckdyb3VwKAogICAgICBbX3Rvb2xdLAogICAgICBib2R5OiBbCiAgICAgICAgU2l6ZWRCb3goCiAgICAgICAgICBoZWlnaHQ6IGhlaWdodCwKICAgICAgICAgIGNoaWxkOiBDb2x1bW4oCiAgICAgICAgICAgIGNoaWxkcmVuOiBbCiAgICAgICAgICAgICAgY29uc3QgU3BhY2VyKCksCiAgICAgICAgICAgICAgU2l6ZWRCb3goCiAgICAgICAgICAgICAgICBoZWlnaHQ6IDMwMCwKICAgICAgICAgICAgICAgIGNoaWxkOiBMaXN0VmlldygKICAgICAgICAgICAgICAgICAgY29udHJvbGxlcjogaW5uZXJTY3JvbGwsCiAgICAgICAgICAgICAgICAgIGNoaWxkcmVuOiBjb25zdCBbU2l6ZWRCb3goaGVpZ2h0OiAxMDAwKV0sCiAgICAgICAgICAgICAgICApLAogICAgICAgICAgICAgICksCiAgICAgICAgICAgIF0sCiAgICAgICAgICApLAogICAgICAgICksCiAgICAgIF0sCiAgICApOwogICAgYXdhaXQgdGVzdGVyLnB1bXBXaWRnZXQoZ3JvdXAoMTMwMCkpOwogICAgYXdhaXQgdGVzdGVyLnB1bXAoKTsKICAgIGF3YWl0IHRlc3Rlci5wdW1wKGNvbnN0IER1cmF0aW9uKHNlY29uZHM6IDEpKTsKICAgIGF3YWl0IHRlc3Rlci5wdW1wKCk7CiAgICBmaW5hbCBwb3NpdGlvbiA9IHRlc3RlcgogICAgICAgIC5zdGF0ZTxTY3JvbGxhYmxlU3RhdGU+KGZpbmQuYnlUeXBlKFNjcm9sbGFibGUpLmZpcnN0KQogICAgICAgIC5wb3NpdGlvbjsKICAgIGZpbmFsIGJvdHRvbSA9IHBvc2l0aW9uLnBpeGVsczsKICAgIGF3YWl0IHRlc3Rlci5zZW5kRXZlbnRUb0JpbmRpbmcoCiAgICAgIFBvaW50ZXJTY3JvbGxFdmVudCgKICAgICAgICBwb3NpdGlvbjogdGVzdGVyLmdldENlbnRlcihmaW5kLmJ5VHlwZShMaXN0VmlldykubGFzdCksCiAgICAgICAgc2Nyb2xsRGVsdGE6IGNvbnN0IE9mZnNldCgwLCAtMjApLAogICAgICApLAogICAgKTsKICAgIGF3YWl0IHRlc3Rlci5wdW1wKCk7CiAgICBleHBlY3QoaW5uZXJTY3JvbGwub2Zmc2V0LCA4MCk7CiAgICBleHBlY3QocG9zaXRpb24ucGl4ZWxzLCBib3R0b20pOwoKICAgIGF3YWl0IHRlc3Rlci5wdW1wV2lkZ2V0KGdyb3VwKDE1MDApKTsKICAgIGF3YWl0IHRlc3Rlci5wdW1wKCk7CiAgICBleHBlY3QocG9zaXRpb24ucGl4ZWxzLCBncmVhdGVyVGhhbihib3R0b20pKTsKICAgIGV4cGVjdChwb3NpdGlvbi5leHRlbnRBZnRlciwgMCk7CiAgICBhd2FpdCB0ZXN0ZXIucHVtcFdpZGdldChjb25zdCBTaXplZEJveC5zaHJpbmsoKSk7CiAgfSk7CgogIGZvciAoZmluYWwgKGRlc2NyaXB0aW9uLCB0cmFpbGluZykgaW4gWwogICAgKCdubyBzZXBhcmF0b3InLCA8TWFya2Rvd25Ob2RlU3RhYmxlPltdKSwKICAgICgnYSBsaW5lIGJyZWFrJywgW19saW5lQnJlYWtdKSwKICAgICgnd2hpdGVzcGFjZScsIFtfd2hpdGVzcGFjZV0pLAogICAgKCdtaXhlZCBzZXBhcmF0b3JzJywgW19saW5lQnJlYWssIF93aGl0ZXNwYWNlXSksCiAgXSkgewogICAgdGVzdFdpZGdldHMoJ2tlZXBzIGEgbGl2ZSBncm91cCBleHBhbmRlZCB3aXRoICRkZXNjcmlwdGlvbicsICgKICAgICAgdGVzdGVyLAogICAgKSBhc3luYyB7CiAgICAgIGF3YWl0IHRlc3Rlci5wdW1wV2lkZ2V0KF9yZW5kZXJHcm91cChbX3Rvb2wsIC4uLnRyYWlsaW5nXSkpOwogICAgICBleHBlY3QoZmluZC50ZXh0Q29udGFpbmluZygnRXhlY3V0aW5nJyksIGZpbmRzT25lV2lkZ2V0KTsKICAgICAgZXhwZWN0KGZpbmQudGV4dENvbnRhaW5pbmcoJ0NvbXBsZXRlZCcpLCBmaW5kc05vdGhpbmcpOwogICAgICBleHBlY3QoZmluZC5ieVR5cGUoQ2lyY3VsYXJQcm9ncmVzc0luZGljYXRvciksIGZpbmRzTm90aGluZyk7CiAgICAgIGV4cGVjdChmaW5kLnRleHQoJ1Rvb2wgYm9keScpLCBmaW5kc09uZVdpZGdldCk7CiAgICAgIGF3YWl0IHRlc3Rlci5wdW1wV2lkZ2V0KGNvbnN0IFNpemVkQm94LnNocmluaygpKTsKICAgIH0pOwogIH0KCiAgdGVzdFdpZGdldHMoJ2FwcGVuZGluZyBzZXBhcmF0b3JzIGRvZXMgbm90IGNvbXBsZXRlIGFuIGFjdGl2ZSBncm91cCcsICgKICAgIHRlc3RlciwKICApIGFzeW5jIHsKICAgIGF3YWl0IHRlc3Rlci5wdW1wV2lkZ2V0KF9yZW5kZXJHcm91cChbX3Rvb2xdKSk7CiAgICBhd2FpdCB0ZXN0ZXIucHVtcFdpZGdldChfcmVuZGVyR3JvdXAoW190b29sLCBfbGluZUJyZWFrLCBfd2hpdGVzcGFjZV0pKTsKICAgIGF3YWl0IHRlc3Rlci5wdW1wKGNvbnN0IER1cmF0aW9uKG1pbGxpc2Vjb25kczogMjUwKSk7CiAgICBleHBlY3QoZmluZC50ZXh0Q29udGFpbmluZygnRXhlY3V0aW5nJyksIGZpbmRzT25lV2lkZ2V0KTsKICAgIGV4cGVjdChmaW5kLnRleHQoJ1Rvb2wgYm9keScpLCBmaW5kc09uZVdpZGdldCk7CiAgICBhd2FpdCB0ZXN0ZXIucHVtcFdpZGdldChjb25zdCBTaXplZEJveC5zaHJpbmsoKSk7CiAgfSk7CgogIHRlc3RXaWRnZXRzKCdhcHBlbmRpbmcgdGhpbmtpbmcga2VlcHMgdGhlIHNhbWUgdG9vbCBncm91cCBhY3RpdmUnLCAoCiAgICB0ZXN0ZXIsCiAgKSBhc3luYyB7CiAgICBhd2FpdCB0ZXN0ZXIucHVtcFdpZGdldChfcmVuZGVyR3JvdXAoW190b29sXSkpOwogICAgYXdhaXQgdGVzdGVyLnB1bXBXaWRnZXQoX3JlbmRlckdyb3VwKFtfdG9vbCwgX2xpbmVCcmVhaywgX3RoaW5rLCBfdG9vbF0pKTsKICAgIGF3YWl0IHRlc3Rlci5wdW1wKGNvbnN0IER1cmF0aW9uKG1pbGxpc2Vjb25kczogMjUwKSk7CiAgICBleHBlY3QoZmluZC50ZXh0Q29udGFpbmluZygnRXhlY3V0aW5nJyksIGZpbmRzT25lV2lkZ2V0KTsKICAgIGV4cGVjdChmaW5kLnRleHRDb250YWluaW5nKCcxIHRoaW5raW5nJyksIGZpbmRzT25lV2lkZ2V0KTsKICAgIGV4cGVjdChmaW5kLnRleHRDb250YWluaW5nKCcyIGNhbGxzJyksIGZpbmRzT25lV2lkZ2V0KTsKICAgIGV4cGVjdChmaW5kLnRleHRDb250YWluaW5nKCdDb21wbGV0ZWQnKSwgZmluZHNOb3RoaW5nKTsKICAgIGV4cGVjdChmaW5kLnRleHQoJ1Rvb2wgYm9keScpLCBmaW5kc09uZVdpZGdldCk7CiAgICBhd2FpdCB0ZXN0ZXIucHVtcFdpZGdldChjb25zdCBTaXplZEJveC5zaHJpbmsoKSk7CiAgfSk7CgogIHRlc3RXaWRnZXRzKCdmb2xkcyBhIGdyb3VwIHdoZW4gaXRzIHN0cmVhbSBmaW5pc2hlcycsICh0ZXN0ZXIpIGFzeW5jIHsKICAgIGF3YWl0IHRlc3Rlci5wdW1wV2lkZ2V0KF9yZW5kZXJHcm91cChbX3Rvb2wsIF9saW5lQnJlYWtdKSk7CiAgICBleHBlY3QoZmluZC50ZXh0KCdUb29sIGJvZHknKSwgZmluZHNPbmVXaWRnZXQpOwogICAgYXdhaXQgdGVzdGVyLnB1bXBXaWRnZXQoX3JlbmRlckdyb3VwKFtfdG9vbCwgX2xpbmVCcmVha10sIGxpdmU6IGZhbHNlKSk7CiAgICBhd2FpdCB0ZXN0ZXIucHVtcChjb25zdCBEdXJhdGlvbihtaWxsaXNlY29uZHM6IDI1MCkpOwogICAgZXhwZWN0KGZpbmQudGV4dENvbnRhaW5pbmcoJ0NvbXBsZXRlZCcpLCBmaW5kc09uZVdpZGdldCk7CiAgICBleHBlY3QoZmluZC50ZXh0KCdUb29sIGJvZHknKSwgZmluZHNOb3RoaW5nKTsKICAgIGF3YWl0IHRlc3Rlci5wdW1wV2lkZ2V0KGNvbnN0IFNpemVkQm94LnNocmluaygpKTsKICB9KTsKCiAgZm9yIChmaW5hbCAoZGVzY3JpcHRpb24sIHRyYWlsaW5nKSBpbiBbCiAgICAoJ2Fuc3dlciB0ZXh0JywgW19hbnN3ZXJdKSwKICAgICgnYSBsYXRlciB0aGlua2luZyBhbmQgdG9vbCBncm91cCBhZnRlciB0ZXh0JywgW19hbnN3ZXIsIF90aGluaywgX3Rvb2xdKSwKICBdKSB7CiAgICB0ZXN0V2lkZ2V0cygnZm9sZHMgYW4gZWFybGllciBncm91cCB3aGVuICRkZXNjcmlwdGlvbiBhcnJpdmVzJywgKAogICAgICB0ZXN0ZXIsCiAgICApIGFzeW5jIHsKICAgICAgYXdhaXQgdGVzdGVyLnB1bXBXaWRnZXQoX3JlbmRlckdyb3VwKFtfdG9vbF0pKTsKICAgICAgYXdhaXQgdGVzdGVyLnB1bXBXaWRnZXQoX3JlbmRlckdyb3VwKFtfdG9vbCwgX2xpbmVCcmVhaywgLi4udHJhaWxpbmddKSk7CiAgICAgIGF3YWl0IHRlc3Rlci5wdW1wKGNvbnN0IER1cmF0aW9uKG1pbGxpc2Vjb25kczogMjUwKSk7CiAgICAgIGV4cGVjdChmaW5kLnRleHRDb250YWluaW5nKCdDb21wbGV0ZWQnKSwgZmluZHNPbmVXaWRnZXQpOwogICAgICBleHBlY3QoZmluZC50ZXh0KCdUb29sIGJvZHknKSwgZmluZHNOb3RoaW5nKTsKICAgICAgYXdhaXQgdGVzdGVyLnB1bXBXaWRnZXQoY29uc3QgU2l6ZWRCb3guc2hyaW5rKCkpOwogICAgfSk7CiAgfQoKICB0ZXN0V2lkZ2V0cygncHJlc2VydmVzIG1hbnVhbCBleHBhbnNpb24gYWZ0ZXIgdGhlIHN0cmVhbSBmaW5pc2hlcycsICgKICAgIHRlc3RlciwKICApIGFzeW5jIHsKICAgIGF3YWl0IHRlc3Rlci5wdW1wV2lkZ2V0KF9yZW5kZXJHcm91cChbX3Rvb2wsIF9saW5lQnJlYWtdLCBsaXZlOiBmYWxzZSkpOwogICAgYXdhaXQgdGVzdGVyLnRhcChmaW5kLnRleHRDb250YWluaW5nKCdDb21wbGV0ZWQnKSk7CiAgICBhd2FpdCB0ZXN0ZXIucHVtcChjb25zdCBEdXJhdGlvbihtaWxsaXNlY29uZHM6IDI1MCkpOwogICAgYXdhaXQgdGVzdGVyLnB1bXBXaWRnZXQoX3JlbmRlckdyb3VwKFtfdG9vbCwgX2xpbmVCcmVha10pKTsKICAgIGF3YWl0IHRlc3Rlci5wdW1wV2lkZ2V0KF9yZW5kZXJHcm91cChbX3Rvb2wsIF9saW5lQnJlYWtdLCBsaXZlOiBmYWxzZSkpOwogICAgYXdhaXQgdGVzdGVyLnB1bXAoY29uc3QgRHVyYXRpb24obWlsbGlzZWNvbmRzOiAyNTApKTsKICAgIGV4cGVjdChmaW5kLnRleHRDb250YWluaW5nKCdDb21wbGV0ZWQnKSwgZmluZHNPbmVXaWRnZXQpOwogICAgZXhwZWN0KGZpbmQudGV4dCgnVG9vbCBib2R5JyksIGZpbmRzT25lV2lkZ2V0KTsKICAgIGF3YWl0IHRlc3Rlci5wdW1wV2lkZ2V0KGNvbnN0IFNpemVkQm94LnNocmluaygpKTsKICB9KTsKfQo=
+import 'dart:async';
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:operit2/ui/common/markdown/MarkdownNodeGrouper.dart';
+import 'package:operit2/ui/common/interactions/ChainedScrollController.dart';
+import 'package:operit2/ui/features/chat/components/part/ThinkToolsXmlNodeGrouper.dart';
+
+const _tool = MarkdownNodeStable(
+  type: MarkdownNodeType.xmlBlock,
+  content: '<tool name="custom:run"/>',
+  isStreaming: true,
+  xmlTagName: 'tool',
+  xmlAttributes: {'name': 'custom:run'},
+  xmlIsClosed: true,
+);
+const _think = MarkdownNodeStable(
+  type: MarkdownNodeType.xmlBlock,
+  content: '<think>plan</think>',
+  isStreaming: false,
+  xmlTagName: 'think',
+  xmlIsClosed: true,
+);
+const _lineBreak = MarkdownNodeStable(
+  type: MarkdownNodeType.htmlBreak,
+  content: '\n',
+  isStreaming: false,
+);
+const _whitespace = MarkdownNodeStable(
+  type: MarkdownNodeType.plainText,
+  content: ' \n ',
+  isStreaming: false,
+);
+const _answer = MarkdownNodeStable(
+  type: MarkdownNodeType.plainText,
+  content: 'Answer',
+  isStreaming: true,
+);
+
+/// Supplies group inputs without depending on tool presentation or generated runtime clients.
+Widget _renderGroup(
+  List<MarkdownNodeStable> nodes, {
+  bool live = true,
+  List<Widget> body = const [Text('Tool body')],
+  Widget Function(Widget child)? wrap,
+  TargetPlatform? platform,
+  VoidCallback? onMerge,
+  String rendererId = 'activity-test',
+  Future<int?> Function(String key)? loadPersistedDuration,
+  Future<void> Function(String key, int seconds)? savePersistedDuration,
+}) {
+  final grouper = ThinkToolsXmlNodeGrouper(
+    showThinkingProcess: true,
+    loadPersistedDuration: loadPersistedDuration,
+    savePersistedDuration: savePersistedDuration,
+  );
+  final group = grouper.group(nodes, rendererId).first as MarkdownGroupItem;
+  final lastVisibleIndex = nodes.lastIndexWhere(
+    (node) => node.content.trim().isNotEmpty,
+  );
+  final content = grouper.renderGroup(
+    group: group,
+    nodes: nodes,
+    rendererId: rendererId,
+    isVisible: true,
+    isLastNode: group.endIndexInclusive == lastVisibleIndex,
+    textColor: Colors.black,
+    xmlRenderer:
+        ({
+          required xmlContent,
+          required isStreaming,
+          required textColor,
+          xmlStream,
+          xmlMarkdownEventStream,
+          renderInstanceKey,
+        }) => const SizedBox.shrink(),
+    mergeRender:
+        ({
+          required startIndex,
+          required endIndexInclusive,
+          required renderInstanceKeyPrefix,
+          required shouldRenderNode,
+        }) {
+          onMerge?.call();
+          return body;
+        },
+    xmlStreamResolver: (index) =>
+        live && index == 0 ? const Stream<String>.empty() : null,
+    xmlMarkdownEventStreamResolver: (_) => null,
+    onLinkClick: null,
+    fillMaxWidth: true,
+    textStyle: const TextStyle(),
+  );
+  return MaterialApp(
+    theme: platform == null ? null : ThemeData(platform: platform),
+    home: Scaffold(body: wrap?.call(content) ?? content),
+  );
+}
+
+void main() {
+  testWidgets('keeps the execution clock across widget recreation', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _renderGroup([_tool], rendererId: 'recreate-clock-test'),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+
+    // Unmounting the widget (page refresh / hot reload) must not stop the
+    // shared stopwatch or lose elapsed time.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpWidget(
+      _renderGroup([_tool], rendererId: 'recreate-clock-test'),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+
+    expect(find.textContaining('Executing (5s)'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('restores the last persisted reading after process restart', (
+    tester,
+  ) async {
+    // Simulates a fresh process: no in-memory stopwatch, only the snapshot.
+    await tester.pumpWidget(
+      _renderGroup(
+        [_tool, _lineBreak],
+        live: false,
+        rendererId: 'persisted-reading-test',
+        loadPersistedDuration: (key) async => 42,
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.textContaining('Completed (42s)'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('saves elapsed seconds as a snapshot while executing', (
+    tester,
+  ) async {
+    final saved = <String, int>{};
+    await tester.pumpWidget(
+      _renderGroup(
+        [_tool],
+        rendererId: 'snapshot-save-test',
+        savePersistedDuration: (key, seconds) async {
+          saved[key] = seconds;
+        },
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump();
+    expect(saved.values.last, greaterThanOrEqualTo(3));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('execution clock ticks do not regenerate the group body', (
+    tester,
+  ) async {
+    var merges = 0;
+    await tester.pumpWidget(_renderGroup([_tool], onMerge: () => merges++));
+    await tester.pump();
+    final before = merges;
+    for (var tick = 0; tick < 3; tick++) {
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+    }
+    expect(merges, before);
+    expect(find.text('Tool body'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  Future<ScrollPosition> pumpScrollableGroup(WidgetTester tester) async {
+    await tester.pumpWidget(
+      _renderGroup([_tool], body: const [SizedBox(height: 1600)]),
+    );
+    await tester.pump();
+    final position = tester
+        .state<ScrollableState>(find.byType(Scrollable))
+        .position;
+    expect(position.extentAfter, 0);
+    return position;
+  }
+
+  Future<void> appendOutput(WidgetTester tester) async {
+    await tester.pumpWidget(
+      _renderGroup([_tool], body: const [SizedBox(height: 1800)]),
+    );
+    await tester.pump();
+  }
+
+  for (final trackpad in [false, true]) {
+    for (final chainedInner in [true, false]) {
+      testWidgets(
+        'three live layers hand off ${trackpad ? "pan" : "wheel"} from ${chainedInner ? "chained" : "ordinary"} content to chat',
+        (tester) async {
+          final outer = ScrollController();
+          final inner = chainedInner
+              ? ChainedScrollController()
+              : ScrollController();
+          addTearDown(outer.dispose);
+          addTearDown(inner.dispose);
+          await tester.pumpWidget(
+            _renderGroup(
+              [_tool],
+              platform: TargetPlatform.macOS,
+              body: [
+                const SizedBox(height: 800),
+                SizedBox(
+                  height: 160,
+                  child: SingleChildScrollView(
+                    key: const ValueKey('deep-body'),
+                    controller: inner,
+                    physics: const ClampingScrollPhysics(),
+                    child: const SizedBox(height: 800),
+                  ),
+                ),
+              ],
+              wrap: (child) => ChainedScrollScope(
+                child: SizedBox(
+                  height: 500,
+                  child: CustomScrollView(
+                    controller: outer,
+                    physics: const ClampingScrollPhysics(),
+                    slivers: [
+                      SliverToBoxAdapter(child: child),
+                      const SliverToBoxAdapter(child: SizedBox(height: 1000)),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+          final middle = tester
+              .state<ScrollableState>(
+                find
+                    .descendant(
+                      of: find.byType(ListView),
+                      matching: find.byType(Scrollable),
+                    )
+                    .first,
+              )
+              .position;
+          middle.jumpTo(middle.maxScrollExtent - 14);
+          middle.pointerScroll(-1);
+          inner.jumpTo(inner.position.maxScrollExtent - 10);
+          await tester.pump();
+          final point = tester.getCenter(
+            find.byKey(const ValueKey('deep-body')),
+          );
+          if (trackpad) {
+            final gesture = await tester.createGesture(
+              kind: PointerDeviceKind.trackpad,
+            );
+            await gesture.panZoomStart(point);
+            await gesture.panZoomUpdate(point, pan: const Offset(0, -20));
+            await gesture.panZoomUpdate(point, pan: const Offset(0, -100));
+            await tester.pump();
+            expect(outer.offset, greaterThan(0));
+            final before = outer.offset;
+            await gesture.panZoomUpdate(point, pan: const Offset(0, -130));
+            await tester.pump();
+            expect(outer.offset, closeTo(before + 30, 0.01));
+            await gesture.panZoomEnd();
+          } else {
+            await tester.sendEventToBinding(
+              PointerScrollEvent(
+                position: point,
+                scrollDelta: const Offset(0, 100),
+              ),
+            );
+            await tester.pump();
+            expect(outer.offset, 75);
+          }
+          expect(inner.offset, inner.position.maxScrollExtent);
+          expect(middle.pixels, middle.maxScrollExtent);
+          await tester.pumpWidget(const SizedBox.shrink());
+        },
+      );
+    }
+  }
+
+  testWidgets('wheel scrolling up pauses live group following until bottom', (
+    tester,
+  ) async {
+    final position = await pumpScrollableGroup(tester);
+    final bottom = position.pixels;
+    final center = tester.getCenter(find.byType(ListView));
+    await tester.sendEventToBinding(
+      PointerScrollEvent(position: center, scrollDelta: const Offset(0, -20)),
+    );
+    await tester.pump();
+    expect(position.pixels, closeTo(bottom - 20, 0.1));
+
+    await appendOutput(tester);
+    expect(position.pixels, closeTo(bottom - 20, 0.1));
+    await tester.pump(const Duration(seconds: 1));
+    expect(position.pixels, closeTo(bottom - 20, 0.1));
+
+    await tester.sendEventToBinding(
+      PointerScrollEvent(position: center, scrollDelta: const Offset(0, 10000)),
+    );
+    await tester.pump();
+    expect(position.extentAfter, 0);
+    await tester.pumpWidget(
+      _renderGroup([_tool], body: const [SizedBox(height: 2000)]),
+    );
+    await tester.pump();
+    expect(position.extentAfter, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a slow upward drag yields to the user before leaving bottom', (
+    tester,
+  ) async {
+    final position = await pumpScrollableGroup(tester);
+    final bottom = position.pixels;
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.byType(ListView)),
+    );
+    await gesture.moveBy(const Offset(0, 30));
+    await tester.pump();
+    await gesture.moveBy(const Offset(0, 10));
+    await tester.pump();
+    expect(position.pixels, lessThan(bottom));
+    expect(position.extentAfter, lessThan(80));
+    final readingOffset = position.pixels;
+
+    await appendOutput(tester);
+    expect(position.pixels, closeTo(readingOffset, 0.1));
+    await gesture.up();
+    await tester.pump(const Duration(seconds: 1));
+    expect(position.pixels, lessThan(bottom));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('an untouched live group keeps following appended output', (
+    tester,
+  ) async {
+    final position = await pumpScrollableGroup(tester);
+    final bottom = position.pixels;
+    await appendOutput(tester);
+    expect(position.pixels, greaterThan(bottom));
+    expect(position.extentAfter, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final kind in [PointerDeviceKind.touch, PointerDeviceKind.trackpad]) {
+    testWidgets('a $kind contact holds off group jumps before dragging', (
+      tester,
+    ) async {
+      final position = await pumpScrollableGroup(tester);
+      final bottom = position.pixels;
+      final gesture = await tester.startGesture(
+        tester.getCenter(find.byType(ListView)),
+        kind: kind,
+      );
+      await appendOutput(tester);
+      expect(position.pixels, bottom);
+      await tester.pump(const Duration(seconds: 1));
+      expect(position.pixels, bottom);
+
+      // A stationary contact only pauses following for the gesture lifetime.
+      await gesture.up();
+      await tester.pump();
+      expect(position.extentAfter, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('nested content scrolling does not change group follow intent', (
+    tester,
+  ) async {
+    final innerScroll = ScrollController(initialScrollOffset: 100);
+    addTearDown(innerScroll.dispose);
+    Widget group(double height) => _renderGroup(
+      [_tool],
+      body: [
+        SizedBox(
+          height: height,
+          child: Column(
+            children: [
+              const Spacer(),
+              SizedBox(
+                height: 300,
+                child: ListView(
+                  controller: innerScroll,
+                  children: const [SizedBox(height: 1000)],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+    await tester.pumpWidget(group(1300));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    final position = tester
+        .state<ScrollableState>(find.byType(Scrollable).first)
+        .position;
+    final bottom = position.pixels;
+    await tester.sendEventToBinding(
+      PointerScrollEvent(
+        position: tester.getCenter(find.byType(ListView).last),
+        scrollDelta: const Offset(0, -20),
+      ),
+    );
+    await tester.pump();
+    expect(innerScroll.offset, 80);
+    expect(position.pixels, bottom);
+
+    await tester.pumpWidget(group(1500));
+    await tester.pump();
+    expect(position.pixels, greaterThan(bottom));
+    expect(position.extentAfter, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final (description, trailing) in [
+    ('no separator', <MarkdownNodeStable>[]),
+    ('a line break', [_lineBreak]),
+    ('whitespace', [_whitespace]),
+    ('mixed separators', [_lineBreak, _whitespace]),
+  ]) {
+    testWidgets('keeps a live group expanded with $description', (
+      tester,
+    ) async {
+      await tester.pumpWidget(_renderGroup([_tool, ...trailing]));
+      expect(find.textContaining('Executing'), findsOneWidget);
+      expect(find.textContaining('Completed'), findsNothing);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.text('Tool body'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('appending separators does not complete an active group', (
+    tester,
+  ) async {
+    await tester.pumpWidget(_renderGroup([_tool]));
+    await tester.pumpWidget(_renderGroup([_tool, _lineBreak, _whitespace]));
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.textContaining('Executing'), findsOneWidget);
+    expect(find.text('Tool body'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('appending thinking keeps the same tool group active', (
+    tester,
+  ) async {
+    await tester.pumpWidget(_renderGroup([_tool]));
+    await tester.pumpWidget(_renderGroup([_tool, _lineBreak, _think, _tool]));
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.textContaining('Executing'), findsOneWidget);
+    expect(find.textContaining('1 thinking'), findsOneWidget);
+    expect(find.textContaining('2 calls'), findsOneWidget);
+    expect(find.textContaining('Completed'), findsNothing);
+    expect(find.text('Tool body'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('folds a group when its stream finishes', (tester) async {
+    await tester.pumpWidget(_renderGroup([_tool, _lineBreak]));
+    expect(find.text('Tool body'), findsOneWidget);
+    await tester.pumpWidget(_renderGroup([_tool, _lineBreak], live: false));
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.textContaining('Completed'), findsOneWidget);
+    expect(find.text('Tool body'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final (description, trailing) in [
+    ('answer text', [_answer]),
+    ('a later thinking and tool group after text', [_answer, _think, _tool]),
+  ]) {
+    testWidgets('folds an earlier group when $description arrives', (
+      tester,
+    ) async {
+      await tester.pumpWidget(_renderGroup([_tool]));
+      await tester.pumpWidget(_renderGroup([_tool, _lineBreak, ...trailing]));
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.textContaining('Completed'), findsOneWidget);
+      expect(find.text('Tool body'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('preserves manual expansion after the stream finishes', (
+    tester,
+  ) async {
+    await tester.pumpWidget(_renderGroup([_tool, _lineBreak], live: false));
+    await tester.tap(find.textContaining('Completed'));
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pumpWidget(_renderGroup([_tool, _lineBreak]));
+    await tester.pumpWidget(_renderGroup([_tool, _lineBreak], live: false));
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.textContaining('Completed'), findsOneWidget);
+    expect(find.text('Tool body'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+}
