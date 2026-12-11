@@ -3977,8 +3977,7 @@
   "speechVoiceInputAutomatic": "语音输入自动停止",
   "speechVoiceInputSilenceTime": "静音等待时间",
   "speechVoiceInputSeconds": "{seconds} 秒",
-  "speechVoiceInputManualHint": "说话停顿不会结束录音，说完后点击停止。",
-  "speechVoiceInputAutomaticHint": "说话后连续静音达到所选时长便结束，也可以随时手动停止。",
+  "speechVoiceInputModeDescription": "检测到你停止说话后，等待设定的时间自动结束录音；也可以随时手动停止。",
   "speechVoiceInputCaptureLimit": "修改从下次录音生效。两种模式均保留单次最长 2 分钟的保护限制；识别结果回填输入框，不会自动发送。",
   "speechVoiceInputSaveFailed": "语音输入设置保存失败：{error}"
 }

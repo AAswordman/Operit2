@@ -45,7 +45,7 @@ Finder _slider() => find.descendant(
 );
 
 void main() {
-  testWidgets('native switch and slider persist, manual hides time without losing it', (
+  testWidgets('native switch and slider persist, manual keeps slider disabled without losing time', (
     tester,
   ) async {
     final bridge = VoiceInputPreferenceBridge();
@@ -65,7 +65,20 @@ void main() {
     expect(toggle.contentPadding, EdgeInsets.zero);
     expect(toggle.dense, isTrue);
     expect(toggle.visualDensity, VisualDensity.compact);
-    expect(find.byType(Slider), findsNothing);
+    final sliderInManualMode = tester.widget<Slider>(_slider());
+    expect(sliderInManualMode.value, 3);
+    expect(sliderInManualMode.onChanged, isNull);
+    expect(sliderInManualMode.onChangeEnd, isNull);
+    expect(
+      tester.getTopLeft(_slider()).dy,
+      greaterThan(tester.getTopLeft(find.byKey(_automaticKey)).dy),
+    );
+    expect(find.byKey(_secondsKey), findsOneWidget);
+    expect(find.text('Silence duration · 3 s'), findsOneWidget);
+    final sharedModeDescription = find.text(
+      'When you stop speaking, recording ends automatically after the selected time. You can also stop it anytime.',
+    );
+    expect(sharedModeDescription, findsOneWidget);
     expect(find.byType(DropdownButtonFormField<VoiceInputStopMode>), findsNothing);
     final chatInputTitle = tester.getTopLeft(find.text('Chat input'));
     final automaticTitle = tester.getTopLeft(
@@ -75,6 +88,7 @@ void main() {
 
     await _tapVisible(tester, find.byKey(_automaticKey));
     var slider = tester.widget<Slider>(_slider());
+    expect(slider.onChanged, isNotNull);
     expect(slider.value, 3);
     expect(slider.min, 1);
     expect(slider.max, 10);
@@ -89,7 +103,11 @@ void main() {
     expect((await bridge.preferences.load()).silenceSeconds, 7);
 
     await _tapVisible(tester, find.byKey(_automaticKey));
-    expect(find.byType(Slider), findsNothing);
+    slider = tester.widget<Slider>(_slider());
+    expect(slider.onChanged, isNull);
+    expect(slider.onChangeEnd, isNull);
+    expect(slider.value, 7);
+    expect(sharedModeDescription, findsOneWidget);
     expect((await bridge.preferences.load()).silenceSeconds, 7);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
@@ -98,7 +116,10 @@ void main() {
     await tester.pumpAndSettle();
     await _tapVisible(tester, find.byKey(_automaticKey));
     slider = tester.widget<Slider>(_slider());
+    expect(slider.onChanged, isNotNull);
+    expect(slider.onChangeEnd, isNotNull);
     expect(slider.value, 7);
+    expect(sharedModeDescription, findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -113,7 +134,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('disk full'), findsOneWidget);
     expect(tester.widget<SwitchListTile>(find.byKey(_automaticKey)).value, isFalse);
-    expect(find.byType(Slider), findsNothing);
+    final slider = tester.widget<Slider>(_slider());
+    expect(slider.onChanged, isNull);
+    expect(slider.onChangeEnd, isNull);
     expect(bridge.writes, isEmpty);
   });
 
@@ -158,10 +181,9 @@ void main() {
     await tester.pumpAndSettle();
     await _tapVisible(tester, find.byKey(_automaticKey));
     await tester.pump();
-    expect(
-      tester.widget<SwitchListTile>(find.byKey(_automaticKey)).onChanged,
-      isNull,
-    );
+    final slider = tester.widget<Slider>(_slider());
+    expect(slider.onChanged, isNull);
+    expect(slider.onChangeEnd, isNull);
     await tester.pumpWidget(const SizedBox.shrink());
     pending.complete();
     await tester.pumpAndSettle();

@@ -9215,10 +9215,8 @@ class AppLocalizationsFr extends AppLocalizations {
   String speechVoiceInputSeconds(int seconds) => '$seconds s';
 
   @override
-  String get speechVoiceInputManualHint => 'Les pauses n’arrêtent pas l’enregistrement. Appuyez sur Arrêter une fois terminé.';
-
-  @override
-  String get speechVoiceInputAutomaticHint => 'L’enregistrement s’arrête après le silence choisi suivant la parole. Vous pouvez aussi l’arrêter manuellement.';
+  String get speechVoiceInputModeDescription =>
+      'Lorsque vous cessez de parler, l’enregistrement s’arrête automatiquement après le délai choisi. Vous pouvez aussi l’arrêter à tout moment.';
 
   @override
   String get speechVoiceInputCaptureLimit => 'Applicable au prochain enregistrement. Les deux modes gardent la limite de sécurité de 2 minutes ; le texte reconnu revient au brouillon sans être envoyé.';

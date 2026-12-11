@@ -9015,10 +9015,8 @@ class AppLocalizationsEn extends AppLocalizations {
   String speechVoiceInputSeconds(int seconds) => '$seconds s';
 
   @override
-  String get speechVoiceInputManualHint => 'Pauses do not stop recording. Tap Stop when finished.';
-
-  @override
-  String get speechVoiceInputAutomaticHint => 'Recording ends after continuous silence following speech. You can also stop manually.';
+  String get speechVoiceInputModeDescription =>
+      'When you stop speaking, recording ends automatically after the selected time. You can also stop it anytime.';
 
   @override
   String get speechVoiceInputCaptureLimit => 'Applies to the next recording. Both modes keep the 2-minute safety limit; recognized text returns to the draft without sending.';

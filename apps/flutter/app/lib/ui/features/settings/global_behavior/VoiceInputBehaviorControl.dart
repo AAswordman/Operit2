@@ -98,11 +98,7 @@ class _VoiceInputBehaviorControlState extends State<VoiceInputBehaviorControl> {
               dense: true,
               visualDensity: VisualDensity.compact,
               title: Text(l10n.speechVoiceInputAutomatic),
-              subtitle: Text(
-                automatic
-                    ? l10n.speechVoiceInputAutomaticHint
-                    : l10n.speechVoiceInputManualHint,
-              ),
+              subtitle: Text(l10n.speechVoiceInputModeDescription),
               value: automatic,
               onChanged: _saving
                   ? null
@@ -117,33 +113,34 @@ class _VoiceInputBehaviorControlState extends State<VoiceInputBehaviorControl> {
                       ),
                     ),
             ),
-            if (automatic)
-              _GlobalBehaviorValueSlider(
-                key: const ValueKey('settings.voiceInputSilenceSeconds'),
-                label: l10n.speechVoiceInputSilenceTime,
-                value: seconds.toDouble(),
-                min: VoiceInputSettings.minimumSilenceSeconds.toDouble(),
-                max: VoiceInputSettings.maximumSilenceSeconds.toDouble(),
-                divisions:
-                    VoiceInputSettings.maximumSilenceSeconds -
-                    VoiceInputSettings.minimumSilenceSeconds,
-                valueText: l10n.speechVoiceInputSeconds(seconds),
-                onChanged: _saving
-                    ? null
-                    : (value) => setState(
-                        () => _draftSilenceSeconds = value.round(),
-                      ),
-                onChangeEnd: _saving
-                    ? null
-                    : (value) => unawaited(
-                        _save(
-                          VoiceInputSettings(
-                            stopMode: settings.stopMode,
-                            silenceSeconds: value.round(),
-                          ),
+            _GlobalBehaviorValueSlider(
+              key: const ValueKey('settings.voiceInputSilenceSeconds'),
+              enabled: automatic && !_saving,
+              label: l10n.speechVoiceInputSilenceTime,
+              combineLabelAndValue: true,
+              value: seconds.toDouble(),
+              min: VoiceInputSettings.minimumSilenceSeconds.toDouble(),
+              max: VoiceInputSettings.maximumSilenceSeconds.toDouble(),
+              divisions:
+                  VoiceInputSettings.maximumSilenceSeconds -
+                  VoiceInputSettings.minimumSilenceSeconds,
+              valueText: l10n.speechVoiceInputSeconds(seconds),
+              onChanged: _saving
+                  ? null
+                  : (value) => setState(
+                      () => _draftSilenceSeconds = value.round(),
+                    ),
+              onChangeEnd: _saving
+                  ? null
+                  : (value) => unawaited(
+                      _save(
+                        VoiceInputSettings(
+                          stopMode: settings.stopMode,
+                          silenceSeconds: value.round(),
                         ),
                       ),
-              ),
+                    ),
+            ),
             Padding(
               padding: const EdgeInsets.only(top: 4, bottom: 4),
               child: Text(

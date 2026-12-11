@@ -298,6 +298,8 @@ class _GlobalBehaviorValueSlider extends StatelessWidget {
     required this.valueText,
     required this.onChanged,
     required this.onChangeEnd,
+    this.enabled = true,
+    this.combineLabelAndValue = false,
   });
 
   final String label;
@@ -308,23 +310,34 @@ class _GlobalBehaviorValueSlider extends StatelessWidget {
   final String valueText;
   final ValueChanged<double>? onChanged;
   final ValueChanged<double>? onChangeEnd;
+  final bool enabled;
+  final bool combineLabelAndValue;
 
   /// Builds a labeled slider with its selected value.
   @override
   Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final disabledColor = colorScheme.onSurface.withValues(alpha: 0.38);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Column(
         children: <Widget>[
           Row(
             children: <Widget>[
-              Expanded(child: Text(label)),
-              Text(
-                valueText,
-                style: TextStyle(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+              Expanded(
+                child: Text(
+                  combineLabelAndValue ? '$label · $valueText' : label,
                 ),
               ),
+              if (!combineLabelAndValue)
+                Text(
+                  valueText,
+                  style: TextStyle(
+                    color: enabled
+                        ? colorScheme.onSurfaceVariant
+                        : disabledColor,
+                  ),
+                ),
             ],
           ),
           Slider(
@@ -333,8 +346,8 @@ class _GlobalBehaviorValueSlider extends StatelessWidget {
             max: max,
             divisions: divisions,
             label: valueText,
-            onChanged: onChanged,
-            onChangeEnd: onChangeEnd,
+            onChanged: enabled ? onChanged : null,
+            onChangeEnd: enabled ? onChangeEnd : null,
           ),
         ],
       ),

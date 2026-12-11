@@ -15665,11 +15665,8 @@ abstract class AppLocalizations {
   /// {seconds} s
   String speechVoiceInputSeconds(int seconds);
 
-  /// Pauses do not stop recording. Tap Stop when finished.
-  String get speechVoiceInputManualHint;
-
-  /// Recording ends after continuous silence following speech. You can also stop manually.
-  String get speechVoiceInputAutomaticHint;
+  /// When you stop speaking, recording ends automatically after the selected time. You can also stop it anytime.
+  String get speechVoiceInputModeDescription;
 
   /// Applies to the next recording. Both modes keep the 2-minute safety limit; recognized text returns to the draft without sending.
   String get speechVoiceInputCaptureLimit;
