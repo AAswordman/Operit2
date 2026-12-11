@@ -4,10 +4,10 @@
   "version": "1.0.2",
   "api_version": "2.0.0",
   "main": "dist/main.js",
-  "display_name": { "zh": "超级管理员", "en": "Super Admin" },
+  "display_name": { "zh": "超级管理员", "en": "Super Admin", "ru": "Системный терминал"},
   "description": {
     "zh": "独立命令执行与持久交互终端；一次性命令收集输出后立即关闭会话，交互终端显式关闭。",
-    "en": "Independent command processes and persistent interactive terminals. One-shot command sessions close immediately after output collection; interactive terminals require explicit close."
+    "en": "Independent command processes and persistent interactive terminals. One-shot command sessions close immediately after output collection; interactive terminals require explicit close.", "ru": "Разовые команды запускаются отдельными процессами и завершаются после получения вывода. Интерактивные терминалы работают, пока вы их не закроете."
   },
   "logo": "package_logo",
   "enabled_by_default": true,

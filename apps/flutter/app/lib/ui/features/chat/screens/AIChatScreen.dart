@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -895,7 +896,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
 
     if (!option.acceptsArguments && rest.isNotEmpty) {
       _showLocalToast(
-        useEnglish ? 'Usage: ${option.usage}' : '用法: ${option.usage}',
+        (isRussianUi ? 'Использование: ${option.usage}' : useEnglish ? 'Usage: ${option.usage}' : '用法: ${option.usage}'),
       );
       return true;
     }
@@ -958,9 +959,9 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
           );
           if (mounted) {
             _showLocalToast(
-              useEnglish
+              (isRussianUi ? 'Не удалось создать чат: $error' : useEnglish
                   ? 'Failed to create new chat: $error'
-                  : '新建对话失败: $error',
+                  : '新建对话失败: $error'),
             );
           }
         }
@@ -1021,17 +1022,17 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     }
     if (_isQueueBlocked) {
       _showLocalToast(
-        useEnglish
+        (isRussianUi ? 'Дождитесь завершения обработки и повторите /undo.' : useEnglish
             ? 'Finish the active turn before running /undo.'
-            : '当前对话正在处理，请结束后再执行 /undo。',
+            : '当前对话正在处理，请结束后再执行 /undo。'),
       );
       return;
     }
     if (_hasNewerDisplayHistory) {
       _showLocalToast(
-        useEnglish
+        (isRussianUi ? 'Перейдите к последнему сообщению перед /undo.' : useEnglish
             ? 'Jump to the latest messages before running /undo.'
-            : '请先回到最新消息底部后再执行 /undo。',
+            : '请先回到最新消息底部后再执行 /undo。'),
       );
       return;
     }
@@ -1044,7 +1045,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     }
     if (lastUserTimestamp == null) {
       _showLocalToast(
-        useEnglish ? 'No user message to undo.' : '当前没有可撤销的用户消息。',
+        (isRussianUi ? 'Нет сообщений пользователя для отмены.' : useEnglish ? 'No user message to undo.' : '当前没有可撤销的用户消息。'),
       );
       return;
     }
@@ -1054,9 +1055,9 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   Future<void> _compactCurrentChat(String chatId, bool useEnglish) async {
     if (_isQueueBlocked) {
       _showLocalToast(
-        useEnglish
+        (isRussianUi ? 'Дождитесь завершения обработки и повторите /compact.' : useEnglish
             ? 'Finish the active turn before running /compact.'
-            : '当前对话正在处理，请结束后再执行 /compact。',
+            : '当前对话正在处理，请结束后再执行 /compact。'),
       );
       return;
     }
@@ -1067,10 +1068,10 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       }
       _showLocalToast(
         compacted
-            ? (useEnglish ? 'Conversation compacted.' : '已完成上下文压缩。')
-            : (useEnglish
+            ? ((isRussianUi ? 'Контекст сжат.' : useEnglish ? 'Conversation compacted.' : '已完成上下文压缩。'))
+            : ((isRussianUi ? 'В контексте пока нечего сжимать.' : useEnglish
                   ? 'Not enough conversation context to compact.'
-                  : '当前上下文暂无可压缩内容。'),
+                  : '当前上下文暂无可压缩内容。')),
       );
     } catch (error, stackTrace) {
       ClientLogger.e(
@@ -1081,7 +1082,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       );
       if (mounted) {
         _showLocalToast(
-          useEnglish ? 'Compact failed: $error' : '压缩上下文失败: $error',
+          (isRussianUi ? 'Не удалось сжать контекст: $error' : useEnglish ? 'Compact failed: $error' : '压缩上下文失败: $error'),
         );
       }
     }
@@ -1090,15 +1091,15 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   Future<void> _forkCurrentChat(bool useEnglish) async {
     if (_hasNewerDisplayHistory) {
       _showLocalToast(
-        useEnglish
+        (isRussianUi ? 'Перейдите к последнему сообщению перед /fork.' : useEnglish
             ? 'Jump to the latest messages before running /fork.'
-            : '请先回到最新消息底部后再执行 /fork。',
+            : '请先回到最新消息底部后再执行 /fork。'),
       );
       return;
     }
     if (_messages.isEmpty) {
       _showLocalToast(
-        useEnglish ? 'No messages to fork from.' : '当前会话还没有可分支的消息。',
+        (isRussianUi ? 'В чате нет сообщений, от которых можно создать ветку.' : useEnglish ? 'No messages to fork from.' : '当前会话还没有可分支的消息。'),
       );
       return;
     }
@@ -1112,7 +1113,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         stackTrace: stackTrace,
       );
       if (mounted) {
-        _showLocalToast(useEnglish ? 'Fork failed: $error' : '创建分支失败: $error');
+        _showLocalToast((isRussianUi ? 'Не удалось создать ветку: $error' : useEnglish ? 'Fork failed: $error' : '创建分支失败: $error'));
       }
     }
   }
@@ -1138,9 +1139,9 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       if (matchedChat == null) {
         if (mounted) {
           _showLocalToast(
-            useEnglish
+            (isRussianUi ? 'В чате нет записей для экспорта.' : useEnglish
                 ? 'Current chat has no exported records yet.'
-                : '当前会话暂无可导出的记录。',
+                : '当前会话暂无可导出的记录。'),
           );
         }
         return;
@@ -1191,7 +1192,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       );
       if (mounted) {
         _showLocalToast(
-          useEnglish ? 'Export failed: $error' : '导出对话失败: $error',
+          (isRussianUi ? 'Не удалось экспортировать чат: $error' : useEnglish ? 'Export failed: $error' : '导出对话失败: $error'),
         );
       }
     }
@@ -1244,7 +1245,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       final output = stderr.isNotEmpty ? stderr : stdout;
       if (output.isEmpty) {
         _showLocalToast(
-          useEnglish ? 'Executed /${option.name}.' : '已执行 /${option.name}。',
+          (isRussianUi ? 'Команда /${option.name} выполнена.' : useEnglish ? 'Executed /${option.name}.' : '已执行 /${option.name}。'),
         );
         return;
       }
@@ -1265,9 +1266,9 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       );
       if (mounted) {
         _showLocalToast(
-          useEnglish
+          (isRussianUi ? 'Ошибка команды /${option.name}: $error' : useEnglish
               ? 'Command /${option.name} failed: $error'
-              : '命令 /${option.name} 执行失败: $error',
+              : '命令 /${option.name} 执行失败: $error'),
         );
       }
     }
@@ -1299,9 +1300,9 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
           TextButton(
             onPressed: () {
               unawaited(Clipboard.setData(ClipboardData(text: content)));
-              _showLocalToast(useEnglish ? 'Copied to clipboard' : '已复制到剪贴板');
+              _showLocalToast((isRussianUi ? 'Скопировано' : useEnglish ? 'Copied to clipboard' : '已复制到剪贴板'));
             },
-            child: Text(useEnglish ? 'Copy' : '复制'),
+            child: Text((isRussianUi ? 'Копировать' : useEnglish ? 'Copy' : '复制')),
           ),
           FilledButton(
             onPressed: () => Navigator.of(dialogContext).pop(),
@@ -2195,9 +2196,9 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     );
     if (!_isPluginAttachmentRequestCurrent(request)) return;
     final chinese = Localizations.localeOf(context).languageCode == 'zh';
-    final label = chinese
+    final label = (isRussianUi ? 'Дополнительно · Фрагмент документа' : chinese
         ? '额外信息 · 文档选区'
-        : 'Additional information · Document selection';
+        : 'Additional information · Document selection');
     try {
       await _viewModel.attachPastedText('$label: $fileName\n\n$text');
       if (!_isPluginAttachmentRequestCurrent(request)) return;
@@ -2215,7 +2216,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       );
       if (_isPluginAttachmentRequestCurrent(request)) {
         _showLocalToast(
-          chinese ? '无法附加文档选区' : 'Could not attach the selection',
+          (isRussianUi ? 'Не удалось приложить выбранный фрагмент' : chinese ? '无法附加文档选区' : 'Could not attach the selection'),
         );
       }
     }

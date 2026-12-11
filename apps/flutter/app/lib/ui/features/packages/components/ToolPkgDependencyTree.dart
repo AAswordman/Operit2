@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -80,7 +81,7 @@ class ToolPkgDependencyTree extends StatelessWidget {
             sourceNames: {
               for (final source in node.sources)
                 source.parentId: source.parentId == rootId
-                    ? '当前插件'
+                    ? ruUiText('当前插件')
                     : name(source.parentId),
             },
           ),
@@ -127,7 +128,7 @@ class ToolPkgDependencyTree extends StatelessWidget {
           ),
           const SizedBox(width: 6),
           Text(
-            '${required ? '必需' : '可选'} $ready/${group.length}',
+            (isRussianUi ? '${required ? 'обязательно' : 'необязательно'}: $ready/${group.length}' : '${required ? '必需' : '可选'} $ready/${group.length}'),
             style: Theme.of(context).textTheme.labelMedium,
           ),
         ],
@@ -135,7 +136,7 @@ class ToolPkgDependencyTree extends StatelessWidget {
     }
 
     return StoreDetailSection(
-      title: '插件依赖',
+      title: ruUiText('插件依赖'),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -151,7 +152,7 @@ class ToolPkgDependencyTree extends StatelessWidget {
           const SizedBox(width: 5),
           Text(
             '$satisfied/${nodes.length}',
-            semanticsLabel: '已满足 $satisfied，共 ${nodes.length} 个依赖',
+            semanticsLabel: (isRussianUi ? 'Доступно: $satisfied из ${nodes.length} зависимостей' : '已满足 $satisfied，共 ${nodes.length} 个依赖'),
           ),
         ],
       ),
@@ -235,7 +236,7 @@ class _DependencyTreeRow extends StatelessWidget {
               ),
               const SizedBox(height: 8),
               Text(node.state.label),
-              if (node.entry != null) Text('已安装 v${node.entry!.version}'),
+              if (node.entry != null) Text((isRussianUi ? 'Установлена версия ${node.entry!.version}' : '已安装 v${node.entry!.version}')),
               for (final source in node.sources)
                 ListTile(
                   contentPadding: EdgeInsets.zero,
@@ -245,7 +246,7 @@ class _DependencyTreeRow extends StatelessWidget {
                         : Icons.account_tree_outlined,
                   ),
                   title: Text(
-                    '${sourceNames[source.parentId]}${source.optional ? '（可选）' : '需要'}',
+                    (isRussianUi ? '${sourceNames[source.parentId]}${source.optional ? ' (необязательно)' : ' требует'}' : '${sourceNames[source.parentId]}${source.optional ? '（可选）' : '需要'}'),
                   ),
                   subtitle: Text(
                     [
@@ -276,7 +277,7 @@ class _DependencyTreeRow extends StatelessWidget {
     final title = entry?.displayName ?? node.id;
     final depth = math.min(ancestors.length, maxDepth);
     return Semantics(
-      label: '$title，${node.state.label}${repeated ? '，共享依赖' : ''}',
+      label: (isRussianUi ? '$title, ${node.state.label}${repeated ? ', общая зависимость' : ''}' : '$title，${node.state.label}${repeated ? '，共享依赖' : ''}'),
       child: InkWell(
         onTap: entry == null
             ? () => _showInfo(context)
@@ -341,7 +342,7 @@ class _DependencyTreeRow extends StatelessWidget {
                   Padding(
                     padding: const EdgeInsets.only(left: 4),
                     child: Text(
-                      '可选',
+                      ruUiText('可选'),
                       style: theme.textTheme.labelSmall?.copyWith(
                         color: theme.colorScheme.onSurfaceVariant,
                       ),
@@ -349,7 +350,7 @@ class _DependencyTreeRow extends StatelessWidget {
                   ),
                 if (repeated)
                   Tooltip(
-                    message: '共享依赖，已在树中展开',
+                    message: ruUiText('共享依赖，已在树中展开'),
                     child: Icon(
                       Icons.link_rounded,
                       size: 15,
@@ -357,7 +358,7 @@ class _DependencyTreeRow extends StatelessWidget {
                     ),
                   ),
                 IconButton(
-                  tooltip: '$title · ${node.state.label} · 查看版本要求',
+                  tooltip: (isRussianUi ? '$title · ${node.state.label} · Требования к версии' : '$title · ${node.state.label} · 查看版本要求'),
                   onPressed: () => _showInfo(context),
                   visualDensity: VisualDensity.compact,
                   constraints: const BoxConstraints(

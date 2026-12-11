@@ -417,7 +417,7 @@ export function registerToolPkg() {
     params: {},
     title: {
       zh: "世界书管理",
-      en: "World Book Manager"
+      en: "World Book Manager", ru: "Книги мира"
     }
   });
 
@@ -427,7 +427,7 @@ export function registerToolPkg() {
     surface: "toolbox",
     title: {
       zh: "世界书管理",
-      en: "World Book Manager"
+      en: "World Book Manager", ru: "Книги мира"
     },
     icon: Icons.Book,
     order: 210

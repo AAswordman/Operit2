@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -198,7 +199,7 @@ class _ChatInputMenuHostState extends State<ChatInputMenuHost> {
       if (mounted && generation == _generation) {
         ScaffoldMessenger.of(
           context,
-        ).showSnackBar(SnackBar(content: Text('插件操作失败：$error')));
+        ).showSnackBar(SnackBar(content: Text((isRussianUi ? 'Не удалось выполнить действие плагина: $error' : '插件操作失败：$error'))));
       }
     }
   }
@@ -222,7 +223,7 @@ class _ChatInputMenuHostState extends State<ChatInputMenuHost> {
       if (snapshot.hasError) {
         return Padding(
           padding: const EdgeInsets.all(12),
-          child: Text('会话插件加载失败：${snapshot.error}'),
+          child: Text((isRussianUi ? 'Не удалось загрузить плагины чата: ${snapshot.error}' : '会话插件加载失败：${snapshot.error}')),
         );
       }
       final generation = _generation;

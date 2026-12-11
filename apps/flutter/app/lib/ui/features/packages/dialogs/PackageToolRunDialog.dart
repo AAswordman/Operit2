@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -78,7 +79,7 @@ class _PackageToolRunDialogState extends State<PackageToolRunDialog> {
               if (widget.tool.parameters.isNotEmpty) ...<Widget>[
                 const SizedBox(height: 16),
                 Text(
-                  '参数',
+                  ruUiText('参数'),
                   style: theme.textTheme.titleSmall?.copyWith(
                     fontWeight: OperitFontWeight.bold,
                   ),
@@ -108,7 +109,7 @@ class _PackageToolRunDialogState extends State<PackageToolRunDialog> {
       actions: <Widget>[
         TextButton(
           onPressed: _executing ? null : () => Navigator.of(context).pop(),
-          child: const Text('关闭'),
+          child:  Text(ruUiText('关闭')),
         ),
         FilledButton.icon(
           onPressed: _executing ? null : _execute,
@@ -119,7 +120,7 @@ class _PackageToolRunDialogState extends State<PackageToolRunDialog> {
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
               : const Icon(Icons.play_arrow),
-          label: Text(_executing ? '运行中' : '运行'),
+          label: Text(_executing ? ruUiText('运行中') : ruUiText('运行')),
         ),
       ],
     );
@@ -142,7 +143,7 @@ class _PackageToolRunDialogState extends State<PackageToolRunDialog> {
                   .CoreOperitPluginSdkJsSdkResultsToolResultData.stringResultData(
                 value: const core_proxy.StringResultData(value: ''),
               ),
-          error: '缺少必填参数：${missing.join(", ")}',
+          error: (isRussianUi ? 'Не заданы обязательные параметры: ${missing.join(", ")}' : '缺少必填参数：${missing.join(", ")}'),
         );
       });
       return;

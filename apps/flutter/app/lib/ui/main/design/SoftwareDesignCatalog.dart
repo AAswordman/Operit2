@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'package:operit_ui/operit_ui.dart';
 
 import '../../features/packages/components/PackageTab.dart';
@@ -100,7 +101,7 @@ class SoftwareDesignCatalog {
         add(
           route,
           '',
-          '设置 / 分区入口',
+          ruUiText('设置 / 分区入口'),
           {},
           'ui/features/settings/screens/SettingsScreen.dart',
           widget: 'SettingsScreen',
@@ -109,7 +110,7 @@ class SoftwareDesignCatalog {
           add(
             route,
             '/${category.name}',
-            '设置 / ${category.name}',
+            (isRussianUi ? 'Настройки / ${category.name}' : '设置 / ${category.name}'),
             {'category': category.name},
             'ui/features/settings/screens/SettingsScreen.dart',
             widget: 'SettingsScreen',
@@ -121,7 +122,7 @@ class SoftwareDesignCatalog {
           add(
             route,
             '/${tab.name}',
-            '包管理 / ${tab.name}',
+            (isRussianUi ? 'Менеджер пакетов / ${tab.name}' : '包管理 / ${tab.name}'),
             {'initialTab': tab.name},
             'ui/features/packages/screens/PackageManagerScreen.dart',
             widget: 'PackageManagerScreen',
@@ -132,7 +133,7 @@ class SoftwareDesignCatalog {
         add(
           route,
           '',
-          '市场',
+          ruUiText('市场'),
           {},
           'ui/features/packages/screens/MarketPane.dart',
           widget: 'MarketPane',
@@ -142,7 +143,7 @@ class SoftwareDesignCatalog {
         add(
           route,
           '',
-          '市场 / 创作者中心',
+          ruUiText('市场 / 创作者中心'),
           {},
           'ui/features/packages/screens/MarketCreatorScreen.dart',
           widget: 'MarketCreatorScreen',

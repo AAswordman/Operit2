@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -218,7 +219,7 @@ class _MarketEntryDetailScreenState extends State<MarketEntryDetailScreen> {
           builder: (context, setDialogState) {
             final canSave = editController.text.trim().isNotEmpty && !saving;
             return AlertDialog(
-              title: const Text('编辑评论'),
+              title:  Text(ruUiText('编辑评论')),
               content: SizedBox(
                 width: 480,
                 child: TextField(
@@ -228,7 +229,7 @@ class _MarketEntryDetailScreenState extends State<MarketEntryDetailScreen> {
                   maxLines: 8,
                   autofocus: true,
                   onChanged: (_) => setDialogState(() {}),
-                  decoration: const InputDecoration(hintText: '修改你的评论内容'),
+                  decoration:  InputDecoration(hintText: ruUiText('修改你的评论内容')),
                 ),
               ),
               actions: <Widget>[
@@ -236,7 +237,7 @@ class _MarketEntryDetailScreenState extends State<MarketEntryDetailScreen> {
                   onPressed: saving
                       ? null
                       : () => Navigator.of(dialogContext).pop(),
-                  child: const Text('取消'),
+                  child:  Text(ruUiText('取消')),
                 ),
                 FilledButton(
                   onPressed: canSave
@@ -267,7 +268,7 @@ class _MarketEntryDetailScreenState extends State<MarketEntryDetailScreen> {
                           dimension: 18,
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
-                      : const Text('保存'),
+                      :  Text(ruUiText('保存')),
                 ),
               ],
             );
@@ -447,11 +448,11 @@ class _MarketEntryDetailScreenState extends State<MarketEntryDetailScreen> {
             child: StoreNoticeCard(
               icon: Icons.cloud_off_rounded,
               tone: StoreNoticeTone.error,
-              title: '市场条目加载失败',
+              title: ruUiText('市场条目加载失败'),
               message: error,
               action: TextButton(
                 onPressed: _loadEntry,
-                child: const Text('重试'),
+                child:  Text(ruUiText('重试')),
               ),
             ),
           ),
@@ -474,13 +475,13 @@ class _MarketEntryDetailScreenState extends State<MarketEntryDetailScreen> {
     final category = entry.categoryId?.trim() ?? '';
     final participants = <_Participant>[
       if (entry.author != null && entry.author!.login.trim().isNotEmpty)
-        _Participant(role: '作者', author: entry.author!),
+        _Participant(role: ruUiText('作者'), author: entry.author!),
       if (entry.publisher != null &&
           entry.publisher!.login.trim().isNotEmpty &&
           entry.publisher!.login != entry.author?.login)
-        _Participant(role: '发布者', author: entry.publisher!),
+        _Participant(role: ruUiText('发布者'), author: entry.publisher!),
       for (final contributor in entry.contributors)
-        _Participant(role: '贡献者', author: contributor),
+        _Participant(role: ruUiText('贡献者'), author: contributor),
     ];
     final wide = MediaQuery.sizeOf(context).width >= 600;
     return StoreDetailScaffold(
@@ -491,13 +492,13 @@ class _MarketEntryDetailScreenState extends State<MarketEntryDetailScreen> {
           size: wide ? 88 : 72,
         ),
         title: entry.title,
-        subtitle: publisher.isEmpty ? '社区市场' : publisher,
+        subtitle: publisher.isEmpty ? ruUiText('社区市场') : publisher,
         badges: <Widget>[
           StoreBadge(label: kind.label, icon: kind.icon),
           if (latestVersion.isNotEmpty) StoreBadge(label: 'v$latestVersion'),
           if (entry.featured)
             StoreBadge(
-              label: '精选',
+              label: ruUiText('精选'),
               icon: Icons.auto_awesome_rounded,
               color: colorScheme.tertiaryContainer,
               foreground: colorScheme.onTertiaryContainer,
@@ -524,7 +525,7 @@ class _MarketEntryDetailScreenState extends State<MarketEntryDetailScreen> {
             OutlinedButton.icon(
               onPressed: _installing ? null : () => _installOtherVersion(entry),
               icon: const Icon(Icons.history_rounded, size: 18),
-              label: const Text('其他版本'),
+              label:  Text(ruUiText('其他版本')),
             ),
           if (_canPublishVersion(entry))
             OutlinedButton.icon(
@@ -535,7 +536,7 @@ class _MarketEntryDetailScreenState extends State<MarketEntryDetailScreen> {
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
                   : const Icon(Icons.publish_rounded, size: 18),
-              label: const Text('发布新版本'),
+              label:  Text(ruUiText('发布新版本')),
             ),
         ],
       ),
@@ -543,34 +544,34 @@ class _MarketEntryDetailScreenState extends State<MarketEntryDetailScreen> {
         StoreStatsStrip(
           stats: <StoreStat>[
             StoreStat(
-              label: '下载',
+              label: ruUiText('下载'),
               value: storeCompactCount(marketEntryDownloads(entry)),
               icon: Icons.download_rounded,
             ),
             StoreStat(
-              label: '喜欢',
+              label: ruUiText('喜欢'),
               value: storeCompactCount(_reactionCount('+1')),
               icon: Icons.favorite_rounded,
             ),
             if (latestVersion.isNotEmpty)
-              StoreStat(label: '版本', value: latestVersion),
-            StoreStat(label: '更新于', value: formatMarketDate(entry.updatedAt)),
-            StoreStat(label: '类型', value: kind.label, icon: kind.icon),
+              StoreStat(label: ruUiText('版本'), value: latestVersion),
+            StoreStat(label: ruUiText('更新于'), value: formatMarketDate(entry.updatedAt)),
+            StoreStat(label: ruUiText('类型'), value: kind.label, icon: kind.icon),
           ],
         ),
         if (entry.description.trim().isNotEmpty)
           StoreDetailSection(
-            title: '简介',
+            title: ruUiText('简介'),
             child: StoreExpandableText(text: entry.description),
           ),
         if (entry.detail.trim().isNotEmpty)
           StoreDetailSection(
-            title: '详细介绍',
+            title: ruUiText('详细介绍'),
             child: StoreExpandableText(text: entry.detail, maxLines: 8),
           ),
         if (changelog.isNotEmpty)
           StoreDetailSection(
-            title: '新版本内容',
+            title: ruUiText('新版本内容'),
             trailing: Text(
               <String>[
                 if (latestVersion.isNotEmpty) 'v$latestVersion',
@@ -585,7 +586,7 @@ class _MarketEntryDetailScreenState extends State<MarketEntryDetailScreen> {
           ),
         if (participants.isNotEmpty)
           StoreDetailSection(
-            title: '开发者',
+            title: ruUiText('开发者'),
             child: Wrap(
               spacing: 8,
               runSpacing: 8,
@@ -597,7 +598,7 @@ class _MarketEntryDetailScreenState extends State<MarketEntryDetailScreen> {
           ),
         _buildCommunity(context, entry),
         StoreDetailSection(
-          title: '信息',
+          title: ruUiText('信息'),
           child: StoreInfoTable(items: _metadataItems(entry)),
         ),
       ],
@@ -626,11 +627,11 @@ class _MarketEntryDetailScreenState extends State<MarketEntryDetailScreen> {
       body = StoreNoticeCard(
         icon: Icons.cloud_off_rounded,
         tone: StoreNoticeTone.error,
-        title: '评论加载失败',
+        title: ruUiText('评论加载失败'),
         message: _communityError,
         action: TextButton(
           onPressed: () => _loadCommunity(refresh: true),
-          child: const Text('重试'),
+          child:  Text(ruUiText('重试')),
         ),
       );
     } else if (_comments.isEmpty) {
@@ -647,7 +648,7 @@ class _MarketEntryDetailScreenState extends State<MarketEntryDetailScreen> {
                 const SizedBox(width: 12),
                 Expanded(
                   child: Text(
-                    '还没有评论，来写第一条吧。',
+                    ruUiText('还没有评论，来写第一条吧。'),
                     style: theme.textTheme.bodyMedium?.copyWith(
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
@@ -675,7 +676,7 @@ class _MarketEntryDetailScreenState extends State<MarketEntryDetailScreen> {
     }
     return StoreDetailSection(
       key: _communityKey,
-      title: '评论与反馈',
+      title: ruUiText('评论与反馈'),
       count: _communityLoading ? null : _commentTotal,
       trailing: Wrap(
         spacing: 8,
@@ -696,7 +697,7 @@ class _MarketEntryDetailScreenState extends State<MarketEntryDetailScreen> {
                   }),
             style: SettingsControlStyles.sectionFilledButton(),
             icon: const Icon(Icons.rate_review_outlined, size: 18),
-            label: const Text('写评论'),
+            label:  Text(ruUiText('写评论')),
           ),
         ],
       ),
@@ -743,7 +744,7 @@ class _MarketEntryDetailScreenState extends State<MarketEntryDetailScreen> {
                                     Icons.chevron_left_rounded,
                                     size: 18,
                                   ),
-                                  label: const Text('上一页'),
+                                  label:  Text(ruUiText('上一页')),
                                 ),
                                 Text(
                                   '$_commentPage / $_commentPageCount',
@@ -754,10 +755,10 @@ class _MarketEntryDetailScreenState extends State<MarketEntryDetailScreen> {
                                       ? () =>
                                             _changeCommentPage(_commentPage + 1)
                                       : null,
-                                  child: const Row(
+                                  child:  Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      Text('下一页'),
+                                      Text(ruUiText('下一页')),
                                       Icon(
                                         Icons.chevron_right_rounded,
                                         size: 18,
@@ -773,7 +774,7 @@ class _MarketEntryDetailScreenState extends State<MarketEntryDetailScreen> {
                               Icons.keyboard_arrow_up_rounded,
                               size: 18,
                             ),
-                            label: const Text('收起评论'),
+                            label:  Text(ruUiText('收起评论')),
                           ),
                         ],
                       )
@@ -781,7 +782,7 @@ class _MarketEntryDetailScreenState extends State<MarketEntryDetailScreen> {
                         onPressed: () =>
                             setState(() => _commentsExpanded = true),
                         icon: const Icon(Icons.unfold_more_rounded, size: 18),
-                        label: Text('查看全部 $_commentTotal 条评论'),
+                        label: Text((isRussianUi ? 'Все комментарии ($_commentTotal)' : '查看全部 $_commentTotal 条评论')),
                       ),
               ),
           ],
@@ -820,8 +821,8 @@ class _MarketEntryDetailScreenState extends State<MarketEntryDetailScreen> {
     if (!_canDeleteComment(entry, comment)) return tile();
     return StoreInlineConfirm(
       key: ValueKey(comment.id),
-      message: '删除后这条评论会从公开列表移除。',
-      confirmLabel: '删除评论',
+      message: ruUiText('删除后这条评论会从公开列表移除。'),
+      confirmLabel: ruUiText('删除评论'),
       destructive: true,
       onConfirm: () => _deleteComment(comment),
       trigger: (context, requestConfirm) => tile(onDelete: requestConfirm),
@@ -907,22 +908,22 @@ class _MarketEntryDetailScreenState extends State<MarketEntryDetailScreen> {
   /// Builds the visible marketplace metadata rows for an entry.
   List<StoreInfoItem> _metadataItems(core_proxy.MarketEntrySummary entry) {
     return <StoreInfoItem>[
-      StoreInfoItem('类型', StoreKind.of(entry.type).label),
-      StoreInfoItem('条目 ID', entry.id),
-      StoreInfoItem('分类', entry.categoryId ?? ''),
-      StoreInfoItem('状态', entry.stateCode),
-      StoreInfoItem('来源', entry.source?.url ?? ''),
-      StoreInfoItem('版本', entry.latestVersion?.version ?? ''),
-      StoreInfoItem('格式', entry.latestVersion?.formatVer ?? ''),
+      StoreInfoItem(ruUiText('类型'), StoreKind.of(entry.type).label),
+      StoreInfoItem(ruUiText('条目 ID'), entry.id),
+      StoreInfoItem(ruUiText('分类'), entry.categoryId ?? ''),
+      StoreInfoItem(ruUiText('状态'), entry.stateCode),
+      StoreInfoItem(ruUiText('来源'), entry.source?.url ?? ''),
+      StoreInfoItem(ruUiText('版本'), entry.latestVersion?.version ?? ''),
+      StoreInfoItem(ruUiText('格式'), entry.latestVersion?.formatVer ?? ''),
       if (entry.type == 'script' ||
           entry.type == 'package' ||
           entry.type == 'toolpkg')
-        StoreInfoItem('API 版本', entry.latestVersion?.apiVersion ?? '1.0.0'),
+        StoreInfoItem(ruUiText('API 版本'), entry.latestVersion?.apiVersion ?? '1.0.0'),
       StoreInfoItem(
-        '首次发布',
+        ruUiText('首次发布'),
         formatMarketDate(entry.publishedAt ?? entry.createdAt),
       ),
-      StoreInfoItem('最近更新', formatMarketDate(entry.updatedAt)),
+      StoreInfoItem(ruUiText('最近更新'), formatMarketDate(entry.updatedAt)),
     ];
   }
 }
@@ -959,14 +960,14 @@ class _CommentComposer extends StatelessWidget {
                   children: [
                     Expanded(
                       child: Text(
-                        '回复 @${replyTo!.author.login}',
+                        (isRussianUi ? 'Ответ для @${replyTo!.author.login}' : '回复 @${replyTo!.author.login}'),
                         style: Theme.of(context).textTheme.labelLarge?.copyWith(
                           color: Theme.of(context).colorScheme.primary,
                         ),
                       ),
                     ),
                     IconButton(
-                      tooltip: '取消回复',
+                      tooltip: ruUiText('取消回复'),
                       onPressed: posting ? null : onCancelReply,
                       icon: const Icon(Icons.close_rounded, size: 18),
                     ),
@@ -987,7 +988,7 @@ class _CommentComposer extends StatelessWidget {
                 maxLines: 8,
                 autofocus: true,
                 decoration: InputDecoration(
-                  hintText: replyTo == null ? '分享你的使用体验' : '写下你的回复',
+                  hintText: replyTo == null ? ruUiText('分享你的使用体验') : ruUiText('写下你的回复'),
                 ),
               ),
               const SizedBox(height: 8),
@@ -999,7 +1000,7 @@ class _CommentComposer extends StatelessWidget {
                     TextButton(
                       onPressed: posting ? null : onCancel,
                       style: SettingsControlStyles.sectionTextButton(),
-                      child: const Text('取消'),
+                      child:  Text(ruUiText('取消')),
                     ),
                     const SizedBox(width: 6),
                     FilledButton(
@@ -1012,7 +1013,7 @@ class _CommentComposer extends StatelessWidget {
                               dimension: 16,
                               child: CircularProgressIndicator(strokeWidth: 2),
                             )
-                          : const Text('发布'),
+                          :  Text(ruUiText('发布')),
                     ),
                   ],
                 ),

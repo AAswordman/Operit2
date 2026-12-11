@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -285,7 +286,7 @@ class _MarketPaneState extends State<MarketPane> {
                   child: Row(
                     children: <Widget>[
                       StoreFilterChip(
-                        label: searching ? '全部' : '推荐',
+                        label: searching ? ruUiText('全部') : ruUiText('推荐'),
                         icon: searching
                             ? Icons.apps_rounded
                             : Icons.local_fire_department_outlined,
@@ -358,8 +359,8 @@ class _MarketPaneState extends State<MarketPane> {
               if (_official.isNotEmpty)
                 _section(
                   padding: padding,
-                  title: '官方扩展',
-                  subtitle: '随 Operit2 一起提供，不联网也能安装',
+                  title: ruUiText('官方扩展'),
+                  subtitle: ruUiText('随 Operit2 一起提供，不联网也能安装'),
                   onSeeAll: openOfficialExtensions,
                   child: _rowShelf<core_proxy.ExtensionCatalogCandidate>(
                     items: _official,
@@ -379,11 +380,11 @@ class _MarketPaneState extends State<MarketPane> {
                     child: StoreNoticeCard(
                       icon: Icons.cloud_off_rounded,
                       tone: StoreNoticeTone.error,
-                      title: '市场暂时无法连接',
+                      title: ruUiText('市场暂时无法连接'),
                       message: _homeError,
                       action: TextButton(
                         onPressed: _loadHome,
-                        child: const Text('重试'),
+                        child:  Text(ruUiText('重试')),
                       ),
                     ),
                   ),
@@ -392,17 +393,17 @@ class _MarketPaneState extends State<MarketPane> {
                 if (_recent.isNotEmpty)
                   _section(
                     padding: padding,
-                    title: '最近更新',
-                    subtitle: '社区刚刚发布或更新的扩展',
-                    onSeeAll: () => openMarketBrowse(heading: '最近更新'),
+                    title: ruUiText('最近更新'),
+                    subtitle: ruUiText('社区刚刚发布或更新的扩展'),
+                    onSeeAll: () => openMarketBrowse(heading: ruUiText('最近更新')),
                     child: _cardShelf(_recent),
                   ),
                 if (_popular.isNotEmpty)
                   _section(
                     padding: padding,
-                    title: '下载排行',
+                    title: ruUiText('下载排行'),
                     onSeeAll: () => openMarketBrowse(
-                      heading: '下载排行',
+                      heading: ruUiText('下载排行'),
                       sort: MarketSortOption.downloads,
                     ),
                     child: _rowShelf<core_proxy.MarketEntrySummary>(
@@ -418,10 +419,10 @@ class _MarketPaneState extends State<MarketPane> {
                 if (_loved.isNotEmpty)
                   _section(
                     padding: padding,
-                    title: '大家都喜欢',
-                    subtitle: '获得点赞最多的扩展',
+                    title: ruUiText('大家都喜欢'),
+                    subtitle: ruUiText('获得点赞最多的扩展'),
                     onSeeAll: () => openMarketBrowse(
-                      heading: '大家都喜欢',
+                      heading: ruUiText('大家都喜欢'),
                       sort: MarketSortOption.likes,
                     ),
                     child: _cardShelf(_loved),
@@ -429,7 +430,7 @@ class _MarketPaneState extends State<MarketPane> {
                 if (_categories.isNotEmpty)
                   _section(
                     padding: padding,
-                    title: '按分类浏览',
+                    title: ruUiText('按分类浏览'),
                     child: _CategoryGrid(
                       categories: _categories,
                       onTap: (category) => openMarketBrowse(
@@ -569,7 +570,7 @@ class _MarketPaneState extends State<MarketPane> {
         return CustomScrollView(
           slivers: <Widget>[
             if (official.isNotEmpty) ...<Widget>[
-              _searchHeader(padding, '官方扩展', official.length),
+              _searchHeader(padding, ruUiText('官方扩展'), official.length),
               SliverPadding(
                 padding: EdgeInsets.fromLTRB(padding.left, 0, padding.right, 0),
                 sliver: SliverGrid(
@@ -583,7 +584,7 @@ class _MarketPaneState extends State<MarketPane> {
             ],
             _searchHeader(
               padding,
-              '社区市场',
+              ruUiText('社区市场'),
               _searchLoading ? null : market.length,
             ),
             if (_searchLoading)
@@ -600,11 +601,11 @@ class _MarketPaneState extends State<MarketPane> {
                   child: StoreNoticeCard(
                     icon: Icons.cloud_off_rounded,
                     tone: StoreNoticeTone.error,
-                    title: '市场暂时无法连接',
+                    title: ruUiText('市场暂时无法连接'),
                     message: _searchError,
                     action: TextButton(
                       onPressed: _loadAllEntries,
-                      child: const Text('重试'),
+                      child:  Text(ruUiText('重试')),
                     ),
                   ),
                 ),
@@ -614,7 +615,7 @@ class _MarketPaneState extends State<MarketPane> {
                 padding: EdgeInsets.fromLTRB(padding.left, 8, padding.right, 0),
                 sliver: SliverToBoxAdapter(
                   child: Text(
-                    '市场里没有找到「${widget.query.trim()}」',
+                    (isRussianUi ? 'В магазине ничего не найдено по запросу «${widget.query.trim()}»' : '市场里没有找到「${widget.query.trim()}」'),
                     style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                       color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),
@@ -1009,7 +1010,7 @@ class _CreatorEntry extends StatelessWidget {
         : const Icon(Icons.badge_outlined, size: 18);
     if (compact) {
       return IconButton(
-        tooltip: '创作者中心',
+        tooltip: ruUiText('创作者中心'),
         onPressed: openMarketCreator,
         color: Theme.of(context).colorScheme.primary,
         icon: icon,
@@ -1020,7 +1021,7 @@ class _CreatorEntry extends StatelessWidget {
       style: SettingsControlStyles.sectionTextButton(),
       child: Row(
         mainAxisSize: MainAxisSize.min,
-        children: <Widget>[icon, const SizedBox(width: 6), const Text('创作者中心')],
+        children: <Widget>[icon, const SizedBox(width: 6),  Text(ruUiText('创作者中心'))],
       ),
     );
   }

@@ -1,3 +1,4 @@
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
@@ -52,7 +53,7 @@ class SidebarMoreMenuButton<T> extends StatelessWidget {
     return SizedBox.square(
       dimension: side,
       child: PopupMenuButton<T>(
-        tooltip: tooltip,
+        tooltip: (tooltip == '更多操作' ? ruUiText(tooltip) : tooltip),
         padding: EdgeInsets.zero,
         borderRadius: BorderRadius.circular(6),
         color: Color.alphaBlend(

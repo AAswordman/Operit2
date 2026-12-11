@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
@@ -221,7 +222,7 @@ class WorkspaceTabContent extends StatelessWidget {
           return _WorkspaceSimplePane(
             icon: Icons.terminal,
             title: l10n.terminal,
-            subtitle: '终端会话未指定。',
+            subtitle: ruUiText('终端会话未指定。'),
           );
         }
         return WorkspaceTerminalContent(
@@ -266,7 +267,7 @@ class WorkspaceTabContent extends StatelessWidget {
           return _WorkspaceSimplePane(
             icon: Icons.travel_explore,
             title: 'visit_web',
-            subtitle: 'visit_web 请求未指定。',
+            subtitle: ruUiText('visit_web 请求未指定。'),
           );
         }
         return WorkspaceWebVisitContent(request: request);

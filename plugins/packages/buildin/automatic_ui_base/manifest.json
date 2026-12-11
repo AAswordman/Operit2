@@ -4,10 +4,10 @@
   "version": "1.0.0",
   "api_version": "2.0.0",
   "main": "dist/main.js",
-  "display_name": { "zh": "UI 自动化", "en": "UI Automation" },
+  "display_name": { "zh": "UI 自动化", "en": "UI Automation", "ru": "Управление интерфейсом"},
   "description": {
     "zh": "让 AI 读取和操作系统界面，操作时自动显示悬浮状态球和边框，并通过 complete_ui_operation 释放宿主屏幕、关闭小窗和提示。",
-    "en": "Lets the AI read and operate device interfaces with an activity overlay. complete_ui_operation releases hosted screens, viewing windows and the overlay."
+    "en": "Lets the AI read and operate device interfaces with an activity overlay. complete_ui_operation releases hosted screens, viewing windows and the overlay.", "ru": "Позволяет ИИ читать экран устройства и взаимодействовать с элементами интерфейса. После завершения закрываются открытые экраны, окна просмотра и индикатор действий."
   },
   "logo": "package_logo",
   "enabled_by_default": false,

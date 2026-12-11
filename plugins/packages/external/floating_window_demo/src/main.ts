@@ -43,10 +43,10 @@ export function control(ctx: ComposeDslContext): ComposeNode {
 
 export function registerToolPkg(): boolean {
   ToolPkg.registerUiRoute({ id: "control", route: CONTROL_ROUTE, runtime: "compose_dsl", screen: control,
-    title: { zh: "悬浮窗示例", en: "Floating Window Demo" } });
+    title: { zh: "悬浮窗示例", en: "Floating Window Demo", ru: "Демонстрация плавающего окна" } });
   ToolPkg.registerUiRoute({ id: "pet", route: PET_ROUTE, runtime: "compose_dsl", screen: pet,
-    title: { zh: "桌宠", en: "Pet" } });
+    title: { zh: "桌宠", en: "Pet", ru: "Питомец" } });
   ToolPkg.registerNavigationEntry({ id: "control", route: CONTROL_ROUTE, surface: "toolbox",
-    title: { zh: "悬浮窗示例", en: "Floating Window Demo" }, icon: "PictureInPicture" });
+    title: { zh: "悬浮窗示例", en: "Floating Window Demo", ru: "Демонстрация плавающего окна" }, icon: "PictureInPicture" });
   return true;
 }

@@ -3,7 +3,7 @@ import type { ComposeDslContext, ComposeNode } from "../../../../types/v201/comp
 import type { Card, Group, Snapshot, TagEdit } from "./model";
 import type { ThemeChoice } from "./selection-application";
 import { groupPortrait, renderGroupAvatar } from "./group-avatar";
-import { text, format } from "./lang.js";
+import { cardDescription, text, format } from "./lang.js";
 
 interface PreviewContent {
   card: Card | null;
@@ -40,7 +40,7 @@ export function renderEntityPreview(ctx: ComposeDslContext, input: PreviewConten
         ...(card === null ? [ctx.UI.Text({ text: input.group!.members.length === 1 ? format("groupMemberCountOne", input.group!.members.length) : format("groupMemberCountMany", input.group!.members.length), style: "labelMedium", color: colors.onSurfaceVariant })] : []),
       ]),
     ]),
-    ...(entity.description.trim() === "" ? [] : [selectable("entity-preview-description", entity.description, true)]),
+    ...(entity.description.trim() === "" ? [] : [selectable("entity-preview-description", cardDescription(entity.name, entity.description), true)]),
     ...(attachedTags.length === 0 ? [] : [ctx.UI.FlowRow({ key: "entity-preview-tags", spacing: 6, runSpacing: 6 }, attachedTags.map(tag => pill("entity-preview-tag-" + tag.id, tag.name)))]),
   ]);
   const contentSection = (key: string, title: string, value: string, quote = false): ComposeNode[] => value.trim() === "" ? [] : [

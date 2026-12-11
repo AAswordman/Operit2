@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
@@ -51,7 +52,7 @@ class _QuickPluginCreatorDialogState extends State<QuickPluginCreatorDialog> {
     final requirement = _requirementController.text.trim();
     if (requirement.isEmpty) {
       setState(() {
-        _requirementError = '请先输入插件需求';
+        _requirementError = ruUiText('请先输入插件需求');
       });
       return;
     }
@@ -79,7 +80,7 @@ class _QuickPluginCreatorDialogState extends State<QuickPluginCreatorDialog> {
     final colorScheme = Theme.of(context).colorScheme;
     final setupResult = _setupResult;
     return AlertDialog(
-      title: const Text('快速创作你的插件'),
+      title:  Text(ruUiText('快速创作你的插件')),
       content: SizedBox(
         width: 520,
         child: SingleChildScrollView(
@@ -87,10 +88,10 @@ class _QuickPluginCreatorDialogState extends State<QuickPluginCreatorDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              const _DialogSectionTitle('插件需求'),
+               _DialogSectionTitle(ruUiText('插件需求')),
               const SizedBox(height: 8),
               Text(
-                '确认后会准备并开放 Operit 插件开发套件 Skill、启用 operit_editor 平台编辑工具包，然后跳转聊天并填入需求草稿。发送草稿后才开始开发；本操作不会自动生成、安装或发布插件。',
+                ruUiText('确认后会准备并开放 Operit 插件开发套件 Skill、启用 operit_editor 平台编辑工具包，然后跳转聊天并填入需求草稿。发送草稿后才开始开发；本操作不会自动生成、安装或发布插件。'),
                 style: TextStyle(color: colorScheme.onSurfaceVariant),
               ),
               const SizedBox(height: 10),
@@ -100,7 +101,7 @@ class _QuickPluginCreatorDialogState extends State<QuickPluginCreatorDialog> {
                 maxLines: 8,
                 decoration: InputDecoration(
                   border: const OutlineInputBorder(),
-                  hintText: '例如：做一个可以批量整理下载目录图片并生成索引的工具',
+                  hintText: ruUiText('例如：做一个可以批量整理下载目录图片并生成索引的工具'),
                   errorText: _requirementError,
                 ),
                 onChanged: (_) {
@@ -125,13 +126,13 @@ class _QuickPluginCreatorDialogState extends State<QuickPluginCreatorDialog> {
       actions: <Widget>[
         TextButton(
           onPressed: _confirmRunning ? null : () => Navigator.of(context).pop(),
-          child: const Text('取消'),
+          child:  Text(ruUiText('取消')),
         ),
         FilledButton(
           onPressed: _confirmRunning ? null : _confirm,
           child: _confirmRunning
               ? const M3LoadingIndicator(size: 16)
-              : const Text('准备并前往聊天'),
+              :  Text(ruUiText('准备并前往聊天')),
         ),
       ],
     );

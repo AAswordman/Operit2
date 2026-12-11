@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
@@ -328,14 +329,14 @@ class ExtensionCatalogController extends ChangeNotifier {
               .packageManager()
               .deletePackage(packageName: entry.id);
           if (!packageDeleted) {
-            throw StateError('移除扩展失败：${entry.id}');
+            throw StateError((isRussianUi ? 'Не удалось удалить расширение: ${entry.id}' : '移除扩展失败：${entry.id}'));
           }
         case 'skill':
           final deleted = await clients.application
               .skillRepository()
               .deleteSkill(skillName: entry.id);
           if (!deleted) {
-            throw StateError('删除技能失败：${entry.id}');
+            throw StateError((isRussianUi ? 'Не удалось удалить навык: ${entry.id}' : '删除技能失败：${entry.id}'));
           }
         case 'a2a':
           await clients.application.deleteA2A(id: entry.id);
@@ -420,7 +421,7 @@ class ExtensionCatalogController extends ChangeNotifier {
       }
       final marketEntryId = entry.marketEntryId;
       if (marketEntryId == null || marketEntryId.trim().isEmpty) {
-        throw StateError('「${entry.displayName}」没有可用的更新来源。');
+        throw StateError((isRussianUi ? 'Для «${entry.displayName}» нет источника обновлений.' : '「${entry.displayName}」没有可用的更新来源。'));
       }
       await clients.application.installMarketEntry(
         entryId: marketEntryId,
@@ -458,7 +459,7 @@ class ExtensionCatalogController extends ChangeNotifier {
           .packageManager()
           .addPackageFileFromExternalStorageResult(filePath: path);
       if (requireToolPkg && !result.packageFormat.contains('toolpkg')) {
-        throw StateError('所选文件不是 ToolPkg：$path');
+        throw StateError((isRussianUi ? 'Выбранный файл не является ToolPkg: $path' : '所选文件不是 ToolPkg：$path'));
       }
       if (result.packageFormat != 'toolpkg') {
         await clients.application.setExtensionScope(

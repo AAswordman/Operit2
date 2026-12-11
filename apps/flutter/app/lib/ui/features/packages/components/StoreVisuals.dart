@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -17,12 +18,13 @@ import 'ExtensionMotion.dart';
 class StoreKind {
   const StoreKind._({
     required this.id,
-    required this.label,
+    required String label,
     required this.icon,
-  });
+  }) : _label = label;
 
   final String id;
-  final String label;
+  final String _label;
+  String get label => ruUiText(_label);
   final IconData icon;
 
   static const StoreKind toolpkg = StoreKind._(
@@ -120,9 +122,9 @@ BoxDecoration storeHeroDecoration(ThemeData theme) {
 }
 
 String storeScopeLabel(String scope) => switch (scope) {
-  'device' => '仅本机',
-  'space' => '设备空间',
-  'localOnly' => '本机运行',
+  'device' => ruUiText('仅本机'),
+  'space' => ruUiText('设备空间'),
+  'localOnly' => ruUiText('本机运行'),
   _ => throw StateError('Unknown extension scope: $scope'),
 };
 
@@ -134,20 +136,20 @@ IconData storeScopeIcon(String scope) => switch (scope) {
 };
 
 String storeSourceLabel(String source) => switch (source) {
-  'builtin' => 'Operit 内置',
-  'bundled' => 'Operit 官方',
-  'market' => '来自市场',
-  'manual' => '手动导入',
+  'builtin' => ruUiText('Operit 内置'),
+  'bundled' => ruUiText('Operit 官方'),
+  'market' => ruUiText('来自市场'),
+  'manual' => ruUiText('手动导入'),
   _ => throw StateError('Unknown extension source: $source'),
 };
 
 /// Formats counters the way store listings show them.
 String storeCompactCount(int value) {
   if (value >= 100000000) {
-    return '${(value / 100000000).toStringAsFixed(1)}亿';
+    return (isRussianUi ? '${(value / 100000000).toStringAsFixed(1)} × 100 млн' : '${(value / 100000000).toStringAsFixed(1)}亿');
   }
   if (value >= 10000) {
-    return '${(value / 10000).toStringAsFixed(1)}万';
+    return (isRussianUi ? '${(value / 10000).toStringAsFixed(1)} × 10 тыс.' : '${(value / 10000).toStringAsFixed(1)}万');
   }
   return '$value';
 }
@@ -330,7 +332,7 @@ class StoreGetButton extends StatelessWidget {
         children: <Widget>[
           Icon(Icons.check_rounded, size: glyphSize, color: foreground),
           const SizedBox(width: 6),
-          Text(doneLabel),
+          Text((doneLabel == '已安装' ? ruUiText(doneLabel) : doneLabel)),
         ],
       );
     } else {
@@ -484,7 +486,7 @@ class StoreSeeAllButton extends StatelessWidget {
       style: SettingsControlStyles.sectionTextButton(),
       iconAlignment: IconAlignment.end,
       icon: const Icon(Icons.chevron_right_rounded, size: 18),
-      label: const Text('查看全部'),
+      label:  Text(ruUiText('查看全部')),
     );
   }
 }

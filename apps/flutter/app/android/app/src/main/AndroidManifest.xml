@@ -118,7 +118,7 @@
         <activity
             android:name=".DataRescueActivity"
             android:enabled="${operitAppCoreEnabled}"
-            android:label="Operit2 数据救援"
+            android:label="@string/data_rescue_shortcut_short"
             android:exported="true"
             android:process=":maintenance"
             android:taskAffinity="${applicationId}.maintenance"

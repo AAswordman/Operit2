@@ -488,8 +488,8 @@ export function registerToolPkg(): boolean {
   ToolPkg.registerCoreCommand({
     id: PLAN_MODE_COMMAND_ID,
     name: PLAN_MODE_COMMAND_NAME,
-    title: { zh: "计划模式", en: "Plan Mode" },
-    description: { zh: "查询或切换当前聊天的计划模式。", en: "Show or toggle plan mode for the active chat." },
+    title: { zh: "计划模式", en: "Plan Mode", ru: "Режим планирования" },
+    description: { zh: "查询或切换当前聊天的计划模式。", en: "Show or toggle plan mode for the active chat.", ru: "Показать или переключить режим планирования для текущего чата." },
     usage: "/plan [message]",
     function: onPlanModeCommand,
   });

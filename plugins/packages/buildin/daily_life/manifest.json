@@ -4,10 +4,10 @@
   "version": "1.0.0",
   "api_version": "2.0.0",
   "main": "dist/main.js",
-  "display_name": { "zh": "日常生活工具包", "en": "Daily Life Toolkit" },
+  "display_name": { "zh": "日常生活工具包", "en": "Daily Life Toolkit", "ru": "Повседневные инструменты"},
   "description": {
     "zh": "让 AI 帮你查天气、设提醒、看日期和设备状态，还能截屏。",
-    "en": "Lets the AI check weather, set reminders, read the date and device status, and take screenshots."
+    "en": "Lets the AI check weather, set reminders, read the date and device status, and take screenshots.", "ru": "Позволяет ИИ узнавать погоду, ставить напоминания, проверять дату и состояние устройства и делать снимки экрана."
   },
   "logo": "package_logo",
   "enabled_by_default": true,

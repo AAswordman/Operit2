@@ -8,6 +8,7 @@ import type { Run, Snapshot } from "../model";
 
 /** Embeds the bundled editor and exposes durable workflow operations through the shared host. */
 export default function screen(ctx: ComposeDslContext): ComposeNode {
+  const pageUrl = russianPluginUi() ? "https://workflow.operit.local/?lang=ru" : "https://workflow.operit.local/";
   const controller = ctx.createWebViewController("workflow-web");
   const [path, setPath] = ctx.useState("workflow-html-path", "");
   const [error, setError] = ctx.useState("workflow-html-error", "");
@@ -58,22 +59,22 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
   return ctx.UI.Box(
     { fillMaxSize: true, onLoad: initialize },
     path === ""
-      ? ctx.UI.Text({ text: error || "正在加载工作流…" })
+      ? ctx.UI.Text({ text: error || (russianPluginUi() ? "Загрузка сценария…" : "正在加载工作流…") })
       : ctx.UI.WebView({
           key: "workflow-web",
           controller,
           fillMaxSize: true,
-          url: "https://workflow.operit.local/",
+          url: pageUrl,
           javaScriptEnabled: true,
           domStorageEnabled: true,
           supportZoom: false,
           useWideViewPort: true,
           onShouldOverrideUrlLoading: (request) =>
-            request.url === "https://workflow.operit.local/"
+            request.url === pageUrl
               ? { action: "allow" }
               : { action: "cancel" },
           onInterceptRequest: (request) =>
-            request.url === "https://workflow.operit.local/"
+            request.url === pageUrl
               ? {
                   action: "respond",
                   response: {
@@ -88,3 +89,5 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
         }),
   );
 }
+
+function russianPluginUi(): boolean { const language = (globalThis as { getLang?: () => string }).getLang; return typeof language === "function" && /^ru(?:[-_]|$)/i.test(language()); }

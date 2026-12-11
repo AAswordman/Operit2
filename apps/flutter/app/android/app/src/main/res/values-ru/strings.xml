@@ -1,0 +1,22 @@
+<resources>
+    <string name="root_setup_title">Доступ с правами root</string>
+    <string name="root_setup_description">Укажите исполняемый файл su на устройстве. При сохранении приложение проверит доступ с правами root по этому пути.</string>
+    <string name="root_su_path">Путь к su</string>
+    <string name="root_su_path_hint">По умолчанию: su. Введите путь без кавычек.</string>
+    <string name="root_su_path_error">Введите допустимый путь к su без переноса строки.</string>
+    <string name="root_save_authorize">Сохранить и проверить доступ</string>
+    <string name="operit_shared_storage">Внутренняя память</string>
+    <string name="operit_documents_private">Данные приложения Operit2</string>
+    <string name="operit_documents_runtime">Данные среды Operit2</string>
+    <string name="operit_documents_workspaces">Рабочие области Operit2</string>
+    <string name="data_rescue_shortcut_short">Восстановление данных</string>
+    <string name="data_rescue_shortcut_long">Открыть средство восстановления данных</string>
+    <string name="operit_core_service_name">Ядро Operit</string>
+    <string name="operit_core_service_status">Ядро работает в фоновом режиме</string>
+    <string name="background_task_settings">Фоновые задачи</string>
+    <string name="background_battery_usage">Использование батареи приложением · Выберите «Без ограничений»</string>
+    <string name="background_ignore_optimization">Запросить отключение оптимизации батареи</string>
+    <string name="ocr_cannot_read_image">Не удалось прочитать файл изображения: %1$s</string>
+    <string name="ocr_cannot_decode_bitmap_from_uri">Не удалось декодировать изображение по URI</string>
+    <string name="ocr_cannot_open_uri_stream">Не удалось открыть поток чтения по URI</string>
+</resources>

@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:async';
 import 'dart:ui';
 
@@ -459,8 +460,8 @@ class _NoticeBody extends StatelessWidget {
         final l10n = AppLocalizations.of(context);
         final useChinese = Localizations.localeOf(context).languageCode == 'zh';
         final label = expanded
-            ? l10n?.noticeCollapse ?? (useChinese ? '收起' : 'Collapse')
-            : l10n?.noticeExpand ?? (useChinese ? '展开全文' : 'Expand');
+            ? l10n?.noticeCollapse ?? ((isRussianUi ? 'Свернуть' : useChinese ? '收起' : 'Collapse'))
+            : l10n?.noticeExpand ?? ((isRussianUi ? 'Развернуть' : useChinese ? '展开全文' : 'Expand'));
         final expandedHeight = (MediaQuery.sizeOf(context).height * 0.5).clamp(
           _maxBodyHeight,
           420.0,

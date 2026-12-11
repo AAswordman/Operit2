@@ -6,11 +6,11 @@
   "main": "dist/main.js",
   "display_name": {
     "zh": "手表桌宠",
-    "en": "Watch Pet"
+    "en": "Watch Pet", "ru": "Питомец на часах"
   },
   "description": {
     "zh": "任务状态猫手表伴侣：同步工作、思考、审批、完成与待机，管理配色、触感和亮屏。",
-    "en": "Task Status Cat watch companion with live task moods, interaction and device settings."
+    "en": "Task Status Cat watch companion with live task moods, interaction and device settings.", "ru": "Кот-индикатор на часах: показывает ход задач и реагирует на действия. Включает настройки устройства."
   },
   "enabled_by_default": false,
   "resources": [

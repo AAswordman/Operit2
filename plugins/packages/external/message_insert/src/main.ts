@@ -22,7 +22,7 @@ export function registerToolPkg(): boolean {
     params: {},
     title: {
       zh: "额外信息注入",
-      en: "Extra Info Injection",
+      en: "Extra Info Injection", ru: "Дополнительный контекст",
     },
   });
 

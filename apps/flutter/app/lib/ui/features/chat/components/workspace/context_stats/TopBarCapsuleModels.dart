@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -191,13 +192,13 @@ class TopBarCapsuleResolver {
               targetDevice,
               isLocal: targetDevice.deviceId == snapshot.topology?.currentDeviceId,
             )
-          : '节点';
+          : ruUiText('节点');
       return TopBarCapsulePresentation(
         iconKey: 'routing',
         iconKind: TopBarCapsuleIconKind.routingFiber,
         tone: TopBarCapsuleTone.active,
-        label: '交接 → $targetShort',
-        tooltip: '正在将任务路由交接至 $targetShort',
+        label: (isRussianUi ? 'Передача → $targetShort' : '交接 → $targetShort'),
+        tooltip: (isRussianUi ? 'Задача передаётся на $targetShort' : '正在将任务路由交接至 $targetShort'),
         progressFraction: 0.65,
         contextPercentage: pct,
       );
@@ -209,8 +210,8 @@ class TopBarCapsuleResolver {
         iconKey: 'completed',
         iconKind: TopBarCapsuleIconKind.completedBurst,
         tone: TopBarCapsuleTone.success,
-        label: '已切换 · $switchedName',
-        tooltip: '任务已交接至 $switchedName',
+        label: (isRussianUi ? 'Активно: $switchedName' : '已切换 · $switchedName'),
+        tooltip: (isRussianUi ? 'Задача передана на $switchedName' : '任务已交接至 $switchedName'),
         contextPercentage: pct,
       );
     }
@@ -238,8 +239,8 @@ class TopBarCapsuleResolver {
     if (snapshot.recentCompactCompleted) {
       final saved = snapshot.recentCompactedSavedTokens;
       final label = saved != null && saved > 0
-          ? '压缩完毕 · 省 ${formatCompactTokenCount(saved)}'
-          : '压缩完毕';
+          ? (isRussianUi ? 'Сжато · Сэкономлено: ${formatCompactTokenCount(saved)}' : '压缩完毕 · 省 ${formatCompactTokenCount(saved)}')
+          : ruUiText('压缩完毕');
       return TopBarCapsulePresentation(
         iconKey: 'completed',
         iconKind: TopBarCapsuleIconKind.completedBurst,
@@ -252,13 +253,13 @@ class TopBarCapsuleResolver {
 
     // 5. Route error or unreachable owner node
     if (snapshot.routeFailed || snapshot.routeStatus?.ownerReachable == false) {
-      final nodeLabel = ownerShort ?? '执行节点';
+      final nodeLabel = ownerShort ?? ruUiText('执行节点');
       return TopBarCapsulePresentation(
         iconKey: 'link-alert',
         iconKind: TopBarCapsuleIconKind.linkAlert,
         tone: TopBarCapsuleTone.error,
-        label: '$nodeLabel · 离线',
-        tooltip: '无法连接到执行节点 $nodeLabel',
+        label: (isRussianUi ? '$nodeLabel · Не в сети' : '$nodeLabel · 离线'),
+        tooltip: (isRussianUi ? 'Нет связи с узлом $nodeLabel' : '无法连接到执行节点 $nodeLabel'),
         contextPercentage: pct,
       );
     }
@@ -275,8 +276,8 @@ class TopBarCapsuleResolver {
         label: '$prefix$activity',
         tooltip: '$prefix$activity',
         compactLabel: switch (processing.tag) {
-          'ExecutingTool' || 'ToolProgress' => '调用工具',
-          'ProcessingToolResult' => '处理结果',
+          'ExecutingTool' || 'ToolProgress' => ruUiText('调用工具'),
+          'ProcessingToolResult' => ruUiText('处理结果'),
           _ => activity,
         },
         contextPercentage: pct,
@@ -285,15 +286,15 @@ class TopBarCapsuleResolver {
 
     // 7. Error state from chat processing
     if (processing.tag == 'Error') {
-      final nodeLabel = ownerShort ?? '会话';
+      final nodeLabel = ownerShort ?? ruUiText('会话');
       return TopBarCapsulePresentation(
         iconKey: 'link-alert',
         iconKind: TopBarCapsuleIconKind.linkAlert,
         tone: TopBarCapsuleTone.error,
-        label: '$nodeLabel · 异常',
+        label: (isRussianUi ? '$nodeLabel · Ошибка' : '$nodeLabel · 异常'),
         tooltip: processing.message.trim().isNotEmpty
             ? processing.message.trim()
-            : '执行发生异常',
+            : ruUiText('执行发生异常'),
         contextPercentage: pct,
       );
     }
@@ -315,11 +316,11 @@ class TopBarCapsuleResolver {
         ? '--'
         : '${pct.toStringAsFixed(0)}%';
     final limitHint = budget.hasCompressionSupplement
-        ? '（压缩阈值 ${formatCompactTokenCount(budget.effectiveLimit)} / 最大 ${formatCompactTokenCount(budget.rawMaxTokens)}）'
+        ? (isRussianUi ? ' (порог сжатия ${formatCompactTokenCount(budget.effectiveLimit)} / макс. ${formatCompactTokenCount(budget.rawMaxTokens)})' : '（压缩阈值 ${formatCompactTokenCount(budget.effectiveLimit)} / 最大 ${formatCompactTokenCount(budget.rawMaxTokens)}）')
         : '';
     final cacheRate = snapshot.summary?.cacheHitRate;
     final cacheHint = cacheRate != null
-        ? ' · 缓存命中 ${formatCacheHitPercentage(cacheRate)}'
+        ? (isRussianUi ? ' · Из кэша: ${formatCacheHitPercentage(cacheRate)}' : ' · 缓存命中 ${formatCacheHitPercentage(cacheRate)}')
         : '';
     final tone = pct != null && pct >= 90
         ? TopBarCapsuleTone.error
@@ -333,7 +334,7 @@ class TopBarCapsuleResolver {
       label: idleLabel,
       tooltip: snapshot.summaryFailed
           ? l10n.contextStatsSummaryLoadFailed
-          : '上下文占用 $pctTooltip$limitHint$cacheHint${ownerShort != null ? ' · $ownerShort' : ''}',
+          : (isRussianUi ? 'Контекст: $pctTooltip$limitHint$cacheHint${ownerShort != null ? ' · $ownerShort' : ''}' : '上下文占用 $pctTooltip$limitHint$cacheHint${ownerShort != null ? ' · $ownerShort' : ''}'),
       contextPercentage: pct,
     );
   }
@@ -368,7 +369,7 @@ class TopBarCapsuleResolver {
       );
     }
     if (snapshot.routeStatus?.ownerIsLocal == true) {
-      return '本机';
+      return ruUiText('本机');
     }
     return null;
   }
@@ -388,9 +389,9 @@ class TopBarCapsuleResolver {
     core_proxy.InputProcessingState state,
     AppLocalizations l10n,
   ) {
-    if (state.tag != 'Summarizing') return '正在压缩中…';
+    if (state.tag != 'Summarizing') return ruUiText('正在压缩中…');
     final msg = inputProcessingStatusText(l10n, state);
-    if (msg.isEmpty) return '正在压缩中…';
+    if (msg.isEmpty) return ruUiText('正在压缩中…');
     return msg;
   }
 
@@ -410,14 +411,14 @@ class TopBarCapsuleResolver {
   static String _executionActivityLabel(core_proxy.InputProcessingState state) {
     return switch (state.tag) {
       'ExecutingTool' || 'ToolProgress' =>
-        state.toolName.trim().isNotEmpty ? state.toolName.trim() : '执行工具',
+        state.toolName.trim().isNotEmpty ? state.toolName.trim() : ruUiText('执行工具'),
       'ProcessingToolResult' =>
-        state.toolName.trim().isNotEmpty ? '整理 ${state.toolName.trim()}' : '处理结果',
-      'Connecting' => '连接模型',
-      'Receiving' => '生成中',
-      'ExecutingPlan' => '执行计划',
-      'Processing' => '处理中',
-      _ => '运行中',
+        state.toolName.trim().isNotEmpty ? (isRussianUi ? 'Обработка: ${state.toolName.trim()}' : '整理 ${state.toolName.trim()}') : ruUiText('处理结果'),
+      'Connecting' => ruUiText('连接模型'),
+      'Receiving' => ruUiText('生成中'),
+      'ExecutingPlan' => ruUiText('执行计划'),
+      'Processing' => ruUiText('处理中'),
+      _ => ruUiText('运行中'),
     };
   }
 }
@@ -427,7 +428,7 @@ String shortDeviceLabel(
   core_proxy.RuntimeDeviceSpaceDevice device, {
   required bool isLocal,
 }) {
-  if (isLocal) return '本机';
+  if (isLocal) return ruUiText('本机');
   final trimmed = device.deviceName.trim();
   if (trimmed.isEmpty) return device.platform;
   final firstWord = trimmed.split(RegExp(r'\s+')).first;

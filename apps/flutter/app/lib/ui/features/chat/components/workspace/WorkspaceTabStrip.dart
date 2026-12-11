@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart';
 
@@ -601,12 +602,12 @@ String _tabTitle(AppLocalizations l10n, WorkspaceTab tab) {
     case WorkspaceTabKind.browser:
       return l10n.browser;
     case WorkspaceTabKind.deviceSurface:
-      return '设备界面';
+      return ruUiText('设备界面');
     case WorkspaceTabKind.webVisit:
       return 'visit_web';
     case WorkspaceTabKind.filePreview:
       return l10n.filePreview;
     case WorkspaceTabKind.plugin:
-      return '插件';
+      return ruUiText('插件');
   }
 }

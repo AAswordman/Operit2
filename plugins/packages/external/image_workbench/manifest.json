@@ -6,11 +6,11 @@
   "main": "dist/main.js",
   "display_name": {
     "zh": "生图工作台",
-    "en": "Image Workbench"
+    "en": "Image Workbench", "ru": "Студия изображений"
   },
   "description": {
     "zh": "在一个工作台中使用 OpenAI、通义千问、智谱、xAI、MiniMax 和 Nano Banana，配置密钥、文生图、参考图生图和查看生成结果。",
-    "en": "One workbench for OpenAI, Qwen, Zhipu, xAI, MiniMax and Nano Banana, with provider settings, generation and previews."
+    "en": "One workbench for OpenAI, Qwen, Zhipu, xAI, MiniMax and Nano Banana, with provider settings, generation and previews.", "ru": "Генерация и просмотр изображений через OpenAI, Qwen, Zhipu, xAI, MiniMax и Nano Banana. Настройки отдельные для каждого провайдера."
   },
   "logo": "package_logo",
   "enabled_by_default": false,

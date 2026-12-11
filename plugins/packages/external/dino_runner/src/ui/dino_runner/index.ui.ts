@@ -39,15 +39,15 @@ function asRecord(value: unknown): JsonRecord {
 
 function buildEasterEggLine(score: number): string {
   if (score >= 1200) {
-    return "你已经跑到网络边界了，再往前就是运营商的心跳。";
+    return (russianPluginUi() ? "Вы добежали до края сети. Дальше слышно только сердцебиение провайдера." : "你已经跑到网络边界了，再往前就是运营商的心跳。");
   }
   if (score >= 800) {
-    return "小恐龙跑得越久，你的网速越差（bushi）。";
+    return (russianPluginUi() ? "Чем дольше бежит динозаврик, тем хуже интернет. Шутка!" : "小恐龙跑得越久，你的网速越差（bushi）。");
   }
   if (score >= 400) {
-    return "据说分数破四百以后，Wi-Fi 会开始偷偷紧张。";
+    return (russianPluginUi() ? "Говорят, после 400 очков Wi‑Fi начинает нервничать." : "据说分数破四百以后，Wi-Fi 会开始偷偷紧张。");
   }
-  return "断网不可怕，可怕的是小恐龙比你先适应了离线生活。";
+  return (russianPluginUi() ? "Не так страшен офлайн, как динозаврик, который привык к нему раньше вас." : "断网不可怕，可怕的是小恐龙比你先适应了离线生活。");
 }
 
 function buildFileResponse(
@@ -220,7 +220,7 @@ export default function Screen(ctx: ComposeDslContext): ComposeNode {
       !resolvedConsoleJs ||
       !resolvedSpritePng
     ) {
-      setResourceError("小游戏网页资源没有完整装载成功。");
+      setResourceError((russianPluginUi() ? "Часть файлов игры не загрузилась." : "小游戏网页资源没有完整装载成功。"));
       return;
     }
 
@@ -236,8 +236,8 @@ export default function Screen(ctx: ComposeDslContext): ComposeNode {
     return buildTextResponse(
       "text/html",
       buildArcadeNoticeHtml(
-        "这个关卡不存在",
-        `当前地址没有命中资源表，所以由宿主直接合成了一张 404 页面: ${url}`
+        (russianPluginUi() ? "Уровень не найден" : "这个关卡不存在"),
+        (russianPluginUi() ? ("Этого адреса нет в таблице ресурсов. Приложение показало страницу 404: " + (url) + "") : `当前地址没有命中资源表，所以由宿主直接合成了一张 404 页面: ${url}`)
       ),
       undefined,
       404,
@@ -334,8 +334,8 @@ export default function Screen(ctx: ComposeDslContext): ComposeNode {
       return buildTextResponse(
         "text/html",
         buildArcadeNoticeHtml(
-          "离线画廊正在换展",
-          "这个入口故意保留为宿主合成页，用来展示普通关卡与 respond(text) 可以同时共存。"
+          (russianPluginUi() ? "В офлайн-галерее меняют выставку" : "离线画廊正在换展"),
+          (russianPluginUi() ? "Эта страница создана приложением: обычные уровни и ответ respond(text) могут сосуществовать." : "这个入口故意保留为宿主合成页，用来展示普通关卡与 respond(text) 可以同时共存。")
         )
       );
     }
@@ -375,7 +375,7 @@ export default function Screen(ctx: ComposeDslContext): ComposeNode {
               padding: 24,
             },
             UI.Text({
-              text: resourceError || "正在装载本地小游戏资源...",
+              text: resourceError || (russianPluginUi() ? "Загрузка локальной игры…" : "正在装载本地小游戏资源..."),
               style: "titleMedium",
               color: "#202124",
             })
@@ -418,7 +418,7 @@ export default function Screen(ctx: ComposeDslContext): ComposeNode {
                     padding: { horizontal: 22, vertical: 14 },
                   },
                   UI.Text({
-                    text: "开始/暂停",
+                    text: (russianPluginUi() ? "Старт / пауза" : "开始/暂停"),
                     color: "#F7F7F7",
                     style: "labelLarge",
                   })
@@ -433,7 +433,7 @@ export default function Screen(ctx: ComposeDslContext): ComposeNode {
                     padding: { horizontal: 22, vertical: 14 },
                   },
                   UI.Text({
-                    text: "重置",
+                    text: (russianPluginUi() ? "Сбросить" : "重置"),
                     color: "#F7F7F7",
                     style: "labelLarge",
                   })
@@ -447,7 +447,7 @@ export default function Screen(ctx: ComposeDslContext): ComposeNode {
                     padding: { horizontal: 18, vertical: 14 },
                   },
                   UI.Text({
-                    text: `分数 ${overlayScore}`,
+                    text: (russianPluginUi() ? ("Очки: " + (overlayScore) + "") : `分数 ${overlayScore}`),
                     color: "#202124",
                     style: "labelLarge",
                   })
@@ -460,3 +460,5 @@ export default function Screen(ctx: ComposeDslContext): ComposeNode {
     ]
   );
 }
+
+function russianPluginUi(): boolean { const language = (globalThis as { getLang?: () => string }).getLang; return typeof language === "function" && /^ru(?:[-_]|$)/i.test(language()); }

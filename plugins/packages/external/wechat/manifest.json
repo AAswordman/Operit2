@@ -6,11 +6,11 @@
   "main": "dist/main.js",
   "display_name": {
     "zh": "微信 Bot",
-    "en": "WeChat Bot"
+    "en": "WeChat Bot", "ru": "Бот WeChat"
   },
   "description": {
     "zh": "扫码连接微信，支持消息与媒体收发、独立聊天记录、角色卡和 Waifu 自动回复。",
-    "en": "Connect WeChat with QR login, messaging, encrypted media, persistent conversations and character/Waifu replies."
+    "en": "Connect WeChat with QR login, messaging, encrypted media, persistent conversations and character/Waifu replies.", "ru": "Подключение к WeChat по QR-коду: сообщения, зашифрованные медиа, история чатов и ответы персонажей в обычном режиме или Waifu."
   },
   "enabled_by_default": false,
   "installation_scope": "device",

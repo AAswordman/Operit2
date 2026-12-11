@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -94,7 +95,7 @@ class _WorkspaceHomeContentState extends State<WorkspaceHomeContent> {
         (boundWorkspaceName != null && boundWorkspaceName.isNotEmpty);
     final title = boundWorkspaceName != null && boundWorkspaceName.isNotEmpty
         ? boundWorkspaceName
-        : '工作区总览';
+        : ruUiText('工作区总览');
     final outputDirectory = widget.fileDirectory?.trim();
     return ListView(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -127,13 +128,13 @@ class _WorkspaceHomeContentState extends State<WorkspaceHomeContent> {
           _WorkspaceFolderTile(
             key: const ValueKey('chat-output-directory'),
             folder: WorkspaceMountedFolder(
-              name: '对话产出',
+              name: ruUiText('对话产出'),
               path: outputDirectory,
               relativePath: '',
             ),
             onTap: () => widget.onOpenFolder(
               WorkspaceMountedFolder(
-                name: '对话产出',
+                name: ruUiText('对话产出'),
                 path: outputDirectory,
                 relativePath: '',
               ),
@@ -197,7 +198,7 @@ class _WorkspaceUnboundContent extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Text(
-            '工作区（可选）',
+            ruUiText('工作区（可选）'),
             style: theme.textTheme.titleSmall?.copyWith(
               fontWeight: OperitFontWeight.medium,
             ),
@@ -225,7 +226,7 @@ class _WorkspaceUnboundContent extends StatelessWidget {
                   ),
                 ),
                 icon: const Icon(Icons.add_rounded, size: 18),
-                label: const Text('创建工作区'),
+                label:  Text(ruUiText('创建工作区')),
               ),
               TextButton.icon(
                 onPressed: onChooseExistingWorkspace,
@@ -380,7 +381,7 @@ class _DeviceSurfaceWorkstationCard extends StatelessWidget {
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    '设备界面工件',
+                    ruUiText('设备界面工件'),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.bodyMedium?.copyWith(
@@ -391,14 +392,14 @@ class _DeviceSurfaceWorkstationCard extends StatelessWidget {
                 const SizedBox(width: 8),
                 IconButton(
                   onPressed: onOpen,
-                  tooltip: '打开本设备',
+                  tooltip: ruUiText('打开本设备'),
                   visualDensity: VisualDensity.compact,
                   color: colors.onSurfaceVariant,
                   icon: const Icon(Icons.add_rounded, size: 18),
                 ),
                 IconButton(
                   onPressed: onChoose,
-                  tooltip: '设备空间界面',
+                  tooltip: ruUiText('设备空间界面'),
                   visualDensity: VisualDensity.compact,
                   color: colors.onSurfaceVariant,
                   icon: const Icon(Icons.arrow_drop_down_rounded, size: 18),
@@ -410,7 +411,7 @@ class _DeviceSurfaceWorkstationCard extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 8),
                 child: Text(
-                  '暂无打开的设备界面',
+                  ruUiText('暂无打开的设备界面'),
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: colors.onSurfaceVariant.withValues(alpha: .65),
                     fontSize: 11.5,
@@ -472,7 +473,7 @@ class _DeviceSurfaceWorkstationCard extends StatelessWidget {
                               vertical: 3,
                             ),
                             child: Text(
-                              '切换',
+                              ruUiText('切换'),
                               style: TextStyle(
                                 color: colors.onSurfaceVariant,
                                 fontSize: 11,
@@ -546,7 +547,7 @@ class _TerminalWorkstationCard extends StatelessWidget {
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    '终端工件',
+                    ruUiText('终端工件'),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.bodyMedium?.copyWith(
@@ -557,14 +558,14 @@ class _TerminalWorkstationCard extends StatelessWidget {
                 const SizedBox(width: 8),
                 IconButton(
                   onPressed: onOpenTerminal,
-                  tooltip: '新建终端',
+                  tooltip: ruUiText('新建终端'),
                   visualDensity: VisualDensity.compact,
                   color: colorScheme.onSurfaceVariant,
                   icon: const Icon(Icons.add_rounded, size: 18),
                 ),
                 IconButton(
                   onPressed: onChooseTerminal,
-                  tooltip: '设备空间终端',
+                  tooltip: ruUiText('设备空间终端'),
                   visualDensity: VisualDensity.compact,
                   color: colorScheme.onSurfaceVariant,
                   icon: const Icon(Icons.arrow_drop_down_rounded, size: 18),
@@ -585,7 +586,7 @@ class _TerminalWorkstationCard extends StatelessWidget {
                   return Padding(
                     padding: const EdgeInsets.symmetric(vertical: 8),
                     child: Text(
-                      '暂无运行中的终端会话',
+                      ruUiText('暂无运行中的终端会话'),
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: colorScheme.onSurfaceVariant.withValues(
                           alpha: 0.65,
@@ -686,8 +687,8 @@ class _TerminalWorkstationCard extends StatelessWidget {
                             visualDensity: VisualDensity.compact,
                             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                           ),
-                          child: const Text(
-                            '管理全部',
+                          child:  Text(
+                            ruUiText('管理全部'),
                             style: TextStyle(fontSize: 11.5),
                           ),
                         ),
@@ -745,7 +746,7 @@ class _BrowserWorkstationCard extends StatelessWidget {
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    '浏览器工件',
+                    ruUiText('浏览器工件'),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.bodyMedium?.copyWith(
@@ -756,14 +757,14 @@ class _BrowserWorkstationCard extends StatelessWidget {
                 const SizedBox(width: 8),
                 IconButton(
                   onPressed: onOpenBrowser,
-                  tooltip: '新建浏览器页面',
+                  tooltip: ruUiText('新建浏览器页面'),
                   visualDensity: VisualDensity.compact,
                   color: colorScheme.onSurfaceVariant,
                   icon: const Icon(Icons.add_rounded, size: 18),
                 ),
                 IconButton(
                   onPressed: onOpenBrowserSessions,
-                  tooltip: '设备空间浏览器',
+                  tooltip: ruUiText('设备空间浏览器'),
                   visualDensity: VisualDensity.compact,
                   color: colorScheme.onSurfaceVariant,
                   icon: const Icon(Icons.arrow_drop_down_rounded, size: 18),
@@ -783,7 +784,7 @@ class _BrowserWorkstationCard extends StatelessWidget {
                   return Padding(
                     padding: const EdgeInsets.symmetric(vertical: 8),
                     child: Text(
-                      '暂无打开的浏览器页面',
+                      ruUiText('暂无打开的浏览器页面'),
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: colorScheme.onSurfaceVariant.withValues(
                           alpha: 0.65,
@@ -884,8 +885,8 @@ class _BrowserWorkstationCard extends StatelessWidget {
                             visualDensity: VisualDensity.compact,
                             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                           ),
-                          child: const Text(
-                            '管理全部',
+                          child:  Text(
+                            ruUiText('管理全部'),
                             style: TextStyle(fontSize: 11.5),
                           ),
                         ),
@@ -941,7 +942,7 @@ class _WorkspaceFoldersCard extends StatelessWidget {
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    '文件夹',
+                    ruUiText('文件夹'),
                     style: theme.textTheme.bodyMedium?.copyWith(
                       fontWeight: OperitFontWeight.medium,
                     ),
@@ -986,7 +987,7 @@ class _WorkspaceFoldersCard extends StatelessWidget {
             ),
             const SizedBox(height: 6),
             if (workspaceUsage.mountedFoldersLoading)
-              const Text('正在加载文件夹…')
+               Text(ruUiText('正在加载文件夹…'))
             else if (workspaceUsage.mountedFoldersError != null)
               Text(
                 workspaceUsage.mountedFoldersError!,
@@ -996,7 +997,7 @@ class _WorkspaceFoldersCard extends StatelessWidget {
               )
             else if (workspaceUsage.mountedFolders.isEmpty)
               Text(
-                '暂无挂载的文件夹',
+                ruUiText('暂无挂载的文件夹'),
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: colorScheme.onSurfaceVariant,
                 ),
@@ -1233,7 +1234,7 @@ class _WorkspaceMenuAnchorState extends State<_WorkspaceMenuAnchor> {
               borderRadius: BorderRadius.circular(6),
             ),
           ),
-          child: const Text('解除绑定'),
+          child:  Text(ruUiText('解除绑定')),
         ),
       ],
     );
@@ -1340,14 +1341,14 @@ class _WorkspaceContributionStateNotice extends StatelessWidget {
       case WorkspaceContributionsLoading():
         status = _WorkspaceInlineState(
           icon: Icons.sync,
-          text: '正在读取工作区贡献项',
+          text: ruUiText('正在读取工作区贡献项'),
           progress: true,
           color: colors.onSurfaceVariant,
         );
       case WorkspaceContributionsFailed(:final error):
         status = _WorkspaceInlineState(
           icon: Icons.error_outline,
-          text: '工作区贡献项加载失败：$error',
+          text: (isRussianUi ? 'Не удалось загрузить элементы проекта: $error' : '工作区贡献项加载失败：$error'),
           color: colors.error,
         );
     }
@@ -1391,7 +1392,7 @@ class _WorkspaceContributionAvatarState
       }
       ScaffoldMessenger.of(
         context,
-      ).showSnackBar(SnackBar(content: Text('贡献项预览失败：$error')));
+      ).showSnackBar(SnackBar(content: Text((isRussianUi ? 'Ошибка предпросмотра: $error' : '贡献项预览失败：$error'))));
     } finally {
       if (mounted) {
         setState(() => _presenting = false);
@@ -1404,7 +1405,7 @@ class _WorkspaceContributionAvatarState
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final usage = widget.usage;
-    final label = '${usage.title} · ${usage.conversationCount} 个对话';
+    final label = (isRussianUi ? '${usage.title} · Чатов: ${usage.conversationCount}' : '${usage.title} · ${usage.conversationCount} 个对话');
     return Tooltip(
       message: label,
       waitDuration: const Duration(milliseconds: 450),

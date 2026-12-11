@@ -49,7 +49,31 @@ const en: Messages = {
   onceHint: "Allowing once clears only the current call; a persistent grant remembers this tool for every chat in this run and is cleared after a restart.",
 };
 
-const messages: Record<string, Messages> = { zh, en };
+const ru: Messages = {
+  title: "Запрос разрешения",
+  subtitle: "ИИ запрашивает разрешение на действие",
+  pending: "В очереди на подтверждение: {n}. Запросы показываются по одному.",
+  action: "Запрошенное действие",
+  tool: "Инструмент",
+  parameters: "Параметры",
+  deny: "Отклонить",
+  allow: "Разрешить",
+  allowing: "Обработка…",
+  allowSession: "Разрешать до конца запуска",
+  sessionHint: "Разрешение действует только до перезапуска приложения.",
+  settingsTitle: "Окно разрешений",
+  settingsDescription: "Показывать запросы инструментов во всплывающем окне. Карточка в чате остаётся доступной; ответ в одном месте сразу обновит другое.",
+  statusChecking: "Проверка состояния всплывающего окна…",
+  unsupported: "Эта платформа не поддерживает плавающие окна.",
+  permissionMissing: "Разрешение на показ поверх окон не выдано. После выдачи вернитесь в приложение: ожидающие запросы появятся автоматически.",
+  readySystem: "Готово: запросы разрешения будут показаны поверх других приложений.",
+  readyApplication: "Готово: запросы разрешения будут показаны в Operit.",
+  grant: "Разрешить показ поверх других приложений",
+  refresh: "Обновить состояние",
+  onceHint: "Однократное разрешение действует для одного вызова. Разрешение до конца запуска применяется к этому инструменту во всех чатах и сбрасывается при перезапуске.",
+};
+
+const messages: Record<string, Messages> = { zh, en, ru };
 
 /** Resolves a host locale tag to its dictionary, falling back to English. */
 export function lang(locale: string): Messages {

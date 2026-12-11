@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -324,7 +325,7 @@ class _MarketCreatorScreenState extends State<MarketCreatorScreen> {
     try {
       await _market.withdrawEntry(entryId: entry.id);
       if (!mounted) return;
-      _showMessage('已移除「${entry.title}」');
+      _showMessage((isRussianUi ? 'Удалено: «${entry.title}»' : '已移除「${entry.title}」'));
       await _loadMine();
     } catch (error, stackTrace) {
       debugPrint('Failed to withdraw entry: $error\n$stackTrace');
@@ -360,11 +361,11 @@ class _MarketCreatorScreenState extends State<MarketCreatorScreen> {
         : null;
     return <CreatorStat>[
       CreatorStat(
-        label: '已发布',
+        label: ruUiText('已发布'),
         value: entryCount((access) => access.publiclyListed),
       ),
       CreatorStat(
-        label: '审核中',
+        label: ruUiText('审核中'),
         value: entryCount(
           (access) =>
               access.state == CreatorReviewState.pending ||
@@ -372,12 +373,12 @@ class _MarketCreatorScreenState extends State<MarketCreatorScreen> {
         ),
       ),
       CreatorStat(
-        label: '需修改',
+        label: ruUiText('需修改'),
         value: entryCount((access) => access.canSubmitRevision),
         attention: true,
       ),
       CreatorStat(
-        label: '通知',
+        label: ruUiText('通知'),
         value: _noticesLoaded ? _notifications.length : null,
       ),
     ];
@@ -389,7 +390,7 @@ class _MarketCreatorScreenState extends State<MarketCreatorScreen> {
     return ExtensionTopBar(
       actions: (context) => <Widget>[
         IconButton(
-          tooltip: '刷新',
+          tooltip: ruUiText('刷新'),
           onPressed: busy ? null : _reload,
           icon: const Icon(Icons.refresh_rounded),
         ),
@@ -436,15 +437,15 @@ class _MarketCreatorScreenState extends State<MarketCreatorScreen> {
         const SizedBox(height: 12),
         StoreNoticeCard(
           icon: Icons.lock_outline_rounded,
-          title: 'GitHub 登录已失效',
-          message: '市场没有接受保存的登录凭据，可能已过期或被撤销。重新登录后即可继续。',
+          title: ruUiText('GitHub 登录已失效'),
+          message: ruUiText('市场没有接受保存的登录凭据，可能已过期或被撤销。重新登录后即可继续。'),
           action: FilledButton.tonal(
             onPressed: _login,
             style: FilledButton.styleFrom(
               visualDensity: VisualDensity.compact,
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             ),
-            child: const Text('重新登录'),
+            child:  Text(ruUiText('重新登录')),
           ),
         ),
       ],
@@ -454,7 +455,7 @@ class _MarketCreatorScreenState extends State<MarketCreatorScreen> {
         Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            const StoreSectionHeader(title: '发布到市场', subtitle: '提交后经过审核才会公开。'),
+             StoreSectionHeader(title: ruUiText('发布到市场'), subtitle: ruUiText('提交后经过审核才会公开。')),
             _PublishOptions(
               locked: !loggedIn,
               onArtifact: () => _openPublisher(
@@ -497,11 +498,11 @@ class _MarketCreatorScreenState extends State<MarketCreatorScreen> {
       return StoreNoticeCard(
         icon: Icons.error_outline_rounded,
         tone: StoreNoticeTone.error,
-        title: '读取 GitHub 登录状态失败',
+        title: ruUiText('读取 GitHub 登录状态失败'),
         message: '$error',
         action: TextButton(
           onPressed: _account.refresh,
-          child: const Text('重试'),
+          child:  Text(ruUiText('重试')),
         ),
       );
     }
@@ -556,18 +557,18 @@ class _MarketCreatorScreenState extends State<MarketCreatorScreen> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         StoreSectionHeader(
-          title: '我发布的',
+          title: ruUiText('我发布的'),
           count: _entriesLoaded ? _entries.length : null,
         ),
         if (error != null) ...<Widget>[
           StoreNoticeCard(
             icon: Icons.cloud_off_rounded,
             tone: StoreNoticeTone.error,
-            title: '发布记录加载失败',
+            title: ruUiText('发布记录加载失败'),
             message: '$error',
             action: TextButton(
               onPressed: _mineLoading ? null : _loadMine,
-              child: const Text('重试'),
+              child:  Text(ruUiText('重试')),
             ),
           ),
           const SizedBox(height: 12),
@@ -583,10 +584,10 @@ class _MarketCreatorScreenState extends State<MarketCreatorScreen> {
             ),
           )
         else if (_entriesLoaded && _entries.isEmpty)
-          const _EmptyCard(
+           _EmptyCard(
             icon: Icons.inventory_2_outlined,
-            title: '还没有发布过扩展',
-            message: '从上面的入口发布第一个扩展，审核进度会显示在这里。',
+            title: ruUiText('还没有发布过扩展'),
+            message: ruUiText('从上面的入口发布第一个扩展，审核进度会显示在这里。'),
           )
         else if (_entries.isNotEmpty) ...<Widget>[
           if (kinds.length > 1)
@@ -597,7 +598,7 @@ class _MarketCreatorScreenState extends State<MarketCreatorScreen> {
                 child: Row(
                   children: <Widget>[
                     StoreFilterChip(
-                      label: '全部',
+                      label: ruUiText('全部'),
                       icon: Icons.apps_rounded,
                       count: _entries.length,
                       selected: filter == null,
@@ -623,11 +624,11 @@ class _MarketCreatorScreenState extends State<MarketCreatorScreen> {
               ),
             ),
           if (owned.isNotEmpty) ...<Widget>[
-            if (shared.isNotEmpty) const _GroupCaption(text: '我拥有的'),
+            if (shared.isNotEmpty)  _GroupCaption(text: ruUiText('我拥有的')),
             for (final entry in owned) card(entry),
           ],
           if (shared.isNotEmpty) ...<Widget>[
-            const _GroupCaption(text: '我参与提交的'),
+             _GroupCaption(text: ruUiText('我参与提交的')),
             for (final entry in shared) card(entry),
           ],
         ],
@@ -644,18 +645,18 @@ class _MarketCreatorScreenState extends State<MarketCreatorScreen> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         StoreSectionHeader(
-          title: '通知',
+          title: ruUiText('通知'),
           count: _noticesLoaded ? _notifications.length : null,
         ),
         if (error != null) ...<Widget>[
           StoreNoticeCard(
             icon: Icons.cloud_off_rounded,
             tone: StoreNoticeTone.error,
-            title: '通知加载失败',
+            title: ruUiText('通知加载失败'),
             message: '$error',
             action: TextButton(
               onPressed: _mineLoading ? null : _loadMine,
-              child: const Text('重试'),
+              child:  Text(ruUiText('重试')),
             ),
           ),
           const SizedBox(height: 12),
@@ -663,10 +664,10 @@ class _MarketCreatorScreenState extends State<MarketCreatorScreen> {
         if (!_noticesLoaded && error == null)
           const StoreShimmer(child: StoreSkeletonBox(height: 72, radius: 12))
         else if (_noticesLoaded && _notifications.isEmpty)
-          const _EmptyCard(
+           _EmptyCard(
             icon: Icons.notifications_none_rounded,
-            title: '暂无通知',
-            message: '评论、回复和审核结果会显示在这里。',
+            title: ruUiText('暂无通知'),
+            message: ruUiText('评论、回复和审核结果会显示在这里。'),
           )
         else if (_notifications.isNotEmpty) ...<Widget>[
           StoreGroupedList(
@@ -694,7 +695,7 @@ class _MarketCreatorScreenState extends State<MarketCreatorScreen> {
                     size: 18,
                   ),
                   label: Text(
-                    _showAllNotices ? '收起' : '查看全部 ${_notifications.length} 条',
+                    _showAllNotices ? ruUiText('收起') : (isRussianUi ? 'Показать все (${_notifications.length})' : '查看全部 ${_notifications.length} 条'),
                   ),
                 ),
               ),
@@ -724,17 +725,17 @@ class _PublishOptions extends StatelessWidget {
 
   /// Explains the lock on hover and long press while nobody is signed in.
   Widget _lockedHint({required Widget child}) =>
-      locked ? Tooltip(message: '登录 GitHub 后可发布', child: child) : child;
+      locked ? Tooltip(message: ruUiText('登录 GitHub 后可发布'), child: child) : child;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final options = <(StoreKind, String, String, VoidCallback)>[
-      (StoreKind.toolpkg, '发布插件或脚本包', '上传打包好的 ToolPkg、脚本或运行时资源', onArtifact),
-      (StoreKind.skill, '发布技能', '提交 GitHub 仓库形式的技能', onSkill),
-      (StoreKind.mcp, '发布 MCP', '提交 GitHub 仓库形式的 MCP 服务', onMcp),
-      (StoreKind.a2a, '发布 A2A', '提交 Agent 接入配置和能力说明', onA2a),
+      (StoreKind.toolpkg, ruUiText('发布插件或脚本包'), ruUiText('上传打包好的 ToolPkg、脚本或运行时资源'), onArtifact),
+      (StoreKind.skill, ruUiText('发布技能'), ruUiText('提交 GitHub 仓库形式的技能'), onSkill),
+      (StoreKind.mcp, ruUiText('发布 MCP'), ruUiText('提交 GitHub 仓库形式的 MCP 服务'), onMcp),
+      (StoreKind.a2a, ruUiText('发布 A2A'), ruUiText('提交 Agent 接入配置和能力说明'), onA2a),
     ];
     // The glyph, the title line and the arrow share one center line, so the
     // doors line up whatever the length of their descriptions.
@@ -1007,32 +1008,32 @@ class _NoticeRow extends StatelessWidget {
 ) => switch (kind) {
   'comment_new' => (
     icon: Icons.comment_outlined,
-    label: '新评论',
+    label: ruUiText('新评论'),
     color: colorScheme.primary,
   ),
   'comment_reply' => (
     icon: Icons.reply_rounded,
-    label: '回复了你的评论',
+    label: ruUiText('回复了你的评论'),
     color: colorScheme.primary,
   ),
   'review_approved' => (
     icon: Icons.check_circle_outline_rounded,
-    label: '已通过审核',
+    label: ruUiText('已通过审核'),
     color: colorScheme.primary,
   ),
   'review_rejected' => (
     icon: Icons.cancel_outlined,
-    label: '未通过审核',
+    label: ruUiText('未通过审核'),
     color: colorScheme.error,
   ),
   'review_changes' => (
     icon: Icons.rate_review_outlined,
-    label: '需要修改',
+    label: ruUiText('需要修改'),
     color: colorScheme.tertiary,
   ),
   'entry_curated' => (
     icon: Icons.star_outline_rounded,
-    label: '入选精选',
+    label: ruUiText('入选精选'),
     color: colorScheme.tertiary,
   ),
   _ => (
@@ -1049,10 +1050,10 @@ String _relativeTime(String isoDate) {
     return formatMarketDate(isoDate);
   }
   final seconds = DateTime.now().toUtc().difference(time.toUtc()).inSeconds;
-  if (seconds < 60) return '刚刚';
-  if (seconds < 3600) return '${seconds ~/ 60} 分钟前';
-  if (seconds < 86400) return '${seconds ~/ 3600} 小时前';
-  if (seconds < 2592000) return '${seconds ~/ 86400} 天前';
-  if (seconds < 31104000) return '${seconds ~/ 2592000} 个月前';
-  return '${seconds ~/ 31104000} 年前';
+  if (seconds < 60) return ruUiText('刚刚');
+  if (seconds < 3600) return (isRussianUi ? '${seconds ~/ 60} мин. назад' : '${seconds ~/ 60} 分钟前');
+  if (seconds < 86400) return (isRussianUi ? '${seconds ~/ 3600} ч назад' : '${seconds ~/ 3600} 小时前');
+  if (seconds < 2592000) return (isRussianUi ? '${seconds ~/ 86400} дн. назад' : '${seconds ~/ 86400} 天前');
+  if (seconds < 31104000) return (isRussianUi ? '${seconds ~/ 2592000} мес. назад' : '${seconds ~/ 2592000} 个月前');
+  return (isRussianUi ? '${seconds ~/ 31104000} г. назад' : '${seconds ~/ 31104000} 年前');
 }

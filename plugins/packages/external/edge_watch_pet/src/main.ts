@@ -5,7 +5,7 @@ import { WatchService, type Task } from "./service";
 const ROUTE = "toolpkg:com.operit.edge_watch_pet:ui:studio";
 const ORIGIN = "https://watch-pet.operit.local/";
 const TARGET_KEY = "watch_studio_target";
-const TITLE = { zh: "手表桌宠", en: "Watch Pet" };
+const TITLE = { zh: "手表桌宠", en: "Watch Pet", ru: "Питомец на часах" };
 const CHANNEL = "watch-pet-selection";
 const MOODS = ["working", "thinking", "approval", "completed", "idle", "error"] as const;
 let service: WatchService | null = null;

@@ -1,4 +1,5 @@
 // ignore_for_file: file_names
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:async';
 
 import 'package:floating_windows/floating_windows.dart';
@@ -139,8 +140,8 @@ class FloatingWindowFrameState extends State<FloatingWindowFrame> {
           IconButton(
             key: const ValueKey('window-toggle-fullscreen'),
             tooltip: _fullscreen
-                ? (zh ? '还原小窗' : 'Restore window')
-                : (zh ? '全屏' : 'Full screen'),
+                ? ((isRussianUi ? 'Вернуть малое окно' : zh ? '还原小窗' : 'Restore window'))
+                : ((isRussianUi ? 'Во весь экран' : zh ? '全屏' : 'Full screen')),
             onPressed: _busy ? null : () => unawaited(_toggleFullscreen()),
             icon: Icon(_fullscreen ? Icons.fullscreen_exit : Icons.fullscreen),
           ),
@@ -176,7 +177,7 @@ class FloatingWindowFrameState extends State<FloatingWindowFrame> {
                 behavior: HitTestBehavior.opaque,
                 onPanUpdate: (_) {},
                 child: Tooltip(
-                  message: zh ? '拖动调整大小' : 'Drag to resize',
+                  message: (isRussianUi ? 'Потяните, чтобы изменить размер' : zh ? '拖动调整大小' : 'Drag to resize'),
                   child: const SizedBox(
                     width: 36,
                     height: 36,

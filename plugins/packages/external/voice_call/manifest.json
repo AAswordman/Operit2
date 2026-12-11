@@ -4,10 +4,10 @@
   "version": "0.1.14",
   "api_version": "2.0.0",
   "main": "dist/main.js",
-  "display_name": { "zh": "语音通话", "en": "Voice Call" },
+  "display_name": { "zh": "语音通话", "en": "Voice Call", "ru": "Голосовой звонок"},
   "description": {
     "zh": "与 AI 语音通话，可开启摄像头共享画面。",
-    "en": "Talk to AI and optionally share camera frames."
+    "en": "Talk to AI and optionally share camera frames.", "ru": "Разговаривайте с ИИ и при желании показывайте ему изображение с камеры."
   },
   "enabled_by_default": false,
   "subpackages": [],

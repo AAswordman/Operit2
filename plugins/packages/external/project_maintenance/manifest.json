@@ -6,11 +6,11 @@
   "main": "dist/main.js",
   "display_name": {
     "zh": "维护中控",
-    "en": "Maintenance Control"
+    "en": "Maintenance Control", "ru": "Обслуживание проекта"
   },
   "description": {
     "zh": "React 维护中控：复用软件工作区，汇总渠道反馈、工单与后台执行记录。",
-    "en": "Experimental feedback, background diagnosis, implementation and review."
+    "en": "Experimental feedback, background diagnosis, implementation and review.", "ru": "Экспериментальные инструменты для обратной связи, фоновой диагностики, внесения и проверки изменений."
   },
   "enabled_by_default": false,
   "installation_scope": "space",

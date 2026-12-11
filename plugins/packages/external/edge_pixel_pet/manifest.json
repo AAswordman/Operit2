@@ -3,8 +3,8 @@
   "toolpkg_id": "com.operit.edge_pixel_pet",
   "version": "0.1.0",
   "main": "dist/main.js",
-  "display_name": "像素桌宠设备配置器",
-  "description": "为设备上传素材并写入显示配置；设备运行不依赖此 ToolPkg。",
+  "display_name": {"zh": "像素桌宠设备配置器", "ru": "Настройка пиксельного питомца"},
+  "description": {"zh": "为设备上传素材并写入显示配置；设备运行不依赖此 ToolPkg。", "ru": "Загружает изображения на устройство и настраивает их показ. После настройки устройство работает без этого плагина."},
   "enabled_by_default": false,
   "subpackages": [
     {

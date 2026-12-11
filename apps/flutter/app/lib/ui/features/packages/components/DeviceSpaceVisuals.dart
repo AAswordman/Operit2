@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
@@ -75,7 +76,7 @@ String _deviceTooltip(
       ? device.platform
       : device.deviceName;
   if (device.deviceId == currentDeviceId) {
-    return '$name · 本机';
+    return (isRussianUi ? '$name · Здесь' : '$name · 本机');
   }
-  return '$name · ${device.online ? '在线' : '离线'}';
+  return (isRussianUi ? '$name · ${device.online ? 'в сети' : 'не в сети'}' : '$name · ${device.online ? '在线' : '离线'}');
 }

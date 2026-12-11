@@ -6,11 +6,11 @@
   "main": "dist/main.js",
   "display_name": {
     "zh": "目标模式",
-    "en": "Goal Mode"
+    "en": "Goal Mode", "ru": "Режим цели"
   },
   "description": {
     "zh": "给对话定一个目标，AI 会持续推进直到真正完成，状态显示在输入框上方。",
-    "en": "Give a chat a goal; the AI keeps at it until it is truly done, with status above the input."
+    "en": "Give a chat a goal; the AI keeps at it until it is truly done, with status above the input.", "ru": "Задайте цель чата: ИИ будет работать до её выполнения. Ход задачи виден над полем ввода."
   },
   "logo": "package_logo",
   "enabled_by_default": true,

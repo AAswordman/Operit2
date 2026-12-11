@@ -345,6 +345,7 @@ class _LanguageScriptGlyph extends StatelessWidget {
       AppLanguage.chinese => '中文',
       AppLanguage.english => 'En',
       AppLanguage.french => 'Fr',
+      AppLanguage.russian => 'Ру',
     };
 
     return AnimatedContainer(

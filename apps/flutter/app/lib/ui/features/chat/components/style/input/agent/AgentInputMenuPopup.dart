@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -631,11 +632,11 @@ class _AgentInputMenuPopupState extends State<AgentInputMenuPopup> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
-                    Text('菜单加载失败：${snapshot.error}'),
+                    Text((isRussianUi ? 'Не удалось загрузить меню: ${snapshot.error}' : '菜单加载失败：${snapshot.error}')),
                     const SizedBox(height: 4),
                     TextButton(
                       onPressed: _reloadSettings,
-                      child: const Text('重试'),
+                      child:  Text(ruUiText('重试')),
                     ),
                   ],
                 ),
@@ -972,14 +973,14 @@ class _SegmentedTabBar extends StatelessWidget {
         if (index == 0) {
           return _SegmentedTabLabel(
             svg: _kSvgSliders,
-            label: '控制',
+            label: ruUiText('控制'),
             color: color,
             textTheme: textTheme,
           );
         }
         return _SegmentedTabLabel(
           svg: _kSvgBlocks,
-          label: '插件',
+          label: ruUiText('插件'),
           color: color,
           textTheme: textTheme,
           trailing: _pluginBadge(
@@ -1108,7 +1109,7 @@ class _ControlsTabPane extends StatelessWidget {
                   ),
                   const SizedBox(width: 5),
                   Text(
-                    '工具',
+                    ruUiText('工具'),
                     style: textTheme.labelSmall?.copyWith(
                       fontSize: 11,
                       color: colorScheme.onSurfaceVariant,
@@ -1135,7 +1136,7 @@ class _ControlsTabPane extends StatelessWidget {
                         key: ValueKey<_ToolPermissionMode>(permissionMode),
                         alignment: Alignment.centerRight,
                         child: Text(
-                          permissionMode.hint,
+                          ruUiText(permissionMode.hint),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: textTheme.labelSmall?.copyWith(
@@ -1165,7 +1166,7 @@ class _ControlsTabPane extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.fromLTRB(10, 6, 10, 1),
           child: Text(
-            '行为',
+            ruUiText('行为'),
             style: textTheme.labelSmall?.copyWith(
               fontSize: 11,
               color: colorScheme.onSurfaceVariant,
@@ -1218,7 +1219,7 @@ class _ControlsTabPane extends StatelessWidget {
                         mainAxisSize: MainAxisSize.min,
                         children: <Widget>[
                           Text(
-                            '流式输出',
+                            ruUiText('流式输出'),
                             style: textTheme.bodySmall?.copyWith(
                               fontSize: 11.5,
                               color: colorScheme.onSurface,
@@ -1232,7 +1233,7 @@ class _ControlsTabPane extends StatelessWidget {
                               key: ValueKey<bool>(isStreaming),
                               alignment: Alignment.centerLeft,
                               child: Text(
-                                isStreaming ? '逐字实时输出响应' : '生成完成后整段显示',
+                                isStreaming ? ruUiText('逐字实时输出响应') : ruUiText('生成完成后整段显示'),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: textTheme.labelSmall?.copyWith(
@@ -1382,7 +1383,7 @@ class _PluginsTabPane extends StatelessWidget {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    '暂无可用插件开关',
+                    ruUiText('暂无可用插件开关'),
                     style: textTheme.bodySmall?.copyWith(
                       fontSize: 11.5,
                       color: colorScheme.onSurfaceVariant,
@@ -1391,7 +1392,7 @@ class _PluginsTabPane extends StatelessWidget {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    '启用快捷插件或绑定角色卡后将显示在此处',
+                    ruUiText('启用快捷插件或绑定角色卡后将显示在此处'),
                     textAlign: TextAlign.center,
                     style: textTheme.labelSmall?.copyWith(
                       fontSize: 10,
@@ -1455,7 +1456,9 @@ class _PluginToggleRow extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final enabled = toggle.isEnabled;
-    final description = toggle.description?.trim() ?? '';
+    final legacyBuiltin = toggle.id == 'goal_mode_input_slot' || toggle.id == 'plan_mode';
+    final rawDescription = toggle.description?.trim() ?? '';
+    final description = legacyBuiltin ? ruUiText(rawDescription) : rawDescription;
     final iconColor = !enabled
         ? colorScheme.onSurfaceVariant.withValues(alpha: 0.45)
         : checked
@@ -1500,7 +1503,7 @@ class _PluginToggleRow extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
                     Text(
-                      toggle.title ?? toggle.id,
+                      legacyBuiltin ? ruUiText(toggle.title ?? toggle.id) : (toggle.title ?? toggle.id),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: textTheme.bodySmall?.copyWith(
@@ -1808,7 +1811,7 @@ class _ChatSessionSummarySectionState
       ToolPkgCatalogChangeBus.notifyCatalogChanged();
     } catch (error) {
       if (ownsCurrentContext() && messenger.mounted) {
-        messenger.showSnackBar(SnackBar(content: Text('插件操作失败：$error')));
+        messenger.showSnackBar(SnackBar(content: Text((isRussianUi ? 'Не удалось выполнить действие плагина: $error' : '插件操作失败：$error'))));
       }
     } finally {
       ChatSelectionTransition.requests.removeListener(onSelectionTransition);
@@ -1994,14 +1997,14 @@ class _ChatSessionSummarySectionState
     required ContextBudgetSnapshot? budget,
   }) {
     if (budget == null) {
-      return '加载中...';
+      return ruUiText('加载中...');
     }
     final primary =
         '${_formatTokenCount(currentWindowSize)} / ${_formatTokenCount(budget.effectiveLimit)}';
     if (!budget.hasCompressionSupplement) {
       return primary;
     }
-    return '$primary (最大 ${_formatTokenCount(budget.rawMaxTokens)})';
+    return (isRussianUi ? '$primary (макс. ${_formatTokenCount(budget.rawMaxTokens)})' : '$primary (最大 ${_formatTokenCount(budget.rawMaxTokens)})');
   }
 
   /// Formats token counts with compact thousands separators.
@@ -2221,7 +2224,7 @@ class _PermissionModeSelectorState extends State<_PermissionModeSelector>
             ),
             const SizedBox(width: 3.5),
             Text(
-              mode.label,
+              ruUiText(mode.label),
               style: textTheme.bodySmall!.copyWith(
                 fontSize: 11.5,
                 color: color,

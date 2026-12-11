@@ -30,7 +30,7 @@ export function registerToolPkg(): boolean {
   ToolPkg.registerChatMessageHook({ id: "maintenance_app_feedback", function: onFeedbackMessage });
   ToolPkg.registerPromptFinalizeHook({ id: "maintenance_conversation", function: maintenanceConversation });
   ToolPkg.registerApi({ name: "maintenance.request", function: maintenanceRequest });
-  ToolPkg.registerUiRoute({ id: "dashboard", route: ROUTE, runtime: "compose_dsl", screen, keepAlive: true, title: { zh: "维护中控", en: "Maintenance control" } });
-  ToolPkg.registerNavigationEntry({ id: "maintenance_sidebar", route: ROUTE, surface: "main_sidebar_plugins", title: { zh: "维护中控", en: "Maintenance control" }, icon: "Build", order: 145 });
+  ToolPkg.registerUiRoute({ id: "dashboard", route: ROUTE, runtime: "compose_dsl", screen, keepAlive: true, title: { zh: "维护中控", en: "Maintenance control", ru: "Обслуживание проекта" } });
+  ToolPkg.registerNavigationEntry({ id: "maintenance_sidebar", route: ROUTE, surface: "main_sidebar_plugins", title: { zh: "维护中控", en: "Maintenance control", ru: "Обслуживание проекта" }, icon: "Build", order: 145 });
   return true;
 }

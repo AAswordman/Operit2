@@ -33,7 +33,23 @@ const en: Messages = {
   siteOpened: "{0} opened",
 };
 
-const messages: Record<string, Messages> = { zh, en };
+const ru: Messages = {
+  signInRequired: "Требуется вход",
+  directLink: "Прямой доступ",
+  domesticSites: "Китайские сайты",
+  globalSites: "Международные сайты",
+  preparingSite: "Подготовка к открытию сайта",
+  noSiteSelected: "Сайт не выбран",
+  noSiteSelectedHint: "Вернитесь в каталог сайтов и выберите нужный сайт.",
+  backToList: "К списку",
+  openingSite: "Открываем {0}",
+  connectingSite: "Подключаемся к {0}",
+  sitePageLoading: "Загружается страница {0}",
+  establishingSite: "Устанавливаем соединение с {0}",
+  siteOpened: "Сайт {0} открыт",
+};
+
+const messages: Record<string, Messages> = { zh, en, ru };
 
 /** Resolves a host locale tag to its dictionary, falling back to English. */
 export function lang(locale: string): Messages {

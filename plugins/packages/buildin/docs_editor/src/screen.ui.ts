@@ -37,21 +37,21 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
     let unregister: (() => void) | undefined;
     async function readWorkingCopy(): Promise<string> {
       const file = await Tools.Files.readBinary(path);
-      if (!active) throw new Error(locale.startsWith("zh") ? "文档已关闭，请重新打开。" : "The document was closed. Reopen it.");
+      if (!active) throw new Error((russianPluginUi() ? "Документ закрыт. Откройте его снова." : locale.startsWith("zh") ? "文档已关闭，请重新打开。" : "The document was closed. Reopen it."));
       if (!file || typeof file.contentBase64 !== "string") {
         const failure = file as unknown as { error?: string; details?: string; message?: string } | string | null;
         const details = typeof failure === "string" ? failure : failure?.error || failure?.details || failure?.message;
-        throw new Error(locale.startsWith("zh")
+        throw new Error((russianPluginUi() ? ("Не удалось прочитать документ «" + (input!.name) + "»: " + (details || "Содержимое файла не получено. Проверьте, существует ли файл и доступно ли чтение.") + "") : locale.startsWith("zh")
           ? `无法读取文档 ${input!.name}：${details || "未返回文件内容，请检查文件是否存在及读取权限。"}`
-          : `Could not read ${input!.name}: ${details || "No file content returned. Check that the file exists and is readable."}`);
+          : `Could not read ${input!.name}: ${details || "No file content returned. Check that the file exists and is readable."}`));
       }
       if (file.size > maxBytes || file.contentBase64.length > maxBase64) {
         const size = (file.size / 1024 / 1024).toFixed(1);
-        throw new Error(locale.startsWith("zh")
+        throw new Error((russianPluginUi() ? ("Размер документа " + (size) + " МиБ превышает лимит 128 МиБ.") : locale.startsWith("zh")
           ? `文档大小为 ${size} MiB，超过 128 MiB 限制。`
-          : `The document is ${size} MiB; the limit is 128 MiB.`);
+          : `The document is ${size} MiB; the limit is 128 MiB.`));
       }
-      if (!file.contentBase64.length) throw new Error(locale.startsWith("zh") ? "文档为空，请先写入文件内容再打开。" : "The document is empty. Write the file before opening it.");
+      if (!file.contentBase64.length) throw new Error((russianPluginUi() ? "Документ пуст. Запишите в него данные и откройте снова." : locale.startsWith("zh") ? "文档为空，请先写入文件内容再打开。" : "The document is empty. Write the file before opening it."));
       return file.contentBase64;
     }
     lifecycle.current.stop = () => {
@@ -169,5 +169,7 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
       if (asset) return { action: "respond", response: { ...asset, statusCode: 200, reasonPhrase: "OK" } };
       return { action: /^(blob:|data:)/.test(request.url) ? "allow" : "block" };
     },
-  }) : ctx.UI.Text({ text: error || (locale.startsWith("zh") ? "正在打开文档…" : "Opening document…") }));
+  }) : ctx.UI.Text({ text: error || ((russianPluginUi() ? "Открытие документа…" : locale.startsWith("zh") ? "正在打开文档…" : "Opening document…")) }));
 }
+
+function russianPluginUi(): boolean { const language = (globalThis as { getLang?: () => string }).getLang; return typeof language === "function" && /^ru(?:[-_]|$)/i.test(language()); }

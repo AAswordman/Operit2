@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:async';
 import 'dart:convert' as convert;
 
@@ -132,7 +133,7 @@ class _WorkspaceTerminalContentState extends State<WorkspaceTerminalContent> {
                   ),
                   const SizedBox(height: 12),
                   Text(
-                    '终端启动失败',
+                    ruUiText('终端启动失败'),
                     style: theme.textTheme.titleMedium?.copyWith(
                       fontWeight: OperitFontWeight.bold,
                     ),
@@ -149,7 +150,7 @@ class _WorkspaceTerminalContentState extends State<WorkspaceTerminalContent> {
                   FilledButton.icon(
                     onPressed: _restartSession,
                     icon: const Icon(Icons.refresh),
-                    label: const Text('重试'),
+                    label:  Text(ruUiText('重试')),
                   ),
                 ],
               ),
@@ -257,7 +258,7 @@ class _WorkspaceTerminalContentState extends State<WorkspaceTerminalContent> {
             _terminal.write,
             onError: (Object error, StackTrace stackTrace) {
               if (!mounted) return;
-              _terminal.write('\r\n[终端连接已结束：$error]\r\n');
+              _terminal.write((isRussianUi ? '\n[Соединение с терминалом закрыто: $error]\n' : '\r\n[终端连接已结束：$error]\r\n'));
               _exited = true;
             },
           );

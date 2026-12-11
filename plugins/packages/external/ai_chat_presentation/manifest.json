@@ -6,11 +6,11 @@
   "main": "dist/main.js",
   "display_name": {
     "zh": "AI 分段对话",
-    "en": "AI Segmented Chat"
+    "en": "AI Segmented Chat", "ru": "Ответы по репликам"
   },
   "description": {
     "zh": "在选定对话中由 AI 决定展示内容和消息分段，原始子对话保留完整执行记录。",
-    "en": "Let AI choose message content and segments in selected chats, with the complete original conversation in a child chat."
+    "en": "Let AI choose message content and segments in selected chats, with the complete original conversation in a child chat.", "ru": "В выбранных чатах ИИ может разбить ответ на несколько сообщений. Исходная беседа целиком остаётся в дочернем чате."
   },
   "enabled_by_default": false,
   "optional_requires": [

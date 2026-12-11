@@ -7,12 +7,12 @@
   "display_name": {
     "zh": "网站聚合",
     "en": "Model Sites",
-    "default": "Model Sites"
+    "default": "Model Sites", "ru": "Сайты моделей"
   },
   "description": {
     "zh": "聚合常见大模型官方网页入口，先在列表页选择站点，再进入内置 WebView 直接打开对应聊天入口。",
     "en": "Aggregates common official LLM websites. Pick a site from the list, then open its chat entry in the built-in WebView.",
-    "default": "Aggregates official LLM websites and opens them in the built-in WebView."
+    "default": "Aggregates official LLM websites and opens them in the built-in WebView.", "ru": "Официальные сайты популярных языковых моделей. Выберите сайт, чтобы открыть его чат во встроенном браузере."
   },
   "enabled_by_default": false,
   "subpackages": [],

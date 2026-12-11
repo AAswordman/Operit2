@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -152,7 +153,7 @@ class CollapsedDrawerContent extends StatelessWidget {
                     selected: false,
                     appearance: appearance,
                     icon: Icons.add_comment_outlined,
-                    tooltip: '新建对话',
+                    tooltip: ruUiText('新建对话'),
                     onClick: () => unawaited(_createConversation(context)),
                   ),
                 ),
@@ -217,7 +218,7 @@ class CollapsedDrawerContent extends StatelessWidget {
                       icon: darkThemeActive
                           ? Icons.light_mode_outlined
                           : Icons.dark_mode_outlined,
-                      tooltip: darkThemeActive ? '切换白天模式' : '切换黑夜模式',
+                      tooltip: darkThemeActive ? ruUiText('切换白天模式') : ruUiText('切换黑夜模式'),
                       onClick: () => theme.toggle(buttonContext),
                     ),
                   ),
@@ -335,7 +336,7 @@ class ConversationSearchField extends StatelessWidget {
         ).textTheme.bodyMedium?.copyWith(color: appearance.titleColor),
         decoration: InputDecoration(
           isDense: true,
-          hintText: hintText,
+          hintText: (hintText == '搜索对话' ? ruUiText(hintText) : hintText),
           hintStyle: Theme.of(context).textTheme.bodyMedium?.copyWith(
             color: appearance.itemColor.withValues(alpha: 0.62),
           ),
@@ -548,13 +549,13 @@ class _ConversationDrawerItemState extends State<ConversationDrawerItem>
                 alignment: AlignmentDirectional.centerStart,
                 color: Theme.of(context).colorScheme.primary,
                 icon: Icons.edit,
-                label: '重命名',
+                label: ruUiText('重命名'),
               ),
               secondaryBackground: _SwipeActionBackground(
                 alignment: AlignmentDirectional.centerEnd,
                 color: Theme.of(context).colorScheme.error,
                 icon: Icons.delete,
-                label: '删除',
+                label: ruUiText('删除'),
               ),
               child: surface,
             ),
@@ -932,32 +933,32 @@ class _ConversationMoreMenuButton extends StatelessWidget {
             icon: Icons.star_outline_rounded,
             label: AppLocalizations.of(context)!.messageLocatorViewFavorites,
           ),
-        const SidebarMenuAction(
+         SidebarMenuAction(
           value: _ConversationQuickAction.rename,
           icon: Icons.edit_outlined,
-          label: '编辑标题',
+          label: ruUiText('编辑标题'),
         ),
-        const SidebarMenuAction(
+         SidebarMenuAction(
           value: _ConversationQuickAction.bindWorkspace,
           icon: Icons.folder_open_outlined,
-          label: '项目绑定',
+          label: ruUiText('项目绑定'),
         ),
         SidebarMenuAction(
           value: _ConversationQuickAction.togglePinned,
           icon: history.pinned
               ? Icons.push_pin_outlined
               : Icons.push_pin_rounded,
-          label: history.pinned ? '取消置顶' : '置顶',
+          label: history.pinned ? ruUiText('取消置顶') : ruUiText('置顶'),
         ),
         SidebarMenuAction(
           value: _ConversationQuickAction.toggleLocked,
           icon: history.locked ? Icons.lock_open_rounded : Icons.lock_rounded,
-          label: history.locked ? '解锁' : '锁定',
+          label: history.locked ? ruUiText('解锁') : ruUiText('锁定'),
         ),
-        const SidebarMenuAction(
+         SidebarMenuAction(
           value: _ConversationQuickAction.delete,
           icon: Icons.delete_outline_rounded,
-          label: '删除',
+          label: ruUiText('删除'),
           dividerBefore: true,
           danger: true,
         ),

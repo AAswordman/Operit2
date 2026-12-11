@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'package:flutter/material.dart';
 
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
@@ -108,15 +109,15 @@ String _normalizeVersion(String? value) =>
 
 extension MarketLocalInstallStatePresentation on MarketLocalInstallState {
   String actionLabel(MarketEntrySummary entry) => switch (this) {
-    MarketLocalInstallState.installed => '已安装',
-    MarketLocalInstallState.updateAvailable => '更新',
+    MarketLocalInstallState.installed => ruUiText('已安装'),
+    MarketLocalInstallState.updateAvailable => ruUiText('更新'),
     MarketLocalInstallState.notInstalled =>
-      entry.type == 'script' || entry.type == 'package' ? '下载' : '安装',
+      entry.type == 'script' || entry.type == 'package' ? ruUiText('下载') : ruUiText('安装'),
   };
 
   String? get badgeLabel => switch (this) {
-    MarketLocalInstallState.installed => '已安装',
-    MarketLocalInstallState.updateAvailable => '可更新',
+    MarketLocalInstallState.installed => ruUiText('已安装'),
+    MarketLocalInstallState.updateAvailable => ruUiText('可更新'),
     MarketLocalInstallState.notInstalled => null,
   };
 

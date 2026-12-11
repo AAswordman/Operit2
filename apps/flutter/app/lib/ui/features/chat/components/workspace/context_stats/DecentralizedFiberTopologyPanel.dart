@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -234,7 +235,7 @@ class _DecentralizedFiberTopologyPanelState
                   Flexible(
                     flex: 3,
                     child: Text(
-                      '节点与路由',
+                      ruUiText('节点与路由'),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.labelLarge?.copyWith(
@@ -264,7 +265,7 @@ class _DecentralizedFiberTopologyPanelState
             Flexible(
               flex: 0,
               child: Tooltip(
-                message: '切换节点显示（名称 / 任务状态）',
+                message: ruUiText('切换节点显示（名称 / 任务状态）'),
                 child: InkWell(
                   onTap: widget.onDisplayModeCycle,
                   borderRadius: BorderRadius.circular(999),
@@ -279,9 +280,9 @@ class _DecentralizedFiberTopologyPanelState
                     ),
                     child: Text(
                       switch (widget.displayMode) {
-                        NodeLabelDisplayMode.auto => '名/态',
-                        NodeLabelDisplayMode.nameOnly => '设备名',
-                        NodeLabelDisplayMode.taskOnly => '任务态',
+                        NodeLabelDisplayMode.auto => ruUiText('名/态'),
+                        NodeLabelDisplayMode.nameOnly => ruUiText('设备名'),
+                        NodeLabelDisplayMode.taskOnly => ruUiText('任务态'),
                       },
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
@@ -295,7 +296,7 @@ class _DecentralizedFiberTopologyPanelState
               ),
             ),
             IconButton(
-              tooltip: '添加设备',
+              tooltip: ruUiText('添加设备'),
               onPressed: widget.onAddDevice,
               icon: const Icon(Icons.add_rounded, size: 16),
               color: colors.onSurfaceVariant,
@@ -320,7 +321,7 @@ class _DecentralizedFiberTopologyPanelState
         if (widget.ownerDeviceId != null && ownerInList == false) ...<Widget>[
           const SizedBox(height: 6),
           Text(
-            '执行设备不在当前空间中',
+            ruUiText('执行设备不在当前空间中'),
             style: theme.textTheme.bodySmall?.copyWith(color: colors.error),
           ),
         ],
@@ -339,7 +340,7 @@ class _DecentralizedFiberTopologyPanelState
         if (widget.routeFailed) ...<Widget>[
           const SizedBox(height: 6),
           Text(
-            '无法读取执行设备状态',
+            ruUiText('无法读取执行设备状态'),
             style: theme.textTheme.bodySmall?.copyWith(color: colors.error),
           ),
         ],
@@ -466,7 +467,7 @@ class _DecentralizedFiberTopologyPanelState
             ),
             Expanded(
               child: Text(
-                '其它设备均离线',
+                ruUiText('其它设备均离线'),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.bodySmall?.copyWith(
@@ -645,7 +646,7 @@ class _DecentralizedFiberTopologyPanelState
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         TopologyDisclosureRow(
-          label: '离线设备 (${offlineDevices.length})',
+          label: (isRussianUi ? 'Не в сети (${offlineDevices.length})' : '离线设备 (${offlineDevices.length})'),
           expanded: _offlineExpanded,
           onTap: () => setState(() => _offlineExpanded = !_offlineExpanded),
         ),
@@ -739,9 +740,9 @@ class _DecentralizedFiberTopologyPanelState
     final canSelect = widget.canSelectDevice(local);
     final connection = _connectionLabel(local, online);
     final status = <String>[
-      '本机',
-      if (isExecuting) '当前执行设备',
-      if (isSwitching) '正在切换',
+      ruUiText('本机'),
+      if (isExecuting) ruUiText('当前执行设备'),
+      if (isSwitching) ruUiText('正在切换'),
       connection,
     ].join('，');
     final onlineColor = _onlineColor(colors);
@@ -755,7 +756,7 @@ class _DecentralizedFiberTopologyPanelState
       enabled: canSelect,
       onTap: canSelect ? () => widget.onSelectDevice(local) : null,
       child: Tooltip(
-        message: '本机 · ${local.deviceName}',
+        message: (isRussianUi ? 'Здесь · ${local.deviceName}' : '本机 · ${local.deviceName}'),
         child: MouseRegion(
           onEnter: (_) => _setHovered(local.deviceId),
           onExit: (_) => _clearHovered(local.deviceId),
@@ -843,9 +844,9 @@ class _DecentralizedFiberTopologyPanelState
     final canSelect = widget.canSelectDevice(device);
     final connection = _connectionLabel(device, online);
     final status = <String>[
-      if (isLocal) '本机',
-      if (isExecuting) '当前执行设备',
-      if (isSwitching) '正在切换',
+      if (isLocal) ruUiText('本机'),
+      if (isExecuting) ruUiText('当前执行设备'),
+      if (isSwitching) ruUiText('正在切换'),
       connection,
     ].join('，');
 
@@ -867,10 +868,10 @@ class _DecentralizedFiberTopologyPanelState
           : colors.onSurfaceVariant.withValues(alpha: 0.72);
       useMiddleEllipsis = true;
     } else if (isSwitching) {
-      dynamicLabel = '交接 → ${device.deviceName}';
+      dynamicLabel = (isRussianUi ? 'Передача → ${device.deviceName}' : '交接 → ${device.deviceName}');
       labelColor = colors.primary;
     } else if (isHovered) {
-      dynamicLabel = '切换 → ${device.deviceName}';
+      dynamicLabel = (isRussianUi ? 'Переключение → ${device.deviceName}' : '切换 → ${device.deviceName}');
       labelColor = colors.primary;
     } else if (isExecuting &&
         (widget.displayMode == NodeLabelDisplayMode.taskOnly ||
@@ -1020,7 +1021,7 @@ class _DecentralizedFiberTopologyPanelState
                         borderRadius: BorderRadius.circular(999),
                       ),
                       child: Text(
-                        '离线',
+                        ruUiText('离线'),
                         style: theme.textTheme.labelSmall?.copyWith(
                           fontSize: 10,
                           color: colors.error,
@@ -1040,7 +1041,7 @@ class _DecentralizedFiberTopologyPanelState
                         borderRadius: BorderRadius.circular(999),
                       ),
                       child: Text(
-                        activeCall ? '调用' : '运行',
+                        activeCall ? ruUiText('调用') : ruUiText('运行'),
                         style: theme.textTheme.labelSmall?.copyWith(
                           fontSize: 10.5,
                           color: colors.onPrimary,
@@ -1051,7 +1052,7 @@ class _DecentralizedFiberTopologyPanelState
                   ] else if (isHovered) ...<Widget>[
                     const SizedBox(width: 5),
                     Text(
-                      '切换',
+                      ruUiText('切换'),
                       style: theme.textTheme.labelSmall?.copyWith(
                         fontSize: 10.5,
                         color: colors.primary,
@@ -1070,7 +1071,7 @@ class _DecentralizedFiberTopologyPanelState
                         borderRadius: BorderRadius.circular(999),
                       ),
                       child: Text(
-                        '${device.relayHops}跳',
+                        (isRussianUi ? 'Переходов: ${device.relayHops}' : '${device.relayHops}跳'),
                         style: theme.textTheme.labelSmall?.copyWith(
                           fontSize: 9.5,
                           color: colors.onSurfaceVariant,
@@ -1107,29 +1108,29 @@ class _DecentralizedFiberTopologyPanelState
     core_proxy.RuntimeDeviceSpaceDevice device,
     bool online,
   ) {
-    if (!online) return '离线';
+    if (!online) return ruUiText('离线');
     if (device.relayHops != null && device.relayHops! > 0) {
-      return '在线 · ${device.relayHops} 跳中继';
+      return (isRussianUi ? 'В сети · Переходов: ${device.relayHops}' : '在线 · ${device.relayHops} 跳中继');
     }
-    return '在线';
+    return ruUiText('在线');
   }
 
   String _activeTaskText(core_proxy.InputProcessingState state) {
     return switch (state.tag) {
       'ExecutingTool' || 'ToolProgress' =>
         state.toolName.trim().isNotEmpty
-            ? '执行 · ${state.toolName.trim()}'
-            : '执行工具中',
+            ? (isRussianUi ? 'Выполняется: ${state.toolName.trim()}' : '执行 · ${state.toolName.trim()}')
+            : ruUiText('执行工具中'),
       'ProcessingToolResult' =>
         state.toolName.trim().isNotEmpty
-            ? '处理 · ${state.toolName.trim()}'
-            : '整理工具结果',
-      'Summarizing' => '压缩上下文中',
-      'Receiving' => '模型流式输出中',
-      'Connecting' => '连接模型中',
-      'ExecutingPlan' => '执行任务计划中',
-      'Processing' => '处理请求中',
-      _ => '当前执行核心',
+            ? (isRussianUi ? 'Обработка: ${state.toolName.trim()}' : '处理 · ${state.toolName.trim()}')
+            : ruUiText('整理工具结果'),
+      'Summarizing' => ruUiText('压缩上下文中'),
+      'Receiving' => ruUiText('模型流式输出中'),
+      'Connecting' => ruUiText('连接模型中'),
+      'ExecutingPlan' => ruUiText('执行任务计划中'),
+      'Processing' => ruUiText('处理请求中'),
+      _ => ruUiText('当前执行核心'),
     };
   }
 }
@@ -1543,7 +1544,7 @@ class _OnlineSummaryPill extends StatelessWidget {
     final colors = theme.colorScheme;
     final hasOnline = onlineCount > 0;
     return Tooltip(
-      message: '当前 $onlineCount / $totalCount 台设备在线',
+      message: (isRussianUi ? 'В сети: $onlineCount из $totalCount устройств' : '当前 $onlineCount / $totalCount 台设备在线'),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
         decoration: BoxDecoration(

@@ -17,7 +17,15 @@ const en: Messages = {
   adjustDescription: "Tap to cycle: {0}",
 };
 
-const messages: Record<string, Messages> = { zh, en };
+const ru: Messages = {
+  limiterTitle: "Ограничитель контекста",
+  limiterOn: "Включён · Сохраняет последние циклы диалога: {0}",
+  limiterOff: "Закрыто",
+  adjustTitle: "Изменить число циклов ▶ {0}",
+  adjustDescription: "Нажимайте для переключения: {0}",
+};
+
+const messages: Record<string, Messages> = { zh, en, ru };
 
 /** Resolves a host locale tag to its dictionary, falling back to English. */
 export function lang(locale: string): Messages {

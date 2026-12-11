@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'package:flutter/material.dart';
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
@@ -90,9 +91,9 @@ class _OfficialExtensionsScreenState extends State<OfficialExtensionsScreen>
                   padding: padding.copyWith(bottom: 0),
                   sliver: SliverToBoxAdapter(
                     child: StoreSectionHeader(
-                      title: '官方扩展',
+                      title: ruUiText('官方扩展'),
                       count: _candidates.length,
-                      subtitle: '随 Operit2 一起提供，不联网也能安装',
+                      subtitle: ruUiText('随 Operit2 一起提供，不联网也能安装'),
                     ),
                   ),
                 ),
@@ -111,19 +112,19 @@ class _OfficialExtensionsScreenState extends State<OfficialExtensionsScreen>
                       child: StoreNoticeCard(
                         icon: Icons.error_outline_rounded,
                         tone: StoreNoticeTone.error,
-                        title: '官方扩展暂时无法加载',
+                        title: ruUiText('官方扩展暂时无法加载'),
                         message: _controller.error,
                         action: TextButton(
                           onPressed: _controller.refresh,
-                          child: const Text('重试'),
+                          child:  Text(ruUiText('重试')),
                         ),
                       ),
                     ),
                   )
                 else if (_candidates.isEmpty)
-                  const SliverFillRemaining(
+                   SliverFillRemaining(
                     hasScrollBody: false,
-                    child: Center(child: Text('暂无可安装的官方扩展')),
+                    child: Center(child: Text(ruUiText('暂无可安装的官方扩展'))),
                   )
                 else
                   SliverPadding(

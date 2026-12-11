@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -167,7 +168,7 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
   List<core_proxy.ProviderProfile> _modelProfiles = const [];
   bool _draggingFiles = false;
   bool _inputExpanded = false;
-  String _modelLabel = '加载中...';
+  String _modelLabel = ruUiText('加载中...');
   String _modelProviderTypeId = '';
   String _modelProviderName = '';
 
@@ -190,7 +191,7 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
       // A new conversation must not queue behind the previous conversation's lookup.
       _modelRefreshContext++;
       _modelRefreshRunning = false;
-      _modelLabel = '加载中...';
+      _modelLabel = ruUiText('加载中...');
       _modelProviderTypeId = '';
       _modelProviderName = '';
       _inputMenuContextGeneration++;
@@ -568,7 +569,7 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
     } catch (error, stackTrace) {
       if (!mounted || generation != _modelLabelGeneration) return;
       setState(() {
-        _modelLabel = '模型配置不可用';
+        _modelLabel = ruUiText('模型配置不可用');
         _modelProviderTypeId = '';
         _modelProviderName = '';
       });

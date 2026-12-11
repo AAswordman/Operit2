@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -253,7 +254,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
             .getExecutableAvailablePackages();
         final package = packages[widget.id];
         if (package == null) {
-          throw StateError('包详情不可用：${widget.id}');
+          throw StateError((isRussianUi ? 'Сведения о пакете недоступны: ${widget.id}' : '包详情不可用：${widget.id}'));
         }
         return _ScriptDetails(package: package);
       case 'skill':
@@ -302,7 +303,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
     } else {
       body = Center(
         child: Text(
-          '这个扩展已不在目录中',
+          ruUiText('这个扩展已不在目录中'),
           style: Theme.of(context).textTheme.titleMedium,
         ),
       );
@@ -369,7 +370,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
         actions: <Widget>[
           if (hasUpdate)
             StoreGetButton(
-              label: '更新',
+              label: ruUiText('更新'),
               icon: Icons.arrow_circle_up_rounded,
               prominent: true,
               large: true,
@@ -378,7 +379,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
             )
           else if (toolPkg != null && standaloneRoutes.isNotEmpty)
             StoreGetButton(
-              label: '打开',
+              label: ruUiText('打开'),
               icon: Icons.open_in_new_rounded,
               prominent: true,
               large: true,
@@ -397,12 +398,12 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
           ),
         ],
         footer: entry.scope == 'space'
-            ? const Row(
+            ?  Row(
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
                   Icon(Icons.hub_outlined, size: 14),
                   SizedBox(width: 6),
-                  Flexible(child: Text('启用状态在设备空间的所有设备间同步')),
+                  Flexible(child: Text(ruUiText('启用状态在设备空间的所有设备间同步'))),
                 ],
               )
             : null,
@@ -415,36 +416,36 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
             child: StoreNoticeCard(
               icon: Icons.error_outline_rounded,
               tone: StoreNoticeTone.error,
-              title: 'MCP 服务启动失败',
+              title: ruUiText('MCP 服务启动失败'),
               message: mcpError,
             ),
           ),
         if (entry.description.trim().isNotEmpty || entry.kind == 'mcp')
           StoreDetailSection(
-            title: '简介',
+            title: ruUiText('简介'),
             trailing: details is _McpDetails
                 ? _mcpDescriptionActions(entry, details)
                 : null,
             child: entry.description.trim().isEmpty
-                ? const _EmptyLine(text: '还没有简介，可以手动填写或让 AI 生成。')
+                ?  _EmptyLine(text: ruUiText('还没有简介，可以手动填写或让 AI 生成。'))
                 : StoreExpandableText(text: entry.description),
           ),
         _availability(entry, busy),
         ..._kindSections(entry, enabled),
         StoreDetailSection(
-          title: '信息',
+          title: ruUiText('信息'),
           child: StoreInfoTable(items: _infoItems(entry)),
         ),
-        StoreDetailSection(title: '管理', child: _manageCard(entry, busy)),
+        StoreDetailSection(title: ruUiText('管理'), child: _manageCard(entry, busy)),
       ],
     );
   }
 
   String _toggleLabel(core_proxy.ExtensionCatalogEntry entry, bool enabled) {
     if (entry.kind == 'skill') {
-      return enabled ? 'AI 可见' : 'AI 不可见';
+      return enabled ? ruUiText('AI 可见') : ruUiText('AI 不可见');
     }
-    return enabled ? '已启用' : '已停用';
+    return enabled ? ruUiText('已启用') : ruUiText('已停用');
   }
 
   List<Widget> _entryBadges(
@@ -462,10 +463,10 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
         icon: storeScopeIcon(entry.scope),
       ),
       if (entry.isCustomized)
-        const StoreBadge(label: '已自定义', icon: Icons.edit_outlined),
+         StoreBadge(label: ruUiText('已自定义'), icon: Icons.edit_outlined),
       if (hasUpdate)
         StoreBadge(
-          label: '有新版本',
+          label: ruUiText('有新版本'),
           icon: Icons.arrow_upward_rounded,
           color: colorScheme.primaryContainer,
           foreground: colorScheme.onPrimaryContainer,
@@ -479,18 +480,18 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
   ) {
     final kind = StoreKind.of(entry.kind);
     return <StoreStat>[
-      StoreStat(label: '类型', value: kind.label, icon: kind.icon),
-      StoreStat(label: '状态', value: _statusLabel(entry, enabled)),
+      StoreStat(label: ruUiText('类型'), value: kind.label, icon: kind.icon),
+      StoreStat(label: ruUiText('状态'), value: _statusLabel(entry, enabled)),
       if (entry.version.trim().isNotEmpty)
-        StoreStat(label: '版本', value: entry.version),
+        StoreStat(label: ruUiText('版本'), value: entry.version),
       if (entry.kind == 'toolpkg')
-        StoreStat(label: '子包', value: '${entry.subpackageCount}'),
+        StoreStat(label: ruUiText('子包'), value: '${entry.subpackageCount}'),
       if (entry.kind == 'toolpkg' && entry.uiModuleCount > 0)
-        StoreStat(label: '界面', value: '${entry.uiModuleCount}'),
+        StoreStat(label: ruUiText('界面'), value: '${entry.uiModuleCount}'),
       if (entry.kind == 'script' || entry.kind == 'mcp')
-        StoreStat(label: '工具', value: '${entry.toolCount}'),
+        StoreStat(label: ruUiText('工具'), value: '${entry.toolCount}'),
       StoreStat(
-        label: '位置',
+        label: ruUiText('位置'),
         value: storeScopeLabel(entry.scope),
         icon: storeScopeIcon(entry.scope),
       ),
@@ -499,22 +500,22 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
 
   String _statusLabel(core_proxy.ExtensionCatalogEntry entry, bool enabled) {
     if (entry.kind == 'skill') {
-      return enabled ? 'AI 可见' : 'AI 不可见';
+      return enabled ? ruUiText('AI 可见') : ruUiText('AI 不可见');
     }
     if (entry.kind == 'mcp') {
       if (entry.runtimeState.startsWith('error:')) {
-        return '异常';
+        return ruUiText('异常');
       }
       return switch (entry.runtimeState) {
-        'running' => '运行中',
-        'stopped' => enabled ? '未运行' : '已停用',
+        'running' => ruUiText('运行中'),
+        'stopped' => enabled ? ruUiText('未运行') : ruUiText('已停用'),
         _ => entry.runtimeState,
       };
     }
     if (entry.runtimeState == 'error') {
-      return entry.kind == 'a2a' ? '配置异常' : '依赖异常';
+      return entry.kind == 'a2a' ? ruUiText('配置异常') : ruUiText('依赖异常');
     }
-    return enabled ? '已启用' : '已停用';
+    return enabled ? ruUiText('已启用') : ruUiText('已停用');
   }
 
   // ------------------------------------------------------------ availability
@@ -527,14 +528,14 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
     final reach = entry.scope == 'space'
         ? devices
         : <core_proxy.RuntimeDeviceSpaceDevice>[?current];
-    final here = current == null ? '这台设备' : '「${current.deviceName}」';
+    final here = current == null ? ruUiText('这台设备') : '「${current.deviceName}」';
     final description = switch (entry.scope) {
       'space' =>
         devices.length > 1
-            ? '同步到设备空间的 ${devices.length} 台设备，启用状态和配置一起同步；每台设备上的对话都能用它。'
-            : '已共享到设备空间，之后加入的设备都会同步它和它的配置。',
-      'device' => '只在$here上，只有在这里运行的对话能用它。',
-      'localOnly' => '通过本地命令启动的 MCP 只能在$here上运行，不能共享。',
+            ? (isRussianUi ? 'Настройки и состояние будут доступны на всех устройствах этого пространства (${devices.length}) и в чатах на них.' : '同步到设备空间的 ${devices.length} 台设备，启用状态和配置一起同步；每台设备上的对话都能用它。')
+            : ruUiText('已共享到设备空间，之后加入的设备都会同步它和它的配置。'),
+      'device' => (isRussianUi ? 'Только на устройстве «$here». Доступно лишь в чатах, запущенных здесь.' : '只在$here上，只有在这里运行的对话能用它。'),
+      'localOnly' => (isRussianUi ? 'MCP с локальной командой запуска доступен только на устройстве «$here». Общий доступ невозможен.' : '通过本地命令启动的 MCP 只能在$here上运行，不能共享。'),
       _ => throw StateError('Unknown extension scope: ${entry.scope}'),
     };
     final movable = entry.scope == 'device' || entry.scope == 'space';
@@ -542,9 +543,9 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
     final name = '「${entry.displayName}」';
     final message = target == 'space'
         ? (devices.length > 1
-              ? '共享后$name会同步到设备空间的 ${devices.length} 台设备，启用状态和配置里的密钥也会一起同步。'
-              : '共享后，之后加入设备空间的设备都会同步$name，配置里的密钥也会一起同步。')
-        : '移回本机后，设备空间里的其他设备会移除$name和它的配置。';
+              ? (isRussianUi ? 'При общем доступе «$name» и ключи в его настройках будут скопированы на устройства пространства (${devices.length}).' : '共享后$name会同步到设备空间的 ${devices.length} 台设备，启用状态和配置里的密钥也会一起同步。')
+              : (isRussianUi ? 'Новые устройства пространства тоже получат «$name» и ключи из его настроек.' : '共享后，之后加入设备空间的设备都会同步$name，配置里的密钥也会一起同步。'))
+        : (isRussianUi ? 'После возврата на это устройство «$name» и его настройки будут удалены с остальных устройств.' : '移回本机后，设备空间里的其他设备会移除$name和它的配置。');
     Widget summary(VoidCallback? requestConfirm) => Padding(
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
       child: Column(
@@ -598,13 +599,13 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
       ),
     );
     return StoreDetailSection(
-      title: '可用位置',
+      title: ruUiText('可用位置'),
       child: StoreGroupedList(
         children: <Widget>[
           if (movable)
             StoreInlineConfirm(
               message: message,
-              confirmLabel: target == 'space' ? '共享到设备空间' : '移回本机',
+              confirmLabel: target == 'space' ? ruUiText('共享到设备空间') : ruUiText('移回本机'),
               onConfirm: () => _run(() => _controller.moveScope(entry, target)),
               trigger: (context, requestConfirm) => summary(requestConfirm),
             )
@@ -631,11 +632,11 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
             child: StoreNoticeCard(
               icon: Icons.error_outline_rounded,
               tone: StoreNoticeTone.error,
-              title: '详情加载失败',
+              title: ruUiText('详情加载失败'),
               message: '$error',
               action: TextButton(
                 onPressed: _loadDetails,
-                child: const Text('重试'),
+                child:  Text(ruUiText('重试')),
               ),
             ),
           ),
@@ -657,17 +658,17 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
     final skills = card?['skills'] as List<dynamic>? ?? const [];
     return <Widget>[
       StoreDetailSection(
-        title: '连接',
+        title: ruUiText('连接'),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             StoreInfoTable(
               items: <StoreInfoItem>[
-                StoreInfoItem('服务地址', '${data.config['url'] ?? ''}'),
-                StoreInfoItem('包名', 'a2a.${widget.id}'),
+                StoreInfoItem(ruUiText('服务地址'), '${data.config['url'] ?? ''}'),
+                StoreInfoItem(ruUiText('包名'), 'a2a.${widget.id}'),
                 StoreInfoItem(
                   'Agent Card',
-                  card == null ? '尚未读取，首次调用时获取' : '已读取',
+                  card == null ? ruUiText('尚未读取，首次调用时获取') : ruUiText('已读取'),
                 ),
               ],
             ),
@@ -679,12 +680,12 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
                 OutlinedButton.icon(
                   onPressed: () => _editA2A(data),
                   icon: const Icon(Icons.edit_outlined),
-                  label: const Text('编辑配置'),
+                  label:  Text(ruUiText('编辑配置')),
                 ),
                 OutlinedButton.icon(
                   onPressed: () => _refreshA2A(data),
                   icon: const Icon(Icons.refresh_rounded),
-                  label: const Text('刷新 Agent Card'),
+                  label:  Text(ruUiText('刷新 Agent Card')),
                 ),
                 FilledButton.icon(
                   onPressed: enabled
@@ -695,7 +696,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
                         )
                       : null,
                   icon: const Icon(Icons.play_arrow_rounded),
-                  label: const Text('测试任务'),
+                  label:  Text(ruUiText('测试任务')),
                 ),
               ],
             ),
@@ -703,10 +704,10 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
         ),
       ),
       StoreDetailSection(
-        title: '能力',
+        title: ruUiText('能力'),
         count: skills.length,
         child: skills.isEmpty
-            ? const _EmptyLine(text: 'Agent Card 尚未提供能力说明。')
+            ?  _EmptyLine(text: ruUiText('Agent Card 尚未提供能力说明。'))
             : StoreGroupedList(
                 children: <Widget>[
                   for (final skill in skills)
@@ -718,10 +719,10 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
                 ],
               ),
       ),
-      const StoreDetailSection(
-        title: '包工具',
+       StoreDetailSection(
+        title: ruUiText('包工具'),
         child: Text(
-          'send_message · 发送任务与补充消息\nget_task · 查询任务状态和结果\ncancel_task · 请求取消任务',
+          ruUiText('send_message · 发送任务与补充消息\nget_task · 查询任务状态和结果\ncancel_task · 请求取消任务'),
         ),
       ),
     ];
@@ -784,7 +785,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
         ),
       if (details != null && details.toolboxUiModules.isNotEmpty)
         StoreDetailSection(
-          title: '界面',
+          title: ruUiText('界面'),
           count: details.toolboxUiModules.length,
           child: StoreGroupedList(
             children: <Widget>[
@@ -798,7 +799,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
                       ? module.description
                       : '${module.uiModuleId} · ${module.runtime}',
                   trailing: StoreGetButton(
-                    label: '打开',
+                    label: ruUiText('打开'),
                     onPressed: enabled
                         ? () => _openUi(runtime, module.routeId)
                         : null,
@@ -809,10 +810,10 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
         ),
       if (details != null)
         StoreDetailSection(
-          title: '子包',
+          title: ruUiText('子包'),
           count: details.subpackages.length,
           child: details.subpackages.isEmpty
-              ? const _EmptyLine(text: '这个插件没有子包。')
+              ?  _EmptyLine(text: ruUiText('这个插件没有子包。'))
               : StoreGroupedList(
                   children: <Widget>[
                     for (final subpackage in details.subpackages)
@@ -823,7 +824,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
                         title: subpackage.displayName,
                         subtitle: subpackage.description.trim().isNotEmpty
                             ? subpackage.description
-                            : '${subpackage.packageName} · ${subpackage.toolCount} 个工具',
+                            : (isRussianUi ? '${subpackage.packageName} · Инструментов: ${subpackage.toolCount}' : '${subpackage.packageName} · ${subpackage.toolCount} 个工具'),
                         trailing: _subpackageSwitch(subpackage, enabled),
                       ),
                   ],
@@ -837,7 +838,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
         ),
       if (details != null && details.workspaceTemplates.isNotEmpty)
         StoreDetailSection(
-          title: '工作区模板',
+          title: ruUiText('工作区模板'),
           count: details.workspaceTemplates.length,
           child: StoreGroupedList(
             children: <Widget>[
@@ -855,14 +856,14 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
         ),
       if (runtime.desktopWidgets.isNotEmpty)
         StoreDetailSection(
-          title: '桌面小组件',
+          title: ruUiText('桌面小组件'),
           count: runtime.desktopWidgets.length,
           child: StoreGroupedList(
             children: <Widget>[
               StoreListRow(
                 leading: const StoreRowGlyph(icon: Icons.widgets_outlined),
-                title: '管理桌面小组件',
-                subtitle: enabled ? '查看并添加这个插件提供的小组件' : '启用插件后可用',
+                title: ruUiText('管理桌面小组件'),
+                subtitle: enabled ? ruUiText('查看并添加这个插件提供的小组件') : ruUiText('启用插件后可用'),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: enabled ? () => _openDesktopWidgets(runtime) : null,
               ),
@@ -870,23 +871,23 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
           ),
         ),
       StoreDetailSection(
-        title: '包含内容',
+        title: ruUiText('包含内容'),
         child: Wrap(
           spacing: 8,
           runSpacing: 8,
           children: <Widget>[
-            _ContentCount(label: '资源', count: runtime.resources.length),
-            _ContentCount(label: '界面模块', count: runtime.uiModules.length),
+            _ContentCount(label: ruUiText('资源'), count: runtime.resources.length),
+            _ContentCount(label: ruUiText('界面模块'), count: runtime.uiModules.length),
             _ContentCount(
-              label: '导航入口',
+              label: ruUiText('导航入口'),
               count: runtime.navigationEntries.length,
             ),
-            _ContentCount(label: '桌面小组件', count: runtime.desktopWidgets.length),
+            _ContentCount(label: ruUiText('桌面小组件'), count: runtime.desktopWidgets.length),
             _ContentCount(
-              label: '工作区模板',
+              label: ruUiText('工作区模板'),
               count: runtime.workspaceTemplates.length,
             ),
-            _ContentCount(label: 'AI 供应商', count: runtime.aiProviders.length),
+            _ContentCount(label: ruUiText('AI 供应商'), count: runtime.aiProviders.length),
           ],
         ),
       ),
@@ -925,7 +926,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
             enabled: enabled,
           );
       if (!success) {
-        throw StateError('子包状态切换失败：${subpackage.packageName}');
+        throw StateError((isRussianUi ? 'Не удалось переключить подпакет: ${subpackage.packageName}' : '子包状态切换失败：${subpackage.packageName}'));
       }
       await _loadDetails();
     } catch (error, stackTrace) {
@@ -950,7 +951,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
     final selected = await showDialog<String>(
       context: context,
       builder: (context) => SimpleDialog(
-        title: const Text('选择要打开的界面'),
+        title:  Text(ruUiText('选择要打开的界面')),
         children: [
           for (final route in routes)
             SimpleDialogOption(
@@ -1007,10 +1008,10 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
     final colorScheme = Theme.of(context).colorScheme;
     return <Widget>[
       StoreDetailSection(
-        title: '工具',
+        title: ruUiText('工具'),
         count: package.tools.length,
         child: package.tools.isEmpty
-            ? const _EmptyLine(text: '这个包没有工具。')
+            ?  _EmptyLine(text: ruUiText('这个包没有工具。'))
             : StoreGroupedList(
                 children: <Widget>[
                   for (final tool in package.tools)
@@ -1031,7 +1032,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
                         ],
                       ),
                       trailing: StoreGetButton(
-                        label: '运行',
+                        label: ruUiText('运行'),
                         icon: Icons.play_arrow_rounded,
                         onPressed: () => _runPackageTool(package, tool),
                       ),
@@ -1041,7 +1042,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
       ),
       if (package.env.isNotEmpty)
         StoreDetailSection(
-          title: '环境变量',
+          title: ruUiText('环境变量'),
           count: package.env.length,
           child: StoreGroupedList(
             children: <Widget>[
@@ -1053,7 +1054,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
                   subtitle: localizedText(env.description),
                   trailing: env.requiredValue
                       ? StoreBadge(
-                          label: '必填',
+                          label: ruUiText('必填'),
                           color: colorScheme.errorContainer,
                           foreground: colorScheme.onErrorContainer,
                         )
@@ -1064,7 +1065,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
         ),
       if (package.states.isNotEmpty)
         StoreDetailSection(
-          title: '状态',
+          title: ruUiText('状态'),
           count: package.states.length,
           child: StoreGroupedList(
             children: <Widget>[
@@ -1073,11 +1074,11 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
                   leading: const StoreRowGlyph(icon: Icons.rule_outlined),
                   title: state.id,
                   subtitle: <String>[
-                    '条件：${state.condition}',
-                    '${state.tools.length} 个工具',
+                    (isRussianUi ? 'Условие: ${state.condition}' : '条件：${state.condition}'),
+                    (isRussianUi ? 'Инструментов: ${state.tools.length}' : '${state.tools.length} 个工具'),
                     if (state.excludeTools.isNotEmpty)
-                      '排除 ${state.excludeTools.length} 个',
-                    if (state.inheritTools) '继承工具',
+                      (isRussianUi ? 'Исключено: ${state.excludeTools.length}' : '排除 ${state.excludeTools.length} 个'),
+                    if (state.inheritTools) ruUiText('继承工具'),
                   ].join(' · '),
                 ),
             ],
@@ -1119,7 +1120,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
       StoreDetailSection(
         title: 'SKILL.md',
         child: content == null || content.trim().isEmpty
-            ? const _EmptyLine(text: '读取不到技能内容。')
+            ?  _EmptyLine(text: ruUiText('读取不到技能内容。'))
             : _CollapsibleCode(text: content),
       ),
     ];
@@ -1145,7 +1146,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
         : _mcpConfigItems(server);
     return <Widget>[
       StoreDetailSection(
-        title: '运行',
+        title: ruUiText('运行'),
         child: StoreGroupedList(
           children: <Widget>[
             StoreListRow(
@@ -1155,10 +1156,10 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
                     : Icons.pause_circle_outline_rounded,
                 color: running ? success : null,
               ),
-              title: running ? '运行中' : (enabled ? '未运行' : '已停用'),
+              title: running ? ruUiText('运行中') : (enabled ? ruUiText('未运行') : ruUiText('已停用')),
               subtitle: entry.scope == 'localOnly'
-                  ? '通过本地命令启动，只在这台设备上运行。'
-                  : '连接远程服务。',
+                  ? ruUiText('通过本地命令启动，只在这台设备上运行。')
+                  : ruUiText('连接远程服务。'),
               trailing: _mcpBusy
                   ? const SizedBox.square(
                       dimension: 22,
@@ -1188,7 +1189,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
                                 : Icons.play_arrow_rounded,
                             size: 18,
                           ),
-                          label: Text(running ? '重启' : '启动'),
+                          label: Text(running ? ruUiText('重启') : ruUiText('启动')),
                         ),
                         if (running)
                           TextButton.icon(
@@ -1200,7 +1201,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
                               ),
                             ),
                             icon: const Icon(Icons.stop_rounded, size: 18),
-                            label: const Text('停止'),
+                            label:  Text(ruUiText('停止')),
                           ),
                       ],
                     ),
@@ -1209,24 +1210,24 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
         ),
       ),
       StoreDetailSection(
-        title: '配置',
+        title: ruUiText('配置'),
         trailing: TextButton.icon(
           style: SettingsControlStyles.sectionTextButton(),
           onPressed: server == null || _mcpBusy
               ? null
               : () => _editMcpConfig(server),
           icon: const Icon(Icons.edit_outlined, size: 18),
-          label: const Text('编辑'),
+          label:  Text(ruUiText('编辑')),
         ),
         child: configItems.every((item) => item.value.trim().isEmpty)
-            ? const _EmptyLine(text: '没有可显示的配置。')
+            ?  _EmptyLine(text: ruUiText('没有可显示的配置。'))
             : StoreInfoTable(items: configItems),
       ),
       StoreDetailSection(
-        title: '工具',
+        title: ruUiText('工具'),
         count: tools.length,
         child: tools.isEmpty
-            ? const _EmptyLine(text: '还没有缓存的工具，服务启动后会自动获取。')
+            ?  _EmptyLine(text: ruUiText('还没有缓存的工具，服务启动后会自动获取。'))
             : StoreGroupedList(
                 children: <Widget>[
                   for (final tool in tools)
@@ -1236,7 +1237,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
                       subtitle: tool.description,
                       footer: _mcpParameterBadges(tool),
                       trailing: StoreGetButton(
-                        label: '运行',
+                        label: ruUiText('运行'),
                         icon: Icons.play_arrow_rounded,
                         onPressed: () => _runMcpTool(entry.id, tool),
                       ),
@@ -1262,16 +1263,16 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
   List<StoreInfoItem> _mcpConfigItems(core_proxy.ServerConfig server) {
     return <StoreInfoItem>[
       StoreInfoItem('URL', server.url ?? ''),
-      StoreInfoItem('传输', server.type ?? ''),
+      StoreInfoItem(ruUiText('传输'), server.type ?? ''),
       StoreInfoItem(
-        '命令',
+        ruUiText('命令'),
         server.command.trim().isEmpty
             ? ''
             : <String>[server.command, ...server.args].join(' '),
       ),
-      StoreInfoItem('环境变量', server.env.keys.join(', ')),
+      StoreInfoItem(ruUiText('环境变量'), server.env.keys.join(', ')),
       StoreInfoItem('Headers', server.headers.keys.join(', ')),
-      StoreInfoItem('自动批准', server.autoApprove.join(', ')),
+      StoreInfoItem(ruUiText('自动批准'), server.autoApprove.join(', ')),
     ];
   }
 
@@ -1283,12 +1284,12 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
         IconButton(
-          tooltip: '编辑简介',
+          tooltip: ruUiText('编辑简介'),
           onPressed: _mcpBusy ? null : () => _editMcpMetadata(entry, details),
           icon: const Icon(Icons.edit_note_outlined),
         ),
         IconButton(
-          tooltip: '让 AI 重新生成简介',
+          tooltip: ruUiText('让 AI 重新生成简介'),
           onPressed: _mcpBusy
               ? null
               : () => _regenerateMcpDescription(entry, details),
@@ -1429,30 +1430,30 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
     final marketEntryId = entry.marketEntryId;
     return <StoreInfoItem>[
       StoreInfoItem('ID', entry.id),
-      StoreInfoItem('类型', StoreKind.of(entry.kind).label),
-      StoreInfoItem('版本', entry.version),
-      StoreInfoItem('作者', entry.authors.join('、')),
+      StoreInfoItem(ruUiText('类型'), StoreKind.of(entry.kind).label),
+      StoreInfoItem(ruUiText('版本'), entry.version),
+      StoreInfoItem(ruUiText('作者'), entry.authors.join('、')),
       StoreInfoItem(
-        '来源',
+        ruUiText('来源'),
         entry.isCustomized
-            ? '${storeSourceLabel(entry.source)}（已自定义）'
+            ? (isRussianUi ? '${storeSourceLabel(entry.source)} (изменено)' : '${storeSourceLabel(entry.source)}（已自定义）')
             : storeSourceLabel(entry.source),
       ),
-      StoreInfoItem('分类', entry.category),
+      StoreInfoItem(ruUiText('分类'), entry.category),
       if (details is _ToolPkgDetails) ...<StoreInfoItem>[
-        StoreInfoItem('API 版本', details.runtime.apiVersion),
-        StoreInfoItem('入口', details.runtime.mainEntry),
-        StoreInfoItem('路径', details.runtime.sourcePath),
-        StoreInfoItem('许可证', details.runtime.license ?? ''),
+        StoreInfoItem(ruUiText('API 版本'), details.runtime.apiVersion),
+        StoreInfoItem(ruUiText('入口'), details.runtime.mainEntry),
+        StoreInfoItem(ruUiText('路径'), details.runtime.sourcePath),
+        StoreInfoItem(ruUiText('许可证'), details.runtime.license ?? ''),
       ],
       if (details is _ScriptDetails) ...<StoreInfoItem>[
-        StoreInfoItem('API 版本', details.package.apiVersion),
+        StoreInfoItem(ruUiText('API 版本'), details.package.apiVersion),
         StoreInfoItem(
-          '默认状态',
-          details.package.enabledByDefault ? '默认启用' : '默认停用',
+          ruUiText('默认状态'),
+          details.package.enabledByDefault ? ruUiText('默认启用') : ruUiText('默认停用'),
         ),
       ],
-      if (marketEntryId != null) StoreInfoItem('市场条目', marketEntryId),
+      if (marketEntryId != null) StoreInfoItem(ruUiText('市场条目'), marketEntryId),
     ];
   }
 
@@ -1461,19 +1462,19 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
     final customized = entry.isCustomized;
     final removable = entry.source != 'builtin' || customized;
     if (!removable) {
-      return const _EmptyLine(text: '内置扩展不能移除，可以停用它。');
+      return  _EmptyLine(text: ruUiText('内置扩展不能移除，可以停用它。'));
     }
     final name = '「${entry.displayName}」';
     final message = customized
-        ? '卸载$name的自定义版本，恢复使用内置版本。数据和配置会保留。'
+        ? (isRussianUi ? 'Удалить пользовательскую версию «$name» и вернуться к встроенной. Данные и настройки сохранятся.' : '卸载$name的自定义版本，恢复使用内置版本。数据和配置会保留。')
         : entry.scope == 'space'
-        ? '$name会从设备空间的所有设备上移除，连同它的文件和配置。此操作不可撤销。'
-        : '删除$name和它的文件，移除后需要重新安装才能使用。此操作不可撤销。';
+        ? (isRussianUi ? '«$name», его файлы и настройки будут удалены со всех устройств пространства. Это действие нельзя отменить.' : '$name会从设备空间的所有设备上移除，连同它的文件和配置。此操作不可撤销。')
+        : (isRussianUi ? 'Удалить «$name» вместе с файлами? Для дальнейшего использования понадобится переустановка. Это действие нельзя отменить.' : '删除$name和它的文件，移除后需要重新安装才能使用。此操作不可撤销。');
     return StoreGroupedList(
       children: <Widget>[
         StoreInlineConfirm(
           message: message,
-          confirmLabel: customized ? '卸载自定义版本' : '移除',
+          confirmLabel: customized ? ruUiText('卸载自定义版本') : ruUiText('移除'),
           destructive: true,
           onConfirm: () => _remove(entry),
           trigger: (context, requestConfirm) => StoreListRow(
@@ -1483,8 +1484,8 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
                   : Icons.delete_outline_rounded,
               color: colorScheme.error,
             ),
-            title: customized ? '卸载自定义版本' : '移除扩展',
-            subtitle: customized ? '恢复使用内置版本' : '删除这个扩展和它的文件',
+            title: customized ? ruUiText('卸载自定义版本') : ruUiText('移除扩展'),
+            subtitle: customized ? ruUiText('恢复使用内置版本') : ruUiText('删除这个扩展和它的文件'),
             trailing: TextButton(
               onPressed: busy ? null : requestConfirm,
               style: SettingsControlStyles.sectionTextButton().copyWith(
@@ -1492,7 +1493,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
                   colorScheme.error,
                 ),
               ),
-              child: Text(customized ? '卸载' : '移除'),
+              child: Text(customized ? ruUiText('卸载') : ruUiText('移除')),
             ),
           ),
         ),
@@ -1510,15 +1511,15 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
 
   Widget _overflowMenu(core_proxy.ExtensionCatalogEntry entry) {
     return PopupMenuButton<String>(
-      tooltip: '更多',
+      tooltip: ruUiText('更多'),
       icon: const Icon(Icons.more_vert_rounded),
       onSelected: (value) {
         switch (value) {
           case 'copy-id':
             unawaited(Clipboard.setData(ClipboardData(text: entry.id)));
             ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text('已复制 ID'),
+               SnackBar(
+                content: Text(ruUiText('已复制 ID')),
                 behavior: SnackBarBehavior.floating,
               ),
             );
@@ -1526,19 +1527,19 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
             unawaited(_loadDetails());
         }
       },
-      itemBuilder: (context) => const <PopupMenuEntry<String>>[
+      itemBuilder: (context) =>  <PopupMenuEntry<String>>[
         PopupMenuItem<String>(
           value: 'copy-id',
           child: ListTile(
             leading: Icon(Icons.copy_rounded),
-            title: Text('复制 ID'),
+            title: Text(ruUiText('复制 ID')),
           ),
         ),
         PopupMenuItem<String>(
           value: 'reload',
           child: ListTile(
             leading: Icon(Icons.refresh_rounded),
-            title: Text('重新加载详情'),
+            title: Text(ruUiText('重新加载详情')),
           ),
         ),
       ],
@@ -1569,17 +1570,17 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
         title: candidate.displayName,
         subtitle: <String>[
           if (candidate.authors.isNotEmpty) candidate.authors.join('、'),
-          'Operit 官方',
+          ruUiText('Operit 官方'),
         ].join(' · '),
         badges: <Widget>[
           StoreBadge(label: kind.label, icon: kind.icon),
           if (candidate.version.trim().isNotEmpty)
             StoreBadge(label: 'v${candidate.version}'),
-          const StoreBadge(label: '无需联网', icon: Icons.offline_bolt_outlined),
+           StoreBadge(label: ruUiText('无需联网'), icon: Icons.offline_bolt_outlined),
         ],
         actions: <Widget>[
           StoreGetButton(
-            label: '安装',
+            label: ruUiText('安装'),
             icon: Icons.download_rounded,
             prominent: true,
             large: true,
@@ -1606,7 +1607,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
             )
           else
             StoreBadge(
-              label: '只能装在${storeScopeLabel(requiredScope)}',
+              label: (isRussianUi ? 'Допустимое место установки: ${storeScopeLabel(requiredScope)}' : '只能装在${storeScopeLabel(requiredScope)}'),
               icon: storeScopeIcon(requiredScope),
             ),
         ],
@@ -1614,15 +1615,15 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
       children: <Widget>[
         StoreStatsStrip(
           stats: <StoreStat>[
-            StoreStat(label: '类型', value: kind.label, icon: kind.icon),
+            StoreStat(label: ruUiText('类型'), value: kind.label, icon: kind.icon),
             if (candidate.version.trim().isNotEmpty)
-              StoreStat(label: '版本', value: candidate.version),
+              StoreStat(label: ruUiText('版本'), value: candidate.version),
             if (candidate.subpackageCount > 0)
-              StoreStat(label: '子包', value: '${candidate.subpackageCount}'),
+              StoreStat(label: ruUiText('子包'), value: '${candidate.subpackageCount}'),
             if (candidate.kind == 'script' && candidate.toolCount > 0)
-              StoreStat(label: '工具', value: '${candidate.toolCount}'),
+              StoreStat(label: ruUiText('工具'), value: '${candidate.toolCount}'),
             StoreStat(
-              label: '安装到',
+              label: ruUiText('安装到'),
               value: storeScopeLabel(scope),
               icon: storeScopeIcon(scope),
             ),
@@ -1630,33 +1631,33 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
         ),
         if (candidate.description.trim().isNotEmpty)
           StoreDetailSection(
-            title: '简介',
+            title: ruUiText('简介'),
             child: StoreExpandableText(text: candidate.description),
           ),
         StoreDetailSection(
-          title: '安装位置',
+          title: ruUiText('安装位置'),
           child: StoreGroupedList(
             children: <Widget>[
               StoreListRow(
                 leading: StoreRowGlyph(icon: storeScopeIcon(scope)),
                 title: storeScopeLabel(scope),
                 subtitle: scope == 'space'
-                    ? '同步到设备空间的所有设备，启用状态和配置一起同步，配置里的密钥也会共享；每台设备上的对话都能用它。'
-                    : '只装在这台设备上，只有在这里运行的对话能用它；安装后可以在扩展详情里共享出去。',
+                    ? ruUiText('同步到设备空间的所有设备，启用状态和配置一起同步，配置里的密钥也会共享；每台设备上的对话都能用它。')
+                    : ruUiText('只装在这台设备上，只有在这里运行的对话能用它；安装后可以在扩展详情里共享出去。'),
               ),
             ],
           ),
         ),
         StoreDetailSection(
-          title: '信息',
+          title: ruUiText('信息'),
           child: StoreInfoTable(
             items: <StoreInfoItem>[
               StoreInfoItem('ID', candidate.id),
-              StoreInfoItem('类型', kind.label),
-              StoreInfoItem('版本', candidate.version),
-              StoreInfoItem('作者', candidate.authors.join('、')),
-              StoreInfoItem('分类', candidate.category),
-              const StoreInfoItem('来源', 'Operit 官方离线包'),
+              StoreInfoItem(ruUiText('类型'), kind.label),
+              StoreInfoItem(ruUiText('版本'), candidate.version),
+              StoreInfoItem(ruUiText('作者'), candidate.authors.join('、')),
+              StoreInfoItem(ruUiText('分类'), candidate.category),
+               StoreInfoItem(ruUiText('来源'), ruUiText('Operit 官方离线包')),
             ],
           ),
         ),
@@ -1968,7 +1969,7 @@ class _CollapsibleCodeState extends State<_CollapsibleCode> {
           TextButton(
             onPressed: () => setState(() => _expanded = !_expanded),
             style: SettingsControlStyles.sectionTextButton(),
-            child: Text(_expanded ? '收起' : '展开全文'),
+            child: Text(_expanded ? ruUiText('收起') : ruUiText('展开全文')),
           ),
       ],
     );

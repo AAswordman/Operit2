@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -500,7 +501,7 @@ class _MentionSuggestionPanelState extends State<MentionSuggestionPanel> {
       if (showCommandSection) {
         children.add(
           _MentionSuggestionSectionHeader(
-            title: _mentionText(l10n, zh: '命令', en: 'Commands'),
+            title: _mentionText(l10n, zh: ruUiText('命令'), en: 'Commands'),
           ),
         );
         if (_commandsError != null) {
@@ -514,7 +515,7 @@ class _MentionSuggestionPanelState extends State<MentionSuggestionPanel> {
             _MentionSuggestionEmptyRow(
               text: _mentionText(
                 l10n,
-                zh: '暂无可用命令',
+                zh: ruUiText('暂无可用命令'),
                 en: 'No available commands',
               ),
             ),
@@ -557,7 +558,7 @@ class _MentionSuggestionPanelState extends State<MentionSuggestionPanel> {
       }
       children.add(
         _MentionSuggestionSectionHeader(
-          title: _mentionText(l10n, zh: '工具包', en: 'Packages'),
+          title: _mentionText(l10n, zh: ruUiText('工具包'), en: 'Packages'),
         ),
       );
       if (_packagesError != null) {
@@ -603,7 +604,7 @@ class _MentionSuggestionPanelState extends State<MentionSuggestionPanel> {
         _MentionSuggestionEmptyRow(
           text: _mentionText(
             l10n,
-            zh: '没有匹配的命令或工具包',
+            zh: ruUiText('没有匹配的命令或工具包'),
             en: 'No matching commands or packages',
           ),
         ),
@@ -627,7 +628,7 @@ class _MentionSuggestionPanelState extends State<MentionSuggestionPanel> {
           _MentionSuggestionEmptyRow(
             text: _mentionText(
               l10n,
-              zh: '请先选择对话',
+              zh: ruUiText('请先选择对话'),
               en: 'Select a conversation first',
             ),
           ),
@@ -642,12 +643,12 @@ class _MentionSuggestionPanelState extends State<MentionSuggestionPanel> {
             text: !hasQuery
                 ? _mentionText(
                     l10n,
-                    zh: '输入名称或路径搜索文件',
+                    zh: ruUiText('输入名称或路径搜索文件'),
                     en: 'Enter a name or path to search files',
                   )
                 : _mentionText(
                     l10n,
-                    zh: '没有匹配的文件或文件夹',
+                    zh: ruUiText('没有匹配的文件或文件夹'),
                     en: 'No matching files or folders',
                   ),
           ),

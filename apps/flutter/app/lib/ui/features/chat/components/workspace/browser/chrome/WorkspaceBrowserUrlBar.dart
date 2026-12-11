@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
@@ -230,7 +231,7 @@ class _WorkspaceBrowserUrlBarState extends State<WorkspaceBrowserUrlBar> {
                   if (!_isEditing) ...<Widget>[
                     if (widget.onNewTab != null)
                       _ToolbarIconButton(
-                        tooltip: '新建标签页',
+                        tooltip: ruUiText('新建标签页'),
                         icon: Icons.add_rounded,
                         onPressed: widget.onNewTab,
                       ),
