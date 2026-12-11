@@ -262,9 +262,8 @@ class ConversationActionDialog extends StatelessWidget {
               _ConversationActionTile(
                 icon: Icons.vertical_align_top,
                 label: l10n.chatPromoteToRoot,
-                onTap: () => Navigator.of(
-                  context,
-                ).pop(ConversationAction.promoteToRoot),
+                onTap: () =>
+                    Navigator.of(context).pop(ConversationAction.promoteToRoot),
               ),
             _ConversationActionTile(
               icon: Icons.delete_outline,
@@ -328,10 +327,12 @@ class WorkspacePickerDialog extends StatelessWidget {
     super.key,
     required this.workspaces,
     this.currentWorkspaceId,
+    this.title = '移动到项目',
   });
 
   final List<core_proxy.Workspace> workspaces;
   final String? currentWorkspaceId;
+  final String title;
 
   @override
   Widget build(BuildContext context) {
@@ -339,35 +340,37 @@ class WorkspacePickerDialog extends StatelessWidget {
         .where((workspace) => workspace.id != currentWorkspaceId)
         .toList(growable: false);
     return AlertDialog(
-      title: const Text('移动到项目'),
+      title: Text(title),
       content: SizedBox(
         width: 360,
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxHeight: 360),
-          child: ListView.separated(
-            itemCount: choices.length,
-            separatorBuilder: (_, _) => const Divider(height: 1),
-            itemBuilder: (context, index) {
-              final workspace = choices[index];
-              final folderSummary = workspace.folders
-                  .map((folder) => folder.path)
-                  .join('\n');
-              return ListTile(
-                leading: const Icon(Icons.folder_special_outlined),
-                title: Text(
-                  workspace.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+          child: choices.isEmpty
+              ? const Text('暂无可选工作区')
+              : ListView.separated(
+                  itemCount: choices.length,
+                  separatorBuilder: (_, _) => const Divider(height: 1),
+                  itemBuilder: (context, index) {
+                    final workspace = choices[index];
+                    final folderSummary = workspace.folders
+                        .map((folder) => folder.path)
+                        .join('\n');
+                    return ListTile(
+                      leading: const Icon(Icons.folder_special_outlined),
+                      title: Text(
+                        workspace.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: Text(
+                        folderSummary,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      onTap: () => Navigator.of(context).pop(workspace.id),
+                    );
+                  },
                 ),
-                subtitle: Text(
-                  folderSummary,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                onTap: () => Navigator.of(context).pop(workspace.id),
-              );
-            },
-          ),
         ),
       ),
       actions: <Widget>[

@@ -36,6 +36,7 @@ pub struct NativePtyTerminalHost {
 
 #[derive(Clone)]
 struct PtyCommandSpec {
+    openPty: Arc<dyn Fn(PtySize) -> HostResult<portable_pty::PtyPair> + Send + Sync>,
     program: String,
     controllingTty: bool,
     args: Vec<String>,
@@ -99,6 +100,7 @@ impl PtyCommandSpec {
     /// Builds the default interactive bash command configuration.
     fn nativeBash() -> Self {
         Self {
+            openPty: Arc::new(openNativePty),
             program: if cfg!(target_os = "macos") {
                 "/bin/bash"
             } else {
@@ -125,6 +127,7 @@ impl PtyCommandSpec {
     /// Builds the privileged system POSIX sh command configuration.
     fn systemShell() -> Self {
         Self {
+            openPty: Arc::new(openNativePty),
             program: "/bin/sh".to_string(),
             controllingTty: !cfg!(target_os = "macos"),
             args: vec!["-i".to_string()],
@@ -161,6 +164,7 @@ impl PtyCommandSpec {
             )));
         }
         Ok(Self {
+            openPty: Arc::new(openNativePty),
             program,
             controllingTty: !cfg!(target_os = "macos"),
             args: command.arguments,
@@ -256,6 +260,11 @@ impl PtySession {
 }
 
 impl NativePtyTerminalHost {
+    /// Uses an explicit host PTY implementation while retaining the shared shell protocol.
+    pub fn withPtyFactory(mut self, factory: impl Fn(PtySize) -> HostResult<portable_pty::PtyPair> + Send + Sync + 'static) -> Self {
+        Arc::make_mut(&mut self.commandSpec).openPty = Arc::new(factory);
+        self
+    }
     /// Creates a separate configured shell while preserving this host's PTY and command protocol.
     pub fn withProfile(&self, profile: &operit_host_api::TerminalProfile) -> HostResult<Self> {
         let program = profile.options.get("executable").ok_or_else(|| HostError::new("Custom terminal requires executable"))?;
@@ -973,15 +982,31 @@ fn createPtySession(
     createPtySessionForProcess(sessionName, terminalType, workingDir, rows, cols, commandSpec, None, true)
 }
 
+/// Opens the operating system PTY selected by the native terminal host.
+fn openNativePty(size: PtySize) -> HostResult<portable_pty::PtyPair> {
+    native_pty_system().openpty(size).map_err(|error| HostError::new(format!("PTY open failed: {error}")))
+}
+
 /// Builds either an uninstrumented interactive shell or a complete command process.
 fn createPtySessionForProcess(
     sessionName: String, terminalType: String, workingDir: String, rows: u16, cols: u16,
     commandSpec: &PtyCommandSpec, script: Option<&str>, managedPrompt: bool,
 ) -> HostResult<PtySession> {
-    let ptySystem = native_pty_system();
-    let pair = ptySystem
-        .openpty(ptySize(rows, cols))
-        .map_err(|error| HostError::new(format!("PTY open failed: {error}")))?;
+    let pair = (commandSpec.openPty)(ptySize(rows, cols))?;
+    let mut command = posixPtyCommand(&workingDir, commandSpec);
+    if !managedPrompt {
+        command.env_remove("PROMPT_COMMAND");
+        command.env_remove("PS1");
+        if let Some(script) = script {
+            command.get_argv_mut().pop();
+            command.args(["-c", script]);
+        }
+    }
+    let child = pair.slave.spawn_command(command).map_err(|error| {
+        HostError::new(format!("PTY shell spawn failed (program={}, cwd={}): {error}", commandSpec.program, workingDir))
+    })?;
+    // The parent must never retain the slave after spawn, including setup failures.
+    drop(pair.slave);
     #[cfg(unix)]
     let (reader, writer) = {
         use std::os::fd::BorrowedFd;
@@ -994,23 +1019,6 @@ fn createPtySessionForProcess(
     let (mut reader, writer) = (pair.master.try_clone_reader().map_err(|error| HostError::new(error.to_string()))?,
         pair.master.take_writer().map_err(|error| HostError::new(error.to_string()))?);
     let writer = Arc::new(Mutex::new(writer));
-    let mut command = posixPtyCommand(&workingDir, commandSpec);
-    if !managedPrompt {
-        command.env_remove("PROMPT_COMMAND");
-        command.env_remove("PS1");
-        if let Some(script) = script {
-            command.get_argv_mut().pop();
-            command.args(["-c", script]);
-        }
-    }
-    let child = pair.slave.spawn_command(command).map_err(|error| {
-        HostError::new(format!(
-            "PTY shell spawn failed (program={}, cwd={}): {error}",
-            commandSpec.program, workingDir
-        ))
-    })?;
-    // The parent must never retain the slave after spawn, including setup failures.
-    drop(pair.slave);
     let mut process = PtyProcess {
         child,
         master: pair.master,

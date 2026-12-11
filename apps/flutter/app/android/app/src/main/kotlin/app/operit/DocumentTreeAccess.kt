@@ -2,9 +2,7 @@ package app.operit
 
 import android.content.Context
 import android.net.Uri
-import android.os.Build
-import android.os.Environment
-import android.os.storage.StorageManager
+import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import java.io.File
@@ -17,8 +15,12 @@ interface DocumentTreeAccess {
     fun hasReadGrant(tree: String): Boolean
     fun hasWriteGrant(tree: String): Boolean
     fun rootId(tree: String): String
-    fun nativeDirectory(tree: String, documentId: String): String =
-        throw IllegalArgumentException("Selected document provider does not expose a native terminal directory")
+    /** Opens the provider's file capability without translating its URI into a native path. */
+    fun descriptor(tree: String, documentId: String, mode: String): ParcelFileDescriptor =
+        throw UnsupportedOperationException("Document descriptors are unavailable")
+    /** Renames a document through the provider's own operation. */
+    fun rename(tree: String, documentId: String, name: String): String =
+        throw UnsupportedOperationException("Document rename is unavailable")
     fun children(tree: String, parentId: String): List<DocumentMetadata>
     fun describe(tree: String, documentId: String): DocumentMetadata
     fun create(tree: String, parentId: String, name: String, directory: Boolean): String
@@ -69,23 +71,15 @@ class ContentResolverDocumentTreeAccess(context: Context) : DocumentTreeAccess {
         return if (DocumentsContract.isTreeUri(uri)) DocumentsContract.getTreeDocumentId(uri) else DocumentsContract.getDocumentId(uri)
     }
 
-    override fun nativeDirectory(tree: String, documentId: String): String {
-        val uri = tree(tree)
-        val volumes = mutableMapOf<String, File>()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val manager = requireNotNull(resolverContext.getSystemService(StorageManager::class.java)) {
-                "Android storage manager is unavailable"
-            }
-            for (volume in manager.storageVolumes) {
-                val key = if (volume.isPrimary) "primary" else volume.uuid ?: continue
-                volume.directory?.let { volumes[key] = it }
-            }
-        } else {
-            @Suppress("DEPRECATION")
-            volumes["primary"] = Environment.getExternalStorageDirectory()
-        }
-        return AndroidDocumentNativeDirectory.resolve(uri.authority, rootId(tree), documentId, volumes)
-    }
+    /** Transfers an authorized open file, including descriptors backed by another app or a pipe. */
+    override fun descriptor(tree: String, documentId: String, mode: String): ParcelFileDescriptor =
+        resolver.openFileDescriptor(document(tree, documentId), mode)
+            ?: throw FileNotFoundException("Provider could not open document")
+
+    /** Preserves provider identity instead of implementing rename as copy followed by delete. */
+    override fun rename(tree: String, documentId: String, name: String): String =
+        DocumentsContract.getDocumentId(DocumentsContract.renameDocument(resolver, document(tree, documentId), name)
+            ?: throw FileNotFoundException("Provider could not rename document"))
 
     private val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
         Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED, Document.COLUMN_FLAGS)

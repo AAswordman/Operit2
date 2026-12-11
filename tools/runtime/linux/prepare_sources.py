@@ -26,10 +26,13 @@ def download(url: str, path: Path, checksum: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument('--cache', type=Path, default=REPO / '.ci-tools/linux-runtime')
+    parser.add_argument('--only', choices=('ish', 'sqlite'))
     args = parser.parse_args()
     args.cache.mkdir(parents=True, exist_ok=True)
     lock = json.loads((RUNTIME / 'sources.lock.json').read_text())
     for name, record in lock.items():
+        if args.only and name != args.only:
+            continue
         checksum = record.get('archiveSha256', record.get('sha256'))
         archive = args.cache / (name + ('.tar.gz' if name == 'ish' else '.zip'))
         if not archive.exists() or hashlib.sha256(archive.read_bytes()).hexdigest() != checksum:

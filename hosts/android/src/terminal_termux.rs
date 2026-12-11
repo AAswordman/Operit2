@@ -67,10 +67,20 @@ pub(crate) fn start(
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let port = listener.local_addr()?.port();
     let token = uuid::Uuid::new_v4().simple().to_string();
+    let documentBridge = crate::document_filesystem::terminalBridgeEndpoint()?.map(|endpoint| {
+        use crate::runtime_common::requiredAndroidRuntimePath;
+        crate::document_filesystem::call(serde_json::json!({"operation": "authorizeTerminalPeer", "package": "com.termux"}))?;
+        Ok::<_, HostError>(serde_json::json!({
+            "endpoint": endpoint,
+            "proot": requiredAndroidRuntimePath("OPERIT_ANDROID_PROOT")?,
+            "loader": requiredAndroidRuntimePath("OPERIT_ANDROID_LOADER")?,
+        }))
+    }).transpose()?;
     let request = serde_json::json!({
         "port": port, "token": token, "rows": rows, "cols": cols,
         "script": include_str!("terminal_termux.py"), "prompt": prompt, "directory": directory,
         "mode": if command.is_some() { "command" } else { "interactive" }, "command": command.unwrap_or_default(),
+        "documentBridge": serde_json::to_string(&documentBridge).map_err(|error| HostError::new(error.to_string()))?,
     });
     let (receipt, reply) = UnixStream::pair()?;
     let launch = launch.clone();

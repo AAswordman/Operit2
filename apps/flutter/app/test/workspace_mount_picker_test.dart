@@ -2,7 +2,6 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:operit_folder_access/operit_folder_access.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/features/chat/components/workspace/WorkspaceOverviewModels.dart';
@@ -10,45 +9,20 @@ import 'package:operit2/ui/features/chat/components/workspace/WorkspaceTabConten
 import 'package:operit2/ui/features/chat/components/workspace/WorkspaceTabModels.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 
-/// Verifies the real workspace tab uses mount selection instead of URI-to-path conversion.
+/// Verifies direct storage selection stays separate from system folder authorization.
 void main() {
-  final original = OperitFolderAccessPlatform.instance;
-  tearDown(() => OperitFolderAccessPlatform.instance = original);
-
-  testWidgets('workspace tab binds the opaque document source unchanged', (
-    tester,
-  ) async {
-    const source = FolderMountSource(
-      backend: 'android_documents',
-      root:
-          'content://com.ai.assistance.operit.documents.ubuntu/tree/project%2Ftest',
-      namespace: '/virtual/android/documents',
-      name: '测试项目',
-    );
-    final picker = _WorkspaceMountPicker(source);
-    OperitFolderAccessPlatform.instance = picker;
-    final bindings = <String>[];
-    await _mountWorkspacePicker(tester, bindings);
-    await tester.tap(find.text('选择本机文件夹'));
-    await tester.pumpAndSettle();
-    expect(picker.calls, 1);
-    expect(bindings, [source.encode()]);
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('cancelled mount selection never invokes workspace binding', (
-    tester,
-  ) async {
-    final picker = _WorkspaceMountPicker(null);
-    OperitFolderAccessPlatform.instance = picker;
-    final bindings = <String>[];
-    await _mountWorkspacePicker(tester, bindings);
-    await tester.tap(find.text('选择本机文件夹'));
-    await tester.pumpAndSettle();
-    expect(picker.calls, 1);
-    expect(bindings, isEmpty);
-    expect(tester.takeException(), isNull);
-  });
+  testWidgets(
+    'storage selection mounts its current directory without a system picker',
+    (tester) async {
+      final bindings = <String>[];
+      await _mountWorkspacePicker(tester, bindings);
+      expect(find.text('选择本机文件夹'), findsNothing);
+      expect(find.text('选择工作区'), findsNothing);
+      await tester.tap(find.text('挂载文件夹'));
+      await tester.pumpAndSettle();
+      expect(bindings, ['/']);
+    },
+  );
 
   testWidgets('only the synced folder tab shows the storage notice', (
     tester,
@@ -129,7 +103,7 @@ Future<void> _mountWorkspacePicker(
             onOpenWorkspaceFile: (_) async {},
             onOpenFile: (_) async {},
             onOpenFolder: (_) {},
-            onAddFolder: () {},
+            onAddFolder: (_) {},
             filesListingRevision: 0,
             onOpenTerminal: () {},
             onOpenTerminalSessions: () {},
@@ -147,32 +121,4 @@ Future<void> _mountWorkspacePicker(
     ),
   );
   await tester.pumpAndSettle();
-}
-
-/// Rejects physical-path picking so accidental use of the old API fails the test.
-class _WorkspaceMountPicker extends OperitFolderAccessPlatform {
-  /// Supplies the authorized selection or an explicit user cancellation.
-  _WorkspaceMountPicker(this.source);
-
-  final FolderMountSource? source;
-  int calls = 0;
-
-  /// Returns the host-authorized source without inspecting its opaque URI.
-  @override
-  Future<FolderMountSource?> pickWorkspaceDirectory({
-    String? initialDirectory,
-  }) async {
-    calls++;
-    return source;
-  }
-
-  /// Rejects use of physical-path selection for a workspace mount.
-  @override
-  Future<String?> pickDirectory({String? initialDirectory}) =>
-      throw StateError('Workspace selection must use the mount-source API');
-
-  /// Rejects unrelated multi-directory selection in workspace tests.
-  @override
-  Future<List<String>> pickDirectories({String? initialDirectory}) =>
-      throw StateError('Workspace selection must use the mount-source API');
 }

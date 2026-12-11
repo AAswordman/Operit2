@@ -21,6 +21,7 @@ mod storage;
 mod secrets;
 mod system_operation;
 mod terminal;
+mod linux_terminal;
 mod tts_playback;
 
 pub use audio_playback::{OhosAudioPlaybackHost, OhosMusicCommand};

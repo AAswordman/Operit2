@@ -41,7 +41,6 @@ void main() {
   Future<void> mountPicker(
     WidgetTester tester, {
     required Future<void> Function(String) bind,
-    Future<void> Function()? pickLocal,
     List<String>? listings,
     double textScale = 1,
   }) async {
@@ -65,7 +64,6 @@ void main() {
           },
           onOpenFile: (_) async {},
           onSelectCurrentDirectory: bind,
-          onPickLocalDirectory: pickLocal,
         ),
         textScale: textScale,
       ),
@@ -73,8 +71,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  final bindButton = find.widgetWithText(FilledButton, '选择工作区');
-  final localButton = find.widgetWithText(OutlinedButton, '选择本机文件夹');
+  final bindButton = find.widgetWithText(FilledButton, '挂载文件夹');
 
   for (final (size, textScale) in const [
     (Size(360, 622), 1.0),
@@ -98,7 +95,6 @@ void main() {
             attempts++;
             if (attempts == 1) throw StateError(message);
           },
-          pickLocal: () async {},
           textScale: textScale,
         );
         await tester.tap(bindButton);
@@ -106,10 +102,6 @@ void main() {
         expect(tester.takeException(), isNull);
         expect(
           tester.getRect(bindButton).bottom,
-          lessThanOrEqualTo(size.height),
-        );
-        expect(
-          tester.getRect(localButton).bottom,
           lessThanOrEqualTo(size.height),
         );
         final error = find.textContaining('END_OF_BINDING_ERROR');
@@ -202,7 +194,6 @@ void main() {
     final pending = Completer<void>();
     final listings = <String>[];
     var binds = 0;
-    var localPicks = 0;
     await mountPicker(
       tester,
       listings: listings,
@@ -210,14 +201,11 @@ void main() {
         binds++;
         return pending.future;
       },
-      pickLocal: () async => localPicks++,
     );
     await tester.tap(bindButton);
     await tester.pump();
     expect(tester.widget<FilledButton>(bindButton).onPressed, isNull);
-    expect(tester.widget<OutlinedButton>(localButton).onPressed, isNull);
     await tester.tap(bindButton);
-    await tester.tap(localButton);
     await tester.tap(find.text('project'));
     await tester.pump();
     expect(
@@ -226,7 +214,6 @@ void main() {
     );
     expect(listings, <String>['/']);
     expect(binds, 1);
-    expect(localPicks, 0);
     pending.completeError(StateError('bind failed'));
     await tester.pumpAndSettle();
     expect(find.textContaining('bind failed'), findsOneWidget);
@@ -299,58 +286,6 @@ void main() {
     expect(listings, <String>['/', '/draft']);
   });
 
-  testWidgets('native folder picker failure stays visible and allows retry', (
-    tester,
-  ) async {
-    var attempts = 0;
-    await mountPicker(
-      tester,
-      bind: (_) async {},
-      pickLocal: () async {
-        attempts++;
-        if (attempts == 1) throw StateError('native bind failed');
-      },
-    );
-    await tester.tap(localButton);
-    await tester.pumpAndSettle();
-    expect(find.textContaining('native bind failed'), findsOneWidget);
-    expect(tester.takeException(), isNull);
-    await tester.tap(localButton);
-    await tester.pumpAndSettle();
-    expect(attempts, 2);
-    expect(find.textContaining('native bind failed'), findsNothing);
-  });
-
-  testWidgets('pending native selection also blocks directory navigation', (
-    tester,
-  ) async {
-    final pending = Completer<void>();
-    var binds = 0;
-    var picks = 0;
-    await mountPicker(
-      tester,
-      bind: (_) async => binds++,
-      pickLocal: () {
-        picks++;
-        return pending.future;
-      },
-    );
-    await tester.tap(localButton);
-    await tester.pump();
-    await tester.tap(localButton);
-    await tester.tap(bindButton);
-    await tester.tap(find.text('project'));
-    await tester.pump();
-    expect(
-      tester.widget<WorkspacePathBar>(find.byType(WorkspacePathBar)).path,
-      '/',
-    );
-    expect(picks, 1);
-    expect(binds, 0);
-    pending.complete();
-    await tester.pumpAndSettle();
-  });
-
   testWidgets('completion after picker disposal does not update dead state', (
     tester,
   ) async {
@@ -378,7 +313,15 @@ class _BindingBridge extends OperitRuntimeBridge {
       throw StateError('Unexpected runtime call: ${request.methodName}');
     }
     if (failFirst && calls.length == 1) {
-      return encodeCoreLink({'Err': {'code': 'COMMAND_ERROR', 'message': 'duplicate workspace folder name: project', 'details': null, 'location': null, 'backtrace': null}});
+      return encodeCoreLink({
+        'Err': {
+          'code': 'COMMAND_ERROR',
+          'message': 'duplicate workspace folder name: project',
+          'details': null,
+          'location': null,
+          'backtrace': null,
+        },
+      });
     }
     return encodeCoreLink({'Ok': null});
   }

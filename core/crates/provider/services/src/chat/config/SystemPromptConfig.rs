@@ -543,9 +543,9 @@ fn getAttachmentGuidelines(use_english: bool) -> &'static str {
 fn getFileSyncGuidelines(use_english: bool, has_workspace: bool) -> String {
     if !has_workspace {
         return if use_english {
-            "FILE SYNC: Small conversation outputs sync on demand after this device opts in; limits follow `.operit/sync.json`. Keep outputs small; do not install dependencies, clone repositories, build or download bulk data here. For project work, ask the user to create/bind a workspace and mount a local project folder first.".into()
+            "FILE SYNC: Small conversation outputs sync on demand after this device opts in; limits follow `.operit/sync.json`. Keep outputs small; do not install dependencies, clone repositories, build or download bulk data here. For project work, ask the user to create/bind a workspace with a non-shared internal folder or a mounted local project folder first.".into()
         } else {
-            "文件同步：小型对话产出在本机确认后按需同步，限额见 `.operit/sync.json`。保持产出轻量；禁止在此安装依赖、克隆仓库、编译或下载批量数据。项目任务须先引导用户创建或绑定工作区，并挂载本地项目文件夹。".into()
+            "文件同步：小型对话产出在本机确认后按需同步，限额见 `.operit/sync.json`。保持产出轻量；禁止在此安装依赖、克隆仓库、编译或下载批量数据。项目任务须先引导用户创建或绑定工作区，使用不共享的内部文件夹或挂载本地项目文件夹。".into()
         };
     }
     let example = serde_json::to_string_pretty(&operit_store::FileSyncPolicy::FileSyncPolicy::default())
@@ -582,9 +582,9 @@ fn getWorkspaceGuidelines(
 ) -> String {
     let Some(workspace_path) = workspace_path.filter(|p| !p.trim().is_empty()) else {
         let text = if use_english {
-            "CONVERSATION OUTPUT DIRECTORY:\n- No workspace is bound. `.` is the conversation output area. Keep it lightweight: documents, images and small standalone scripts only.\n- For a large project, repository, multi-file application or task requiring dependencies/builds, decline to create or run it here. Explicitly guide the user to create or select a workspace, bind this chat to it, then mount a local project folder. Small one-off outputs can proceed immediately.\n- File tools and terminal sessions start from `.`. Use relative paths for attachments, outputs and Markdown links."
+            "CONVERSATION OUTPUT DIRECTORY:\n- No workspace is bound. `.` is the conversation output area. Keep it lightweight: documents, images and small standalone scripts only.\n- For a large project, repository, multi-file application or task requiring dependencies/builds, decline to create or run it here. Explicitly guide the user to create or select a workspace, bind this chat to it, then create a non-shared internal folder or mount a local project folder. Small one-off outputs can proceed immediately.\n- File tools and terminal sessions start from `.`. Use relative paths for attachments, outputs and Markdown links."
         } else {
-            "对话产出目录：\n- 当前未绑定工作区；`.` 是对话产出区域。保持轻量，只存放文档、图片和小型独立脚本。\n- 对于大项目、代码仓库、多文件应用或需要安装依赖、编译的任务，拒绝在此创建或执行，并明确引导用户创建或选择工作区、将当前聊天绑定到该工作区，再挂载本地项目文件夹。小型一次性产出可直接完成。\n- 文件工具与终端从 `.` 开始，附件、产出及 Markdown 引用使用相对路径。"
+            "对话产出目录：\n- 当前未绑定工作区；`.` 是对话产出区域。保持轻量，只存放文档、图片和小型独立脚本。\n- 对于大项目、代码仓库、多文件应用或需要安装依赖、编译的任务，拒绝在此创建或执行，并明确引导用户创建或选择工作区、将当前聊天绑定到该工作区，再新建不共享的内部文件夹或挂载本地项目文件夹。小型一次性产出可直接完成。\n- 文件工具与终端从 `.` 开始，附件、产出及 Markdown 引用使用相对路径。"
         };
         return match output_path {
             Some(output) => format!("{text}\n\n{}", buildWorkspaceTerminalPathSection(terminal_path_mappings, output, use_english, true)),
@@ -615,11 +615,11 @@ fn getWorkspaceGuidelines(
         .join("\n");
     let base_guidelines = if use_english {
         format!(
-            "WORKSPACE:\n- `.` is the primary workspace. Folder paths:\n{mounted_folders}\n- File tools and terminal sessions start from `.`. Use relative paths for attachments, outputs and Markdown links. Use Host-resolved paths for terminal access to other mounts.\n- Use an external mount for repositories, large/multi-file projects, dependencies, bulk data and ALL build artifacts. The synced workspace body is only for documents, images and small standalone scripts. If no external mount is listed, ask the user to mount a local project folder before starting project work. Do not bypass this with temporary folders, symlinks, exclusions or larger sync limits.\n- `nodeName:path` addresses another device. Managed files synchronize eventually after this device opts in; verify arrival before use. External mounts address a specific device; use their exact address. Received file bodies are local and remain usable offline."
+            "WORKSPACE:\n- `.` is the primary workspace. Folder paths:\n{mounted_folders}\n- File tools and terminal sessions start from `.`. Use relative paths for attachments, outputs and Markdown links. Use Host-resolved paths for terminal access to other mounts.\n- Use a non-shared internal folder or an external mount for repositories, large/multi-file projects, dependencies, bulk data and ALL build artifacts. The synced workspace body is only for documents, images and small standalone scripts. If no external mount is listed, ask the user to create a non-shared internal folder or mount a local project folder before starting project work. Do not bypass this with temporary folders, symlinks, exclusions or larger sync limits.\n- `nodeName:path` addresses another device. Managed files synchronize eventually after this device opts in; verify arrival before use. External mounts address a specific device; use their exact address. Received file bodies are local and remain usable offline."
         )
     } else {
         format!(
-            "工作区：\n- `.` 是主工作区。文件夹路径：\n{mounted_folders}\n- 文件工具与终端从 `.` 开始，附件、产出及 Markdown 引用使用相对路径。终端访问其他挂载时使用 Host 解析的路径。\n- 仓库、大型或多文件项目、依赖、批量数据和所有编译产物必须放在外部挂载目录。同步工作区本体只放文档、图片和小型独立脚本。未列出外部挂载时，先引导用户挂载本地项目文件夹，再开始项目工作；不能用临时目录、软链接、排除规则或调大同步限额绕过。\n- `nodeName:path` 指向其他设备。本机确认后，受管理文件最终一致同步，使用前确认已到达；外部挂载保留在所属设备，使用其准确地址访问。"
+            "工作区：\n- `.` 是主工作区。文件夹路径：\n{mounted_folders}\n- 文件工具与终端从 `.` 开始，附件、产出及 Markdown 引用使用相对路径。终端访问其他挂载时使用 Host 解析的路径。\n- 仓库、大型或多文件项目、依赖、批量数据和所有编译产物必须放在不共享的内部文件夹或外部挂载目录。同步工作区本体只放文档、图片和小型独立脚本。未列出外部挂载时，先引导用户新建不共享的内部文件夹或挂载本地项目文件夹，再开始项目工作；不能用临时目录、软链接、排除规则或调大同步限额绕过。\n- `nodeName:path` 指向其他设备。本机确认后，受管理文件最终一致同步，使用前确认已到达；外部挂载保留在所属设备，使用其准确地址访问。"
         )
     };
     let terminal_section = buildWorkspaceTerminalPathSection(terminal_path_mappings, workspace_path, use_english, false);
@@ -821,7 +821,7 @@ mod tests {
                 if workspace.is_none() {
                     assert!(!prompt.contains(&format!("```json\n{defaults}\n```")));
                     assert!(prompt.contains(if use_english { "decline to create or run it here" } else { "拒绝在此创建或执行" }));
-                    assert!(prompt.contains(if use_english { "Explicitly guide the user to create or select a workspace, bind this chat to it, then mount a local project folder" } else { "明确引导用户创建或选择工作区、将当前聊天绑定到该工作区，再挂载本地项目文件夹" }));
+                    assert!(prompt.contains(if use_english { "Explicitly guide the user to create or select a workspace, bind this chat to it, then create a non-shared internal folder or mount a local project folder" } else { "明确引导用户创建或选择工作区、将当前聊天绑定到该工作区，再新建不共享的内部文件夹或挂载本地项目文件夹" }));
                     continue;
                 }
                 assert!(prompt.contains(&format!("```json\n{defaults}\n```")));

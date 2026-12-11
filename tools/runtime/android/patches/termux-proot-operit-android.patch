@@ -1,3 +1,57 @@
+--- a/src/cli/cli.c
++++ b/src/cli/cli.c
+@@ -244,8 +244,12 @@
+ 
+ 	/* Initiale state for canonicalization.  */
+ 	strcpy(path, "/");
+-
+-	status = canonicalize(tracee, path2, true, path, 0);
++	status = notify_extensions(tracee, DOCUMENT_INITIAL_CWD, (intptr_t)path2, (intptr_t)path);
++	if (status < 0) {
++		note(tracee, ERROR, USER, "document working directory is unavailable: %s", strerror(-status));
++		return -1;
++	}
++	if (!status) status = canonicalize(tracee, path2, true, path, 0);
+ 	if (status < 0) {
+ 		note(tracee, WARNING, USER, "can't chdir(\"%s\") in the guest rootfs: %s",
+ 			path2, strerror(-status));
+--- a/src/cli/proot.c
++++ b/src/cli/proot.c
+@@ -335,6 +335,12 @@
+         return 0;
+ }
+ 
++/** Requires the owning application's live document bridge before launching a tracee. */
++static int handle_option_document(Tracee *tracee, const Cli *cli UNUSED, const char *value)
++{
++        return initialize_extension(tracee, document_callback, value);
++}
++
+ /**
+  * Initialize @tracee->qemu.
+  */
+--- a/src/cli/proot.h
++++ b/src/cli/proot.h
+@@ -67,6 +67,7 @@
+ static int handle_option_L(Tracee *tracee, const Cli *cli, const char *value);
+ static int handle_option_H(Tracee *tracee, const Cli *cli, const char *value);
+ static int handle_option_p(Tracee *tracee, const Cli *cli, const char *value);
++static int handle_option_document(Tracee *tracee, const Cli *cli, const char *value);
+ 
+ static int pre_initialize_bindings(Tracee *, const Cli *, size_t, char *const *, size_t);
+ static int post_initialize_exe(Tracee *, const Cli *, size_t, char *const *, size_t);
+@@ -89,6 +90,11 @@
+ 
+ 	.options = {
+ 	{ .class = "Regular options",
++	  .arguments = {{ .name = "--operit-document-fs", .separator = '=', .value = "endpoint" }, { .name = NULL }},
++	  .handler = handle_option_document,
++	  .description = "Mount live application document capabilities through the filesystem bridge.",
++	},
++	{ .class = "Regular options",
+ 	  .arguments = {
+ 		{ .name = "-r", .separator = ' ', .value = "path" },
+ 		{ .name = "--rootfs", .separator = '=', .value = "path" },
 --- a/src/execve/enter.c
 +++ b/src/execve/enter.c
 @@ -79,7 +79,7 @@
@@ -27,6 +81,676 @@
  #include <unistd.h>
  #include <sys/syscall.h>  /* __NR_memfd_create,  */
  #include <linux/ashmem.h> /* ASHMEM_GET_SIZE,  */
+--- a/src/extension/document/document.c
++++ b/src/extension/document/document.c
+@@ -0,0 +1,647 @@
++/* Live document filesystem adapter. Licensed under GPL-2.0-or-later, as PRoot. */
++#include "extension/extension.h"
++#include "tracee/mem.h"
++#include "tracee/abi.h"
++#include "syscall/syscall.h"
++#include "syscall/chain.h"
++#include "path/path.h"
++#include <arpa/inet.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <sys/stat.h>
++#include <sys/mman.h>
++#include <linux/stat.h>
++#include <sched.h>
++#include <dirent.h>
++#include <unistd.h>
++#include <fcntl.h>
++#include <errno.h>
++#include <stdlib.h>
++#include <string.h>
++#include <stdint.h>
++#include <stddef.h>
++
++typedef struct DocumentOpen {
++    char path[PATH_MAX];
++    uint64_t stat[4]; /* size, modified milliseconds, mode, inode */
++    uint32_t flags;
++    size_t position, listing_size;
++    unsigned char *listing;
++} DocumentOpen;
++typedef struct DocumentFd {
++    struct DocumentFd *next;
++    int number, cloexec;
++    DocumentOpen *file;
++} DocumentFd;
++typedef struct { DocumentFd *first; } DocumentFds;
++typedef struct {
++    struct sockaddr_un address;
++    socklen_t address_size;
++    char *mounts;
++    size_t mounts_size;
++} DocumentMounts;
++typedef struct {
++    DocumentMounts *mounts;
++    DocumentFds *fds;
++    int chain, socket, synthetic;
++    word_t memory;
++    long result;
++    char path[PATH_MAX];
++    uint32_t flags;
++    unsigned char *request;
++    size_t request_size;
++} DocumentState;
++
++/* Decodes integers independently of the Android provider's CPU architecture. */
++static uint64_t document_u64(const unsigned char *p) {
++    uint64_t result = 0;
++    for (int i = 0; i < 8; ++i) result = (result << 8) | p[i];
++    return result;
++}
++
++/* Reads one network-order word without requiring aligned buffers. */
++static uint32_t document_u32(const unsigned char *p) {
++    uint32_t value; memcpy(&value, p, 4); return ntohl(value);
++}
++
++/* Transfers a complete bounded frame, preserving EOF and interrupted-operation errors. */
++static int document_transfer(int fd, void *buffer, size_t size, bool writing) {
++    unsigned char *p = buffer;
++    while (size) {
++        ssize_t n = writing ? send(fd, p, size, MSG_NOSIGNAL) : read(fd, p, size);
++        if (n < 0 && errno == EINTR) continue;
++        if (n <= 0) return n == 0 ? -EIO : -errno;
++        p += n; size -= n;
++    }
++    return 0;
++}
++
++/* Builds the same protocol used by the application filesystem owner. */
++static unsigned char *document_request(TALLOC_CTX *ctx, int operation, int flags,
++    const char *path, const char *target, size_t *size) {
++    size_t a = strlen(path), b = strlen(target);
++    *size = 20 + a + b;
++    unsigned char *result = talloc_size(ctx, *size);
++    if (!result) return NULL;
++    uint32_t header[] = { htonl(0x4f444653), htonl(operation), htonl(flags), htonl(a), htonl(b) };
++    memcpy(result, header, 20); memcpy(result + 20, path, a); memcpy(result + 20 + a, target, b);
++    return result;
++}
++
++/* Performs metadata and mutation RPCs; open capabilities are received directly by the tracee. */
++static int document_call(DocumentState *s, TALLOC_CTX *ctx, int operation, int flags,
++    const char *path, const char *target, unsigned char **data, size_t *size) {
++    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
++    if (fd < 0) return -errno;
++    int status = connect(fd, (struct sockaddr *)&s->mounts->address, s->mounts->address_size);
++    if (status < 0) { status = -errno; close(fd); return status; }
++    size_t length;
++    unsigned char *request = document_request(ctx, operation, flags, path, target, &length);
++    status = request ? document_transfer(fd, request, length, true) : -ENOMEM;
++    unsigned char header[8];
++    if (!status) status = document_transfer(fd, header, 8, false);
++    if (!status) status = (int32_t)document_u32(header);
++    if (!status) {
++        *size = document_u32(header + 4);
++        if (*size > 16 * 1024 * 1024) status = -EOVERFLOW;
++        else {
++            *data = talloc_size(ctx, *size + 1);
++            if (!*data) status = -ENOMEM;
++            else { status = document_transfer(fd, *data, *size, false); (*data)[*size] = 0; }
++        }
++    }
++    close(fd); return status;
++}
++
++/* Matches complete mount components, including the legacy /mnt alias. */
++static bool document_mounted(DocumentState *s, const char *path) {
++    for (size_t p = 0; p < s->mounts->mounts_size;) {
++        const char *root = s->mounts->mounts + p;
++        size_t n = strlen(root);
++        if (n && !strncmp(path, root, n) && (!path[n] || path[n] == '/')) return true;
++        p += n + 1;
++    }
++    return false;
++}
++
++/* Retrieves an open-file capability shared by dup and inherited descriptors. */
++static DocumentFd *document_fd(DocumentState *s, int fd) {
++    for (DocumentFd *p = s->fds->first; p; p = p->next) if (p->number == fd) return p;
++    return NULL;
++}
++
++/* Releases only the selected descriptor's reference to its open-file state. */
++static void document_close(DocumentState *s, int fd) {
++    DocumentFd **p = &s->fds->first;
++    while (*p) {
++        if ((*p)->number == fd) { DocumentFd *old = *p; *p = old->next; talloc_free(old); return; }
++        p = &(*p)->next;
++    }
++}
++
++/* Installs a descriptor without conflating independent opens or descriptor flags. */
++static int document_install(DocumentState *s, int fd, DocumentOpen *file, int cloexec) {
++    DocumentFd *entry = talloc_zero(s->fds, DocumentFd);
++    if (!entry) return -ENOMEM;
++    entry->file = talloc_reference(entry, file);
++    if (!entry->file) { talloc_free(entry); return -ENOMEM; }
++    document_close(s, fd);
++    entry->number = fd; entry->cloexec = cloexec;
++    entry->next = s->fds->first; s->fds->first = entry;
++    return 0;
++}
++
++/* Copies descriptor numbers while retaining shared open descriptions when the kernel unshares a table. */
++static int document_unshare_fds(DocumentState *s) {
++    DocumentFds *old = s->fds;
++    s->fds = talloc_zero(s, DocumentFds);
++    if (!s->fds) { s->fds = old; return -ENOMEM; }
++    for (DocumentFd *p = old->first; p; p = p->next) {
++        int status = document_install(s, p->number, p->file, p->cloexec);
++        if (status < 0) { talloc_free(s->fds); s->fds = old; return status; }
++    }
++    talloc_unlink(s, old); return 0;
++}
++
++/* Normalizes paths in the guest namespace without querying or guessing native provider paths. */
++static int document_path(Tracee *t, DocumentState *s, int fd, const char *raw, char out[PATH_MAX]) {
++    char joined[PATH_MAX], base[PATH_MAX];
++    if (*raw == '/') { if (strlen(raw) >= PATH_MAX) return -ENAMETOOLONG; strcpy(joined, raw); }
++    else {
++        if (fd == AT_FDCWD) strcpy(base, t->fs->cwd);
++        else {
++            DocumentFd *entry = document_fd(s, fd);
++            if (entry) {
++                if (!S_ISDIR(entry->file->stat[2])) return -ENOTDIR;
++                strcpy(base, entry->file->path);
++            } else {
++                int status = readlink_proc_pid_fd(t->pid, fd, base);
++                if (status < 0) return status;
++                status = detranslate_path(t, base, NULL);
++                if (status < 0) return status;
++            }
++        }
++        int status = join_paths(2, joined, base, raw); if (status < 0) return status;
++    }
++    strcpy(out, "/");
++    char *save, *part = strtok_r(joined, "/", &save);
++    while (part) {
++        if (!strcmp(part, "..")) { char *slash = strrchr(out, '/'); if (slash != out) *slash = 0; else out[1] = 0; }
++        else if (strcmp(part, ".") && *part) {
++            size_t n = strlen(out), m = strlen(part);
++            if (n + m + 2 >= PATH_MAX) return -ENAMETOOLONG;
++            if (n > 1) strcat(out, "/");
++            strcat(out, part);
++        }
++        part = strtok_r(NULL, "/", &save);
++    }
++    return 0;
++}
++
++/* Reads one path argument before PRoot's native canonicalizer can see it. */
++static int document_argument(Tracee *t, DocumentState *s, int fd, Reg reg, char path[PATH_MAX]) {
++    char raw[PATH_MAX]; int status = get_sysarg_path(t, raw, reg);
++    if (status < 0) return status;
++    if (!*raw) {
++        DocumentFd *entry = document_fd(s, fd);
++        if (entry) { strcpy(path, entry->file->path); return 0; }
++        return -ENOENT;
++    }
++    return document_path(t, s, fd, raw, path);
++}
++
++/* Completes an emulated operation through PRoot's normal enter/exit sequence. */
++static int document_result(Tracee *t, DocumentState *s, long result) {
++    s->synthetic = 1; s->result = result;
++    set_sysnum(t, PR_void); poke_reg(t, SYSARG_RESULT, result); return 1;
++}
++
++/* Fetches authoritative metadata for path-based operations and directory validation. */
++static int document_stat(DocumentState *s, TALLOC_CTX *ctx, const char *path, uint64_t fields[4]) {
++    unsigned char *data; size_t size;
++    int status = document_call(s, ctx, 1, 0, path, "", &data, &size);
++    if (status < 0) return status;
++    if (size != 32) return -EPROTO;
++    for (int i = 0; i < 4; ++i) fields[i] = document_u64(data + i * 8);
++    return 0;
++}
++
++/* Writes a scalar into a Linux ABI buffer without relying on host structure alignment. */
++static void document_scalar(unsigned char *buffer, size_t at, uint64_t value, size_t width) {
++    memcpy(buffer + at, &value, width);
++}
++
++/* Marshals stat metadata for native and compatibility Linux ABIs. */
++static int document_write_stat(Tracee *t, const uint64_t f[4], word_t address, bool extended) {
++    if (extended) {
++        struct statx st = {0}; st.stx_mask = STATX_BASIC_STATS;
++        st.stx_mode = f[2]; st.stx_nlink = S_ISDIR(f[2]) ? 2 : 1;
++        st.stx_size = f[0]; st.stx_ino = f[3]; st.stx_blksize = 4096;
++        st.stx_blocks = (f[0] + 511) / 512;
++        st.stx_mtime.tv_sec = f[1] / 1000; st.stx_mtime.tv_nsec = f[1] % 1000 * 1000000;
++        st.stx_atime = st.stx_ctime = st.stx_mtime;
++        return write_data(t, address, &st, sizeof(st));
++    }
++    if (sizeof_word(t) == 4) {
++        unsigned char buffer[104] = {0};
++        Sysnum number = get_sysnum(t, ORIGINAL);
++        bool legacy = number == PR_stat || number == PR_lstat || number == PR_fstat;
++#if defined(ARCH_ARM64) || defined(ARCH_ARM_EABI)
++        bool arm = true;
++#else
++        bool arm = false;
++#endif
++        if (legacy) {
++            document_scalar(buffer, 0, 0x4f44, 4); document_scalar(buffer, 4, f[3], 4);
++            document_scalar(buffer, 8, f[2], 2); document_scalar(buffer, 10, S_ISDIR(f[2]) ? 2 : 1, 2);
++            document_scalar(buffer, 20, f[0], 4); document_scalar(buffer, 24, 4096, 4);
++            document_scalar(buffer, 28, (f[0] + 511) / 512, 4);
++            for (size_t time = 32; time < 56; time += 8) {
++                document_scalar(buffer, time, f[1] / 1000, 4); document_scalar(buffer, time + 4, f[1] % 1000 * 1000000, 4);
++            }
++            return write_data(t, address, buffer, 64);
++        }
++        document_scalar(buffer, 0, 0x4f44, 8); document_scalar(buffer, 12, f[3], 4);
++        document_scalar(buffer, 16, f[2], 4); document_scalar(buffer, 20, S_ISDIR(f[2]) ? 2 : 1, 4);
++        document_scalar(buffer, arm ? 48 : 44, f[0], 8); document_scalar(buffer, arm ? 56 : 52, 4096, 4);
++        document_scalar(buffer, arm ? 64 : 56, (f[0] + 511) / 512, 8);
++        for (size_t time = arm ? 72 : 64, end = time + 24; time < end; time += 8) {
++            document_scalar(buffer, time, f[1] / 1000, 4); document_scalar(buffer, time + 4, f[1] % 1000 * 1000000, 4);
++        }
++        document_scalar(buffer, arm ? 96 : 88, f[3], 8);
++        return write_data(t, address, buffer, arm ? 104 : 96);
++    }
++    struct stat st = {0}; st.st_dev = 0x4f44; st.st_ino = f[3]; st.st_mode = f[2];
++    st.st_nlink = S_ISDIR(f[2]) ? 2 : 1; st.st_size = f[0]; st.st_blksize = 4096;
++    st.st_blocks = (f[0] + 511) / 512; st.st_mtim.tv_sec = f[1] / 1000;
++    st.st_mtim.tv_nsec = f[1] % 1000 * 1000000; st.st_atim = st.st_ctim = st.st_mtim;
++    return write_data(t, address, &st, sizeof(st));
++}
++
++/* Encodes directory entries while retaining an open description's shared seek position. */
++static long document_getdents(Tracee *t, DocumentState *s, DocumentOpen *file, bool wide) {
++    if (!S_ISDIR(file->stat[2])) return -ENOTDIR;
++    if (!file->listing) {
++        int status = document_call(s, file, 3, 0, file->path, "", &file->listing, &file->listing_size);
++        if (status < 0) return status;
++    }
++    if (file->listing_size < 4) return -EPROTO;
++    uint32_t count = document_u32(file->listing);
++    size_t capacity = peek_reg(t, ORIGINAL, SYSARG_3), cursor = 4, used = 0;
++    if (capacity > 1024 * 1024) capacity = 1024 * 1024;
++    unsigned char *out = talloc_zero_size(t->ctx, capacity);
++    if (!out) return -ENOMEM;
++    for (size_t index = 0; index < (size_t)count + 2; ++index) {
++        const char *name; size_t length; uint64_t inode = file->stat[3], mode = S_IFDIR;
++        if (index < 2) { name = index ? ".." : "."; length = index + 1; }
++        else {
++            if (cursor + 36 > file->listing_size) return -EPROTO;
++            mode = document_u64(file->listing + cursor + 16); inode = document_u64(file->listing + cursor + 24);
++            length = document_u32(file->listing + cursor + 32); cursor += 36;
++            if (!length || length > 255 || cursor + length > file->listing_size) return -EPROTO;
++            name = (const char *)file->listing + cursor; cursor += length;
++        }
++        if (index < file->position) continue;
++        size_t word = sizeof_word(t), prefix = wide ? 19 : word * 2 + 2;
++        size_t alignment = wide ? 8 : word;
++        size_t record = (prefix + length + (wide ? 1 : 2) + alignment - 1) & ~(alignment - 1);
++        if (record > capacity - used) { if (!used) return -EINVAL; break; }
++        unsigned char *entry = out + used; uint64_t offset = index + 1; uint16_t reclen = record;
++        memcpy(entry, &inode, wide ? 8 : word); memcpy(entry + (wide ? 8 : word), &offset, wide ? 8 : word);
++        memcpy(entry + (wide ? 16 : word * 2), &reclen, 2);
++        entry[wide ? 18 : record - 1] = S_ISDIR(mode) ? DT_DIR : DT_REG;
++        memcpy(entry + prefix, name, length); used += record; file->position = index + 1;
++    }
++    int status = write_data(t, peek_reg(t, ORIGINAL, SYSARG_2), out, used);
++    return status < 0 ? status : (long)used;
++}
++
++/* Stores a guest pointer using the tracee's ABI rather than the tracer's pointer width. */
++static void document_word(unsigned char *buffer, size_t at, uint64_t value, size_t word) {
++    memcpy(buffer + at, &value, word);
++}
++
++/* Receives SCM_RIGHTS into the tracee, preserving capabilities for private files and provider pipes. */
++static int document_chain(Tracee *t, DocumentState *s) {
++    long result = (long)peek_reg(t, CURRENT, SYSARG_RESULT);
++    if (result < 0) goto fail;
++    if (s->chain == 1) {
++        s->socket = result;
++        int status = write_data(t, s->memory, &s->mounts->address, s->mounts->address_size);
++        if (status < 0) { result = status; goto fail; }
++        register_chained_syscall(t, PR_connect, s->socket, s->memory, s->mounts->address_size, 0, 0, 0);
++        s->chain = 2; return 1;
++    }
++    if (s->chain == 2) {
++        int status = write_data(t, s->memory, s->request, s->request_size);
++        if (status < 0) { result = status; goto fail; }
++        register_chained_syscall(t, PR_sendto, s->socket, s->memory, s->request_size, MSG_NOSIGNAL, 0, 0);
++        s->chain = 3; return 1;
++    }
++    if (s->chain == 3) {
++        if ((size_t)result != s->request_size) { result = -EIO; goto fail; }
++        size_t w = sizeof_word(t), iov = 96, control = 64, payload = 128;
++        unsigned char buffer[192] = {0};
++        document_word(buffer, w == 8 ? 16 : 8, s->memory + iov, w);
++        document_word(buffer, w == 8 ? 24 : 12, 1, w);
++        document_word(buffer, w == 8 ? 32 : 16, s->memory + control, w);
++        document_word(buffer, w == 8 ? 40 : 20, w == 8 ? 24 : 16, w);
++        document_word(buffer, iov, s->memory + payload, w); document_word(buffer, iov + w, 40, w);
++        int status = write_data(t, s->memory, buffer, sizeof(buffer));
++        if (status < 0) { result = status; goto fail; }
++        register_chained_syscall(t, PR_recvmsg, s->socket, s->memory,
++            MSG_WAITALL | ((s->flags & O_CLOEXEC) ? MSG_CMSG_CLOEXEC : 0), 0, 0, 0);
++        s->chain = 4; return 1;
++    }
++    if (s->chain == 4) {
++        unsigned char data[40]; size_t w = sizeof_word(t);
++        if (result != 40 || read_data(t, data, s->memory + 128, 40) < 0) { result = -EPROTO; goto fail; }
++        result = (int32_t)document_u32(data);
++        if (result < 0) goto fail;
++        if (document_u32(data + 4) != 32 || peek_uint32(t, s->memory + 64 + w) != SOL_SOCKET ||
++            peek_uint32(t, s->memory + 64 + w + 4) != SCM_RIGHTS) { result = -EPROTO; goto fail; }
++        int fd = peek_uint32(t, s->memory + 64 + w + 8);
++        DocumentOpen *file = talloc_zero(s, DocumentOpen);
++        if (!file) { result = -ENOMEM; register_chained_syscall(t, PR_close, fd, 0, 0, 0, 0, 0); goto fail; }
++        strcpy(file->path, s->path); file->flags = s->flags;
++        for (int i = 0; i < 4; ++i) file->stat[i] = document_u64(data + 8 + i * 8);
++        result = document_install(s, fd, file, (s->flags & O_CLOEXEC) != 0);
++        talloc_unlink(s, file);
++        if (result < 0) register_chained_syscall(t, PR_close, fd, 0, 0, 0, 0, 0);
++        else result = fd;
++    }
++fail:
++    if (s->socket >= 0) register_chained_syscall(t, PR_close, s->socket, 0, 0, 0, 0, 0);
++    force_chain_final_result(t, result); s->chain = 0; s->socket = -1;
++    TALLOC_FREE(s->request); return 1;
++}
++
++/* Starts a capability open as chained socket operations, without reopening /proc fd paths. */
++static int document_open(Tracee *t, DocumentState *s, const char *path, int flags) {
++    strcpy(s->path, path); s->flags = flags;
++    if (flags & ~(O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC | O_APPEND | O_DIRECTORY | O_CLOEXEC |
++        O_LARGEFILE | O_NOFOLLOW | O_NONBLOCK | O_PATH | O_NOCTTY)) return -EOPNOTSUPP;
++    int wire_flags = (flags & O_ACCMODE) | ((flags & O_CREAT) ? 4 : 0) | ((flags & O_EXCL) ? 8 : 0) |
++        ((flags & O_TRUNC) ? 16 : 0) | ((flags & O_APPEND) ? 32 : 0) | ((flags & O_DIRECTORY) ? 64 : 0) |
++        ((flags & O_NONBLOCK) ? 128 : 0);
++    s->request = document_request(s, 2, wire_flags, path, "", &s->request_size);
++    if (!s->request) return -ENOMEM;
++    s->memory = alloc_mem(t, s->request_size > 256 ? s->request_size : 256);
++    if (!s->memory) { TALLOC_FREE(s->request); return -EFAULT; }
++    set_sysnum(t, PR_socket); poke_reg(t, SYSARG_1, AF_UNIX);
++    poke_reg(t, SYSARG_2, SOCK_STREAM | SOCK_CLOEXEC); poke_reg(t, SYSARG_3, 0);
++    s->socket = -1; s->chain = 1; return 1;
++}
++
++/* Handles guest filesystem operations before any native-path translation. */
++static int document_enter(Tracee *t, DocumentState *s) {
++    Sysnum number = get_sysnum(t, ORIGINAL);
++    int fd = peek_reg(t, ORIGINAL, SYSARG_1), flags = 0, operation = 0, status;
++    DocumentFd *entry = document_fd(s, fd);
++    char path[PATH_MAX], target[PATH_MAX] = "";
++    Reg reg = SYSARG_1, output = SYSARG_2;
++    switch (number) {
++    case PR_getcwd:
++        if (!document_mounted(s, t->fs->cwd)) return 0;
++        { uint64_t fields[4]; status = document_stat(s, t->ctx, t->fs->cwd, fields);
++          size_t size = strlen(t->fs->cwd) + 1;
++          if (!status && size > peek_reg(t, ORIGINAL, SYSARG_2)) status = -ERANGE;
++          if (!status) status = write_data(t, peek_reg(t, ORIGINAL, SYSARG_1), t->fs->cwd, size);
++          return document_result(t, s, status < 0 ? status : (long)size); }
++    case PR_getdents: case PR_getdents64:
++        return entry ? document_result(t, s, document_getdents(t, s, entry->file, number == PR_getdents64)) : 0;
++    case PR_lseek:
++        if (!entry || !S_ISDIR(entry->file->stat[2])) return 0;
++        { long offset = peek_reg(t, ORIGINAL, SYSARG_2), whence = peek_reg(t, ORIGINAL, SYSARG_3);
++          if (whence == SEEK_CUR) offset += entry->file->position;
++          if ((whence != SEEK_SET && whence != SEEK_CUR) || offset < 0) return document_result(t, s, -EINVAL);
++          entry->file->position = offset;
++          if (!offset) { TALLOC_FREE(entry->file->listing); entry->file->listing_size = 0; }
++          return document_result(t, s, offset); }
++    case PR__llseek:
++        if (!entry || !S_ISDIR(entry->file->stat[2])) return 0;
++        { int64_t offset = ((uint64_t)peek_reg(t, ORIGINAL, SYSARG_2) << 32) | (uint32_t)peek_reg(t, ORIGINAL, SYSARG_3);
++          long whence = peek_reg(t, ORIGINAL, SYSARG_5);
++          if (whence == SEEK_CUR) offset += entry->file->position;
++          if ((whence != SEEK_SET && whence != SEEK_CUR) || offset < 0) return document_result(t, s, -EINVAL);
++          int result = write_data(t, peek_reg(t, ORIGINAL, SYSARG_4), &offset, 8);
++          if (result < 0) return document_result(t, s, result);
++          entry->file->position = offset;
++          if (!offset) { TALLOC_FREE(entry->file->listing); entry->file->listing_size = 0; }
++          return document_result(t, s, 0); }
++    case PR_read: case PR_readv: case PR_pread64: case PR_write: case PR_writev: case PR_pwrite64:
++        if (entry && S_ISDIR(entry->file->stat[2])) return document_result(t, s, -EISDIR);
++        if (entry && ((entry->file->flags & O_PATH) ||
++            ((number == PR_read || number == PR_readv || number == PR_pread64) && (entry->file->flags & O_ACCMODE) == O_WRONLY) ||
++            ((number == PR_write || number == PR_writev || number == PR_pwrite64) && (entry->file->flags & O_ACCMODE) == O_RDONLY)))
++            return document_result(t, s, -EBADF);
++        return 0;
++    case PR_fstat: case PR_fstat64:
++        if (!entry || !S_ISDIR(entry->file->stat[2])) return 0;
++        return document_result(t, s, document_write_stat(t, entry->file->stat, peek_reg(t, ORIGINAL, SYSARG_2), false));
++    case PR_fchdir:
++        if (!entry) return 0;
++        if (!S_ISDIR(entry->file->stat[2])) return document_result(t, s, -ENOTDIR);
++        strcpy(path, entry->file->path); operation = 8; goto resolved;
++    case PR_fchmod: case PR_fchown: case PR_fchown32:
++        if (entry) return document_result(t, s, -EOPNOTSUPP);
++        return 0;
++    case PR_ioctl:
++        if (entry && S_ISDIR(entry->file->stat[2])) return document_result(t, s, -ENOTTY);
++        return 0;
++    case PR_ftruncate: case PR_ftruncate64: case PR_fsetxattr: case PR_fgetxattr: case PR_flistxattr:
++    case PR_fremovexattr: case PR_fstatfs: case PR_fstatfs64:
++        if (entry && S_ISDIR(entry->file->stat[2])) return document_result(t, s, -EOPNOTSUPP);
++        return 0;
++    case PR_mmap: case PR_mmap2:
++        entry = document_fd(s, peek_reg(t, ORIGINAL, SYSARG_5));
++        if (!entry) return 0;
++        if (S_ISDIR(entry->file->stat[2])) return document_result(t, s, -ENODEV);
++        if ((entry->file->flags & O_PATH) || (entry->file->flags & O_ACCMODE) == O_WRONLY)
++            return document_result(t, s, -EACCES);
++        return 0;
++    case PR_open: operation = 2; flags = peek_reg(t, ORIGINAL, SYSARG_2); break;
++    case PR_creat: operation = 2; flags = O_WRONLY | O_CREAT | O_TRUNC; break;
++    case PR_openat: operation = 2; reg = SYSARG_2; flags = peek_reg(t, ORIGINAL, SYSARG_3); break;
++    case PR_openat2: {
++        reg = SYSARG_2; operation = 2;
++        uint64_t how[3];
++        if (peek_reg(t, ORIGINAL, SYSARG_4) < sizeof(how) ||
++            read_data(t, how, peek_reg(t, ORIGINAL, SYSARG_3), sizeof(how)) < 0 || how[2] || how[0] > UINT32_MAX)
++            operation = -1;
++        else flags = how[0];
++        break;
++    }
++    case PR_stat: case PR_stat64: case PR_lstat: case PR_lstat64: operation = 1; break;
++    case PR_fstatat64: case PR_newfstatat: reg = SYSARG_2; output = SYSARG_3; operation = 1; break;
++    case PR_statx: reg = SYSARG_2; output = SYSARG_5; operation = 1; break;
++    case PR_chdir: operation = 8; break;
++    case PR_mkdir: operation = 4; break;
++    case PR_mkdirat: reg = SYSARG_2; operation = 4; break;
++    case PR_unlink: operation = 5; break;
++    case PR_rmdir: operation = 5; flags = AT_REMOVEDIR; break;
++    case PR_unlinkat: reg = SYSARG_2; operation = 5; flags = peek_reg(t, ORIGINAL, SYSARG_3); break;
++    case PR_access: operation = 7; flags = peek_reg(t, ORIGINAL, SYSARG_2); break;
++    case PR_faccessat: case PR_faccessat2: reg = SYSARG_2; operation = 7; flags = peek_reg(t, ORIGINAL, SYSARG_3); break;
++    case PR_rename: operation = 6; break;
++    case PR_renameat: case PR_renameat2: operation = 6; reg = SYSARG_2; break;
++    case PR_link: operation = 9; break;
++    case PR_linkat: operation = 9; reg = SYSARG_2; break;
++    case PR_symlink: operation = -1; reg = SYSARG_2; fd = AT_FDCWD; break;
++    case PR_symlinkat: operation = -1; reg = SYSARG_3; fd = peek_reg(t, ORIGINAL, SYSARG_2); break;
++    case PR_chmod: case PR_chown: case PR_lchown: case PR_truncate: case PR_truncate64:
++    case PR_utime: case PR_utimes: case PR_readlink: case PR_execve: case PR_mknod:
++    case PR_setxattr: case PR_lsetxattr: case PR_getxattr: case PR_lgetxattr:
++    case PR_listxattr: case PR_llistxattr: case PR_removexattr: case PR_lremovexattr:
++        operation = -1; break;
++    case PR_fchmodat: case PR_fchownat: case PR_utimensat: case PR_readlinkat: case PR_execveat:
++    case PR_mknodat: case PR_futimesat:
++        reg = SYSARG_2; operation = -1; break;
++    default: return 0;
++    }
++    status = document_argument(t, s, reg == SYSARG_1 ? AT_FDCWD : fd, reg, path);
++    if (status < 0) return 0; /* The native syscall path reports invalid non-document arguments. */
++    if (operation == 6 || operation == 9) {
++        status = document_argument(t, s, reg == SYSARG_2 ? peek_reg(t, ORIGINAL, SYSARG_3) : AT_FDCWD,
++            reg == SYSARG_2 ? SYSARG_4 : SYSARG_2, target);
++        if (status < 0) return document_mounted(s, path) ? document_result(t, s, status) : 0;
++        if (document_mounted(s, path) != document_mounted(s, target)) return document_result(t, s, -EXDEV);
++        if (number == PR_renameat2 && peek_reg(t, ORIGINAL, SYSARG_5) != 0 && document_mounted(s, path))
++            return document_result(t, s, -EOPNOTSUPP);
++    }
++    if (!document_mounted(s, path)) return 0;
++resolved:
++    if (operation == 9) operation = -1;
++    if (operation < 0) return document_result(t, s, number == PR_execve || number == PR_execveat ? -EACCES : -EOPNOTSUPP);
++    if (operation == 2) return document_open(t, s, path, flags);
++    if (operation == 1 || operation == 8) {
++        uint64_t fields[4]; status = document_stat(s, t->ctx, path, fields);
++        if (!status && operation == 8) {
++            if (!S_ISDIR(fields[2])) status = -ENOTDIR;
++            else { char *cwd = talloc_strdup(t->fs, path); if (!cwd) status = -ENOMEM;
++                   else { TALLOC_FREE(t->fs->cwd); t->fs->cwd = cwd; } }
++        } else if (!status) status = document_write_stat(t, fields, peek_reg(t, ORIGINAL, output), number == PR_statx);
++        return document_result(t, s, status);
++    }
++    unsigned char *data; size_t size;
++    return document_result(t, s, document_call(s, t->ctx, operation, operation == 5 ? (flags == AT_REMOVEDIR) : flags, path, target, &data, &size));
++}
++
++/* Tracks descriptor lifetime while letting native data I/O operate on the actual provider fd. */
++static void document_exit(Tracee *t, DocumentState *s) {
++    long result = (long)peek_reg(t, CURRENT, SYSARG_RESULT);
++    if (result < 0) return;
++    Sysnum number = get_sysnum(t, ORIGINAL);
++    int fd = peek_reg(t, ORIGINAL, SYSARG_1); DocumentFd *entry = document_fd(s, fd);
++    if (number == PR_close) document_close(s, fd);
++    else if (number == PR_close_range) {
++        unsigned int last = peek_reg(t, ORIGINAL, SYSARG_2), flags = peek_reg(t, ORIGINAL, SYSARG_3);
++        if ((flags & 2) && document_unshare_fds(s) < 0) return;
++        DocumentFd *p = s->fds->first;
++        while (p) {
++            DocumentFd *next = p->next;
++            if ((unsigned)p->number >= (unsigned)fd && (unsigned)p->number <= last) {
++                if (flags & 4) p->cloexec = 1; else document_close(s, p->number);
++            }
++            p = next;
++        }
++    }
++    else if (number == PR_dup || number == PR_dup2 || number == PR_dup3 ||
++        ((number == PR_fcntl || number == PR_fcntl64) &&
++         (peek_reg(t, ORIGINAL, SYSARG_2) == F_DUPFD || peek_reg(t, ORIGINAL, SYSARG_2) == F_DUPFD_CLOEXEC))) {
++        if (fd == result) return;
++        if (entry) document_install(s, result, entry->file,
++            number == PR_dup3 ? (peek_reg(t, ORIGINAL, SYSARG_3) & O_CLOEXEC) != 0 :
++            (number == PR_fcntl || number == PR_fcntl64) && peek_reg(t, ORIGINAL, SYSARG_2) == F_DUPFD_CLOEXEC);
++        else document_close(s, result);
++    } else if ((number == PR_fcntl || number == PR_fcntl64) && entry && peek_reg(t, ORIGINAL, SYSARG_2) == F_SETFD)
++        entry->cloexec = (peek_reg(t, ORIGINAL, SYSARG_3) & FD_CLOEXEC) != 0;
++    else if (number == PR_execve || number == PR_execveat) {
++        if (document_unshare_fds(s) < 0) return;
++        DocumentFd *p = s->fds->first;
++        while (p) { DocumentFd *next = p->next; if (p->cloexec) document_close(s, p->number); p = next; }
++    }
++}
++
++static const FilteredSysnum document_syscalls[] = {
++    {PR_open, FILTER_SYSEXIT}, {PR_creat, FILTER_SYSEXIT}, {PR_openat, FILTER_SYSEXIT}, {PR_openat2, FILTER_SYSEXIT},
++    {PR_stat, FILTER_SYSEXIT}, {PR_stat64, FILTER_SYSEXIT}, {PR_lstat, FILTER_SYSEXIT}, {PR_lstat64, FILTER_SYSEXIT},
++    {PR_fstat, FILTER_SYSEXIT}, {PR_fstat64, FILTER_SYSEXIT}, {PR_newfstatat, FILTER_SYSEXIT}, {PR_fstatat64, FILTER_SYSEXIT},
++    {PR_statx, FILTER_SYSEXIT}, {PR_getcwd, FILTER_SYSEXIT}, {PR_chdir, FILTER_SYSEXIT}, {PR_fchdir, FILTER_SYSEXIT},
++    {PR_getdents, FILTER_SYSEXIT}, {PR_getdents64, FILTER_SYSEXIT}, {PR_lseek, FILTER_SYSEXIT}, {PR__llseek, FILTER_SYSEXIT},
++    {PR_close, FILTER_SYSEXIT}, {PR_close_range, FILTER_SYSEXIT}, {PR_dup, FILTER_SYSEXIT}, {PR_dup2, FILTER_SYSEXIT}, {PR_dup3, FILTER_SYSEXIT},
++    {PR_fcntl, FILTER_SYSEXIT}, {PR_fcntl64, FILTER_SYSEXIT}, {PR_read, FILTER_SYSEXIT}, {PR_readv, FILTER_SYSEXIT}, {PR_pread64, FILTER_SYSEXIT},
++    {PR_write, FILTER_SYSEXIT}, {PR_writev, FILTER_SYSEXIT}, {PR_pwrite64, FILTER_SYSEXIT}, {PR_mkdir, FILTER_SYSEXIT}, {PR_mkdirat, FILTER_SYSEXIT},
++    {PR_unlink, FILTER_SYSEXIT}, {PR_unlinkat, FILTER_SYSEXIT}, {PR_rmdir, FILTER_SYSEXIT},
++    {PR_rename, FILTER_SYSEXIT}, {PR_renameat, FILTER_SYSEXIT}, {PR_renameat2, FILTER_SYSEXIT},
++    {PR_access, FILTER_SYSEXIT}, {PR_faccessat, FILTER_SYSEXIT}, {PR_faccessat2, FILTER_SYSEXIT},
++    {PR_fchmod, FILTER_SYSEXIT}, {PR_fchown, FILTER_SYSEXIT}, {PR_fchown32, FILTER_SYSEXIT},
++    {PR_chmod, FILTER_SYSEXIT}, {PR_chown, FILTER_SYSEXIT}, {PR_lchown, FILTER_SYSEXIT},
++    {PR_truncate, FILTER_SYSEXIT}, {PR_truncate64, FILTER_SYSEXIT}, {PR_utime, FILTER_SYSEXIT}, {PR_utimes, FILTER_SYSEXIT},
++    {PR_fchmodat, FILTER_SYSEXIT}, {PR_fchownat, FILTER_SYSEXIT}, {PR_utimensat, FILTER_SYSEXIT},
++    {PR_readlink, FILTER_SYSEXIT}, {PR_readlinkat, FILTER_SYSEXIT},
++    {PR_link, FILTER_SYSEXIT}, {PR_linkat, FILTER_SYSEXIT}, {PR_symlink, FILTER_SYSEXIT}, {PR_symlinkat, FILTER_SYSEXIT},
++    {PR_mknod, FILTER_SYSEXIT}, {PR_mknodat, FILTER_SYSEXIT}, {PR_futimesat, FILTER_SYSEXIT},
++    {PR_setxattr, FILTER_SYSEXIT}, {PR_lsetxattr, FILTER_SYSEXIT}, {PR_getxattr, FILTER_SYSEXIT}, {PR_lgetxattr, FILTER_SYSEXIT},
++    {PR_listxattr, FILTER_SYSEXIT}, {PR_llistxattr, FILTER_SYSEXIT}, {PR_removexattr, FILTER_SYSEXIT}, {PR_lremovexattr, FILTER_SYSEXIT},
++    {PR_ioctl, FILTER_SYSEXIT}, {PR_ftruncate, FILTER_SYSEXIT}, {PR_ftruncate64, FILTER_SYSEXIT},
++    {PR_fsetxattr, FILTER_SYSEXIT}, {PR_fgetxattr, FILTER_SYSEXIT}, {PR_flistxattr, FILTER_SYSEXIT}, {PR_fremovexattr, FILTER_SYSEXIT},
++    {PR_fstatfs, FILTER_SYSEXIT}, {PR_fstatfs64, FILTER_SYSEXIT},
++    {PR_mmap, FILTER_SYSEXIT}, {PR_mmap2, FILTER_SYSEXIT}, FILTERED_SYSNUM_END
++};
++
++/* Binds one immutable mount snapshot to a PRoot process tree and its descriptor tables. */
++int document_callback(Extension *extension, ExtensionEvent event, intptr_t d1, intptr_t d2) {
++    Tracee *t = TRACEE(extension); DocumentState *s = extension->config;
++    switch (event) {
++    case INITIALIZATION: {
++        s = talloc_zero(extension, DocumentState); if (!s) return -ENOMEM;
++        extension->config = s; s->socket = -1;
++        s->fds = talloc_zero(s, DocumentFds); s->mounts = talloc_zero(s, DocumentMounts);
++        if (!s->fds || !s->mounts) return -ENOMEM;
++        const char *endpoint = (const char *)d1; size_t length = strlen(endpoint);
++        if (!length || length + 1 > sizeof(s->mounts->address.sun_path)) return -ENAMETOOLONG;
++        s->mounts->address.sun_family = AF_UNIX;
++        memcpy(s->mounts->address.sun_path + 1, endpoint, length);
++        s->mounts->address_size = offsetof(struct sockaddr_un, sun_path) + 1 + length;
++        unsigned char *roots; size_t size;
++        int status = document_call(s, s->mounts, 0, 0, "", "", &roots, &size);
++        if (status < 0) return status;
++        if (!size || roots[size - 1] != 0) return -EPROTO;
++        s->mounts->mounts = (char *)roots; s->mounts->mounts_size = size;
++        extension->filtered_sysnums = document_syscalls; return 0;
++    }
++    case INHERIT_PARENT: return 1;
++    case INHERIT_CHILD: {
++        DocumentState *parent = ((Extension *)d1)->config;
++        s = talloc_zero(extension, DocumentState); if (!s) return -ENOMEM;
++        extension->config = s; s->socket = -1;
++        s->mounts = talloc_reference(s, parent->mounts);
++        if ((word_t)d2 & CLONE_FILES) s->fds = talloc_reference(s, parent->fds);
++        else {
++            s->fds = talloc_zero(s, DocumentFds); if (!s->fds) return -ENOMEM;
++            for (DocumentFd *p = parent->fds->first; p; p = p->next) {
++                int status = document_install(s, p->number, p->file, p->cloexec); if (status < 0) return status;
++            }
++        }
++        extension->filtered_sysnums = document_syscalls; return 0;
++    }
++    case SYSCALL_ENTER_START: return document_enter(t, s);
++    case DOCUMENT_INITIAL_CWD: {
++        char path[PATH_MAX];
++        int status = document_path(t, s, AT_FDCWD, (const char *)d1, path);
++        if (status < 0) return status;
++        if (!document_mounted(s, path)) return 0;
++        uint64_t fields[4]; status = document_stat(s, t->ctx, path, fields);
++        if (status < 0) return status;
++        if (!S_ISDIR(fields[2])) return -ENOTDIR;
++        strcpy((char *)d2, path); return 1;
++    }
++    case SYSCALL_EXIT_START:
++        if (s->chain) return document_chain(t, s);
++        if (s->synthetic) { s->synthetic = 0; poke_reg(t, SYSARG_RESULT, s->result); return 1; }
++        document_exit(t, s); return 0;
++    case SYSCALL_CHAINED_EXIT: if (s->chain) document_chain(t, s); return 0;
++    default: return 0;
++    }
++}
+--- a/src/extension/extension.h
++++ b/src/extension/extension.h
+@@ -39,6 +39,9 @@
+ 	 * reports this errno as-is.  */
+ 	GUEST_PATH,
+ 
++	/* Resolves the initial working directory in a non-native filesystem before native canonicalization. */
++	DOCUMENT_INITIAL_CWD,
++
+ 	/* A canonicalized host path is being accessed during the
+ 	 * translation of a guest path: "(char *) data1" is the
+ 	 * canonicalized host path and "(bool) data2" is true if it is
+@@ -199,6 +202,7 @@
+ }
+ 
+ /* Built-in extensions.  */
++extern int document_callback(Extension *, ExtensionEvent, intptr_t, intptr_t);
+ extern int kompat_callback(Extension *extension, ExtensionEvent event, intptr_t d1, intptr_t d2);
+ extern int fake_id0_callback(Extension *extension, ExtensionEvent event, intptr_t d1, intptr_t d2);
+ extern int hidden_files_callback(Extension *extension, ExtensionEvent event, intptr_t d1, intptr_t d2);
 --- a/src/extension/sysvipc/sysvipc_shm.c
 +++ b/src/extension/sysvipc/sysvipc_shm.c
 @@ -728,7 +728,7 @@
@@ -38,3 +762,77 @@
  
  		fprintf(
  			proc_file,
+--- a/src/GNUmakefile
++++ b/src/GNUmakefile
+@@ -59,6 +59,7 @@
+ 	ptrace/user.o		\
+ 	ptrace/wait.o		\
+ 	extension/extension.o	\
++	extension/document/document.o \
+ 	extension/ashmem_memfd/ashmem_memfd.o \
+ 	extension/kompat/kompat.o \
+ 	extension/fake_id0/chown.o \
+--- a/src/syscall/sysnums-arm64.h
++++ b/src/syscall/sysnums-arm64.h
+@@ -280,5 +280,6 @@
+ 	[ 291 ] = PR_statx,
+ 	[ 435 ] = PR_clone3,
+ 	[ 437 ] = PR_openat2,
++	[ 436 ] = PR_close_range,
+ 	[ 439 ] = PR_faccessat2,
+ };
+--- a/src/syscall/sysnums-arm.h
++++ b/src/syscall/sysnums-arm.h
+@@ -359,4 +359,5 @@
+ 	[ 439 ] = PR_faccessat2,
+ 	[ 435 ] = PR_clone3,
+ 	[ 437 ] = PR_openat2,
++	[ 436 ] = PR_close_range,
+ };
+--- a/src/syscall/sysnums-i386.h
++++ b/src/syscall/sysnums-i386.h
+@@ -383,5 +383,6 @@
+ 	[ 383 ] = PR_statx,
+ 	[ 435 ] = PR_clone3,
+ 	[ 437 ] = PR_openat2,
++	[ 436 ] = PR_close_range,
+ 	[ 439 ] = PR_faccessat2,
+ };
+--- a/src/syscall/sysnums.list
++++ b/src/syscall/sysnums.list
+@@ -41,6 +41,7 @@
+ SYSNUM(clone)
+ SYSNUM(clone3)
+ SYSNUM(close)
++SYSNUM(close_range)
+ SYSNUM(connect)
+ SYSNUM(copy_file_range)
+ SYSNUM(creat)
+--- a/src/syscall/sysnums-sh4.h
++++ b/src/syscall/sysnums-sh4.h
+@@ -341,5 +341,6 @@
+ 	[ 366 ] = PR_process_vm_writev,
+ 	[ 435 ] = PR_clone3,
+ 	[ 437 ] = PR_openat2,
++	[ 436 ] = PR_close_range,
+ 	[ 439 ] = PR_faccessat2,
+ };
+--- a/src/syscall/sysnums-x32.h
++++ b/src/syscall/sysnums-x32.h
+@@ -275,6 +275,7 @@
+ 	[ 316 ] = PR_renameat2,
+ 	[ 435 ] = PR_clone3,
+ 	[ 437 ] = PR_openat2,
++	[ 436 ] = PR_close_range,
+ 	[ 512 ] = PR_rt_sigaction,
+ 	[ 513 ] = PR_rt_sigreturn,
+ 	[ 514 ] = PR_ioctl,
+--- a/src/syscall/sysnums-x86_64.h
++++ b/src/syscall/sysnums-x86_64.h
+@@ -336,5 +336,6 @@
+ 	[ 332 ] = PR_statx,
+         [ 435 ] = PR_clone3,
+ 	[ 437 ] = PR_openat2,
++	[ 436 ] = PR_close_range,
+ 	[ 439 ] = PR_faccessat2,
+ };

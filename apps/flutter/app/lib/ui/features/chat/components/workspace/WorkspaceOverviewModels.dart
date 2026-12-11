@@ -3,6 +3,8 @@
 import '../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
 
+enum WorkspaceFolderAction { external, storage, internal }
+
 class WorkspaceContributionUsage {
   /// Creates a display record retaining the exact owner and opaque section ID.
   const WorkspaceContributionUsage({

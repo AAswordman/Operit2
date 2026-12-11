@@ -2,17 +2,16 @@ cmake_minimum_required(VERSION 3.16)
 
 project(operit_runtime_ohos)
 
-set(OPERIT_OHOS_VROOT_HNP_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/../../../hnp/${OHOS_ARCH}")
-set(OPERIT_OHOS_VROOT_ASSET_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/../resources/rawfile/ohos-vroot")
+set(OPERIT_OHOS_VROOT_ASSET_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/../resources/rawfile/ohos-linux")
 set(OPERIT_OHOS_VROOT_REQUIRED_ARTIFACTS
-  "${OPERIT_OHOS_VROOT_HNP_DIRECTORY}/harmonix-private.hnp"
-  "${OPERIT_OHOS_VROOT_ASSET_DIRECTORY}/alpine-minirootfs-3.23.6-aarch64.tar.gz"
-  "${OPERIT_OHOS_VROOT_ASSET_DIRECTORY}/alpine-minirootfs-3.23.6-aarch64.tar.gz.sha256"
+  "${CMAKE_CURRENT_LIST_DIR}/../../../libs/${OHOS_ARCH}/liboperit_linux_terminal.so"
+  "${OPERIT_OHOS_VROOT_ASSET_DIRECTORY}/rootfs.tar.gz"
+  "${OPERIT_OHOS_VROOT_ASSET_DIRECTORY}/rootfs.tar.gz.sha256"
 )
 
 foreach(OPERIT_OHOS_VROOT_ARTIFACT IN LISTS OPERIT_OHOS_VROOT_REQUIRED_ARTIFACTS)
   if(NOT EXISTS "${OPERIT_OHOS_VROOT_ARTIFACT}")
-    message(FATAL_ERROR "Missing required OpenHarmony QEMU-vroot runtime artifact: ${OPERIT_OHOS_VROOT_ARTIFACT}")
+    message(FATAL_ERROR "Missing required OpenHarmony Linux runtime artifact: ${OPERIT_OHOS_VROOT_ARTIFACT}")
   endif()
 endforeach()
 

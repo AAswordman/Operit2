@@ -42,7 +42,9 @@ async fn flutter_workspace_binding_is_idempotent_and_errors_remain_recoverable()
                 )),
                 ..HostManager::default()
             };
-            let proxy = LocalCoreProxy::new(OperitApplication::newWithContext(host_manager));
+            let application = OperitApplication::newWithContext(host_manager);
+            application.initMcpPlugins().unwrap();
+            let proxy = LocalCoreProxy::new(application);
             let target = LocalCoreProxy::generatedTargetForSchema("chatRuntimeHolderMain")
                 .expect("Flutter chat runtime target must be generated");
             let chat_id = {
@@ -126,8 +128,8 @@ async fn flutter_workspace_binding_is_idempotent_and_errors_remain_recoverable()
                 ),
                 ("flutter-invalid-path", "relative/project", false),
                 (
-                    "flutter-name-conflict",
-                    "/operitapp/workspaces/other/project",
+                    "flutter-invalid-segment",
+                    "/operitapp/workspaces/../escape",
                     false,
                 ),
                 ("flutter-retry-after-error", "/operitapp/workspaces/project", true),
@@ -148,14 +150,9 @@ async fn flutter_workspace_binding_is_idempotent_and_errors_remain_recoverable()
                         .result
                         .expect("repeat bind and retry must succeed without duplicate folders");
                 } else {
-                    let error = response
+                    response
                         .result
                         .expect_err("invalid binding must return a proxy error, not panic");
-                    if request_id == "flutter-name-conflict" {
-                        assert!(error
-                            .to_string()
-                            .contains("duplicate workspace folder name"));
-                    }
                 }
                 let holder = proxy.chatRuntimeHolder();
                 let mut holder = holder.lock().await;
@@ -201,6 +198,29 @@ async fn flutter_workspace_binding_is_idempotent_and_errors_remain_recoverable()
             assert_eq!(workspace.folders.len(), 2);
             assert_eq!(workspace.folders[0], original_workspace.folders[0]);
             assert_eq!(workspace.folders[1].path, "/operitapp/workspaces/extra");
+            drop(holder);
+            for (name, shared) in [("shared-notes", true), ("local-project", false)] {
+                CoreLinkSharedClient::call(&proxy, CoreCallRequest::new(
+                    name, target, "createAndMountWorkspaceFolder",
+                    toCoreValue(json!({"chatId": inherited_chat_id, "name": name, "shared": shared})).unwrap(),
+                )).await.result.expect("folder creation must succeed through the generated proxy");
+            }
+            assert!(root.join("workspaces/shared-notes/.operit/sync.json").is_file());
+            assert!(root.join("runtime/local_workspaces/local-project").is_dir());
+            assert!(!root.join("workspaces/local-project").exists());
+            let holder = proxy.chatRuntimeHolder();
+            let mut holder = holder.lock().await;
+            let core = holder.coreForTarget(target).unwrap();
+            let workspace = core.chatHistoryDelegate.chatHistoryManager
+                .getWorkspaceForChat(&inherited_chat_id).unwrap().unwrap();
+            assert_eq!(workspace.id, original_workspace.id, "adding internal folders must preserve workspace identity");
+            assert_eq!(workspace.folders.len(), 4);
+            assert!(workspace.folders[3].path.ends_with("://operitapp/data/local_workspaces/local-project"));
+            core.createAndBindWorkspace(inherited_chat_id.clone(), "independent".into(), Some(false)).unwrap();
+            core.moveChatToWorkspace(inherited_chat_id.clone(), original_workspace.id.clone()).unwrap();
+            assert_eq!(core.chatHistoryDelegate.chatHistoryManager
+                .getWorkspaceForChat(&inherited_chat_id).unwrap().unwrap(), workspace,
+                "choosing a registered workspace must bind its ID without changing folders");
         })
         .await;
 }

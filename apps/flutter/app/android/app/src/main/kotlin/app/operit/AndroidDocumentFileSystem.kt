@@ -2,10 +2,16 @@ package app.operit
 
 import android.content.Context
 import android.util.Base64
+import android.os.ParcelFileDescriptor
+import android.system.ErrnoException
+import android.system.OsConstants
+import android.system.Os
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileNotFoundException
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.zip.ZipEntry
@@ -19,17 +25,96 @@ class AndroidDocumentFileSystem(
     private val fileSharer: ((File?, String?, String?, String) -> Unit)? = null,
     private val fileOpener: ((File?, String?, String?) -> Unit)? = null,
     private val terminalDirectoryOpener: ((String) -> Unit)? = null,
-) {
+    private val terminalPeerUid: ((String) -> Int)? = null,
+) : AutoCloseable {
     constructor(context: Context) : this(
         ContentResolverDocumentTreeAccess(context), AndroidFileOpener(context)::share, AndroidFileOpener(context)::open,
         { path -> OperitDocumentManagement.openDirectory(context, File(path)) },
+        { packageName ->
+            require(packageName == "com.termux") { "Unsupported external terminal owner" }
+            context.packageManager.getApplicationInfo(packageName, 0).uid
+        },
     )
     private val prefix = "operit-resource:"
     private class Missing(message: String) : FileNotFoundException(message)
+    private var terminalBridge = lazy { DocumentTerminalBridge(::terminalOperation) }
 
     private companion object {
         // Document providers may auto-rename when two callers create the same name.
         val documentCreationLock = Any()
+        // Open flags on the wire are independent of ARM32, ARM64 and x86 Linux ABI constants.
+        const val TERMINAL_CREATE = 4
+        const val TERMINAL_EXCLUSIVE = 8
+        const val TERMINAL_TRUNCATE = 16
+        const val TERMINAL_APPEND = 32
+        const val TERMINAL_DIRECTORY = 64
+        const val TERMINAL_NONBLOCK = 128
+    }
+
+    /** Dispatches terminal metadata and mutations through the same grant-scoped nodes as file tools. */
+    private fun terminalOperation(opcode: Int, flags: Int, path: String, target: String): DocumentTerminalBridge.Reply {
+        val source = node(path)
+        val output = ByteArrayOutputStream()
+        val data = DataOutputStream(output)
+        var descriptor: ParcelFileDescriptor? = null
+        when (opcode) {
+            1 -> terminalStat(source, data)
+            2 -> {
+                descriptor = source.terminalOpen(flags)
+                try { terminalStat(source, data) } catch (error: Exception) { descriptor.close(); throw error }
+            }
+            3 -> {
+                val children = source.children()
+                data.writeInt(children.size)
+                for (child in children) {
+                    terminalStat(child, data)
+                    val name = child.name().toByteArray(Charsets.UTF_8)
+                    data.writeInt(name.size)
+                    data.write(name)
+                }
+            }
+            4 -> {
+                if (source.existence().getBoolean("exists")) throw ErrnoException("mkdir", OsConstants.EEXIST)
+                source.ensure(true, false)
+            }
+            5 -> {
+                val directory = source.stat().getBoolean("isDirectory")
+                if (directory != (flags and 1 != 0))
+                    throw ErrnoException("unlink", if (directory) OsConstants.EISDIR else OsConstants.ENOTDIR)
+                if (directory && source.children().isNotEmpty()) throw ErrnoException("rmdir", OsConstants.ENOTEMPTY)
+                source.delete(false)
+            }
+            6 -> source.terminalRename(node(target))
+            7 -> {
+                val info = source.stat()
+                val permissions = info.getString("permissions")
+                if (flags and OsConstants.W_OK != 0) source.writable()
+                if ((flags and OsConstants.W_OK != 0 && !permissions.contains('w')) ||
+                    (flags and OsConstants.X_OK != 0 && !info.getBoolean("isDirectory")))
+                    throw ErrnoException("access", OsConstants.EACCES)
+            }
+            else -> throw UnsupportedOperationException("Unsupported document filesystem syscall")
+        }
+        return DocumentTerminalBridge.Reply(output.toByteArray(), descriptor)
+    }
+
+    /** Publishes provider metadata in a fixed architecture-independent wire format. */
+    private fun terminalStat(source: Node, data: DataOutputStream) {
+        val stat = source.stat()
+        val directory = stat.getBoolean("isDirectory")
+        data.writeLong(stat.getLong("size"))
+        val modified = stat.getString("lastModified")
+        data.writeLong(if (modified.isEmpty()) 0 else modified.toLong())
+        val writable = stat.getString("permissions").contains('w') && documents.hasWriteGrant(source.tree!!)
+        data.writeLong(((if (directory) OsConstants.S_IFDIR or 365 else OsConstants.S_IFREG or 292) or
+            (if (writable) 128 else 0)).toLong())
+        data.writeLong(source.locator().hashCode().toLong() and 0xffffffffL)
+    }
+
+    /** Releases the bridge listener together with the owning runtime. */
+    override fun close() {
+        if (terminalBridge.isInitialized()) terminalBridge.value.close()
+        terminalBridge = lazy { DocumentTerminalBridge(::terminalOperation) }
     }
 
     fun execute(encoded: String): String = try {
@@ -41,7 +126,16 @@ class AndroidDocumentFileSystem(
                 opener(request.getString("path"))
                 JSONObject.NULL
             }
-            "resolveNativeDirectory" -> node(request.getString("path")).nativeDirectory()
+            "terminalBridge" -> terminalBridge.value.configuration()
+            "authorizeTerminalPeer" -> {
+                val owner = terminalPeerUid ?: throw UnsupportedOperationException("External terminal owner lookup is unavailable")
+                terminalBridge.value.authorizePeer(owner(request.getString("package")))
+                JSONObject.NULL
+            }
+            "mountTerminalDirectory" -> {
+                require(node(request.getString("path")).stat().getBoolean("isDirectory")) { "Terminal mount must be a directory" }
+                terminalBridge.value.mount(request.getString("path"), request.getString("mountPoint"))
+            }
             "listFiles" -> JSONArray(node(request.getString("path")).children().map { it.entry() })
             "readFileBytes", "readFileWithLimit" -> {
                 val maximum = request.optLong("maxBytes", -1)
@@ -170,6 +264,53 @@ class AndroidDocumentFileSystem(
     }
 
     private inner class Node(val tree: String?, val relative: String, val file: File?, val knownId: String? = null) {
+        /** Opens an actual provider descriptor; no file data passes through a staging directory. */
+        fun terminalOpen(flags: Int): ParcelFileDescriptor = synchronized(documentCreationLock) {
+            require(file == null) { "Terminal document bridge requires a resource" }
+            val exists = existence().getBoolean("exists")
+            if (exists && flags and (TERMINAL_CREATE or TERMINAL_EXCLUSIVE) == (TERMINAL_CREATE or TERMINAL_EXCLUSIVE))
+                throw ErrnoException("open", OsConstants.EEXIST)
+            if (!exists) {
+                if (flags and TERMINAL_CREATE == 0) throw Missing("Document does not exist")
+                if (flags and TERMINAL_DIRECTORY != 0) throw ErrnoException("open", OsConstants.EINVAL)
+                ensure(false, false)
+            }
+            val directory = stat().getBoolean("isDirectory")
+            if (flags and TERMINAL_DIRECTORY != 0 && !directory) throw ErrnoException("open", OsConstants.ENOTDIR)
+            if (directory) {
+                if (flags and OsConstants.O_ACCMODE != OsConstants.O_RDONLY) throw ErrnoException("open", OsConstants.EISDIR)
+                return@synchronized ParcelFileDescriptor.open(File("/dev/null"), ParcelFileDescriptor.MODE_READ_ONLY)
+            }
+            val write = flags and OsConstants.O_ACCMODE != OsConstants.O_RDONLY
+            if (!write && flags and TERMINAL_TRUNCATE != 0) throw ErrnoException("open", OsConstants.EINVAL)
+            if (write) writable()
+            val mode = when {
+                !write -> "r"
+                flags and TERMINAL_TRUNCATE != 0 -> "rwt"
+                else -> "rw"
+            }
+            val descriptor = documents.descriptor(tree!!, documentId(), mode)
+            try {
+                val current = Os.fcntlInt(descriptor.fileDescriptor, OsConstants.F_GETFL, 0)
+                val status = current or (if (flags and TERMINAL_APPEND != 0) OsConstants.O_APPEND else 0) or
+                    (if (flags and TERMINAL_NONBLOCK != 0) OsConstants.O_NONBLOCK else 0)
+                Os.fcntlInt(descriptor.fileDescriptor, OsConstants.F_SETFL, status)
+                descriptor
+            } catch (error: Exception) { descriptor.close(); throw error }
+        }
+
+        /** Uses the provider's rename primitive and rejects unsupported replacement or cross-directory moves. */
+        fun terminalRename(destination: Node) {
+            writable()
+            destination.writable()
+            require(relative.isNotEmpty() && destination.relative.isNotEmpty()) { "Cannot rename a document mount root" }
+            if (tree != destination.tree || parent().relative != destination.parent().relative)
+                throw ErrnoException("rename", OsConstants.EXDEV)
+            if (relative == destination.relative) return
+            if (destination.existence().getBoolean("exists")) throw ErrnoException("rename", OsConstants.EOPNOTSUPP)
+            documents.rename(tree!!, documentId(), destination.name())
+        }
+
         fun child(name: String): Node {
             require(relativeParts(name).size == 1) { "Invalid child name" }
             return if (file != null) Node(null, "", File(file, name))
@@ -192,7 +333,7 @@ class AndroidDocumentFileSystem(
             return tree != null && tree == other.tree && (relative == other.relative ||
                 other.relative.isEmpty() || relative.startsWith("${other.relative}/"))
         }
-        private fun writable() {
+        fun writable() {
             if (tree != null && !documents.hasWriteGrant(tree))
                 throw SecurityException("Selected document tree is read-only")
         }
@@ -241,10 +382,6 @@ class AndroidDocumentFileSystem(
                 }
             }
             return current
-        }
-        fun nativeDirectory(): String {
-            require(stat().getBoolean("isDirectory")) { "Terminal working directory is not a directory" }
-            return file?.canonicalPath ?: documents.nativeDirectory(tree!!, documentId())
         }
         fun stat(): JSONObject {
             if (file != null) {

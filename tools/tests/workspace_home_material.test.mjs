@@ -74,7 +74,7 @@ test('workspace overview has one owner for each action and no idle badges', () =
   assert.doesNotMatch(source, /_TerminalMenuAnchor|_BrowserMenuAnchor|_WorkspaceActionCapsule|就绪|挂载新目录/);
   assert.match(source, /widget\.pluginContent/);
   assert.doesNotMatch(source, /_WorkspaceReviewHeroCard|openDiffTab/);
-  for (const label of ['创建工作区', '选择工作区']) {
+  for (const label of ['创建工作区', '选择现有工作区']) {
     assert.equal(source.split(`'${label}'`).length - 1, 1, `Duplicated action: ${label}`);
   }
   const terminal = source.split('class _TerminalWorkstationCard ')[1]
@@ -108,8 +108,8 @@ test('workstation headers have a single plus action without counts or footer but
 test('folder card owns the only folder list and trailing mount action', () => {
   const card = source.split('class _WorkspaceFoldersCard ')[1]
     .split('class _WorkspaceHeaderCard ')[0];
-  assert.match(card, /IconButton\(\s+onPressed: onAddFolder,/);
-  assert.match(card, /Icon\(Icons\.add_rounded/);
+  assert.match(card, /PopupMenuButton<WorkspaceFolderAction>\(\s+onSelected: onAddFolder,/);
+  assert.match(card, /Icon\(Icons\.create_new_folder_outlined/);
   assert.match(card, /for \(final folder in workspaceUsage\.mountedFolders\)/);
   assert.match(card, /onTap: \(\) => onOpenFolder\(folder\)/);
   assert.match(card, /workspaceUsage\.mountedFoldersLoading/);

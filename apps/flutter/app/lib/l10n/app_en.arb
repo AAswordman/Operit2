@@ -2950,7 +2950,7 @@
   "chatFileDownloadMountTitle": "Mounted projects stay on their source device",
   "chatFileDownloadMountBody": "External project folders, dependencies and build outputs are not copied with the chat.",
   "chatFileDownloadEstimateHint": "Based on the file metadata received so far; actual size may change. You can read the chat now and reopen it to download later.",
-  "workspaceUnboundProjectHint": "Create documents, images and small scripts right away. For project development, create or select a workspace, then mount a local project folder.",
+  "workspaceUnboundProjectHint": "Create documents, images and small scripts right away. For projects, create a non-shared internal workspace, or select an existing workspace and mount a project folder.",
   "workspaceMountFolder": "Mount folder",
   "workspaceUnmountFolder": "Unmount folder",
   "workspaceKeepOneFolder": "Keep at least one folder",

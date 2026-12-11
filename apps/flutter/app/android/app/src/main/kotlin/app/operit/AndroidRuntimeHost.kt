@@ -37,7 +37,7 @@ class AndroidRuntimeHost(context: Context) {
     @Volatile
     private var runtimeStartupMessage = "正在准备本地运行时"
 
-    private val documentFileSystem by lazy { AndroidDocumentFileSystem(applicationContext) }
+    private val documentFileSystem = AndroidDocumentFileSystem(applicationContext)
     private val terminalPrivileges by lazy { AndroidTerminalPrivileges.shared(applicationContext) }
 
     /** Serves native terminal privilege probes and remote PTY lifecycle operations. */
@@ -344,6 +344,7 @@ class AndroidRuntimeHost(context: Context) {
             if (handle != 0L) {
                 OperitRuntimeNative.destroy(handle)
             }
+            documentFileSystem.close()
         }
     }
 

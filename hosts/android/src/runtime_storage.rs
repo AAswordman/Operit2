@@ -7,7 +7,13 @@ pub struct AndroidRuntimeStorageHost {
     inner: operit_host_native_common::NativeRuntimeStorageHost,
 }
 
-operit_host_api::delegate_runtime_storage!(AndroidRuntimeStorageHost, inner);
+operit_host_api::delegate_runtime_storage!(AndroidRuntimeStorageHost, inner, {
+    /// Keeps development projects on private Android storage even with shared data roots.
+    fn localWorkspacePath(&self, nodeId: &str, name: &str) -> HostResult<String> {
+        let root = crate::runtime_common::requiredAndroidRuntimePath("OPERIT_ANDROID_INTERNAL_ROOT")?;
+        Ok(format!("/virtual/android/root{}/projects/{nodeId}/{name}", root.to_string_lossy()))
+    }
+});
 
 impl AndroidRuntimeStorageHost {
     /// Creates an Android runtime storage host with explicit runtime and workspace roots.

@@ -70,10 +70,10 @@ fun main() {
     var openFailure = false
     val fs = AndroidDocumentFileSystem(docs, { file, tree, id, title ->
         shared.add(Triple(file, tree, id) to title)
-    }) { file, tree, id ->
+    }, fileOpener = { file, tree, id ->
         check(!openFailure) { "Viewer denied opening" }
         opened.add(Triple(file, tree, id))
-    }
+    })
     val temporary = Files.createTempDirectory("operit-saf-filesystem").toFile()
     fun invoke(operation: String, vararg fields: Pair<String, Any>): JSONObject = JSONObject(fs.execute(
         JSONObject().put("operation", operation).also { request -> fields.forEach { request.put(it.first, it.second) } }.toString()))

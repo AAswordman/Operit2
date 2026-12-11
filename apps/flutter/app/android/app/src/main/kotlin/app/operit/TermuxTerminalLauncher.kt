@@ -27,6 +27,7 @@ internal object TermuxTerminalLauncher {
                 request.getInt("rows").toString(), request.getInt("cols").toString(),
                 request.getString("prompt"), request.getString("directory"),
                 request.getString("mode"), request.getString("command"),
+                request.getString("documentBridge"),
             ))
         }
         check(context.packageManager.resolveService(intent, 0) != null) {

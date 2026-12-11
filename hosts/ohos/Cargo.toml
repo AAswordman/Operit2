@@ -6,6 +6,8 @@ license = "MIT"
 publish = false
 
 [dependencies]
+anyhow = "1"
+portable-pty = "0.9.0"
 operit-host-local-inference = { path = "../common/operit-host-local-inference" }
 operit-host-api = { path = "../../core/crates/foundation/host-api" }
 operit-host-native-common = { path = "../common/operit-host-native-common", default-features = false, features = ["terminal-rootfs", "tcp", "serial", "fs", "http", "storage", "terminal"] }

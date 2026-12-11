@@ -56,7 +56,7 @@ void main() {
           terminalSessionCountListenable: count,
           browserSessionCountListenable: count,
           onOpenFolder: (_) {},
-          onAddFolder: () {},
+          onAddFolder: (_) {},
           onCreateWorkspace: () {},
           onChooseExistingWorkspace: () {},
           onUnbindWorkspace: onUnbind ?? () {},
@@ -109,7 +109,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('解除绑定'), findsOneWidget);
     expect(find.text('创建工作区'), findsNothing);
-    expect(find.text('选择工作区'), findsNothing);
+    expect(find.text('选择现有工作区'), findsNothing);
     await tester.tap(find.text('解除绑定'));
     await tester.pumpAndSettle();
     expect(taps, 1);
@@ -128,7 +128,7 @@ void main() {
     await mountHome(tester, path: ' ', name: ' ');
     expect(find.text('解除绑定'), findsNothing);
     expect(find.text('创建工作区'), findsOneWidget);
-    expect(find.text('选择工作区'), findsOneWidget);
+    expect(find.text('选择现有工作区'), findsOneWidget);
   });
 
   testWidgets('cancel keeps binding and makes no runtime call', (tester) async {

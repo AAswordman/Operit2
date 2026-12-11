@@ -2020,12 +2020,12 @@ pub trait TerminalHost: Send + Sync {
     fn saveTerminalProfileSettings(&self, _settings: TerminalProfileSettings) -> HostResult<()> {
         Err(HostError::new("Terminal profile registry is not installed"))
     }
-    /// Converts a host filesystem locator to a directory usable by this terminal.
-    /// Resource backends require explicit platform support; opaque locators must never reach a shell.
-    fn resolveNativeWorkingDirectory(&self, path: &str) -> HostResult<String> {
+    /// Mounts a filesystem locator into the selected terminal and returns its working directory.
+    /// Resource locators stay inside the Host; shells receive only paths in their filesystem.
+    fn mountWorkingDirectory(&self, _vfsPath: &str, path: &str) -> HostResult<String> {
         if FileSystemResource::FileSystemResource::parse(path)?.is_some() {
             return Err(HostError::new(
-                "Document/resource mount does not expose a native terminal working directory",
+                "This terminal does not support filesystem resource mounts",
             ));
         }
         Ok(path.to_string())
@@ -2179,6 +2179,10 @@ pub trait RuntimeStorageHost: Send + Sync {
     fn runtimeRootDir(&self) -> Option<PathBuf>;
     /// Returns the physical root used for workspace storage entries.
     fn workspaceRootDir(&self) -> Option<PathBuf>;
+    /// Locates a node-owned project outside the replicated workspace tree.
+    fn localWorkspacePath(&self, _nodeId: &str, name: &str) -> HostResult<String> {
+        Ok(format!("/operitapp/data/local_workspaces/{name}"))
+    }
     /// Reads bytes from a virtual runtime storage path.
     fn readBytes(&self, path: &str) -> HostResult<Vec<u8>>;
     /// Reads one bounded byte range without materializing the complete storage object.
@@ -2231,8 +2235,9 @@ pub trait RuntimeStorageHost: Send + Sync {
 /// Keeping delegation here prevents platform hosts from missing new streaming APIs.
 #[macro_export]
 macro_rules! delegate_runtime_storage {
-    ($host:ty, $field:ident) => {
+    ($host:ty, $field:ident $(, { $($extra:item)* })?) => {
         impl $crate::RuntimeStorageHost for $host {
+            $($($extra)*)?
             /// Delegates portable snapshot ownership to the underlying storage Host.
             fn isSnapshotExcludedPath(&self, path: &str) -> bool {
                 $crate::RuntimeStorageHost::isSnapshotExcludedPath(&self.$field, path)

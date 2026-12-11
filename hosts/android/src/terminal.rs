@@ -42,7 +42,9 @@ pub(crate) fn androidTerminalRootfsDirectory() -> HostResult<std::path::PathBuf>
     Ok(requiredAndroidRuntimePath("OPERIT_ANDROID_INTERNAL_ROOT")?.join("android-runtime/distributions"))
 }
 
-fn resolveAndroidNativeWorkingDirectory(
+/// Mounts opaque document resources at their VFS addresses without exposing provider paths.
+fn mountAndroidWorkingDirectory(
+    vfsPath: &str,
     path: &str,
     documentOperation: &dyn Fn(serde_json::Value) -> HostResult<serde_json::Value>,
 ) -> HostResult<String> {
@@ -53,11 +55,12 @@ fn resolveAndroidNativeWorkingDirectory(
         return Err(HostError::new("Unsupported Android terminal filesystem backend"));
     }
     let value = documentOperation(serde_json::json!({
-        "operation": "resolveNativeDirectory", "path": path,
+        "operation": "mountTerminalDirectory", "path": path, "mountPoint": vfsPath,
     }))?;
-    let directory = value.as_str().filter(|value| value.starts_with('/') && !value.contains('\0'))
-        .ok_or_else(|| HostError::new("Android document provider returned an invalid native directory"))?;
-    Ok(directory.to_string())
+    if value.as_str() != Some(vfsPath) {
+        return Err(HostError::new("Android document bridge returned an invalid mount point"));
+    }
+    Ok(vfsPath.to_string())
 }
 type RawFd = i32;
 #[cfg(target_os = "android")]
@@ -402,8 +405,9 @@ impl TerminalHost for AndroidTerminalHost {
         }))
     }
 
-    fn resolveNativeWorkingDirectory(&self, path: &str) -> HostResult<String> {
-        resolveAndroidNativeWorkingDirectory(path, &crate::document_filesystem::call)
+    /// Installs document capabilities in the terminal filesystem at the caller's VFS address.
+    fn mountWorkingDirectory(&self, vfsPath: &str, path: &str) -> HostResult<String> {
+        mountAndroidWorkingDirectory(vfsPath, path, &crate::document_filesystem::call)
     }
 
     /// Resolves proot guest paths separately from Android system-shell host paths.
@@ -1471,6 +1475,7 @@ fn buildAndroidChrootProcess(rootfs: &Path, workingDir: &str, mounts: &[Terminal
         arguments.extend([path.into(), path.into(), "rbind".into()]);
     }
     arguments.extend([suDirectory.to_string_lossy().into_owned(), "/run/operit/bin".into(), "bind".into()]);
+    arguments.extend([nativeLibraryDir.into(), nativeLibraryDir.into(), "bind".into()]);
     let mut workspaceRoots = androidWorkspaceRoots()?;
     workspaceRoots.sort_unstable();
     workspaceRoots.dedup();
@@ -1693,12 +1698,12 @@ fn buildAndroidSystemShellProcess(
         nativeLibraryDir.to_string_lossy(),
         runtimeDir.to_string_lossy()
     );
-    let commandText = match command {
+    let mut commandText = match command {
         Some(command) => format!("exec /system/bin/sh -c {}", quoteAndroidShellArgument(command)),
         None => "exec /system/bin/sh -i".into(),
     };
     let shell = Path::new("/system/bin/sh");
-    let environment = if transport == ShellTransport::Shizuku {
+    let mut environment = if transport == ShellTransport::Shizuku {
         vec![
             "PATH=/system/bin:/system/xbin".to_string(),
             "HOME=/sdcard".to_string(),
@@ -1716,6 +1721,18 @@ fn buildAndroidSystemShellProcess(
             "LANG=en_US.UTF-8".to_string(),
         ]
     };
+    let mut startDirectory = workDir.clone();
+    if let Some(endpoint) = crate::document_filesystem::terminalBridgeEndpoint()? {
+        let proot = requiredAndroidRuntimePath("OPERIT_ANDROID_PROOT")?;
+        let loader = requiredAndroidRuntimePath("OPERIT_ANDROID_LOADER")?;
+        environment.extend([format!("PROOT_LOADER={}", loader.to_string_lossy()),
+            format!("PROOT_TMP_DIR={}", if transport == ShellTransport::Shizuku { "/data/local/tmp".into() } else { tmpDir.to_string_lossy() })]);
+        let mut args = vec![proot.to_string_lossy().into_owned(), format!("--operit-document-fs={endpoint}"),
+            "-r".into(), "/".into(), "-w".into(), workDir.clone(), "/system/bin/sh".into()];
+        match command { Some(script) => args.extend(["-c".into(), script.into()]), None => args.push("-i".into()) }
+        commandText = format!("exec {}", args.iter().map(|arg| quoteAndroidShellArgument(arg)).collect::<Vec<_>>().join(" "));
+        startDirectory = if transport == ShellTransport::Shizuku { "/".into() } else { internalRoot.to_string_lossy().into_owned() };
+    }
     let exports = environment
         .iter()
         .map(|value| format!("export {}", quoteAndroidShellArgument(value)))
@@ -1728,7 +1745,7 @@ fn buildAndroidSystemShellProcess(
     };
     let script = format!(
         "{guard}{exports}; cd {} || exit; {commandText}",
-        quoteAndroidShellArgument(&workDir)
+        quoteAndroidShellArgument(&startDirectory)
     );
     let argv = match &transport {
         ShellTransport::Root(arguments) => {
@@ -2595,47 +2612,48 @@ mod tests {
         }.encode().unwrap()
     }
 
+    /// Document mounts preserve the VFS namespace regardless of the provider's opaque root ID.
     #[test]
-    fn document_working_directory_is_resolved_by_android_provider() {
+    fn document_working_directory_is_mounted_by_android_provider() {
         let resource = document_resource();
-        let directory = resolveAndroidNativeWorkingDirectory(&resource, &|request| {
-            assert_eq!(request["operation"], "resolveNativeDirectory");
+        let vfs = "/virtual/android/documents/id/项目 with spaces";
+        let directory = mountAndroidWorkingDirectory(vfs, &resource, &|request| {
+            assert_eq!(request["operation"], "mountTerminalDirectory");
             assert_eq!(request["path"], resource);
-            Ok(serde_json::json!("/storage/emulated/0/Projects/项目 with spaces"))
+            assert_eq!(request["mountPoint"], vfs);
+            Ok(serde_json::json!(vfs))
         }).unwrap();
-        assert_eq!(directory, "/storage/emulated/0/Projects/项目 with spaces");
-        for (terminal, kind) in [("proot", "bash"), ("android-system", "shell")] {
-            let actual = AndroidTerminalHost::default().resolveWorkingDirectory(
-                terminal, kind, "/virtual/android/documents/id/项目 with spaces", &|_| Ok(directory.clone()),
-            ).unwrap();
-            assert_eq!(actual, directory);
-        }
+        assert_eq!(directory, vfs);
+        assert_eq!(AndroidTerminalHost::default().resolveWorkingDirectory(
+            "proot", "bash", vfs, &|_| Ok(directory.clone()),
+        ).unwrap(), vfs);
     }
 
+    /// Native and explicit guest paths do not require resource registration.
     #[test]
     fn native_and_guest_directories_do_not_call_document_provider() {
         let reject = |_: serde_json::Value| panic!("provider must not receive native paths");
-        assert_eq!(resolveAndroidNativeWorkingDirectory("/storage/emulated/0/work", &reject).unwrap(),
-            "/storage/emulated/0/work");
-        let host = AndroidTerminalHost::default();
-        assert_eq!(host.resolveWorkingDirectory("proot", "bash", "/virtual/linux/root", &|_| {
+        assert_eq!(mountAndroidWorkingDirectory("/virtual/android/root/storage/work", "/storage/work", &reject).unwrap(),
+            "/storage/work");
+        assert_eq!(AndroidTerminalHost::default().resolveWorkingDirectory("proot", "bash", "/virtual/linux/root", &|_| {
             panic!("guest paths must not reach host resolver")
         }).unwrap(), "/root");
     }
 
+    /// Mount failures remain errors and providers cannot substitute native paths for VFS addresses.
     #[test]
-    fn document_directory_errors_and_invalid_provider_responses_are_rejected() {
+    fn document_mount_errors_and_invalid_provider_responses_are_rejected() {
         let resource = document_resource();
-        let error = resolveAndroidNativeWorkingDirectory(&resource, &|_| {
+        let vfs = "/virtual/android/documents/id/项目 with spaces";
+        assert!(mountAndroidWorkingDirectory(vfs, &resource, &|_| {
             Err(HostError::new("Document tree permission was revoked"))
-        }).unwrap_err();
-        assert!(error.message.contains("permission was revoked"));
+        }).unwrap_err().message.contains("permission was revoked"));
         for value in [serde_json::Value::Null, serde_json::json!("relative/path"),
-            serde_json::json!("/storage/bad\u{0}path")] {
-            assert!(resolveAndroidNativeWorkingDirectory(&resource, &|_| Ok(value.clone())).is_err());
+            serde_json::json!("/storage/project")] {
+            assert!(mountAndroidWorkingDirectory(vfs, &resource, &|_| Ok(value.clone())).is_err());
         }
         let unsupported = resource.replace("android_documents", "other_backend");
-        assert!(resolveAndroidNativeWorkingDirectory(&unsupported, &|_| panic!("unsupported backend")).is_err());
+        assert!(mountAndroidWorkingDirectory(vfs, &unsupported, &|_| panic!("unsupported backend")).is_err());
     }
 
     /// Builds production shell argv without requiring an Android runtime or device.

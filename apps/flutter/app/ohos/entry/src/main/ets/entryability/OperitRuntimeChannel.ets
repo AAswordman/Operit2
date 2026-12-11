@@ -36,9 +36,9 @@ import resourceManager from '@ohos.resourceManager';
 import { requestClipboardPaste } from './OperitClipboardPasteDialog';
 
 const CHANNEL = 'operit/runtime';
-const OHOS_VROOT_RAWFILE_DIRECTORY = 'ohos-vroot';
-const OHOS_VROOT_ROOTFS_ARCHIVE = 'alpine-minirootfs-3.23.6-aarch64.tar.gz';
-const OHOS_VROOT_ROOTFS_SHA256 = 'alpine-minirootfs-3.23.6-aarch64.tar.gz.sha256';
+const OHOS_VROOT_RAWFILE_DIRECTORY = 'ohos-linux';
+const OHOS_VROOT_ROOTFS_ARCHIVE = 'rootfs.tar.gz';
+const OHOS_VROOT_ROOTFS_SHA256 = 'rootfs.tar.gz.sha256';
 const CLIPBOARD_IMAGE_MIME_TYPES: Array<string> = [
   'image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif', 'image/bmp',
   'image/heic', 'image/heif', 'image/tiff', 'image/svg+xml', 'image/x-icon'

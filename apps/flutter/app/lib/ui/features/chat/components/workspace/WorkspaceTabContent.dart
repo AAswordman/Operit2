@@ -2,7 +2,6 @@
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:operit_folder_access/operit_folder_access.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 import '../../../../common/markdown/StreamMarkdownRenderer.dart';
 
@@ -101,7 +100,7 @@ class WorkspaceTabContent extends StatelessWidget {
   final Future<void> Function(WorkspaceFileEntry entry) onOpenFile;
   final ValueChanged<WorkspaceMountedFolder> onOpenFolder;
   final ValueChanged<WorkspaceMountedFolder>? onUnmountFolder;
-  final VoidCallback onAddFolder;
+  final ValueChanged<WorkspaceFolderAction> onAddFolder;
   final int filesListingRevision;
   final VoidCallback onOpenTerminal;
   final VoidCallback? onChooseTerminal;
@@ -175,12 +174,6 @@ class WorkspaceTabContent extends StatelessWidget {
           onListWorkspaceFiles: onListWorkspaceBindingDirectories,
           onOpenFile: onOpenFile,
           onSelectCurrentDirectory: onBindWorkspace,
-          onPickLocalDirectory: () async {
-            final source = await OperitFolderAccess.pickWorkspaceDirectory();
-            if (source != null) {
-              await onBindWorkspace(source.encode());
-            }
-          },
         );
       case WorkspaceTabKind.files:
         final initialRelativePath = tab.filePath?.trim() ?? '';

@@ -55,7 +55,7 @@ target_link_libraries(operit_ish_sqlite PRIVATE Threads::Threads)
 set_target_properties(operit_ish_sqlite PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_library(operit_ish STATIC ${ISH_SOURCES} "${ISH_OFFSETS}")
 add_dependencies(operit_ish operit_ish_vdso)
-target_include_directories(operit_ish PUBLIC "${ISH_SOURCE}" PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${SQLITE_SOURCE}")
+target_include_directories(operit_ish PUBLIC "../../include" PRIVATE "${ISH_SOURCE}" "${CMAKE_CURRENT_BINARY_DIR}" "${SQLITE_SOURCE}")
 # Embedded sessions use iSH's software PTY rather than the host's stdin terminal.
 target_compile_definitions(operit_ish PRIVATE _GNU_SOURCE ENGINE_ASBESTOS=1 LOG_HANDLER_STDERR=1)
 target_compile_options(operit_ish PRIVATE -Wno-unused-command-line-argument -Wno-incompatible-pointer-types)

@@ -123,9 +123,9 @@ impl operit_host_api::TerminalHost for RuntimeSessionPublishingTerminalHost {
         Ok(session)
     }
 
-    /// Preserves native directory resolution from the selected host.
-    fn resolveNativeWorkingDirectory(&self, path: &str) -> operit_host_api::HostResult<String> {
-        self.inner.resolveNativeWorkingDirectory(path)
+    /// Preserves filesystem resource mounts owned by the selected host.
+    fn mountWorkingDirectory(&self, vfsPath: &str, path: &str) -> operit_host_api::HostResult<String> {
+        self.inner.mountWorkingDirectory(vfsPath, path)
     }
 
     /// Preserves the wrapped terminal's ownership of its working-directory namespace.

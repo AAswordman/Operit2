@@ -22,7 +22,6 @@ class WorkspaceFileBrowserContent extends StatefulWidget {
     this.onMutateWorkspaceFile,
     this.fileClipboard,
     this.onSelectCurrentDirectory,
-    this.onPickLocalDirectory,
   });
 
   final WorkspaceFileMutation? onMutateWorkspaceFile;
@@ -36,7 +35,6 @@ class WorkspaceFileBrowserContent extends StatefulWidget {
   final Future<void> Function(WorkspaceFileEntry entry) onOpenFile;
   final Future<void> Function(String path)? onOpenWorkspaceFile;
   final Future<void> Function(String path)? onSelectCurrentDirectory;
-  final Future<void> Function()? onPickLocalDirectory;
 
   @override
   State<WorkspaceFileBrowserContent> createState() =>
@@ -407,32 +405,18 @@ class _WorkspaceFileBrowserContentState
               ),
             ),
             const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: <Widget>[
-                FilledButton.icon(
-                  onPressed: _selectingCurrentDirectory
-                      ? null
-                      : _selectCurrentDirectory,
-                  icon: _selectingCurrentDirectory
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.check),
-                  label: Text(l10n.workspaceBindExistingTitle),
-                ),
-                if (widget.onPickLocalDirectory != null)
-                  OutlinedButton.icon(
-                    onPressed: _selectingCurrentDirectory
-                        ? null
-                        : _pickLocalDirectory,
-                    icon: const Icon(Icons.folder_open),
-                    label: Text(l10n.workspacePickLocalFolder),
-                  ),
-              ],
+            FilledButton.icon(
+              onPressed: _selectingCurrentDirectory
+                  ? null
+                  : _selectCurrentDirectory,
+              icon: _selectingCurrentDirectory
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.check),
+              label: Text(l10n.workspaceMountFolder),
             ),
             if (_selectionError != null) ...<Widget>[
               const SizedBox(height: 6),
@@ -451,25 +435,6 @@ class _WorkspaceFileBrowserContentState
         ),
       ),
     );
-  }
-
-  Future<void> _pickLocalDirectory() async {
-    final picker = widget.onPickLocalDirectory;
-    if (picker == null || _selectingCurrentDirectory) return;
-    setState(() {
-      _selectingCurrentDirectory = true;
-      _selectionError = null;
-    });
-    try {
-      await picker();
-    } catch (error, stackTrace) {
-      debugPrint(
-        'Local workspace folder selection failed: $error\n$stackTrace',
-      );
-      if (mounted) setState(() => _selectionError = error.toString());
-    } finally {
-      if (mounted) setState(() => _selectingCurrentDirectory = false);
-    }
   }
 
   Future<void> _selectCurrentDirectory() async {

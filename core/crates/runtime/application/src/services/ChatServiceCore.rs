@@ -1974,14 +1974,9 @@ impl ChatServiceCore {
         &mut self,
         chatId: String,
         name: String,
+        shared: Option<bool>,
     ) -> Result<String, String> {
-        VfsPath::workspacePath(&name)?;
-        let workspacePath =
-            WorkspaceUtils::createAndGetDefaultWorkspace(
-                self.runtimeStorageHost(),
-                name.clone(),
-                Some("blank".to_string()),
-            )?;
+        let workspacePath = self.createWorkspaceDirectory(&name, shared.unwrap_or(true))?;
         let folderName = operit_model::Workspace::Workspace::folderNameFromPath(&workspacePath)?;
         let workspace = self
             .chatHistoryDelegate
@@ -2000,6 +1995,31 @@ impl ChatServiceCore {
             .map_err(|error| error.to_string())?;
         self.chatHistoryDelegate.notifyChatWorkspaceChanged(&chatId);
         Ok(workspacePath)
+    }
+
+    /// Creates and mounts an internal folder without replacing the chat's workspace.
+    pub fn createAndMountWorkspaceFolder(
+        &mut self,
+        chatId: String,
+        name: String,
+        shared: bool,
+    ) -> Result<(), String> {
+        let path = self.createWorkspaceDirectory(&name, shared)?;
+        self.bindChatToWorkspace(chatId, path)
+    }
+
+    /// Uses managed replication for shared folders and Host-owned storage for local projects.
+    fn createWorkspaceDirectory(&self, name: &str, shared: bool) -> Result<String, String> {
+        let name = name.trim();
+        VfsPath::workspacePath(name)?;
+        let storage = self.runtimeStorageHost();
+        if shared {
+            return WorkspaceUtils::createAndGetDefaultWorkspace(storage, name.into(), Some("blank".into()));
+        }
+        let node = operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(storage.clone()).initialize()?;
+        let path = storage.localWorkspacePath(&node.nodeId, name).map_err(|error| error.to_string())?;
+        self.filesystem.makeDirectory(&path, true)?;
+        Ok(VfsPath::nodePath(&node.nodeId, &path))
     }
 
     /// Deletes a workspace's shared default area and bindings while preserving chats and mounted files.

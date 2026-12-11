@@ -468,8 +468,8 @@ impl TerminalHost for ProfileTerminalHost {
         Ok(())
     }
     /// Preserves platform-specific resource locator handling.
-    fn resolveNativeWorkingDirectory(&self, path: &str) -> HostResult<String> {
-        self.base.resolveNativeWorkingDirectory(path)
+    fn mountWorkingDirectory(&self, vfsPath: &str, path: &str) -> HostResult<String> {
+        self.base.mountWorkingDirectory(vfsPath, path)
     }
     /// Dispatches the directory through the same immutable profile used to launch the PTY.
     fn resolveWorkingDirectory(

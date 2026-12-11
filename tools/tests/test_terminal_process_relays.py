@@ -27,7 +27,7 @@ class TermuxProcessTests(unittest.TestCase):
             token = "a" * 32
             process = subprocess.Popen([
                 sys.executable, "-I", "-S", str(ROOT / "hosts/android/src/terminal_termux.py"),
-                str(listener.getsockname()[1]), token, "24", "80", "", "/tmp", "command", command,
+                str(listener.getsockname()[1]), token, "24", "80", "", "/tmp", "command", command, "null",
             ], env={**os.environ, "PREFIX": "/usr"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             streams = {}
             try:

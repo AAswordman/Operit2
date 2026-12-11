@@ -42,8 +42,6 @@ class WorkspaceShell extends StatelessWidget {
     required this.onReadWorkspaceFileBytes,
     required this.onWriteWorkspaceFileBytes,
     required this.onOpenWorkspaceFile,
-    required this.onCreateWorkspace,
-    required this.onBindWorkspace,
     required this.onUnbindWorkspace,
     this.onFileQuote,
     required this.child,
@@ -67,8 +65,6 @@ class WorkspaceShell extends StatelessWidget {
   final Future<void> Function(String path, Uint8List bytes)
   onWriteWorkspaceFileBytes;
   final Future<void> Function(String path) onOpenWorkspaceFile;
-  final Future<void> Function(String name) onCreateWorkspace;
-  final Future<void> Function(String workspace) onBindWorkspace;
   final Future<void> Function() onUnbindWorkspace;
   final void Function(String fileName, String text)? onFileQuote;
   final Widget child;
@@ -123,8 +119,6 @@ class WorkspaceShell extends StatelessWidget {
         onReadWorkspaceFileBytes: onReadWorkspaceFileBytes,
         onWriteWorkspaceFileBytes: onWriteWorkspaceFileBytes,
         onOpenWorkspaceFile: onOpenWorkspaceFile,
-        onCreateWorkspace: onCreateWorkspace,
-        onBindWorkspace: onBindWorkspace,
         onUnbindWorkspace: onUnbindWorkspace,
         onFileQuote: onFileQuote,
         onCloseWorkspace: isOverlay

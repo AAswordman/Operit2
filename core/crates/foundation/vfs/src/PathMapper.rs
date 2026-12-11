@@ -51,9 +51,9 @@ pub struct ResolvedVfsPath {
 }
 
 impl ResolvedVfsPath {
-    /// Lets the selected terminal host translate supported document-backed directories.
+    /// Lets the selected terminal host mount resource-backed directories into its filesystem.
     pub fn terminalDirectory(&self, host: &dyn operit_host_contract::TerminalHost) -> Result<String, String> {
-        host.resolveNativeWorkingDirectory(&self.physicalPath)
+        host.mountWorkingDirectory(&self.vfsPath, &self.physicalPath)
             .map_err(|error| format!("{}: {}", self.vfsPath, error.message))
     }
 

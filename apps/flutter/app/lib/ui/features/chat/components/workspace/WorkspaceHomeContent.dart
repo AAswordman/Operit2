@@ -58,7 +58,7 @@ class WorkspaceHomeContent extends StatefulWidget {
   terminalSessionsListenable;
   final ValueChanged<WorkspaceMountedFolder> onOpenFolder;
   final ValueChanged<WorkspaceMountedFolder>? onUnmountFolder;
-  final VoidCallback onAddFolder;
+  final ValueChanged<WorkspaceFolderAction> onAddFolder;
   final VoidCallback onCreateWorkspace;
   final VoidCallback onChooseExistingWorkspace;
   final VoidCallback onUnbindWorkspace;
@@ -237,7 +237,7 @@ class _WorkspaceUnboundContent extends StatelessWidget {
                   ),
                 ),
                 icon: const Icon(Icons.folder_open_outlined, size: 18),
-                label: const Text('选择工作区'),
+                label: const Text('选择现有工作区'),
               ),
             ],
           ),
@@ -912,7 +912,7 @@ class _WorkspaceFoldersCard extends StatelessWidget {
   final WorkspaceOverviewUsage workspaceUsage;
   final ValueChanged<WorkspaceMountedFolder> onOpenFolder;
   final ValueChanged<WorkspaceMountedFolder>? onUnmountFolder;
-  final VoidCallback onAddFolder;
+  final ValueChanged<WorkspaceFolderAction> onAddFolder;
 
   /// Lists mounted folders below the workstations with one trailing add action.
   @override
@@ -945,12 +945,25 @@ class _WorkspaceFoldersCard extends StatelessWidget {
                     ),
                   ),
                 ),
-                IconButton(
-                  onPressed: onAddFolder,
+                PopupMenuButton<WorkspaceFolderAction>(
+                  onSelected: onAddFolder,
                   tooltip: AppLocalizations.of(context)!.workspaceMountFolder,
-                  visualDensity: VisualDensity.compact,
-                  color: colorScheme.onSurfaceVariant,
-                  icon: const Icon(Icons.add_rounded, size: 18),
+                  position: PopupMenuPosition.under,
+                  icon: const Icon(Icons.create_new_folder_outlined, size: 18),
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(
+                      value: WorkspaceFolderAction.external,
+                      child: Text('挂载外部文件夹'),
+                    ),
+                    PopupMenuItem(
+                      value: WorkspaceFolderAction.storage,
+                      child: Text('挂载存储目录'),
+                    ),
+                    PopupMenuItem(
+                      value: WorkspaceFolderAction.internal,
+                      child: Text('新建内部文件夹'),
+                    ),
+                  ],
                 ),
               ],
             ),

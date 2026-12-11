@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:operit_folder_access/operit_folder_access.dart';
 import 'package:operit_ui/operit_ui.dart' show ThemeSurfaceRegion;
 import 'package:operit2/core/browser/BrowserSessions.dart';
 import 'package:operit2/core/bridge/ProxyCoreRuntimeBridge.dart';
@@ -23,6 +24,7 @@ import '../../../../common/contributions/EmbeddedPluginSurfaceHost.dart';
 import '../../../../common/contributions/PluginWorkspacePresentation.dart';
 import '../../../../main/layout/SidebarDockController.dart';
 import '../../../../main/navigation/ToolPkgCatalogChangeBus.dart';
+import '../../../../main/components/DrawerContentDialogs.dart';
 
 import '../../../../../l10n/generated/app_localizations.dart';
 import '../../../../theme/OperitTheme.dart';
@@ -39,6 +41,7 @@ import 'WorkspaceDeviceSessionPicker.dart';
 import 'device/WorkspaceDeviceSurfacePicker.dart';
 import 'WorkspaceSession.dart';
 import 'WorkspaceUnbindDialog.dart';
+import 'WorkspaceCreateDialog.dart';
 import 'WorkspaceTabStrip.dart';
 import 'WorkspaceTopBarButton.dart';
 import 'browser/WorkspaceBrowserViewStore.dart';
@@ -64,8 +67,6 @@ class WorkspacePanel extends StatefulWidget {
     required this.onReadWorkspaceFileBytes,
     required this.onWriteWorkspaceFileBytes,
     required this.onOpenWorkspaceFile,
-    required this.onCreateWorkspace,
-    required this.onBindWorkspace,
     required this.onUnbindWorkspace,
     this.onFileQuote,
     this.onCloseWorkspace,
@@ -88,8 +89,6 @@ class WorkspacePanel extends StatefulWidget {
   final Future<void> Function(String path, Uint8List bytes)
   onWriteWorkspaceFileBytes;
   final Future<void> Function(String path) onOpenWorkspaceFile;
-  final Future<void> Function(String name) onCreateWorkspace;
-  final Future<void> Function(String workspace) onBindWorkspace;
   final Future<void> Function() onUnbindWorkspace;
   final void Function(String fileName, String text)? onFileQuote;
   final VoidCallback? onCloseWorkspace;
@@ -1385,7 +1384,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
       onOpenFile: _openFileTab,
       onOpenFolder: _openMountedFolder,
       onUnmountFolder: _showUnmountFolderDialog,
-      onAddFolder: _openWorkspaceBindingPickerTab,
+      onAddFolder: _addWorkspaceFolder,
       filesListingRevision: _filesListingRevision,
       terminalSessionsListenable: _terminalSessionsNotifier,
       onOpenTerminal: _createAndOpenTerminalSession,
@@ -1428,7 +1427,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
       onOpenWorkspaceCreator: _showCreateWorkspaceDialog,
       onBindWorkspace: _bindWorkspaceFolder,
       onUnbindWorkspace: _showUnbindWorkspaceDialog,
-      onChooseExistingWorkspace: _openWorkspaceBindingPickerTab,
+      onChooseExistingWorkspace: _chooseExistingWorkspace,
       splitMarkdownContent: (content) =>
           widget.chatCore.splitMarkdownContent(content: content),
     );
@@ -1843,11 +1842,17 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
   }
 
   /// Shows the workspace creation dialog without opening a setup tab.
-  void _showCreateWorkspaceDialog() {
+  void _showCreateWorkspaceDialog({bool mountFolder = false}) {
+    final chatId = widget.currentChatId;
     showDialog<void>(
       context: context,
-      builder: (context) =>
-          _CreateWorkspaceDialog(onCreateWorkspace: _createWorkspace),
+      builder: (context) => WorkspaceCreateDialog(
+        mountFolder: mountFolder,
+        onCreateWorkspace: (name, shared) {
+          if (widget.currentChatId != chatId) throw StateError('当前对话已切换');
+          return _createWorkspace(name, shared, mountFolder);
+        },
+      ),
     );
   }
 
@@ -2052,33 +2057,94 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     );
   }
 
+  /// Separates system-authorized mounts, direct storage selection and internal creation.
+  Future<void> _addWorkspaceFolder(WorkspaceFolderAction action) async {
+    switch (action) {
+      case WorkspaceFolderAction.external:
+        final chatId = widget.currentChatId;
+        try {
+          final source = await OperitFolderAccess.pickWorkspaceDirectory();
+          if (mounted && widget.currentChatId == chatId && source != null) {
+            await _bindWorkspaceFolder(source.encode());
+          }
+        } catch (error) {
+          if (mounted) AppToastController.instance.show(error.toString());
+        }
+      case WorkspaceFolderAction.storage:
+        _openWorkspaceBindingPickerTab();
+      case WorkspaceFolderAction.internal:
+        _showCreateWorkspaceDialog(mountFolder: true);
+    }
+  }
+
+  /// Binds an application-registered workspace by identity without mounting a folder.
+  Future<void> _chooseExistingWorkspace() async {
+    final chatId = widget.currentChatId;
+    if (chatId == null) return;
+    try {
+      final workspaces = await _coreClients.application
+          .workspaceService()
+          .listWorkspaces();
+      if (!mounted || widget.currentChatId != chatId) return;
+      final id = await showDialog<String>(
+        context: context,
+        builder: (_) =>
+            WorkspacePickerDialog(workspaces: workspaces, title: '选择现有工作区'),
+      );
+      if (!mounted || widget.currentChatId != chatId || id == null) return;
+      await widget.chatCore.moveChatToWorkspace(
+        chatId: chatId,
+        workspaceId: id,
+      );
+    } catch (error) {
+      if (mounted) AppToastController.instance.show(error.toString());
+    }
+  }
+
   /// Binds or mounts the selected folder, then shows the workspace file tree.
   Future<void> _bindWorkspaceFolder(String workspace) async {
-    await widget.onBindWorkspace(workspace);
-    if (!mounted) {
-      return;
-    }
-    if (widget.hasBoundWorkspace) {
-      unawaited(_refreshWorkspaceOverviewMountedFolders());
-    }
-    setState(() {
-      _filesListingRevision += 1;
-    });
-    _replacePickerTabWithFilesTab();
+    final chatId = widget.currentChatId;
+    if (chatId == null) throw StateError('No current chat');
+    await widget.chatCore.bindChatToWorkspace(
+      chatId: chatId,
+      workspace: workspace,
+    );
+    _refreshWorkspaceFolders(chatId);
   }
 
   /// Creates a named workspace and switches the workspace panel back to files.
-  Future<void> _createWorkspace(String name) async {
-    await widget.onCreateWorkspace(name);
-    if (!mounted) {
+  Future<void> _createWorkspace(
+    String name,
+    bool shared,
+    bool mountFolder,
+  ) async {
+    final chatId = widget.currentChatId;
+    if (chatId == null) throw StateError('No current chat');
+    if (mountFolder) {
+      await widget.chatCore.createAndMountWorkspaceFolder(
+        chatId: chatId,
+        name: name,
+        shared: shared,
+      );
+    } else {
+      await widget.chatCore.createAndBindWorkspace(
+        chatId: chatId,
+        name: name,
+        shared: shared,
+      );
+    }
+    _refreshWorkspaceFolders(chatId);
+  }
+
+  /// Refreshes folder views only while their originating conversation is still selected.
+  void _refreshWorkspaceFolders(String chatId) {
+    if (!mounted || widget.currentChatId != chatId) {
       return;
     }
     if (widget.hasBoundWorkspace) {
       unawaited(_refreshWorkspaceOverviewMountedFolders());
     }
-    setState(() {
-      _filesListingRevision += 1;
-    });
+    setState(() => _filesListingRevision += 1);
     _replacePickerTabWithFilesTab();
   }
 
@@ -2448,121 +2514,6 @@ class _WorkspacePaneDivider extends StatelessWidget {
           ),
         ),
       ),
-    );
-  }
-}
-
-/// Displays the workspace creation form and owns its text controller.
-class _CreateWorkspaceDialog extends StatefulWidget {
-  const _CreateWorkspaceDialog({required this.onCreateWorkspace});
-
-  final Future<void> Function(String name) onCreateWorkspace;
-
-  /// Creates the state that owns the workspace creation form.
-  @override
-  State<_CreateWorkspaceDialog> createState() => _CreateWorkspaceDialogState();
-}
-
-/// Manages the workspace creation form lifecycle.
-class _CreateWorkspaceDialogState extends State<_CreateWorkspaceDialog> {
-  final TextEditingController _nameController = TextEditingController();
-  bool _dialogBusy = false;
-  String? _dialogError;
-
-  /// Submits the workspace name and closes the dialog after creation.
-  Future<void> _submitCreateWorkspace() async {
-    if (_dialogBusy) {
-      return;
-    }
-    final l10n = AppLocalizations.of(context)!;
-    final name = _nameController.text.trim();
-    if (name.isEmpty) {
-      setState(() {
-        _dialogError = l10n.workspaceNameHint;
-      });
-      return;
-    }
-    setState(() {
-      _dialogBusy = true;
-      _dialogError = null;
-    });
-    try {
-      await widget.onCreateWorkspace(name);
-      if (mounted) {
-        Navigator.of(context).pop();
-      }
-    } catch (error, stackTrace) {
-      debugPrint('Workspace creation failed: $error\n$stackTrace');
-      if (mounted) {
-        setState(() {
-          _dialogError = error.toString();
-        });
-      }
-    } finally {
-      if (mounted) {
-        setState(() {
-          _dialogBusy = false;
-        });
-      }
-    }
-  }
-
-  /// Releases the controller owned by the dialog state.
-  /// Releases subscriptions and invalidates every asynchronous overview request.
-  @override
-  void dispose() {
-    _nameController.dispose();
-    super.dispose();
-  }
-
-  /// Builds the workspace creation form.
-  @override
-  Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
-    return AlertDialog(
-      title: Text(l10n.workspaceCreateTitle),
-      content: SizedBox(
-        width: 420,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              TextField(
-                controller: _nameController,
-                autofocus: true,
-                enabled: !_dialogBusy,
-                decoration: InputDecoration(
-                  labelText: l10n.workspaceNameLabel,
-                  hintText: l10n.workspaceNameHint,
-                ),
-              ),
-              if (_dialogError != null) ...<Widget>[
-                const SizedBox(height: 10),
-                Text(
-                  _dialogError!,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
-                ),
-              ],
-              const SizedBox(height: 14),
-            ],
-          ),
-        ),
-      ),
-      actions: <Widget>[
-        TextButton(
-          onPressed: _dialogBusy ? null : () => Navigator.of(context).pop(),
-          child: Text(l10n.cancel),
-        ),
-        FilledButton(
-          onPressed: _dialogBusy
-              ? null
-              : () {
-                  unawaited(_submitCreateWorkspace());
-                },
-          child: Text(l10n.bind),
-        ),
-      ],
     );
   }
 }

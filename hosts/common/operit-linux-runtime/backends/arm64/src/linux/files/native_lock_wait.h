@@ -23,7 +23,7 @@ class NativeLockWait {
     struct flock range_{};
     std::atomic<int64_t> result_{INT64_MIN};
 
-    // Cancellation is enabled solely around the kernel wait, without C++ locks or owned locals.
+    // The platform worker owns native cancellation; completion publishes through readiness pipes.
     static void *execute(void *context) {
         auto &wait = *static_cast<NativeLockWait *>(context);
         const auto result = wait.thread_.acquire(wait.descriptor_->get(), wait.whole_file_, wait.operation_, wait.range_);
@@ -55,7 +55,7 @@ class NativeLockWait {
     ~NativeLockWait() { stop(); }
     NativeLockWait(const NativeLockWait &) = delete;
     NativeLockWait &operator=(const NativeLockWait &) = delete;
-    // The kernel wait is interruptible without a periodic retry thread.
+    // Retire the cancellable native operation before releasing its file descriptors.
     void stop() {
         if (!started_) return;
         thread_.stop();

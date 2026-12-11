@@ -79,6 +79,8 @@ desktop.ini
 **/captures/
 **/outputs/
 **/.cxx/
+**/.hvigor/
+**/.cxxcache/
 **/local.properties
 **/android/app/src/main/jniLibs/**/*.so
 apps/flutter/app/android/app/src/main/assets/android-runtime/
@@ -175,7 +177,9 @@ tools/runtime/web/.wrangler/
 apps/flutter/app/apple/ish-build/
 apps/flutter/app/ios/Runner/ish-root.tar.gz
 apps/flutter/app/ohos/entry/hnp/
+apps/flutter/app/ohos/entry/libs/
 apps/flutter/app/ohos/entry/src/main/resources/rawfile/ohos-vroot/
+apps/flutter/app/ohos/entry/src/main/resources/rawfile/ohos-linux/
 
 # Plugin packaging outputs
 plugins/packages/buildin/character_cards/resources/character-memory.html

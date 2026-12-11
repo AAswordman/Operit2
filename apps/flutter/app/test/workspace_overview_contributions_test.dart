@@ -916,7 +916,7 @@ Future<void> _mountHome(
             terminalSessionCountListenable: terminals,
             browserSessionCountListenable: browsers,
             onOpenFolder: _ignoreFolder,
-            onAddFolder: _noop,
+            onAddFolder: (_) => _noop(),
             onCreateWorkspace: _noop,
             onChooseExistingWorkspace: _noop,
             onUnbindWorkspace: _noop,

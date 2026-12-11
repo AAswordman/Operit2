@@ -17,6 +17,7 @@ import '../../features/chat/viewmodel/ChatSelectionTransition.dart';
 import '../../features/chat/viewmodel/ChatMessageLookupRequests.dart';
 import '../../features/chat/components/NewChatIntro.dart';
 import '../../features/chat/components/workspace/WorkspaceUnbindDialog.dart';
+import '../../features/chat/components/workspace/WorkspaceCreateDialog.dart';
 import '../navigation/AppNavigationModels.dart';
 import '../layout/SidebarDockController.dart';
 import '../layout/NavigationLayoutMetrics.dart';
@@ -290,14 +291,19 @@ class _DrawerContentState extends State<DrawerContent> {
           ),
         );
       case _WorkspaceBindingChoice.create:
-        final name = await _groupNameDialog('新建项目', '', labelText: '项目名称');
-        if (!mounted || name == null) return;
-        await _runGroupMutation(() async {
-          await _chatCoreProxy.createAndBindWorkspace(
-            chatId: chatId,
-            name: name,
-          );
-        });
+        await showDialog<void>(
+          context: context,
+          builder: (_) => WorkspaceCreateDialog(
+            onCreateWorkspace: (name, shared) async {
+              await _chatCoreProxy.createAndBindWorkspace(
+                chatId: chatId,
+                name: name,
+                shared: shared,
+              );
+              if (mounted) await _loadWorkspaces();
+            },
+          ),
+        );
     }
   }
 

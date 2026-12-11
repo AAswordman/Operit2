@@ -559,6 +559,7 @@ pub const RUNTIME_STORAGE_PATH_DEFINITIONS: &[RuntimeStoragePathDefinition] = &[
     RUNTIME_SPACE_DOCTOR_COUNTERS,
     TERMINAL_PROFILES,
     TERMINAL_ROOTFS,
+    RuntimeStoragePathDefinition::tree("runtime/local_workspaces", RuntimeStorageOwnership::CoreNode),
     RuntimeStoragePathDefinition::exact(CURRENT_CHAT_ID_PREFERENCES_PATH, RuntimeStorageOwnership::CoreNode),
     CLIENT_RUNTIME_BOOTSTRAP,
     RUNTIME_APPLICATION_ZOOM,

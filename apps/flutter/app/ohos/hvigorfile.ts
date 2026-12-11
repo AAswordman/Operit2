@@ -62,8 +62,6 @@ interface NativeBuildProfile {
 interface HapContext {
     getBuildProfileOpt(): NativeBuildProfile
     setBuildProfileOpt(profile: NativeBuildProfile): void
-    getModuleJsonOpt(): { module: { hnpPackages: Array<{ type: string }> } }
-    setModuleJsonOpt(profile: { module: { hnpPackages: Array<{ type: string }> } }): void
 }
 
 const { hvigor } = requireActiveHvigorPackage<HvigorModule>('@ohos/hvigor')
@@ -102,12 +100,6 @@ function operitArchitecturePlugin() {
                 }
                 subNode.afterNodeEvaluate(node => {
                     const context = node.getContext(OhosPluginId.OHOS_HAP_PLUGIN) as HapContext
-                    const app = rootNode.getContext(OhosPluginId.OHOS_APP_PLUGIN) as AppContext
-                    if (app.getCurrentProduct().getProductName() === 'operitDebug') {
-                        const manifest = context.getModuleJsonOpt()
-                        manifest.module.hnpPackages = manifest.module.hnpPackages.filter(entry => entry.type === 'private')
-                        context.setModuleJsonOpt(manifest)
-                    }
                     const profile = context.getBuildProfileOpt()
                     profile.buildOption.externalNativeOptions.abiFilters = [abi]
                     profile.buildOption.nativeLib.filter.excludes.push(

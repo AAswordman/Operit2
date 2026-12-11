@@ -84,7 +84,7 @@ void main() {
           expect(find.text('新建浏览器页面'), findsNothing);
           expect(find.byTooltip('新建终端'), findsOneWidget);
           expect(find.byTooltip('新建浏览器页面'), findsOneWidget);
-          expect(find.byIcon(Icons.add_rounded), findsNWidgets(3));
+          expect(find.byIcon(Icons.add_rounded), findsNWidgets(2));
           expect(find.text('项目目录'), findsOneWidget);
           expect(find.byTooltip('挂载文件夹'), findsOneWidget);
           expect(find.text('终端工件'), findsOneWidget);
@@ -139,7 +139,7 @@ void main() {
           expect(find.text('当前对话未绑定工作区'), findsNothing);
           for (final (action, call) in <(Finder, String)>[
             (find.widgetWithText(FilledButton, '创建工作区'), 'create'),
-            (find.widgetWithText(TextButton, '选择工作区'), 'choose'),
+            (find.widgetWithText(TextButton, '选择现有工作区'), 'choose'),
             (find.byTooltip('新建终端'), 'terminal'),
             (find.byTooltip('新建浏览器页面'), 'browser'),
           ]) {
@@ -190,7 +190,7 @@ void main() {
       expect(find.text('Standalone terminal'), findsOneWidget);
       expect(find.text('终端工件'), findsOneWidget);
       expect(find.text('浏览器工件'), findsOneWidget);
-      await tester.tap(find.text('切换'));
+      await tester.tap(find.text('Standalone terminal'));
       await tester.tap(find.text('管理全部'));
       await tester.tap(find.byTooltip('新建终端'));
       await tester.tap(find.byTooltip('新建浏览器页面'));
@@ -240,6 +240,9 @@ void main() {
     await tester.tap(folder);
     await tester.ensureVisible(addFolder);
     await tester.tap(addFolder);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('挂载存储目录'));
+    await tester.pumpAndSettle();
     expect(fixture.calls, <String>['folder', 'mount']);
     expect(tester.takeException(), isNull);
   });
@@ -310,6 +313,9 @@ void main() {
       final addFolder = find.byTooltip('挂载文件夹');
       await tester.ensureVisible(addFolder);
       await tester.tap(addFolder);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('挂载存储目录'));
+      await tester.pumpAndSettle();
       expect(fixture.calls, <String>['mount']);
       expect(tester.takeException(), isNull);
     });
@@ -368,7 +374,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('2 个运行中'), findsNothing);
       expect(find.text('1 个打开'), findsNothing);
-      expect(find.byIcon(Icons.add_rounded), findsNWidgets(3));
+      expect(find.byIcon(Icons.add_rounded), findsNWidgets(bound ? 2 : 3));
       expect(find.text('暂无运行中的终端会话'), findsNothing);
       expect(find.text('暂无打开的浏览器页面'), findsNothing);
       expect(find.text('管理全部'), findsNWidgets(2));
@@ -448,7 +454,7 @@ class _HomeFixture {
             openedFolder = folder;
             calls.add('folder');
           },
-          onAddFolder: () => calls.add('mount'),
+          onAddFolder: (_) => calls.add('mount'),
           onCreateWorkspace: () => calls.add('create'),
           onChooseExistingWorkspace: () => calls.add('choose'),
           onUnbindWorkspace: () => calls.add('unbind'),

@@ -3689,8 +3689,6 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       onReadWorkspaceFileBytes: _viewModel.readWorkspaceFileBytes,
       onWriteWorkspaceFileBytes: _viewModel.writeWorkspaceFileBytes,
       onOpenWorkspaceFile: _viewModel.openWorkspaceFile,
-      onCreateWorkspace: _createWorkspace,
-      onBindWorkspace: _bindWorkspace,
       onUnbindWorkspace: _unbindWorkspace,
       onFileQuote: _attachWorkspaceFileQuote,
       child: child,
@@ -3756,27 +3754,11 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     );
   }
 
-  Future<void> _createWorkspace(String name) async {
-    final chatId = _currentChatId;
-    if (chatId == null) {
-      throw StateError('No current chat');
-    }
-    await _viewModel.createAndBindWorkspace(chatId, name);
-  }
-
   Future<void> _unbindWorkspace() async {
     final chatId = _currentChatId;
     if (chatId == null) {
       throw StateError('No current chat');
     }
     await _viewModel.unbindChatFromWorkspace(chatId);
-  }
-
-  Future<void> _bindWorkspace(String workspace) async {
-    final chatId = _currentChatId;
-    if (chatId == null) {
-      throw StateError('No current chat');
-    }
-    await _viewModel.bindChatToWorkspace(chatId, workspace);
   }
 }

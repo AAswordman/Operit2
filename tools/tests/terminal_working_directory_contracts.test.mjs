@@ -99,20 +99,20 @@ test('Android startup errors return the real process output', () => {
 });
 
 /** Document mounts must reach the exact terminal host through every launch entry point. */
-test('document-backed terminal directories reach Android instead of nativePath rejection', () => {
+test('document-backed terminal directories mount through the selected Host', () => {
   const runtime = source('core/crates/runtime/application/src/services/RuntimeTerminalService.rs');
   assert.match(runtime, /filesystem\.terminalDirectory\(terminalHost, &path\)/);
   const tools = source('core/crates/tool/services/src/tools/defaultTool/standard/StandardTerminalTools.rs');
   assert.equal((tools.match(/\.terminalDirectory\(host, path\)/g) ?? []).length, 1);
   assert.match(tools, /self\.resolveFileDirectory\(host, &terminal, terminalType, &workspace\)/);
   const mapper = source('core/crates/foundation/vfs/src/PathMapper.rs');
-  assert.match(mapper, /host\.resolveNativeWorkingDirectory\(&self\.physicalPath\)/);
+  assert.match(mapper, /host\.mountWorkingDirectory\(&self\.vfsPath, &self\.physicalPath\)/);
   const wrapper = source('core/crates/runtime/application/src/services/PublishingTerminalHost.rs');
-  assert.match(wrapper, /self\.inner\.resolveNativeWorkingDirectory\(path\)/);
+  assert.match(wrapper, /self\.inner\.mountWorkingDirectory\(vfsPath, path\)/);
   const host = source('hosts/android/src/terminal.rs');
-  assert.match(host, /resolveAndroidNativeWorkingDirectory\(path, &crate::document_filesystem::call\)/);
+  assert.match(host, /mountAndroidWorkingDirectory\(vfsPath, path, &crate::document_filesystem::call\)/);
   const backend = source('apps/flutter/app/android/app/src/main/kotlin/app/operit/AndroidDocumentFileSystem.kt');
-  assert.match(backend, /"resolveNativeDirectory" -> node\(request\.getString\("path"\)\)\.nativeDirectory\(\)/);
+  assert.match(backend, /"mountTerminalDirectory" ->/);
   const launcher = source('hosts/android/src/runtime_common.rs');
   assert.match(launcher, /command\.arg\("-b"\)\.arg\("\/storage"\)/);
 });

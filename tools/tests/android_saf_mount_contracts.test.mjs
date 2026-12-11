@@ -18,10 +18,10 @@ test('Android workspace picker persists actual grants without URI-to-path conver
   const dart = source(plugin + 'lib/operit_folder_access.dart');
   assert.match(dart, /class OperitFolderAccessAndroid extends _FileSelectorFolderAccess/);
   assert.match(dart, /Future<FolderMountSource\?> pickWorkspaceDirectory/);
-  const content = source('apps/flutter/app/lib/ui/features/chat/components/workspace/WorkspaceTabContent.dart');
+  const content = source('apps/flutter/app/lib/ui/features/chat/components/workspace/WorkspacePanel.dart');
   assert.match(content, /OperitFolderAccess\.pickWorkspaceDirectory\(\)/);
-  const onboarding = source('apps/flutter/app/lib/ui/features/onboarding/OnboardingStartupRoute.dart');
-  assert.match(onboarding, /OperitFolderAccess\.pickDirectory\(\)/);
+  const storage = source('apps/flutter/app/lib/ui/common/StorageDirectorySelectionError.dart');
+  assert.match(storage, /OperitFolderAccess\.pickDirectory\(\)/);
 });
 
 /** Document IDs are opaque, every child stays inside the selected tree capability. */
@@ -32,7 +32,7 @@ test('document backend resolves children by display name and tree-scoped documen
   assert.match(backend, /isReadPermission/);
   assert.match(backend, /isWritePermission/);
   assert.match(backend, /part !=|it != "\.\."/);
-  assert.doesNotMatch(backend, /com\.termux|ProcessBuilder|Runtime\.getRuntime|\/data\/data\/com/);
+  assert.doesNotMatch(backend, /com\.termux\.documents|ProcessBuilder|Runtime\.getRuntime|\/data\/data\/com/);
 });
 
 /** Revoked permission errors must not masquerade as empty lists or missing files. */

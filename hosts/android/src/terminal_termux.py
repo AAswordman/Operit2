@@ -2,6 +2,7 @@
 
 import errno
 import fcntl
+import json
 import os
 import pty
 import select
@@ -78,13 +79,13 @@ def relay(master, data, control, child):
                 pass
 
 
-def run(data, control, rows, cols, prompt, directory, mode, command):
+def run(data, control, rows, cols, prompt, directory, mode, command, document_bridge):
     """Starts interactive Bash and reports its exit after forwarding the final output."""
     child, master = pty.fork()
     if child == 0:
         try:
             fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
-            os.chdir(directory)
+            os.chdir(os.environ["HOME"] if document_bridge else directory)
             os.environ["TERM"] = "xterm-256color"
             if prompt:
                 os.environ.update(PROMPT_COMMAND=prompt, PS1="$PWD $ ")
@@ -92,7 +93,11 @@ def run(data, control, rows, cols, prompt, directory, mode, command):
                 os.environ.pop("PROMPT_COMMAND", None)
                 os.environ.pop("PS1", None)
             shell = os.path.join(os.environ["PREFIX"], "bin", "bash")
-            os.execv(shell, [shell, "--noprofile", "--norc"] + (["-c", command] if mode == "command" else ["-i"]))
+            arguments = [shell, "--noprofile", "--norc"] + (["-c", command] if mode == "command" else ["-i"])
+            if document_bridge:
+                os.environ.update(PROOT_LOADER=document_bridge["loader"], PROOT_TMP_DIR=os.path.join(os.environ["PREFIX"], "tmp"))
+                arguments = [document_bridge["proot"], "--operit-document-fs=" + document_bridge["endpoint"], "-r", "/", "-w", directory] + arguments
+            os.execv(arguments[0], arguments)
         except BaseException as error:
             print(f"Termux Bash startup failed: {error}", file=sys.stderr, flush=True)
             os._exit(126)
@@ -110,6 +115,6 @@ def run(data, control, rows, cols, prompt, directory, mode, command):
 
 
 if __name__ == "__main__":
-    port, token, rows, cols, prompt, directory, mode, command = sys.argv[1:]
+    port, token, rows, cols, prompt, directory, mode, command, document_bridge = sys.argv[1:]
     with connect(port, token, b"D") as data, connect(port, token, b"C") as control:
-        run(data, control, int(rows), int(cols), prompt, directory, mode, command)
+        run(data, control, int(rows), int(cols), prompt, directory, mode, command, json.loads(document_bridge))

@@ -5604,7 +5604,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get workspaceUnboundProjectHint =>
-      'Create documents, images and small scripts right away. For project development, create or select a workspace, then mount a local project folder.';
+      'Create documents, images and small scripts right away. For projects, create a non-shared internal workspace, or select an existing workspace and mount a project folder.';
 
   @override
   String get workspaceMountFolder => 'Mount folder';

@@ -166,7 +166,7 @@ test('Android archive staging follows the application private root through the n
 /** Keeps installation and failed-registration cleanup on the same private, non-portable owner. */
 test('Android downloaded systems stay private when runtime data or the bundled ABI changes', () => {
   const host = source('hosts/android/src/terminal.rs');
-  const directory = section(host, 'fn androidTerminalRootfsDirectory(', 'fn resolveAndroidNativeWorkingDirectory(');
+  const directory = section(host, 'fn androidTerminalRootfsDirectory(', 'fn mountAndroidWorkingDirectory(');
   assert.match(directory, /requiredAndroidRuntimePath\("OPERIT_ANDROID_INTERNAL_ROOT"\)\?/);
   assert.match(directory, /\.join\("android-runtime\/distributions"\)/);
   const install = section(host, 'fn installTerminalDistribution(', 'fn discardTerminalDistribution(');

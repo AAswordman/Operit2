@@ -19,10 +19,10 @@ const PLATFORM: &str = "ohos";
 const NATIVE_TERMINAL: &str = "native";
 const QEMU_VROOT_TERMINAL: &str = "qemu-vroot";
 const SHELL_TERMINAL_TYPE: &str = "shell";
-const VROOT_ASSET_DIRECTORY: &str = "ohos-vroot";
-const VROOT_ROOTFS_DIRECTORY: &str = "alpine-3.23.6-aarch64";
-const VROOT_ROOTFS_ARCHIVE: &str = "alpine-minirootfs-3.23.6-aarch64.tar.gz";
-const VROOT_ROOTFS_SHA256: &str = "alpine-minirootfs-3.23.6-aarch64.tar.gz.sha256";
+const VROOT_ASSET_DIRECTORY: &str = "ohos-linux";
+const VROOT_ROOTFS_DIRECTORY: &str = "rootfs";
+const VROOT_ROOTFS_ARCHIVE: &str = "rootfs.tar.gz";
+const VROOT_ROOTFS_SHA256: &str = "rootfs.tar.gz.sha256";
 const VROOT_INSTALL_MARKER: &str = ".operit-rootfs.sha256";
 const VROOT_HOST_WORKING_DIRECTORY_ENV: &str = "OPERIT_OHOS_HOST_WORKING_DIR";
 pub(crate) const VROOT_HOST_MOUNT_ROOT: &str = "/mnt/host-root";
@@ -37,206 +37,66 @@ enum OhosTerminalBackend {
 struct OhosVrootRuntime {
     runtimeRoot: PathBuf,
     workspaceRoot: PathBuf,
-    libraryDirectory: PathBuf,
+    api: Arc<crate::linux_terminal::LinuxTerminalApi>,
     installationLock: Arc<Mutex<bool>>,
     customRootfs: Option<PathBuf>,
 }
 
 impl OhosVrootRuntime {
-    /// Creates the OpenHarmony QEMU-vroot runtime paths for one app storage root.
-    fn new(runtimeRoot: PathBuf, workspaceRoot: PathBuf, libraryDirectory: PathBuf) -> Self {
-        Self {
-            runtimeRoot,
-            workspaceRoot,
-            libraryDirectory,
-            installationLock: Arc::new(Mutex::new(false)),
-            customRootfs: None,
-        }
+    /// Resolves immutable package assets separately from installed user data.
+    fn assetDirectory(&self) -> PathBuf { self.runtimeRoot.join(VROOT_ASSET_DIRECTORY) }
+    /// Resolves the architecture-specific archive staged by the app owner.
+    fn rootfsArchivePath(&self) -> PathBuf { self.assetDirectory().join(VROOT_ROOTFS_ARCHIVE) }
+    /// Resolves the archive's SHA-256 provenance file.
+    fn rootfsSha256Path(&self) -> PathBuf { self.assetDirectory().join(VROOT_ROOTFS_SHA256) }
+    /// Keeps each architecture's installation under a separate storage root.
+    fn installationDirectory(&self) -> PathBuf {
+        self.assetDirectory().join(std::env::consts::ARCH).join(VROOT_ROOTFS_DIRECTORY)
     }
-
-    /// Returns the executable installed by the OpenHarmony HNP package.
-    fn executablePath(&self) -> PathBuf {
-        self.libraryDirectory.parent().unwrap_or(&self.libraryDirectory).join("bin/qemu-harmonix-aarch64")
-    }
-
-    /// Returns the directory holding staged rootfs assets and installed rootfs data.
-    fn assetDirectory(&self) -> PathBuf {
-        self.runtimeRoot.join(VROOT_ASSET_DIRECTORY)
-    }
-
-    /// Returns the packaged Alpine archive copied into app runtime storage by ArkTS.
-    fn rootfsArchivePath(&self) -> PathBuf {
-        self.assetDirectory().join(VROOT_ROOTFS_ARCHIVE)
-    }
-
-    /// Returns the checksum file paired with the packaged Alpine archive.
-    fn rootfsSha256Path(&self) -> PathBuf {
-        self.assetDirectory().join(VROOT_ROOTFS_SHA256)
-    }
-
-    /// Returns the stable destination directory for the packaged Alpine root filesystem.
+    /// Selects the on-disk filesystem format expected by the compiled interpreter.
     fn rootfsDirectory(&self) -> PathBuf {
-        match &self.customRootfs {
-            Some(path) => path.clone(),
-            None => self.assetDirectory().join(VROOT_ROOTFS_DIRECTORY),
-        }
+        if let Some(path) = &self.customRootfs { return path.clone(); }
+        let root = self.installationDirectory();
+        #[cfg(target_arch = "x86_64")]
+        let root = root.join("data");
+        root
     }
-
-    /// Reports whether all immutable vroot runtime inputs are present.
+    /// Reports the actual packaged inputs; the loaded API has already been validated.
     fn isAvailable(&self) -> bool {
-        if let Some(path) = &self.customRootfs {
-            return self.executablePath().is_file() && path.join("bin/sh").is_file();
-        }
-        self.executablePath().is_file()
-            && self.rootfsArchivePath().is_file()
-            && self.rootfsSha256Path().is_file()
+        self.customRootfs.as_ref().map_or_else(
+            || self.rootfsArchivePath().is_file() && self.rootfsSha256Path().is_file(),
+            |root| root.join("bin/busybox").is_file())
     }
-
-    /// Extracts the checksum-verified Alpine root filesystem before a vroot session starts.
+    /// Installs a verified root once without replacing an existing user's filesystem.
     fn ensureReady(&self) -> HostResult<()> {
-        if let Some(path) = &self.customRootfs {
-            if !path.is_absolute() || !path.is_dir() || !path.join("bin/sh").is_file() || !self.executablePath().is_file() {
-                return Err(HostError::new("Custom QEMU-vroot requires its runtime and an absolute rootfs directory containing /bin/sh"));
+        fs::create_dir_all(&self.workspaceRoot)?;
+        let mut installed = self.installationLock.lock().map_err(|_| HostError::new("Linux rootfs installation state poisoned"))?;
+        if *installed { return Ok(()); }
+        if self.customRootfs.is_none() {
+            let root = self.installationDirectory();
+            let expected = readRootfsSha256(&self.rootfsSha256Path())?;
+            if root.exists() {
+                if fs::read_to_string(root.join(VROOT_INSTALL_MARKER))?.trim() != expected {
+                    return Err(HostError::new("Installed Linux rootfs has different provenance; its user data was preserved"));
+                }
+            } else {
+                verifyRootfsArchiveSha256(&self.rootfsArchivePath(), &expected)?;
+                let parent = root.parent().ok_or_else(|| HostError::new("Invalid Linux installation root"))?;
+                fs::create_dir_all(parent)?;
+                let staged = tempfile::Builder::new().prefix(".rootfs-install-").tempdir_in(parent)?;
+                extractRootfsArchive(&self.rootfsArchivePath(), staged.path())?;
+                fs::write(staged.path().join(VROOT_INSTALL_MARKER), expected)?;
+                fs::rename(staged.path(), &root)?;
             }
-            return Ok(());
         }
-        let mut installed = self
-            .installationLock
-            .lock()
-            .map_err(|_| HostError::new("OpenHarmony vroot installation mutex poisoned"))?;
-        if *installed {
-            return Ok(());
-        }
-        let executable = self.executablePath();
-        if !executable.is_file() {
-            return Err(HostError::new(format!(
-                "OpenHarmony qemu-vroot executable does not exist: {}",
-                executable.display()
-            )));
-        }
-        let archive = self.rootfsArchivePath();
-        let expectedChecksum = readRootfsSha256(&self.rootfsSha256Path())?;
-        let rootfsDirectory = self.rootfsDirectory();
-        if rootfsDirectory.join(VROOT_INSTALL_MARKER).is_file()
-            && fs::read_to_string(rootfsDirectory.join(VROOT_INSTALL_MARKER))?.trim()
-                == expectedChecksum
-        {
-            verifyRootfsPayload(&rootfsDirectory)?;
-            *installed = true;
-            return Ok(());
-        }
-        verifyRootfsArchiveSha256(&archive, &expectedChecksum)?;
-        let staging = self.assetDirectory().join(format!(
-            ".{VROOT_ROOTFS_DIRECTORY}.installing-{}",
-            Uuid::new_v4()
-        ));
-        fs::create_dir_all(&staging)?;
-        let result = self.installRootfs(&archive, &staging, &rootfsDirectory, &expectedChecksum);
-        if staging.exists() {
-            fs::remove_dir_all(&staging)?;
-        }
-        result?;
+        verifyRootfsPayload(&self.rootfsDirectory())?;
+        fs::OpenOptions::new().create(true).append(true).open(self.assetDirectory().join("resolv.conf"))?;
         *installed = true;
-        Ok(())
-    }
-
-    /// Installs or upgrades bundled packages through apk without replacing the user's rootfs.
-    fn installRootfs(
-        &self,
-        archive: &Path,
-        staging: &Path,
-        rootfs: &Path,
-        checksum: &str,
-    ) -> HostResult<()> {
-        let payload = staging.join("payload");
-        fs::create_dir(&payload)?;
-        extractRootfsArchive(archive, &payload)?;
-        let repository = staging.join("repository");
-        fs::rename(payload.join("etc/operit/packages"), &repository)?;
-        let repositoriesFile = staging.join("repositories");
-        fs::rename(payload.join("etc/operit/repositories"), &repositoriesFile)?;
-        let packages = fs::read_to_string(payload.join("etc/operit/packages.list"))?;
-        let names: Vec<&str> = packages.split_whitespace().collect();
-        if names.is_empty()
-            || names.iter().any(|name| {
-                !name
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-            })
-        {
-            return Err(HostError::new("Invalid packaged Alpine package manifest"));
-        }
-        // QEMU creates physical absolute symlinks, so packages must install at the final path.
-        if !rootfs.exists() {
-            fs::rename(&payload, rootfs)?;
-        }
-        let destination = rootfs;
-        let output = std::process::Command::new(self.executablePath())
-            .current_dir(destination)
-            .env("LD_LIBRARY_PATH", &self.libraryDirectory)
-            .args([
-                "-E",
-                "LD_LIBRARY_PATH=",
-                "-L",
-                ".",
-                "./sbin/apk",
-                "--no-network",
-                "--allow-untrusted",
-                "--no-scripts",
-                "--repositories-file",
-            ])
-            .arg(format!(
-                "{VROOT_HOST_MOUNT_ROOT}{}",
-                repositoriesFile.display()
-            ))
-            .arg("--repository")
-            .arg(format!("{VROOT_HOST_MOUNT_ROOT}{}", repository.display()))
-            .args(["add", "--upgrade"])
-            .args(names)
-            .output()?;
-        if !output.status.success() {
-            return Err(HostError::new(format!(
-                "OpenHarmony Alpine package installation failed: {}{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            )));
-        }
-        let status = std::process::Command::new(self.executablePath())
-            .current_dir(destination)
-            .env("LD_LIBRARY_PATH", &self.libraryDirectory)
-            .args([
-                "-E",
-                "LD_LIBRARY_PATH=",
-                "-L",
-                ".",
-                "./bin/busybox",
-                "--install",
-                "-s",
-            ])
-            .status()?;
-        if !status.success() {
-            return Err(HostError::new(
-                "OpenHarmony Alpine shell command installation failed",
-            ));
-        }
-        let resolver = self.assetDirectory().join("resolv.conf");
-        if !resolver.exists() {
-            fs::write(&resolver, "")?;
-        }
-        let guestResolver = destination.join("etc/resolv.conf");
-        if guestResolver.symlink_metadata().is_ok() {
-            fs::remove_file(&guestResolver)?;
-        }
-        std::os::unix::fs::symlink(&resolver, guestResolver)?;
-        verifyRootfsPayload(destination)?;
-        let marker = destination.join(format!("{VROOT_INSTALL_MARKER}.installing"));
-        fs::write(&marker, checksum)?;
-        fs::rename(marker, destination.join(VROOT_INSTALL_MARKER))?;
         Ok(())
     }
 }
 
-/// Hosts OpenHarmony native system-shell and QEMU-vroot Alpine terminal sessions.
+/// Hosts OpenHarmony native system-shell and embedded Linux Alpine terminal sessions.
 #[derive(Clone)]
 pub struct OhosTerminalHost {
     nativeShell: NativePtyTerminalHost,
@@ -263,8 +123,11 @@ impl OhosTerminalHost {
         if !valid_bundle_name {
             return Err(HostError::new("Invalid OpenHarmony terminal bundle name"));
         }
-        let libraryDirectory = Path::new("/data/app").join(bundleName).join("harmonix_1.0/lib");
-        let vrootRuntime = OhosVrootRuntime::new(runtimeRoot, workspaceRoot, libraryDirectory);
+        let vrootRuntime = OhosVrootRuntime {
+            runtimeRoot, workspaceRoot,
+            api: crate::linux_terminal::LinuxTerminalApi::load()?,
+            installationLock: Arc::default(), customRootfs: None,
+        };
         let vrootShell = createVrootShell(&vrootRuntime)?;
         Ok(Self {
             nativeShell: NativePtyTerminalHost::systemShell(),
@@ -358,9 +221,13 @@ impl TerminalHost for OhosTerminalHost {
         Ok(mapSessionInfo(session, backend))
     }
 
-    /// Offers ARM64 Linux images executable by the registered QEMU-vroot runtime.
+    /// Offers ARM64 Linux images executable by the registered embedded Linux runtime.
     fn terminalDistributions(&self) -> HostResult<Vec<operit_host_api::TerminalDistribution>> {
-        Ok(operit_host_native_common::TerminalRootfs::distributions())
+        #[cfg(target_arch = "aarch64")]
+        let distributions = operit_host_native_common::TerminalRootfs::distributions();
+        #[cfg(not(target_arch = "aarch64"))]
+        let distributions = Vec::new();
+        Ok(distributions)
     }
 
     /// Lists managed systems at the platform's declared runtime storage location.
@@ -394,6 +261,9 @@ impl TerminalHost for OhosTerminalHost {
         control: operit_host_api::HttpDownloadControl,
         progress: operit_host_api::TerminalInstallProgressCallback,
     ) -> HostResult<operit_host_api::TerminalProfile> {
+        if !self.terminalDistributions()?.iter().any(|entry| entry.id == distributionId) {
+            return Err(HostError::new("This interpreter does not support the selected distribution architecture"));
+        }
         operit_host_native_common::TerminalRootfs::install(
             &self.distributionDirectory()?,
             distributionId,
@@ -411,7 +281,7 @@ impl TerminalHost for OhosTerminalHost {
         operit_host_native_common::TerminalRootfs::discard(&self.distributionDirectory()?, instanceId)
     }
 
-    /// Registers a separate root filesystem for the QEMU-vroot implementation.
+    /// Registers a separate root filesystem for the embedded Linux implementation.
     fn terminalProfileSupport(&self) -> HostResult<Vec<operit_host_api::TerminalProfileSupport>> {
         Ok(self
             .terminalInfo()?
@@ -429,7 +299,7 @@ impl TerminalHost for OhosTerminalHost {
             })
             .collect())
     }
-    /// Builds a QEMU-vroot profile without applying Alpine installation steps to a foreign distro.
+    /// Builds a embedded Linux profile without applying Alpine installation steps to a foreign distro.
     fn configuredTerminal(
         &self,
         profile: &operit_host_api::TerminalProfile,
@@ -437,13 +307,13 @@ impl TerminalHost for OhosTerminalHost {
         self.backendForTerminal(&profile.terminal, &profile.terminalType)?;
         if profile.terminal != QEMU_VROOT_TERMINAL || profile.options.len() != 1 {
             return Err(HostError::new(
-                "Only rootfs can be configured for QEMU-vroot",
+                "Only rootfs can be configured for embedded Linux",
             ));
         }
         let rootfs = profile
             .options
             .get("rootfs")
-            .ok_or_else(|| HostError::new("QEMU-vroot rootfs is required"))?;
+            .ok_or_else(|| HostError::new("embedded Linux rootfs is required"))?;
         let mut runtime = self.vrootRuntime.clone();
         runtime.customRootfs = Some(PathBuf::from(rootfs));
         runtime.ensureReady()?;
@@ -455,7 +325,7 @@ impl TerminalHost for OhosTerminalHost {
         }))
     }
 
-    /// Resolves QEMU Linux guest paths separately from native OpenHarmony paths.
+    /// Resolves Linux guest paths separately from native OpenHarmony paths.
     fn resolveWorkingDirectory(
         &self,
         terminal: &str,
@@ -474,7 +344,7 @@ impl TerminalHost for OhosTerminalHost {
         }
     }
 
-    /// Returns OpenHarmony native-shell and QEMU-vroot terminal capabilities.
+    /// Returns OpenHarmony native-shell and embedded Linux terminal capabilities.
     fn terminalInfo(&self) -> HostResult<TerminalInfo> {
         Ok(TerminalInfo {
             platform: PLATFORM.to_string(),
@@ -485,7 +355,7 @@ impl TerminalHost for OhosTerminalHost {
                     terminal: QEMU_VROOT_TERMINAL.to_string(),
                     terminalType: SHELL_TERMINAL_TYPE.to_string(),
                     available: self.vrootRuntime.isAvailable(),
-                    description: "OpenHarmony QEMU-vroot Alpine Linux shell".to_string(),
+                    description: "OpenHarmony embedded Linux Alpine Linux shell".to_string(),
                     nameKey: Some("terminalBuiltinOhosLinux".into()),
                 },
                 TerminalTypeInfo {
@@ -568,7 +438,7 @@ impl TerminalHost for OhosTerminalHost {
         self.removeSession(sessionId)
     }
 
-    /// Lists all visible OpenHarmony native-shell and QEMU-vroot sessions.
+    /// Lists all visible OpenHarmony native-shell and embedded Linux sessions.
     fn listSessions(&self) -> HostResult<Vec<TerminalSessionListEntry>> {
         let nativeSessions = self.nativeShell.listSessions()?;
         let vrootSessions = self.vrootShell.listSessions()?;
@@ -584,12 +454,12 @@ impl TerminalHost for OhosTerminalHost {
         Ok(sessions)
     }
 
-    /// Creates or returns a named QEMU-vroot Alpine session used by tools and plugins.
+    /// Creates or returns a named embedded Linux Alpine session used by tools and plugins.
     fn createOrGetSession(&self, sessionName: &str) -> HostResult<TerminalSessionInfo> {
         self.createOrGetTypedSession(sessionName, SHELL_TERMINAL_TYPE)
     }
 
-    /// Creates or reuses the requested interpreter in the configured QEMU-vroot backend.
+    /// Creates or reuses the requested interpreter in the configured embedded Linux backend.
     fn createOrGetTypedSession(
         &self,
         sessionName: &str,
@@ -604,7 +474,7 @@ impl TerminalHost for OhosTerminalHost {
         Ok(mapSessionInfo(session, backend))
     }
 
-    /// Creates sessions in the exact selected backend rather than assuming QEMU-vroot.
+    /// Creates sessions in the exact selected backend rather than assuming embedded Linux.
     fn createOrGetTerminalSession(&self, name: &str, terminal: &str, kind: &str) -> HostResult<TerminalSessionInfo> {
         let backend = self.backendForTerminal(terminal, kind)?;
         self.prepareBackend(backend)?;
@@ -626,7 +496,7 @@ impl TerminalHost for OhosTerminalHost {
             .map(|output| mapCommandOutput(output, backend))
     }
 
-    /// Executes one hidden command in the primary QEMU-vroot Alpine environment.
+    /// Executes one hidden command in the primary embedded Linux Alpine environment.
     fn executeInSessionStreaming(
         &self,
         sessionId: &str,
@@ -651,7 +521,7 @@ impl TerminalHost for OhosTerminalHost {
         ))
     }
 
-    /// Executes one hidden command in the primary QEMU-vroot Alpine environment.
+    /// Executes one hidden command in the primary embedded Linux Alpine environment.
     fn executeHiddenCommand(
         &self,
         command: &str,
@@ -702,34 +572,26 @@ impl TerminalHost for OhosTerminalHost {
     }
 }
 
-/// Creates the QEMU-vroot Alpine PTY launcher with a fixed rootfs process directory.
+/// Uses the shared POSIX command protocol over an interpreter-owned software PTY.
 fn createVrootShell(runtime: &OhosVrootRuntime) -> HostResult<NativePtyTerminalHost> {
-    let rootfsDirectory = runtime.rootfsDirectory();
+    let api = runtime.api.clone();
+    let root = runtime.rootfsDirectory();
+    let mut mounts = vec![runtime.runtimeRoot.clone(), runtime.workspaceRoot.clone()];
+    mounts.sort(); mounts.dedup();
     NativePtyTerminalHost::customShell(NativePtyShellCommand {
-        program: runtime.executablePath().to_string_lossy().to_string(),
-        arguments: vec![
-            "-E".to_string(),
-            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_string(),
-            "-E".to_string(),
-            "HOME=/root".to_string(),
-            "-E".to_string(),
-            "LD_LIBRARY_PATH=".to_string(),
-            "-L".to_string(),
-            ".".to_string(),
-            "./bin/sh".to_string(),
-            "-c".to_string(),
-            "cd \"$OPERIT_OHOS_HOST_WORKING_DIR\" || exit; exec /bin/sh \"$@\"".to_string(),
-            "operit-shell".into(), "-i".into(),
-        ],
-        description: "OpenHarmony QEMU-vroot Alpine Linux shell".to_string(),
-        processWorkingDirectory: rootfsDirectory.to_string_lossy().to_string(),
-        defaultSessionWorkingDirectory: format!("{VROOT_HOST_MOUNT_ROOT}{}", runtime.workspaceRoot.to_string_lossy()),
-        environment: vec![(
-            "LD_LIBRARY_PATH".to_string(),
-            runtime.libraryDirectory.to_string_lossy().into_owned(),
-        )],
-        sessionWorkingDirectoryEnvironment: VROOT_HOST_WORKING_DIRECTORY_ENV.to_string(),
-    })
+        program: "/bin/sh".into(),
+        arguments: vec!["-c".into(),
+            "cd \"$OPERIT_OHOS_HOST_WORKING_DIR\" || exit; exec /bin/sh \"$@\"".into(),
+            "operit-shell".into(), "-i".into()],
+        description: "OpenHarmony embedded Linux shell".into(),
+        processWorkingDirectory: "/".into(),
+        defaultSessionWorkingDirectory: format!("{VROOT_HOST_MOUNT_ROOT}{}", runtime.workspaceRoot.display()),
+        environment: vec![("PATH".into(), "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".into()),
+            ("HOME".into(), "/root".into()), ("SHELL".into(), "/bin/sh".into()),
+            ("NODE_OPTIONS".into(), "--jitless".into()),
+            ("OPERIT_LINUX_RESOLVER".into(), format!("{VROOT_HOST_MOUNT_ROOT}{}/resolv.conf", runtime.assetDirectory().display()))],
+        sessionWorkingDirectoryEnvironment: VROOT_HOST_WORKING_DIRECTORY_ENV.into(),
+    }).map(|host| host.withPtyFactory(move |size| api.open(&root, &mounts, size)))
 }
 
 /// Returns the public implementation name for one OpenHarmony terminal backend.
@@ -858,22 +720,20 @@ fn extractRootfsArchive(archivePath: &Path, destination: &Path) -> HostResult<()
 }
 
 /// Verifies the runtimes supplied by the offline Alpine image.
-fn verifyRootfsPayload(rootfsDirectory: &Path) -> HostResult<()> {
-    for relative in [
-        "bin/busybox",
-        "sbin/apk",
-        "usr/bin/python3",
-        "usr/bin/node",
-        "usr/bin/uv",
-        "usr/bin/pnpm",
-        "usr/bin/tesseract",
-        "usr/bin/pdftoppm",
-    ] {
-        if !rootfsDirectory.join(relative).is_file() {
-            return Err(HostError::new(format!(
-                "OpenHarmony rootfs executable is missing: {relative}"
-            )));
-        }
+fn verifyRootfsPayload(root: &Path) -> HostResult<()> {
+    let mut file = File::open(root.join("bin/busybox"))?;
+    let mut header = [0u8; 20];
+    file.read_exact(&mut header)?;
+    #[cfg(target_arch = "x86_64")]
+    let architecture = (1, 3u16);
+    #[cfg(not(target_arch = "x86_64"))]
+    let architecture = (2, 183u16);
+    if &header[..4] != b"\x7fELF" || header[4] != architecture.0 || u16::from_le_bytes([header[18], header[19]]) != architecture.1 {
+        return Err(HostError::new("Linux rootfs executable architecture does not match this interpreter"));
+    }
+    #[cfg(target_arch = "x86_64")]
+    if !root.parent().is_some_and(|parent| parent.join("meta.db").is_file()) {
+        return Err(HostError::new("iSH requires its fakefs metadata database beside data/"));
     }
     Ok(())
 }
