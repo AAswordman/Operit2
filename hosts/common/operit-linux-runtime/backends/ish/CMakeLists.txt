@@ -21,7 +21,7 @@ set(ISH_SOURCES
   fs/real.c fs/fake.c fs/fake-db.c fs/fake-migrate.c fs/fake-rebuild.c
   fs/proc.c fs/proc/entry.c fs/proc/ish.c fs/proc/root.c fs/proc/pid.c
   fs/dyndev.c fs/adhoc.c fs/sock.c fs/pipe.c fs/sockrestart.c fs/lock.c
-  fs/dev.c fs/mem.c fs/tty.c fs/tty-real.c fs/pty.c fs/tmp.c fs/poll.c
+  fs/dev.c fs/mem.c fs/tty.c fs/pty.c fs/tmp.c fs/poll.c
   util/timer.c util/sync.c util/fifo.c util/fchdir.c platform/linux.c)
 list(TRANSFORM ISH_SOURCES PREPEND "${ISH_SOURCE}/")
 foreach(name IN LISTS ISH_ASSEMBLY)
@@ -56,7 +56,8 @@ set_target_properties(operit_ish_sqlite PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_library(operit_ish STATIC ${ISH_SOURCES} "${ISH_OFFSETS}")
 add_dependencies(operit_ish operit_ish_vdso)
 target_include_directories(operit_ish PUBLIC "${ISH_SOURCE}" PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${SQLITE_SOURCE}")
-target_compile_definitions(operit_ish PRIVATE _GNU_SOURCE ENGINE_ASBESTOS=1 LOG_HANDLER_STDOUT=1)
+# Embedded sessions use iSH's software PTY rather than the host's stdin terminal.
+target_compile_definitions(operit_ish PRIVATE _GNU_SOURCE ENGINE_ASBESTOS=1 LOG_HANDLER_STDERR=1)
 target_compile_options(operit_ish PRIVATE -Wno-unused-command-line-argument -Wno-incompatible-pointer-types)
 target_link_libraries(operit_ish PUBLIC operit_ish_sqlite Threads::Threads m)
 set_target_properties(operit_ish PROPERTIES POSITION_INDEPENDENT_CODE ON)

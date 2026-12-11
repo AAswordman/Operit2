@@ -377,9 +377,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
     string(REPLACE "#define _LIBCPP_ABI_NAMESPACE __1" "#define _LIBCPP_ABI_NAMESPACE __n1" OPERIT_OHOS_CXX_CONFIG "${OPERIT_OHOS_CXX_CONFIG}")
     file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ohos-cxx")
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/ohos-cxx/__config_site" "${OPERIT_OHOS_CXX_CONFIG}")
-    target_compile_options(operit_arm64 PRIVATE -Uunix "$<$<COMPILE_LANGUAGE:CXX>:-nostdinc++>"
+    target_compile_options(operit_arm64 PRIVATE -Uunix)
+    target_compile_options(operit_arm64 PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:-nostdinc++>"
         "$<$<COMPILE_LANGUAGE:CXX>:-include${CMAKE_CURRENT_BINARY_DIR}/ohos-cxx/__config_site>")
-    target_include_directories(operit_arm64 SYSTEM PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/ohos-cxx" "${OPERIT_OHOS_CXX_HEADERS}")
+    target_include_directories(operit_arm64 SYSTEM PUBLIC "${CMAKE_CURRENT_BINARY_DIR}/ohos-cxx" "${OPERIT_OHOS_CXX_HEADERS}")
+    target_link_directories(operit_arm64 PUBLIC "${OHOS_SDK_NATIVE}/llvm/lib/${CMAKE_CXX_COMPILER_TARGET}")
 else()
     target_link_libraries(operit_arm64 PRIVATE resolv)
 endif()
