@@ -14,7 +14,6 @@ import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/features/settings/data/DataSettingsPanel.dart';
-import 'package:operit2/ui/features/settings/components/SettingsControlStyles.dart';
 import 'package:operit2/ui/theme/OperitGlassSurface.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 
@@ -45,10 +44,7 @@ void main() {
 
       final context = tester.element(heading);
       final textTheme = Theme.of(context).textTheme;
-      expect(
-        _renderedTextStyle(tester, heading).fontSize,
-        SettingsControlStyles.sectionTitleTextStyle(context).fontSize,
-      );
+      expect(_renderedTextStyle(tester, heading).fontSize, 13.5);
       expect(
         _renderedTextStyle(
           tester,
@@ -58,7 +54,7 @@ void main() {
       );
       expect(
         _renderedTextStyle(tester, find.text(l10n.chatRestoreTitle)).fontSize,
-        textTheme.bodyMedium!.fontSize,
+        13,
       );
       expect(
         _renderedTextStyle(

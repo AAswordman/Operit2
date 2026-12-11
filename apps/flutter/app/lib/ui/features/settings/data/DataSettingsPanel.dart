@@ -3,10 +3,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:file_selector/file_selector.dart';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/backup/ChatBackupService.dart';
@@ -25,8 +27,8 @@ import '../../../common/StorageDirectorySelectionError.dart';
 import '../../../common/Operit1SnapshotImportFlow.dart';
 import '../../../common/ChatBackupRestorePanel.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
-import '../../../theme/OperitGlassSurface.dart';
 import '../components/SettingsControlStyles.dart';
+import '../components/SettingsSatinControls.dart';
 
 const XTypeGroup _rawSnapshotFileTypeGroup = XTypeGroup(
   label: 'Operit snapshot',
@@ -65,6 +67,7 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
   bool _busy = false;
   bool _exportingLogs = false;
   String? _activeTransfer;
+
   @override
   void initState() {
     super.initState();
@@ -537,26 +540,44 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
   /// Keeps diagnostics usable even if the overview cannot connect to Core.
   Widget _buildDiagnosticLogsCard(
     AppLocalizations l10n,
-    ColorScheme colorScheme,
-  ) {
-    return _SectionCard(
+    ColorScheme colorScheme, {
+    required EdgeInsetsGeometry margin,
+  }) {
+    final textTheme = Theme.of(context).textTheme;
+    return SatinSectionCard(
+      icon: Icons.monitor_heart_outlined,
       title: l10n.settingsDataLogsSection,
+      margin: margin,
       children: <Widget>[
         Text(
           l10n.settingsDataLogsDescription,
-          style: TextStyle(color: colorScheme.onSurfaceVariant),
+          style: textTheme.bodySmall?.copyWith(
+            color: colorScheme.onSurfaceVariant,
+            height: 1.42,
+          ),
         ),
+        const SizedBox(height: 10),
+        const _LogStreamPreviewBar(),
         const SizedBox(height: 12),
-        FilledButton.tonalIcon(
-          onPressed: _busy ? null : _exportDiagnosticLogs,
-          style: SettingsControlStyles.sectionFilledButton(),
-          icon: _exportingLogs
-              ? const M3LoadingIndicator(size: 20)
-              : const Icon(Icons.download_outlined, size: 18),
-          label: Text(
-            _exportingLogs
-                ? l10n.settingsDataLogsExporting
-                : l10n.settingsDataExportLogs,
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton.tonalIcon(
+            onPressed: _busy ? null : _exportDiagnosticLogs,
+            style: SettingsControlStyles.sectionFilledButton().copyWith(
+              shape: WidgetStatePropertyAll<OutlinedBorder>(
+                RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+            ),
+            icon: _exportingLogs
+                ? const M3LoadingIndicator(size: 18)
+                : const Icon(Icons.download_outlined, size: 18),
+            label: Text(
+              _exportingLogs
+                  ? l10n.settingsDataLogsExporting
+                  : l10n.settingsDataExportLogs,
+            ),
           ),
         ),
       ],
@@ -579,54 +600,155 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
   }
 
   /// Shows the saved destination and the latest successful database copy.
-  Widget _buildBackupCard(AppLocalizations l10n) => ListenableBuilder(
-    listenable: _backupService,
-    builder: (context, _) {
-      final service = _backupService;
-      final directory = service.directory;
-      final ready = directory != null && !service.needsDirectory;
-      final lastSuccess = service.lastSuccess?.toLocal();
-      final material = MaterialLocalizations.of(context);
-      final theme = Theme.of(context);
-      return _SectionCard(
-        title: l10n.settingsDataDatabaseBackup,
-        children: [
-          Text(l10n.settingsDataDatabaseBackupDescription),
-          const SizedBox(height: 12),
-          Text(
-            ready
-                ? l10n.settingsDataBackupScheduled
-                : l10n.settingsDataBackupUnavailable,
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: theme.colorScheme.onSurface,
-              fontWeight: OperitFontWeight.bold,
-            ),
-          ),
-          if (directory != null) SelectableText(directory.label),
-          if (lastSuccess != null)
-            Text(
-              l10n.chatBackupLastSuccess(
-                '${material.formatMediumDate(lastSuccess)} · '
-                '${material.formatTimeOfDay(TimeOfDay.fromDateTime(lastSuccess))}',
+  Widget _buildBackupCard(AppLocalizations l10n, {required bool isWide}) =>
+      ListenableBuilder(
+        listenable: _backupService,
+        builder: (context, _) {
+          final service = _backupService;
+          final directory = service.directory;
+          final ready = directory != null && !service.needsDirectory;
+          final lastSuccess = service.lastSuccess?.toLocal();
+          final material = MaterialLocalizations.of(context);
+          final theme = Theme.of(context);
+          final scheme = theme.colorScheme;
+          final isDark = theme.brightness == Brightness.dark;
+          final satin = SettingsSatinPalette.of(theme);
+
+          final metadata = Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Container(
+                    width: 7,
+                    height: 7,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: ready
+                          ? scheme.primary
+                          : scheme.onSurfaceVariant.withValues(alpha: 0.45),
+                      boxShadow: ready
+                          ? <BoxShadow>[
+                              BoxShadow(
+                                color: scheme.primary.withValues(alpha: 0.45),
+                                blurRadius: 6,
+                              ),
+                            ]
+                          : const <BoxShadow>[],
+                    ),
+                  ),
+                  const SizedBox(width: 7),
+                  Flexible(
+                    child: Text(
+                      ready
+                          ? l10n.settingsDataBackupScheduled
+                          : l10n.settingsDataBackupUnavailable,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: OperitFontWeight.bold,
+                        color: scheme.onSurface,
+                      ),
+                    ),
+                  ),
+                ],
               ),
-            )
-          else if (ready)
-            Text(l10n.chatBackupNever),
-          if (service.error != null)
-            SelectableText(
-              service.directorySelectionFailed || service.needsDirectory
-                  ? l10n.chatBackupDirectoryUnavailable
-                  : service.error!,
-              style: TextStyle(color: theme.colorScheme.error),
-            ),
-          const SizedBox(height: 12),
-          Wrap(
+              if (directory != null) ...<Widget>[
+                const SizedBox(height: 6),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Icon(
+                      Icons.folder_outlined,
+                      size: 13.5,
+                      color: scheme.onSurfaceVariant.withValues(alpha: 0.8),
+                    ),
+                    const SizedBox(width: 5),
+                    Flexible(
+                      child: SelectableText(
+                        directory.label,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontFamily: 'monospace',
+                          color: scheme.onSurface.withValues(alpha: 0.88),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+              if (lastSuccess != null || ready) ...<Widget>[
+                const SizedBox(height: 4),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Icon(
+                      Icons.schedule_rounded,
+                      size: 13,
+                      color: scheme.onSurfaceVariant.withValues(alpha: 0.75),
+                    ),
+                    const SizedBox(width: 5),
+                    Flexible(
+                      child: Text(
+                        lastSuccess != null
+                            ? l10n.chatBackupLastSuccess(
+                                '${material.formatMediumDate(lastSuccess)} · '
+                                '${material.formatTimeOfDay(TimeOfDay.fromDateTime(lastSuccess))}',
+                              )
+                            : l10n.chatBackupNever,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+              if (service.error != null) ...<Widget>[
+                const SizedBox(height: 8),
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: scheme.errorContainer.withValues(
+                      alpha: isDark ? 0.30 : 0.45,
+                    ),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: scheme.error.withValues(alpha: 0.35),
+                      width: 0.75,
+                    ),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 6,
+                    ),
+                    child: SelectableText(
+                      service.directorySelectionFailed || service.needsDirectory
+                          ? l10n.chatBackupDirectoryUnavailable
+                          : service.error!,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.error,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          );
+
+          final buttonShape = RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(9.5),
+          );
+          final buttons = Wrap(
             spacing: 8,
             runSpacing: 8,
-            children: [
+            children: <Widget>[
               if (ready)
                 FilledButton.icon(
-                  style: SettingsControlStyles.sectionFilledButton(),
+                  style: SettingsControlStyles.sectionFilledButton().copyWith(
+                    shape: WidgetStatePropertyAll<OutlinedBorder>(buttonShape),
+                  ),
                   onPressed: _busy || service.backingUp
                       ? null
                       : () => _runBackupAction(() async {
@@ -635,31 +757,91 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
                             _showMessage(l10n.settingsDataBackupSaved);
                           }
                         }),
-                  icon: const Icon(Icons.backup_outlined, size: 18),
+                  icon: const Icon(Icons.backup_outlined, size: 17),
                   label: Text(l10n.settingsDataBackupNow),
                 ),
               OutlinedButton.icon(
-                style: SettingsControlStyles.sectionFilledButton(),
+                style: SettingsControlStyles.sectionFilledButton().copyWith(
+                  shape: WidgetStatePropertyAll<OutlinedBorder>(buttonShape),
+                  side: WidgetStatePropertyAll<BorderSide>(
+                    BorderSide(
+                      color: satin.trackBorder.withValues(alpha: 0.65),
+                      width: 0.9,
+                    ),
+                  ),
+                ),
                 onPressed: _busy || service.backingUp
                     ? null
                     : () => _runBackupAction(() async {
                         await service.selectDirectory();
                       }),
-                icon: const Icon(Icons.folder_open_outlined, size: 18),
+                icon: const Icon(Icons.folder_open_outlined, size: 17),
                 label: Text(
                   ready ? l10n.chatBackupChange : l10n.chatBackupChoose,
                 ),
               ),
             ],
-          ),
-          if (service.backingUp) ...[
-            const SizedBox(height: 12),
-            const LinearProgressIndicator(),
-          ],
-        ],
+          );
+
+          return SatinSectionCard(
+            icon: Icons.backup_outlined,
+            title: l10n.settingsDataDatabaseBackup,
+            margin: const EdgeInsets.only(bottom: 10),
+            children: <Widget>[
+              Text(
+                l10n.settingsDataDatabaseBackupDescription,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                  height: 1.42,
+                ),
+              ),
+              const SizedBox(height: 10),
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: satin.trackFill.withValues(
+                    alpha: isDark ? 0.58 : 0.74,
+                  ),
+                  borderRadius: BorderRadius.circular(11),
+                  border: Border.all(
+                    color: satin.trackBorder.withValues(alpha: 0.46),
+                    width: 0.8,
+                  ),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 11, 12, 11),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      if (isWide)
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: <Widget>[
+                            Expanded(child: metadata),
+                            const SizedBox(width: 14),
+                            buttons,
+                          ],
+                        )
+                      else ...<Widget>[
+                        metadata,
+                        const SizedBox(height: 12),
+                        buttons,
+                      ],
+                      if (service.backingUp) ...<Widget>[
+                        const SizedBox(height: 11),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(999),
+                          child: const LinearProgressIndicator(minHeight: 5),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
       );
-    },
-  );
 
   /// Shows application feedback for completed or failed operations.
   void _showMessage(String message) {
@@ -668,7 +850,7 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
     ).showSnackBar(SnackBar(content: Text(message)));
   }
 
-  /// Shows a named operation with feedback next to the action that started it.
+  /// Shows a tactile satin action tile with feedback next to the action.
   Widget _action({
     required IconData icon,
     required String title,
@@ -676,24 +858,128 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
     required VoidCallback onTap,
   }) {
     final working = _activeTransfer == title;
-    final theme = Theme.of(context);
-    return ListTile(
-      contentPadding: EdgeInsets.zero,
-      visualDensity: VisualDensity.compact,
-      leading: Icon(icon, size: 20, color: theme.colorScheme.primary),
-      titleTextStyle: theme.textTheme.bodyMedium?.copyWith(
-        color: theme.colorScheme.onSurface,
-        fontWeight: OperitFontWeight.bold,
-      ),
-      subtitleTextStyle: theme.textTheme.bodySmall?.copyWith(
-        color: theme.colorScheme.onSurfaceVariant,
-      ),
-      title: Text(title),
-      subtitle: description == null ? null : Text(description),
-      trailing: working
-          ? const M3LoadingIndicator(size: 20)
-          : const Icon(Icons.chevron_right),
-      onTap: _busy ? null : onTap,
+    return _SatinDataActionTile(
+      icon: icon,
+      title: title,
+      description: description,
+      working: working,
+      enabled: !_busy,
+      onTap: onTap,
+    );
+  }
+
+  Widget _buildRecoveryCard(
+    AppLocalizations l10n, {
+    required EdgeInsetsGeometry margin,
+  }) {
+    return SatinSectionCard(
+      icon: Icons.history_rounded,
+      title: l10n.settingsDataRecoverySection,
+      margin: margin,
+      children: <Widget>[
+        _action(
+          icon: Icons.restore_outlined,
+          title: l10n.chatRestoreTitle,
+          description: l10n.settingsDataRestoreDatabaseDescription,
+          onTap: () => _runBackupAction(() async {
+            await ChatBackupRestorePanel.show(context, _backupService);
+          }),
+        ),
+        const SizedBox(height: 8),
+        _action(
+          icon: Icons.folder_zip_outlined,
+          title: l10n.settingsDataImportRawSnapshot,
+          description: l10n.settingsDataRestoreArchiveDescription,
+          onTap: _importRawSnapshot,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildImportCard(
+    AppLocalizations l10n, {
+    required EdgeInsetsGeometry margin,
+  }) {
+    return SatinSectionCard(
+      icon: Icons.move_to_inbox_outlined,
+      title: l10n.settingsDataImportSection,
+      margin: margin,
+      children: <Widget>[
+        _action(
+          icon: Icons.system_update_alt_rounded,
+          title: l10n.settingsDataImportOperit1Snapshot,
+          description: l10n.settingsDataImportOperit1Description,
+          onTap: _importOperit1Snapshot,
+        ),
+        const SizedBox(height: 8),
+        _action(
+          icon: Icons.chat_bubble_outline_rounded,
+          title: l10n.settingsDataImportChatJson,
+          description: l10n.settingsDataImportChatJsonDescription,
+          onTap: () => _importJson(chat: true),
+        ),
+        const SizedBox(height: 8),
+        _action(
+          icon: Icons.tune_outlined,
+          title: l10n.settingsDataImportModelJson,
+          description: l10n.settingsDataImportModelJsonDescription,
+          onTap: () => _importJson(chat: false),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildExportCard(AppLocalizations l10n, {required bool isWide}) {
+    final snapshotTile = _action(
+      icon: Icons.folder_zip_outlined,
+      title: l10n.settingsDataExportRawSnapshot,
+      description: l10n.settingsDataExportRawSnapshotDescription,
+      onTap: _exportRawSnapshot,
+    );
+    final chatTile = _action(
+      icon: Icons.chat_bubble_outline_rounded,
+      title: l10n.settingsDataExportChatJson,
+      onTap: () => _exportJson(chat: true),
+    );
+    final modelTile = _action(
+      icon: Icons.tune_outlined,
+      title: l10n.settingsDataExportModelJson,
+      onTap: () => _exportJson(chat: false),
+    );
+
+    return SatinCollapsibleSectionCard(
+      icon: Icons.ios_share_rounded,
+      title: l10n.settingsDataExportSection,
+      initiallyExpanded: false,
+      summaryChip: 'OPSNAPSHOT · JSON',
+      margin: const EdgeInsets.only(bottom: 10),
+      children: isWide
+          ? <Widget>[
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Expanded(child: snapshotTile),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        chatTile,
+                        const SizedBox(height: 8),
+                        modelTile,
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ]
+          : <Widget>[
+              snapshotTile,
+              const SizedBox(height: 8),
+              chatTile,
+              const SizedBox(height: 8),
+              modelTile,
+            ],
     );
   }
 
@@ -713,116 +999,110 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
   ) {
     final l10n = AppLocalizations.of(context)!;
     final colorScheme = Theme.of(context).colorScheme;
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
-      children: [
-        _buildBackupCard(l10n),
-        _SectionCard(
-          title: l10n.settingsDataRecoverySection,
-          children: [
-            _action(
-              icon: Icons.restore_outlined,
-              title: l10n.chatRestoreTitle,
-              description: l10n.settingsDataRestoreDatabaseDescription,
-              onTap: () => _runBackupAction(() async {
-                await ChatBackupRestorePanel.show(context, _backupService);
-              }),
-            ),
-            const Divider(height: 1),
-            _action(
-              icon: Icons.folder_zip_outlined,
-              title: l10n.settingsDataImportRawSnapshot,
-              description: l10n.settingsDataRestoreArchiveDescription,
-              onTap: _importRawSnapshot,
-            ),
-          ],
-        ),
-        _SectionCard(
-          title: l10n.settingsDataImportSection,
-          children: [
-            _action(
-              icon: Icons.move_to_inbox_outlined,
-              title: l10n.settingsDataImportOperit1Snapshot,
-              description: l10n.settingsDataImportOperit1Description,
-              onTap: _importOperit1Snapshot,
-            ),
-            const Divider(height: 1),
-            _action(
-              icon: Icons.chat_bubble_outline,
-              title: l10n.settingsDataImportChatJson,
-              description: l10n.settingsDataImportChatJsonDescription,
-              onTap: () => _importJson(chat: true),
-            ),
-            const Divider(height: 1),
-            _action(
-              icon: Icons.tune_outlined,
-              title: l10n.settingsDataImportModelJson,
-              description: l10n.settingsDataImportModelJsonDescription,
-              onTap: () => _importJson(chat: false),
-            ),
-          ],
-        ),
-        _SectionCard(
-          children: [
-            ExpansionTile(
-              tilePadding: EdgeInsets.zero,
-              shape: const Border(),
-              collapsedShape: const Border(),
-              title: Text(
-                l10n.settingsDataExportSection,
-                style: SettingsControlStyles.sectionTitleTextStyle(context),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isWide = constraints.maxWidth >= 780;
+        final recoveryCard = _buildRecoveryCard(
+          l10n,
+          margin: isWide ? EdgeInsets.zero : const EdgeInsets.only(bottom: 10),
+        );
+        final importCard = _buildImportCard(
+          l10n,
+          margin: isWide ? EdgeInsets.zero : const EdgeInsets.only(bottom: 10),
+        );
+        final runtimeCard = _buildRuntimeCard(
+          l10n,
+          runtime,
+          margin: isWide ? EdgeInsets.zero : const EdgeInsets.only(bottom: 10),
+        );
+        final logsCard = _buildDiagnosticLogsCard(
+          l10n,
+          colorScheme,
+          margin: EdgeInsets.zero,
+        );
+
+        return ListView(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+          children: <Widget>[
+            _buildBackupCard(l10n, isWide: isWide),
+            if (isWide) ...<Widget>[
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Expanded(child: recoveryCard),
+                  const SizedBox(width: 10),
+                  Expanded(child: importCard),
+                ],
               ),
-              expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _action(
-                  icon: Icons.folder_zip_outlined,
-                  title: l10n.settingsDataExportRawSnapshot,
-                  description: l10n.settingsDataExportRawSnapshotDescription,
-                  onTap: _exportRawSnapshot,
-                ),
-                _action(
-                  icon: Icons.chat_bubble_outline,
-                  title: l10n.settingsDataExportChatJson,
-                  onTap: () => _exportJson(chat: true),
-                ),
-                _action(
-                  icon: Icons.tune_outlined,
-                  title: l10n.settingsDataExportModelJson,
-                  onTap: () => _exportJson(chat: false),
-                ),
-              ],
-            ),
+              const SizedBox(height: 10),
+            ] else ...<Widget>[
+              recoveryCard,
+              importCard,
+            ],
+            _buildExportCard(l10n, isWide: isWide),
+            if (isWide)
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Expanded(flex: 7, child: runtimeCard),
+                  const SizedBox(width: 10),
+                  Expanded(flex: 4, child: logsCard),
+                ],
+              )
+            else ...<Widget>[
+              runtimeCard,
+              logsCard,
+            ],
           ],
-        ),
-        _buildRuntimeCard(l10n, runtime),
-        _buildDiagnosticLogsCard(l10n, colorScheme),
-      ],
+        );
+      },
     );
   }
 
   /// Displays runtime details without delaying display of backup and recovery.
   Widget _buildRuntimeCard(
     AppLocalizations l10n,
-    AsyncSnapshot<_DataSettingsData> runtime,
-  ) {
+    AsyncSnapshot<_DataSettingsData> runtime, {
+    required EdgeInsetsGeometry margin,
+  }) {
     final data = runtime.data;
-    return _SectionCard(
+    final scheme = Theme.of(context).colorScheme;
+    return SatinSectionCard(
+      icon: Icons.storage_rounded,
       title: l10n.settingsDataRuntimeSection,
-      children: [
-        if (data != null) ...[
-          _InfoLine(
+      margin: margin,
+      children: <Widget>[
+        if (data != null) ...<Widget>[
+          _CoreVersionTile(
             label: l10n.settingsDataCoreVersion,
-            value: data.coreVersion,
+            version: data.coreVersion,
           ),
-          const Divider(height: 20),
-          _StorageLocationLine(
+          const SizedBox(height: 8),
+          _StorageLocationPanel(
             paths: data.storagePaths,
             onChange: _busy ? null : _changeStorageLocation,
           ),
         ] else if (runtime.hasError)
-          Text(l10n.settingsDataOverviewLoadError('${runtime.error}'))
+          DecoratedBox(
+            decoration: BoxDecoration(
+              color: scheme.errorContainer.withValues(alpha: 0.28),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(10),
+              child: Text(
+                l10n.settingsDataOverviewLoadError('${runtime.error}'),
+                style: Theme.of(
+                  context,
+                ).textTheme.bodySmall?.copyWith(color: scheme.error),
+              ),
+            ),
+          )
         else
-          const LinearProgressIndicator(),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(999),
+            child: const LinearProgressIndicator(minHeight: 4),
+          ),
       ],
     );
   }
@@ -839,102 +1119,570 @@ class _DataSettingsData {
   final RuntimeStoragePaths storagePaths;
 }
 
-class _StorageLocationLine extends StatelessWidget {
-  const _StorageLocationLine({required this.paths, required this.onChange});
+class _SatinDataActionTile extends StatefulWidget {
+  const _SatinDataActionTile({
+    required this.icon,
+    required this.title,
+    this.description,
+    required this.working,
+    required this.enabled,
+    required this.onTap,
+  });
 
-  final RuntimeStoragePaths paths;
-  final VoidCallback? onChange;
+  final IconData icon;
+  final String title;
+  final String? description;
+  final bool working;
+  final bool enabled;
+  final VoidCallback onTap;
 
-  /// Uses the same compact text hierarchy as other settings rows.
+  @override
+  State<_SatinDataActionTile> createState() => _SatinDataActionTileState();
+}
+
+class _SatinDataActionTileState extends State<_SatinDataActionTile> {
+  bool _hovered = false;
+
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
     final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        ListTile(
-          contentPadding: EdgeInsets.zero,
-          visualDensity: VisualDensity.compact,
-          leading: Icon(
-            Icons.folder_copy_outlined,
-            size: 20,
-            color: colorScheme.primary,
-          ),
-          titleTextStyle: theme.textTheme.bodyMedium?.copyWith(
-            color: colorScheme.onSurface,
-            fontWeight: OperitFontWeight.bold,
-          ),
-          subtitleTextStyle: theme.textTheme.bodySmall?.copyWith(
-            color: colorScheme.onSurfaceVariant,
-          ),
-          title: Text(l10n.settingsDataStorageSection),
-          subtitle: Padding(
-            padding: const EdgeInsets.only(top: 6),
-            child: Text(l10n.settingsDataStorageDescription),
-          ),
-          trailing: FilledButton.tonalIcon(
-            onPressed: onChange,
-            style: SettingsControlStyles.sectionFilledButton(),
-            icon: const Icon(Icons.drive_folder_upload_outlined, size: 18),
-            label: Text(l10n.settingsDataChooseStorageRoots),
+    final scheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final satin = SettingsSatinPalette.of(theme);
+    final active = widget.working || _hovered;
+    final radius = BorderRadius.circular(11);
+
+    final baseFill = satin.trackFill.withValues(alpha: isDark ? 0.58 : 0.74);
+    final hoverFill = Color.alphaBlend(
+      scheme.primary.withValues(alpha: isDark ? 0.10 : 0.06),
+      baseFill,
+    );
+
+    return MouseRegion(
+      cursor: widget.enabled
+          ? SystemMouseCursors.click
+          : SystemMouseCursors.basic,
+      onEnter: (_) {
+        if (!_hovered) setState(() => _hovered = true);
+      },
+      onExit: (_) {
+        if (_hovered) setState(() => _hovered = false);
+      },
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: radius,
+          onTap: widget.enabled ? widget.onTap : null,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            curve: Curves.easeOutCubic,
+            decoration: BoxDecoration(
+              color: active ? hoverFill : baseFill,
+              borderRadius: radius,
+              border: Border.all(
+                color: active
+                    ? scheme.primary.withValues(alpha: isDark ? 0.34 : 0.28)
+                    : satin.trackBorder.withValues(alpha: 0.46),
+                width: 0.85,
+              ),
+            ),
+            padding: const EdgeInsets.fromLTRB(11, 10, 10, 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    AnimatedContainer(
+                      duration: const Duration(milliseconds: 160),
+                      width: 30,
+                      height: 30,
+                      decoration: BoxDecoration(
+                        color: scheme.primary.withValues(
+                          alpha: active
+                              ? (isDark ? 0.20 : 0.14)
+                              : (isDark ? 0.12 : 0.09),
+                        ),
+                        borderRadius: BorderRadius.circular(8.5),
+                        border: Border.all(
+                          color: scheme.primary.withValues(
+                            alpha: active ? 0.32 : 0.16,
+                          ),
+                          width: 0.75,
+                        ),
+                      ),
+                      child: Icon(widget.icon, size: 16, color: scheme.primary),
+                    ),
+                    const SizedBox(width: 11),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Text(
+                            widget.title,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: OperitFontWeight.bold,
+                              color: widget.enabled
+                                  ? scheme.onSurface
+                                  : scheme.onSurface.withValues(alpha: 0.50),
+                            ),
+                          ),
+                          if (widget.description != null) ...<Widget>[
+                            const SizedBox(height: 2),
+                            Text(
+                              widget.description!,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                                height: 1.38,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    if (widget.working)
+                      const M3LoadingIndicator(size: 18)
+                    else
+                      AnimatedSlide(
+                        offset: _hovered
+                            ? const Offset(0.10, 0)
+                            : Offset.zero,
+                        duration: const Duration(milliseconds: 160),
+                        curve: Curves.easeOutCubic,
+                        child: Icon(
+                          Icons.chevron_right_rounded,
+                          size: 18,
+                          color: _hovered
+                              ? scheme.primary
+                              : scheme.onSurfaceVariant.withValues(alpha: 0.72),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
-        _InfoLine(
-          label: l10n.settingsDataRuntimeRoot,
-          value: paths.runtimeRoot,
-        ),
-        _InfoLine(
-          label: l10n.settingsDataWorkspaceRoot,
-          value: paths.workspaceRoot,
-        ),
-      ],
+      ),
     );
   }
 }
 
-class _SectionCard extends StatelessWidget {
-  const _SectionCard({this.title, required this.children});
+class _CoreVersionTile extends StatelessWidget {
+  const _CoreVersionTile({required this.label, required this.version});
 
-  final String? title;
-  final List<Widget> children;
+  final String label;
+  final String version;
 
-  /// Applies the shared settings heading and supporting text hierarchy.
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    final radius = BorderRadius.circular(12);
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: OperitGlassSurface(
-        color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.36),
-        borderRadius: radius,
+    final scheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final satin = SettingsSatinPalette.of(theme);
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: satin.trackFill.withValues(alpha: isDark ? 0.58 : 0.74),
+        borderRadius: BorderRadius.circular(11),
         border: Border.all(
-          color: colorScheme.outlineVariant.withValues(alpha: 0.18),
+          color: satin.trackBorder.withValues(alpha: 0.46),
+          width: 0.8,
         ),
-        material: true,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
-          child: DefaultTextStyle.merge(
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: colorScheme.onSurfaceVariant,
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 9, 10, 9),
+        child: Row(
+          children: <Widget>[
+            Container(
+              width: 26,
+              height: 26,
+              decoration: BoxDecoration(
+                color: scheme.primary.withValues(alpha: isDark ? 0.14 : 0.10),
+                borderRadius: BorderRadius.circular(7.5),
+              ),
+              child: Icon(
+                Icons.memory_rounded,
+                size: 15,
+                color: scheme.primary,
+              ),
             ),
-            child: Column(
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                label,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                  color: scheme.onSurface,
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            DecoratedBox(
+              decoration: BoxDecoration(
+                color: scheme.surface.withValues(alpha: isDark ? 0.50 : 0.80),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: satin.trackBorder.withValues(alpha: 0.45),
+                  width: 0.75,
+                ),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                child: Text(
+                  version,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontFamily: 'monospace',
+                    fontWeight: FontWeight.w600,
+                    fontFeatures: const <ui.FontFeature>[
+                      ui.FontFeature.tabularFigures(),
+                    ],
+                    color: scheme.primary,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _StorageLocationPanel extends StatelessWidget {
+  const _StorageLocationPanel({required this.paths, required this.onChange});
+
+  final RuntimeStoragePaths paths;
+  final VoidCallback? onChange;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final satin = SettingsSatinPalette.of(theme);
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: satin.trackFill.withValues(alpha: isDark ? 0.58 : 0.74),
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(
+          color: satin.trackBorder.withValues(alpha: 0.46),
+          width: 0.8,
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 11, 12, 11),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final compactHeader = constraints.maxWidth < 430;
+            final titleBlock = Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                if (title != null) ...[
-                  Text(
-                    title!,
-                    style: SettingsControlStyles.sectionTitleTextStyle(context),
+                Container(
+                  width: 26,
+                  height: 26,
+                  margin: const EdgeInsets.only(top: 1),
+                  decoration: BoxDecoration(
+                    color: scheme.primary.withValues(
+                      alpha: isDark ? 0.14 : 0.10,
+                    ),
+                    borderRadius: BorderRadius.circular(7.5),
                   ),
-                  const SizedBox(height: 8),
-                ],
-                ...children,
+                  child: Icon(
+                    Icons.folder_copy_outlined,
+                    size: 14.5,
+                    color: scheme.primary,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Text(
+                        l10n.settingsDataStorageSection,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: OperitFontWeight.bold,
+                          color: scheme.onSurface,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        l10n.settingsDataStorageDescription,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                          height: 1.38,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ],
+            );
+
+            final editButton = OutlinedButton.icon(
+              onPressed: onChange,
+              style: SettingsControlStyles.sectionFilledButton().copyWith(
+                shape: WidgetStatePropertyAll<OutlinedBorder>(
+                  RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                ),
+                side: WidgetStatePropertyAll<BorderSide>(
+                  BorderSide(
+                    color: satin.trackBorder.withValues(alpha: 0.60),
+                    width: 0.85,
+                  ),
+                ),
+              ),
+              icon: const Icon(Icons.drive_folder_upload_outlined, size: 17),
+              label: Text(l10n.settingsDataChooseStorageRoots),
+            );
+
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                if (compactHeader) ...<Widget>[
+                  titleBlock,
+                  const SizedBox(height: 10),
+                  Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: editButton,
+                  ),
+                ] else
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: <Widget>[
+                      Expanded(child: titleBlock),
+                      const SizedBox(width: 12),
+                      editButton,
+                    ],
+                  ),
+                const SizedBox(height: 10),
+                _SatinStoragePathTile(
+                  label: l10n.settingsDataRuntimeRoot,
+                  path: paths.runtimeRoot,
+                  copyTooltip: l10n.workspaceFileCopy,
+                ),
+                const SizedBox(height: 6),
+                _SatinStoragePathTile(
+                  label: l10n.settingsDataWorkspaceRoot,
+                  path: paths.workspaceRoot,
+                  copyTooltip: l10n.workspaceFileCopy,
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _SatinStoragePathTile extends StatelessWidget {
+  const _SatinStoragePathTile({
+    required this.label,
+    required this.path,
+    required this.copyTooltip,
+  });
+
+  final String label;
+  final String path;
+  final String copyTooltip;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final satin = SettingsSatinPalette.of(theme);
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: scheme.surface.withValues(alpha: isDark ? 0.36 : 0.65),
+        borderRadius: BorderRadius.circular(9.5),
+        border: Border.all(
+          color: satin.trackBorder.withValues(alpha: 0.36),
+          width: 0.75,
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(10, 8, 6, 8),
+        child: Row(
+          children: <Widget>[
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w500,
+                      color: scheme.onSurfaceVariant.withValues(alpha: 0.85),
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  SelectableText(
+                    path,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontFamily: 'monospace',
+                      color: scheme.onSurface.withValues(alpha: 0.90),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 6),
+            _CopyPathButton(text: path, tooltip: copyTooltip),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CopyPathButton extends StatefulWidget {
+  const _CopyPathButton({required this.text, required this.tooltip});
+
+  final String text;
+  final String tooltip;
+
+  @override
+  State<_CopyPathButton> createState() => _CopyPathButtonState();
+}
+
+class _CopyPathButtonState extends State<_CopyPathButton> {
+  bool _copied = false;
+  Timer? _resetTimer;
+
+  @override
+  void dispose() {
+    _resetTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _copy() async {
+    await Clipboard.setData(ClipboardData(text: widget.text));
+    if (!mounted) {
+      return;
+    }
+    _resetTimer?.cancel();
+    setState(() => _copied = true);
+    _resetTimer = Timer(const Duration(milliseconds: 1500), () {
+      if (mounted) {
+        setState(() => _copied = false);
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return IconButton(
+      style: IconButton.styleFrom(
+        minimumSize: const Size(28, 28),
+        fixedSize: const Size(28, 28),
+        padding: EdgeInsets.zero,
+        iconSize: 15,
+        foregroundColor: _copied
+            ? scheme.primary
+            : scheme.onSurfaceVariant.withValues(alpha: 0.78),
+      ),
+      tooltip: widget.tooltip,
+      onPressed: _copy,
+      icon: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 160),
+        child: Icon(
+          _copied ? Icons.check_rounded : Icons.content_copy_rounded,
+          key: ValueKey<bool>(_copied),
+        ),
+      ),
+    );
+  }
+}
+
+class _LogStreamPreviewBar extends StatelessWidget {
+  const _LogStreamPreviewBar();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final satin = SettingsSatinPalette.of(theme);
+
+    Widget tag(String text, {bool accented = false}) {
+      return DecoratedBox(
+        decoration: BoxDecoration(
+          color: accented
+              ? scheme.primary.withValues(alpha: isDark ? 0.16 : 0.11)
+              : scheme.surface.withValues(alpha: isDark ? 0.45 : 0.72),
+          borderRadius: BorderRadius.circular(6.5),
+          border: Border.all(
+            color: accented
+                ? scheme.primary.withValues(alpha: 0.34)
+                : satin.trackBorder.withValues(alpha: 0.42),
+            width: 0.75,
+          ),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+          child: Text(
+            text,
+            style: TextStyle(
+              fontSize: 11,
+              fontFamily: 'monospace',
+              fontWeight: FontWeight.w600,
+              color: accented ? scheme.primary : scheme.onSurfaceVariant,
             ),
           ),
+        ),
+      );
+    }
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: satin.trackFill.withValues(alpha: isDark ? 0.56 : 0.72),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: satin.trackBorder.withValues(alpha: 0.44),
+          width: 0.8,
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        child: Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: <Widget>[
+            tag('[CORE]', accented: true),
+            Icon(
+              Icons.add_rounded,
+              size: 13,
+              color: scheme.onSurfaceVariant.withValues(alpha: 0.70),
+            ),
+            tag('[CLIENT]', accented: true),
+            Icon(
+              Icons.arrow_forward_rounded,
+              size: 13,
+              color: scheme.onSurfaceVariant.withValues(alpha: 0.70),
+            ),
+            tag('.log'),
+          ],
         ),
       ),
     );
@@ -1120,9 +1868,7 @@ class _StorageLocationEditDialogState
       Navigator.of(context).pop(roots);
     } catch (error) {
       if (!mounted) return;
-      setState(
-        () => _errorText = storageDirectorySelectionErrorMessage(l10n, error),
-      );
+      setState(() => _errorText = storageDirectorySelectionErrorMessage(l10n, error));
     }
   }
 
