@@ -1,0 +1,39 @@
+menu "Operit external audio module"
+
+config OPERIT_AUDIO_CLOCK_GPIO
+    int "Shared PDM CLK / I2S BCLK GPIO"
+    range 0 33
+    default 22
+
+config OPERIT_AUDIO_WS_GPIO
+    int "I2S LRC GPIO"
+    range 0 33
+    default 21
+    help
+        On ESP32-2432S028 GPIO21 also controls panel backlight. Playback
+        temporarily uses it as LRC and restores it high when audio closes.
+
+config OPERIT_AUDIO_INPUT_GPIO
+    int "PDM DATA GPIO"
+    range 0 39
+    default 35
+
+config OPERIT_AUDIO_OUTPUT_GPIO
+    int "I2S DIN GPIO"
+    range 0 33
+    default 27
+
+config OPERIT_AUDIO_MIC_SLOT
+    int "PDM microphone slot (0 left, 1 right)"
+    range 0 1
+    default 0
+
+config OPERIT_AUDIO_OUTPUT_DB
+    int "Playback attenuation in dB"
+    range -90 0
+    default -10
+    help
+        Applies to Core-provided PCM before I2S output. This is digital gain,
+        not an acoustic loudness setting. No speech samples are embedded.
+
+endmenu

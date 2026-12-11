@@ -316,6 +316,7 @@ impl<'de> IntoDeserializer<'de, Error> for CoreValue {
         self
     }
 }
+#[cfg(not(feature = "compact-codec"))]
 impl<'de> Deserializer<'de> for CoreValue {
     type Error = Error;
     fn is_human_readable(&self) -> bool {
@@ -493,3 +494,7 @@ impl<'de> de::VariantAccess<'de> for CoreValue {
         self.deserialize_struct("", fields, visitor)
     }
 }
+
+#[cfg(feature = "compact-codec")]
+#[path = "compact_value_codec.rs"]
+mod compact;

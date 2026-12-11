@@ -260,14 +260,20 @@ impl NetworkControlStore {
     /// Constructs the handle without reading or replaying Space data.
     #[allow(non_snake_case)]
     pub fn withLocalNodeId(storage: Arc<dyn RuntimeStorageHost>, localNodeId: String) -> Self {
+        let spaceStore = CoreSpaceStore::new(storage.clone());
+        Self::withSpaceStore(storage, localNodeId, spaceStore, false)
+    }
+
+    fn withSpaceStore(storage: Arc<dyn RuntimeStorageHost>, localNodeId: String,
+        spaceStore: CoreSpaceStore, nodeLocalOnly: bool) -> Self {
         let syncOperationStore = SyncOperationStore::new(storage.clone(), RUNTIME_SYNC_DIR_PATH);
         Self {
-            spaceStore: CoreSpaceStore::new(storage.clone()),
+            spaceStore,
             syncOperationStore,
             controlProjection: Self::projectionStore(storage.clone()),
             boundedStorage: !storage.retainPreferencesCache(),
             storage,
-            nodeLocalOnly: false,
+            nodeLocalOnly,
             localNodeId,
         }
     }
@@ -303,10 +309,9 @@ impl NetworkControlStore {
     /// replication journal. No sync clocks/device indices are created here.
     #[allow(non_snake_case)]
     pub fn newNodeLocal(storage: Arc<dyn RuntimeStorageHost>) -> Result<Self, String> {
-        let mut store = Self::new(storage.clone())?;
-        store.spaceStore = CoreSpaceStore::newNodeLocal(storage);
-        store.nodeLocalOnly = true;
-        Ok(store)
+        let localNodeId = CoreNodeIdentityStore::new(storage.clone()).initialize()?.nodeId;
+        let spaceStore = CoreSpaceStore::newNodeLocal(storage.clone());
+        Ok(Self::withSpaceStore(storage, localNodeId, spaceStore, true))
     }
 
 
@@ -1041,15 +1046,26 @@ impl NetworkControlStore {
         // fails and permanently breaks this Space's control-plane materialization.
         validateCommandRecord(&record)?;
         if self.nodeLocalOnly {
-            let mut sequence = 0;
+            // Reserve the author's identity before publication. The projection
+            // is pruned on Space exit; the node identity survives that pruning.
+            let author = CoreNodeStateStore::newWithStorage(self.storage.clone(),
+                operit_util::RuntimeStorageLayout::RUNTIME_LINK_ACCESS_IDENTITY_PATH);
+            let mut sequence = match author.typedEntry::<serde_json::Value>("controlSequence")
+                .map_err(|error| error.to_string())? {
+                Some(value) => value.as_i64().filter(|sequence| *sequence >= 0)
+                    .ok_or("Invalid endpoint author sequence")?,
+                None => 0,
+            };
             self.visitEncodedCommands(spaceId, |json| {
                 let (operation, _, _) = decodeEncodedControlOperation(json)?;
                 if operation.originDeviceId == self.localNodeId { sequence = sequence.max(operation.sequence); }
                 Ok(())
             })?;
             let sequence = sequence.checked_add(1).ok_or("Space control sequence exhausted")?;
+            author.setTypedEntry("controlSequence", &serde_json::Value::from(sequence))
+                .map_err(|error| error.to_string())?;
             let operation = SyncOperation {
-                opId: record.commandId.clone(), originDeviceId: self.localNodeId.clone(), sequence,
+                opId: format!("{}:{}", self.localNodeId, sequence), originDeviceId: self.localNodeId.clone(), sequence,
                 domain: NETWORK_CONTROL_SYNC_DOMAIN.into(), entityType: NETWORK_CONTROL_ENTITY_TYPE.into(),
                 entityId: record.commandId.clone(), operation: NETWORK_CONTROL_OPERATION.into(),
                 semantics: SyncOperationSemantics::Transaction,

@@ -789,6 +789,9 @@ impl SyncOperationStore {
         &self,
         operation: &SyncOperation,
     ) -> Result<(), SyncOperationStoreError> {
+        if !cfg!(feature = "sqlite-journal") {
+            return Err(SyncOperationStoreError::Message("SQLite transaction journals require the sqlite-journal feature".into()));
+        }
         self.appendOperation(operation)?;
         self.recordAppliedOperation(operation)?;
         publishSyncMutation();
@@ -951,6 +954,9 @@ impl SyncOperationStore {
 
     /// Shares owner routing and payload decryption across archive projections.
     fn archivedPreferenceOriginals(&self, path: &str, initializations: bool) -> Result<Vec<SyncOperation>, SyncOperationStoreError> {
+        if !cfg!(feature = "sqlite-journal") {
+            return Err(SyncOperationStoreError::Message("SQLite transaction journals require the sqlite-journal feature".into()));
+        }
         let routes = crate::PreferenceLayout::routes(self.storageHost.clone()).map_err(SyncOperationStoreError::Message)?;
         let paths = std::iter::once(path).chain(routes.iter().filter(|(_, target)| target.as_str() == path).map(|(source, _)| source.as_str()));
         let mut history = Vec::new();
@@ -1811,6 +1817,12 @@ fn networkControlClockKey(originDeviceId: &str) -> String {
 mod SyncOperationStoreTests;
 
 impl SyncOperationStore {
+    #[cfg(not(feature = "sqlite-journal"))]
+    pub(crate) fn withJournal<T>(&self, _action: impl FnOnce(&mut crate::Transaction::Journal) -> Result<T, SyncOperationStoreError>) -> Result<T, SyncOperationStoreError> {
+        Err(SyncOperationStoreError::Message("SQLite transaction journals require the sqlite-journal feature".into()))
+    }
+
+    #[cfg(feature = "sqlite-journal")]
     pub(crate) fn withJournal<T>(&self, action: impl FnOnce(&mut crate::Transaction::Journal) -> Result<T, SyncOperationStoreError>) -> Result<T, SyncOperationStoreError> {
         let mut state = lockSyncState(&self.sharedState.journal, "transaction journal")?;
         if state.is_none() {
@@ -1883,10 +1895,16 @@ impl SyncOperationStore {
     }
 
     pub(crate) fn retirementOperations(&self) -> Result<Vec<SyncOperation>, SyncOperationStoreError> {
+        if !cfg!(feature = "sqlite-journal") {
+            return Err(SyncOperationStoreError::Message("SQLite transaction journals require the sqlite-journal feature".into()));
+        }
         self.withJournal(|journal| journal.headers(None))?.iter().map(|record| self.original(&record.op_id)).collect()
     }
 
     pub(crate) fn retireTransactionJournal(&self) -> Result<(), SyncOperationStoreError> {
+        if !cfg!(feature = "sqlite-journal") {
+            return Err(SyncOperationStoreError::Message("SQLite transaction journals require the sqlite-journal feature".into()));
+        }
         self.withJournal(|journal| journal.transaction(|tx| {
             for table in ["originals", "legacy_receipts", "transaction_owners", "transaction_files"] {
                 tx.execute(&format!("DELETE FROM {table}"), vec![])?;
@@ -1960,11 +1978,20 @@ impl SyncOperationStore {
 
     /// Reads one immutable original using the current batch's decryption context.
     fn originalWithEncryption(&self, id: &str, encryption: &mut Option<PreferencesEncryption>) -> Result<SyncOperation, SyncOperationStoreError> {
+        if !cfg!(feature = "sqlite-journal") {
+            return Err(SyncOperationStoreError::Message("SQLite transaction journals require the sqlite-journal feature".into()));
+        }
         let stored = self.withJournal(|journal| journal.get(id))?
             .ok_or_else(|| SyncOperationStoreError::Message(format!("Missing immutable original {id}")))?;
         self.decodeOperationPayloadWithEncryption(stored, encryption)
     }
 
+    #[cfg(not(feature = "sqlite-journal"))]
+    fn storeOriginals(&self, _operations: &[SyncOperation], _pending: bool) -> Result<(), SyncOperationStoreError> {
+        Err(SyncOperationStoreError::Message("SQLite transaction journals require the sqlite-journal feature".into()))
+    }
+
+    #[cfg(feature = "sqlite-journal")]
     fn storeOriginals(&self, operations: &[SyncOperation], pending: bool) -> Result<(), SyncOperationStoreError> {
         for operation in operations.iter().filter(|operation|!pending || !operation.isSqlOwned()) {
             crate::SyncBlobIo::verify_transaction(self.storageHost.as_ref(),&self.rootPath,operation).map_err(SyncOperationStoreError::Message)?;
@@ -1982,6 +2009,9 @@ impl SyncOperationStore {
     }
 
     pub fn appendLocalOperation(&self, originDeviceId: &str, operation: NewSyncOperation) -> Result<SyncOperation, SyncOperationStoreError> {
+        if !cfg!(feature = "sqlite-journal") {
+            return Err(SyncOperationStoreError::Message("SQLite transaction journals require the sqlite-journal feature".into()));
+        }
         let control = beginControlWrite(&self.storageHost, &self.rootPath, operation.domain == NETWORK_CONTROL_SYNC_DOMAIN)?;
         let mut cached = lockSyncState(&self.sharedState.clock, "clock")?;
         let mut clock = self.loadCachedJson(&mut cached, &self.clockPath())?.clone();
@@ -2019,6 +2049,9 @@ impl SyncOperationStore {
     }
 
     pub fn appendOperations(&self, operations: &[SyncOperation]) -> Result<(), SyncOperationStoreError> {
+        if !cfg!(feature = "sqlite-journal") {
+            return Err(SyncOperationStoreError::Message("SQLite transaction journals require the sqlite-journal feature".into()));
+        }
         if operations.is_empty() { return Ok(()); }
         let control = beginControlWrite(&self.storageHost, &self.rootPath, operations.iter().any(|op| op.domain == NETWORK_CONTROL_SYNC_DOMAIN))?;
         let mut cached = lockSyncState(&self.sharedState.clock, "clock")?;
@@ -2046,6 +2079,9 @@ impl SyncOperationStore {
     }
 
     pub fn appendUnobservedOperations(&self, operations: &[SyncOperation]) -> Result<(), SyncOperationStoreError> {
+        if !cfg!(feature = "sqlite-journal") {
+            return Err(SyncOperationStoreError::Message("SQLite transaction journals require the sqlite-journal feature".into()));
+        }
         if operations.is_empty() { return Ok(()); }
         let control = beginControlWrite(&self.storageHost, &self.rootPath, operations.iter().any(|op| op.domain == NETWORK_CONTROL_SYNC_DOMAIN))?;
         self.storeOriginals(operations, false)?;
@@ -2195,6 +2231,9 @@ impl SyncOperationStore {
 
     /// Resolves routing, compaction and inventory before any page payload is loaded.
     fn planJournalWithInventory<K: SyncOperationKnowledge>(&self, clock: &K, query: JournalQuery<'_>, mut inventory: Option<&mut BTreeSet<String>>) -> Result<Vec<PlannedSyncOperation>, SyncOperationStoreError> {
+        if !cfg!(feature = "sqlite-journal") {
+            return Err(SyncOperationStoreError::Message("SQLite transaction journals require the sqlite-journal feature".into()));
+        }
         if query.limit == 0 && inventory.is_none() { return Ok(Vec::new()); }
         let floors = if query.export_floors {
             let mut state = lockSyncState(&self.sharedState.exportFloors, "export floors")?;

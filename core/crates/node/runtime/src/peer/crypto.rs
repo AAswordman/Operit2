@@ -347,7 +347,9 @@ impl Channel {
         if bytes.is_empty() { return Err(error("Empty session message")); }
         writer.incomplete = true;
         for (index, chunk) in bytes.chunks(self.chunkBytes).enumerate() {
-            let mut frame = Vec::with_capacity(SESSION_CHUNK_HEADER_BYTES + chunk.len() + aead::CHACHA20_POLY1305.tag_len());
+            let mut frame = Vec::new();
+            frame.try_reserve_exact(SESSION_CHUNK_HEADER_BYTES + chunk.len() + aead::CHACHA20_POLY1305.tag_len())
+                .map_err(|_| error("Insufficient memory for encrypted peer fragment"))?;
             frame.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
             frame.extend_from_slice(&((index * self.chunkBytes) as u64).to_be_bytes());
             frame.extend_from_slice(chunk);
@@ -441,8 +443,8 @@ impl Channel {
 pub(super) struct MultiplexedChannel {
     connectionPermit: StdMutex<Option<tokio::sync::OwnedSemaphorePermit>>,
     activity: Arc<super::dispatch::LinkActivity>,
-    lastBusinessAt: std::sync::atomic::AtomicU64,
-    rttMs: std::sync::atomic::AtomicU64,
+    lastBusinessAt: operit_host_api::AtomicCounter::AtomicU64,
+    rttMs: operit_host_api::AtomicCounter::AtomicU64,
     pub(super) outgoingPushes: std::sync::atomic::AtomicUsize,
     peerNodeId: String,
     scheduler: Arc<dyn operit_host_api::HostRuntimeTaskSchedulerHost>,
@@ -483,8 +485,8 @@ impl MultiplexedChannel {
         let multiplexed = Arc::new(Self {
             connectionPermit: StdMutex::new(None),
             activity: inbound.activity.clone(),
-            lastBusinessAt: std::sync::atomic::AtomicU64::new(now),
-            rttMs: std::sync::atomic::AtomicU64::new(u64::MAX),
+            lastBusinessAt: operit_host_api::AtomicCounter::AtomicU64::new(now),
+            rttMs: operit_host_api::AtomicCounter::AtomicU64::new(u64::MAX),
             outgoingPushes: std::sync::atomic::AtomicUsize::new(0),
             peerNodeId: inbound.peerNodeId().to_owned(),
             scheduler: scheduler.clone(),
@@ -690,11 +692,6 @@ impl MultiplexedChannel {
         self.dispatchStopped.notify_one();
         self.shutdown.notify_one();
         (self.changed)();
-    }
-
-    /// Returns the terminal channel error or a new local error.
-    fn failureOr(&self, message: &str) -> CoreLinkError {
-        self.failure.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone().unwrap_or_else(|| error(message))
     }
 
     /// Releases local state before awaiting transport shutdown.

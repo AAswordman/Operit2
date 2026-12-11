@@ -11,6 +11,8 @@ documentation = "https://docs.rs/operit-util"
 
 [features]
 default = ["full"]
+# Explicit opt-out for products that expose diagnostics through another channel.
+no-app-logging = []
 full = ["dep:regex", "dep:zip"]
 
 [dependencies]
