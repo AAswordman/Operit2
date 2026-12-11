@@ -6,6 +6,7 @@ import 'package:operit_ui/operit_ui.dart';
 import '../../../../l10n/generated/app_localizations.dart';
 import '../../../main/MainLayoutController.dart';
 import '../../../main/TopBarController.dart';
+import '../../../main/components/TopBarTitleText.dart';
 import '../../../main/navigation/AppNavigationModels.dart';
 import '../../../main/screens/OperitScreens.dart';
 import '../../../main/screens/ScreenRouteRegistry.dart';
@@ -32,6 +33,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late SettingsCategory? _phoneSelectedCategory = widget.initialCategory;
   late SettingsCategory _wideSelectedCategory =
       widget.initialCategory ?? SettingsCategory.model;
+  final TopBarController _detailTopBarController = TopBarController();
   TopBarController? _topBarController;
   bool _isCurrentMainScreen = true;
   bool _useWideLayout = false;
@@ -57,6 +59,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void dispose() {
     _topBarController?.clearTitleContent(owner: this);
+    _detailTopBarController.dispose();
     super.dispose();
   }
 
@@ -94,7 +97,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   /// Builds the settings panes while preserving the backdrop during motion.
   Widget _buildWideSettingsLayout(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
     final colorScheme = Theme.of(context).colorScheme;
+    final topPadding = MediaQuery.paddingOf(context).top;
+    final shellScope = TopBarShellScope.maybeOf(context);
     final themeSnapshot = OperitTheme.of(context).themePreferenceSnapshot;
     final backgroundVisible =
         themeSnapshot.useBackgroundImage &&
@@ -107,6 +113,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ? colorScheme.surface.withValues(alpha: 0.72)
         : transparentSurface
         ? colorScheme.surface.withValues(alpha: 0.04)
+        : colorScheme.surface;
+    final topBarColor =
+        themeSnapshot.surfaceStyleFor(ThemeSurfaceRegion.topBar) ==
+                ThemeSurfaceStyle.normal &&
+            backgroundVisible
+        ? Colors.transparent
         : colorScheme.surface;
     return Row(
       children: <Widget>[
@@ -124,43 +136,116 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
               ),
             ),
-            child: SettingsCategoryList(
-              selectedCategory: _wideSelectedCategory,
-              onCategorySelected: _selectWideCategory,
+            child: Column(
+              children: <Widget>[
+                _SettingsSidebarHeader(
+                  title: l10n.settings,
+                  canGoBack: shellScope?.canGoBack ?? false,
+                  onGoBack: shellScope?.onGoBack,
+                  topPadding: topPadding,
+                  foregroundColor: colorScheme.onSurface,
+                ),
+                Expanded(
+                  child: SettingsCategoryList(
+                    selectedCategory: _wideSelectedCategory,
+                    onCategorySelected: _selectWideCategory,
+                  ),
+                ),
+              ],
             ),
           ),
         ),
         Expanded(
-          child: AnimatedSwitcher(
-            duration: _detailSwitchDuration,
-            switchInCurve: Curves.easeOutCubic,
-            switchOutCurve: Curves.easeInCubic,
-            layoutBuilder: (currentChild, previousChildren) {
-              return Stack(
-                fit: StackFit.expand,
-                children: <Widget>[...previousChildren, ?currentChild],
-              );
-            },
-            transitionBuilder: (child, animation) {
-              // Opacity isolates backdrop filters in a transparent saveLayer.
-              // Keep the real background available throughout the transition.
-              return SlideTransition(
-                position: Tween<Offset>(
-                  begin: const Offset(_detailSwitchOffset, 0),
-                  end: Offset.zero,
-                ).animate(animation),
-                child: child,
-              );
-            },
-            child: SettingsDetailView(
-              key: ValueKey<SettingsCategory>(_wideSelectedCategory),
-              category: _wideSelectedCategory,
-              onOpenProfile: () =>
-                  _selectWideCategory(SettingsCategory.profile),
-            ),
+          child: Column(
+            children: <Widget>[
+              _buildWideDetailTopBar(
+                l10n: l10n,
+                colorScheme: colorScheme,
+                topBarColor: topBarColor,
+                surfaceStyle: themeSnapshot.surfaceStyleFor(
+                  ThemeSurfaceRegion.topBar,
+                ),
+                topPadding: topPadding,
+                shellScope: shellScope,
+              ),
+              Expanded(
+                child: TopBarScope(
+                  controller: _detailTopBarController,
+                  child: AnimatedSwitcher(
+                    duration: _detailSwitchDuration,
+                    switchInCurve: Curves.easeOutCubic,
+                    switchOutCurve: Curves.easeInCubic,
+                    layoutBuilder: (currentChild, previousChildren) {
+                      return Stack(
+                        fit: StackFit.expand,
+                        children: <Widget>[...previousChildren, ?currentChild],
+                      );
+                    },
+                    transitionBuilder: (child, animation) {
+                      // Opacity isolates backdrop filters in a transparent saveLayer.
+                      // Keep the real background available throughout the transition.
+                      return SlideTransition(
+                        position: Tween<Offset>(
+                          begin: const Offset(_detailSwitchOffset, 0),
+                          end: Offset.zero,
+                        ).animate(animation),
+                        child: child,
+                      );
+                    },
+                    child: SettingsDetailView(
+                      key: ValueKey<SettingsCategory>(_wideSelectedCategory),
+                      category: _wideSelectedCategory,
+                      onOpenProfile: () =>
+                          _selectWideCategory(SettingsCategory.profile),
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
       ],
+    );
+  }
+
+  /// Renders the detail pane's own top bar aligned with the left sidebar header.
+  Widget _buildWideDetailTopBar({
+    required AppLocalizations l10n,
+    required ColorScheme colorScheme,
+    required Color topBarColor,
+    required ThemeSurfaceStyle surfaceStyle,
+    required double topPadding,
+    required TopBarShellScope? shellScope,
+  }) {
+    return AnimatedBuilder(
+      animation: _detailTopBarController,
+      builder: (context, _) {
+        final spec = SettingsCategorySpec.of(_wideSelectedCategory, l10n);
+        final titleContent = _detailTopBarController.titleContent;
+        final actions = _detailTopBarController.actions;
+        return ThemeTopBarChrome(
+          title:
+              titleContent?.content(context) ??
+              TopBarTitleText(
+                primaryText: spec.title,
+                contentColor: colorScheme.onSurface,
+              ),
+          contentColor: topBarColor,
+          surfaceStyle: surfaceStyle,
+          contentForeground: colorScheme.onSurface,
+          topPadding: topPadding,
+          actions: <Widget>[
+            if (actions != null) ...actions(context),
+            if (shellScope != null)
+              for (final entry in shellScope.appBarEntries)
+                IconButton(
+                  tooltip: entry.title,
+                  onPressed: () => shellScope.onAppBarEntrySelected(entry),
+                  icon: Icon(entry.icon, color: colorScheme.onSurface),
+                ),
+          ],
+        );
+      },
     );
   }
 
@@ -171,7 +256,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
     if (_isCurrentMainScreen &&
         _wideSelectedCategory == SettingsCategory.usage) {
-      _topBarController?.clearActions();
+      _detailTopBarController.clearActions();
     }
     setState(() {
       _wideSelectedCategory = category;
@@ -195,13 +280,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (controller == null) {
       return;
     }
-    if (!_isCurrentMainScreen) {
+    if (!_isCurrentMainScreen || _useWideLayout) {
       controller.clearTitleContent(owner: this);
       return;
     }
-    final category = _useWideLayout
-        ? _wideSelectedCategory
-        : _phoneSelectedCategory;
+    final category = _phoneSelectedCategory;
     if (category == null) {
       controller.clearTitleContent(owner: this);
       return;
@@ -223,6 +306,61 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
       ),
       owner: this,
+    );
+  }
+}
+
+class _SettingsSidebarHeader extends StatelessWidget {
+  const _SettingsSidebarHeader({
+    required this.title,
+    required this.canGoBack,
+    required this.onGoBack,
+    required this.topPadding,
+    required this.foregroundColor,
+  });
+
+  final String title;
+  final bool canGoBack;
+  final VoidCallback? onGoBack;
+  final double topPadding;
+  final Color foregroundColor;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: topPadding + ThemeTopBarChrome.toolbarHeight,
+      child: Padding(
+        padding: EdgeInsets.only(top: topPadding),
+        child: Row(
+          children: <Widget>[
+            if (canGoBack) ...<Widget>[
+              const SizedBox(width: 4),
+              SizedBox(
+                width: 48,
+                height: 48,
+                child: IconButton(
+                  onPressed: onGoBack,
+                  icon: Icon(Icons.arrow_back, color: foregroundColor),
+                  tooltip: 'Back',
+                ),
+              ),
+            ] else
+              const SizedBox(width: 18),
+            Expanded(
+              child: Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                  color: foregroundColor,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+          ],
+        ),
+      ),
     );
   }
 }

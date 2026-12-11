@@ -71,34 +71,69 @@ class _SectionCard extends StatelessWidget {
   }
 }
 
+class _SpeechProviderLogo extends StatelessWidget {
+  const _SpeechProviderLogo({
+    required this.logoId,
+    required this.providerType,
+    required this.fallbackName,
+    this.size = 30,
+  });
+
+  final String logoId;
+  final String providerType;
+  final String fallbackName;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final normalized = providerType.trim().toUpperCase();
+    final builtinIcon = switch (normalized) {
+      'SYSTEM_TTS' => Icons.record_voice_over_outlined,
+      'HTTP_TTS' || 'HTTP_STT' => Icons.http_rounded,
+      'LOCAL_MODEL' => Icons.memory_rounded,
+      'MULTIMODAL_STT' => Icons.auto_awesome_outlined,
+      _ => null,
+    };
+    if (builtinIcon != null) {
+      final colorScheme = Theme.of(context).colorScheme;
+      return Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.7),
+          border: Border.all(
+            color: colorScheme.outlineVariant.withValues(alpha: 0.42),
+          ),
+        ),
+        alignment: Alignment.center,
+        child: Icon(
+          builtinIcon,
+          size: size * 0.56,
+          color: colorScheme.onSurface,
+        ),
+      );
+    }
+    return ProviderLogo(
+      providerTypeId: logoId,
+      fallbackName: fallbackName,
+      size: size,
+    );
+  }
+}
+
 class _TtsProviderManager extends StatelessWidget {
   const _TtsProviderManager({
     required this.groups,
+    required this.providerCatalogEntries,
     required this.currentConfigId,
-    required this.testingConfigId,
-    required this.expandedProviderKeys,
-    required this.onToggleProviderExpanded,
-    required this.onAddVoice,
-    required this.onEditProvider,
-    required this.onEditConfig,
-    required this.onTestConfig,
-    required this.onSetCurrent,
+    required this.onOpenProvider,
   });
 
   final List<_TtsProviderGroup> groups;
+  final List<core_proxy.TtsProviderCatalogEntry> providerCatalogEntries;
   final String currentConfigId;
-  final String? testingConfigId;
-  final Set<String> expandedProviderKeys;
-  final ValueChanged<String> onToggleProviderExpanded;
-  final void Function(_TtsProviderGroup group) onAddVoice;
-  final void Function(_TtsProviderGroup group) onEditProvider;
-  final void Function(core_proxy.CoreOperitModelTtsConfigTtsConfig config)
-  onEditConfig;
-  final Future<void> Function(
-    core_proxy.CoreOperitModelTtsConfigTtsConfig config,
-  )
-  onTestConfig;
-  final Future<void> Function(String id) onSetCurrent;
+  final void Function(_TtsProviderGroup group) onOpenProvider;
 
   @override
   Widget build(BuildContext context) {
@@ -106,301 +141,168 @@ class _TtsProviderManager extends StatelessWidget {
       return const SizedBox.shrink();
     }
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        for (final group in groups)
-          _TtsProviderGroupTile(
-            group: group,
+        for (var index = 0; index < groups.length; index++) ...<Widget>[
+          if (index > 0) const SizedBox(height: 8),
+          _TtsProviderCard(
+            group: groups[index],
+            catalog: _findTtsProviderCatalogOrNull(
+              providerCatalogEntries,
+              groups[index].providerType,
+            ),
             currentConfigId: currentConfigId,
-            testingConfigId: testingConfigId,
-            expanded: expandedProviderKeys.contains(group.key),
-            onToggleExpanded: () => onToggleProviderExpanded(group.key),
-            onAddVoice: () => onAddVoice(group),
-            onEditProvider: () => onEditProvider(group),
-            onEditConfig: onEditConfig,
-            onTestConfig: onTestConfig,
-            onSetCurrent: onSetCurrent,
+            onOpen: () => onOpenProvider(groups[index]),
           ),
+        ],
       ],
     );
   }
 }
 
-class _TtsProviderGroupTile extends StatelessWidget {
-  const _TtsProviderGroupTile({
+class _TtsProviderCard extends StatelessWidget {
+  const _TtsProviderCard({
     required this.group,
+    required this.catalog,
     required this.currentConfigId,
-    required this.testingConfigId,
-    required this.expanded,
-    required this.onToggleExpanded,
-    required this.onAddVoice,
-    required this.onEditProvider,
-    required this.onEditConfig,
-    required this.onTestConfig,
-    required this.onSetCurrent,
+    required this.onOpen,
   });
 
   final _TtsProviderGroup group;
+  final core_proxy.TtsProviderCatalogEntry? catalog;
   final String currentConfigId;
-  final String? testingConfigId;
-  final bool expanded;
-  final VoidCallback onToggleExpanded;
-  final VoidCallback onAddVoice;
-  final VoidCallback onEditProvider;
-  final void Function(core_proxy.CoreOperitModelTtsConfigTtsConfig config)
-  onEditConfig;
-  final Future<void> Function(
-    core_proxy.CoreOperitModelTtsConfigTtsConfig config,
-  )
-  onTestConfig;
-  final Future<void> Function(String id) onSetCurrent;
+  final VoidCallback onOpen;
+
+  core_proxy.CoreOperitModelTtsConfigTtsConfig? _activeConfig() {
+    for (final config in group.configs) {
+      if (config.id == currentConfigId) {
+        return config;
+      }
+    }
+    return null;
+  }
+
+  String _subtitleText(
+    AppLocalizations l10n,
+    core_proxy.CoreOperitModelTtsConfigTtsConfig? activeConfig,
+  ) {
+    if (activeConfig != null) {
+      return _ttsConfigModelVoiceText(activeConfig);
+    }
+    final parsedEndpoint = Uri.tryParse(group.endpoint);
+    if (parsedEndpoint != null && parsedEndpoint.hasAuthority) {
+      return parsedEndpoint.authority;
+    }
+    if (_isLocalModelProviderType(group.providerType)) {
+      return l10n.settingsModelProviderTypeLocalModel;
+    }
+    final catalogName = catalog?.displayName.trim() ?? '';
+    if (catalogName.isNotEmpty && catalogName != group.title) {
+      return catalogName;
+    }
+    if (_isSystemProviderType(group.providerType)) {
+      return l10n.speechTitle;
+    }
+    return '';
+  }
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
     final colorScheme = Theme.of(context).colorScheme;
-    final currentProvider = group.configs.any(
-      (config) => config.id == currentConfigId,
-    );
-    final radius = BorderRadius.circular(8);
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Material(
-            color: expanded
-                ? colorScheme.surfaceContainerHighest.withValues(alpha: 0.34)
-                : Colors.transparent,
-            borderRadius: radius,
-            child: InkWell(
-              borderRadius: radius,
-              onTap: onToggleExpanded,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 8,
-                ),
-                child: Row(
-                  children: <Widget>[
-                    Icon(
-                      expanded
-                          ? Icons.keyboard_arrow_down
-                          : Icons.chevron_right,
-                      size: 18,
-                      color: colorScheme.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 6),
-                    Container(
-                      width: 8,
-                      height: 8,
-                      decoration: BoxDecoration(
-                        color: currentProvider
-                            ? colorScheme.primary
-                            : colorScheme.outlineVariant.withValues(alpha: 0.7),
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Text(
-                            group.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.titleSmall
-                                ?.copyWith(fontWeight: OperitFontWeight.bold),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            '${group.providerType} · ${group.configs.length}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.bodySmall!
-                                .copyWith(color: colorScheme.onSurfaceVariant),
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (expanded) ...<Widget>[
-                      TextButton.icon(
-                        onPressed: onAddVoice,
-                        style: SettingsControlStyles.sectionTextButton(),
-                        icon: const Icon(Icons.playlist_add, size: 18),
-                        label: Text(l10n.settingsModelAddModelShort),
-                      ),
-                      SettingsEntityIconButton(
-                        tooltip: l10n.speechEditProvider,
-                        icon: Icons.edit_outlined,
-                        onPressed: onEditProvider,
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-          ),
-          if (expanded)
-            Padding(
-              padding: const EdgeInsets.only(left: 24, top: 6),
-              child: IntrinsicHeight(
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    Container(
-                      width: 1,
-                      margin: const EdgeInsets.only(top: 2, bottom: 8),
-                      color: colorScheme.outlineVariant.withValues(alpha: 0.34),
-                    ),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: _TtsVoiceList(
-                        configs: group.configs,
-                        currentConfigId: currentConfigId,
-                        testingConfigId: testingConfigId,
-                        onEditConfig: onEditConfig,
-                        onTestConfig: onTestConfig,
-                        onSetCurrent: onSetCurrent,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-}
+    final activeConfig = _activeConfig();
+    final currentProvider = activeConfig != null;
+    final radius = BorderRadius.circular(12);
+    final subtitle = _subtitleText(l10n, activeConfig);
+    final isLocalOrSystem =
+        _isSystemProviderType(group.providerType) ||
+        _isLocalModelProviderType(group.providerType);
 
-class _TtsVoiceList extends StatelessWidget {
-  const _TtsVoiceList({
-    required this.configs,
-    required this.currentConfigId,
-    required this.testingConfigId,
-    required this.onEditConfig,
-    required this.onTestConfig,
-    required this.onSetCurrent,
-  });
-
-  final List<core_proxy.CoreOperitModelTtsConfigTtsConfig> configs;
-  final String currentConfigId;
-  final String? testingConfigId;
-  final void Function(core_proxy.CoreOperitModelTtsConfigTtsConfig config)
-  onEditConfig;
-  final Future<void> Function(
-    core_proxy.CoreOperitModelTtsConfigTtsConfig config,
-  )
-  onTestConfig;
-  final Future<void> Function(String id) onSetCurrent;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        for (var index = 0; index < configs.length; index++) ...<Widget>[
-          if (index > 0) const SizedBox(height: 4),
-          _TtsVoiceTile(
-            config: configs[index],
-            current: configs[index].id == currentConfigId,
-            testing: configs[index].id == testingConfigId,
-            onEdit: () => onEditConfig(configs[index]),
-            onTest: () => onTestConfig(configs[index]),
-            onSetCurrent: () {
-              onSetCurrent(configs[index].id);
-            },
-          ),
-        ],
-      ],
-    );
-  }
-}
-
-class _TtsVoiceTile extends StatelessWidget {
-  const _TtsVoiceTile({
-    required this.config,
-    required this.current,
-    required this.testing,
-    required this.onSetCurrent,
-    required this.onEdit,
-    required this.onTest,
-  });
-
-  final core_proxy.CoreOperitModelTtsConfigTtsConfig config;
-  final bool current;
-  final bool testing;
-  final VoidCallback onSetCurrent;
-  final VoidCallback onEdit;
-  final Future<void> Function() onTest;
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
-    final colorScheme = Theme.of(context).colorScheme;
     return Material(
-      color: current
-          ? colorScheme.primaryContainer.withValues(alpha: 0.24)
-          : Colors.transparent,
-      borderRadius: BorderRadius.circular(8),
+      color: currentProvider
+          ? colorScheme.primaryContainer.withValues(alpha: 0.16)
+          : colorScheme.surfaceContainerHighest.withValues(alpha: 0.28),
+      shape: RoundedRectangleBorder(
+        borderRadius: radius,
+        side: BorderSide(
+          color: currentProvider
+              ? colorScheme.primary.withValues(alpha: 0.45)
+              : colorScheme.outlineVariant.withValues(alpha: 0.28),
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
       child: InkWell(
-        borderRadius: BorderRadius.circular(8),
-        onTap: onEdit,
+        borderRadius: radius,
+        onTap: onOpen,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           child: Row(
             children: <Widget>[
-              SizedBox(
-                width: 16,
-                height: 16,
-                child: Icon(
-                  Icons.graphic_eq_outlined,
-                  size: 16,
-                  color: current
-                      ? colorScheme.primary
-                      : colorScheme.onSurfaceVariant,
-                ),
+              _SpeechProviderLogo(
+                logoId: _ttsLogoId(group.providerType),
+                providerType: group.providerType,
+                fallbackName: group.title,
+                size: 30,
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
                     Text(
-                      _ttsConfigModelVoiceText(config),
+                      group.title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                        fontWeight: OperitFontWeight.bold,
+                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
-                    const SizedBox(height: 3),
-                    _TtsVoiceMeta(config: config),
+                    const SizedBox(height: 2),
+                    Row(
+                      children: <Widget>[
+                        if (subtitle.isNotEmpty)
+                          Flexible(
+                            child: Text(
+                              subtitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.bodySmall!
+                                  .copyWith(color: colorScheme.onSurfaceVariant),
+                            ),
+                          ),
+                        if (isLocalOrSystem) ...<Widget>[
+                          if (subtitle.isNotEmpty) const SizedBox(width: 6),
+                          SettingsInfoBadge(label: l10n.local),
+                        ],
+                        if (activeConfig != null) ...<Widget>[
+                          const SizedBox(width: 6),
+                          SettingsInfoBadge(
+                            label: _formatTtsSpeed(activeConfig.speed),
+                          ),
+                        ],
+                        if (group.configs.length > 1 || activeConfig == null) ...<Widget>[
+                          if (subtitle.isNotEmpty ||
+                              isLocalOrSystem ||
+                              activeConfig != null)
+                            const SizedBox(width: 6),
+                          SettingsInfoBadge(
+                            label: '${group.configs.length} ${l10n.speechVoice}',
+                          ),
+                        ],
+                      ],
+                    ),
                   ],
                 ),
               ),
               const SizedBox(width: 8),
-              if (testing)
-                const SizedBox.square(
-                  dimension: 24,
-                  child: Center(child: M3LoadingIndicator(size: 24)),
-                )
-              else
-                SettingsEntityIconButton(
-                  tooltip: l10n.speechPreview,
-                  icon: Icons.volume_up_outlined,
-                  onPressed: () {
-                    onTest();
-                  },
-                ),
-              const SizedBox(width: 4),
-              if (current)
+              if (currentProvider)
                 SettingsActivePill(label: l10n.speechGlobalActive)
               else
-                SettingsSetActiveButton(
-                  label: l10n.speechSetGlobal,
-                  onPressed: onSetCurrent,
+                Icon(
+                  Icons.chevron_right,
+                  size: 20,
+                  color: colorScheme.onSurfaceVariant,
                 ),
             ],
           ),
@@ -417,60 +319,20 @@ class _TtsVoiceMeta extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = Theme.of(context).colorScheme.onSurfaceVariant;
+    final showFormat =
+        !_isSystemProviderType(config.providerType) &&
+        !_isLocalModelProviderType(config.providerType) &&
+        config.responseFormat.trim().isNotEmpty;
     return Wrap(
-      spacing: 8,
+      spacing: 6,
       runSpacing: 4,
       children: <Widget>[
-        _TtsMetaIcon(
-          icon: Icons.audiotrack_outlined,
-          tooltip: config.responseFormat,
-          color: color,
-        ),
-        _TtsMetaIcon(
-          icon: Icons.speed_outlined,
-          tooltip: config.speed.toStringAsFixed(2),
-          color: color,
-        ),
-        _TtsMetaIcon(
-          icon: Icons.http_outlined,
-          tooltip: config.httpMethod,
-          color: color,
-        ),
-      ],
-    );
-  }
-}
-
-class _TtsMetaIcon extends StatelessWidget {
-  const _TtsMetaIcon({
-    required this.icon,
-    required this.tooltip,
-    required this.color,
-  });
-
-  final IconData icon;
-  final String tooltip;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Icon(icon, size: 15, color: color),
-          const SizedBox(width: 3),
-          Text(
-            tooltip,
-            style: Theme.of(context).textTheme.labelSmall?.copyWith(
-              color: color,
-              fontWeight: OperitFontWeight.bold,
-            ),
+        if (showFormat)
+          SettingsInfoBadge(
+            label: config.responseFormat.trim().toUpperCase(),
           ),
-        ],
-      ),
+        SettingsInfoBadge(label: _formatTtsSpeed(config.speed)),
+      ],
     );
   }
 }

@@ -21,9 +21,7 @@ void main() {
     await _pumpSection(tester, bridge);
     await tester.tap(find.byTooltip('添加 TTS 供应商'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byType(DropdownButtonFormField<String>));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('HTTP TTS').last);
+    await tester.tap(find.text('HTTP TTS'));
     await tester.pumpAndSettle();
 
     final endpoint = find.widgetWithText(TextFormField, 'Endpoint');
@@ -38,8 +36,6 @@ void main() {
     expect(find.textContaining('Headers JSON.name'), findsOneWidget);
     expect(bridge.calls.where((call) => call.methodName == 'createTtsConfig'), isEmpty);
 
-    await tester.pump(const Duration(seconds: 5));
-    await tester.pumpAndSettle();
     await tester.enterText(headers, '[{"name":"X-Test","value":"1"}]');
     await tester.tap(save);
     await tester.pumpAndSettle();
@@ -53,86 +49,44 @@ void main() {
     expect(saved.model, isEmpty);
     expect(saved.responsePipeline[1].path, r'$.audio_files[0].url');
     expect(tester.takeException(), isNull);
-    await tester.pump(const Duration(seconds: 5));
-    await tester.pumpAndSettle();
   });
 
   testWidgets(
-    'global selection keeps the section and both providers expanded',
+    'single-layer cards open workspace and update global selection',
     (tester) async {
       final bridge = _TtsSettingsBridge();
       await _pumpSection(tester, bridge);
       await tester.tap(find.text('TTS 供应商'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('SiliconFlow'));
-      await tester.pumpAndSettle();
 
       final sectionState = tester.state(find.byType(ExpansionTile));
       final sectionSize = tester.getSize(find.byType(TtsProviderSection));
-      final initialReads = bridge.calls.length;
-      expect(find.text('remote-model · remote-voice'), findsOneWidget);
+      expect(find.text('系统 TTS'), findsOneWidget);
       expect(find.text('系统默认音色'), findsOneWidget);
+      expect(find.text('SiliconFlow'), findsOneWidget);
+      expect(find.text('remote-model · remote-voice'), findsNothing);
+      expect(find.text('全局当前'), findsOneWidget);
 
+      await tester.tap(find.text('SiliconFlow'));
+      await tester.pumpAndSettle();
+      expect(find.byType(Dialog), findsOneWidget);
+      expect(find.text('remote-model · remote-voice'), findsOneWidget);
+
+      final initialReads = bridge.calls.length;
       await tester.tap(find.text('设为全局'));
       await tester.pump();
-      expect(find.byType(M3LoadingIndicator), findsNothing);
-      expect(find.text('remote-model · remote-voice'), findsOneWidget);
-      expect(find.text('系统默认音色'), findsOneWidget);
       expect(bridge.calls, hasLength(initialReads + 1));
       expect(bridge.calls.last.methodName, 'setCurrentTtsConfigId');
       expect(bridge.calls.last.args, <String, Object?>{'id': 'remote'});
 
       bridge.completeSelection();
-      await tester.pump();
-      expect(find.byType(M3LoadingIndicator), findsNothing);
       await tester.pumpAndSettle();
-
+      expect(find.text('全局当前'), findsWidgets);
       expect(tester.state(find.byType(ExpansionTile)), same(sectionState));
-      expect(tester.getSize(find.byType(TtsProviderSection)), sectionSize);
-      expect(find.text('remote-model · remote-voice'), findsOneWidget);
-      expect(find.text('系统默认音色'), findsOneWidget);
-      expect(bridge.calls, hasLength(initialReads + 1));
-      expect(
-        tester.getTopLeft(find.text('全局当前')).dy,
-        lessThan(tester.getTopLeft(find.text('系统 TTS')).dy),
-      );
-      expect(tester.takeException(), isNull);
-
-      await tester.tap(find.text('设为全局'));
-      bridge.completeSelection();
-      await tester.pumpAndSettle();
-      expect(bridge.calls, hasLength(initialReads + 2));
-      expect(
-        tester.getTopLeft(find.text('全局当前')).dy,
-        greaterThan(tester.getTopLeft(find.text('系统 TTS')).dy),
-      );
       expect(tester.getSize(find.byType(TtsProviderSection)), sectionSize);
       expect(tester.takeException(), isNull);
     },
   );
-
-  testWidgets('selection does not reopen a manually collapsed provider', (
-    tester,
-  ) async {
-    final bridge = _TtsSettingsBridge();
-    await _pumpSection(tester, bridge);
-    await tester.tap(find.text('TTS 供应商'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('系统 TTS'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('SiliconFlow'));
-    await tester.pumpAndSettle();
-    expect(find.text('系统默认音色'), findsNothing);
-
-    await tester.tap(find.text('设为全局'));
-    bridge.completeSelection();
-    await tester.pumpAndSettle();
-
-    expect(find.text('remote-model · remote-voice'), findsOneWidget);
-    expect(find.text('系统默认音色'), findsNothing);
-    expect(find.text('全局当前'), findsOneWidget);
-    expect(tester.takeException(), isNull);
-  });
 
   testWidgets(
     'inactive TTS deletion uses only the independent configuration manager',
@@ -146,7 +100,6 @@ void main() {
       await tester.tap(find.text('remote-model · remote-voice'));
       await tester.pumpAndSettle();
 
-      expect(find.text('编辑 TTS 音色'), findsOneWidget);
       expect(find.widgetWithText(TextButton, '删除'), findsOneWidget);
       await tester.tap(find.widgetWithText(TextButton, '删除'));
       await tester.pumpAndSettle();
@@ -169,10 +122,11 @@ void main() {
       await _pumpSection(tester, bridge);
       await tester.tap(find.text('TTS 供应商'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('系统默认音色'));
+      await tester.tap(find.text('系统 TTS'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('系统默认音色').last);
       await tester.pumpAndSettle();
 
-      expect(find.text('编辑 TTS 音色'), findsOneWidget);
       final l10n = AppLocalizations.of(
         tester.element(find.byType(TtsProviderSection)),
       )!;
@@ -213,7 +167,6 @@ void main() {
     await _pumpSection(tester, bridge);
     await tester.tap(find.text('TTS 供应商'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('系统 TTS'));
     await tester.tap(find.text('SiliconFlow'));
     await tester.pumpAndSettle();
 

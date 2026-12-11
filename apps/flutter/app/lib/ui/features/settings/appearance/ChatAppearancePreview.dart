@@ -19,11 +19,23 @@ class ChatAppearancePreview extends StatefulWidget {
   const ChatAppearancePreview({
     super.key,
     required this.showInputPreview,
+    this.fillHeight = false,
+    this.showRichSamples = false,
     this.viewModel,
+    this.onTapBackground,
+    this.onTapUserMessage,
+    this.onTapAiMessage,
+    this.onTapInput,
   });
 
   final bool showInputPreview;
+  final bool fillHeight;
+  final bool showRichSamples;
   final ChatViewModel? viewModel;
+  final VoidCallback? onTapBackground;
+  final VoidCallback? onTapUserMessage;
+  final VoidCallback? onTapAiMessage;
+  final VoidCallback? onTapInput;
 
   @override
   State<ChatAppearancePreview> createState() => _ChatAppearancePreviewState();
@@ -49,6 +61,18 @@ class _ChatAppearancePreviewState extends State<ChatAppearancePreview> {
     super.dispose();
   }
 
+  Widget _wrapHotspot(VoidCallback? onTap, Widget child) {
+    if (onTap == null) return child;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: child,
+      ),
+    );
+  }
+
   /// Renders ordinary appearance samples without loading any current actor or binding.
   @override
   Widget build(BuildContext context) {
@@ -56,59 +80,99 @@ class _ChatAppearancePreviewState extends State<ChatAppearancePreview> {
     final snapshot = controller.themePreferenceSnapshot;
     const roleName = 'Operit';
     final l10n = AppLocalizations.of(context)!;
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(14),
-      child: OperitThemeBackground(
-        themePreferenceSnapshot: snapshot,
-        fit: StackFit.loose,
-        muteVideo: true,
-        // Preview gestures must not focus the editor, send messages, open
-        // menus, or activate links. The widgets still render normally.
-        child: IgnorePointer(
-          child: ExcludeFocus(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      buildThemedChatMessage(
-                        snapshot: snapshot,
-                        colorScheme: Theme.of(context).colorScheme,
-                        message: _sampleMessage(
-                          isUser: true,
-                          text: l10n.settingsAppearanceLivePreviewUserSample,
-                          roleName: '',
-                        ),
-                        splitMarkdownContent:
-                            widget.viewModel?.splitMarkdownContent ??
-                            _splitPreviewContent,
-                        enableDialogs: false,
-                      ),
-                      const SizedBox(height: 8),
-                      buildThemedChatMessage(
-                        snapshot: snapshot,
-                        colorScheme: Theme.of(context).colorScheme,
-                        message: _sampleMessage(
-                          isUser: false,
-                          text: l10n.settingsAppearanceLivePreviewAiSample,
-                          roleName: roleName,
-                        ),
-                        splitMarkdownContent:
-                            widget.viewModel?.splitMarkdownContent ??
-                            _splitPreviewContent,
-                        enableDialogs: false,
-                      ),
-                    ],
-                  ),
+    final splitter =
+        widget.viewModel?.splitMarkdownContent ?? _splitPreviewContent;
+    final aiMarkdownText = widget.showRichSamples
+        ? '${l10n.settingsAppearanceLivePreviewAiSample}\n\n```dart\nfinal style = snapshot.surfaceStyleFor(region);\nassert(style != null);\n```'
+        : l10n.settingsAppearanceLivePreviewAiSample;
+    final messages = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        _wrapHotspot(
+          widget.onTapUserMessage,
+          IgnorePointer(
+            child: ExcludeFocus(
+              child: buildThemedChatMessage(
+                snapshot: snapshot,
+                colorScheme: Theme.of(context).colorScheme,
+                message: _sampleMessage(
+                  isUser: true,
+                  text: l10n.settingsAppearanceLivePreviewUserSample,
+                  roleName: '',
                 ),
-                if (widget.showInputPreview) _buildInput(snapshot),
-              ],
+                splitMarkdownContent: splitter,
+                enableDialogs: false,
+              ),
             ),
           ),
+        ),
+        const SizedBox(height: 8),
+        _wrapHotspot(
+          widget.onTapAiMessage,
+          IgnorePointer(
+            child: ExcludeFocus(
+              child: buildThemedChatMessage(
+                snapshot: snapshot,
+                colorScheme: Theme.of(context).colorScheme,
+                message: _sampleMessage(
+                  isUser: false,
+                  text: aiMarkdownText,
+                  roleName: roleName,
+                  thinkingText: widget.showRichSamples
+                      ? l10n.settingsAppearanceLivePreviewThinkingSample
+                      : null,
+                ),
+                splitMarkdownContent: splitter,
+                enableDialogs: false,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+    final scrollableTranscript = widget.fillHeight
+        ? Expanded(
+            child: _wrapHotspot(
+              widget.onTapBackground,
+              SingleChildScrollView(
+                padding: const EdgeInsets.all(16),
+                child: messages,
+              ),
+            ),
+          )
+        : _wrapHotspot(
+            widget.onTapBackground,
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: messages,
+            ),
+          );
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(widget.fillHeight ? 0 : 14),
+      child: OperitThemeBackground(
+        themePreferenceSnapshot: snapshot,
+        fit: widget.fillHeight ? StackFit.expand : StackFit.loose,
+        muteVideo: true,
+        // Preview gestures must not focus the editor, send messages, open
+        // menus, or activate links. Only explicit inspect hotspots handle taps.
+        child: Column(
+          mainAxisSize: widget.fillHeight
+              ? MainAxisSize.max
+              : MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            scrollableTranscript,
+            if (widget.showInputPreview)
+              _wrapHotspot(
+                widget.onTapInput,
+                IgnorePointer(
+                  child: ExcludeFocus(
+                    child: _buildInput(l10n, snapshot),
+                  ),
+                ),
+              ),
+          ],
         ),
       ),
     );
@@ -119,6 +183,7 @@ class _ChatAppearancePreviewState extends State<ChatAppearancePreview> {
     required bool isUser,
     required String text,
     required String roleName,
+    String? thinkingText,
   }) {
     final timestamp = DateTime(
       _sampleDay.year,
@@ -127,20 +192,31 @@ class _ChatAppearancePreviewState extends State<ChatAppearancePreview> {
       14,
       isUser ? 19 : 20,
     ).millisecondsSinceEpoch;
-    return ChatUiMessage(
-      pluginExtensions: const {},
-      sender: isUser ? 'user' : 'ai',
-      parts: <core_proxy.MessagePart>[
+    final parts = <core_proxy.MessagePart>[
+      if (thinkingText != null && thinkingText.isNotEmpty)
         core_proxy.MessagePart(
-          partId: isUser ? 'preview-user' : 'preview-ai',
+          partId: 'preview-thinking',
           sequence: 0,
-          kind: core_proxy.MessagePartKind.markdown,
-          content: text,
+          kind: core_proxy.MessagePartKind.thinking,
+          content: thinkingText,
           toolCallId: null,
           toolName: null,
           attributes: const <String, String>{},
         ),
-      ],
+      core_proxy.MessagePart(
+        partId: isUser ? 'preview-user' : 'preview-ai',
+        sequence: thinkingText == null ? 0 : 1,
+        kind: core_proxy.MessagePartKind.markdown,
+        content: text,
+        toolCallId: null,
+        toolName: null,
+        attributes: const <String, String>{},
+      ),
+    ];
+    return ChatUiMessage(
+      pluginExtensions: const {},
+      sender: isUser ? 'user' : 'ai',
+      parts: parts,
       timestamp: timestamp,
       roleName: roleName,
       selectedVariantIndex: 0,
@@ -161,9 +237,14 @@ class _ChatAppearancePreviewState extends State<ChatAppearancePreview> {
   }
 
   /// Builds an inert production composer using the explicit preview appearance.
-  Widget _buildInput(ThemePreferenceSnapshot snapshot) {
+  Widget _buildInput(AppLocalizations l10n, ThemePreferenceSnapshot snapshot) {
     final viewModel = widget.viewModel ?? _defaultViewModel;
-    final inputState = core_proxy.InputProcessingState.idle();
+    final inputState =
+        widget.showRichSamples && snapshot.showInputProcessingStatus
+        ? core_proxy.InputProcessingState.processing(
+            message: l10n.settingsAppearanceLivePreviewThinkingSample,
+          )
+        : core_proxy.InputProcessingState.idle();
     switch (snapshot.inputStyle) {
       case UserPreferencesManager.INPUT_STYLE_AGENT:
         return AgentChatInputSection(
@@ -238,22 +319,41 @@ class _PreviewVoiceInputCore implements ChatVoiceInputCore {
 Future<List<core_proxy.MarkdownStreamEvent>> _splitPreviewContent(
   String content,
 ) async {
-  core_proxy.MarkdownStreamEvent event(String type, {String? value}) =>
-      core_proxy.MarkdownStreamEvent(
-        chatId: 'appearance-preview',
-        eventType: type,
-        value: value,
-        id: null,
-        blockId: type == 'completed' ? null : 1,
-        inlineId: null,
-        parentBlockId: null,
-        nodeType: null,
-        headerLevel: null,
-        xml: null,
-      );
+  core_proxy.MarkdownStreamEvent event(
+    String type, {
+    int? blockId,
+    String? nodeType,
+    String? value,
+  }) => core_proxy.MarkdownStreamEvent(
+    chatId: 'appearance-preview',
+    eventType: type,
+    value: value,
+    id: null,
+    blockId: blockId,
+    inlineId: null,
+    parentBlockId: null,
+    nodeType: nodeType,
+    headerLevel: null,
+    xml: null,
+  );
+  const fenceMarker = '\n\n```';
+  final fenceIndex = content.indexOf(fenceMarker);
+  if (fenceIndex < 0) {
+    return [
+      event('markdownBlockStart', blockId: 1),
+      event('markdownBlockChunk', blockId: 1, value: content),
+      event('completed'),
+    ];
+  }
+  final prose = content.substring(0, fenceIndex);
+  final code = content.substring(fenceIndex + 2);
   return [
-    event('markdownBlockStart'),
-    event('markdownBlockChunk', value: content),
+    event('markdownBlockStart', blockId: 1),
+    event('markdownBlockChunk', blockId: 1, value: prose),
+    event('markdownBlockEnd', blockId: 1),
+    event('markdownBlockStart', blockId: 2, nodeType: 'CodeBlock'),
+    event('markdownBlockChunk', blockId: 2, value: code),
+    event('markdownBlockEnd', blockId: 2),
     event('completed'),
   ];
 }

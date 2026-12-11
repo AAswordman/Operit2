@@ -3,6 +3,8 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter/scheduler.dart';
 
+import 'navigation/AppNavigationModels.dart';
+
 typedef TopBarActionsBuilder = List<Widget> Function(BuildContext context);
 typedef TopBarTitleBuilder = Widget Function(BuildContext context);
 
@@ -113,5 +115,34 @@ class TopBarScope extends InheritedWidget {
   @override
   bool updateShouldNotify(TopBarScope oldWidget) {
     return controller != oldWidget.controller;
+  }
+}
+
+/// Exposes shell navigation controls to screens that render their own wide top bar.
+class TopBarShellScope extends InheritedWidget {
+  const TopBarShellScope({
+    super.key,
+    required this.canGoBack,
+    required this.onGoBack,
+    required this.appBarEntries,
+    required this.onAppBarEntrySelected,
+    required super.child,
+  });
+
+  final bool canGoBack;
+  final VoidCallback onGoBack;
+  final List<NavigationEntrySpec> appBarEntries;
+  final ValueChanged<NavigationEntrySpec> onAppBarEntrySelected;
+
+  static TopBarShellScope? maybeOf(BuildContext context) {
+    return context.dependOnInheritedWidgetOfExactType<TopBarShellScope>();
+  }
+
+  @override
+  bool updateShouldNotify(TopBarShellScope oldWidget) {
+    return canGoBack != oldWidget.canGoBack ||
+        onGoBack != oldWidget.onGoBack ||
+        appBarEntries != oldWidget.appBarEntries ||
+        onAppBarEntrySelected != oldWidget.onAppBarEntrySelected;
   }
 }

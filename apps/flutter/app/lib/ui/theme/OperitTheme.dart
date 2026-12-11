@@ -855,7 +855,9 @@ class OperitThemeController {
   void previewThemeSettings({
     double? backgroundImageOpacity,
     double? sidebarBackgroundImageOpacity,
+    bool? useBackgroundBlur,
     double? backgroundBlurRadius,
+    double? chatContentHorizontalPadding,
     double? fontScale,
   }) {
     // Keep slider previews local until their explicit save operation.
@@ -863,7 +865,9 @@ class OperitThemeController {
       _themePreferenceSnapshot,
       backgroundImageOpacity: backgroundImageOpacity,
       sidebarBackgroundImageOpacity: sidebarBackgroundImageOpacity,
+      useBackgroundBlur: useBackgroundBlur,
       backgroundBlurRadius: backgroundBlurRadius,
+      chatContentHorizontalPadding: chatContentHorizontalPadding,
       fontScale: fontScale,
     );
     _themePreferenceSnapshot = snapshot;
@@ -1180,24 +1184,38 @@ class _OperitThemePreviewState extends State<OperitThemePreview> {
   final _assetDiagnostics = ThemeAssetDiagnostics();
   PreparedThemeVisual? _boundVisual;
   ThemeAssetResolver? _boundRuntime;
+  ThemeAssetResolver? _scopeResolver;
+  bool _preparedOnce = false;
   int _assetRevision = 0;
   Future<void>? _preparation;
   late ThemeAssetResolver _resolver;
 
-  /// Prepares this preview's initial asset bindings.
+  /// Prepares this preview's initial asset bindings after inherited scopes resolve.
   @override
-  void initState() {
-    super.initState();
-    _prepare();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final scopeResolver = widget.assets == null
+        ? ThemeAssetScope.maybeOf(context)?.resolver
+        : null;
+    if (!_preparedOnce || !identical(_scopeResolver, scopeResolver)) {
+      _scopeResolver = scopeResolver;
+      _preparedOnce = true;
+      _prepare();
+    }
   }
 
   /// Updates presentation without rereading unchanged private font assets.
   @override
   void didUpdateWidget(covariant OperitThemePreview oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final nextScopeResolver = widget.assets == null
+        ? ThemeAssetScope.maybeOf(context)?.resolver
+        : null;
     if (!mapEquals(oldWidget.snapshot.toJson(), widget.snapshot.toJson()) ||
         oldWidget.visual != widget.visual ||
-        oldWidget.assets != widget.assets) {
+        oldWidget.assets != widget.assets ||
+        !identical(_scopeResolver, nextScopeResolver)) {
+      _scopeResolver = nextScopeResolver;
       _prepare(
         prepareFonts:
             oldWidget.visual != widget.visual ||
@@ -1212,7 +1230,7 @@ class _OperitThemePreviewState extends State<OperitThemePreview> {
   /// Rebinds appearance while retaining any existing font preparation future.
   void _prepare({bool prepareFonts = true}) {
     final visual = widget.visual;
-    final runtime = widget.assets ?? _assets;
+    final runtime = widget.assets ?? _scopeResolver ?? _assets;
     if (_boundRuntime == null ||
         !identical(_boundVisual, visual) || !identical(_boundRuntime, runtime)) {
       _resolver = visual == null
@@ -1352,7 +1370,9 @@ ThemePreferenceSnapshot _themePreferenceSnapshotWith(
   ThemePreferenceSnapshot snapshot, {
   double? backgroundImageOpacity,
   double? sidebarBackgroundImageOpacity,
+  bool? useBackgroundBlur,
   double? backgroundBlurRadius,
+  double? chatContentHorizontalPadding,
   double? fontScale,
 }) {
   return ThemePreferenceSnapshot(
@@ -1368,7 +1388,7 @@ ThemePreferenceSnapshot _themePreferenceSnapshotWith(
         backgroundImageOpacity ?? snapshot.backgroundImageOpacity,
     videoBackgroundMuted: snapshot.videoBackgroundMuted,
     videoBackgroundLoop: snapshot.videoBackgroundLoop,
-    useBackgroundBlur: snapshot.useBackgroundBlur,
+    useBackgroundBlur: useBackgroundBlur ?? snapshot.useBackgroundBlur,
     backgroundBlurRadius: backgroundBlurRadius ?? snapshot.backgroundBlurRadius,
     transparentSurfaceEnabled: snapshot.transparentSurfaceEnabled,
     surfaceStyles: snapshot.surfaceStyles,
@@ -1442,7 +1462,8 @@ ThemePreferenceSnapshot _themePreferenceSnapshotWith(
     bubbleUserContentPaddingRight: snapshot.bubbleUserContentPaddingRight,
     bubbleAiContentPaddingLeft: snapshot.bubbleAiContentPaddingLeft,
     bubbleAiContentPaddingRight: snapshot.bubbleAiContentPaddingRight,
-    chatContentHorizontalPadding: snapshot.chatContentHorizontalPadding,
+    chatContentHorizontalPadding:
+        chatContentHorizontalPadding ?? snapshot.chatContentHorizontalPadding,
     customUserAvatarUri: snapshot.customUserAvatarUri,
     avatarShape: snapshot.avatarShape,
     avatarCornerRadius: snapshot.avatarCornerRadius,
@@ -1811,6 +1832,15 @@ List<String> operitMessageFontFamilyFallback(
   return _fontFamilyFallback(themePreferenceSnapshot);
 }
 
+/// Resolves the primary font family configured for [themePreferenceSnapshot].
+String operitThemeFontFamily(ThemePreferenceSnapshot themePreferenceSnapshot) =>
+    _fontFamily(themePreferenceSnapshot);
+
+/// Resolves the font family fallback chain configured for [themePreferenceSnapshot].
+List<String> operitThemeFontFamilyFallback(
+  ThemePreferenceSnapshot themePreferenceSnapshot,
+) => _fontFamilyFallback(themePreferenceSnapshot);
+
 String _fontFamily(ThemePreferenceSnapshot themePreferenceSnapshot) {
   return _fontFamilyForSettings(
     fontType: themePreferenceSnapshot.fontType,
@@ -2027,22 +2057,50 @@ ColorScheme operitColorScheme(
     return scheme;
   }
 
-  // Decouple neutral surface tones from seed color to eliminate cyan/teal tint,
-  // providing a clean, professional neutral dark palette and crisp neutral light palette.
+  // Hand-tuned Obsidian Slate × Luminous Cobalt palette for default dark mode.
+  final isDefaultDark =
+      brightness == Brightness.dark && !themePreferenceSnapshot.useCustomColors;
+  if (isDefaultDark) {
+    scheme = scheme.copyWith(
+      primary: const Color(0xFF5C89F4),
+      onPrimary: const Color(0xFFFFFFFF),
+      primaryContainer: const Color(0xFF213252),
+      onPrimaryContainer: const Color(0xFFE6EEFF),
+      secondary: const Color(0xFF8CA5D6),
+      onSecondary: const Color(0xFF0E1729),
+      secondaryContainer: const Color(0xFF243047),
+      onSecondaryContainer: const Color(0xFFE3ECFF),
+      tertiary: const Color(0xFF9B95F9),
+      onTertiary: const Color(0xFF141133),
+      tertiaryContainer: const Color(0xFF2C294D),
+      onTertiaryContainer: const Color(0xFFE8E6FF),
+      error: const Color(0xFFF26D78),
+      onError: const Color(0xFF29080D),
+      errorContainer: const Color(0xFF4A1D24),
+      onErrorContainer: const Color(0xFFFFDADE),
+      inversePrimary: const Color(0xFF2B59C3),
+      surfaceTint: const Color(0xFF5C89F4),
+    );
+  }
+
+  // Decouple neutral surface tones from seed color to eliminate muddy gray tint,
+  // providing a layered Obsidian Slate dark palette and crisp neutral light palette.
   if (brightness == Brightness.dark) {
     return scheme.copyWith(
-      surface: const Color(0xFF161616),
-      surfaceDim: const Color(0xFF121212),
-      surfaceBright: const Color(0xFF262626),
-      surfaceContainerLowest: const Color(0xFF0D0E10),
-      surfaceContainerLow: const Color(0xFF131314),
-      surfaceContainer: const Color(0xFF18181A),
-      surfaceContainerHigh: const Color(0xFF202023),
-      surfaceContainerHighest: const Color(0xFF26272B),
-      outline: const Color(0xFF4C4D53),
-      outlineVariant: const Color(0xFF262628),
-      onSurface: const Color(0xFFECECEC),
-      onSurfaceVariant: const Color(0xFFA0A1A7),
+      surface: const Color(0xFF13161D),
+      surfaceDim: const Color(0xFF0D0F14),
+      surfaceBright: const Color(0xFF2E3544),
+      surfaceContainerLowest: const Color(0xFF0A0C10),
+      surfaceContainerLow: const Color(0xFF0E1117),
+      surfaceContainer: const Color(0xFF181C24),
+      surfaceContainerHigh: const Color(0xFF1E232D),
+      surfaceContainerHighest: const Color(0xFF252B37),
+      outline: const Color(0xFF565E70),
+      outlineVariant: const Color(0xFF2A303D),
+      onSurface: const Color(0xFFF1F3F8),
+      onSurfaceVariant: const Color(0xFF98A0B0),
+      inverseSurface: const Color(0xFFE5E8F0),
+      onInverseSurface: const Color(0xFF161922),
     );
   } else {
     return scheme.copyWith(
@@ -2066,6 +2124,7 @@ ColorScheme operitColorScheme(
 bool _isGrayscaleThemeColor(Color color) =>
     color.r == color.g && color.g == color.b;
 
-/// Prefers white accent content and reserves black for very light backgrounds.
+/// Prefers white accent content and reserves black for bright backgrounds
+/// where white text falls below legible contrast.
 Color _themeAccentForeground(Color background) =>
-    background.computeLuminance() >= 0.6 ? Colors.black : Colors.white;
+    background.computeLuminance() >= 0.55 ? Colors.black : Colors.white;

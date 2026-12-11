@@ -235,6 +235,20 @@ void main() {
     );
     await _finish(tester);
   });
+
+  testWidgets('Windows frame does not overflow when shorter than caption inset', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    tester.view.physicalSize = const Size(800, 27.2);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(_app());
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await _finish(tester);
+  });
 }
 
 final _lightScheme = ColorScheme.fromSeed(seedColor: Colors.blue);

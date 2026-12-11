@@ -278,98 +278,117 @@ class _AppContentState extends State<AppContent> {
     return AnimatedBuilder(
       animation: mainLayoutController,
       builder: (context, _) {
-        final frame = Column(
-          key: _frameKey,
-          children: <Widget>[
-            AnimatedBuilder(
-              animation: widget.topBarController,
-              builder: (context, _) {
-                final titleContent = widget.topBarController.titleContent;
-                final actions = widget.topBarController.actions;
-                final navigationIcon = widget.canGoBack
-                    ? Icons.arrow_back
-                    : widget.useTabletLayout
-                    ? null
-                    : Icons.segment;
-                final shouldFlipNavigationIcon =
-                    !widget.canGoBack && !widget.useTabletLayout;
-                return ThemeTopBarChrome(
-                  title:
-                      titleContent?.content(context) ??
-                      TopBarTitleText(
-                        primaryText: widget.currentRouteTitle,
-                        contentColor: appBarContentColor,
-                      ),
-                  navigationIcon: navigationIcon,
-                  navigationTooltip: widget.canGoBack ? 'Back' : 'Navigation',
-                  onNavigationPressed: widget.canGoBack
-                      ? widget.onGoBack
-                      : widget.onNavigationButtonPressed,
-                  contentColor:
-                      themeSnapshot.surfaceStyleFor(
-                                ThemeSurfaceRegion.topBar,
-                              ) ==
-                              ThemeSurfaceStyle.normal &&
-                          backgroundVisible
-                      ? Colors.transparent
-                      : theme.colorScheme.surface,
-                  surfaceStyle: themeSnapshot.surfaceStyleFor(
-                    ThemeSurfaceRegion.topBar,
-                  ),
-                  contentForeground: appBarContentColor,
-                  topPadding: topPadding,
-                  flipNavigationIcon: shouldFlipNavigationIcon,
-                  actions: <Widget>[
-                    if (actions != null) ...actions(context),
-                    for (final entry in widget.appBarEntries)
-                      IconButton(
-                        tooltip: entry.title,
-                        onPressed: () => widget.onAppBarEntrySelected(entry),
-                        icon: Icon(entry.icon, color: appBarContentColor),
-                      ),
-                  ],
-                );
-              },
-            ),
-            Expanded(
-              child: ColoredBox(
-                color: contentColor,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: <Widget>[
-                    for (final screenKey in renderKeys)
-                      _AnimatedScreenSlot(
-                        key: ValueKey<String>(screenKey),
-                        screenKey: screenKey,
-                        isActiveInStack:
-                            screenKey == currentScreenKey ||
-                            screenKey == effectivePreviousKey,
-                        isCurrentScreen: screenKey == currentScreenKey,
-                        snapshotDuringExit:
-                            screenKey == effectivePreviousKey &&
-                            screenKey != currentScreenKey,
-                        snapshotDuringDrawerMotion:
-                            screenKey == _drawerSnapshotScreenKey &&
-                            screenKey == currentScreenKey,
-                        isNavigatingBack: widget.isNavigatingBack,
-                        enableNavigationAnimation:
-                            widget.enableNavigationAnimation,
-                        allowCrossfade: _transitionAllowsCrossfade,
-                        preserveBackdrop: transparentSurface,
-                        duration: _activeTransitionDuration,
-                        pageOffset: widget.useTabletLayout
-                            ? _tabletPageTransitionOffset
-                            : _phonePageTransitionOffset,
-                        child: MainScreenActivityScope(
-                          isCurrentScreen: screenKey == currentScreenKey,
-                          child: _screenCache[screenKey]!,
+        final frame = LayoutBuilder(
+          builder: (context, constraints) {
+            final hideOuterTopBar = widget.currentScreen.ownsTopBar(
+              constraints.maxWidth,
+            );
+            return Column(
+              key: _frameKey,
+              children: <Widget>[
+                if (!hideOuterTopBar)
+                  AnimatedBuilder(
+                    key: const ValueKey<String>('app-content-top-bar'),
+                    animation: widget.topBarController,
+                    builder: (context, _) {
+                      final titleContent = widget.topBarController.titleContent;
+                      final actions = widget.topBarController.actions;
+                      final navigationIcon = widget.canGoBack
+                          ? Icons.arrow_back
+                          : widget.useTabletLayout
+                          ? null
+                          : Icons.segment;
+                      final shouldFlipNavigationIcon =
+                          !widget.canGoBack && !widget.useTabletLayout;
+                      return ThemeTopBarChrome(
+                        title:
+                            titleContent?.content(context) ??
+                            TopBarTitleText(
+                              primaryText: widget.currentRouteTitle,
+                              contentColor: appBarContentColor,
+                            ),
+                        navigationIcon: navigationIcon,
+                        navigationTooltip: widget.canGoBack
+                            ? 'Back'
+                            : 'Navigation',
+                        onNavigationPressed: widget.canGoBack
+                            ? widget.onGoBack
+                            : widget.onNavigationButtonPressed,
+                        contentColor:
+                            themeSnapshot.surfaceStyleFor(
+                                      ThemeSurfaceRegion.topBar,
+                                    ) ==
+                                    ThemeSurfaceStyle.normal &&
+                                backgroundVisible
+                            ? Colors.transparent
+                            : theme.colorScheme.surface,
+                        surfaceStyle: themeSnapshot.surfaceStyleFor(
+                          ThemeSurfaceRegion.topBar,
                         ),
+                        contentForeground: appBarContentColor,
+                        topPadding: topPadding,
+                        flipNavigationIcon: shouldFlipNavigationIcon,
+                        actions: <Widget>[
+                          if (actions != null) ...actions(context),
+                          for (final entry in widget.appBarEntries)
+                            IconButton(
+                              tooltip: entry.title,
+                              onPressed: () =>
+                                  widget.onAppBarEntrySelected(entry),
+                              icon: Icon(entry.icon, color: appBarContentColor),
+                            ),
+                        ],
+                      );
+                    },
+                  ),
+                Expanded(
+                  key: const ValueKey<String>('app-content-body'),
+                  child: ColoredBox(
+                    color: contentColor,
+                    child: TopBarShellScope(
+                      canGoBack: widget.canGoBack,
+                      onGoBack: widget.onGoBack,
+                      appBarEntries: widget.appBarEntries,
+                      onAppBarEntrySelected: widget.onAppBarEntrySelected,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: <Widget>[
+                          for (final screenKey in renderKeys)
+                            _AnimatedScreenSlot(
+                              key: ValueKey<String>(screenKey),
+                              screenKey: screenKey,
+                              isActiveInStack:
+                                  screenKey == currentScreenKey ||
+                                  screenKey == effectivePreviousKey,
+                              isCurrentScreen: screenKey == currentScreenKey,
+                              snapshotDuringExit:
+                                  screenKey == effectivePreviousKey &&
+                                  screenKey != currentScreenKey,
+                              snapshotDuringDrawerMotion:
+                                  screenKey == _drawerSnapshotScreenKey &&
+                                  screenKey == currentScreenKey,
+                              isNavigatingBack: widget.isNavigatingBack,
+                              enableNavigationAnimation:
+                                  widget.enableNavigationAnimation,
+                              allowCrossfade: _transitionAllowsCrossfade,
+                              preserveBackdrop: transparentSurface,
+                              duration: _activeTransitionDuration,
+                              pageOffset: widget.useTabletLayout
+                                  ? _tabletPageTransitionOffset
+                                  : _phonePageTransitionOffset,
+                              child: MainScreenActivityScope(
+                                isCurrentScreen: screenKey == currentScreenKey,
+                                child: _screenCache[screenKey]!,
+                              ),
+                            ),
+                        ],
                       ),
-                  ],
+                    ),
+                  ),
                 ),
-              ),
-            ),
-          ],
+              ],
+            );
+          },
         );
         // Scaffold avoids the keyboard, but not system navigation controls.
         // Pages that own the bottom inset can extend their surfaces beneath

@@ -283,7 +283,10 @@ class _UserBubbleWithAttachmentsState
         if (widget.parseResult.replyInfo != null)
           Padding(
             padding: const EdgeInsets.only(bottom: 4),
-            child: _ReplyInfoView(replyInfo: widget.parseResult.replyInfo!),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: widget.maxBubbleWidth),
+              child: _ReplyInfoView(replyInfo: widget.parseResult.replyInfo!),
+            ),
           ),
         if (widget.parseResult.attachments.any(
           (attachment) => !attachment.isInlineContext,

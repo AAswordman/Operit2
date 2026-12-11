@@ -76,14 +76,14 @@ void main() {
         if (editing) {
           await tester.tap(find.widgetWithText(FilledButton, l10n.save));
           await tester.pumpAndSettle();
-          await tester.tap(find.byTooltip(l10n.edit));
+          await tester.tap(find.text('DeepSeek'));
           await tester.pumpAndSettle();
         }
         final sectionState = tester.state(find.byType(SttProviderSection));
         visible.value = false;
         await tester.pumpAndSettle();
         expect(sectionState.mounted, isFalse);
-        expect(find.byType(AlertDialog), findsOneWidget);
+        expect(find.byType(Dialog), findsOneWidget);
 
         final callsBeforeSave = bridge.methods.length;
         await tester.tap(find.widgetWithText(FilledButton, l10n.save));

@@ -15,6 +15,7 @@ import '../../features/packages/screens/PackageManagerScreen.dart';
 import '../../features/packages/screens/OfficialExtensionsScreen.dart';
 import '../../features/packages/screens/StoreBrowseScreen.dart';
 import '../../features/packages/screens/ToolPkgUiLauncherScreen.dart';
+import '../../features/settings/components/SettingsLayoutMetrics.dart';
 import '../../features/settings/models/SettingsModels.dart';
 import '../../features/settings/screens/SettingsScreen.dart';
 import '../navigation/AppNavigationModels.dart';
@@ -40,6 +41,9 @@ abstract class OperitScreen {
 
   /// Lets a page extend its surfaces while keeping its own controls inset.
   final bool handlesBottomSafeArea;
+
+  /// Whether this screen renders its own split top bar at [availableWidth].
+  bool ownsTopBar(double availableWidth) => false;
 
   Map<String, Object?> routeArgs() {
     return const <String, Object?>{};
@@ -243,6 +247,9 @@ class SettingsScreenRoute extends OperitScreen {
     : super(routeTypeName: 'Settings', title: '设置', keepAlive: true);
 
   final SettingsCategory? category;
+
+  @override
+  bool ownsTopBar(double availableWidth) => settingsUseWideLayout(availableWidth);
 
   @override
   Map<String, Object?> routeArgs() {

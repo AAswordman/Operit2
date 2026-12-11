@@ -4,7 +4,6 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
-import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../../l10n/generated/app_localizations.dart';
 
@@ -12,6 +11,7 @@ import '../../../../../util/ChatMarkupRegex.dart';
 import '../../../../common/interactions/ChainedScrollController.dart';
 import '../../../../common/interactions/MessagePressShield.dart';
 import '../../../../common/markdown/MarkdownNodeGrouper.dart';
+import 'ChatActivityRowStyle.dart';
 
 const Duration _groupFadeDuration = Duration(milliseconds: 800);
 const Duration _contentFadeDuration = Duration(milliseconds: 200);
@@ -441,9 +441,30 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
                   },
                   borderRadius: BorderRadius.circular(6),
                   child: Padding(
-                    padding: EdgeInsets.zero,
+                    padding: ChatActivityRowStyle.headerPadding,
                     child: Row(
+                      mainAxisSize: MainAxisSize.min,
                       children: <Widget>[
+                        Flexible(
+                          child: ValueListenableBuilder<int>(
+                            valueListenable: _elapsedSeconds,
+                            builder: (context, _, _) => Text(
+                              buildDynamicTitle(),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.bodySmall
+                                  ?.copyWith(
+                                    color: isExecutionActive
+                                        ? Theme.of(context).colorScheme.primary
+                                        : widget.textColor.withValues(
+                                            alpha: 0.7,
+                                          ),
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
                         AnimatedRotation(
                           turns: _expanded ? 0.25 : 0,
                           duration: widget.forceExpandGroups
@@ -451,22 +472,10 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
                               : _arrowRotationDuration,
                           child: Icon(
                             Icons.keyboard_arrow_right,
-                            size: 20,
-                            color: widget.textColor.withValues(alpha: 0.7),
-                          ),
-                        ),
-                        const SizedBox(width: 4),
-                        ValueListenableBuilder<int>(
-                          valueListenable: _elapsedSeconds,
-                          builder: (context, _, _) => Text(
-                            buildDynamicTitle(),
-                            style: Theme.of(context).textTheme.bodySmall
-                                ?.copyWith(
-                                  color: isExecutionActive
-                                      ? Theme.of(context).colorScheme.primary
-                                      : widget.textColor.withValues(alpha: 0.7),
-                                  fontWeight: OperitFontWeight.medium,
-                                ),
+                            size: 18,
+                            color: isExecutionActive
+                                ? Theme.of(context).colorScheme.primary
+                                : widget.textColor.withValues(alpha: 0.7),
                           ),
                         ),
                       ],
@@ -488,43 +497,30 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
                   shouldRenderNode: _renderToolGroupXmlNode,
                 );
                 return Padding(
-                  padding: const EdgeInsets.only(top: 2, bottom: 4, left: 10),
-                  child: Container(
-                    decoration: BoxDecoration(
-                      border: Border(
-                        left: BorderSide(
-                          color: Theme.of(
-                            context,
-                          ).colorScheme.outlineVariant.withValues(alpha: 0.55),
-                          width: 1.5,
-                        ),
-                      ),
+                  padding: const EdgeInsets.only(top: 2, bottom: 4),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(
+                      maxHeight: _maxBodyHeight,
                     ),
-                    padding: const EdgeInsets.only(left: 12),
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(
-                        maxHeight: _maxBodyHeight,
-                      ),
-                      child: NotificationListener<Notification>(
-                        onNotification: _handleBodyScrollNotification,
-                        child: Listener(
-                          onPointerDown: _handleBodyPointerStart,
-                          onPointerUp: _handleBodyPointerEnd,
-                          onPointerCancel: _handleBodyPointerEnd,
-                          onPointerPanZoomStart: _handleBodyPointerStart,
-                          onPointerPanZoomEnd: _handleBodyPointerEnd,
-                          child: Scrollbar(
+                    child: NotificationListener<Notification>(
+                      onNotification: _handleBodyScrollNotification,
+                      child: Listener(
+                        onPointerDown: _handleBodyPointerStart,
+                        onPointerUp: _handleBodyPointerEnd,
+                        onPointerCancel: _handleBodyPointerEnd,
+                        onPointerPanZoomStart: _handleBodyPointerStart,
+                        onPointerPanZoomEnd: _handleBodyPointerEnd,
+                        child: Scrollbar(
+                          controller: _bodyScrollController,
+                          child: ListView(
                             controller: _bodyScrollController,
-                            child: ListView(
-                              controller: _bodyScrollController,
-                              primary: false,
-                              shrinkWrap: true,
-                              padding: const EdgeInsets.only(right: 14),
-                              children: <Widget>[
-                                for (final child in bodyChildren)
-                                  _KeepAliveGroupItem(child: child),
-                              ],
-                            ),
+                            primary: false,
+                            shrinkWrap: true,
+                            padding: const EdgeInsets.only(right: 14),
+                            children: <Widget>[
+                              for (final child in bodyChildren)
+                                _KeepAliveGroupItem(child: child),
+                            ],
                           ),
                         ),
                       ),
