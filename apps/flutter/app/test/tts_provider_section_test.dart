@@ -13,6 +13,7 @@ import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart' as core;
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/common/components/M3LoadingIndicator.dart';
+import 'package:operit2/ui/features/settings/components/SettingsSatinControls.dart';
 import 'package:operit2/ui/features/settings/tts/TtsSettingsPanel.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 
@@ -65,7 +66,9 @@ void main() {
       await tester.tap(find.text('TTS 供应商'));
       await tester.pumpAndSettle();
 
-      final sectionState = tester.state(find.byType(ExpansionTile));
+      final sectionState = tester.state(
+        find.byType(SatinCollapsibleSectionCard),
+      );
       final sectionSize = tester.getSize(find.byType(TtsProviderSection));
       expect(find.text('系统 TTS'), findsOneWidget);
       expect(find.text('系统默认音色'), findsOneWidget);
@@ -88,7 +91,10 @@ void main() {
       bridge.completeSelection();
       await tester.pumpAndSettle();
       expect(find.text('全局当前'), findsWidgets);
-      expect(tester.state(find.byType(ExpansionTile)), same(sectionState));
+      expect(
+        tester.state(find.byType(SatinCollapsibleSectionCard)),
+        same(sectionState),
+      );
       expect(tester.getSize(find.byType(TtsProviderSection)), sectionSize);
       expect(tester.takeException(), isNull);
     });
