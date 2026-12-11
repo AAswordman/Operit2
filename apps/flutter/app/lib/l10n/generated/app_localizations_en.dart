@@ -9025,17 +9025,14 @@ class AppLocalizationsEn extends AppLocalizations {
   String get speechVoiceInputPauseTitle => 'Voice input pause allowance';
 
   @override
-  String get speechVoiceInputPauseDescription => 'Recording ends after a pause longer than this; the leftmost notch keeps stopping manual.';
-
-  @override
-  String get speechVoiceInputSilenceTime => 'Pause allowance';
+  String get speechVoiceInputPauseDescription =>
+      'Recording ends after a pause longer than this; the leftmost notch keeps stopping manual.';
 
   @override
   String get speechVoiceInputManual => 'Manual';
 
   @override
-  String speechVoiceInputSeconds(int seconds) => '$seconds s';
-
-  @override
-  String speechVoiceInputSaveFailed(String error) => 'Could not save voice input settings: $error';
+  String speechVoiceInputSeconds(int seconds) {
+    return '$seconds s';
+  }
 }

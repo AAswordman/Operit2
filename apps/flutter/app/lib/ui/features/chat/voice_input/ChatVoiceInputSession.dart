@@ -8,7 +8,6 @@ import 'package:flutter/widgets.dart';
 import '../../../../core/host/LocalSpeechRecorder.dart';
 import '../../../../core/host/RuntimeWindowRecording.dart';
 import '../../../../core/logging/ClientLogger.dart';
-import '../../../../data/preferences/VoiceInputPreferences.dart';
 import 'ChatVoiceWave.dart';
 
 /// Lifecycle of one voice input session in the chat composer.
@@ -150,7 +149,7 @@ class ChatVoiceInputSession extends ChangeNotifier {
     required ChatVoiceInputCore core,
     required Future<String?> Function() selectedConfigId,
     required void Function(String text) commit,
-    Future<VoiceInputSettings> Function()? loadSettings,
+    Future<int> Function()? loadSettings,
   }) : _core = core,
        _selectedConfigId = selectedConfigId,
        _loadSettings = loadSettings,
@@ -182,7 +181,7 @@ class ChatVoiceInputSession extends ChangeNotifier {
 
   final ChatVoiceInputCore _core;
   final Future<String?> Function() _selectedConfigId;
-  final Future<VoiceInputSettings> Function()? _loadSettings;
+  final Future<int> Function()? _loadSettings;
   final void Function(String text) _commit;
   final Stopwatch _elapsed = Stopwatch();
   final BytesBuilder _pendingPcm = BytesBuilder();
@@ -238,7 +237,7 @@ class ChatVoiceInputSession extends ChangeNotifier {
     _setPhase(ChatVoiceInputPhase.listening);
     try {
       // Read one committed snapshot per capture; edits apply to the next one.
-      final settings = await _loadSettings?.call() ?? const VoiceInputSettings();
+      final silenceSeconds = await _loadSettings?.call() ?? 0;
       if (generation != _generation) return;
       final configId = await _selectedConfigId();
       if (generation != _generation) return;
@@ -265,7 +264,7 @@ class ChatVoiceInputSession extends ChangeNotifier {
           );
       final capture = RuntimeWindowRecording(
         _maxCaptureMs,
-        settings.silenceMilliseconds,
+        silenceSeconds == 0 ? null : silenceSeconds * 1000,
         onChunk: _queuePcm,
       );
       _capture = capture;

@@ -9222,20 +9222,18 @@ class AppLocalizationsFr extends AppLocalizations {
       'Problèmes et contenus ignorés (veuillez consulter les détails)';
 
   @override
-  String get speechVoiceInputPauseTitle => 'Tolérance de pause de la saisie vocale';
+  String get speechVoiceInputPauseTitle =>
+      'Tolérance de pause de la saisie vocale';
 
   @override
-  String get speechVoiceInputPauseDescription => 'L’enregistrement s’arrête après une pause plus longue que ce délai ; le cran le plus à gauche garde l’arrêt manuel.';
-
-  @override
-  String get speechVoiceInputSilenceTime => 'Tolérance de pause';
+  String get speechVoiceInputPauseDescription =>
+      'L’enregistrement s’arrête après une pause plus longue que ce délai ; le cran le plus à gauche garde l’arrêt manuel.';
 
   @override
   String get speechVoiceInputManual => 'Manuel';
 
   @override
-  String speechVoiceInputSeconds(int seconds) => '$seconds s';
-
-  @override
-  String speechVoiceInputSaveFailed(String error) => 'Impossible d’enregistrer les réglages de saisie vocale : $error';
+  String speechVoiceInputSeconds(int seconds) {
+    return '$seconds s';
+  }
 }

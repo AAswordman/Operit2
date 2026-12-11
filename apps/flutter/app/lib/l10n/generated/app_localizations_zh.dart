@@ -8581,14 +8581,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get speechVoiceInputPauseDescription => '停顿超过设定时长后自动结束录音；最左档为手动停止。';
 
   @override
-  String get speechVoiceInputSilenceTime => '留白时间';
-
-  @override
   String get speechVoiceInputManual => '手动';
 
   @override
-  String speechVoiceInputSeconds(int seconds) => '$seconds 秒';
-
-  @override
-  String speechVoiceInputSaveFailed(String error) => '语音输入设置保存失败：$error';
+  String speechVoiceInputSeconds(int seconds) {
+    return '$seconds 秒';
+  }
 }

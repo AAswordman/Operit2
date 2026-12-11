@@ -4600,21 +4600,12 @@
   "snapshotImportIssues": "Issues and skipped content (please review the details)",
   "speechVoiceInputPauseTitle": "Voice input pause allowance",
   "speechVoiceInputPauseDescription": "Recording ends after a pause longer than this; the leftmost notch keeps stopping manual.",
-  "speechVoiceInputSilenceTime": "Pause allowance",
   "speechVoiceInputManual": "Manual",
   "speechVoiceInputSeconds": "{seconds} s",
-  "speechVoiceInputSaveFailed": "Could not save voice input settings: {error}",
   "@speechVoiceInputSeconds": {
     "placeholders": {
       "seconds": {
         "type": "int"
-      }
-    }
-  },
-  "@speechVoiceInputSaveFailed": {
-    "placeholders": {
-      "error": {
-        "type": "String"
       }
     }
   }

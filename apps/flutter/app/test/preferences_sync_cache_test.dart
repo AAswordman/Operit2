@@ -1,19 +1,18 @@
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
-import 'package:operit2/core/link/CoreLinkCodec.dart';
-import 'package:operit2/core/link/CoreLinkProtocol.dart';
 import 'package:operit2/core/logging/ClientLogger.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
+import 'package:operit2/data/preferences/VoiceInputPreferences.dart';
 import 'package:operit2/ui/common/layout/ApplicationZoomPreferences.dart';
 import 'package:operit2/ui/main/layout/SidebarDockController.dart';
 import 'package:operit2/ui/main/layout/SidebarDockPreferences.dart';
 import 'package:operit2/ui/main/navigation/AppNavigationModels.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
+
+import 'support/preferences_bridge.dart';
 
 const _userFile = 'user_preferences.preferences.json';
 const _languageFile = 'app_language.preferences.json';
@@ -26,9 +25,42 @@ void main() {
   setUp(ClientLogger.initialize);
 
   test(
+    'pause allowance defaults to manual, validates values and observes peers',
+    () async {
+      final bridge = PreferenceBridge()
+        ..valuesByFile[_userFile]!['unrelated'] = true;
+      final preferences = VoiceInputPreferences(
+        clients: GeneratedCoreProxyClients(bridge),
+      );
+      expect(await preferences.load(), 0);
+      final observed = <int>[];
+      final subscription = preferences.watch().listen(observed.add);
+      for (final seconds in [0, 1, 7, 10]) {
+        await preferences.save(seconds);
+        expect(await preferences.load(), seconds);
+      }
+      await Future<void>.delayed(Duration.zero);
+      expect(observed.last, 10);
+      expect(bridge.valuesByFile[_userFile]!['unrelated'], isTrue);
+      await subscription.cancel();
+      expect(bridge.activeWatches, 0);
+      for (final invalid in [-1, 11, '3', 3.5]) {
+        bridge.applyPeerPreferences(_userFile, {
+          'voice_input_silence_seconds': invalid,
+        });
+        await expectLater(preferences.load(), throwsFormatException);
+      }
+      bridge.readError = StateError('offline');
+      await expectLater(preferences.load(), throwsStateError);
+      bridge.writeError = StateError('disk full');
+      await expectLater(preferences.save(5), throwsStateError);
+    },
+  );
+
+  test(
     'app language persists locally and ignores synchronized language choices',
     () async {
-      final bridge = _PreferenceBridge();
+      final bridge = PreferenceBridge();
       final preferences = UserPreferencesManager(
         clients: GeneratedCoreProxyClients(bridge),
       );
@@ -45,10 +77,10 @@ void main() {
         expect(await preferences.loadAppLanguage(), language);
         expect(UserPreferencesManager.appLanguage.value, language);
       }
-      expect(bridge._values[_languageFile]!['app_language'], 'fr');
+      expect(bridge.valuesByFile[_languageFile]!['app_language'], 'fr');
       await preferences.saveAppLanguage(AppLanguage.system);
-      expect(bridge._values[_languageFile]!['app_language'], 'system');
-      expect(bridge._values[_userFile]!['app_language'], 'fr');
+      expect(bridge.valuesByFile[_languageFile]!['app_language'], 'system');
+      expect(bridge.valuesByFile[_userFile]!['app_language'], 'fr');
       expect(await preferences.loadAppLanguage(), AppLanguage.system);
 
       final values = <AppLanguage>[];
@@ -96,7 +128,7 @@ void main() {
   test(
     'window preferences combine shared themes with local language',
     () async {
-      final bridge = _PreferenceBridge();
+      final bridge = PreferenceBridge();
       final preferences = UserPreferencesManager(
         clients: GeneratedCoreProxyClients(bridge),
       );
@@ -135,7 +167,7 @@ void main() {
   test(
     'navigator placement defaults right and persists and observes changes',
     () async {
-      final bridge = _PreferenceBridge();
+      final bridge = PreferenceBridge();
       final preferences = UserPreferencesManager(
         clients: GeneratedCoreProxyClients(bridge),
       );
@@ -146,7 +178,7 @@ void main() {
       expect(bridge.preferenceWrites, 0);
       await preferences.saveChatScrollNavigatorOnLeft(true);
       expect(
-        bridge._values[_userFile]!['chat_scroll_navigator_on_left'],
+        bridge.valuesByFile[_userFile]!['chat_scroll_navigator_on_left'],
         isTrue,
       );
       expect(UserPreferencesManager.chatScrollNavigatorOnLeft.value, isTrue);
@@ -185,7 +217,7 @@ void main() {
   test(
     'Enter preference persists choices and rejects invalid values',
     () async {
-      final bridge = _PreferenceBridge();
+      final bridge = PreferenceBridge();
       final preferences = UserPreferencesManager(
         clients: GeneratedCoreProxyClients(bridge),
       );
@@ -193,7 +225,7 @@ void main() {
       expect(await preferences.loadEnterSendsMessage(), isNull);
       expect(bridge.preferenceWrites, 0);
       await preferences.saveEnterSendsMessage(false);
-      expect(bridge._values[_userFile]!['enter_sends_message'], isFalse);
+      expect(bridge.valuesByFile[_userFile]!['enter_sends_message'], isFalse);
       expect(UserPreferencesManager.enterSendsMessage.value, isFalse);
       UserPreferencesManager.enterSendsMessage.value = null;
       expect(await preferences.loadEnterSendsMessage(), isFalse);
@@ -228,7 +260,7 @@ void main() {
   test(
     'peer preferences refresh the live theme without restarting it',
     () async {
-      final bridge = _PreferenceBridge();
+      final bridge = PreferenceBridge();
       final clients = GeneratedCoreProxyClients(bridge);
       final savedModes = <ThemeMode>[];
       var changes = 0;
@@ -276,7 +308,7 @@ void main() {
   test(
     'an older asynchronous reload cannot overwrite the latest theme',
     () async {
-      final bridge = _PreferenceBridge();
+      final bridge = PreferenceBridge();
       final clients = GeneratedCoreProxyClients(bridge);
       final controller = OperitThemeController(
         preferencesManager: UserPreferencesManager(clients: clients),
@@ -308,7 +340,7 @@ void main() {
   test(
     'disposing during startup does not attach a late preference watch',
     () async {
-      final bridge = _PreferenceBridge();
+      final bridge = PreferenceBridge();
       final clients = GeneratedCoreProxyClients(bridge);
       final releasePreferenceRead = Completer<void>();
       bridge.nextPreferenceRead = releasePreferenceRead.future;
@@ -330,7 +362,7 @@ void main() {
   test(
     'released appearance keys and added input fields remain synchronized',
     () async {
-      final bridge = _PreferenceBridge();
+      final bridge = PreferenceBridge();
       final original = <String, Object?>{
         'theme_mode': 'dark',
         'use_custom_colors': true,
@@ -354,20 +386,23 @@ void main() {
       expect(snapshot.inputBackgroundColor, 0xff223344);
       expect(snapshot.inputSendAsset, 'host:///icons/send.svg');
       expect(snapshot.inputSendAssetSize, 30);
-      expect(bridge._values[_userFile], original);
+      expect(bridge.valuesByFile[_userFile], original);
       expect(bridge.preferenceWrites, 0);
       await preferences.saveAppearanceFields(<String, Object?>{
         'inputSendAssetSize': 32.0,
       });
-      expect(bridge._values[_userFile]!['input_send_asset_size'], 32);
-      expect(bridge._values[_userFile]!['custom_primary_color'], 0xff123456);
+      expect(bridge.valuesByFile[_userFile]!['input_send_asset_size'], 32);
+      expect(
+        bridge.valuesByFile[_userFile]!['custom_primary_color'],
+        0xff123456,
+      );
     },
   );
 
   test(
     'retired template bindings do not block shared independent appearance',
     () async {
-      final bridge = _PreferenceBridge();
+      final bridge = PreferenceBridge();
       final clients = GeneratedCoreProxyClients(bridge);
       final controller = OperitThemeController(
         preferencesManager: UserPreferencesManager(clients: clients),
@@ -390,13 +425,13 @@ void main() {
       await _drainEvents();
       expect(controller.themeLoadError, isNull);
       expect(controller.themeMode, ThemeMode.dark);
-      expect(bridge._values[_userFile]!['active_toolpkg_theme'], selected);
+      expect(bridge.valuesByFile[_userFile]!['active_toolpkg_theme'], selected);
       expect(bridge.preferenceWrites, 0);
     },
   );
 
   test('peer zoom preferences do not change client-local zoom', () async {
-    final bridge = _PreferenceBridge();
+    final bridge = PreferenceBridge();
     final preferences = ApplicationZoomPreferences(
       clients: GeneratedCoreProxyClients(bridge),
     );
@@ -413,7 +448,7 @@ void main() {
   test(
     'ordinary appearance never queries a plugin-owned prompt or card',
     () async {
-      final bridge = _PreferenceBridge();
+      final bridge = PreferenceBridge();
       bridge.applyPeerPreferences(_userFile, <String, Object?>{
         'theme_mode': 'light',
         'character_theme_retired_theme_mode': 'dark',
@@ -447,7 +482,7 @@ void main() {
   test(
     'malformed ordinary theme fails startup without committing a substitute',
     () async {
-      final bridge = _PreferenceBridge();
+      final bridge = PreferenceBridge();
       bridge.applyPeerPreferences(_userFile, <String, Object?>{
         'theme_mode': 'invalid-mode',
       });
@@ -467,7 +502,7 @@ void main() {
       expect(controller.themeLoadError, isA<ArgumentError>());
       expect(changes, greaterThan(0));
       expect(savedModes, isEmpty);
-      expect(bridge._values[_userFile]!['theme_mode'], 'invalid-mode');
+      expect(bridge.valuesByFile[_userFile]!['theme_mode'], 'invalid-mode');
       expect(bridge.preferenceWrites, 0);
     },
   );
@@ -475,7 +510,7 @@ void main() {
   test(
     'ordinary appearance writes and resets preserve independent avatar and retired data',
     () async {
-      final bridge = _PreferenceBridge();
+      final bridge = PreferenceBridge();
       bridge.applyPeerPreferences(_userFile, <String, Object?>{
         'custom_user_avatar_uri': 'host:///avatars/user.png',
         'app_language': 'fr',
@@ -507,7 +542,7 @@ void main() {
       expect(snapshot.themeMode, ThemeMode.system);
       expect(snapshot.fontScale, 1);
       expect(snapshot.customUserAvatarUri, 'host:///avatars/user.png');
-      expect(bridge._values[_userFile], <String, Object?>{
+      expect(bridge.valuesByFile[_userFile], <String, Object?>{
         'custom_user_avatar_uri': 'host:///avatars/user.png',
         'app_language': 'fr',
         'character_theme_retired_theme_mode': 'dark',
@@ -520,7 +555,7 @@ void main() {
   test(
     'long-paste cache receives sync updates without unrelated notifications',
     () async {
-      final bridge = _PreferenceBridge();
+      final bridge = PreferenceBridge();
       final preferences = UserPreferencesManager(
         clients: GeneratedCoreProxyClients(bridge),
       );
@@ -556,7 +591,7 @@ void main() {
   test(
     'sidebar cache applies synced layout and deletion without writing back',
     () async {
-      final bridge = _PreferenceBridge();
+      final bridge = PreferenceBridge();
       final controller = SidebarDockController(
         preferences: SidebarDockPreferences(
           clients: GeneratedCoreProxyClients(bridge),
@@ -613,7 +648,7 @@ void main() {
   test(
     'sidebar directory pins apply synced changes without writing back',
     () async {
-      final bridge = _PreferenceBridge();
+      final bridge = PreferenceBridge();
       final preferences = SidebarDockPreferences(
         clients: GeneratedCoreProxyClients(bridge),
       );
@@ -655,7 +690,7 @@ void main() {
   );
 
   test('initial watch errors retain their original cause', () async {
-    final bridge = _PreferenceBridge()
+    final bridge = PreferenceBridge()
       ..watchError = StateError('peer watch failed');
     final controller = SidebarDockController(
       preferences: SidebarDockPreferences(
@@ -675,139 +710,4 @@ Future<void> _drainEvents() async {
   for (var turn = 0; turn < 8; turn++) {
     await Future<void>.delayed(Duration.zero);
   }
-}
-
-/// Supplies exact Core calls and real encoded watch events for preference consumers.
-class _PreferenceBridge extends OperitRuntimeBridge {
-  final Map<String, Map<String, Object?>> _values =
-      <String, Map<String, Object?>>{
-        _userFile: <String, Object?>{},
-        _languageFile: <String, Object?>{},
-        _zoomFile: <String, Object?>{},
-        _dockFile: <String, Object?>{},
-      };
-  final List<CoreCallRequest> calls = <CoreCallRequest>[];
-  final List<CoreWatchRequest> watchRequests = <CoreWatchRequest>[];
-  final Map<CoreWatchRequest, StreamController<CoreEvent>> _watches = {};
-  int preferenceWrites = 0;
-  String? localZoom;
-  int preferenceRemovals = 0;
-  Future<void>? nextPreferenceRead;
-  Object? watchError;
-
-  /// Reads template selection from the same committed shared preference snapshot.
-  /// Reports the number of active physical watches after cancellation.
-  int get activeWatches => _watches.length;
-
-  /// Publishes a committed peer snapshot without invoking a local preference setter.
-  void applyPeerPreferences(String fileName, Map<String, Object?> values) {
-    _values[fileName] = Map<String, Object?>.of(values);
-    for (final entry in _watches.entries) {
-      if (entry.key.propertyName == 'preferencesFlow' &&
-          (entry.key.args as Map)['fileName'] == fileName) {
-        entry.value.add(_event(entry.key, 'Changed', values));
-      }
-    }
-  }
-
-  /// Implements only the exact reads and writes required by the cache owners.
-  @override
-  Future<Uint8List> callBytes(CoreCallRequest request) async {
-    calls.add(request);
-    final args = request.args as Map;
-    switch (request.methodName) {
-      case 'applicationZoomPath':
-        expect(request.target, 'core/repository.runtimeStorageRepository');
-        return encodeCoreLink({'Ok': 'runtime/client/application_zoom.local'});
-      case 'readText':
-        expect(request.target, 'core/repository.runtimeStorageRepository');
-        expect(args['path'], 'runtime/client/application_zoom.local');
-        return encodeCoreLink({'Ok': localZoom});
-      case 'writeText':
-        expect(request.target, 'core/repository.runtimeStorageRepository');
-        expect(args['path'], 'runtime/client/application_zoom.local');
-        localZoom = args['content'] as String;
-        return encodeCoreLink({'Ok': null});
-      case 'getPreferences':
-        final values = _values[args['fileName']]!;
-        final selected = <String, Object?>{
-          for (final key in (args['keys'] as List).cast<String>())
-            if (values.containsKey(key)) key: values[key],
-        };
-        final wait = nextPreferenceRead;
-        nextPreferenceRead = null;
-        await wait;
-        return encodeCoreLink({'Ok': selected});
-      case 'patchAppearance':
-        preferenceWrites++;
-        for (final key in (args['removeKeys'] as List).cast<String>()) {
-          _values[_userFile]!.remove(key);
-        }
-        _values[_userFile]!.addAll(
-          (args['values'] as Map).cast<String, Object?>(),
-        );
-        return encodeCoreLink({'Ok': null});
-      case 'removePreferences':
-        preferenceRemovals++;
-        for (final key in (args['keys'] as List).cast<String>()) {
-          _values[args['fileName']]!.remove(key);
-        }
-        return encodeCoreLink({'Ok': null});
-      case 'setPreferences':
-        preferenceWrites++;
-        _values[args['fileName']]!.addAll(
-          (args['values'] as Map).cast<String, Object?>(),
-        );
-        return encodeCoreLink({'Ok': null});
-      default:
-        throw StateError(
-          'Unexpected Core call: ${request.target}.${request.methodName}',
-        );
-    }
-  }
-
-  /// Opens an ordinary preference watch with an initial committed snapshot.
-  @override
-  Stream<CoreEvent> watchStream(CoreWatchRequest request) {
-    watchRequests.add(request);
-    if (watchError case final Object error) {
-      return Stream<CoreEvent>.error(error);
-    }
-    final value = switch (request.propertyName) {
-      'preferencesFlow' => Map<String, Object?>.of(
-        _values[(request.args as Map)['fileName']]!,
-      ),
-
-      _ => throw StateError('Unexpected Core watch: ${request.propertyName}'),
-    };
-    late final StreamController<CoreEvent> controller;
-    controller = StreamController<CoreEvent>(
-      onListen: () => controller.add(_event(request, 'Snapshot', value)),
-      onCancel: () => _watches.remove(request),
-    );
-    _watches[request] = controller;
-    return controller.stream;
-  }
-
-  /// Rejects push operations outside the preference cache contract.
-  @override
-  Future<CorePushSink> push(CorePushRequest request) =>
-      throw UnimplementedError();
-
-  /// Rejects snapshot calls outside the preference cache contract.
-  @override
-  Future<CoreEvent> watchSnapshot(CoreWatchRequest request) =>
-      throw UnimplementedError();
-}
-
-/// Encodes a real Link watch payload consumed by generated typed clients.
-CoreEvent _event(CoreWatchRequest request, String kind, Object? value) {
-  return CoreEvent.raw(
-    requestId: request.requestId,
-    target: request.target,
-    propertyName: request.propertyName,
-    kind: kind,
-    valueBytes: encodeCoreLink(value),
-    decodeValue: (bytes) => decodeCoreLink<Object?>(bytes),
-  );
 }

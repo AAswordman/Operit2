@@ -1,101 +1,48 @@
 // ignore_for_file: file_names
-
 import '../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../core/proxy/generated/CoreProxyClients.g.dart';
 
-/// Determines whether trailing silence may finish a chat recording.
-enum VoiceInputStopMode { manual, automatic }
-
-/// One validated snapshot, fixed for the lifetime of a recording.
-class VoiceInputSettings {
-  const VoiceInputSettings({
-    this.stopMode = VoiceInputStopMode.manual,
-    this.silenceSeconds = defaultSilenceSeconds,
-  }) : assert(silenceSeconds >= minimumSilenceSeconds),
-       assert(silenceSeconds <= maximumSilenceSeconds);
-
-  static const int minimumSilenceSeconds = 1;
-  static const int maximumSilenceSeconds = 10;
-  static const int defaultSilenceSeconds = 3;
-
-  final VoiceInputStopMode stopMode;
-  final int silenceSeconds;
-
-  /// A null timeout leaves stopping to the user and the capture safety limit.
-  int? get silenceMilliseconds =>
-      stopMode == VoiceInputStopMode.automatic ? silenceSeconds * 1000 : null;
-}
-
-/// Uses the existing synchronized preference owner, never a second file store.
+/// Stores the pause allowance: zero means manual stop, otherwise 1–10 seconds.
 class VoiceInputPreferences {
+  /// Uses the existing Core preference owner for persistence and observation.
   const VoiceInputPreferences({
     GeneratedCoreProxyClients clients = const GeneratedCoreProxyClients(
       ProxyCoreRuntimeBridge(),
     ),
   }) : _clients = clients;
-
   final GeneratedCoreProxyClients _clients;
-  static const String _fileName = 'user_preferences.preferences.json';
-  static const String _modeKey = 'voice_input_stop_mode';
-  static const String _secondsKey = 'voice_input_silence_seconds';
+  static const _file = 'user_preferences.preferences.json';
+  static const _key = 'voice_input_silence_seconds';
 
-  /// Old installations without either key start in manual mode.
-  Future<VoiceInputSettings> load() async => _decode(
+  /// Reads the setting once before starting a capture.
+  Future<int> load() async => _decode(
     await _clients.preferencesPreferenceStorageManager.getPreferences(
-      fileName: _fileName,
-      keys: const <String>[_modeKey, _secondsKey],
+      fileName: _file,
+      keys: const [_key],
     ),
   );
 
-  /// Includes the initial snapshot and committed changes from other surfaces.
-  Stream<VoiceInputSettings> watch() => _clients
-      .preferencesPreferenceStorageManager
-      .preferencesFlow(fileName: _fileName)
+  /// Observes the initial value and committed changes from other windows.
+  Stream<int> watch() => _clients.preferencesPreferenceStorageManager
+      .preferencesFlow(fileName: _file)
       .map(_decode)
-      .distinct(
-        (previous, next) =>
-            previous.stopMode == next.stopMode &&
-            previous.silenceSeconds == next.silenceSeconds,
-      );
+      .distinct();
 
-  /// Saves both fields atomically as one complete snapshot.
-  Future<void> save(VoiceInputSettings settings) async {
-    _validateSeconds(settings.silenceSeconds);
+  /// Commits one validated pause allowance without a separate stop-mode flag.
+  Future<void> save(int seconds) async {
+    _decode({_key: seconds});
     await _clients.preferencesPreferenceStorageManager.setPreferences(
-      fileName: _fileName,
-      values: <String, Object?>{
-        _modeKey: settings.stopMode.name,
-        _secondsKey: settings.silenceSeconds,
-      },
+      fileName: _file,
+      values: {_key: seconds},
     );
   }
 
-  static VoiceInputSettings _decode(Map<String, Object?> values) {
-    final mode = switch (values[_modeKey]) {
-      null || 'manual' => VoiceInputStopMode.manual,
-      'automatic' => VoiceInputStopMode.automatic,
-      final value => throw FormatException(
-        'Invalid voice input stop mode: $value',
-      ),
-    };
-    final seconds = switch (values[_secondsKey]) {
-      null => VoiceInputSettings.defaultSilenceSeconds,
-      final int value => value,
-      final value => throw FormatException(
-        'Invalid voice input silence time: $value',
-      ),
-    };
-    if (seconds < VoiceInputSettings.minimumSilenceSeconds ||
-        seconds > VoiceInputSettings.maximumSilenceSeconds) {
-      throw FormatException('Voice input silence time is out of range: $seconds');
-    }
-    return VoiceInputSettings(stopMode: mode, silenceSeconds: seconds);
-  }
-
-  static void _validateSeconds(int seconds) {
-    if (seconds < VoiceInputSettings.minimumSilenceSeconds ||
-        seconds > VoiceInputSettings.maximumSilenceSeconds) {
-      throw ArgumentError.value(seconds, 'silenceSeconds', 'must be within 1–10');
-    }
-  }
+  /// Defaults new installations to manual stopping and rejects malformed values.
+  static int _decode(Map<String, Object?> values) => switch (values[_key]) {
+    null => 0,
+    final int seconds when seconds >= 0 && seconds <= 10 => seconds,
+    final value => throw FormatException(
+      'Invalid voice input pause allowance: $value',
+    ),
+  };
 }
