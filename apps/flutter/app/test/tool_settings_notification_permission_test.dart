@@ -10,6 +10,7 @@ import 'package:operit2/core/link/CoreLinkProtocol.dart';
 import 'package:operit2/core/logging/ClientLogger.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
+import 'package:operit2/ui/features/settings/components/SettingsSatinControls.dart';
 import 'package:operit2/ui/features/settings/tools/ToolSettingsPanel.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 
@@ -64,7 +65,11 @@ void main() {
         .setMockMethodCallHandler(channel, null);
   });
 
-  Future<void> pumpSettings(WidgetTester tester) async {
+  /// Mounts the real panel with controllable permission responses.
+  Future<void> pumpSettings(
+    WidgetTester tester, {
+    _SettingsBridge? bridge,
+  }) async {
     await tester.pumpWidget(
       OperitTheme(
         initialThemePreferenceSnapshot:
@@ -74,7 +79,8 @@ void main() {
         hostInteractionHostsEnabled: false,
         child: Scaffold(
           body: ToolSettingsPanel(
-            clients: GeneratedCoreProxyClients(_SettingsBridge(requirementAction),
+            clients: GeneratedCoreProxyClients(
+              bridge ?? _SettingsBridge(requirementAction),
             ),
           ),
         ),
@@ -82,6 +88,118 @@ void main() {
     );
     await tester.pumpAndSettle();
   }
+
+  /// Checks the selected segment independently of its animated decoration.
+  void expectMode(WidgetTester tester, IconData icon) {
+    final selector = tester.widget<SatinSegmentedControl>(
+      find.byWidgetPredicate((widget) => widget is SatinSegmentedControl),
+    );
+    expect(
+      selector.value,
+      selector.items.singleWhere((item) => item.icon == icon).value,
+    );
+  }
+
+  testWidgets('permission selection stays visible while its refresh is pending', (
+    tester,
+  ) async {
+    final bridge = _SettingsBridge(requirementAction);
+    final refresh = Completer<void>();
+    await pumpSettings(tester, bridge: bridge);
+    bridge.beforePermissionRead = () => refresh.future;
+
+    await tester.tap(find.byIcon(Icons.verified_user_outlined));
+    for (var frame = 0; frame < 4; frame++) {
+      await tester.pump(const Duration(milliseconds: 20));
+      expectMode(tester, Icons.verified_user_outlined);
+    }
+    refresh.complete();
+    await tester.pumpAndSettle();
+    expectMode(tester, Icons.verified_user_outlined);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('an earlier save acknowledgement cannot replace the latest choice', (
+    tester,
+  ) async {
+    final bridge = _SettingsBridge(requirementAction);
+    final firstSave = Completer<void>();
+    final lastSave = Completer<void>();
+    final refresh = Completer<void>();
+    await pumpSettings(tester, bridge: bridge);
+    bridge.beforePermissionRead = () => refresh.future;
+    bridge.afterPermissionSave = (mode) =>
+        mode == 'Full' ? firstSave.future : lastSave.future;
+
+    await tester.tap(find.byIcon(Icons.verified_user_outlined));
+    await tester.pump();
+    await tester.tap(find.byIcon(Icons.edit_note_rounded));
+    await tester.pump();
+    firstSave.complete();
+    await tester.pump(const Duration(milliseconds: 20));
+    expectMode(tester, Icons.edit_note_rounded);
+    lastSave.complete();
+    await tester.pump(const Duration(milliseconds: 20));
+    expectMode(tester, Icons.edit_note_rounded);
+    refresh.complete();
+    await tester.pumpAndSettle();
+    expectMode(tester, Icons.edit_note_rounded);
+    expect(bridge.permissionMode, 'WorkspaceWrite');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('stale lifecycle reads are ignored and later external changes refresh', (
+    tester,
+  ) async {
+    final bridge = _SettingsBridge(requirementAction);
+    final oldRead = Completer<void>();
+    final newRead = Completer<void>();
+    var reads = 0;
+    await pumpSettings(tester, bridge: bridge);
+    bridge.beforePermissionRead = () =>
+        ++reads == 1 ? oldRead.future : newRead.future;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(reads, 1);
+
+    await tester.tap(find.byIcon(Icons.verified_user_outlined));
+    await tester.pump();
+    expect(reads, 2);
+    newRead.complete();
+    await tester.pumpAndSettle();
+    oldRead.complete();
+    await tester.pumpAndSettle();
+    expectMode(tester, Icons.verified_user_outlined);
+
+    bridge.beforePermissionRead = null;
+    bridge.permissionMode = 'WorkspaceWrite';
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expectMode(tester, Icons.edit_note_rounded);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('the latest permission choice is saved after leaving the page', (
+    tester,
+  ) async {
+    final bridge = _SettingsBridge(requirementAction);
+    final firstSave = Completer<void>();
+    await pumpSettings(tester, bridge: bridge);
+    bridge.afterPermissionSave = (mode) async {
+      if (mode == 'Full') await firstSave.future;
+    };
+    await tester.tap(find.byIcon(Icons.verified_user_outlined));
+    await tester.pump();
+    await tester.tap(find.byIcon(Icons.edit_note_rounded));
+    await tester.pump();
+    await tester.pumpWidget(const SizedBox.shrink());
+    firstSave.complete();
+    await tester.pumpAndSettle();
+    expect(bridge.permissionMode, 'WorkspaceWrite');
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('notifications use the shared system authorization UI', (
     tester,
@@ -219,12 +337,21 @@ class _SettingsBridge extends OperitRuntimeBridge {
 
   final String requirementAction;
   String permissionMode = 'ReadOnly';
+  Future<void> Function()? beforePermissionRead;
+  Future<void> Function(String)? afterPermissionSave;
 
+  /// Models committed writes separately from delayed transport acknowledgements.
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
     if (request.methodName == 'saveAiPermissionMode') {
       permissionMode = (request.args as Map)['mode'] as String;
+      await afterPermissionSave?.call(permissionMode);
       return encodeCoreLink({'Ok': null});
+    }
+    if (request.methodName == 'getAiPermissionMode') {
+      final value = permissionMode;
+      await beforePermissionRead?.call();
+      return encodeCoreLink({'Ok': value});
     }
     final Object value = switch (request.methodName) {
       'runtimeHostDescriptor' => {
@@ -271,7 +398,6 @@ class _SettingsBridge extends OperitRuntimeBridge {
           },
         ],
       },
-      'getAiPermissionMode' => permissionMode,
       'getMcpStartupTimeoutSeconds' => 30,
       'getToolPkgPreHookTimeoutSeconds' => 30,
       _ => throw StateError('Unexpected Core call: ${request.methodName}'),

@@ -31,7 +31,9 @@ class _ToolSettingsPanelState extends State<ToolSettingsPanel>
     with WidgetsBindingObserver {
   Future<_ToolSettingsData>? _future;
   String? _requestingRequirement;
-  core_proxy.AiPermissionMode? _optimisticMode;
+  core_proxy.AiPermissionMode? _permissionMode;
+  int _permissionRevision = 0;
+  bool _savingPermissionMode = false;
 
   @override
   void initState() {
@@ -53,12 +55,14 @@ class _ToolSettingsPanelState extends State<ToolSettingsPanel>
     }
   }
 
+  /// Refreshes settings without replacing a newer local permission choice.
   Future<_ToolSettingsData> _load() async {
+    final permissionRevision = ++_permissionRevision;
     final host = await widget.clients.servicesRuntimeHostInfoService
         .runtimeHostDescriptor();
-    return _ToolSettingsData(
-      permissionMode: await widget.clients.permissionsToolPermissionSystem
-          .getAiPermissionMode(),
+    final permissionMode = await widget.clients.permissionsToolPermissionSystem
+        .getAiPermissionMode();
+    final data = _ToolSettingsData(
       host: host,
       hostRequirements: await _HostAuthorizationBridge.requirements(host),
       mcpStartupTimeoutSeconds: await widget.clients.preferencesApiPreferences
@@ -68,30 +72,40 @@ class _ToolSettingsPanelState extends State<ToolSettingsPanel>
           .preferencesApiPreferences
           .getToolPkgPreHookTimeoutSeconds(),
     );
+    if (mounted &&
+        permissionRevision == _permissionRevision &&
+        !_savingPermissionMode) {
+      _permissionMode = permissionMode;
+    }
+    return data;
   }
 
+  /// Reloads the page while keeping its currently displayed settings.
   void _reload() {
     setState(() {
       _future = _load();
     });
   }
 
+  /// Saves choices in order while keeping the latest selection visible.
   Future<void> _setPermissionMode(_PermissionMode mode) async {
-    setState(() => _optimisticMode = mode.permissionMode);
+    ++_permissionRevision;
+    setState(() => _permissionMode = mode.permissionMode);
+    if (_savingPermissionMode) return;
+    _savingPermissionMode = true;
     try {
-      await widget.clients.permissionsToolPermissionSystem.saveAiPermissionMode(
-        mode: mode.permissionMode,
-      );
-      if (!mounted) return;
-      setState(() {
-        _optimisticMode = null;
-        _future = _load();
-      });
-    } catch (_) {
-      if (mounted) {
-        setState(() => _optimisticMode = null);
+      while (true) {
+        final selected = _permissionMode!;
+        await widget.clients.permissionsToolPermissionSystem.saveAiPermissionMode(
+          mode: selected,
+        );
+        if (selected == _permissionMode) break;
       }
-      rethrow;
+    } finally {
+      if (mounted) {
+        _savingPermissionMode = false;
+        _reload();
+      }
     }
   }
 
@@ -170,7 +184,7 @@ class _ToolSettingsPanelState extends State<ToolSettingsPanel>
         if (data == null) {
           return const M3LoadingPane();
         }
-        final activePermissionMode = _optimisticMode ?? data.permissionMode;
+        final activePermissionMode = _permissionMode!;
         final activeSummary = _modeFor(activePermissionMode, l10n);
 
         return LayoutBuilder(
@@ -328,14 +342,12 @@ class _ToolSettingsPanelState extends State<ToolSettingsPanel>
 
 class _ToolSettingsData {
   const _ToolSettingsData({
-    required this.permissionMode,
     required this.host,
     required this.hostRequirements,
     required this.mcpStartupTimeoutSeconds,
     required this.toolPkgPreHookTimeoutSeconds,
   });
 
-  final core_proxy.AiPermissionMode permissionMode;
   final core_proxy.RuntimeHostDescriptor host;
   final List<_HostRequirement> hostRequirements;
   final int mcpStartupTimeoutSeconds;
