@@ -9,6 +9,10 @@
     "zh": "让 AI 读取和操作系统界面，操作时自动显示悬浮状态球和边框，并通过 complete_ui_operation 释放宿主屏幕、关闭小窗和提示。",
     "en": "Lets the AI read and operate device interfaces with an activity overlay. complete_ui_operation releases hosted screens, viewing windows and the overlay."
   },
+  "logo": "package_logo",
   "enabled_by_default": false,
-  "subpackages": [{ "id": "Automatic_ui_base", "entry": "dist/tools.js" }]
+  "subpackages": [{ "id": "Automatic_ui_base", "entry": "dist/tools.js" }],
+  "resources": [
+    { "key": "package_logo", "path": "resources/logo.svg", "mime": "image/svg+xml" }
+  ]
 }

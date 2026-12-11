@@ -39,7 +39,7 @@ async function include(relative) {
   }
 }
 for (const name of ['manifest.json', 'package.json', 'pnpm-lock.yaml', 'tsconfig.json', 'README.md', 'THIRD_PARTY_NOTICES.md', 'dist/main.js', 'dist/screen.ui.js', 'dist/tools.js']) entries[name] = await readFile(join(root, name));
-for (const directory of ['src', 'web', 'scripts', 'dist/web']) await include(directory);
+for (const directory of ['src', 'web', 'scripts', 'resources', 'dist/web']) await include(directory);
 for (const [name, directory, files] of [
   ['superdoc', 'superdoc', ['LICENSE']],
   ['pptx-editor', '@office-kit/pptx-editor', ['LICENSE']],

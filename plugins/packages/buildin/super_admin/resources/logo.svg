@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" fill="none">
+  <path d="M60 4C96 4 116 4 116 60C116 116 96 116 60 116C24 116 4 116 4 60C4 4 24 4 60 4Z" fill="#F2ECE1"/>
+  <path d="M20 14V106M60 14V106M100 14V106M14 20H106M14 60H106M14 100H106" stroke="#1A1917" stroke-opacity="0.12" stroke-width="0.9"/>
+  <!-- 4 Platform Quadrants Unified (Cobalt / Ochre / Vermilion / Cream-Frame) -->
+  <path d="M22 22H58V58H22V22Z" fill="#255399"/>
+  <path d="M62 22H98V58H62V22Z" fill="#E3A024"/>
+  <path d="M22 62H58V98H22V62Z" fill="#D64531"/>
+  <path d="M62 62H98V98H62V62Z" fill="#255399" fill-opacity="0.25"/>
+  <!-- Central Charcoal Master Terminal Block Bridging All 4 Platforms -->
+  <path d="M36 36H84V84H36V36Z" fill="#1A1917"/>
+  <!-- Bauhaus >_ Command Core + Crown Dot -->
+  <path d="M46 50L58 60L46 70" stroke="#E3A024" stroke-width="4.5" stroke-linecap="square"/>
+  <path d="M62 70H75V75H62V70Z" fill="#F2ECE1"/>
+  <circle cx="60" cy="24" r="6" fill="#D64531"/>
+</svg>
