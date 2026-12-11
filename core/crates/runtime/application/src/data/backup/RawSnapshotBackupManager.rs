@@ -399,6 +399,7 @@ mod tests {
             "runtime/config/preferences/terminal_profiles.json",
             "runtime/sync/local_device_id",
             "runtime/identities/a/sync/local_device_id",
+            "runtime/data/local_workspaces/project/source.txt",
         ] {
             source.host.writeBytes(path, b"source Host bytes").unwrap();
         }
@@ -427,6 +428,7 @@ mod tests {
             "runtime/config/preferences/terminal_profiles.json",
             "runtime/sync/local_device_id",
             "runtime/identities/local/sync/local_device_id",
+            "runtime/data/local_workspaces/project/uncommitted.txt",
         ];
         for path in private { target.host.writeBytes(path, b"target Host bytes").unwrap(); }
         target.host.writeBytes("runtime/data/stale", b"stale data").unwrap();

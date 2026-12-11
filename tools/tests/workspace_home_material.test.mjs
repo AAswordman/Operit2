@@ -108,8 +108,8 @@ test('workstation headers have a single plus action without counts or footer but
 test('folder card owns the only folder list and trailing mount action', () => {
   const card = source.split('class _WorkspaceFoldersCard ')[1]
     .split('class _WorkspaceHeaderCard ')[0];
-  assert.match(card, /PopupMenuButton<WorkspaceFolderAction>\(\s+onSelected: onAddFolder,/);
-  assert.match(card, /Icon\(Icons\.create_new_folder_outlined/);
+  assert.match(card, /SidebarMoreMenuButton<WorkspaceFolderAction>\(\s+onSelected: onAddFolder,/);
+  assert.match(card, /Icon\(\s+Icons\.add_rounded/);
   assert.match(card, /for \(final folder in workspaceUsage\.mountedFolders\)/);
   assert.match(card, /onTap: \(\) => onOpenFolder\(folder\)/);
   assert.match(card, /workspaceUsage\.mountedFoldersLoading/);

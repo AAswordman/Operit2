@@ -22,6 +22,7 @@ use rusqlite::types::Value;
 pub struct NativeRuntimeStorageHost {
     runtimeRoot: PathBuf,
     workspaceRoot: PathBuf,
+    localWorkspaceRoot: fn(&Path) -> HostResult<PathBuf>,
 }
 
 /// Writes one runtime storage file through a private sibling staging path.
@@ -524,13 +525,21 @@ impl NativeRuntimeStorageHost {
         Self {
             runtimeRoot,
             workspaceRoot,
+            localWorkspaceRoot: |root| Ok(root.join("data/local_workspaces")),
         }
+    }
+
+    /// Installs the platform's private backing-directory policy without changing logical paths.
+    pub fn withLocalWorkspaceRoot(mut self, resolve: fn(&Path) -> HostResult<PathBuf>) -> Self {
+        self.localWorkspaceRoot = resolve;
+        self
     }
 
     fn resolve(&self, path: &str) -> HostResult<PathBuf> {
         let normalized = normalizeStoragePath(path)?;
         let segments = normalized.iter().map(String::as_str).collect::<Vec<_>>();
         match segments.as_slice() {
+            ["runtime", "data", "local_workspaces", rest @ ..] => Ok(joinSegments(&self.localWorkspaceRootDir()?, rest)),
             ["runtime", rest @ ..] => Ok(joinSegments(&self.runtimeRoot, rest)),
             ["workspaces", rest @ ..] => Ok(joinSegments(&self.workspaceRoot, rest)),
             ["secure", rest @ ..] => legacySecurePath(&self.runtimeRoot, rest),
@@ -627,7 +636,8 @@ impl RuntimeStorageWriteHost for NativeRuntimeStorageHost {
 impl RuntimeStorageHost for NativeRuntimeStorageHost {
     /// Keeps native execution payloads and launch paths out of portable application data.
     fn isSnapshotExcludedPath(&self, path: &str) -> bool {
-        Path::new(path).strip_prefix("runtime")
+        Path::new(path).starts_with(operit_host_contract::RuntimeStorageLayout::LOCAL_WORKSPACES_DIR_PATH)
+            || Path::new(path).strip_prefix("runtime")
             .is_ok_and(snapshot_policy::is_host_private_runtime_path)
     }
 
@@ -645,6 +655,11 @@ impl RuntimeStorageHost for NativeRuntimeStorageHost {
 
     fn workspaceRootDir(&self) -> Option<PathBuf> {
         Some(self.workspaceRoot.clone())
+    }
+
+    /// Resolves local projects through the same policy used by VFS and storage reads.
+    fn localWorkspaceRootDir(&self) -> HostResult<PathBuf> {
+        (self.localWorkspaceRoot)(&self.runtimeRoot)
     }
 
     fn readBytes(&self, path: &str) -> HostResult<Vec<u8>> {

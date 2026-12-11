@@ -199,28 +199,36 @@ async fn flutter_workspace_binding_is_idempotent_and_errors_remain_recoverable()
             assert_eq!(workspace.folders[0], original_workspace.folders[0]);
             assert_eq!(workspace.folders[1].path, "/operitapp/workspaces/extra");
             drop(holder);
-            for (name, shared) in [("shared-notes", true), ("local-project", false)] {
-                CoreLinkSharedClient::call(&proxy, CoreCallRequest::new(
-                    name, target, "createAndMountWorkspaceFolder",
-                    toCoreValue(json!({"chatId": inherited_chat_id, "name": name, "shared": shared})).unwrap(),
-                )).await.result.expect("folder creation must succeed through the generated proxy");
-            }
-            assert!(root.join("workspaces/shared-notes/.operit/sync.json").is_file());
-            assert!(root.join("runtime/local_workspaces/local-project").is_dir());
-            assert!(!root.join("workspaces/local-project").exists());
+            CoreLinkSharedClient::call(&proxy, CoreCallRequest::new(
+                "paired-workspace", target, "createAndBindWorkspace",
+                toCoreValue(json!({"chatId": inherited_chat_id, "name": "双目录项目"})).unwrap(),
+            )).await.result.expect("workspace creation must create both storage scopes through the proxy");
+            let shared = root.join("workspaces/双目录项目");
+            let local = root.join("runtime/data/local_workspaces/双目录项目");
+            assert!(shared.join(".operit/sync.json").is_file());
+            assert!(local.is_dir());
+            std::fs::write(local.join("uncommitted.txt"), b"keep local edits").unwrap();
             let holder = proxy.chatRuntimeHolder();
             let mut holder = holder.lock().await;
             let core = holder.coreForTarget(target).unwrap();
-            let workspace = core.chatHistoryDelegate.chatHistoryManager
-                .getWorkspaceForChat(&inherited_chat_id).unwrap().unwrap();
-            assert_eq!(workspace.id, original_workspace.id, "adding internal folders must preserve workspace identity");
-            assert_eq!(workspace.folders.len(), 4);
-            assert!(workspace.folders[3].path.ends_with("://operitapp/data/local_workspaces/local-project"));
-            core.createAndBindWorkspace(inherited_chat_id.clone(), "independent".into(), Some(false)).unwrap();
+            let workspace = core.chatHistoryDelegate.chatHistoryManager.getWorkspaceForChat(&inherited_chat_id).unwrap().unwrap();
+            assert_eq!(workspace.folders.len(), 2);
+            assert!(core.missingInternalWorkspaceFolders(inherited_chat_id.clone()).unwrap().is_empty());
+            assert!(core.createAndBindWorkspace(inherited_chat_id.clone(), "双目录项目".into()).is_err());
+            assert!(core.createAndMountWorkspaceFolder(inherited_chat_id.clone(), false).is_err());
+            let local_folder = workspace.folders[1].clone();
+            core.unmountChatWorkspaceFolder(inherited_chat_id.clone(), local_folder.name, local_folder.path).unwrap();
+            assert_eq!(core.missingInternalWorkspaceFolders(inherited_chat_id.clone()).unwrap(), vec![false]);
+            core.createAndMountWorkspaceFolder(inherited_chat_id.clone(), false).unwrap();
+            assert_eq!(std::fs::read(local.join("uncommitted.txt")).unwrap(), b"keep local edits");
+            let restored = core.chatHistoryDelegate.chatHistoryManager.getWorkspaceForChat(&inherited_chat_id).unwrap().unwrap();
+            assert_eq!(restored.id, workspace.id);
+            assert_eq!(restored.folders, workspace.folders);
             core.moveChatToWorkspace(inherited_chat_id.clone(), original_workspace.id.clone()).unwrap();
-            assert_eq!(core.chatHistoryDelegate.chatHistoryManager
-                .getWorkspaceForChat(&inherited_chat_id).unwrap().unwrap(), workspace,
-                "choosing a registered workspace must bind its ID without changing folders");
+            core.deleteWorkspace(workspace.id).unwrap();
+            assert!(!shared.exists());
+            assert!(!local.exists());
+            assert_eq!(core.chatHistoryDelegate.chatHistoryManager.getWorkspaceForChat(&inherited_chat_id).unwrap().unwrap().id, original_workspace.id);
         })
         .await;
 }

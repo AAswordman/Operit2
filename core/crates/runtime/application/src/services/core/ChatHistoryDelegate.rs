@@ -1890,6 +1890,16 @@ impl ChatHistoryDelegate {
         chatId: String,
         folderPath: String,
     ) -> Result<operit_model::Workspace::Workspace, String> {
+        self.bindChatToNamedFolderPath(chatId, folderPath, None)
+    }
+
+    /// Mounts an internally created folder with a display name independent of its storage ID.
+    pub fn bindChatToNamedFolderPath(
+        &mut self,
+        chatId: String,
+        folderPath: String,
+        name: Option<String>,
+    ) -> Result<operit_model::Workspace::Workspace, String> {
         let selection = folderPath.trim();
         let source = if let Some(json) =
             selection.strip_prefix(operit_vfs::MountRegistry::MOUNT_SOURCE_PREFIX)
@@ -1930,7 +1940,7 @@ impl ChatHistoryDelegate {
                 VfsPath::normalizeWorkspaceBindingPath(&folderPath)?,
             ),
         };
-        let folderName = match mountedName {
+        let folderName = match name.or(mountedName) {
             Some(name) => name,
             None => operit_model::Workspace::Workspace::folderNameFromPath(&path)?,
         };

@@ -2951,7 +2951,7 @@
   "chatFileDownloadMountTitle": "Les projets montés restent sur leur appareil d’origine",
   "chatFileDownloadMountBody": "Les dossiers de projet externes, dépendances et résultats de compilation ne sont pas copiés avec la conversation.",
   "chatFileDownloadEstimateHint": "Estimation basée sur les métadonnées reçues ; la taille réelle peut varier. Vous pouvez consulter la conversation et la rouvrir pour télécharger plus tard.",
-  "workspaceUnboundProjectHint": "Créez directement des documents, images et petits scripts. Pour un projet, créez un espace interne non partagé, ou sélectionnez un espace existant et montez un dossier de projet.",
+  "workspaceUnboundProjectHint": "Créez directement des documents, images et petits scripts. Un nouvel espace comprend un espace partagé et un espace non partagé. Utilisez l’espace non partagé pour le développement.",
   "workspaceMountFolder": "Monter un dossier",
   "workspaceUnmountFolder": "Démonter le dossier",
   "workspaceKeepOneFolder": "Conserver au moins un dossier",

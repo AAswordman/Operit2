@@ -79,6 +79,7 @@ pub fn createAndResetWorkspaceDirectory(
 #[allow(non_snake_case)]
 pub(crate) fn deleteWorkspaceFiles(
     storage: Arc<dyn RuntimeStorageHost>,
+    filesystem: &operit_vfs::VisualFileSystem::VisualFileSystem,
     workspace: &operit_model::Workspace::Workspace,
     others: &[operit_model::Workspace::Workspace],
 ) -> Result<(), String> {
@@ -99,6 +100,12 @@ pub(crate) fn deleteWorkspaceFiles(
     };
     let mut ownedPaths = std::collections::BTreeSet::new();
     for folderPath in workspace.folders.iter().filter_map(&localPath) {
+        if let Some(name) = VfsPath::relativePath(operit_util::RuntimeStorageLayout::VFS_LOCAL_WORKSPACES_ROOT, &folderPath)? {
+            if !name.is_empty() && !name.contains('/') && !otherPaths.iter().any(|other| overlaps(&folderPath, other)) {
+                filesystem.deleteFile(&folderPath, true)?;
+            }
+            continue;
+        }
         let Some(relative) =
             VfsPath::relativePath(VfsPath::workspaceCollectionPath(), &folderPath)?
         else {

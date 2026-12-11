@@ -9885,7 +9885,7 @@ abstract class AppLocalizations {
   /// No description provided for @workspaceUnboundProjectHint.
   ///
   /// In en, this message translates to:
-  /// **'Create documents, images and small scripts right away. For projects, create a non-shared internal workspace, or select an existing workspace and mount a project folder.'**
+  /// **'Create documents, images and small scripts right away. A new workspace includes shared and non-shared workspaces. Use the non-shared workspace for development.'**
   String get workspaceUnboundProjectHint;
 
   /// No description provided for @workspaceMountFolder.

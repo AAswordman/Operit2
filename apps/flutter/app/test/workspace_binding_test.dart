@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
 import 'package:operit2/core/link/CoreLinkCodec.dart';
 import 'package:operit2/core/link/CoreLinkProtocol.dart';
+import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart' as core;
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/features/chat/components/workspace/WorkspaceFileBrowserContent.dart';
@@ -13,6 +14,7 @@ import 'package:operit2/ui/features/chat/components/workspace/WorkspacePathBar.d
 import 'package:operit2/ui/features/chat/viewmodel/ChatViewModel.dart';
 import 'package:operit2/ui/features/chat/viewmodel/WorkspaceFileModels.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
+import 'package:operit2/ui/main/components/DrawerContentDialogs.dart';
 
 /// Builds a localized picker host with an explicit accessibility text scale.
 Widget _app(Widget child, {double textScale = 1}) => OperitTheme(
@@ -37,6 +39,67 @@ Widget _app(Widget child, {double textScale = 1}) => OperitTheme(
 
 /// Verifies workspace binding, selection errors, and responsive picker layout.
 void main() {
+  for (final count in [3, 20]) {
+    testWidgets(
+      'registered workspace picker fits $count choices and selects by ID',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(400, 800));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        String? selected;
+        await tester.pumpWidget(
+          _app(
+            Builder(
+              builder: (context) => TextButton(
+                onPressed: () async {
+                  selected = await showDialog<String>(
+                    context: context,
+                    builder: (_) => WorkspacePickerDialog(
+                      title: '选择现有工作区',
+                      workspaces: [
+                        for (var index = 0; index < count; index++)
+                          core.Workspace(
+                            id: 'registered-$index',
+                            name: '项目 $index',
+                            createdAt: 0,
+                            updatedAt: 0,
+                            folders: [
+                              core.WorkspaceFolder(
+                                name: '项目 $index',
+                                path:
+                                    'owner://operitapp/workspaces/很长的项目目录/$index',
+                              ),
+                            ],
+                          ),
+                      ],
+                    ),
+                  );
+                },
+                child: const Text('选择'),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('选择'));
+        await tester.pumpAndSettle();
+        if (count == 3) {
+          final surface = find
+              .descendant(
+                of: find.byType(AlertDialog),
+                matching: find.byType(Material),
+              )
+              .first;
+          expect(tester.getSize(surface).height, lessThan(360));
+        } else {
+          await tester.scrollUntilVisible(find.text('项目 ${count - 1}'), 160);
+        }
+        await tester.tap(find.text('项目 ${count - 1}'));
+        await tester.pumpAndSettle();
+        expect(selected, 'registered-${count - 1}');
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
   /// Mounts the real picker with controlled storage and selection callbacks.
   Future<void> mountPicker(
     WidgetTester tester, {

@@ -147,12 +147,8 @@ fn createBaseRuntimeHostManager(
     systemOperationHost: Arc<dyn operit_host_api::SystemOperationHost>,
 ) -> HostManager {
     installAndroidLogSink();
-    let runtimeStorageWriteHost =
-        Arc::new(operit_host_native_common::NativeRuntimeStorageHost::new(
-            runtimeRoot.clone(),
-            workspaceRoot.clone(),
-        ));
     let runtimeStorageHost = Arc::new(AndroidRuntimeStorageHost::new(runtimeRoot, workspaceRoot));
+    let runtimeStorageWriteHost = runtimeStorageHost.clone();
     let runtimeSqliteHost = runtimeStorageHost.clone();
     // Android shared storage rejects flock with ENOSYS. Archive payloads and their
     // cross-process leases belong to the owner's private storage, even when user

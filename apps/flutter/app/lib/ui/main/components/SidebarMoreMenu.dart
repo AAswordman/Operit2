@@ -34,6 +34,7 @@ class SidebarMoreMenuButton<T> extends StatelessWidget {
     this.tooltip = '更多操作',
     this.onMenuOpenChanged,
     this.compact = false,
+    this.child,
   });
 
   final List<SidebarMenuAction<T>> actions;
@@ -42,14 +43,14 @@ class SidebarMoreMenuButton<T> extends StatelessWidget {
   final String tooltip;
   final ValueChanged<bool>? onMenuOpenChanged;
   final bool compact;
+  final Widget? child;
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final side = compact ? 20.0 : 24.0;
-    return SizedBox(
-      width: side,
-      height: side,
+    return SizedBox.square(
+      dimension: side,
       child: PopupMenuButton<T>(
         tooltip: tooltip,
         padding: EdgeInsets.zero,
@@ -75,11 +76,9 @@ class SidebarMoreMenuButton<T> extends StatelessWidget {
           onMenuOpenChanged?.call(false);
           onSelected(action);
         },
-        child: ThemeHistoryMoreGlyph(
-          color: color,
-          side: side,
-          compact: compact,
-        ),
+        child:
+            child ??
+            ThemeHistoryMoreGlyph(color: color, side: side, compact: compact),
         itemBuilder: (context) => buildSidebarMenuItems(context, actions),
       ),
     );

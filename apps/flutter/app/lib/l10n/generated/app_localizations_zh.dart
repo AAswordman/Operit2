@@ -5381,7 +5381,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get workspaceUnboundProjectHint =>
-      '可直接生成文档、图片和小脚本。开发项目可创建不共享的内部工作区，或选择已有工作区并挂载项目文件夹。';
+      '可直接生成文档、图片和小脚本。创建工作区后会同时准备共享工作区和非共享工作区；开发项目请使用非共享工作区。';
 
   @override
   String get workspaceMountFolder => '挂载文件夹';

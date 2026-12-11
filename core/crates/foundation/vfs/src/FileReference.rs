@@ -74,6 +74,13 @@ impl VfsPath {
     pub fn workspaceCollectionPath() -> &'static str {
         PathMapper::workspaceCollectionPath()
     }
+    /// Tags internal folder addresses by their declared storage namespace, retaining node ownership.
+    pub fn workspaceFolderSharing(address: &str) -> Option<bool> {
+        let path = Self::splitNodePath(address).map_or(address, |(_, path)| path);
+        [(Self::workspaceCollectionPath(), true), (operit_host_contract::RuntimeStorageLayout::VFS_LOCAL_WORKSPACES_ROOT, false)]
+            .into_iter().find_map(|(root, shared)| Self::relativePath(root, path).ok().flatten()
+                .filter(|relative| !relative.is_empty()).map(|_| shared))
+    }
     /// Creates a virtual workspace address from its validated identifier.
     pub fn workspacePath(id: &str) -> Result<String, String> {
         PathMapper::workspacePath(id)

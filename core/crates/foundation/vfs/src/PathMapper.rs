@@ -73,6 +73,7 @@ pub struct PathMapper {
     workspaceCollectionRoot: PathBuf,
     mountRegistry: MountRegistry,
     hostRoots: HostFileSystemRoots,
+    localWorkspaceRoot: Result<PathBuf, String>,
 }
 
 impl PathMapper {
@@ -97,8 +98,9 @@ impl PathMapper {
         Self::fromRegistry(
             runtimeStoreRoot,
             workspaceCollectionRoot,
-            MountRegistry::withStorage(storage),
+            MountRegistry::withStorage(storage.clone()),
         )
+        .withStorage(storage)
     }
 
     /// Explicitly opts out of persistent mounts for built-in path mapping only.
@@ -114,7 +116,14 @@ impl PathMapper {
         workspaceCollectionRoot: PathBuf,
         mountRegistry: MountRegistry,
     ) -> Self {
-        Self { runtimeStoreRoot, workspaceCollectionRoot, mountRegistry, hostRoots: HostFileSystemRoots::current() }
+        let localWorkspaceRoot = Ok(runtimeStoreRoot.join("data/local_workspaces"));
+        Self { runtimeStoreRoot, workspaceCollectionRoot, mountRegistry, hostRoots: HostFileSystemRoots::current(), localWorkspaceRoot }
+    }
+
+    /// Captures the identity's Host mapping, preserving any error for local-project access.
+    fn withStorage(mut self, storage: Arc<dyn RuntimeStorageHost>) -> Self {
+        self.localWorkspaceRoot = storage.localWorkspaceRootDir().map_err(|error| error.to_string());
+        self
     }
 
     /// Loads mounts from this runtime's owning storage host.
@@ -396,6 +405,7 @@ impl PathMapper {
                     .collect())
             }
             [ROOT_APP | ROOT_OPERITAPP] => Some(vec![directoryEntry(APP_DATA), directoryEntry(APP_WORKSPACES), directoryEntry(APP_OUTPUTS)]),
+            [ROOT_APP | ROOT_OPERITAPP, APP_DATA, "data"] => Some(vec![directoryEntry("local_workspaces")]),
             [ROOT_MNT | ROOT_VIRTUAL] => { let entries = mntMountEntries(self.hostRoots); if entries.is_empty() { None } else { Some(entries) } }
             [ROOT_MNT | ROOT_VIRTUAL, MNT_ANDROID] if self.hostRoots.androidPathExists("/") => {
                 let mut entries = vec![directoryEntry(MNT_ANDROID_ROOT)];
@@ -443,6 +453,13 @@ impl PathMapper {
         match segments.as_slice() {
             [] => Err("VFS root is a virtual directory".to_string()),
             [ROOT_APP | ROOT_OPERITAPP] | [ROOT_MNT | ROOT_VIRTUAL] => Err(format!("{normalizedPath} is a virtual directory")),
+            [root @ (ROOT_APP | ROOT_OPERITAPP), APP_DATA, "data", "local_workspaces", rest @ ..] => {
+                let base = self.localWorkspaceRoot.as_ref().map_err(Clone::clone)?;
+                Ok(ResolvedVfsPath {
+                    vfsPath: joinNormalizedSegments(&[root, APP_DATA, "data", "local_workspaces"], rest),
+                    physicalPath: physicalPathString(joinPhysical(base, rest)),
+                })
+            }
             [root @ (ROOT_APP | ROOT_OPERITAPP), APP_DATA, rest @ ..] => Ok(ResolvedVfsPath {
                 vfsPath: joinNormalizedSegments(&[root, APP_DATA], rest),
                 physicalPath: physicalPathString(joinPhysical(&self.runtimeStoreRoot, rest)),

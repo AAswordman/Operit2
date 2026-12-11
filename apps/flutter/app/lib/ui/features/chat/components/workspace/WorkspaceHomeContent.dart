@@ -11,6 +11,7 @@ import '../../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../../l10n/generated/app_localizations.dart';
 import '../../../../common/ChatAvatarImage.dart';
 import '../../../../common/contributions/EmbeddedContributionDialog.dart';
+import '../../../../main/components/SidebarMoreMenu.dart';
 import 'browser/WorkspaceBrowserViewStore.dart';
 import 'terminal/WorkspaceTerminalSessions.dart';
 import 'WorkspaceOverviewModels.dart';
@@ -919,6 +920,7 @@ class _WorkspaceFoldersCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final l10n = AppLocalizations.of(context)!;
 
     return Card.filled(
       margin: EdgeInsets.zero,
@@ -945,25 +947,40 @@ class _WorkspaceFoldersCard extends StatelessWidget {
                     ),
                   ),
                 ),
-                PopupMenuButton<WorkspaceFolderAction>(
+                SidebarMoreMenuButton<WorkspaceFolderAction>(
                   onSelected: onAddFolder,
-                  tooltip: AppLocalizations.of(context)!.workspaceMountFolder,
-                  position: PopupMenuPosition.under,
-                  icon: const Icon(Icons.create_new_folder_outlined, size: 18),
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(
+                  color: colorScheme.onSurfaceVariant,
+                  tooltip: l10n.workspaceMountFolder,
+                  compact: true,
+                  actions: [
+                    SidebarMenuAction(
                       value: WorkspaceFolderAction.external,
-                      child: Text('挂载外部文件夹'),
+                      icon: Icons.drive_folder_upload_outlined,
+                      label: '挂载外部文件夹',
                     ),
-                    PopupMenuItem(
+                    SidebarMenuAction(
                       value: WorkspaceFolderAction.storage,
-                      child: Text('挂载存储目录'),
+                      icon: Icons.storage_rounded,
+                      label: '挂载存储目录',
                     ),
-                    PopupMenuItem(
+                    SidebarMenuAction(
                       value: WorkspaceFolderAction.internal,
-                      child: Text('新建内部文件夹'),
+                      icon: Icons.create_new_folder_outlined,
+                      label: '创建内部工作区',
+                      enabled:
+                          !(workspaceUsage.mountedFolders.any(
+                                (folder) => folder.shared == true,
+                              ) &&
+                              workspaceUsage.mountedFolders.any(
+                                (folder) => folder.shared == false,
+                              )),
                     ),
                   ],
+                  child: Icon(
+                    Icons.add_rounded,
+                    size: 18,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
                 ),
               ],
             ),
@@ -991,21 +1008,18 @@ class _WorkspaceFoldersCard extends StatelessWidget {
                   onTap: () => onOpenFolder(folder),
                   actions: onUnmountFolder == null
                       ? null
-                      : PopupMenuButton<bool>(
+                      : SidebarMoreMenuButton<bool>(
                           onSelected: (_) => onUnmountFolder!(folder),
-                          itemBuilder: (context) => [
-                            PopupMenuItem<bool>(
+                          color: colorScheme.onSurfaceVariant,
+                          compact: true,
+                          actions: [
+                            SidebarMenuAction<bool>(
                               value: true,
+                              icon: Icons.folder_off_outlined,
                               enabled: workspaceUsage.mountedFolders.length > 1,
-                              child: Text(
-                                workspaceUsage.mountedFolders.length > 1
-                                    ? AppLocalizations.of(
-                                        context,
-                                      )!.workspaceUnmountFolder
-                                    : AppLocalizations.of(
-                                        context,
-                                      )!.workspaceKeepOneFolder,
-                              ),
+                              label: workspaceUsage.mountedFolders.length > 1
+                                  ? l10n.workspaceUnmountFolder
+                                  : l10n.workspaceKeepOneFolder,
                             ),
                           ],
                         ),
@@ -1071,71 +1085,88 @@ class _WorkspaceFolderTile extends StatelessWidget {
   final VoidCallback onTap;
   final Widget? actions;
 
-  /// Shows each folder name and path once with an end-aligned navigation cue.
+  /// Shows each folder name and path with a compact optional action.
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final path = folder.path.trim();
 
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(6),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-          child: Row(
-            children: <Widget>[
-              Icon(
-                Icons.folder_outlined,
-                size: 14,
-                color: colorScheme.onSurfaceVariant,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Text(
-                      folder.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: colorScheme.onSurface,
-                        fontWeight: OperitFontWeight.medium,
-                        fontSize: 12,
-                      ),
-                    ),
-                    if (path.isNotEmpty)
-                      Tooltip(
-                        message: path,
-                        waitDuration: const Duration(milliseconds: 400),
+    return InkWell(
+      borderRadius: BorderRadius.circular(6),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        child: Row(
+          children: <Widget>[
+            Icon(
+              Icons.folder_outlined,
+              size: 14,
+              color: colorScheme.onSurfaceVariant,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Row(
+                    children: [
+                      Expanded(
                         child: Text(
-                          path,
+                          folder.displayName,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: colorScheme.onSurfaceVariant.withValues(
-                              alpha: 0.7,
-                            ),
-                            fontSize: 10.5,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: colorScheme.onSurface,
+                            fontWeight: OperitFontWeight.medium,
+                            fontSize: 12,
                           ),
                         ),
                       ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 4),
-              actions ??
-                  Icon(
-                    Icons.arrow_forward_ios_rounded,
-                    size: 11,
-                    color: colorScheme.onSurfaceVariant.withValues(alpha: 0.5),
+                      if (folder.shared != null)
+                        Padding(
+                          padding: const EdgeInsetsDirectional.only(start: 6),
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: colorScheme.surfaceContainerHighest,
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              child: Text(
+                                folder.shared! ? '共享' : '非共享',
+                                style: theme.textTheme.labelSmall,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
-            ],
-          ),
+                  if (path.isNotEmpty)
+                    Tooltip(
+                      message: path,
+                      waitDuration: const Duration(milliseconds: 400),
+                      child: Text(
+                        path,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: colorScheme.onSurfaceVariant.withValues(
+                            alpha: 0.7,
+                          ),
+                          fontSize: 10.5,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            ?actions,
+          ],
         ),
       ),
     );

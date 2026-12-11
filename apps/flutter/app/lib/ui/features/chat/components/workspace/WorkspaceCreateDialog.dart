@@ -5,15 +5,10 @@ import '../../../../../l10n/generated/app_localizations.dart';
 
 /// Displays the workspace creation form and owns its text controller.
 class WorkspaceCreateDialog extends StatefulWidget {
-  /// Creates the shared form for workspace creation and internal folder mounting.
-  const WorkspaceCreateDialog({
-    super.key,
-    required this.onCreateWorkspace,
-    this.mountFolder = false,
-  });
+  /// Creates a named workspace with both internal storage scopes.
+  const WorkspaceCreateDialog({super.key, required this.onCreateWorkspace});
 
-  final Future<void> Function(String name, bool shared) onCreateWorkspace;
-  final bool mountFolder;
+  final Future<void> Function(String name) onCreateWorkspace;
 
   /// Creates the state that owns the workspace creation form.
   @override
@@ -24,7 +19,6 @@ class WorkspaceCreateDialog extends StatefulWidget {
 class _WorkspaceCreateDialogState extends State<WorkspaceCreateDialog> {
   final TextEditingController _nameController = TextEditingController();
   bool _dialogBusy = false;
-  bool _shared = false;
   String? _dialogError;
 
   /// Submits the workspace name and closes the dialog after creation.
@@ -43,7 +37,7 @@ class _WorkspaceCreateDialogState extends State<WorkspaceCreateDialog> {
       _dialogError = null;
     });
     try {
-      await widget.onCreateWorkspace(name, _shared);
+      await widget.onCreateWorkspace(name);
       if (mounted) {
         Navigator.of(context).pop();
       }
@@ -71,7 +65,7 @@ class _WorkspaceCreateDialogState extends State<WorkspaceCreateDialog> {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
     return AlertDialog(
-      title: Text(widget.mountFolder ? '新建内部文件夹' : l10n.workspaceCreateTitle),
+      title: Text(l10n.workspaceCreateTitle),
       content: SizedBox(
         width: 420,
         child: SingleChildScrollView(
@@ -84,22 +78,13 @@ class _WorkspaceCreateDialogState extends State<WorkspaceCreateDialog> {
                 autofocus: true,
                 enabled: !_dialogBusy,
                 decoration: InputDecoration(
-                  labelText: widget.mountFolder
-                      ? '文件夹名称'
-                      : l10n.workspaceNameLabel,
+                  labelText: l10n.workspaceNameLabel,
                   hintText: l10n.workspaceNameHint,
                 ),
               ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('共享文件'),
-                subtitle: Text(
-                  _shared ? '在同一 Space 的设备之间同步文件' : '文件保存在本设备，可用于 Git、依赖安装和构建',
-                ),
-                value: _shared,
-                onChanged: _dialogBusy
-                    ? null
-                    : (value) => setState(() => _shared = value),
+              const SizedBox(height: 12),
+              const Text(
+                '同时创建与工作区同名的共享工作区和非共享工作区。共享工作区用于同步资料，非共享工作区用于 Git、依赖与构建；Android 上固定存放在应用内部私有存储。',
               ),
               if (_dialogError != null) ...<Widget>[
                 const SizedBox(height: 10),

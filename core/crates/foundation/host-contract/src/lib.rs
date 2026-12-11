@@ -2179,9 +2179,10 @@ pub trait RuntimeStorageHost: Send + Sync {
     fn runtimeRootDir(&self) -> Option<PathBuf>;
     /// Returns the physical root used for workspace storage entries.
     fn workspaceRootDir(&self) -> Option<PathBuf>;
-    /// Locates a node-owned project outside the replicated workspace tree.
-    fn localWorkspacePath(&self, _nodeId: &str, name: &str) -> HostResult<String> {
-        Ok(format!("/operitapp/data/local_workspaces/{name}"))
+    /// Resolves the identity-owned backing directory for local project files.
+    fn localWorkspaceRootDir(&self) -> HostResult<PathBuf> {
+        self.runtimeRootDir().map(|root| root.join("data/local_workspaces"))
+            .ok_or_else(|| HostError::new("Runtime storage root is unavailable"))
     }
     /// Reads bytes from a virtual runtime storage path.
     fn readBytes(&self, path: &str) -> HostResult<Vec<u8>>;
@@ -2235,9 +2236,8 @@ pub trait RuntimeStorageHost: Send + Sync {
 /// Keeping delegation here prevents platform hosts from missing new streaming APIs.
 #[macro_export]
 macro_rules! delegate_runtime_storage {
-    ($host:ty, $field:ident $(, { $($extra:item)* })?) => {
+    ($host:ty, $field:ident) => {
         impl $crate::RuntimeStorageHost for $host {
-            $($($extra)*)?
             /// Delegates portable snapshot ownership to the underlying storage Host.
             fn isSnapshotExcludedPath(&self, path: &str) -> bool {
                 $crate::RuntimeStorageHost::isSnapshotExcludedPath(&self.$field, path)
@@ -2253,6 +2253,10 @@ macro_rules! delegate_runtime_storage {
             }
             fn workspaceRootDir(&self) -> Option<std::path::PathBuf> {
                 $crate::RuntimeStorageHost::workspaceRootDir(&self.$field)
+            }
+            /// Delegates local project placement to the identity-owned storage Host.
+            fn localWorkspaceRootDir(&self) -> $crate::HostResult<std::path::PathBuf> {
+                $crate::RuntimeStorageHost::localWorkspaceRootDir(&self.$field)
             }
             fn readBytes(&self, path: &str) -> $crate::HostResult<Vec<u8>> {
                 $crate::RuntimeStorageHost::readBytes(&self.$field, path)

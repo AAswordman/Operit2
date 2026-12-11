@@ -1968,25 +1968,33 @@ impl ChatServiceCore {
             .expect("WorkspaceUtils.createAndGetDefaultWorkspace must succeed")
     }
 
-    /// Creates a named workspace for a chat and stores the workspace binding.
+    /// Registers one named workspace with a shared area and an identity-local project area.
     #[allow(non_snake_case)]
     pub fn createAndBindWorkspace(
         &mut self,
         chatId: String,
         name: String,
-        shared: Option<bool>,
     ) -> Result<String, String> {
-        let workspacePath = self.createWorkspaceDirectory(&name, shared.unwrap_or(true))?;
-        let folderName = operit_model::Workspace::Workspace::folderNameFromPath(&workspacePath)?;
+        let name = name.trim().to_owned();
+        let manager = &self.chatHistoryDelegate.chatHistoryManager;
+        manager.loadChatHistory(chatId.clone()).map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("Chat does not exist: {chatId}"))?;
+        if manager.listWorkspaces().map_err(|error| error.to_string())?
+            .iter().any(|workspace| workspace.name.eq_ignore_ascii_case(&name)) {
+            return Err(format!("Workspace already exists: {name}"));
+        }
+        for shared in [true, false] { self.requireMissingWorkspaceDirectory(&name, shared)?; }
+        let workspacePath = self.createWorkspaceDirectory(&name, true)?;
+        let localPath = self.createWorkspaceDirectory(&name, false)?;
         let workspace = self
             .chatHistoryDelegate
             .chatHistoryManager
             .createWorkspace(
                 name.clone(),
-                vec![operit_model::Workspace::WorkspaceFolder {
-                    name: folderName,
-                    path: workspacePath.clone(),
-                }],
+                vec![
+                    operit_model::Workspace::WorkspaceFolder { name: name.clone(), path: workspacePath.clone() },
+                    operit_model::Workspace::WorkspaceFolder { name: format!("{name}（非共享）"), path: localPath },
+                ],
             )
             .map_err(|error| error.to_string())?;
         self.chatHistoryDelegate
@@ -1997,27 +2005,78 @@ impl ChatServiceCore {
         Ok(workspacePath)
     }
 
-    /// Creates and mounts an internal folder without replacing the chat's workspace.
+    /// Restores only the missing internal area, always using the registered workspace name.
     pub fn createAndMountWorkspaceFolder(
         &mut self,
         chatId: String,
-        name: String,
         shared: bool,
     ) -> Result<(), String> {
-        let path = self.createWorkspaceDirectory(&name, shared)?;
-        self.bindChatToWorkspace(chatId, path)
+        let workspace = self.chatHistoryDelegate.chatHistoryManager.getWorkspaceForChat(&chatId)
+            .map_err(|error| error.to_string())?.ok_or("No workspace is bound")?;
+        if !self.missingInternalWorkspaceFolders(chatId.clone())?.contains(&shared) {
+            return Err("This workspace already has this internal folder type".into());
+        }
+        let alias = if shared { workspace.name.clone() } else { format!("{}（非共享）", workspace.name) };
+        if workspace.folders.iter().any(|folder| folder.name == alias) {
+            return Err(format!("Workspace folder name is already mounted: {alias}"));
+        }
+        let path = self.workspaceDirectoryPath(&workspace.name, shared)?;
+        let localPath = if shared { path.clone() } else {
+            let node = operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(self.runtimeStorageHost()).initialize()?;
+            VfsPath::nodePath(&node.nodeId, &path)
+        };
+        let existing = self.filesystem.fileExists(&path)?;
+        if existing.exists && !existing.isDirectory {
+            return Err(format!("Internal workspace path is not a directory: {path}"));
+        }
+        if existing.exists {
+            // Reattaching an explicitly requested existing internal area preserves its files.
+            let claimed = self.chatHistoryDelegate.chatHistoryManager.listWorkspaces().map_err(|error| error.to_string())?
+                .iter().any(|other| other.id != workspace.id && other.folders.iter().any(|folder| folder.path == localPath));
+            if claimed { return Err("Internal folder belongs to another workspace".into()); }
+        } else { self.createWorkspaceDirectory(&workspace.name, shared)?; }
+        self.chatHistoryDelegate.bindChatToNamedFolderPath(chatId, localPath, Some(alias)).map(|_| ())
     }
 
-    /// Uses managed replication for shared folders and Host-owned storage for local projects.
-    fn createWorkspaceDirectory(&self, name: &str, shared: bool) -> Result<String, String> {
+    /// Offers only the internal storage scopes absent from the registered workspace.
+    pub fn missingInternalWorkspaceFolders(&self, chatId: String) -> Result<Vec<bool>, String> {
+        let workspace = self.chatHistoryDelegate.chatHistoryManager.getWorkspaceForChat(&chatId)
+            .map_err(|error| error.to_string())?.ok_or("No workspace is bound")?;
+        Ok([true, false].into_iter().filter(|shared| !workspace.folders.iter()
+            .any(|folder| VfsPath::workspaceFolderSharing(&folder.path) == Some(*shared))).collect())
+    }
+
+    /// Derives the single named location in the selected internal storage scope.
+    fn workspaceDirectoryPath(&self, name: &str, shared: bool) -> Result<String, String> {
         let name = name.trim();
         VfsPath::workspacePath(name)?;
+        if !operit_host_api::PortableFilePath::isPortableFileName(name) {
+            return Err(format!("Invalid workspace directory name: {name}"));
+        }
+        Ok(if shared {
+            VfsPath::workspacePath(name)?
+        } else {
+            format!("{}/{name}", operit_util::RuntimeStorageLayout::VFS_LOCAL_WORKSPACES_ROOT)
+        })
+    }
+
+    /// Refuses a duplicate storage name before creating either workspace area.
+    fn requireMissingWorkspaceDirectory(&self, name: &str, shared: bool) -> Result<String, String> {
+        let path = self.workspaceDirectoryPath(name, shared)?;
+        if self.filesystem.fileExists(&path)?.exists {
+            return Err(format!("Workspace folder already exists: {name}"));
+        }
+        Ok(path)
+    }
+
+    /// Creates a named internal directory after checking its storage namespace.
+    fn createWorkspaceDirectory(&self, name: &str, shared: bool) -> Result<String, String> {
+        let path = self.requireMissingWorkspaceDirectory(name, shared)?;
         let storage = self.runtimeStorageHost();
         if shared {
             return WorkspaceUtils::createAndGetDefaultWorkspace(storage, name.into(), Some("blank".into()));
         }
         let node = operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(storage.clone()).initialize()?;
-        let path = storage.localWorkspacePath(&node.nodeId, name).map_err(|error| error.to_string())?;
         self.filesystem.makeDirectory(&path, true)?;
         Ok(VfsPath::nodePath(&node.nodeId, &path))
     }
@@ -2042,7 +2101,7 @@ impl ChatServiceCore {
                 .into_iter()
                 .filter(|other| other.id != workspaceId)
                 .collect::<Vec<_>>();
-            WorkspaceUtils::deleteWorkspaceFiles(self.runtimeStorageHost(), &workspace, &others)?;
+            WorkspaceUtils::deleteWorkspaceFiles(self.runtimeStorageHost(), &self.filesystem, &workspace, &others)?;
         } else if chats.is_empty() {
             return Err(format!("workspace does not exist: {workspaceId}"));
         }

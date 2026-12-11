@@ -1415,7 +1415,7 @@ void main() {
 
           await openDelete();
           expect(
-            find.textContaining(missing ? '会话和文件会保留' : '共享默认区域及其中的文件将被删除'),
+            find.textContaining(missing ? '会话和文件会保留' : '内部共享工作区和非共享工作区'),
             findsOneWidget,
           );
           expect(
@@ -1716,45 +1716,43 @@ void main() {
     },
   );
 
-  for (final shared in [false, true]) {
-    testWidgets(
-      'binding action targets the clicked conversation / shared = $shared',
-      (tester) async {
-        final bridge = _DrawerBridge();
-        await _pumpDrawer(
-          tester,
-          bridge,
-          _histories('A', 2),
-          currentChatId: 'A-0',
-        );
-        await tester.tap(
-          find.descendant(
-            of: find.byKey(const ValueKey('workspace-chat:A-1')),
-            matching: find.byTooltip('更多操作'),
-          ),
-        );
-        await _pumpSidebar(tester);
-        await tester.tap(find.text('项目绑定'));
-        await _pumpSidebar(tester);
-        await tester.tap(find.text('新建空白项目'));
-        await _pumpSidebar(tester);
-        await tester.enterText(find.byType(TextField), 'Bound project');
-        if (shared) await tester.tap(find.byType(SwitchListTile));
-        await tester.tap(
-          find.widgetWithText(
-            FilledButton,
-            AppLocalizations.of(tester.element(find.byType(TextField)))!.create,
-          ),
-        );
-        await _pumpSidebar(tester);
-        final binding = bridge.calls.singleWhere(
-          (call) => call.methodName == 'createAndBindWorkspace',
-        );
-        expect((binding.args as Map)['chatId'], 'A-1');
-        expect((binding.args as Map)['shared'], shared);
-      },
-    );
-  }
+  testWidgets(
+    'binding action targets the clicked conversation with both internal areas',
+    (tester) async {
+      final bridge = _DrawerBridge();
+      await _pumpDrawer(
+        tester,
+        bridge,
+        _histories('A', 2),
+        currentChatId: 'A-0',
+      );
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const ValueKey('workspace-chat:A-1')),
+          matching: find.byTooltip('更多操作'),
+        ),
+      );
+      await _pumpSidebar(tester);
+      await tester.tap(find.text('项目绑定'));
+      await _pumpSidebar(tester);
+      await tester.tap(find.text('新建空白项目'));
+      await _pumpSidebar(tester);
+      await tester.enterText(find.byType(TextField), 'Bound project');
+      await tester.tap(
+        find.widgetWithText(
+          FilledButton,
+          AppLocalizations.of(tester.element(find.byType(TextField)))!.create,
+        ),
+      );
+      await _pumpSidebar(tester);
+      final binding = bridge.calls.singleWhere(
+        (call) => call.methodName == 'createAndBindWorkspace',
+      );
+      expect((binding.args as Map)['chatId'], 'A-1');
+      expect((binding.args as Map).containsKey('shared'), isFalse);
+      expect(find.byType(SwitchListTile), findsNothing);
+    },
+  );
 
   testWidgets('renamed workspace metadata keeps preview keyed by identity', (
     tester,

@@ -294,11 +294,10 @@ class _DrawerContentState extends State<DrawerContent> {
         await showDialog<void>(
           context: context,
           builder: (_) => WorkspaceCreateDialog(
-            onCreateWorkspace: (name, shared) async {
+            onCreateWorkspace: (name) async {
               await _chatCoreProxy.createAndBindWorkspace(
                 chatId: chatId,
                 name: name,
-                shared: shared,
               );
               if (mounted) await _loadWorkspaces();
             },

@@ -15,6 +15,41 @@ final _reviewFixture =
 
 /// Exercises the native overview layout and its existing workspace callbacks.
 void main() {
+  testWidgets(
+    'paired named directories show storage tags and prevent a third internal area',
+    (tester) async {
+      final fixture = _HomeFixture();
+      addTearDown(fixture.dispose);
+      const shared = WorkspaceMountedFolder(
+        name: '仓库',
+        path: '/operitapp/workspaces/仓库',
+        relativePath: '仓库',
+      );
+      const local = WorkspaceMountedFolder(
+        name: '仓库（非共享）',
+        path: 'owner://operitapp/data/data/local_workspaces/仓库',
+        relativePath: '仓库（非共享）',
+      );
+      await tester.pumpWidget(fixture.app(folders: [shared, local]));
+      await tester.pumpAndSettle();
+      expect(find.text('仓库'), findsNWidgets(2));
+      expect(find.text('共享'), findsOneWidget);
+      expect(find.text('非共享'), findsOneWidget);
+      await tester.ensureVisible(find.byTooltip('挂载文件夹'));
+      await tester.tap(find.byTooltip('挂载文件夹'));
+      await tester.pumpAndSettle();
+      final item = find.widgetWithText(
+        PopupMenuItem<WorkspaceFolderAction>,
+        '创建内部工作区',
+      );
+      expect(
+        tester.widget<PopupMenuItem<WorkspaceFolderAction>>(item).enabled,
+        isFalse,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   for (final width in <double>[280, 400]) {
     testWidgets('device surface actions fit a narrow home at $width', (
       tester,
@@ -84,7 +119,7 @@ void main() {
           expect(find.text('新建浏览器页面'), findsNothing);
           expect(find.byTooltip('新建终端'), findsOneWidget);
           expect(find.byTooltip('新建浏览器页面'), findsOneWidget);
-          expect(find.byIcon(Icons.add_rounded), findsNWidgets(2));
+          expect(find.byIcon(Icons.add_rounded), findsNWidgets(3));
           expect(find.text('项目目录'), findsOneWidget);
           expect(find.byTooltip('挂载文件夹'), findsOneWidget);
           expect(find.text('终端工件'), findsOneWidget);
@@ -374,7 +409,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('2 个运行中'), findsNothing);
       expect(find.text('1 个打开'), findsNothing);
-      expect(find.byIcon(Icons.add_rounded), findsNWidgets(bound ? 2 : 3));
+      expect(find.byIcon(Icons.add_rounded), findsNWidgets(3));
       expect(find.text('暂无运行中的终端会话'), findsNothing);
       expect(find.text('暂无打开的浏览器页面'), findsNothing);
       expect(find.text('管理全部'), findsNWidgets(2));

@@ -1842,15 +1842,14 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
   }
 
   /// Shows the workspace creation dialog without opening a setup tab.
-  void _showCreateWorkspaceDialog({bool mountFolder = false}) {
+  void _showCreateWorkspaceDialog() {
     final chatId = widget.currentChatId;
     showDialog<void>(
       context: context,
       builder: (context) => WorkspaceCreateDialog(
-        mountFolder: mountFolder,
-        onCreateWorkspace: (name, shared) {
+        onCreateWorkspace: (name) {
           if (widget.currentChatId != chatId) throw StateError('当前对话已切换');
-          return _createWorkspace(name, shared, mountFolder);
+          return _createWorkspace(name);
         },
       ),
     );
@@ -2073,7 +2072,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
       case WorkspaceFolderAction.storage:
         _openWorkspaceBindingPickerTab();
       case WorkspaceFolderAction.internal:
-        _showCreateWorkspaceDialog(mountFolder: true);
+        await _createMissingInternalFolder();
     }
   }
 
@@ -2113,27 +2112,48 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
   }
 
   /// Creates a named workspace and switches the workspace panel back to files.
-  Future<void> _createWorkspace(
-    String name,
-    bool shared,
-    bool mountFolder,
-  ) async {
+  Future<void> _createWorkspace(String name) async {
     final chatId = widget.currentChatId;
     if (chatId == null) throw StateError('No current chat');
-    if (mountFolder) {
+    await widget.chatCore.createAndBindWorkspace(chatId: chatId, name: name);
+    _refreshWorkspaceFolders(chatId);
+  }
+
+  /// Completes the registered workspace's missing storage scope without accepting another name.
+  Future<void> _createMissingInternalFolder() async {
+    final chatId = widget.currentChatId;
+    if (chatId == null) return;
+    try {
+      final missing = await widget.chatCore.missingInternalWorkspaceFolders(
+        chatId: chatId,
+      );
+      if (!mounted || widget.currentChatId != chatId) return;
+      if (missing.isEmpty) {
+        AppToastController.instance.show('共享工作区和非共享工作区均已存在');
+        return;
+      }
+      final shared = await showDialog<bool>(
+        context: context,
+        builder: (_) => SimpleDialog(
+          title: const Text('创建内部工作区'),
+          children: [
+            for (final shared in missing)
+              SimpleDialogOption(
+                onPressed: () => Navigator.of(context).pop(shared),
+                child: Text(shared ? '共享工作区' : '非共享工作区'),
+              ),
+          ],
+        ),
+      );
+      if (!mounted || widget.currentChatId != chatId || shared == null) return;
       await widget.chatCore.createAndMountWorkspaceFolder(
         chatId: chatId,
-        name: name,
         shared: shared,
       );
-    } else {
-      await widget.chatCore.createAndBindWorkspace(
-        chatId: chatId,
-        name: name,
-        shared: shared,
-      );
+      _refreshWorkspaceFolders(chatId);
+    } catch (error) {
+      if (mounted) AppToastController.instance.show(error.toString());
     }
-    _refreshWorkspaceFolders(chatId);
   }
 
   /// Refreshes folder views only while their originating conversation is still selected.

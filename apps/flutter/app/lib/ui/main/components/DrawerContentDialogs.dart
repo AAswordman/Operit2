@@ -115,7 +115,7 @@ class DeleteWorkspaceDialog extends StatelessWidget {
       content: Text(
         recordMissing
             ? '该工作区的项目记录已缺失。确定解除所有会话与该工作区的绑定，并从侧边栏移除？\n\n会话和文件会保留。'
-            : '确定删除工作区“$name”？\n\n共享默认区域及其中的文件将被删除，所有会话与该工作区的绑定及目录挂载将解除。会话和挂载目录中的原始文件会保留。',
+            : '确定删除工作区“$name”？\n\n内部共享工作区和非共享工作区中未被其他工作区使用的文件将被删除，所有会话绑定及目录挂载将解除。会话和外部挂载目录中的文件会保留。',
       ),
       actions: <Widget>[
         TextButton(
@@ -323,6 +323,7 @@ class _ConversationActionTile extends StatelessWidget {
 }
 
 class WorkspacePickerDialog extends StatelessWidget {
+  /// Creates a compact picker for registered workspaces.
   const WorkspacePickerDialog({
     super.key,
     required this.workspaces,
@@ -341,22 +342,38 @@ class WorkspacePickerDialog extends StatelessWidget {
         .toList(growable: false);
     return AlertDialog(
       title: Text(title),
+      titleTextStyle: Theme.of(context).textTheme.titleMedium,
+      titlePadding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
+      contentPadding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+      actionsPadding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
       content: SizedBox(
-        width: 360,
+        width: 320,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxHeight: 360),
+          constraints: const BoxConstraints(maxHeight: 320),
           child: choices.isEmpty
-              ? const Text('暂无可选工作区')
+              ? const Padding(
+                  padding: EdgeInsets.all(8),
+                  child: Text('暂无可选工作区'),
+                )
               : ListView.separated(
+                  shrinkWrap: true,
+                  padding: EdgeInsets.zero,
                   itemCount: choices.length,
                   separatorBuilder: (_, _) => const Divider(height: 1),
                   itemBuilder: (context, index) {
                     final workspace = choices[index];
                     final folderSummary = workspace.folders
                         .map((folder) => folder.path)
-                        .join('\n');
+                        .join(' · ');
                     return ListTile(
-                      leading: const Icon(Icons.folder_special_outlined),
+                      dense: true,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                      minLeadingWidth: 20,
+                      horizontalTitleGap: 10,
+                      leading: const Icon(
+                        Icons.folder_special_outlined,
+                        size: 20,
+                      ),
                       title: Text(
                         workspace.name,
                         maxLines: 1,
@@ -364,7 +381,7 @@ class WorkspacePickerDialog extends StatelessWidget {
                       ),
                       subtitle: Text(
                         folderSummary,
-                        maxLines: 2,
+                        maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
                       onTap: () => Navigator.of(context).pop(workspace.id),

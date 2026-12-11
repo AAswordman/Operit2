@@ -43,6 +43,7 @@ impl RuntimeStorageHost for WebRuntimeStorageHost {
     fn isSnapshotExcludedPath(&self, path: &str) -> bool {
         path == operit_host_api::RuntimeStorageLayout::TERMINAL_PROFILES_PATH
             || path == operit_host_api::RuntimeStorageLayout::RUNTIME_SYNC_LOCAL_DEVICE_ID_PATH
+            || std::path::Path::new(path).starts_with(operit_host_api::RuntimeStorageLayout::LOCAL_WORKSPACES_DIR_PATH)
     }
 
     fn openWriteSession(&self, path: &str) -> HostResult<Option<Box<dyn operit_host_api::RuntimeStorageWriteSession>>> {

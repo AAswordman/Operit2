@@ -5737,7 +5737,7 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get workspaceUnboundProjectHint =>
-      'Créez directement des documents, images et petits scripts. Pour un projet, créez un espace interne non partagé, ou sélectionnez un espace existant et montez un dossier de projet.';
+      'Créez directement des documents, images et petits scripts. Un nouvel espace comprend un espace partagé et un espace non partagé. Utilisez l’espace non partagé pour le développement.';
 
   @override
   String get workspaceMountFolder => 'Monter un dossier';

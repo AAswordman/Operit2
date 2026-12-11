@@ -45,6 +45,8 @@ Native and browser archives are deliberately not cross-importable in this versio
 
 ## Progress and bounded storage I/O
 
+Local development folders use `runtime/data/local_workspaces` logically, with Android mapping to the app's private identity Runtime tree. Ordinary Runtime snapshots exclude these project files and preserve them during restore, matching the existing exclusion of the separate shared workspace root from that snapshot's scope. Full data rescue includes the configured roots and application extras, including Android's private identity files when Runtime is configured elsewhere. Its existing rejection of symbolic links still applies; it is not a lossless POSIX repository archive. See [storage-layout.md](storage-layout.md) for physical roots, ownership and deletion rules.
+
 The restore entry is labeled `从备份恢复`. Export, source reading, manifest inspection, full integrity checking, staged restore, restored-file verification, publication, interrupted-import completion, and destination saving report measured stage counters. The screen shows completed bytes or items and the current stage percentage. Enumeration reports discovered items until its total is known; a system picker is shown as waiting for the user. Percentages describe the current stage, and task success is reported only after that task has completed.
 
 The native bridge starts background jobs and polls a separate progress/result state, so filesystem work cannot occupy the platform request queue. Browser workers post progress during synchronous WASM work; the browser transport keeps task completion pending through settings publication and journal completion.

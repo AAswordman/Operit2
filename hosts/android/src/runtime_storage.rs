@@ -7,13 +7,40 @@ pub struct AndroidRuntimeStorageHost {
     inner: operit_host_native_common::NativeRuntimeStorageHost,
 }
 
-operit_host_api::delegate_runtime_storage!(AndroidRuntimeStorageHost, inner, {
-    /// Keeps development projects on private Android storage even with shared data roots.
-    fn localWorkspacePath(&self, nodeId: &str, name: &str) -> HostResult<String> {
-        let root = crate::runtime_common::requiredAndroidRuntimePath("OPERIT_ANDROID_INTERNAL_ROOT")?;
-        Ok(format!("/virtual/android/root{}/projects/{nodeId}/{name}", root.to_string_lossy()))
+operit_host_api::delegate_runtime_storage!(AndroidRuntimeStorageHost, inner, writer);
+
+/// Anchors app identities in the existing private Runtime tree, independently of sdcard roots.
+fn privateLocalWorkspaceRoot(runtimeRoot: &std::path::Path) -> HostResult<PathBuf> {
+    let internal = crate::runtime_common::requiredAndroidRuntimePath("OPERIT_ANDROID_INTERNAL_ROOT")?;
+    privateLocalWorkspaceRootAt(&internal, runtimeRoot)
+}
+
+/// Uses the client identity segment even when the selected Runtime lives on shared storage.
+fn privateLocalWorkspaceRootAt(internal: &std::path::Path, runtimeRoot: &std::path::Path) -> HostResult<PathBuf> {
+    let identity = runtimeRoot.file_name().ok_or_else(|| operit_host_api::HostError::new("Runtime identity is missing"))?;
+    if runtimeRoot.parent().and_then(std::path::Path::file_name) != Some(std::ffi::OsStr::new("identities")) {
+        return Err(operit_host_api::HostError::new("Local projects require an identity-scoped Runtime root"));
     }
-});
+    Ok(internal.join("runtime/identities").join(identity).join("data/local_workspaces"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Keeps the same identity private across selected roots and separates other identities.
+    #[test]
+    fn project_storage_tracks_client_identity_instead_of_core_node_or_sdcard() {
+        let internal = std::path::Path::new("/private/files");
+        for runtime in ["/sdcard/operit/runtime/identities/identity-a", "/private/files/runtime/identities/identity-a"] {
+            assert_eq!(privateLocalWorkspaceRootAt(internal, std::path::Path::new(runtime)).unwrap(),
+                internal.join("runtime/identities/identity-a/data/local_workspaces"));
+        }
+        assert_ne!(privateLocalWorkspaceRootAt(internal, std::path::Path::new("/sdcard/runtime/identities/identity-a")).unwrap(),
+            privateLocalWorkspaceRootAt(internal, std::path::Path::new("/sdcard/runtime/identities/identity-b")).unwrap());
+        assert!(privateLocalWorkspaceRootAt(internal, std::path::Path::new("/sdcard/runtime")).is_err());
+    }
+}
 
 impl AndroidRuntimeStorageHost {
     /// Creates an Android runtime storage host with explicit runtime and workspace roots.
@@ -23,7 +50,7 @@ impl AndroidRuntimeStorageHost {
             inner: operit_host_native_common::NativeRuntimeStorageHost::new(
                 runtimeRoot,
                 workspaceRoot,
-            ),
+            ).withLocalWorkspaceRoot(privateLocalWorkspaceRoot),
         }
     }
 }
