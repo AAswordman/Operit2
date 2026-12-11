@@ -1395,8 +1395,8 @@
   "settingsToolsNoToolsInGroup": "Aucun outil dans ce groupe.",
   "settingsToolsMcpStartupTimeout": "Délai d'expiration au démarrage MCP",
   "settingsToolsMcpStartupTimeoutSeconds": "Délai en secondes",
-  "settingsToolsToolPkgPreHookTimeout": "Délai d'expiration pré-hook ToolPkg",
-  "settingsToolsToolPkgPreHookDescription": "Une chaîne pré-hook ToolPkg dispose de {seconds} secondes au total.",
+  "settingsToolsToolPkgPreHookTimeout": "Durée limite des prétraitements des plugins",
+  "settingsToolsToolPkgPreHookDescription": "Interception des appels : chaque plugin dispose de {seconds} secondes pour ses hooks. Les autres prétraitements partagent cette limite sur toute la chaîne.",
   "@settingsToolsToolPkgPreHookDescription": {
     "placeholders": {
       "seconds": {
@@ -1404,7 +1404,7 @@
       }
     }
   },
-  "settingsToolsToolPkgPreHookTimeoutSeconds": "Total en secondes",
+  "settingsToolsToolPkgPreHookTimeoutSeconds": "Durée limite (secondes)",
   "settingsWorkspaceCurrentDesign": "Structure actuelle de l'espace de travail",
   "settingsWorkspaceCurrentDesignDescription": "Les espaces de travail sont liés aux discussions. Les sessions de terminal et de navigateur sont globales et affichées à plat dans l'espace de travail.",
   "settingsWorkspaceOpenChat": "Revenir à l'espace de travail de discussion",

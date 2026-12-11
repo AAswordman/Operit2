@@ -25,7 +25,7 @@ impl ApiPreferences {
     pub const DEFAULT_DISABLE_STREAM_OUTPUT: bool = false;
     pub const DEFAULT_DISABLE_USER_PREFERENCE_DESCRIPTION: bool = false;
     pub const DEFAULT_MCP_STARTUP_TIMEOUT_SECONDS: i32 = 10;
-    pub const DEFAULT_TOOLPKG_PRE_HOOK_TIMEOUT_SECONDS: i32 = 10;
+    pub const DEFAULT_TOOLPKG_PRE_HOOK_TIMEOUT_SECONDS: i32 = 4;
     pub const DEFAULT_TOOL_PROMPT_VISIBILITY_JSON: &'static str = "{}";
     pub const DEFAULT_FEATURE_TOGGLES_JSON: &'static str = "{}";
 
@@ -522,7 +522,7 @@ impl ApiPreferences {
         })
     }
 
-    /// Observes the total timeout for one ToolPkg pre-hook dispatch chain in seconds.
+    /// Observes the ToolPkg pre-hook limit: per plugin for tool interception, per chain otherwise.
     #[allow(non_snake_case)]
     pub fn toolPkgPreHookTimeoutSecondsFlow(&self) -> Flow<i32> {
         self.apiDataStore.dataFlow().mapResult(|preferences| {
@@ -662,7 +662,7 @@ impl ApiPreferences {
         })
     }
 
-    /// Saves the total timeout for one ToolPkg pre-hook dispatch chain in seconds.
+    /// Saves the ToolPkg pre-hook limit: per plugin for tool interception, per chain otherwise.
     #[allow(non_snake_case)]
     pub fn saveToolPkgPreHookTimeoutSeconds(
         &self,
@@ -685,7 +685,7 @@ impl ApiPreferences {
             .clamp(1, 60))
     }
 
-    /// Reads the total timeout for one ToolPkg pre-hook dispatch chain in seconds.
+    /// Reads the ToolPkg pre-hook limit: per plugin for tool interception, per chain otherwise.
     #[allow(non_snake_case)]
     pub fn getToolPkgPreHookTimeoutSeconds(&self) -> Result<i32, PreferencesDataStoreError> {
         let preferences = self.apiDataStore.data()?;
@@ -722,6 +722,17 @@ mod tests {
         );
         preferences.saveMcpStartupTimeoutSeconds(30).unwrap();
         assert_eq!(preferences.getMcpStartupTimeoutSeconds().unwrap(), 30);
+    }
+
+    /// Defaults new stores to four seconds and preserves explicit user choices.
+    #[test]
+    fn toolPkgPreHookTimeoutDefaultsAndRoundTrips() {
+        let preferences = isolatedPreferences();
+        assert_eq!(preferences.getToolPkgPreHookTimeoutSeconds().unwrap(), 4);
+        for (saved, expected) in [(10, 10), (2, 2), (0, 1), (61, 60)] {
+            preferences.saveToolPkgPreHookTimeoutSeconds(saved).unwrap();
+            assert_eq!(preferences.getToolPkgPreHookTimeoutSeconds().unwrap(), expected);
+        }
     }
 
     /// Out-of-range input is bounded identically by the saver and the reader.

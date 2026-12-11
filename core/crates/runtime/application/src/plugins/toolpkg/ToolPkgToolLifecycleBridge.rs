@@ -124,12 +124,11 @@ impl AIToolHook for ToolLifecycleBridge {
             let timeoutSeconds = ApiPreferences::withStorage(manager.storageHost())
                 .getToolPkgPreHookTimeoutSeconds()
                 .map_err(|error| error.to_string())?;
-            let mut budgets = super::ToolPkgPreHookTimeout::ToolPkgPreHookBudgets::fromSeconds(timeoutSeconds);
             for container in manager.getEnabledToolPkgContainerRuntimes() {
-                let budget = budgets.forPackage(&container.packageName);
                 let ownerContext = ToolPkgToolLifecycleBridge::executionContextForOwner(
                     &manager, executionContext.as_ref(), &container.packageName,
                 )?;
+                let budget = super::ToolPkgPreHookTimeout::ToolPkgPreHookTimeout::fromSeconds(timeoutSeconds);
                 for hook in container.toolLifecycleHooks {
                     let mut payload = build_base_payload(tool);
                     payload["runtimeContext"] = ownerContext.clone();

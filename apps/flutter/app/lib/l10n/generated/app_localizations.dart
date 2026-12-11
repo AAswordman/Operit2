@@ -5217,19 +5217,19 @@ abstract class AppLocalizations {
   /// No description provided for @settingsToolsToolPkgPreHookTimeout.
   ///
   /// In en, this message translates to:
-  /// **'ToolPkg pre-hook timeout'**
+  /// **'Plugin pre-action time limit'**
   String get settingsToolsToolPkgPreHookTimeout;
 
   /// No description provided for @settingsToolsToolPkgPreHookDescription.
   ///
   /// In en, this message translates to:
-  /// **'One ToolPkg pre-hook chain has {seconds} seconds in total.'**
+  /// **'Tool-call interception: each plugin has {seconds} seconds shared by its hooks. Other pre-action hooks share this limit across the entire chain.'**
   String settingsToolsToolPkgPreHookDescription(int seconds);
 
   /// No description provided for @settingsToolsToolPkgPreHookTimeoutSeconds.
   ///
   /// In en, this message translates to:
-  /// **'Total seconds'**
+  /// **'Time limit (seconds)'**
   String get settingsToolsToolPkgPreHookTimeoutSeconds;
 
   /// No description provided for @settingsWorkspaceCurrentDesign.

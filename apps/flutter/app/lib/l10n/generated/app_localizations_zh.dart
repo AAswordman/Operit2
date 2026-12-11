@@ -2775,15 +2775,15 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsToolsMcpStartupTimeoutSeconds => '等待秒数';
 
   @override
-  String get settingsToolsToolPkgPreHookTimeout => 'ToolPkg 前置 Hook 超时';
+  String get settingsToolsToolPkgPreHookTimeout => '插件前置处理时限';
 
   @override
   String settingsToolsToolPkgPreHookDescription(int seconds) {
-    return '每条 ToolPkg 前置 Hook 链总计最多执行 $seconds 秒。';
+    return '工具调用拦截：每个插件各有 $seconds 秒，同一插件的多个 Hook 共用；其他前置处理：整条调用链共用该时限。';
   }
 
   @override
-  String get settingsToolsToolPkgPreHookTimeoutSeconds => '总秒数';
+  String get settingsToolsToolPkgPreHookTimeoutSeconds => '时限（秒）';
 
   @override
   String get settingsWorkspaceCurrentDesign => '当前工作区结构';

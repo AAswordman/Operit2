@@ -1289,8 +1289,8 @@
   "settingsToolsNoToolsInGroup": "当前没有工具。",
   "settingsToolsMcpStartupTimeout": "MCP 启动超时",
   "settingsToolsMcpStartupTimeoutSeconds": "等待秒数",
-  "settingsToolsToolPkgPreHookTimeout": "ToolPkg 前置 Hook 超时",
-  "settingsToolsToolPkgPreHookDescription": "每个插件的工具调用拦截 Hook 共用 {seconds} 秒。",
+  "settingsToolsToolPkgPreHookTimeout": "插件前置处理时限",
+  "settingsToolsToolPkgPreHookDescription": "工具调用拦截：每个插件各有 {seconds} 秒，同一插件的多个 Hook 共用；其他前置处理：整条调用链共用该时限。",
   "@settingsToolsToolPkgPreHookDescription": {
     "placeholders": {
       "seconds": {
@@ -1298,7 +1298,7 @@
       }
     }
   },
-  "settingsToolsToolPkgPreHookTimeoutSeconds": "每插件秒数",
+  "settingsToolsToolPkgPreHookTimeoutSeconds": "时限（秒）",
   "settingsWorkspaceCurrentDesign": "当前工作区结构",
   "settingsWorkspaceCurrentDesignDescription": "工作区跟随聊天绑定；终端会话和浏览器会话作为全局会话在工作区里扁平展示。",
   "settingsWorkspaceOpenChat": "回到聊天工作区",

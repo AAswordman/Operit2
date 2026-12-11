@@ -2943,15 +2943,16 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get settingsToolsToolPkgPreHookTimeout =>
-      'Délai d\'expiration pré-hook ToolPkg';
+      'Durée limite des prétraitements des plugins';
 
   @override
   String settingsToolsToolPkgPreHookDescription(int seconds) {
-    return 'Une chaîne pré-hook ToolPkg dispose de $seconds secondes au total.';
+    return 'Interception des appels : chaque plugin dispose de $seconds secondes pour ses hooks. Les autres prétraitements partagent cette limite sur toute la chaîne.';
   }
 
   @override
-  String get settingsToolsToolPkgPreHookTimeoutSeconds => 'Total en secondes';
+  String get settingsToolsToolPkgPreHookTimeoutSeconds =>
+      'Durée limite (secondes)';
 
   @override
   String get settingsWorkspaceCurrentDesign =>

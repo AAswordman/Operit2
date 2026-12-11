@@ -12,7 +12,6 @@ import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../../../l10n/generated/app_localizations.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
 import '../../../common/components/OperitDialog.dart';
-import '../components/SettingsControlStyles.dart';
 import '../components/SettingsSatinControls.dart';
 
 class ToolSettingsPanel extends StatefulWidget {
@@ -505,7 +504,7 @@ class _PermissionModeInsightTile extends StatelessWidget {
                   alignment: AlignmentDirectional.centerStart,
                   children: <Widget>[
                     ...previousChildren,
-                    if (currentChild != null) currentChild,
+                    ?currentChild,
                   ],
                 ),
                 child: Text(
@@ -940,8 +939,6 @@ class _TimeoutSettingTileState extends State<_TimeoutSettingTile> {
                           const SizedBox(height: 2),
                           Text(
                             widget.subtitle,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               fontSize: 11.5,
                               color: scheme.onSurfaceVariant.withValues(

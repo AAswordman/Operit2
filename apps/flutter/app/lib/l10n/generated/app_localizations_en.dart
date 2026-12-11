@@ -2891,15 +2891,17 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsToolsMcpStartupTimeoutSeconds => 'Wait seconds';
 
   @override
-  String get settingsToolsToolPkgPreHookTimeout => 'ToolPkg pre-hook timeout';
+  String get settingsToolsToolPkgPreHookTimeout =>
+      'Plugin pre-action time limit';
 
   @override
   String settingsToolsToolPkgPreHookDescription(int seconds) {
-    return 'One ToolPkg pre-hook chain has $seconds seconds in total.';
+    return 'Tool-call interception: each plugin has $seconds seconds shared by its hooks. Other pre-action hooks share this limit across the entire chain.';
   }
 
   @override
-  String get settingsToolsToolPkgPreHookTimeoutSeconds => 'Total seconds';
+  String get settingsToolsToolPkgPreHookTimeoutSeconds =>
+      'Time limit (seconds)';
 
   @override
   String get settingsWorkspaceCurrentDesign => 'Current workspace structure';
