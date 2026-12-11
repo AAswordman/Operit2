@@ -1,0 +1,14 @@
+{
+  "currentVersion": "2026-07-15",
+  "fallbackLocale": "en",
+  "versions": {
+    "2026-07-15": {
+      "effectiveAt": "2026-07-15",
+      "locales": [
+        "en",
+        "fr",
+        "zh"
+      ]
+    }
+  }
+}

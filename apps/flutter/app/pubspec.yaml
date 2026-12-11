@@ -203,6 +203,7 @@ flutter:
     - assets/images/operit_avatar.png
     - assets/images/contributors/
     - assets/model_logos/
+    - assets/legal/agreement/
     - assets/operit/plugins/buildin/
     - assets/operit/plugins/external/
   fonts:
