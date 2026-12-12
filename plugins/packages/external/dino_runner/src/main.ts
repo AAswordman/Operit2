@@ -12,7 +12,7 @@ export function registerToolPkg(): boolean {
     keepAlive: false,
     title: {
       zh: "小恐龙快跑",
-      en: "Dino Runner",
+      en: "Dino Runner", ru: "Дино-раннер",
     },
   });
 
@@ -22,7 +22,7 @@ export function registerToolPkg(): boolean {
     surface: "main_sidebar_plugins",
     title: {
       zh: "小恐龙快跑",
-      en: "Dino Runner",
+      en: "Dino Runner", ru: "Дино-раннер",
     },
     icon: "SportsEsports",
     order: 145,

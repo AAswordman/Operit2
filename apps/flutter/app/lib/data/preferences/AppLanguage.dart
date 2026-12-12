@@ -9,7 +9,8 @@ enum AppLanguage {
   system(null, null),
   chinese('zh', '中文'),
   english('en', 'English'),
-  french('fr', 'Français');
+  french('fr', 'Français'),
+  russian('ru', 'Русский');
 
   /// Creates a language choice with a stable storage code and native name.
   const AppLanguage(this.code, this.nativeName);

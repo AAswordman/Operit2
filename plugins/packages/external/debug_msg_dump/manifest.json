@@ -6,11 +6,11 @@
   "main": "dist/main.js",
   "display_name": {
     "zh": "消息调试转储",
-    "en": "Debug Message Dump"
+    "en": "Debug Message Dump", "ru": "Отладочный журнал сообщений"
   },
   "description": {
     "zh": "将每次发送给模型的完整消息列表保存到文件，用于调试",
-    "en": "Dump all messages sent to model into a file for debugging"
+    "en": "Dump all messages sent to model into a file for debugging", "ru": "Сохраняет отправляемые модели сообщения в файл для отладки."
   }
 }
 

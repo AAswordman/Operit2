@@ -4,10 +4,10 @@
   "version": "1.0.0",
   "api_version": "2.0.0",
   "main": "dist/main.js",
-  "display_name": { "zh": "权限悬浮窗", "en": "Permission Overlay" },
+  "display_name": { "zh": "权限悬浮窗", "en": "Permission Overlay", "ru": "Окно разрешений"},
   "description": {
     "zh": "工具需要批准时，同步显示一代风格的权限悬浮窗，可查看操作和参数、拒绝或允许。",
-    "en": "Shows a classic permission overlay alongside chat approvals, with operation details and approval actions."
+    "en": "Shows a classic permission overlay alongside chat approvals, with operation details and approval actions.", "ru": "В дополнение к запросам в чате показывает отдельное окно с описанием операции и кнопками подтверждения."
   },
   "enabled_by_default": false,
   "subpackages": [],

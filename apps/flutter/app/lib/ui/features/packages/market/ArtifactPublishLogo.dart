@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import 'package:flutter/material.dart';
 
@@ -41,8 +42,8 @@ class ArtifactPublishLogoPreview extends StatelessWidget {
   /// Shows declared logos, read errors and instructions for packages without logos.
   @override
   Widget build(BuildContext context) => InputDecorator(
-    decoration: const InputDecoration(
-      labelText: '插件 Logo',
+    decoration:  InputDecoration(
+      labelText: ruUiText('插件 Logo'),
       border: OutlineInputBorder(),
     ),
     child: FutureBuilder<core_proxy.ToolPkgLogoBytes?>(
@@ -56,19 +57,19 @@ class ArtifactPublishLogoPreview extends StatelessWidget {
           );
         }
         if (snapshot.hasError) {
-          return const Text('Logo 读取失败，无法发布；请检查插件资源后刷新。');
+          return  Text(ruUiText('Logo 读取失败，无法发布；请检查插件资源后刷新。'));
         }
         final logo = snapshot.data;
         if (logo == null) {
-          return const Text(
-            '尚未声明 Logo。可在 manifest 中设置 logo 为图片资源的 key，'
-            '并在 resources 中声明 SVG、PNG、JPEG 或 WebP 图片（不超过 512 KiB）。',
+          return  Text(
+            '+expr+'
+            '+expr+',
           );
         }
         try {
           validatePublishLogo(logo);
         } on StateError {
-          return const Text('Logo 类型或大小不符合发布要求，请修改后刷新。');
+          return  Text(ruUiText('Logo 类型或大小不符合发布要求，请修改后刷新。'));
         }
         return Row(
           children: [
@@ -77,7 +78,7 @@ class ArtifactPublishLogoPreview extends StatelessWidget {
               child: ExtensionLogoImage(logo: logo),
             ),
             const SizedBox(width: 12),
-            const Expanded(child: Text('此 Logo 会随插件上传，并显示在插件市场中。')),
+             Expanded(child: Text(ruUiText('此 Logo 会随插件上传，并显示在插件市场中。'))),
           ],
         );
       },

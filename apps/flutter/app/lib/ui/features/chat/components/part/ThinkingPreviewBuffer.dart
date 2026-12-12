@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:typed_data';
 
 /// Incrementally applies the thinking header's text cleanup to append-only
@@ -7,7 +8,7 @@ import 'dart:typed_data';
 /// the source snapshot is referenced, rather than copied into another buffer.
 class ThinkingPreviewBuffer {
   static const int capacity = 1000;
-  static final _codePlaceholder = ' [代码] '.codeUnits;
+  static final _codePlaceholder = ruUiText(' [代码] ').codeUnits;
 
   String _source = '';
   String _preview = '';

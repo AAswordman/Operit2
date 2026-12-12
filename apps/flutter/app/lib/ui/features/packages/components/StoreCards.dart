@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -44,7 +45,7 @@ class StoreMarketGetButton extends StatelessWidget {
     final update = state == MarketLocalInstallState.updateAvailable;
     final installed = state == MarketLocalInstallState.installed;
     return StoreGetButton(
-      label: update ? '更新' : '获取',
+      label: update ? ruUiText('更新') : ruUiText('获取'),
       busy: installState.isInstalling(entry.id),
       done: installed,
       prominent: prominent || update,
@@ -235,7 +236,7 @@ class StoreMarketCard extends StatelessWidget {
             ),
             const SizedBox(height: 2),
             Text(
-              publisher.isEmpty ? '社区市场' : publisher,
+              publisher.isEmpty ? ruUiText('社区市场') : publisher,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: theme.textTheme.bodySmall?.copyWith(
@@ -459,7 +460,7 @@ class StoreFeaturedBanner extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
                       Text(
-                        '${entry.featured ? '精选' : '推荐'} · ${kind.label}',
+                        (isRussianUi ? '${entry.featured ? 'выбор редакции' : 'рекомендуем'} · ${kind.label}' : '${entry.featured ? '精选' : '推荐'} · ${kind.label}'),
                         style: theme.textTheme.labelMedium?.copyWith(
                           color: ink.withValues(alpha: 0.72),
                           fontWeight: OperitFontWeight.bold,
@@ -494,7 +495,7 @@ class StoreFeaturedBanner extends StatelessWidget {
                               mainAxisSize: MainAxisSize.min,
                               children: <Widget>[
                                 Text(
-                                  publisher.isEmpty ? '社区市场' : publisher,
+                                  publisher.isEmpty ? ruUiText('社区市场') : publisher,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: theme.textTheme.labelLarge?.copyWith(

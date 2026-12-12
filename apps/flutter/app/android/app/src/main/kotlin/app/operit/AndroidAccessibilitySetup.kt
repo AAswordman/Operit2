@@ -33,9 +33,9 @@ internal class AndroidAccessibilitySetup(private val activity: Activity) : Acces
     /** Begins the install-and-authorize sequence after an explicit grant action. */
     fun request(complete: (Throwable?) -> Unit) {
         if (hasPrivilegedAutomation()) { complete(null); return }
-        check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) { "UI 自动化需要 Android 8.0 或更新版本。" }
+        check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) { activity.getString(app.operit.R.string.operit_automation_requires_android8) }
         check(activity.packageManager.checkSignatures(activity.packageName, PACKAGE) != PackageManager.SIGNATURE_NO_MATCH) {
-            "已安装的 Operit2 Accessibility 与当前 Operit 签名不一致。请在系统应用管理中卸载 Operit2 Accessibility，再回到这里点击授予。"
+            activity.getString(app.operit.R.string.operit_accessibility_signatures_differ)
         }
         flow.request(complete)
     }
@@ -66,6 +66,8 @@ internal class AndroidAccessibilitySetup(private val activity: Activity) : Acces
     }
 
     /** Checks the per-source installation authorization on supported Android versions. */
+    override fun installPermissionMessage() = activity.getString(app.operit.R.string.operit_install_permission_missing)
+
     override fun canInstallPackages(): Boolean = activity.packageManager.canRequestPackageInstalls()
 
     /** Requests permission to install the APK supplied by this application. */

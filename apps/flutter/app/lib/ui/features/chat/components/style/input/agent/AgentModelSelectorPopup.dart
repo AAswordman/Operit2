@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -117,8 +118,8 @@ class _AgentModelSelectorPopupState extends State<AgentModelSelectorPopup> {
     final chatId = widget.currentChatId;
     if (_isDisallowedChatModel(model.id)) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('禁止使用autoglm作为对话主模型。对话模型和ui控制模型是分离的，请选择任意一个别的聪明的大模型。'),
+         SnackBar(
+          content: Text(ruUiText('禁止使用autoglm作为对话主模型。对话模型和ui控制模型是分离的，请选择任意一个别的聪明的大模型。')),
         ),
       );
       return;
@@ -372,8 +373,8 @@ class _AgentModelMenuSectionState extends State<AgentModelMenuSection> {
     final chatId = widget.currentChatId;
     if (_isDisallowedChatModel(model.id)) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('禁止使用autoglm作为对话主模型。对话模型和ui控制模型是分离的，请选择任意一个别的聪明的大模型。'),
+         SnackBar(
+          content: Text(ruUiText('禁止使用autoglm作为对话主模型。对话模型和ui控制模型是分离的，请选择任意一个别的聪明的大模型。')),
         ),
       );
       return;
@@ -454,17 +455,17 @@ class _AgentModelMenuSectionState extends State<AgentModelMenuSection> {
       initialData: _cachedData,
       builder: (context, snapshot) {
         if (snapshot.hasError && snapshot.data == null) {
-          return const Padding(
+          return  Padding(
             padding: EdgeInsets.all(12),
-            child: Text('模型配置不可用，请检查当前会话的模型绑定。'),
+            child: Text(ruUiText('模型配置不可用，请检查当前会话的模型绑定。')),
           );
         }
         final data = snapshot.data;
         if (data == null) {
           return _SettingsHeaderRow(
             icon: Icons.data_object_outlined,
-            title: '模型',
-            value: '加载中...',
+            title: ruUiText('模型'),
+            value: ruUiText('加载中...'),
             expanded: _modelSectionExpanded,
             onTap: () {
               setState(() {
@@ -498,7 +499,7 @@ class _AgentModelMenuSectionState extends State<AgentModelMenuSection> {
           children: <Widget>[
             _SettingsHeaderRow(
               icon: Icons.data_object_outlined,
-              title: '模型',
+              title: ruUiText('模型'),
               value: modelDisplayName(
                 data.currentBinding.modelId,
                 listedName: listedNameInSummaries(
@@ -535,7 +536,7 @@ class _AgentModelMenuSectionState extends State<AgentModelMenuSection> {
                           clients: _clients,
                           popupContainerColor: embeddedPanelColor,
                           headerIcon: Icons.tune_outlined,
-                          headerTitle: '选择模型',
+                          headerTitle: ruUiText('选择模型'),
                           providers: data.providers,
                           summaries: data.summaries,
                           currentBinding: data.currentBinding,
@@ -1031,7 +1032,7 @@ class _BoundModelSelection extends StatelessWidget {
           for (final participant in selection.participants) ...[
             const SizedBox(height: 8),
             Text(
-              '${participant.name} · ${participant.followsGlobal ? '跟随全局' : '固定模型'}',
+              (isRussianUi ? '${participant.name} · ${participant.followsGlobal ? 'общая модель' : 'заданная модель'}' : '${participant.name} · ${participant.followsGlobal ? '跟随全局' : '固定模型'}'),
             ),
             Text(
               modelDisplayName(
@@ -1055,7 +1056,7 @@ class _BoundModelSelection extends StatelessWidget {
             ),
           ],
           const SizedBox(height: 8),
-          const Text('当前会话包含固定模型。请在角色卡设置中修改绑定，或改为“跟随全局模型”。'),
+           Text(ruUiText('当前会话包含固定模型。请在角色卡设置中修改绑定，或改为“跟随全局模型”。')),
         ],
       ),
     );
@@ -1189,7 +1190,7 @@ Future<core_proxy.ModelThinkingSettings?> _setChatThinkingLevel(
     if (binding == null ||
         binding.providerId != data.currentBinding.providerId ||
         binding.modelId != data.currentBinding.modelId) {
-      throw StateError('当前会话模型已更改，请重新选择思考等级。');
+      throw StateError(ruUiText('当前会话模型已更改，请重新选择思考等级。'));
     }
     return await clients.preferencesModelConfigManager.setThinkingLevelForModel(
       providerId: data.currentBinding.providerId,
@@ -1277,7 +1278,7 @@ class _ModelSelectorItem extends StatelessWidget {
         else
           _SettingsHeaderRow(
             icon: headerIcon,
-            title: headerTitle,
+            title: (headerTitle == '模型:' ? ruUiText(headerTitle) : headerTitle),
             value: modelDisplayName(
               currentBinding.modelId,
               listedName: listedNameInSummaries(
@@ -1305,7 +1306,7 @@ class _ModelSelectorItem extends StatelessWidget {
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 4),
                     child: Text(
-                      '没有可用的模型',
+                      ruUiText('没有可用的模型'),
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
                         color: colorScheme.onSurfaceVariant,
                       ),
@@ -1362,7 +1363,7 @@ class _ModelSelectorItem extends StatelessWidget {
                             vertical: 4,
                           ),
                           child: Text(
-                            '管理配置',
+                            ruUiText('管理配置'),
                             style: textTheme.bodySmall?.copyWith(
                               color: colorScheme.primary,
                               fontWeight: OperitFontWeight.bold,
@@ -1769,7 +1770,7 @@ List<(String, List<core_proxy.ModelProfile>)> _modelFamilies(
 ) {
   final families = <String, List<core_proxy.ModelProfile>>{};
   for (final model in models) {
-    final family = _modelFamilyOf(model.id) ?? '其他';
+    final family = _modelFamilyOf(model.id) ?? ruUiText('其他');
     families.putIfAbsent(family, () => <core_proxy.ModelProfile>[]).add(model);
   }
   return families.entries.map((entry) => (entry.key, entry.value)).toList();
@@ -1799,7 +1800,7 @@ class _CurrentModelLine extends StatelessWidget {
         child: Row(
           children: <Widget>[
             Text(
-              '模型',
+              ruUiText('模型'),
               style: textTheme.labelSmall!.copyWith(
                 color: colorScheme.onSurfaceVariant,
               ),
@@ -1867,7 +1868,7 @@ class _CurrentModelLine extends StatelessWidget {
                     borderRadius: BorderRadius.circular(999),
                   ),
                   child: Text(
-                    '配置管理',
+                    ruUiText('配置管理'),
                     style: textTheme.labelSmall!.copyWith(
                       color: colorScheme.primary,
                       fontWeight: OperitFontWeight.bold,
@@ -1996,7 +1997,7 @@ List<Widget> _modelMetaChips(
   final contextLabel = _formatContextChip(summary?.context.maxContextTokens);
   final chips = <Widget>[
     if (summary?.capabilities.directImage == true)
-      const _ModelMetaChip(label: '视觉', outlined: true),
+       _ModelMetaChip(label: ruUiText('视觉'), outlined: true),
     if (summary?.thinking.supported == true)
       _ModelMetaChip(
         label: AppLocalizations.of(context)!.thinkingChip,
@@ -2121,7 +2122,7 @@ class _ManageIconButton extends StatelessWidget {
         onPressed: onPressed,
         padding: EdgeInsets.zero,
         iconSize: 14,
-        tooltip: '管理配置',
+        tooltip: ruUiText('管理配置'),
         visualDensity: VisualDensity.compact,
         icon: Icon(
           Icons.settings_outlined,

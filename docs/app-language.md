@@ -1,8 +1,8 @@
 # Application language
 
 Open **Settings → Global Behavior Settings → App language**. The choices are
-**Follow system**, **中文**, **English**, and **Français**, matching the app's
-existing Chinese, English, and French translations. Native language names stay
+**Follow system**, **中文**, **English**, **Français**, and **Русский**, matching the app's
+existing Chinese, English, French, and Russian translations. Native language names stay
 recognizable when the surrounding interface uses a different language.
 
 The initial choice is Follow system. Selection takes effect after saving, without
@@ -11,13 +11,13 @@ locale resolution against `AppLocalizations.supportedLocales` and responds to
 device language changes. An explicit choice stays active across system language
 changes and application restarts.
 
-`UserPreferencesManager` stores `app_language` (`system`, `zh`, `en`, or `fr`) in
+`UserPreferencesManager` stores `app_language` (`system`, `zh`, `en`, `fr`, or `ru`) in
 `app_language.preferences.json`, using CoreNode-owned local storage. Each device
 chooses its own language; Space synchronization and Space merges do not change it.
 Each configured app engine on the same device loads the choice before showing its
 main UI and observes committed local changes. This setting is independent of theme
 snapshots and saved theme configurations. Regional tags such as `zh-CN`, `en-US`,
-and `fr-CA` resolve to the supported base language. Unknown persisted values use
+`fr-CA`, and `ru-RU` resolve to the supported base language. Unknown persisted values use
 Follow system, matching the parsing behavior introduced in PR #511.
 The former `app_language` entry in synchronized `user_preferences.preferences.json`
 no longer controls the app language. Devices without a local language choice

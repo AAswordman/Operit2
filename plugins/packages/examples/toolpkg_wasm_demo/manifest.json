@@ -7,11 +7,11 @@
   "main": "main.js",
   "display_name": {
     "zh": "WASM 质数算法示例",
-    "en": "WASM Prime Demo"
+    "en": "WASM Prime Demo", "ru": "Пример WASM: простые числа"
   },
   "description": {
     "zh": "演示 ToolPkg TypeScript 入口调用 AssemblyScript WASM 质数算法。",
-    "en": "Demonstrates a ToolPkg TypeScript entry calling AssemblyScript WASM prime logic."
+    "en": "Demonstrates a ToolPkg TypeScript entry calling AssemblyScript WASM prime logic.", "ru": "Пример вызова WASM-модуля на AssemblyScript из TypeScript-плагина ToolPkg."
   },
   "wasm_modules": [
     {

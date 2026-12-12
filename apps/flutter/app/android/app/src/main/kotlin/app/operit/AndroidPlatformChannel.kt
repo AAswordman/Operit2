@@ -275,7 +275,7 @@ class AndroidPlatformChannel(
                 if (granted) {
                     applyLocalRuntimeStorage(runtimeRoot, workspaceRoot, result)
                 } else {
-                    result.error("STORAGE_PERMISSION_REQUIRED", "请授予文件管理权限后，再确认存储目录。", null)
+                    result.error("STORAGE_PERMISSION_REQUIRED", activity.getString(app.operit.R.string.operit_allow_storage_access), null)
                 }
             }
         } catch (error: Throwable) {

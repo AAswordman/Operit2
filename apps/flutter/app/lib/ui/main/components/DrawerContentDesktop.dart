@@ -50,7 +50,7 @@ extension _DesktopWorkspaceContent on _DrawerContentState {
             children: <Widget>[
               Expanded(
                 child: Text(
-                  '最近会话',
+                  ruUiText('最近会话'),
                   style: Theme.of(context).textTheme.labelLarge?.copyWith(
                     color: appearance.titleColor,
                     fontSize: 12.5,
@@ -99,7 +99,7 @@ extension _DesktopWorkspaceContent on _DrawerContentState {
                   icon: _searchExpanded
                       ? Icons.search_off_rounded
                       : Icons.search_rounded,
-                  tooltip: _searchExpanded ? '收起搜索' : '搜索对话',
+                  tooltip: _searchExpanded ? ruUiText('收起搜索') : ruUiText('搜索对话'),
                   appearance: appearance,
                   active: _searchExpanded,
                   onClick: _toggleSearchExpanded,
@@ -117,7 +117,7 @@ extension _DesktopWorkspaceContent on _DrawerContentState {
                   child: ConversationSearchField(
                     controller: _searchController,
                     appearance: appearance,
-                    hintText: '搜索所有项目的对话',
+                    hintText: ruUiText('搜索所有项目的对话'),
                   ),
                 )
               : const SizedBox.shrink(),
@@ -136,7 +136,7 @@ extension _DesktopWorkspaceContent on _DrawerContentState {
                   if (sections.isEmpty && !widget.loading)
                     SliverToBoxAdapter(
                       child: SidebarStatusText(
-                        text: searching ? '没有匹配的会话' : '暂无会话',
+                        text: searching ? ruUiText('没有匹配的会话') : ruUiText('暂无会话'),
                         appearance: appearance,
                       ),
                     ),

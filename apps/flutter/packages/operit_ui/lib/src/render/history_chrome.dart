@@ -84,7 +84,9 @@ class ThemeConversationStatusHandle extends StatelessWidget {
         : appearance.itemColor.withValues(alpha: hovered ? 0.65 : 0.30);
     final activeColor = appearance.statusAvailableColor;
     return Tooltip(
-      message: isRunning ? '正在运行' : '拖动对话',
+      message: Localizations.maybeLocaleOf(context)?.languageCode == 'ru'
+          ? (isRunning ? 'Выполняется' : 'Перетащить чат')
+          : (isRunning ? '正在运行' : '拖动对话'),
       child: RepaintBoundary(
         child: SizedBox(
           key: isRunning

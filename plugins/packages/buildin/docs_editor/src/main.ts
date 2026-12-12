@@ -34,7 +34,7 @@ ToolPkg.ipc.on<RegistryRequest, unknown>(channel.registry, async (request, meta)
 
 export function registerToolPkg(): boolean {
   const route = "toolpkg:com.operit.office:ui:editor";
-  const title = { zh: "Office 文档", en: "Office documents" };
+  const title = { zh: "Office 文档", en: "Office documents", ru: "Офисные документы" };
   ToolPkg.registerUiRoute({ id: "editor", route, screen, runtime: "compose_dsl", keepAlive: true, title });
   ToolPkg.registerNavigationEntry({ id: "office_files", surface: "workspace_file", route, title, icon: "Description", order: 100, params: { extensions: ["docx", "pptx", "pdf"] } });
   return true;

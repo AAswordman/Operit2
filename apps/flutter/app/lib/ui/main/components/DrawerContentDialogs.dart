@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'package:flutter/material.dart';
 
 import '../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
@@ -111,7 +112,7 @@ class DeleteWorkspaceDialog extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
     return AlertDialog(
-      title: const Text('删除工作区'),
+      title:  Text(ruUiText('删除工作区')),
       content: Text(
         recordMissing
             ? '该工作区的项目记录已缺失。确定解除所有会话与该工作区的绑定，并从侧边栏移除？\n\n会话和文件会保留。'
@@ -201,7 +202,7 @@ class ConversationActionDialog extends StatelessWidget {
             if (canOpenInWindow)
               _ConversationActionTile(
                 icon: Icons.open_in_new,
-                label: '在新窗口打开',
+                label: ruUiText('在新窗口打开'),
                 onTap: () =>
                     Navigator.of(context).pop(ConversationAction.openInWindow),
               ),
@@ -226,14 +227,14 @@ class ConversationActionDialog extends StatelessWidget {
             ),
             _ConversationActionTile(
               icon: Icons.folder_open_outlined,
-              label: '项目绑定',
+              label: ruUiText('项目绑定'),
               onTap: () =>
                   Navigator.of(context).pop(ConversationAction.bindWorkspace),
             ),
             if (canMoveToWorkspace)
               _ConversationActionTile(
                 icon: Icons.drive_file_move_outlined,
-                label: '移动到项目',
+                label: ruUiText('移动到项目'),
                 onTap: () => Navigator.of(
                   context,
                 ).pop(ConversationAction.moveToWorkspace),
@@ -393,7 +394,7 @@ class WorkspacePickerDialog extends StatelessWidget {
       actions: <Widget>[
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('取消'),
+          child:  Text(ruUiText('取消')),
         ),
       ],
     );

@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import '../../../core/proxy/generated/CoreProxyModels.g.dart' as core;
 import '../ModelDisplayName.dart';
 
@@ -54,8 +55,8 @@ class ChatModelSelection {
   /// it, when the caller knows it, else the formatted id.
   String labelUsing(String Function(String modelId) nameOf) {
     final binding = singleBinding;
-    if (binding == null) return '多模型 · ${participants.length} 个角色';
+    if (binding == null) return (isRussianUi ? 'Несколько моделей · Персонажей: ${participants.length}' : '多模型 · ${participants.length} 个角色');
     final name = nameOf(binding.modelId);
-    return canSelectGlobal ? name : '固定 · $name';
+    return canSelectGlobal ? name : (isRussianUi ? 'Задана модель: $name' : '固定 · $name');
   }
 }

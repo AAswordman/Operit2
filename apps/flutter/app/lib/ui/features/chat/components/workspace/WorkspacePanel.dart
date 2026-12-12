@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
@@ -1091,7 +1092,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     );
     final title = tabState.title.trim().isNotEmpty
         ? tabState.title.trim()
-        : (tabState.siteHost.isNotEmpty ? tabState.siteHost : '浏览器');
+        : (tabState.siteHost.isNotEmpty ? tabState.siteHost : ruUiText('浏览器'));
     final tab = WorkspaceTab(
       kind: WorkspaceTabKind.browser,
       owner: owner,
@@ -1203,7 +1204,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
         stackTrace: stackTrace,
       );
       if (mounted) {
-        AppToastController.instance.show('打开浏览器失败: $error');
+        AppToastController.instance.show((isRussianUi ? 'Не удалось открыть браузер: $error' : '打开浏览器失败: $error'));
       }
     }
   }
@@ -1248,7 +1249,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
           WorkspaceTab(
             kind: WorkspaceTabKind.deviceSurface,
             title: chosen.surface.windowId == null
-                ? '主屏幕'
+                ? ruUiText('主屏幕')
                 : chosen.surface.title,
             icon: Icons.desktop_windows,
             owner: chosen.owner,
@@ -1260,7 +1261,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
       });
     } catch (error) {
       if (mounted) {
-        AppToastController.instance.show('打开设备界面失败: $error');
+        AppToastController.instance.show((isRussianUi ? 'Не удалось открыть экран устройства: $error' : '打开设备界面失败: $error'));
       }
     }
   }
@@ -1603,16 +1604,16 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     final directory =
         widget.fileDirectory?.trim() ?? widget.workspacePath?.trim();
     if (directory == null || directory.isEmpty) {
-      throw StateError('当前对话的文件目录尚未就绪');
+      throw StateError(ruUiText('当前对话的文件目录尚未就绪'));
     }
     return directory;
   }
 
   String _nextManualTerminalSessionName() {
     final manualCount = _terminalSessionEntries
-        .where((session) => session.sessionName.trim().startsWith('手动终端'))
+        .where((session) => session.sessionName.trim().startsWith(ruUiText('手动终端')))
         .length;
-    return '手动终端 ${manualCount + 1}';
+    return (isRussianUi ? 'Отдельный терминал ${manualCount + 1}' : '手动终端 ${manualCount + 1}');
   }
 
   /// Opens all online devices' terminal sessions.
@@ -1737,7 +1738,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
                 ? sessionState.title.trim()
                 : (sessionState.siteHost.isNotEmpty
                       ? sessionState.siteHost
-                      : '浏览器');
+                      : ruUiText('浏览器'));
             if (tab.title != newTitle || tab.url != sessionState.url) {
               tabs[i] = WorkspaceTab(
                 kind: tab.kind,

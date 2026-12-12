@@ -1,4 +1,5 @@
 // ignore_for_file: file_names
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:operit2/core/bridge/ProxyCoreRuntimeBridge.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
@@ -18,10 +19,10 @@ class WorkspaceDeviceSurfaceSelection {
   const WorkspaceDeviceSurfaceSelection(this.owner, this.surface);
 
   /// Selects the device's primary screen independently of native window discovery.
-  const WorkspaceDeviceSurfaceSelection.desktop(this.owner)
-    : surface = const RuntimeDeviceSurface(
+  WorkspaceDeviceSurfaceSelection.desktop(this.owner)
+    : surface =  RuntimeDeviceSurface(
         windowId: null,
-        title: '主屏幕',
+        title: ruUiText('主屏幕'),
         packageName: '',
         active: false,
       );
@@ -97,8 +98,8 @@ class _DeviceSurfacePickerState extends State<_DeviceSurfacePicker> {
   /// Keeps each device visible while its own targets are loading.
   @override
   Widget build(BuildContext context) => WorkspaceArtifactPicker(
-    title: '选择设备界面',
-    closeLabel: '关闭',
+    title: ruUiText('选择设备界面'),
+    closeLabel: ruUiText('关闭'),
     onRefresh: () => setState(_reload),
     child: FutureBuilder<RuntimeDeviceSpaceTopology>(
       key: ObjectKey(_topology),
@@ -106,13 +107,13 @@ class _DeviceSurfacePickerState extends State<_DeviceSurfacePicker> {
       builder: (context, snapshot) {
         if (snapshot.hasError) {
           return WorkspaceArtifactPickerStatus(
-            '无法读取设备列表',
+            ruUiText('无法读取设备列表'),
             error: snapshot.error,
           );
         }
         final topology = snapshot.data;
         if (topology == null) {
-          return const WorkspaceArtifactPickerStatus('正在查找在线设备…');
+          return  WorkspaceArtifactPickerStatus(ruUiText('正在查找在线设备…'));
         }
 
         final currentId = topology.currentDeviceId;
@@ -131,7 +132,7 @@ class _DeviceSurfacePickerState extends State<_DeviceSurfacePicker> {
                     : localOrder;
               });
         if (devices.isEmpty) {
-          return const WorkspaceArtifactPickerStatus('设备空间暂无在线设备');
+          return  WorkspaceArtifactPickerStatus(ruUiText('设备空间暂无在线设备'));
         }
 
         return Column(
@@ -184,7 +185,7 @@ class _DeviceGroup extends StatelessWidget {
           shape: const Border(),
           collapsedShape: const Border(),
           leading: const Icon(Icons.monitor_outlined),
-          title: const Text('选择屏幕'),
+          title:  Text(ruUiText('选择屏幕')),
           childrenPadding: const EdgeInsetsDirectional.only(
             start: 12,
             bottom: 4,
@@ -202,7 +203,7 @@ class _DeviceGroup extends StatelessWidget {
           collapsedShape: const Border(),
           controlAffinity: ListTileControlAffinity.trailing,
           leading: const Icon(Icons.layers_outlined),
-          title: const Text('选择窗口'),
+          title:  Text(ruUiText('选择窗口')),
           childrenPadding: const EdgeInsetsDirectional.only(
             start: 12,
             bottom: 4,
@@ -244,8 +245,8 @@ class _DeviceWindowPickerState extends State<_DeviceWindowPicker> {
   /// Offers exact native window targets for locking.
   @override
   Widget build(BuildContext context) => WorkspaceArtifactPicker(
-    title: widget.screens ? '切换屏幕' : '锁定窗口',
-    closeLabel: '关闭',
+    title: widget.screens ? ruUiText('切换屏幕') : ruUiText('锁定窗口'),
+    closeLabel: ruUiText('关闭'),
     onRefresh: () => setState(() => _refreshRevision++),
     child: _WindowList(
       key: ValueKey(_refreshRevision),
@@ -290,14 +291,14 @@ class _WindowListState extends State<_WindowList> {
         builder: (context, snapshot) {
           if (snapshot.hasError) {
             return WorkspaceArtifactPickerStatus(
-              widget.screens ? '无法读取屏幕列表' : '无法读取窗口列表',
+              widget.screens ? ruUiText('无法读取屏幕列表') : ruUiText('无法读取窗口列表'),
               error: snapshot.error,
             );
           }
           final targets = snapshot.data;
           if (targets == null) {
             return WorkspaceArtifactPickerStatus(
-              widget.screens ? '正在读取屏幕…' : '正在读取窗口…',
+              widget.screens ? ruUiText('正在读取屏幕…') : ruUiText('正在读取窗口…'),
             );
           }
           final windows = targets.where(
@@ -305,7 +306,7 @@ class _WindowListState extends State<_WindowList> {
           );
           if (windows.isEmpty) {
             return WorkspaceArtifactPickerStatus(
-              widget.screens ? '这台设备没有可用的屏幕' : '这台设备没有可用的窗口',
+              widget.screens ? ruUiText('这台设备没有可用的屏幕') : ruUiText('这台设备没有可用的窗口'),
             );
           }
           return Column(
@@ -343,10 +344,10 @@ class _SurfaceTile extends StatelessWidget {
         ? title
         : app.isNotEmpty
         ? app
-        : '未命名窗口';
+        : ruUiText('未命名窗口');
     final subtitle = [
       if (title.isNotEmpty && app.isNotEmpty && app != title) app,
-      if (surface.active && !selected) '当前窗口',
+      if (surface.active && !selected) ruUiText('当前窗口'),
     ].join(' · ');
     return ListTile(
       leading: Icon(

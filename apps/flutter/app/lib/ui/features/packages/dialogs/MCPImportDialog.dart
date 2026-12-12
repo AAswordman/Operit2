@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:convert';
 
 import 'package:file_selector/file_selector.dart';
@@ -64,7 +65,7 @@ class _MCPImportDialogState extends State<MCPImportDialog> {
     final colorScheme = Theme.of(context).colorScheme;
     return AlertDialog(
       icon: const Icon(Icons.cloud_outlined),
-      title: const Text('添加 MCP'),
+      title:  Text(ruUiText('添加 MCP')),
       content: SizedBox(
         width: 520,
         child: SingleChildScrollView(
@@ -80,8 +81,8 @@ class _MCPImportDialogState extends State<MCPImportDialog> {
               const SizedBox(height: 16),
               Text(
                 _mode == _MCPImportMode.zip || _mode == _MCPImportMode.github
-                    ? '本地部署 MCP 仅保存在本设备，不参与空间同步。'
-                    : '远程 MCP 可选择设备空间；包含本地命令的配置仅限本设备。',
+                    ? ruUiText('本地部署 MCP 仅保存在本设备，不参与空间同步。')
+                    : ruUiText('远程 MCP 可选择设备空间；包含本地命令的配置仅限本设备。'),
               ),
               const SizedBox(height: 12),
               AnimatedSwitcher(
@@ -116,8 +117,8 @@ class _MCPImportDialogState extends State<MCPImportDialog> {
                               TextFormField(
                                 controller: _repoUrlController,
                                 enabled: !_busy,
-                                decoration: const InputDecoration(
-                                  labelText: 'GitHub 仓库 URL',
+                                decoration:  InputDecoration(
+                                  labelText: ruUiText('GitHub 仓库 URL'),
                                   prefixIcon: Icon(Icons.link),
                                 ),
                                 validator: _required,
@@ -136,15 +137,15 @@ class _MCPImportDialogState extends State<MCPImportDialog> {
                             TextFormField(
                               controller: _nameController,
                               enabled: !_busy,
-                              decoration: const InputDecoration(
-                                labelText: '名称',
+                              decoration:  InputDecoration(
+                                labelText: ruUiText('名称'),
                                 prefixIcon: Icon(Icons.title),
                               ),
                               validator: _required,
                             ),
                             const SizedBox(height: 12),
                             Text(
-                              '简介会在启动并获取工具后生成。',
+                              ruUiText('简介会在启动并获取工具后生成。'),
                               style: Theme.of(context).textTheme.bodySmall
                                   ?.copyWith(
                                     color: Theme.of(
@@ -170,12 +171,12 @@ class _MCPImportDialogState extends State<MCPImportDialog> {
       actions: <Widget>[
         TextButton(
           onPressed: _busy ? null : () => Navigator.of(context).pop(),
-          child: const Text('关闭'),
+          child:  Text(ruUiText('关闭')),
         ),
         if (_mode == _MCPImportMode.zip || _mode == _MCPImportMode.github)
           FilledButton(
             onPressed: _busy ? null : _installPlugin,
-            child: const Text('安装'),
+            child:  Text(ruUiText('安装')),
           )
         else
           FilledButton(
@@ -184,7 +185,7 @@ class _MCPImportDialogState extends State<MCPImportDialog> {
                 : _mode == _MCPImportMode.config
                 ? _mergeConfig
                 : _mergeFormConfigFromPane,
-            child: const Text('合并'),
+            child:  Text(ruUiText('合并')),
           ),
       ],
     );
@@ -209,20 +210,20 @@ class _MCPImportDialogState extends State<MCPImportDialog> {
     final document = jsonDecode(jsonConfig);
     if (document is! Map<String, dynamic> ||
         document['mcpServers'] is! Map<String, dynamic>) {
-      throw const FormatException('MCP 配置必须包含 mcpServers 对象');
+      throw  FormatException(ruUiText('MCP 配置必须包含 mcpServers 对象'));
     }
     final servers = document['mcpServers'] as Map<String, dynamic>;
-    if (servers.isEmpty) throw const FormatException('MCP 配置为空');
+    if (servers.isEmpty) throw  FormatException(ruUiText('MCP 配置为空'));
     for (final definition in servers.values) {
       if (definition is! Map<String, dynamic>) {
-        throw const FormatException('MCP 服务必须是对象');
+        throw  FormatException(ruUiText('MCP 服务必须是对象'));
       }
       final command = definition['command'];
       final url = definition['url'];
       final local = command is String && command.trim().isNotEmpty;
       final remote = url is String && url.trim().isNotEmpty;
       if (local == remote) {
-        throw const FormatException('MCP 服务必须且只能指定 command 或 url');
+        throw  FormatException(ruUiText('MCP 服务必须且只能指定 command 或 url'));
       }
     }
     final hasLocal = servers.values.any(
@@ -239,8 +240,8 @@ class _MCPImportDialogState extends State<MCPImportDialog> {
     final jsonConfig = _mergeConfigController.text.trim();
     if (jsonConfig.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('请粘贴 MCP 配置'),
+         SnackBar(
+          content: Text(ruUiText('请粘贴 MCP 配置')),
           behavior: SnackBarBehavior.floating,
         ),
       );
@@ -263,7 +264,7 @@ class _MCPImportDialogState extends State<MCPImportDialog> {
       final count = await widget.clients.permissionsMcpRuntimeMcpLocalServer
           .mergeConfigFromJsonWithScope(jsonConfig: jsonConfig, scope: scope!);
       await _applyImportedServerLifecycles(lifecycles);
-      return '已导入 $count 个 MCP 服务';
+      return (isRussianUi ? 'Импортировано серверов MCP: $count' : '已导入 $count 个 MCP 服务');
     });
   }
 
@@ -285,7 +286,7 @@ class _MCPImportDialogState extends State<MCPImportDialog> {
       final count = await widget.clients.permissionsMcpRuntimeMcpLocalServer
           .mergeConfigFromJsonWithScope(jsonConfig: jsonConfig, scope: scope!);
       await _applyImportedServerLifecycles(lifecycles);
-      return '已导入 $count 个 MCP 服务';
+      return (isRussianUi ? 'Импортировано серверов MCP: $count' : '已导入 $count 个 MCP 服务');
     });
   }
 
@@ -299,8 +300,8 @@ class _MCPImportDialogState extends State<MCPImportDialog> {
     }
     if (_mode == _MCPImportMode.zip && _zipFile == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('请选择 ZIP 文件'),
+         SnackBar(
+          content: Text(ruUiText('请选择 ZIP 文件')),
           behavior: SnackBarBehavior.floating,
         ),
       );
@@ -337,7 +338,7 @@ class _MCPImportDialogState extends State<MCPImportDialog> {
             await startMcpServer(clients: widget.clients, serverId: pluginId);
             return path;
           });
-    }, successMessage: '已安装并启动 MCP');
+    }, successMessage: ruUiText('已安装并启动 MCP'));
   }
 
   List<_ImportedMcpServerLifecycle> _serverLifecyclesFromConfig(
@@ -345,25 +346,25 @@ class _MCPImportDialogState extends State<MCPImportDialog> {
   ) {
     final decoded = jsonDecode(jsonConfig);
     if (decoded is! Map<Object?, Object?>) {
-      throw const FormatException('MCP 配置必须是 JSON object');
+      throw  FormatException(ruUiText('MCP 配置必须是 JSON object'));
     }
     final rawServers = decoded['mcpServers'];
     if (rawServers is! Map<Object?, Object?>) {
-      throw const FormatException('MCP 配置缺少 mcpServers');
+      throw  FormatException(ruUiText('MCP 配置缺少 mcpServers'));
     }
     final lifecycles = <_ImportedMcpServerLifecycle>[];
     for (final entry in rawServers.entries) {
       final rawServerId = entry.key;
       if (rawServerId is! String || rawServerId.trim().isEmpty) {
-        throw const FormatException('mcpServers 的 key 必须是非空字符串');
+        throw  FormatException(ruUiText('mcpServers 的 key 必须是非空字符串'));
       }
       final rawConfig = entry.value;
       if (rawConfig is! Map<Object?, Object?>) {
-        throw FormatException('$rawServerId 配置必须是 JSON object');
+        throw FormatException((isRussianUi ? 'Конфигурация $rawServerId должна быть объектом JSON' : '$rawServerId 配置必须是 JSON object'));
       }
       final rawDisabled = rawConfig['disabled'];
       if (rawDisabled != null && rawDisabled is! bool) {
-        throw FormatException('$rawServerId disabled 必须是 bool');
+        throw FormatException((isRussianUi ? 'У $rawServerId поле disabled должно иметь значение true или false' : '$rawServerId disabled 必须是 bool'));
       }
       lifecycles.add(
         _ImportedMcpServerLifecycle(
@@ -420,7 +421,7 @@ class _MCPImportDialogState extends State<MCPImportDialog> {
   }
 
   String? _required(String? value) {
-    return value == null || value.trim().isEmpty ? '必填' : null;
+    return value == null || value.trim().isEmpty ? ruUiText('必填') : null;
   }
 }
 
@@ -454,7 +455,7 @@ class _MCPImportModeSelector extends StatelessWidget {
     final labelStyle = Theme.of(context).textTheme.labelLarge;
     var widestLabel = 0.0;
     for (final (_, label, _) in _options) {
-      painter.text = TextSpan(text: label, style: labelStyle);
+      painter.text = TextSpan(text: ruUiText(label), style: labelStyle);
       painter.layout();
       if (painter.width > widestLabel) widestLabel = painter.width;
     }
@@ -490,7 +491,7 @@ class _MCPImportModeSelector extends StatelessWidget {
         for (final (value, label, icon) in options)
           ButtonSegment(
             value: value,
-            label: Text(label, maxLines: 1, softWrap: false),
+            label: Text(ruUiText(label), maxLines: 1, softWrap: false),
             icon: showIcons ? Icon(icon) : null,
           ),
       ],
@@ -534,7 +535,7 @@ class _ZipPickerRow extends StatelessWidget {
       label: Align(
         alignment: Alignment.centerLeft,
         child: Text(
-          file?.name ?? '选择 ZIP 文件',
+          file?.name ?? ruUiText('选择 ZIP 文件'),
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: TextStyle(
@@ -701,8 +702,8 @@ class _JsonMergePane extends StatelessWidget {
           enabled: enabled,
           minLines: 8,
           maxLines: 14,
-          decoration: const InputDecoration(
-            labelText: 'MCP 配置',
+          decoration:  InputDecoration(
+            labelText: ruUiText('MCP 配置'),
             hintText: '{\n  "mcpServers": {\n    ...\n  }\n}',
             alignLabelWithHint: true,
           ),
@@ -747,16 +748,16 @@ class _FormConfigPane extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
         SegmentedButton<bool>(
-          segments: const <ButtonSegment<bool>>[
+          segments:  <ButtonSegment<bool>>[
             ButtonSegment<bool>(
               value: false,
               icon: Icon(Icons.terminal_outlined),
-              label: Text('本地'),
+              label: Text(ruUiText('本地')),
             ),
             ButtonSegment<bool>(
               value: true,
               icon: Icon(Icons.public_outlined),
-              label: Text('远程'),
+              label: Text(ruUiText('远程')),
             ),
           ],
           selected: <bool>{remote},
@@ -768,8 +769,8 @@ class _FormConfigPane extends StatelessWidget {
         TextFormField(
           controller: serverIdController,
           enabled: enabled,
-          decoration: const InputDecoration(
-            labelText: '服务 ID',
+          decoration:  InputDecoration(
+            labelText: ruUiText('服务 ID'),
             prefixIcon: Icon(Icons.tag),
           ),
           validator: _required,
@@ -790,7 +791,7 @@ class _FormConfigPane extends StatelessWidget {
             context,
             initialValue: type,
             style: OperitFormStyles.dropdownTextStyle(context),
-            decoration: const InputDecoration(labelText: '传输'),
+            decoration:  InputDecoration(labelText: ruUiText('传输')),
             items: const <DropdownMenuItem<String>>[
               DropdownMenuItem<String>(
                 value: 'streamable-http',
@@ -819,9 +820,9 @@ class _FormConfigPane extends StatelessWidget {
             enabled: enabled,
             minLines: 2,
             maxLines: 4,
-            decoration: const InputDecoration(
+            decoration:  InputDecoration(
               labelText: 'Headers',
-              helperText: '每行一个，格式：Name: Value',
+              helperText: ruUiText('每行一个，格式：Name: Value'),
               alignLabelWithHint: true,
             ),
           ),
@@ -829,8 +830,8 @@ class _FormConfigPane extends StatelessWidget {
           TextFormField(
             controller: commandController,
             enabled: enabled,
-            decoration: const InputDecoration(
-              labelText: '命令',
+            decoration:  InputDecoration(
+              labelText: ruUiText('命令'),
               prefixIcon: Icon(Icons.terminal_outlined),
             ),
             validator: _required,
@@ -841,9 +842,9 @@ class _FormConfigPane extends StatelessWidget {
             enabled: enabled,
             minLines: 2,
             maxLines: 4,
-            decoration: const InputDecoration(
-              labelText: '参数',
-              helperText: '每行一个参数',
+            decoration:  InputDecoration(
+              labelText: ruUiText('参数'),
+              helperText: ruUiText('每行一个参数'),
               alignLabelWithHint: true,
             ),
           ),
@@ -853,9 +854,9 @@ class _FormConfigPane extends StatelessWidget {
             enabled: enabled,
             minLines: 2,
             maxLines: 4,
-            decoration: const InputDecoration(
-              labelText: '环境变量',
-              helperText: '每行一个，格式：Name: Value',
+            decoration:  InputDecoration(
+              labelText: ruUiText('环境变量'),
+              helperText: ruUiText('每行一个，格式：Name: Value'),
               alignLabelWithHint: true,
             ),
           ),
@@ -865,6 +866,6 @@ class _FormConfigPane extends StatelessWidget {
   }
 
   String? _required(String? value) {
-    return value == null || value.trim().isEmpty ? '必填' : null;
+    return value == null || value.trim().isEmpty ? ruUiText('必填') : null;
   }
 }

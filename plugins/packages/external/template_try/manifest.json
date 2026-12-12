@@ -12,11 +12,11 @@
   "main": "dist/main.js",
   "display_name": {
     "zh": "模板接入演示",
-    "en": "Template Integration Demo"
+    "en": "Template Integration Demo", "ru": "Пример шаблонов"
   },
   "description": {
     "zh": "用于演示 ToolPkg 工作流模板与工作区模板在宿主中的注册、展示与导入。",
-    "en": "Demonstrates ToolPkg workflow and workspace template registration, display, and import in the host app."
+    "en": "Demonstrates ToolPkg workflow and workspace template registration, display, and import in the host app.", "ru": "Регистрация, показ и импорт шаблонов рабочих процессов и рабочих областей из ToolPkg."
   },
   "logo": "package_logo",
   "enabled_by_default": false,

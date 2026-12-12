@@ -23,7 +23,18 @@ const en: Messages = {
   expandGoal: "Expand goal",
 };
 
-const messages: Record<string, Messages> = { zh, en };
+const ru: Messages = {
+  goalInProgress: "Цель выполняется",
+  goalPaused: "Цель приостановлена",
+  goalCompleted: "Цель достигнута",
+  pauseGoal: "Приостановить",
+  resumeGoal: "Продолжить",
+  clearGoal: "Убрать цель",
+  collapseGoal: "Свернуть цель",
+  expandGoal: "Развернуть цель",
+};
+
+const messages: Record<string, Messages> = { zh, en, ru };
 
 /** Resolves a host locale tag to its dictionary, falling back to English. */
 export function lang(locale: string): Messages {

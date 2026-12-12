@@ -1,4 +1,5 @@
 // ignore_for_file: file_names
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
@@ -40,7 +41,7 @@ class DataRescueApp extends StatelessWidget {
   /// Builds only framework widgets and a fixed theme independent of user preferences.
   @override
   Widget build(BuildContext context) => MaterialApp(
-    title: 'Operit2 数据救援 / Data Rescue',
+    title: ruUiText('Operit2 数据救援 / Data Rescue'),
     debugShowCheckedModeBanner: false,
     theme: ThemeData(
       colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xff245f9e)),
@@ -75,7 +76,7 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
   Map<String, Object?>? _manifest;
   String? _archiveId;
   String? _error;
-  String _status = '正在打开独立存储维护会话…';
+  String _status = ruUiText('正在打开独立存储维护会话…');
   bool _busy = true;
   bool _configured = false;
   bool _closed = false;
@@ -142,7 +143,7 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
       'publishSettings': '正在恢复应用设置',
     };
     final phase = progress['phase']! as String;
-    final label = phases[phase];
+    final label = phases[phase] == null ? null : ruUiText(phases[phase]!);
     if (label == null) {
       throw StateError('Unknown rescue progress phase: $phase');
     }
@@ -152,9 +153,9 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
       throw StateError('Invalid rescue progress counter');
     }
     final unit = switch (progress['unit']) {
-      'bytes' => '字节',
-      'files' => '个文件',
-      'items' => '项',
+      'bytes' => ruUiText('字节'),
+      'files' => ruUiText('个文件'),
+      'items' => ruUiText('项'),
       _ => throw StateError('Unknown rescue progress unit'),
     };
     if (!mounted) return;
@@ -166,7 +167,7 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
           ? 1
           : completed / total;
       _progressDetail = total == null
-          ? '已处理 $completed $unit，总量尚未知…'
+          ? (isRussianUi ? 'Обработано: $completed $unit. Общий объём пока неизвестен…' : '已处理 $completed $unit，总量尚未知…')
           : '$completed / $total $unit（${((_progress!) * 100).toStringAsFixed(1)}%）';
     });
   }
@@ -194,7 +195,7 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
 
   /// Prepares Host-owned data locations without exposing storage paths to the user.
   Future<void> _open({bool stopNormalProcess = false}) async {
-    await _run('正在打开数据救援，请先关闭其他 Operit 窗口和后台进程…', () async {
+    await _run(ruUiText('正在打开数据救援，请先关闭其他 Operit 窗口和后台进程…'), () async {
       if (_startup != null) {
         await widget.request({'operation': 'close'});
         _startup = null;
@@ -210,7 +211,7 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
       final description = await _taskMap({'operation': 'configureAutomatic'});
       _startup = {...startup, ...description};
       _configured = true;
-      _status = '已准备就绪，可以导出全部数据或选择备份恢复。';
+      _status = ruUiText('已准备就绪，可以导出全部数据或选择备份恢复。');
     });
   }
 
@@ -219,9 +220,9 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
 
   /// Opens Host-provided file management even when automatic rescue configuration failed.
   Future<void> _manageFiles() async {
-    await _run('正在打开应用文件…', () async {
+    await _run(ruUiText('正在打开应用文件…'), () async {
       await widget.request({'operation': 'manageFiles'});
-      _status = '已打开系统文件管理器，可直接管理 Operit2 应用文件。';
+      _status = ruUiText('已打开系统文件管理器，可直接管理 Operit2 应用文件。');
     });
   }
 
@@ -247,12 +248,12 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
             'commitPending': description['commitPending'] == true,
           };
         } catch (descriptionError) {
-          diagnostic = '$diagnostic\n无法读取维护状态：$descriptionError';
+          diagnostic = (isRussianUi ? '$diagnostic\nНе удалось получить состояние обслуживания: $descriptionError' : '$diagnostic\n无法读取维护状态：$descriptionError');
         }
       }
       if (mounted) {
         setState(() {
-          _status = '操作未完成，请查看错误信息。';
+          _status = ruUiText('操作未完成，请查看错误信息。');
           _error = diagnostic;
         });
       }
@@ -269,7 +270,7 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
 
   /// Saves a streamed, portable archive using the registered system file picker.
   Future<void> _export() async {
-    await _run('正在打包全部数据，请保持设备供电…', () async {
+    await _run(ruUiText('正在打包全部数据，请保持设备供电…'), () async {
       Map<String, Object?>? archive;
       final name =
           'operit-data-rescue-${DateTime.now().toUtc().toIso8601String().replaceAll(':', '-')}.zip';
@@ -278,7 +279,7 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
           onChooseDestination: () {
             if (!mounted) return;
             setState(() {
-              _status = '请选择备份的保存位置…';
+              _status = ruUiText('请选择备份的保存位置…');
               _progress = null;
               _progressDetail = null;
             });
@@ -314,7 +315,7 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
             ),
           ],
         );
-        _status = saved == null ? '已取消保存。' : '备份已保存：$saved\n请将备份保存到设备之外。';
+        _status = saved == null ? ruUiText('已取消保存。') : (isRussianUi ? 'Копия сохранена: $saved\nСохраните её также вне устройства.' : '备份已保存：$saved\n请将备份保存到设备之外。');
       } finally {
         final id = archive?['archiveId'];
         if (id != null) {
@@ -329,7 +330,7 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
 
   /// Uploads bounded file chunks and verifies every payload before enabling import.
   Future<void> _inspect() async {
-    await _run('请选择备份文件…', () async {
+    await _run(ruUiText('请选择备份文件…'), () async {
       final picker = FileSelectorPlatform.instance;
       final file = await picker.openFileWithProgress(
         onProgress: (completed, total) => _showProgress({
@@ -347,7 +348,7 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
         ],
       );
       if (file == null) {
-        _status = '已取消选择。';
+        _status = ruUiText('已取消选择。');
         return;
       }
       try {
@@ -380,10 +381,10 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
               sent += bytes.length;
               if (mounted) {
                 setState(() {
-                  _status = '正在读取并暂存备份';
+                  _status = ruUiText('正在读取并暂存备份');
                   _progress = sent / length;
                   _progressDetail =
-                      '$sent / $length 字节（${(_progress! * 100).toStringAsFixed(1)}%）';
+                      (isRussianUi ? '$sent / $length байт (${(_progress! * 100).toStringAsFixed(1)}%)' : '$sent / $length 字节（${(_progress! * 100).toStringAsFixed(1)}%）');
                 });
               }
             }
@@ -401,7 +402,7 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
       }
       if (mounted) {
         setState(() {
-          _status = '正在校验文件清单及全部文件完整性…';
+          _status = ruUiText('正在校验文件清单及全部文件完整性…');
           _progress = null;
         });
       }
@@ -409,7 +410,7 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
         'operation': 'inspect',
         'archiveId': _archiveId,
       });
-      _status = '完整性校验通过。确认导入前，当前数据不会被替换。';
+      _status = ruUiText('完整性校验通过。确认导入前，当前数据不会被替换。');
     });
   }
 
@@ -418,40 +419,40 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
     final accepted = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('确认导入全部数据？'),
-        content: const Text(
-          '将切换到备份中的全部身份、配置、聊天、附件和工作区。原有数据会保留在维护目录中。导入后请退出维护界面，再启动软件。',
+        title:  Text(ruUiText('确认导入全部数据？')),
+        content:  Text(
+          ruUiText('将切换到备份中的全部身份、配置、聊天、附件和工作区。原有数据会保留在维护目录中。导入后请退出维护界面，再启动软件。'),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('取消'),
+            child:  Text(ruUiText('取消')),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('确认导入'),
+            child:  Text(ruUiText('确认导入')),
           ),
         ],
       ),
     );
     if (accepted != true) return;
-    await _run('正在导入，请勿关闭程序或断电…', () async {
+    await _run(ruUiText('正在导入，请勿关闭程序或断电…'), () async {
       final result = await _taskMap({
         'operation': 'restore',
         'archiveId': _archiveId,
       });
       await _discardArchive();
       _manifest = null;
-      _status = '导入完成。请关闭维护会话后重新启动软件。\n${jsonEncode(result)}';
+      _status = (isRussianUi ? 'Импорт завершён. Закройте сеанс обслуживания и перезапустите приложение.\n${jsonEncode(result)}' : '导入完成。请关闭维护会话后重新启动软件。\n${jsonEncode(result)}');
     });
   }
 
   /// Explicitly completes an interrupted Host publication while normal startup stays blocked.
   Future<void> _resume() async {
-    await _run('正在完成中断的导入…', () async {
+    await _run(ruUiText('正在完成中断的导入…'), () async {
       final result = await _task({'operation': 'resumeRestore'});
       _startup = {...?_startup, 'commitPending': false};
-      _status = '中断的导入已完成。请关闭维护会话后重新启动软件。\n${jsonEncode(result)}';
+      _status = (isRussianUi ? 'Прерванный импорт завершён. Закройте сеанс обслуживания и перезапустите приложение.\n${jsonEncode(result)}' : '中断的导入已完成。请关闭维护会话后重新启动软件。\n${jsonEncode(result)}');
     });
   }
 
@@ -466,11 +467,11 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
 
   /// Closes maintenance access without entering normal application initialization.
   Future<void> _close() async {
-    await _run('正在关闭维护会话…', () async {
+    await _run(ruUiText('正在关闭维护会话…'), () async {
       await _discardArchive();
       await widget.request({'operation': 'close'});
       _closed = true;
-      _status = '维护会话已关闭。现在可以关闭此窗口并正常启动软件。';
+      _status = ruUiText('维护会话已关闭。现在可以关闭此窗口并正常启动软件。');
     });
   }
 
@@ -484,7 +485,7 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
       canPop: !_busy,
       child: Scaffold(
         appBar: AppBar(
-          title: const Text('Operit2 数据救援 / Data Rescue'),
+          title:  Text(ruUiText('Operit2 数据救援 / Data Rescue')),
           automaticallyImplyLeading: false,
         ),
         body: Center(
@@ -501,10 +502,10 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
                   ),
                 ),
                 const SizedBox(height: 12),
-                const Text('用于在应用无法正常启动时导出或恢复数据。请先关闭其他 Operit 窗口和后台进程。'),
+                 Text(ruUiText('用于在应用无法正常启动时导出或恢复数据。请先关闭其他 Operit 窗口和后台进程。')),
                 const SizedBox(height: 16),
-                const Text(
-                  '备份包含全部身份的数据、工作区、启动配置及必要密钥，配置以明文导出。请妥善保管备份，并保存到其他设备。',
+                 Text(
+                  ruUiText('备份包含全部身份的数据、工作区、启动配置及必要密钥，配置以明文导出。请妥善保管备份，并保存到其他设备。'),
                 ),
                 const SizedBox(height: 20),
                 Wrap(
@@ -514,29 +515,29 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
                     FilledButton.icon(
                       onPressed: ready && !pending ? _export : null,
                       icon: const Icon(Icons.save_alt),
-                      label: const Text('导出全部数据'),
+                      label:  Text(ruUiText('导出全部数据')),
                     ),
                     OutlinedButton.icon(
                       onPressed: ready && !pending ? _inspect : null,
                       icon: const Icon(Icons.fact_check_outlined),
-                      label: const Text('从备份恢复'),
+                      label:  Text(ruUiText('从备份恢复')),
                     ),
                     if (widget.canManageFiles)
                       OutlinedButton.icon(
                         onPressed: _busy ? null : _manageFiles,
                         icon: const Icon(Icons.folder_open),
-                        label: const Text('管理应用文件'),
+                        label:  Text(ruUiText('管理应用文件')),
                       ),
                     if (files != null)
                       FilledButton.icon(
                         onPressed: ready ? _restore : null,
                         icon: const Icon(Icons.restore),
-                        label: Text('导入已校验的 ${files.length} 个文件'),
+                        label: Text((isRussianUi ? 'Импортировать проверенные файлы (${files.length})' : '导入已校验的 ${files.length} 个文件')),
                       ),
                     if (pending)
                       FilledButton(
                         onPressed: ready ? _resume : null,
-                        child: const Text('完成中断的导入'),
+                        child:  Text(ruUiText('完成中断的导入')),
                       ),
                   ],
                 ),
@@ -544,14 +545,14 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
                 if (_busy) ...[
                   LinearProgressIndicator(
                     value: _progress,
-                    semanticsLabel: '当前阶段进度',
+                    semanticsLabel: ruUiText('当前阶段进度'),
                   ),
                   const SizedBox(height: 12),
                 ],
                 SelectableText(_status),
                 if (_busy && _progressDetail != null) ...[
                   const SizedBox(height: 8),
-                  Text(_progressDetail!, semanticsLabel: '当前阶段已完成量与总量'),
+                  Text(_progressDetail!, semanticsLabel: ruUiText('当前阶段已完成量与总量')),
                 ],
                 if (_error != null) ...[
                   const SizedBox(height: 16),
@@ -570,19 +571,19 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
                     children: [
                       OutlinedButton(
                         onPressed: _open,
-                        child: const Text('重新打开维护会话'),
+                        child:  Text(ruUiText('重新打开维护会话')),
                       ),
                       if (widget.canStopNormalProcess)
                         OutlinedButton(
                           onPressed: _stopNormalProcess,
-                          child: const Text('停止正常运行进程后重试'),
+                          child:  Text(ruUiText('停止正常运行进程后重试')),
                         ),
                     ],
                   ),
                 if (!_closed && _startup != null)
                   TextButton(
                     onPressed: _busy ? null : _close,
-                    child: const Text('关闭维护会话'),
+                    child:  Text(ruUiText('关闭维护会话')),
                   ),
               ],
             ),

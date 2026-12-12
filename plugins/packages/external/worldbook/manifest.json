@@ -11,12 +11,12 @@
   "display_name": {
     "zh": "世界书",
     "en": "World Book",
-    "default": "World Book"
+    "default": "World Book", "ru": "Книга мира"
   },
   "description": {
     "zh": "世界书/知识库插件，支持关键词匹配、条目注入和变量模板。",
     "en": "World Book / Lorebook with keyword matching, prompt injection, and variable templates.",
-    "default": "World Book / Lorebook plugin for prompt injection"
+    "default": "World Book / Lorebook plugin for prompt injection", "ru": "Книга мира с поиском по ключевым словам, дополнением инструкций и шаблонами переменных."
   },
   "enabled_by_default": false,
   "subpackages": [

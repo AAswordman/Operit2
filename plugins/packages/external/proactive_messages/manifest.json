@@ -4,8 +4,8 @@
   "version": "0.1.3",
   "api_version": "2.0.0",
   "main": "dist/main.js",
-  "display_name": { "zh": "AI 主动消息", "en": "AI Proactive Messages" },
-  "description": { "zh": "按对话设置主动消息、固定或随机间隔及触发概率。在前台准备消息，iOS 提前安排系统定时通知。", "en": "Prepare proactive chat messages in the foreground with intervals, optional random delays and probability; pre-schedule iOS notifications." },
+  "display_name": { "zh": "AI 主动消息", "en": "AI Proactive Messages", "ru": "Инициативные сообщения ИИ"},
+  "description": { "zh": "按对话设置主动消息、固定或随机间隔及触发概率。在前台准备消息，iOS 提前安排系统定时通知。", "en": "Prepare proactive chat messages in the foreground with intervals, optional random delays and probability; pre-schedule iOS notifications.", "ru": "Подготавливает сообщения, пока приложение активно: по интервалу, с вероятностью или случайной задержкой. В iOS уведомления можно запланировать заранее."},
   "installation_scope": "device",
   "enabled_by_default": false,
   "subpackages": []

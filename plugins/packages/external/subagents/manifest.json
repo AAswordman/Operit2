@@ -6,11 +6,11 @@
   "main": "dist/main.js",
   "display_name": {
     "zh": "子代理",
-    "en": "Subagents"
+    "en": "Subagents", "ru": "Субагенты"
   },
   "description": {
     "zh": "AI 创建独立执行的子代理，在输入框上方查看任务，在工作区打开子会话，支持等待、打断对话和关闭。",
-    "en": "AI-created agents with composer status, reusable workspace conversations, bounded waits, interruption and closure."
+    "en": "AI-created agents with composer status, reusable workspace conversations, bounded waits, interruption and closure.", "ru": "ИИ может создавать помощников для отдельных задач. Их состояние отображается над полем ввода; задачи можно прерывать и закрывать."
   },
   "enabled_by_default": false,
   "installation_scope": "space",

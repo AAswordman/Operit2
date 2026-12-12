@@ -6,11 +6,11 @@
   "main": "dist/main.js",
   "display_name": {
     "zh": "大肥鱼桌宠",
-    "en": "DeepSeek Dafeiyu Pet"
+    "en": "DeepSeek Dafeiyu Pet", "ru": "Питомец DeepSeek Дафэйюй"
   },
   "description": {
     "zh": "DeepSeek 社区二创大肥鱼：透明悬浮窗、真实逐帧动作（待机、挥手、吃饭、踏步、碎碎念）、拖动和实时设置。素材禁止商用。",
-    "en": "Unofficial Dafeiyu pet with transparent character animations, waving, eating, stepping, talking gestures and live settings. Noncommercial assets."
+    "en": "Unofficial Dafeiyu pet with transparent character animations, waving, eating, stepping, talking gestures and live settings. Noncommercial assets.", "ru": "Неофициальный анимированный питомец: машет лапой, ест, ходит и разговаривает. Материалы не для коммерческого использования."
   },
   "enabled_by_default": false,
   "subpackages": [],

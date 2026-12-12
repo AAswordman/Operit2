@@ -9,6 +9,7 @@ internal class AccessibilitySetupFlow(private val actions: Actions) {
         fun hasCurrentCompanion(): Boolean
         /** Checks whether Android permits this application to launch package installation. */
         fun canInstallPackages(): Boolean
+        fun installPermissionMessage(): String = "Allow Operit to install applications and try again."
         /** Opens the application's unknown-source authorization screen. */
         fun authorizeInstallation(requestCode: Int)
         /** Opens the system installer for the embedded companion. */
@@ -41,7 +42,7 @@ internal class AccessibilitySetupFlow(private val actions: Actions) {
         advance {
             when (stage) {
                 Stage.InstallPermission -> {
-                    check(actions.canInstallPackages()) { "请允许 Operit 安装应用后重试。" }
+                    check(actions.canInstallPackages()) { actions.installPermissionMessage() }
                     launch(Stage.Install)
                 }
                 Stage.Install -> launch(Stage.Accessibility)

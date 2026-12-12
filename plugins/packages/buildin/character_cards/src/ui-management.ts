@@ -6,7 +6,7 @@ import { nativeUi, readUiImport, uiRequest, uiState } from "./ui-controls";
 import { renderMemoryWorkspace, type MemoryTarget } from "./ui-memory-workspace";
 import { groupPortrait, renderGroupAvatar } from "./group-avatar";
 import { requireChatSelection } from "./chat-bindings";
-import { text, format } from "./lang.js";
+import { cardDescription, text, format } from "./lang.js";
 
 interface BindingDraft { selection: string; query: string; unbound: boolean; chats: BindableChat[]; selected: string[]; failures: Record<string, string>; completed: number; total: number }
 type ManagementPanel = { type: "store"; store: StoreValues; create: boolean }
@@ -134,7 +134,7 @@ export function renderManagement(ctx: ComposeDslContext, view: "characters" | "m
       children.push(ctx.UI.Row({ key: "management-actions", fillMaxWidth: true, paddingBottom: 8, horizontalArrangement: "end", verticalAlignment: "center" }, [ui.sectionAction("bind-chats", text("bindConversations"), "ChatBubbleOutline", () => bindings(""), snapshot.cards.length + snapshot.groups.length > 0)]));
       const cards = snapshot.cards.map(card => {
         const active = "CharacterCard" in snapshot.active && snapshot.active.CharacterCard.id === card.id;
-        return ui.tile("card:" + card.id, card.name, card.description, [card.chatModelBindingMode === "FIXED_MODEL" ? (text("fixedModel")) : (text("followGlobalModel")), card.memoryBindingMode === "SHARED" ? (text("sharedMemory")) : (text("characterMemory")), ...snapshot.tags.filter(tag => card.attachedTagIds.includes(tag.id)).map(tag => tag.name)], [
+        return ui.tile("card:" + card.id, card.name, cardDescription(card.name, card.description), [card.chatModelBindingMode === "FIXED_MODEL" ? (text("fixedModel")) : (text("followGlobalModel")), card.memoryBindingMode === "SHARED" ? (text("sharedMemory")) : (text("characterMemory")), ...snapshot.tags.filter(tag => card.attachedTagIds.includes(tag.id)).map(tag => tag.name)], [
           ui.iconButton("card-bind:" + card.id, text("bindConversations"), "ChatBubbleOutline", () => bindings("card:" + card.id)),
           ui.iconButton("card-memory:" + card.id, text("openMemoryGraph"), "AccountTreeOutlined", () => act(async () => memory(cardMemoryTarget(card)))),
           ui.iconButton("card-user:" + card.id, text("editUserProfile"), "AccountBoxOutlined", () => act(async () => memory(cardMemoryTarget(card), "profile"))),

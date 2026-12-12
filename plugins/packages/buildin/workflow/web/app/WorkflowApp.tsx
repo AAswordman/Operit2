@@ -260,7 +260,7 @@ function App() {
           );
         });
         if (typeof window.WorkflowHost?.request !== "function")
-          throw new Error("工作流宿主接口未就绪");
+          throw new Error((russianPluginUi() ? "Интерфейс приложения для сценариев ещё не готов" : "工作流宿主接口未就绪"));
       }
       await waitForWorkflowHost();
       window.applyWorkflowTheme(await window.WorkflowHost.currentTheme());
@@ -299,11 +299,11 @@ function App() {
   }
   /** Validates and persists the entire graph as one revision. */
   async function save() {
-    if (!workflow) throw new Error("没有打开工作流");
+    if (!workflow) throw new Error((russianPluginUi() ? "Сценарий не открыт" : "没有打开工作流"));
     validateGraph(workflow, false);
     const result = await request({ action: "save", workflow });
     const saved = result.workflows.find((item) => item.id === workflow.id);
-    if (!saved) throw new Error("保存结果缺少工作流");
+    if (!saved) throw new Error((russianPluginUi() ? "Сохранённый сценарий не найден в ответе" : "保存结果缺少工作流"));
     setWorkflow(saved);
     setDirty(false);
     return saved;
@@ -326,7 +326,7 @@ function App() {
     );
     if (dependents.length)
       throw new Error(
-        "请先修改参数引用：" + dependents.map((node) => node.name).join("、"),
+        (russianPluginUi() ? "Сначала измените ссылки на параметры: " : "请先修改参数引用：") + dependents.map((node) => node.name).join("、"),
       );
     edit({
       ...workflow,
@@ -385,23 +385,23 @@ function App() {
             {workflow && (
               <Button
                 className="toolbar-back"
-                aria-label="返回列表"
+                aria-label={(russianPluginUi() ? "К списку" : "返回列表")}
                 startIcon={<ArrowBackIcon />}
                 onClick={back}
               >
-                <span className="action-label">返回列表</span>
+                <span className="action-label">{(russianPluginUi() ? "К списку" : "返回列表")}</span>
               </Button>
             )}
             <Box className="title-block">
               <Typography variant="h6" noWrap>
-                {workflow ? workflow.name : "我的工作流"}
+                {workflow ? workflow.name : (russianPluginUi() ? "Мои сценарии" : "我的工作流")}
               </Typography>
               <Typography variant="caption" color="text.secondary">
                 {workflow
                   ? dirty
-                    ? "有未保存的修改"
-                    : "已保存"
-                  : "编排节点，让重复的工作自动完成"}
+                    ? (russianPluginUi() ? "Есть несохранённые изменения" : "有未保存的修改")
+                    : (russianPluginUi() ? "Сохранено" : "已保存")
+                  : (russianPluginUi() ? "Связывайте узлы, чтобы автоматизировать повторяющиеся задачи" : "编排节点，让重复的工作自动完成")}
               </Typography>
             </Box>
             {workflow ? (
@@ -409,17 +409,17 @@ function App() {
                 {!compact && (
                   <Button
                   className="toolbar-secondary"
-                  aria-label="添加节点"
+                  aria-label={(russianPluginUi() ? "Добавить узел" : "添加节点")}
                   startIcon={<AddIcon />}
                     disabled={editorLocked}
                     onClick={() => setNodePicker(true)}
                   >
-                    <span className="action-label">添加节点</span>
+                    <span className="action-label">{(russianPluginUi() ? "Добавить узел" : "添加节点")}</span>
                   </Button>
                 )}
                 <Button
                   className="toolbar-secondary"
-                  aria-label="设置"
+                  aria-label={(russianPluginUi() ? "Настройки" : "设置")}
                   startIcon={<SettingsOutlinedIcon />}
                   disabled={editorLocked}
                   onClick={() => {
@@ -428,11 +428,11 @@ function App() {
                     setDialog("meta");
                   }}
                 >
-                  <span className="action-label">设置</span>
+                  <span className="action-label">{(russianPluginUi() ? "Настройки" : "设置")}</span>
                 </Button>
                 <Button
                   className="toolbar-secondary"
-                  aria-label="记录"
+                  aria-label={(russianPluginUi() ? "Журнал" : "记录")}
                   startIcon={<HistoryOutlinedIcon />}
                   disabled={busy}
                   onClick={() => {
@@ -440,11 +440,11 @@ function App() {
                     setDialog("logs");
                   }}
                 >
-                  <span className="action-label">记录</span>
+                  <span className="action-label">{(russianPluginUi() ? "Журнал" : "记录")}</span>
                 </Button>
                 <Button
                   className="toolbar-secondary"
-                  aria-label="保存"
+                  aria-label={(russianPluginUi() ? "Сохранить" : "保存")}
                   startIcon={<SaveOutlinedIcon />}
                   disabled={editorLocked || !dirty}
                   onClick={() =>
@@ -453,7 +453,7 @@ function App() {
                     })
                   }
                 >
-                  <span className="action-label">保存</span>
+                  <span className="action-label">{(russianPluginUi() ? "Сохранить" : "保存")}</span>
                 </Button>
                 <Button
                   className="run-action"
@@ -489,29 +489,29 @@ function App() {
                     })
                   }
                 >
-                  {workflowRunning ? "执行中…" : "运行"}
+                  {workflowRunning ? (russianPluginUi() ? "Выполнение…" : "执行中…") : (russianPluginUi() ? "Запустить" : "运行")}
                 </Button>
               </Stack>
             ) : (
               <Stack className="toolbar-actions" direction="row" spacing={0.5}>
                 <Button
                   className="toolbar-secondary"
-                  aria-label="导入"
+                  aria-label={(russianPluginUi() ? "Импортировать" : "导入")}
                   startIcon={<FileUploadOutlinedIcon />}
                   onClick={() => {
                     setText("");
                     setDialog("import");
                   }}
                 >
-                  <span className="action-label">导入</span>
+                  <span className="action-label">{(russianPluginUi() ? "Импорт" : "导入")}</span>
                 </Button>
                 <Button
                   className="toolbar-secondary"
-                  aria-label="模板"
+                  aria-label={(russianPluginUi() ? "Шаблоны" : "模板")}
                   startIcon={<AutoAwesomeOutlinedIcon />}
                   onClick={() => setDialog("templates")}
                 >
-                  <span className="action-label">模板</span>
+                  <span className="action-label">{(russianPluginUi() ? "Шаблоны" : "模板")}</span>
                 </Button>
                 <Button
                   className="new-action"
@@ -524,8 +524,7 @@ function App() {
                     setDialog("create");
                   }}
                 >
-                  新建
-                </Button>
+                  {(russianPluginUi() ? "Создать" : "新建\r\n                ")}</Button>
               </Stack>
             )}
           </Toolbar>
@@ -537,15 +536,14 @@ function App() {
           </Alert>
         )}
         {!ready ? (
-          <Box sx={{ p: 4 }}>正在加载…</Box>
+          <Box sx={{ p: 4 }}>{(russianPluginUi() ? "Загрузка…" : "正在加载…")}</Box>
         ) : !workflow ? (
           <Box className="list">
             {!snapshot.workflows.length && (
               <Box className="empty">
-                <Typography variant="h5">创建你的第一个工作流</Typography>
+                <Typography variant="h5">{(russianPluginUi() ? "Создайте первый сценарий" : "创建你的第一个工作流")}</Typography>
                 <Typography color="text.secondary">
-                  添加触发节点，然后连接工具与条件。
-                </Typography>
+                  {(russianPluginUi() ? "Добавьте узел запуска, затем соедините инструменты и условия." : "添加触发节点，然后连接工具与条件。\r\n                ")}</Typography>
                 <Button
                   variant="contained"
                   onClick={() => {
@@ -554,8 +552,7 @@ function App() {
                     setDialog("create");
                   }}
                 >
-                  新建工作流
-                </Button>
+                  {(russianPluginUi() ? "Новый сценарий" : "新建工作流\r\n                ")}</Button>
               </Box>
             )}
             {snapshot.workflows.map((item) => (
@@ -586,26 +583,25 @@ function App() {
                       }
                       variant="caption"
                     >
-                      {item.enabled ? "已启用" : "已停用"}
+                      {item.enabled ? (russianPluginUi() ? "Включён" : "已启用") : (russianPluginUi() ? "Отключён" : "已停用")}
                     </Typography>
                   </Box>
                   <Typography color="text.secondary" className="workflow-card-description">
-                    {item.description || "暂无说明"}
+                    {item.description || (russianPluginUi() ? "Без описания" : "暂无说明")}
                   </Typography>
                   <Stack className="workflow-card-meta" direction="row" spacing={1}>
-                    <Chip size="small" label={`${item.nodes.length} 个节点`} />
+                    <Chip size="small" label={(russianPluginUi() ? ("Узлов: " + (item.nodes.length) + "") : `${item.nodes.length} 个节点`)} />
                     {item.lastExecutionStatus && (
-                      <Chip size="small" label={`最近 ${statuses[item.lastExecutionStatus]}`} />
+                      <Chip size="small" label={(russianPluginUi() ? ("Последний запуск: " + (statuses[item.lastExecutionStatus]) + "") : `最近 ${statuses[item.lastExecutionStatus]}`)} />
                     )}
                   </Stack>
                 </CardContent>
                 <CardActions className="workflow-card-actions">
                   <Button size="small" variant="contained" onClick={() => open(item)}>
-                    打开工作流
-                  </Button>
-                  <Tooltip title="复制工作流">
+                    {(russianPluginUi() ? "Открыть сценарий" : "打开工作流\r\n                  ")}</Button>
+                  <Tooltip title={(russianPluginUi() ? "Дублировать сценарий" : "复制工作流")}>
                     <IconButton
-                      aria-label="复制工作流"
+                      aria-label={(russianPluginUi() ? "Дублировать сценарий" : "复制工作流")}
                       onClick={() =>
                         perform(async () => {
                           await request({ action: "copy", id: item.id });
@@ -617,7 +613,7 @@ function App() {
                   </Tooltip>
                   <FormControlLabel
                     className="workflow-card-toggle"
-                    label="启用"
+                    label={(russianPluginUi() ? "Включить" : "启用")}
                     control={
                       <Switch
                         size="small"
@@ -709,10 +705,9 @@ function App() {
               </WorkflowCanvas>
               {!workflow.nodes.length && (
                 <Box className="canvas-empty">
-                  <Typography variant="h6">从触发节点开始</Typography>
+                  <Typography variant="h6">{(russianPluginUi() ? "Начните с узла запуска" : "从触发节点开始")}</Typography>
                   <Typography color="text.secondary">
-                    点击“添加节点”，从触发节点开始
-                  </Typography>
+                    {(russianPluginUi() ? "Нажмите «Добавить узел» и выберите узел запуска" : "点击“添加节点”，从触发节点开始\r\n                  ")}</Typography>
                 </Box>
               )}
             </Box>
@@ -728,8 +723,7 @@ function App() {
               if (node) setDraft(copy(node));
             }}
           >
-            编辑选中节点
-          </Button>
+            {(russianPluginUi() ? "Изменить выбранный узел" : "编辑选中节点\r\n          ")}</Button>
         )}
         {workflow && compact && (
           <Box className="mobile-node-bar">
@@ -745,8 +739,7 @@ function App() {
                   if (node) setDraft(copy(node));
                 }}
               >
-                编辑节点
-              </Button>
+                {(russianPluginUi() ? "Изменить узел" : "编辑节点\r\n              ")}</Button>
             )}
             <Button
               variant="contained"
@@ -754,8 +747,7 @@ function App() {
               disabled={editorLocked}
               onClick={() => setNodePicker(true)}
             >
-              添加节点
-            </Button>
+              {(russianPluginUi() ? "Добавить узел" : "添加节点\r\n            ")}</Button>
           </Box>
         )}
         <Dialog
@@ -764,11 +756,10 @@ function App() {
           maxWidth="sm"
           fullWidth
         >
-          <DialogTitle>添加节点</DialogTitle>
+          <DialogTitle>{(russianPluginUi() ? "Добавить узел" : "添加节点")}</DialogTitle>
           <DialogContent>
             <Typography color="text.secondary" sx={{ mb: 2 }}>
-              选择要放入画布的节点类型
-            </Typography>
+              {(russianPluginUi() ? "Выберите тип узла для схемы" : "选择要放入画布的节点类型\r\n            ")}</Typography>
             <Box className="node-picker-grid">
               {Object.entries(STYLES).map(([kind, style]) => (
                 <Button
@@ -784,7 +775,7 @@ function App() {
             </Box>
           </DialogContent>
           <DialogActions>
-            <Button onClick={() => setNodePicker(false)}>关闭</Button>
+            <Button onClick={() => setNodePicker(false)}>{(russianPluginUi() ? "Закрыть" : "关闭")}</Button>
           </DialogActions>
         </Dialog>
         <Dialog
@@ -794,7 +785,7 @@ function App() {
           maxWidth="sm"
           fullWidth
         >
-          <DialogTitle>配置节点</DialogTitle>
+          <DialogTitle>{(russianPluginUi() ? "Настроить узел" : "配置节点")}</DialogTitle>
           <DialogContent>
             {draft && workflow && (
               <NodeForm
@@ -809,9 +800,8 @@ function App() {
           </DialogContent>
           <DialogActions>
             <Button color="error" onClick={() => perform(removeNode)}>
-              删除节点
-            </Button>
-            <Button onClick={() => setDraft(null)}>取消</Button>
+              {(russianPluginUi() ? "Удалить узел" : "删除节点\r\n            ")}</Button>
+            <Button onClick={() => setDraft(null)}>{(russianPluginUi() ? "Отмена" : "取消")}</Button>
             <Button
               variant="contained"
               onClick={() =>
@@ -833,8 +823,7 @@ function App() {
                 })
               }
             >
-              应用
-            </Button>
+              {(russianPluginUi() ? "Применить" : "应用\r\n            ")}</Button>
           </DialogActions>
         </Dialog>
         <Dialog
@@ -849,15 +838,15 @@ function App() {
           <DialogTitle>
             {
               {
-                create: "新建工作流",
-                meta: "工作流设置",
-                import: "导入工作流",
-                export: "导出工作流",
-                templates: "从模板创建",
-                logs: "执行记录",
-                edge: "连线条件",
-                leave: "保存修改？",
-                delete: "删除工作流？",
+                create: (russianPluginUi() ? "Новый сценарий" : "新建工作流"),
+                meta: (russianPluginUi() ? "Настройки сценария" : "工作流设置"),
+                import: (russianPluginUi() ? "Импорт сценария" : "导入工作流"),
+                export: (russianPluginUi() ? "Экспорт сценария" : "导出工作流"),
+                templates: (russianPluginUi() ? "Создать из шаблона" : "从模板创建"),
+                logs: (russianPluginUi() ? "История запусков" : "执行记录"),
+                edge: (russianPluginUi() ? "Условие связи" : "连线条件"),
+                leave: (russianPluginUi() ? "Сохранить изменения?" : "保存修改？"),
+                delete: (russianPluginUi() ? "Удалить сценарий?" : "删除工作流？"),
               }[dialog]
             }
           </DialogTitle>
@@ -865,12 +854,12 @@ function App() {
             {["create", "meta"].includes(dialog) && (
               <Stack spacing={2} sx={{ pt: 1 }}>
                 <TextField
-                  label="名称"
+                  label={(russianPluginUi() ? "Название" : "名称")}
                   value={name}
                   onChange={(event) => setName(event.target.value)}
                 />
                 <TextField
-                  label="说明"
+                  label={(russianPluginUi() ? "Описание" : "说明")}
                   multiline
                   value={description}
                   onChange={(event) => setDescription(event.target.value)}
@@ -878,7 +867,7 @@ function App() {
                 {dialog === "meta" && workflow && (
                   <>
                     <FormControlLabel
-                      label="启用工作流"
+                      label={(russianPluginUi() ? "Включить сценарий" : "启用工作流")}
                       control={
                         <Switch
                           checked={workflow.enabled}
@@ -894,11 +883,9 @@ function App() {
                         setDialog("export");
                       }}
                     >
-                      导出 JSON
-                    </Button>
+                      {(russianPluginUi() ? "Экспорт в JSON" : "导出 JSON\r\n                    ")}</Button>
                     <Button color="error" onClick={() => setDialog("delete")}>
-                      删除工作流
-                    </Button>
+                      {(russianPluginUi() ? "Удалить сценарий" : "删除工作流\r\n                    ")}</Button>
                   </>
                 )}
               </Stack>
@@ -915,8 +902,7 @@ function App() {
                 />
                 {dialog === "import" && (
                   <Button component="label">
-                    选择 JSON 文件
-                    <input
+                    {(russianPluginUi() ? "Выбрать JSON-файл" : "选择 JSON 文件\r\n                    ")}<input
                       hidden
                       type="file"
                       accept="application/json,.json"
@@ -989,21 +975,21 @@ function App() {
               <TextField
                 fullWidth
                 sx={{ mt: 1 }}
-                label="条件（空：默认分支；false：否分支）"
+                label={(russianPluginUi() ? "Условие: пусто — по умолчанию, false — ветка «нет»" : "条件（空：默认分支；false：否分支）")}
                 value={text}
                 onChange={(event) => setText(event.target.value)}
               />
             )}
             {dialog === "leave" && (
-              <Typography>工作流有未保存的修改。</Typography>
+              <Typography>{(russianPluginUi() ? "Есть несохранённые изменения." : "工作流有未保存的修改。")}</Typography>
             )}
             {dialog === "delete" && (
-              <Typography>将删除此工作流及其执行记录。</Typography>
+              <Typography>{(russianPluginUi() ? "Сценарий и история его запусков будут удалены." : "将删除此工作流及其执行记录。")}</Typography>
             )}
             {dialog === "export" && (
               <Stack spacing={2} sx={{ mt: 2 }}>
                 <TextField
-                  label="保存路径"
+                  label={(russianPluginUi() ? "Путь сохранения" : "保存路径")}
                   value={exportPath}
                   onChange={(event) => setExportPath(event.target.value)}
                 />
@@ -1016,8 +1002,7 @@ function App() {
                     })
                   }
                 >
-                  保存 JSON 文件
-                </Button>
+                  {(russianPluginUi() ? "Сохранить JSON-файл" : "保存 JSON 文件\r\n                ")}</Button>
               </Stack>
             )}
             {error && (
@@ -1035,8 +1020,7 @@ function App() {
                   setDialog("");
                 }}
               >
-                放弃修改
-              </Button>
+                {(russianPluginUi() ? "Не сохранять" : "放弃修改\r\n              ")}</Button>
             )}
             {dialog === "edge" && (
               <Button
@@ -1052,12 +1036,10 @@ function App() {
                   setDialog("");
                 }}
               >
-                删除连线
-              </Button>
+                {(russianPluginUi() ? "Удалить связь" : "删除连线\r\n              ")}</Button>
             )}
             <Button disabled={busy} onClick={() => setDialog("")}>
-              关闭
-            </Button>
+              {(russianPluginUi() ? "Закрыть" : "关闭\r\n            ")}</Button>
             {!["logs", "templates", "export"].includes(dialog) && (
               <Button
                 variant="contained"
@@ -1073,7 +1055,7 @@ function App() {
                       open(result.workflows[result.workflows.length - 1]);
                     }
                     if (dialog === "meta" && workflow) {
-                      if (!name.trim()) throw new Error("名称不能为空");
+                      if (!name.trim()) throw new Error((russianPluginUi() ? "Введите название" : "名称不能为空"));
                       edit({ ...workflow, name, description });
                     }
                     if (dialog === "import") {
@@ -1104,7 +1086,7 @@ function App() {
                   })
                 }
               >
-                {dialog === "leave" ? "保存并返回" : "确定"}
+                {dialog === "leave" ? (russianPluginUi() ? "Сохранить и вернуться" : "保存并返回") : (russianPluginUi() ? "ОК" : "确定")}
               </Button>
             )}
           </DialogActions>
@@ -1114,3 +1096,5 @@ function App() {
   );
 }
 export { App as WorkflowApp };
+
+function russianPluginUi(): boolean { return new URLSearchParams(location.search).get("lang") === "ru"; }

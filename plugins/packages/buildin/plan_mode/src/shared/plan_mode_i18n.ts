@@ -171,6 +171,48 @@ const EN_US: PlanModeI18n = {
   promptExistingPlanPrefix: "Read and follow the current plan first:",
 };
 
+const RU_COPY = {
+  menuTitle: "Режим планирования",
+  menuDescriptionEnabled: "Включён: запись запрещена. После согласования план появится в <plantodo>.",
+  menuDescriptionDisabled: "Сначала ассистент предложит план, не меняя файлы. Выполнение начнётся только после вашего одобрения.",
+  toastChatViewMissing: "Нет активного чата для запуска плана.",
+  toastPlanEmpty: "План пуст, запуск невозможен.",
+  toastPlanStarted: "План сохранён; команда запуска отправлена.",
+  toastPlanAlreadyStarted: "Этот план уже выполняется.",
+  toastPlanWriteFailedPrefix: "Не удалось сохранить план: ",
+  toastPlanSendFailedPrefix: "Не удалось отправить команду запуска: ",
+  toastPlanAlreadyCompleted: "В этом чате нет сохранённого плана.",
+  commandChatViewMissing: "Нет активного чата для этой команды.",
+  commandStatusEnabled: "Режим планирования включён",
+  commandStatusDisabled: "Режим планирования выключен",
+  commandEnabled: "Режим планирования включён.",
+  commandDisabled: "Режим планирования выключен.",
+  rendererTitle: "План выполнения",
+  rendererSubtitle: "Кнопка запуска появится после завершения плана. Нажатие сохранит план в чате.",
+  rendererStreamingHint: "План ещё формируется. Дождитесь окончания блока <plantodo>.",
+  rendererReadyHint: "План готов. При запуске он сохранится, режим планирования отключится, а в чат отправится команда запуска.",
+  rendererButtonIdle: "Начать выполнение",
+  rendererButtonBusy: "Запуск…",
+  rendererStarted: "Команда запуска отправлена.",
+  rendererEmpty: "План пуст.",
+  rendererExpand: "Развернуть план",
+  rendererCollapse: "Свернуть план",
+  askRendererTitle: "Вопросы по плану",
+  askRendererStreamingHint: "Вопросы ещё формируются. Дождитесь окончания блока <planask>.",
+  askRendererDescriptionFallback: "Уточните следующие пункты, чтобы продолжить планирование.",
+  askRendererSubmitIdle: "Отправить ответы",
+  askRendererSubmitBusy: "Отправка…",
+  askRendererSubmitted: "Ответы отправлены.",
+  askRendererSelectRequired: "Ответьте на все вопросы.",
+  askRendererQuestionPrefix: "Вопрос",
+  askRendererCustomFieldLabel: "Свой ответ",
+  askRendererCustomFieldPlaceholder: "Если ни один вариант не подходит, введите свой.",
+  askRendererOptionSelected: "Выбрано",
+  askRendererOptionUnselected: "Нажмите, чтобы выбрать",
+  askToastAnswerSent: "Уточнения по плану отправлены.",
+  askToastAnswerSendFailedPrefix: "Не удалось отправить уточнения: ",
+} as const;
+
 /** Determines whether plan-mode strings should use English. */
 function shouldUseEnglish(useEnglish?: boolean | string): boolean {
   if (typeof useEnglish === "boolean") {
@@ -182,5 +224,8 @@ function shouldUseEnglish(useEnglish?: boolean | string): boolean {
 
 /** Resolves the localized plan-mode copy for the current language choice. */
 export function resolvePlanModeI18n(useEnglish?: boolean | string): PlanModeI18n {
-  return shouldUseEnglish(useEnglish) ? EN_US : ZH_CN;
+  const base = shouldUseEnglish(useEnglish) ? EN_US : ZH_CN;
+  const lang = typeof useEnglish === "string" ? useEnglish : (typeof getLang === "function" ? getLang() : "");
+  // Keep the existing model instructions and the automatic kickoff message unchanged.
+  return /^ru(?:[-_]|$)/i.test(lang) ? { ...base, ...RU_COPY } : base;
 }

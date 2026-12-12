@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -181,20 +182,20 @@ class _RepoMarketPublishScreenState extends State<RepoMarketPublishScreen> {
     final formatVer = _formatVerController.text.trim();
     final changelog = _emptyToNull(_changelogController.text);
     final missing = <String>[
-      if (_canEditEntry && title.isEmpty) '名称',
-      if (_canEditEntry && description.isEmpty) '简介',
-      if (_canEditEntry && detail.isEmpty) '详情',
-      if (_canEditEntry && categoryId.isEmpty) '分类',
-      if (!_isContinuationMode && sourceUrl.isEmpty) 'GitHub 地址',
-      if (refName.isEmpty) '引用名称',
-      if (installConfig.isEmpty) '安装配置',
-      if (version.isEmpty) '版本号',
-      if (formatVer.isEmpty) '格式版本',
+      if (_canEditEntry && title.isEmpty) ruUiText('名称'),
+      if (_canEditEntry && description.isEmpty) ruUiText('简介'),
+      if (_canEditEntry && detail.isEmpty) ruUiText('详情'),
+      if (_canEditEntry && categoryId.isEmpty) ruUiText('分类'),
+      if (!_isContinuationMode && sourceUrl.isEmpty) ruUiText('GitHub 地址'),
+      if (refName.isEmpty) ruUiText('引用名称'),
+      if (installConfig.isEmpty) ruUiText('安装配置'),
+      if (version.isEmpty) ruUiText('版本号'),
+      if (formatVer.isEmpty) ruUiText('格式版本'),
     ];
     if (missing.isNotEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('请填写：${missing.join('、')}'),
+          content: Text((isRussianUi ? 'Заполните: ${missing.join(', ')}' : '请填写：${missing.join('、')}')),
           behavior: SnackBarBehavior.floating,
         ),
       );
@@ -246,16 +247,16 @@ class _RepoMarketPublishScreenState extends State<RepoMarketPublishScreen> {
       await showDialog<void>(
         context: context,
         builder: (context) => AlertDialog(
-          title: Text(_isContinuationMode ? '新版本已提交' : '发布已提交'),
+          title: Text(_isContinuationMode ? ruUiText('新版本已提交') : ruUiText('发布已提交')),
           content: SelectableText(
             'Entry ID: ${response.entryId}\n'
             'Version ID: ${response.versionId}\n\n'
-            '审核通过后会进入公开市场。',
+            '+expr+',
           ),
           actions: <Widget>[
             TextButton(
               onPressed: () => Navigator.of(context).pop(),
-              child: const Text('知道了'),
+              child:  Text(ruUiText('知道了')),
             ),
           ],
         ),
@@ -294,8 +295,8 @@ class _RepoMarketPublishScreenState extends State<RepoMarketPublishScreen> {
         backgroundColor: Colors.transparent,
         title: Text(
           _isContinuationMode
-              ? '发布 ${_typeLabel(widget.type)} 新版本'
-              : '发布 ${_typeLabel(widget.type)}',
+              ? (isRussianUi ? 'Опубликовать новую версию ${_typeLabel(widget.type)}' : '发布 ${_typeLabel(widget.type)} 新版本')
+              : (isRussianUi ? 'Опубликовать ${_typeLabel(widget.type)}' : '发布 ${_typeLabel(widget.type)}'),
         ),
       ),
       body: Builder(
@@ -306,12 +307,12 @@ class _RepoMarketPublishScreenState extends State<RepoMarketPublishScreen> {
           if (error != null) {
             return EmptyState(
               icon: Icons.error_outline,
-              title: '加载失败',
+              title: ruUiText('加载失败'),
               message: error,
               action: TextButton.icon(
                 onPressed: _loadManifest,
                 icon: const Icon(Icons.refresh),
-                label: const Text('刷新'),
+                label:  Text(ruUiText('刷新')),
               ),
             );
           }
@@ -324,8 +325,8 @@ class _RepoMarketPublishScreenState extends State<RepoMarketPublishScreen> {
               TextField(
                 controller: _titleController,
                 enabled: entryFieldsEnabled,
-                decoration: const InputDecoration(
-                  labelText: '名称',
+                decoration:  InputDecoration(
+                  labelText: ruUiText('名称'),
                   border: OutlineInputBorder(),
                 ),
               ),
@@ -335,8 +336,8 @@ class _RepoMarketPublishScreenState extends State<RepoMarketPublishScreen> {
                 enabled: entryFieldsEnabled,
                 minLines: 2,
                 maxLines: 4,
-                decoration: const InputDecoration(
-                  labelText: '简介',
+                decoration:  InputDecoration(
+                  labelText: ruUiText('简介'),
                   border: OutlineInputBorder(),
                 ),
               ),
@@ -346,8 +347,8 @@ class _RepoMarketPublishScreenState extends State<RepoMarketPublishScreen> {
                 enabled: entryFieldsEnabled,
                 minLines: 5,
                 maxLines: 12,
-                decoration: const InputDecoration(
-                  labelText: '详情',
+                decoration:  InputDecoration(
+                  labelText: ruUiText('详情'),
                   border: OutlineInputBorder(),
                 ),
               ),
@@ -356,8 +357,8 @@ class _RepoMarketPublishScreenState extends State<RepoMarketPublishScreen> {
                 context,
                 initialValue: _categoryId,
                 style: OperitFormStyles.dropdownTextStyle(context),
-                decoration: const InputDecoration(
-                  labelText: '分类',
+                decoration:  InputDecoration(
+                  labelText: ruUiText('分类'),
                   border: OutlineInputBorder(),
                 ),
                 items: _categories
@@ -384,15 +385,15 @@ class _RepoMarketPublishScreenState extends State<RepoMarketPublishScreen> {
                 onChanged: entryFieldsEnabled
                     ? (value) => setState(() => _allowPublicUpdates = value)
                     : null,
-                title: const Text('允许所有人发布新版本'),
-                subtitle: const Text('开启后，登录用户可为该插件提交新版本。'),
+                title:  Text(ruUiText('允许所有人发布新版本')),
+                subtitle:  Text(ruUiText('开启后，登录用户可为该插件提交新版本。')),
               ),
               const SizedBox(height: 12),
               TextField(
                 controller: _sourceUrlController,
                 enabled: !_publishing && !_isContinuationMode,
-                decoration: const InputDecoration(
-                  labelText: 'GitHub 地址',
+                decoration:  InputDecoration(
+                  labelText: ruUiText('GitHub 地址'),
                   hintText: 'https://github.com/owner/repo/tree/main/path',
                   border: OutlineInputBorder(),
                 ),
@@ -402,8 +403,8 @@ class _RepoMarketPublishScreenState extends State<RepoMarketPublishScreen> {
                 context,
                 initialValue: _refType,
                 style: OperitFormStyles.dropdownTextStyle(context),
-                decoration: const InputDecoration(
-                  labelText: '引用类型',
+                decoration:  InputDecoration(
+                  labelText: ruUiText('引用类型'),
                   border: OutlineInputBorder(),
                 ),
                 items: const <DropdownMenuItem<String>>[
@@ -422,8 +423,8 @@ class _RepoMarketPublishScreenState extends State<RepoMarketPublishScreen> {
               TextField(
                 controller: _refNameController,
                 enabled: versionFieldsEnabled,
-                decoration: const InputDecoration(
-                  labelText: '引用名称',
+                decoration:  InputDecoration(
+                  labelText: ruUiText('引用名称'),
                   border: OutlineInputBorder(),
                 ),
               ),
@@ -433,8 +434,8 @@ class _RepoMarketPublishScreenState extends State<RepoMarketPublishScreen> {
                 enabled: versionFieldsEnabled,
                 minLines: 5,
                 maxLines: 12,
-                decoration: const InputDecoration(
-                  labelText: '安装配置 JSON',
+                decoration:  InputDecoration(
+                  labelText: ruUiText('安装配置 JSON'),
                   border: OutlineInputBorder(),
                 ),
               ),
@@ -443,7 +444,7 @@ class _RepoMarketPublishScreenState extends State<RepoMarketPublishScreen> {
                 controller: _versionController,
                 enabled: versionFieldsEnabled,
                 decoration: InputDecoration(
-                  labelText: _isContinuationMode ? '新版本号' : '版本号',
+                  labelText: _isContinuationMode ? ruUiText('新版本号') : ruUiText('版本号'),
                   border: const OutlineInputBorder(),
                 ),
               ),
@@ -451,8 +452,8 @@ class _RepoMarketPublishScreenState extends State<RepoMarketPublishScreen> {
               TextField(
                 controller: _formatVerController,
                 enabled: versionFieldsEnabled,
-                decoration: const InputDecoration(
-                  labelText: '格式版本',
+                decoration:  InputDecoration(
+                  labelText: ruUiText('格式版本'),
                   border: OutlineInputBorder(),
                 ),
               ),
@@ -463,8 +464,8 @@ class _RepoMarketPublishScreenState extends State<RepoMarketPublishScreen> {
                 enabled: versionFieldsEnabled,
                 minLines: 2,
                 maxLines: 5,
-                decoration: const InputDecoration(
-                  labelText: '更新说明（可选）',
+                decoration:  InputDecoration(
+                  labelText: ruUiText('更新说明（可选）'),
                   border: OutlineInputBorder(),
                 ),
               ),
@@ -479,10 +480,10 @@ class _RepoMarketPublishScreenState extends State<RepoMarketPublishScreen> {
                     : const Icon(Icons.cloud_upload_outlined),
                 label: Text(
                   _publishing
-                      ? '提交中'
+                      ? ruUiText('提交中')
                       : _isContinuationMode
-                      ? '提交新版本'
-                      : '提交发布',
+                      ? ruUiText('提交新版本')
+                      : ruUiText('提交发布'),
                 ),
               ),
             ],
@@ -518,8 +519,8 @@ class _PublishModeNotice extends StatelessWidget {
             Expanded(
               child: Text(
                 canEditEntry
-                    ? '你是最初发布者，本次提交可同时更新名称、简介、详情、分类和公开协作开关。'
-                    : '你将作为贡献者提交版本内容，不能修改该条目的简介、详情、分类或协作开关。',
+                    ? ruUiText('你是最初发布者，本次提交可同时更新名称、简介、详情、分类和公开协作开关。')
+                    : ruUiText('你将作为贡献者提交版本内容，不能修改该条目的简介、详情、分类或协作开关。'),
               ),
             ),
           ],

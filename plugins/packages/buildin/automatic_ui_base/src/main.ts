@@ -12,7 +12,7 @@ ToolPkg.ipc.on<{ chatId: string; closeWindows?: boolean }, void>("ui_automation.
 export function registerToolPkg(): boolean {
   ToolPkg.registerUiRoute({
     id: "indicator", route: INDICATOR_ROUTE, runtime: "compose_dsl", screen: indicatorScreen,
-    title: { zh: "自动化运行提示", en: "Automation activity" },
+    title: { zh: "自动化运行提示", en: "Automation activity", ru: "Активность автоматизации" },
   });
   for (const event of ["application_on_foreground", "application_on_background", "application_on_terminate"] as const) {
     ToolPkg.registerAppLifecycleHook({ id: event, event, function: onAppLifecycle });

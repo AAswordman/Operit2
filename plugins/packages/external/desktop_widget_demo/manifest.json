@@ -7,12 +7,12 @@
   "display_name": {
     "zh": "桌面小组件示例",
     "en": "Desktop Widget Demo",
-    "default": "Desktop Widget Demo"
+    "default": "Desktop Widget Demo", "ru": "Пример виджета"
   },
   "description": {
     "zh": "演示如何通过 ToolPkg 注册一个可配置的桌面小组件，并点击打开对应的 compose_dsl 页面。",
     "en": "Demonstrates how to register a configurable ToolPkg desktop widget that opens a compose_dsl page.",
-    "default": "Demonstrates ToolPkg desktop widget registration."
+    "default": "Demonstrates ToolPkg desktop widget registration.", "ru": "Пример настраиваемого виджета ToolPkg, который по нажатию открывает экран плагина."
   },
   "enabled_by_default": false,
   "subpackages": [],

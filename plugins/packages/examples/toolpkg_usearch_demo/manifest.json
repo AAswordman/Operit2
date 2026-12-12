@@ -9,11 +9,11 @@
   "main": "main.js",
   "display_name": {
     "zh": "USearch WASM 向量索引验证",
-    "en": "USearch WASM index exercise"
+    "en": "USearch WASM index exercise", "ru": "Пример поиска USearch в WASM"
   },
   "description": {
     "zh": "通过宿主的持久 WASM 实例验证真实近邻索引、二进制批处理和保存恢复。",
-    "en": "Exercises real ANN search, binary batches and snapshot restore through persistent host WASM instances."
+    "en": "Exercises real ANN search, binary batches and snapshot restore through persistent host WASM instances.", "ru": "Демонстрирует поиск ближайших соседей, пакетную обработку двоичных данных и восстановление снимков в постоянном экземпляре WASM."
   },
   "wasm_modules": [
     {

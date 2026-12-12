@@ -1,3 +1,4 @@
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 // ignore_for_file: file_names
 
 import 'dart:math' as math;

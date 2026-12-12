@@ -92,7 +92,7 @@ extension _LazyWorkspaceContent on _DrawerContentState {
       if (widget.conversationsOnly) {
         yield _SidebarRow(
           'empty:${section.key}',
-          () => SidebarStatusText(text: '暂无会话', appearance: widget.appearance),
+          () => SidebarStatusText(text: ruUiText('暂无会话'), appearance: widget.appearance),
         );
       }
       return;
@@ -201,8 +201,8 @@ extension _LazyWorkspaceContent on _DrawerContentState {
               key: ValueKey('history-limit:${group.key}'),
               icon: expanded ? Icons.expand_less : Icons.expand_more,
               label: expanded
-                  ? '收起'
-                  : '展开更多 ${tree.roots.length - preview.length}',
+                  ? ruUiText('收起')
+                  : (isRussianUi ? 'Показать ещё (${tree.roots.length - preview.length})' : '展开更多 ${tree.roots.length - preview.length}'),
               workspaceStyle: true,
               flat: widget.conversationsOnly,
               appearance: widget.appearance,
@@ -253,8 +253,8 @@ extension _LazyWorkspaceContent on _DrawerContentState {
           key: const ValueKey('recent-history-limit'),
           icon: expanded ? Icons.expand_less : Icons.expand_more,
           label: expanded
-              ? '收起'
-              : '展开更多 ${histories.length - _DrawerContentState._previewLimit}',
+              ? ruUiText('收起')
+              : (isRussianUi ? 'Показать ещё (${histories.length - _DrawerContentState._previewLimit})' : '展开更多 ${histories.length - _DrawerContentState._previewLimit}'),
           workspaceStyle: true,
           flat: true,
           appearance: widget.appearance,

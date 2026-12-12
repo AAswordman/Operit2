@@ -7,11 +7,11 @@
   "public_api": "src/api.ts",
   "display_name": {
     "zh": "工作流",
-    "en": "Workflow"
+    "en": "Workflow", "ru": "Рабочие процессы"
   },
   "description": {
     "zh": "用可视化节点搭建自动化流程：条件分支、调用工具、定时运行，每次执行都有记录。",
-    "en": "Build automations from visual nodes: branches, tool calls, schedules and a log of every run."
+    "en": "Build automations from visual nodes: branches, tool calls, schedules and a log of every run.", "ru": "Собирайте автоматизации из визуальных блоков: условия, вызовы инструментов и расписания. Каждый запуск сохраняется в журнале."
   },
   "logo": "package_logo",
   "enabled_by_default": false,

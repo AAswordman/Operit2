@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -238,7 +239,7 @@ class _StoreMarketListingState extends State<StoreMarketListing> {
     final dated = widget.sort == MarketSortOption.updated;
     String date(core_proxy.MarketEntrySummary entry) =>
         entry.updatedAt.trim().isEmpty
-        ? '更早'
+        ? ruUiText('更早')
         : formatMarketDate(entry.updatedAt);
     final groups = <List<core_proxy.MarketEntrySummary>>[];
     for (final entry in _items) {
@@ -317,11 +318,11 @@ class _StoreMarketListingState extends State<StoreMarketListing> {
                     child: StoreNoticeCard(
                       icon: Icons.cloud_off_rounded,
                       tone: StoreNoticeTone.error,
-                      title: '市场暂时无法连接',
+                      title: ruUiText('市场暂时无法连接'),
                       message: _error,
                       action: TextButton(
                         onPressed: _reload,
-                        child: const Text('重试'),
+                        child:  Text(ruUiText('重试')),
                       ),
                     ),
                   ),
@@ -331,7 +332,7 @@ class _StoreMarketListingState extends State<StoreMarketListing> {
                   hasScrollBody: false,
                   child: Center(
                     child: Text(
-                      '没有符合筛选条件的内容',
+                      ruUiText('没有符合筛选条件的内容'),
                       style: Theme.of(context).textTheme.titleMedium,
                     ),
                   ),

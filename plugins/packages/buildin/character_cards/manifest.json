@@ -7,11 +7,11 @@
   "public_api": "src/api.ts",
   "display_name": {
     "zh": "角色卡",
-    "en": "Characters"
+    "en": "Characters", "ru": "Персонажи"
   },
   "description": {
     "zh": "创建和编辑 AI 角色，或让多个角色一起群聊；每个角色都有自己的记忆库。",
-    "en": "Create AI characters or put several in a group chat; each keeps its own memory library."
+    "en": "Create AI characters or put several in a group chat; each keeps its own memory library.", "ru": "Создавайте персонажей ИИ и объединяйте их в групповой чат. У каждого персонажа своя база памяти."
   },
   "logo": "package_logo",
   "enabled_by_default": false,

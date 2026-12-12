@@ -249,7 +249,7 @@ String _ttsConfigModelVoiceText(core_proxy.CoreOperitModelTtsConfigTtsConfig con
   final model = config.model.trim();
   final voice = config.voice.trim();
   if (model.isEmpty && voice.isEmpty) {
-    return '系统默认音色';
+    return ruUiText('系统默认音色');
   }
   if (model.isEmpty) {
     return voice;
@@ -296,7 +296,7 @@ String _availableTtsVoiceTitle(core_proxy.AvailableTtsVoice voice) {
   final model = voice.model.trim();
   final voiceName = voice.voice.trim();
   if (model.isEmpty && voiceName.isEmpty) {
-    return '系统默认音色';
+    return ruUiText('系统默认音色');
   }
   if (model.isEmpty) {
     return voiceName;
@@ -374,12 +374,12 @@ List<Map<String, Object?>> _decodeJsonList(String raw, String label) =>
 /// Reads an array of objects with a field-specific diagnostic.
 List<Map<String, Object?>> _jsonObjects(Object? value, String label) {
   if (value is! List<Object?>) {
-    throw FormatException('$label 必须是数组');
+    throw FormatException((isRussianUi ? '$label должно быть массивом' : '$label 必须是数组'));
   }
   return value
       .map((item) {
         if (item is! Map<String, Object?>) {
-          throw FormatException('$label 每一项必须是对象');
+          throw FormatException((isRussianUi ? 'Элементы $label должны быть объектами' : '$label 每一项必须是对象'));
         }
         return item;
       })
@@ -389,7 +389,7 @@ List<Map<String, Object?>> _jsonObjects(Object? value, String label) {
 /// Reads a required JSON string, including a deliberately empty value.
 String _jsonString(Object? value, String field) {
   if (value is String) return value;
-  throw FormatException('$field 必须是字符串');
+  throw FormatException((isRussianUi ? '$field должно быть строкой' : '$field 必须是字符串'));
 }
 
 String _encodeJsonList(List<Object> value) {

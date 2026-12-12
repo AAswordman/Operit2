@@ -103,7 +103,51 @@ const en: Messages = {
   openerCopyPath: "Copy Path",
 };
 
-const messages: Record<string, Messages> = { zh, en };
+const ru: Messages = {
+  viewChanges: "Показать изменения",
+  undo: "Отменить",
+  review: "Показать изменения",
+  editedFile: "Изменено файлов: {0}",
+  editedFiles: "Изменено файлов: {0}",
+  codeChanges: "Изменения кода",
+  reviewFileChanges: "Посмотреть файлы и сравнить изменения",
+  switchToChangedFiles: "Показать список изменённых файлов",
+  switchToProjectTree: "Показать дерево проекта",
+  switchComparisonSource: "Выбрать источник сравнения",
+  copiedPath: "Путь скопирован: {0}",
+  chooseHowToOpen: "Выбрать приложение",
+  openWith: "Открыть с помощью",
+  splitView: "Рядом",
+  unifiedView: "Единый список",
+  showFilePane: "Развернуть панель файлов",
+  hideFilePane: "Свернуть панель файлов",
+  previousChange: "Предыдущее изменение (P)",
+  nextChange: "Следующее изменение (N)",
+  selectFileBeforeFullView: "Сначала выберите файл",
+  showLinesNearChanges: "Показать только строки рядом с изменениями",
+  showEntireFile: "Показать весь файл, включая неизменённые строки",
+  disableWordWrap: "Отключить перенос строк",
+  enableWordWrap: "Включить перенос строк",
+  unableToLoadChanges: "Не удалось загрузить изменения",
+  noFileChangesYet: "Изменений файлов пока нет",
+  noLineChanges: "Нет построчных изменений",
+  unchangedLine: "Без изменений: {0} строк",
+  unchangedLines: "Без изменений: {0} строк",
+  projectChangesWillAppear: "Здесь появятся изменения проекта",
+  noUncommittedGitChanges: "В рабочем дереве нет незакоммиченных изменений",
+  noDifferencesFromBase: "Отличий от базовой ветки нет или базовая ветка не найдена",
+  noDirectoriesOrFiles: "В рабочей области нет файлов и папок",
+  noMatchingChangedFiles: "Подходящих изменённых файлов нет",
+  filterFiles: "Фильтр файлов…",
+  sourceGit: "Изменения Git",
+  sourceBranch: "Изменения ветки",
+  sourceLastTurn: "Изменения за прошлый ход",
+  openerFileExplorer: "Файловый менеджер",
+  openerTerminal: "Терминал",
+  openerCopyPath: "Скопировать путь",
+};
+
+const messages: Record<string, Messages> = { zh, en, ru };
 
 /** Resolves a host locale tag to its dictionary, falling back to English. */
 export function lang(locale: string): Messages {

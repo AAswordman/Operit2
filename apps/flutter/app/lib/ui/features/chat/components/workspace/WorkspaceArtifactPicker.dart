@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'package:flutter/material.dart';
 
 import 'WorkspaceArtifactOwner.dart';
@@ -58,7 +59,7 @@ class WorkspaceArtifactPicker extends StatelessWidget {
                   if (onRefresh != null)
                     IconButton(
                       onPressed: onRefresh,
-                      tooltip: '刷新',
+                      tooltip: ruUiText('刷新'),
                       style: headerAction,
                       icon: const Icon(Icons.refresh),
                     ),
@@ -149,7 +150,7 @@ class WorkspaceArtifactDeviceGroup extends StatelessWidget {
                     Flexible(
                       child: Text(
                         owner.isLocal
-                            ? '${owner.platform} · 本设备'
+                            ? (isRussianUi ? '${owner.platform} · Это устройство' : '${owner.platform} · 本设备')
                             : owner.platform,
                         style: theme.textTheme.labelSmall?.copyWith(
                           color: colors.onSurfaceVariant,

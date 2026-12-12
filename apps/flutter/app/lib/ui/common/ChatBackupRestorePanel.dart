@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/backup/ChatBackupDirectoryStorage.dart';
@@ -211,7 +212,7 @@ class _ChatBackupRestorePanelState extends State<ChatBackupRestorePanel> {
                     : Icons.radio_button_unchecked,
               ),
               title: Text(
-                '${material.formatMediumDate(DateTime.fromMillisecondsSinceEpoch(snapshot.createdAt))} 路 '
+                '+expr+'
                 '${material.formatTimeOfDay(TimeOfDay.fromDateTime(DateTime.fromMillisecondsSinceEpoch(snapshot.createdAt)))}',
               ),
               subtitle: Text(snapshot.name),

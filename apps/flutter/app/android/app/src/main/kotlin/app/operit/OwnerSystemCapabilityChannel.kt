@@ -71,7 +71,7 @@ class OwnerSystemCapabilityChannel(
         private const val APPLICATION_NOTIFICATION_CHANNEL_ID = "operit_app_notifications"
         private const val APPLICATION_NOTIFICATION_CHANNEL_NAME = "Operit"
         private const val MUSIC_NOTIFICATION_CHANNEL_ID = "operit_music_playback"
-        private const val MUSIC_NOTIFICATION_CHANNEL_NAME = "Operit 播放媒体"
+
         private const val MUSIC_NOTIFICATION_ID = 4090
         private val PNG_SIGNATURE =
             byteArrayOf(
@@ -1121,11 +1121,11 @@ class OwnerSystemCapabilityChannel(
             notificationManager.createNotificationChannel(
                 NotificationChannel(
                     MUSIC_NOTIFICATION_CHANNEL_ID,
-                    MUSIC_NOTIFICATION_CHANNEL_NAME,
+                    activity.getString(app.operit.R.string.operit_music_channel),
                     NotificationManager.IMPORTANCE_LOW,
                 ).apply {
                     setShowBadge(false)
-                    description = "Operit 播放器媒体控制"
+                    description = activity.getString(app.operit.R.string.operit_music_controls)
                 },
             )
         }
@@ -1141,7 +1141,7 @@ class OwnerSystemCapabilityChannel(
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
         val title = musicTitle ?: musicSource?.substringAfterLast('/') ?: "Operit"
-        val subtitle = musicArtist?.takeIf { it.isNotBlank() } ?: "Operit 播放器"
+        val subtitle = musicArtist?.takeIf { it.isNotBlank() } ?: activity.getString(app.operit.R.string.operit_music_player)
         val builder =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 Notification.Builder(context, MUSIC_NOTIFICATION_CHANNEL_ID)

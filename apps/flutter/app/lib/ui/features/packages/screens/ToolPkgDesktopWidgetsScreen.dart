@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:desktop_widgets/desktop_widgets.dart';
 
@@ -134,7 +135,7 @@ class _ToolPkgDesktopWidgetsScreenState
                           onPressed: () => _addToDesktop(definition),
                           icon: const Icon(Icons.add_to_home_screen),
                           label: Text(
-                            _language == 'en' ? 'Add to desktop' : '添加到桌面',
+                            _language == 'en' ? 'Add to desktop' : ruUiText('添加到桌面'),
                           ),
                         ),
                       ),

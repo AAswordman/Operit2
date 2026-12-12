@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
@@ -108,7 +109,7 @@ class _WorkspaceBrowserMenuSheetState extends State<WorkspaceBrowserMenuSheet> {
               if (snapshot.hasError) {
                 return ListTile(
                   leading: const Icon(Icons.error_outline),
-                  title: const Text('加载脚本菜单失败'),
+                  title:  Text(ruUiText('加载脚本菜单失败')),
                   subtitle: Text('${snapshot.error}'),
                   textColor: Theme.of(context).colorScheme.error,
                   iconColor: Theme.of(context).colorScheme.error,

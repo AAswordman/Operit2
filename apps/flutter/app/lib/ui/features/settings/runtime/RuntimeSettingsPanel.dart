@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
@@ -1577,7 +1578,7 @@ class _DeviceSpaceOverviewCard extends StatelessWidget {
                       ),
                       const SizedBox(width: 8),
                       PopupMenuButton<_DeviceSpaceMenuAction>(
-                        tooltip: '空间操作',
+                        tooltip: ruUiText('空间操作'),
                         onSelected: (action) {
                           switch (action) {
                             case _DeviceSpaceMenuAction.rename:
@@ -1724,9 +1725,9 @@ class _DeviceSpaceIdentityChipState extends State<_DeviceSpaceIdentityChip> {
     final customAvatarUri = OperitTheme.of(
       context,
     ).themePreferenceSnapshot.customUserAvatarUri;
-    final suffix = Localizations.localeOf(context).languageCode == 'zh'
+    final suffix = (isRussianUi ? ': пространство устройств' : Localizations.localeOf(context).languageCode == 'zh'
         ? '的设备空间'
-        : l10n.settingsRuntimeCurrentSpace;
+        : l10n.settingsRuntimeCurrentSpace);
     return LayoutBuilder(
       builder: (context, constraints) {
         return InkWell(

@@ -25,30 +25,30 @@ const comparisonOptions: { value: Comparison; label: string }[] = [
   { value: "GTE", label: "≥" },
   { value: "LT", label: "<" },
   { value: "LTE", label: "≤" },
-  { value: "CONTAINS", label: "包含" },
-  { value: "NOT_CONTAINS", label: "不包含" },
-  { value: "IN", label: "属于" },
-  { value: "NOT_IN", label: "不属于" },
+  { value: "CONTAINS", label: (russianPluginUi() ? "Содержит" : "包含") },
+  { value: "NOT_CONTAINS", label: (russianPluginUi() ? "Не содержит" : "不包含") },
+  { value: "IN", label: (russianPluginUi() ? "Входит в" : "属于") },
+  { value: "NOT_IN", label: (russianPluginUi() ? "Не входит в" : "不属于") },
 ];
 
 const logicOptions = [
-  { value: "AND", label: "且" },
-  { value: "OR", label: "或" },
+  { value: "AND", label: (russianPluginUi() ? "И" : "且") },
+  { value: "OR", label: (russianPluginUi() ? "ИЛИ" : "或") },
 ];
 
 const extractModeOptions: { value: ExtractMode; label: string }[] = [
-  { value: "REGEX", label: "正则提取" },
-  { value: "JSON", label: "JSON 取值" },
-  { value: "SUB", label: "截取文本" },
-  { value: "CONCAT", label: "拼接文本" },
-  { value: "RANDOM_INT", label: "随机整数" },
-  { value: "RANDOM_STRING", label: "随机文本" },
+  { value: "REGEX", label: (russianPluginUi() ? "Извлечь по регулярному выражению" : "正则提取") },
+  { value: "JSON", label: (russianPluginUi() ? "Значение из JSON" : "JSON 取值") },
+  { value: "SUB", label: (russianPluginUi() ? "Подстрока" : "截取文本") },
+  { value: "CONCAT", label: (russianPluginUi() ? "Объединить текст" : "拼接文本") },
+  { value: "RANDOM_INT", label: (russianPluginUi() ? "Случайное целое" : "随机整数") },
+  { value: "RANDOM_STRING", label: (russianPluginUi() ? "Случайный текст" : "随机文本") },
 ];
 
 const scheduleTypeOptions = [
-  { value: "interval", label: "按间隔执行" },
-  { value: "specific_time", label: "指定时间执行" },
-  { value: "cron", label: "Cron 表达式" },
+  { value: "interval", label: (russianPluginUi() ? "Через интервал" : "按间隔执行") },
+  { value: "specific_time", label: (russianPluginUi() ? "В заданное время" : "指定时间执行") },
+  { value: "cron", label: (russianPluginUi() ? "Выражение cron" : "Cron 表达式") },
 ];
 
 /** Edits literals and upstream references using the persisted parameter contract. */
@@ -74,7 +74,7 @@ function Parameter({
     <Stack spacing={1}>
       <Typography variant="body2">
         {label}
-        {schema?.required ? " · 必填" : " · 可选"}
+        {schema?.required ? (russianPluginUi() ? " · Обязательно" : " · 必填") : (russianPluginUi() ? " · Необязательно" : " · 可选")}
       </Typography>
       {schema?.description && (
         <Typography variant="caption" color="text.secondary">
@@ -84,22 +84,21 @@ function Parameter({
       <TextField
         select
         size="small"
-        label="值来源"
+        label={(russianPluginUi() ? "Источник значения" : "值来源")}
         value={"value" in value ? "literal" : "reference"}
         onChange={(event) => {
           if (event.target.value === "literal") change({ value: "" });
           else if (nodes.length) change({ nodeId: nodes[0].id });
         }}
       >
-        <MenuItem value="literal">固定值</MenuItem>
+        <MenuItem value="literal">{(russianPluginUi() ? "Фиксированное значение" : "固定值")}</MenuItem>
         <MenuItem value="reference" disabled={!nodes.length}>
-          节点输出
-        </MenuItem>
+          {(russianPluginUi() ? "Выход узла" : "节点输出\r\n        ")}</MenuItem>
       </TextField>
       {"value" in value ? (
         booleanTypes.has(type) ? (
           <FormControlLabel
-            label={literalValue === "true" ? "开启" : "关闭"}
+            label={literalValue === "true" ? (russianPluginUi() ? "Включить" : "开启") : (russianPluginUi() ? "Закрыть" : "关闭")}
             control={
               <Switch
                 checked={literalValue === "true"}
@@ -123,7 +122,7 @@ function Parameter({
         <TextField
           select
           size="small"
-          label="来源节点"
+          label={(russianPluginUi() ? "Исходный узел" : "来源节点")}
           value={value.nodeId}
           onChange={(event) => change({ nodeId: event.target.value })}
         >
@@ -218,7 +217,7 @@ export function NodeForm({
   function selectTool(actionType: string) {
     if (node.type !== "execute") return;
     const tool = orderedTools.find((item) => item.name === actionType);
-    if (!tool) throw new Error(`工具元数据不存在：${actionType}`);
+    if (!tool) throw new Error((russianPluginUi() ? ("Не найдены сведения об инструменте: " + (actionType) + "") : `工具元数据不存在：${actionType}`));
     const actionConfig = Object.fromEntries(
       tool.parameters.map((parameter) => [
         parameter.name,
@@ -231,14 +230,14 @@ export function NodeForm({
   }
   return (
     <Stack spacing={2} sx={{ pt: 1 }}>
-      {field("节点名称", "name", node.name)}
-      {field("说明", "description", node.description)}
+      {field((russianPluginUi() ? "Название узла" : "节点名称"), "name", node.name)}
+      {field((russianPluginUi() ? "Описание" : "说明"), "description", node.description)}
       {node.type === "trigger" && (
         <>
           <TextField
             select
             size="small"
-            label="触发方式"
+            label={(russianPluginUi() ? "Условие запуска" : "触发方式")}
             value={node.triggerType}
             onChange={(event) => {
               const kind = event.target.value as typeof node.triggerType;
@@ -260,10 +259,10 @@ export function NodeForm({
             }}
           >
             {Object.entries({
-              manual: "手动",
-              schedule: "定时",
-              app_open: "应用启动",
-              event: "宿主事件",
+              manual: (russianPluginUi() ? "Вручную" : "手动"),
+              schedule: (russianPluginUi() ? "По расписанию" : "定时"),
+              app_open: (russianPluginUi() ? "Запуск приложения" : "应用启动"),
+              event: (russianPluginUi() ? "Событие приложения" : "宿主事件"),
             }).map(([value, label]) => (
               <MenuItem key={value} value={value}>
                 {label}
@@ -272,7 +271,7 @@ export function NodeForm({
           </TextField>
           {node.triggerType === "event" && (
             <TextField
-              label="事件主题"
+              label={(russianPluginUi() ? "Тема события" : "事件主题")}
               size="small"
               value={node.triggerConfig.topic}
               onChange={(event) => config("topic", event.target.value)}
@@ -283,7 +282,7 @@ export function NodeForm({
               <TextField
                 select
                 size="small"
-                label="定时方式"
+                label={(russianPluginUi() ? "Тип расписания" : "定时方式")}
                 value={node.triggerConfig.schedule_type}
                 onChange={(event) =>
                   change({
@@ -324,7 +323,7 @@ export function NodeForm({
               {["enabled", "repeat"].map((name) => (
                 <FormControlLabel
                   key={name}
-                  label={name === "enabled" ? "启用定时" : "重复"}
+                  label={name === "enabled" ? (russianPluginUi() ? "Включить расписание" : "启用定时") : (russianPluginUi() ? "Повторять" : "重复")}
                   control={
                     <Switch
                       checked={node.triggerConfig[name] === "true"}
@@ -342,13 +341,13 @@ export function NodeForm({
           <TextField
             select
             size="small"
-            label="执行工具"
+            label={(russianPluginUi() ? "Вызвать инструмент" : "执行工具")}
             value={node.actionType}
             onChange={(event) => selectTool(event.target.value)}
             helperText={
               selectedTool
-                ? `${selectedTool.source === "package" ? "工具包" : "内置工具"} · ${selectedTool.category}`
-                : "请选择运行时提供的工具"
+                ? (russianPluginUi() ? ("" + (selectedTool.source === "package" ? "Пакет инструментов" : "Встроенный инструмент") + " · " + (selectedTool.category) + "") : `${selectedTool.source === "package" ? "工具包" : "内置工具"} · ${selectedTool.category}`)
+                : (russianPluginUi() ? "Выберите доступный инструмент среды" : "请选择运行时提供的工具")
             }
           >
             {orderedTools.map((tool) => (
@@ -385,12 +384,11 @@ export function NodeForm({
               ))
             ) : (
               <Typography variant="body2" color="text.secondary">
-                此工具不需要参数
-              </Typography>
+                {(russianPluginUi() ? "Инструмент не требует параметров" : "此工具不需要参数\r\n              ")}</Typography>
             )
           ) : null}
           <FormControlLabel
-            label="JavaScript 执行"
+            label={(russianPluginUi() ? "Выполнить JavaScript" : "JavaScript 执行")}
             control={
               <Switch
                 checked={node.jsCode !== null}
@@ -404,7 +402,7 @@ export function NodeForm({
             <TextField
               multiline
               minRows={6}
-              label="脚本（inputs、trigger、Tools、toolCall）"
+              label={(russianPluginUi() ? "Скрипт (inputs, trigger, Tools, toolCall)" : "脚本（inputs、trigger、Tools、toolCall）")}
               value={node.jsCode}
               onChange={(event) => set("jsCode", event.target.value)}
             />
@@ -414,14 +412,14 @@ export function NodeForm({
       {node.type === "condition" && (
         <>
           <Parameter
-            label="左值"
+            label={(russianPluginUi() ? "Левая часть" : "左值")}
             value={node.left}
             nodes={sources}
             change={(value) => set("left", value)}
           />
-          {select("比较方式", "operator", node.operator, comparisonOptions)}
+          {select((russianPluginUi() ? "Сравнение" : "比较方式"), "operator", node.operator, comparisonOptions)}
           <Parameter
-            label="右值"
+            label={(russianPluginUi() ? "Правая часть" : "右值")}
             value={node.right}
             nodes={sources}
             change={(value) => set("right", value)}
@@ -429,23 +427,23 @@ export function NodeForm({
         </>
       )}
       {node.type === "logic" &&
-        select("逻辑运算", "operator", node.operator, logicOptions)}
+        select((russianPluginUi() ? "Логическое действие" : "逻辑运算"), "operator", node.operator, logicOptions)}
       {node.type === "extract" && (
         <>
-          {select("运算方式", "mode", node.mode, extractModeOptions)}
+          {select((russianPluginUi() ? "Операция" : "运算方式"), "mode", node.mode, extractModeOptions)}
           <Parameter
-            label="输入值"
+            label={(russianPluginUi() ? "Входное значение" : "输入值")}
             value={node.source}
             nodes={sources}
             change={(value) => set("source", value)}
           />
           {["REGEX", "JSON"].includes(node.mode) &&
-            field("表达式 / JSON 路径", "expression", node.expression)}
-          {node.mode === "REGEX" && field("捕获组", "group", node.group, true)}
+            field((russianPluginUi() ? "Выражение / путь JSON" : "表达式 / JSON 路径"), "expression", node.expression)}
+          {node.mode === "REGEX" && field((russianPluginUi() ? "Группа захвата" : "捕获组"), "group", node.group, true)}
           {node.mode === "SUB" && (
             <>
-              {field("起始位置", "startIndex", node.startIndex, true)}
-              {field("长度（-1 到结尾）", "length", node.length, true)}
+              {field((russianPluginUi() ? "Начало" : "起始位置"), "startIndex", node.startIndex, true)}
+              {field((russianPluginUi() ? "Длина (-1 — до конца)" : "长度（-1 到结尾）"), "length", node.length, true)}
             </>
           )}
           {node.mode === "CONCAT" && (
@@ -453,7 +451,7 @@ export function NodeForm({
               {node.others.map((value, index) => (
                 <Stack key={index}>
                   <Parameter
-                    label={"拼接值 " + (index + 1)}
+                    label={(russianPluginUi() ? "Значение " : "拼接值 ") + (index + 1)}
                     value={value}
                     nodes={sources}
                     change={(next) =>
@@ -473,21 +471,19 @@ export function NodeForm({
                       )
                     }
                   >
-                    移除
-                  </Button>
+                    {(russianPluginUi() ? "Убрать" : "移除\r\n                  ")}</Button>
                 </Stack>
               ))}
               <Button
                 onClick={() => set("others", [...node.others, { value: "" }])}
               >
-                添加拼接值
-              </Button>
+                {(russianPluginUi() ? "Добавить значение" : "添加拼接值\r\n              ")}</Button>
             </>
           )}
           {["RANDOM_INT", "RANDOM_STRING"].includes(node.mode) && (
             <>
               <FormControlLabel
-                label="使用固定值"
+                label={(russianPluginUi() ? "Использовать фиксированное значение" : "使用固定值")}
                 control={
                   <Switch
                     checked={node.useFixed}
@@ -496,22 +492,22 @@ export function NodeForm({
                 }
               />
               {node.useFixed ? (
-                field("固定值", "fixedValue", node.fixedValue)
+                field((russianPluginUi() ? "Фиксированное значение" : "固定值"), "fixedValue", node.fixedValue)
               ) : node.mode === "RANDOM_INT" ? (
                 <>
-                  {field("最小值", "randomMin", node.randomMin, true)}
-                  {field("最大值", "randomMax", node.randomMax, true)}
+                  {field((russianPluginUi() ? "Минимум" : "最小值"), "randomMin", node.randomMin, true)}
+                  {field((russianPluginUi() ? "Максимум" : "最大值"), "randomMax", node.randomMax, true)}
                 </>
               ) : (
                 <>
                   {field(
-                    "长度",
+                    (russianPluginUi() ? "Длина" : "长度"),
                     "randomStringLength",
                     node.randomStringLength,
                     true,
                   )}
                   {field(
-                    "字符集",
+                    (russianPluginUi() ? "Набор символов" : "字符集"),
                     "randomStringCharset",
                     node.randomStringCharset,
                   )}
@@ -525,5 +521,4 @@ export function NodeForm({
   );
 }
 
-
-
+function russianPluginUi(): boolean { return new URLSearchParams(location.search).get("lang") === "ru"; }

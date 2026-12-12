@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="operit_install_permission_missing">Разрешите Operit устанавливать приложения и повторите попытку.</string>
+    <string name="operit_automation_requires_android8">Для управления интерфейсом нужна версия Android 8.0 или новее.</string>
+    <string name="operit_accessibility_signatures_differ">Подпись установленного Operit2 Accessibility отличается от подписи Operit. Удалите Operit2 Accessibility в системном разделе приложений, вернитесь сюда и нажмите «Предоставить доступ».</string>
+    <string name="operit_allow_package_installs">Разрешите Operit устанавливать приложения, вернитесь и продолжите установку. Пакет сохранён, повторная загрузка не нужна.</string>
+    <string name="operit_confirm_system_installer">Установщик открыт. Подтвердите установку в системном окне.</string>
+    <string name="operit_allow_storage_access">Предоставьте доступ к файлам, а затем подтвердите папку хранения.</string>
+    <string name="operit_runtime_preparing">Подготовка локальной среды</string>
+    <string name="operit_runtime_preparing_assets">Подготовка ресурсов локальной среды</string>
+    <string name="operit_runtime_initializing">Запуск локального ядра</string>
+    <string name="operit_runtime_ready">Локальная среда готова</string>
+    <string name="operit_runtime_failed">Не удалось запустить локальную среду</string>
+    <string name="operit_enable_accessibility_in_settings">В настройках разрешений нажмите «Предоставить доступ» для управления интерфейсом, затем установите и включите Operit2 Accessibility.</string>
+    <string name="operit_runtime_connecting">Подключение к ядру модуля</string>
+    <string name="operit_music_channel">Воспроизведение в Operit</string>
+    <string name="operit_music_controls">Управление воспроизведением в Operit</string>
+    <string name="operit_music_player">Проигрыватель Operit</string>
+    <string name="operit_shizuku_denied">Внешний Shizuku отклонил запрос доступа</string>
+    <string name="operit_shizuku_embedded">Встроенный Shizuku</string>
+    <string name="operit_shizuku_external">Внешний Shizuku</string>
+    <string name="operit_shizuku_stopping">Остановка встроенной службы</string>
+    <string name="operit_shizuku_wireless_android11">Для беспроводного сопряжения нужен Android 11 или новее</string>
+    <string name="operit_shizuku_discovering">Поиск и запуск встроенного Shizuku</string>
+    <string name="operit_shizuku_starting">Запуск встроенного Shizuku</string>
+    <string name="operit_shizuku_connecting">Подключение к внешней службе</string>
+    <string name="operit_shizuku_start_external">Сначала запустите внешний Shizuku, затем нажмите «Подключиться» и подтвердите доступ</string>
+    <string name="operit_working">Обработка…</string>
+    <string name="operit_operation_failed">Не удалось завершить действие</string>
+    <string name="operit_restore_channel">Восстановление системной службы</string>
+    <string name="operit_restoring_service">Operit восстанавливает встроенную системную службу</string>
+    <string name="operit_restore_using_adb">Автозапуск через сопряжённый ADB, без root</string>
+    <string name="operit_waiting_to_restore">Системная служба Operit ожидает восстановления</string>
+</resources>

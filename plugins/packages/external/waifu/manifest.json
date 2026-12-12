@@ -7,11 +7,11 @@
   "public_api": "src/api.ts",
   "display_name": {
     "zh": "Waifu 模式",
-    "en": "Waifu Mode"
+    "en": "Waifu Mode", "ru": "Режим Waifu"
   },
   "description": {
     "zh": "普通聊天中的分句气泡、打字节奏、角色绑定、情绪表情和自拍提示，并提供依赖插件公开 API。",
-    "en": "Role-bound sentence bubbles, typing rhythm, stickers and selfie prompts for native chat and dependent plugins."
+    "en": "Role-bound sentence bubbles, typing rhythm, stickers and selfie prompts for native chat and dependent plugins.", "ru": "Отдельные реплики, имитация печати, стикеры и селфи для персонажей в чатах и связанных плагинах."
   },
   "enabled_by_default": false,
   "subpackages": [

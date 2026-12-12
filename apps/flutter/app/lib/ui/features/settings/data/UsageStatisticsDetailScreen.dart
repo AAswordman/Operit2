@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -2452,7 +2453,7 @@ class _UsageHeatmapPainter extends CustomPainter {
 }
 
 String _monthShortLabel(Locale locale, int month) {
-  if (locale.languageCode == 'zh') return '$month月';
+  if (locale.languageCode == 'zh') return (isRussianUi ? '$month' : '$month月');
   if (locale.languageCode == 'fr') {
     const frMonths = <String>[
       'janv.',

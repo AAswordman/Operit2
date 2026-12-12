@@ -1,4 +1,5 @@
 // ignore_for_file: file_names
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
@@ -116,7 +117,7 @@ class _MediaStageState extends State<MediaStage> {
         ? null
         : _cameraTexture ??= camera!.platform.buildPreview(preview.cameraId);
     final cameraIsMain = preview != null && !_avatarIsMain;
-    final swapLabel = zh ? '交换大小窗' : 'Swap main view and inset';
+    final swapLabel = (isRussianUi ? 'Поменять окна местами' : zh ? '交换大小窗' : 'Swap main view and inset');
     return ClipRRect(
       borderRadius: BorderRadius.circular(widget.fullscreen ? 0 : 28),
       child: ColoredBox(
@@ -446,16 +447,16 @@ class _MediaStageState extends State<MediaStage> {
 
   Widget _buildCameraControl(RuntimeWindowCamera camera, bool zh) {
     final label = camera.enabled
-        ? (zh ? '关闭摄像头' : 'Turn camera off')
-        : (zh ? '开启摄像头' : 'Turn camera on');
+        ? ((isRussianUi ? 'Выключить камеру' : zh ? '关闭摄像头' : 'Turn camera off'))
+        : ((isRussianUi ? 'Включить камеру' : zh ? '开启摄像头' : 'Turn camera on'));
     final message = camera.error != null
-        ? (zh
+        ? ((isRussianUi ? 'Камера недоступна. Проверьте устройство и разрешения.' : zh
               ? '摄像头不可用，请检查设备和权限'
-              : 'Camera unavailable. Check the device and permissions.')
+              : 'Camera unavailable. Check the device and permissions.'))
         : camera.preview != null
         ? widget.cameraReadyText
         : camera.enabled
-        ? (zh ? '正在打开摄像头…' : 'Opening camera…')
+        ? ((isRussianUi ? 'Включение камеры…' : zh ? '正在打开摄像头…' : 'Opening camera…'))
         : null;
     return Row(
       mainAxisAlignment: MainAxisAlignment.center,

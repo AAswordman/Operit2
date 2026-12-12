@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
@@ -240,7 +241,7 @@ class _WorkspaceFileBrowserContentState
     final entries = Future<List<WorkspaceFileEntry>>.sync(() {
       if (!_directorySelectionEnabled &&
           !_isWorkspaceRelativePath(_currentPath)) {
-        throw StateError('工作区目录路径必须是相对路径');
+        throw StateError(ruUiText('工作区目录路径必须是相对路径'));
       }
       return widget.onListWorkspaceFiles(_currentPath);
     });
@@ -253,7 +254,7 @@ class _WorkspaceFileBrowserContentState
 
   Future<List<WorkspaceFileEntry>> _listTreeDirectory(String path) {
     if (!_isWorkspaceRelativePath(path)) {
-      return Future.error(StateError('工作区目录路径必须是相对路径'));
+      return Future.error(StateError(ruUiText('工作区目录路径必须是相对路径')));
     }
     return widget.onListWorkspaceFiles(path);
   }
@@ -265,7 +266,7 @@ class _WorkspaceFileBrowserContentState
     }
     if (!_directorySelectionEnabled && !_isWorkspaceRelativePath(path)) {
       setState(() {
-        _pathError = '工作区目录路径必须是相对路径';
+        _pathError = ruUiText('工作区目录路径必须是相对路径');
       });
       return;
     }
@@ -315,7 +316,7 @@ class _WorkspaceFileBrowserContentState
     if (normalizedPath == null) {
       setState(() {
         _editingPath = false;
-        _pathError = '路径必须位于当前工作区内';
+        _pathError = ruUiText('路径必须位于当前工作区内');
       });
       return;
     }

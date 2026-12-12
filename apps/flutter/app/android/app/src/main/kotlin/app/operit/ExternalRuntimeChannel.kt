@@ -72,7 +72,7 @@ class ExternalRuntimeChannel(private val activity: MainActivity, private val hos
                     "localRuntimeStoragePaths" -> paths(call)
                     "setLocalRuntimeStorage" -> { paths(call); null }
                     "startLocalCoreService" -> { endpoint(); null }
-                    "localRuntimeStartupStatus" -> mapOf("state" to "connecting", "message" to "正在连接模块核心")
+                    "localRuntimeStartupStatus" -> mapOf("state" to "connecting", "message" to activity.getString(app.operit.R.string.operit_runtime_connecting))
                     "hostEventScheduleFailures" -> emptyList<Any>()
                     "switchRuntimeIdentity" -> "{\"ok\":true,\"restartRequired\":true}"
                     "restartApplication", "terminateApplication" -> {

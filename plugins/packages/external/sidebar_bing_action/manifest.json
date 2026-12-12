@@ -6,11 +6,11 @@
   "main": "dist/main.js",
   "display_name": {
     "zh": "侧边栏 Bing Action 示例",
-    "en": "Sidebar Bing Action Example"
+    "en": "Sidebar Bing Action Example", "ru": "Пример кнопки Bing"
   },
   "description": {
     "zh": "演示 ToolPkg 侧边栏插件项通过 action 函数直接执行逻辑，而不是跳转路由。",
-    "en": "Demonstrates a ToolPkg sidebar plugin entry that runs an action function directly instead of navigating to a route."
+    "en": "Demonstrates a ToolPkg sidebar plugin entry that runs an action function directly instead of navigating to a route.", "ru": "Пример кнопки боковой панели: вместо открытия страницы она сразу выполняет действие."
   },
   "enabled_by_default": false,
   "subpackages": [],

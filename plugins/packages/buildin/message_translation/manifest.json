@@ -6,11 +6,11 @@
   "main": "dist/main.js",
   "display_name": {
     "zh": "消息翻译",
-    "en": "Message Translation"
+    "en": "Message Translation", "ru": "Перевод сообщений"
   },
   "description": {
     "zh": "长按任意聊天消息就能翻译，原文和译文对照显示。",
-    "en": "Long-press any chat message to translate it; the original and translation are shown together."
+    "en": "Long-press any chat message to translate it; the original and translation are shown together.", "ru": "Нажмите и удерживайте сообщение, чтобы перевести его. Оригинал и перевод показываются вместе."
   },
   "logo": "package_logo",
   "enabled_by_default": true,

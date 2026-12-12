@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'package:pub_semver/pub_semver.dart';
 
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
@@ -13,8 +14,9 @@ enum ToolPkgDependencyState {
   blocked('依赖未满足'),
   cycle('循环依赖');
 
-  const ToolPkgDependencyState(this.label);
-  final String label;
+  const ToolPkgDependencyState(this._label);
+  final String _label;
+  String get label => ruUiText(_label);
 }
 
 class ToolPkgDependencySource {

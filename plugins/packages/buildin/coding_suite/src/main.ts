@@ -44,7 +44,7 @@ export function registerToolPkg(): boolean {
     ToolPkg.registerChatMessageHook({ id: "coding-memory-enqueue", function: onCodingMessage });
     ToolPkg.registerHostEventHook({ id: "coding-memory-worker", source: "interval", trigger: { kind: "interval", intervalMs: 60000 }, function: onCodingClock });
     const route = "toolpkg:com.operit.coding_suite:ui:settings";
-    const title = { zh: "编程套装", en: "Coding Suite" };
+    const title = { zh: "编程套装", en: "Coding Suite", ru: "Инструменты разработки" };
     ToolPkg.registerUiRoute({ id: "settings", route, title, runtime: "compose_dsl", screen });
     ToolPkg.registerNavigationEntry({ id: "coding-settings", route, title, surface: "toolbox", icon: "Code", order: 160 });
     ToolPkg.registerNavigationEntry({ id: "coding-settings-sidebar", route, title, surface: "main_sidebar_plugins", icon: "Code", order: 160 });

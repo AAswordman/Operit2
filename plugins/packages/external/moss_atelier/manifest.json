@@ -5,11 +5,11 @@
   "api_version": "2.0.0",
   "display_name": {
     "zh": "苔庭",
-    "en": "Moss Atelier"
+    "en": "Moss Atelier", "ru": "Мастерская мха"
   },
   "description": {
     "zh": "苔绿与暖砂两套外观模板，配有完整明暗配色、柔和背景与悬浮输入框。",
-    "en": "Two calm appearance templates: moss green and warm sand, with complete light and dark palettes, matte backgrounds and a floating composer."
+    "en": "Two calm appearance templates: moss green and warm sand, with complete light and dark palettes, matte backgrounds and a floating composer.", "ru": "Две темы оформления: зелёный мох и тёплый песок. У каждой есть светлая и тёмная палитры, матовый фон и плавающее поле ввода."
   },
   "author": [
     "Operit"

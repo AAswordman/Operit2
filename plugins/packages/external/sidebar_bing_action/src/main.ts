@@ -6,7 +6,7 @@ export function registerToolPkg(): boolean {
     surface: "main_sidebar_plugins",
     title: {
       zh: "打开 Bing",
-      en: "Open Bing",
+      en: "Open Bing", ru: "Открыть Bing",
     },
     icon: Icons.Language,
     order: 100,

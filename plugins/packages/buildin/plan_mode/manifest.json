@@ -6,11 +6,11 @@
   "main": "dist/main.js",
   "display_name": {
     "zh": "计划模式",
-    "en": "Plan Mode"
+    "en": "Plan Mode", "ru": "Режим планирования"
   },
   "description": {
     "zh": "开启后 AI 先和你商量好计划、不改动文件，你确认后一键开始实施。",
-    "en": "When on, the AI plans with you first, changing no files until you approve and start it."
+    "en": "When on, the AI plans with you first, changing no files until you approve and start it.", "ru": "Сначала ИИ составляет план вместе с вами. Файлы не изменятся, пока вы не одобрите план и не запустите выполнение."
   },
   "logo": "package_logo",
   "enabled_by_default": true,

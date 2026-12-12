@@ -5,7 +5,7 @@ import { resolveChatSelection } from "./chat-bindings";
 import type { ToolPkg as ToolPkgTypes } from "../../../../types/v201/toolpkg";
 import type { ComposeDslContext, ComposeNode } from "../../../../types/v201/compose-dsl";
 import { groupPortrait, renderGroupAvatar, type GroupPortrait } from "./group-avatar";
-import { text, format } from "./lang.js";
+import { cardDescription, text, format } from "./lang.js";
 
 /** Distinguishes an explicitly global choice from a real existing chat, never a missing target. */
 export interface SelectorInput extends SelectScreen { readonly chatId: string | null }
@@ -57,7 +57,7 @@ export async function readSelectorData(input: SelectorInput): Promise<SelectorDa
       let avatar: SelectorOption["avatar"];
       if (card.avatarUri !== null) avatar = { type: "uri", uri: card.avatarUri };
       else avatar = { type: "resource", path: null };
-      options.push({ key: "card:" + card.id, token: "card:" + card.id, kind: "card", id: card.id, title: card.name, description: card.description,
+      options.push({ key: "card:" + card.id, token: "card:" + card.id, kind: "card", id: card.id, title: card.name, description: cardDescription(card.name, card.description),
         selection: { CharacterCard: { id: card.id } }, avatar });
     }
   }

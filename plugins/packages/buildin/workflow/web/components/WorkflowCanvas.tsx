@@ -18,15 +18,15 @@ import { STYLES, type WorkflowNode } from "../../src/model";
 
 export type GraphNode = Node<{ node: WorkflowNode; result?: string }>;
 export const statuses: Record<string, string> = {
-  RUNNING: "运行中",
-  SUCCESS: "成功",
-  FAILED: "失败",
-  CANCELLED: "已取消",
-  pending: "等待",
-  running: "运行中",
-  success: "成功",
-  failed: "失败",
-  skipped: "跳过",
+  RUNNING: (russianPluginUi() ? "Выполняется" : "运行中"),
+  SUCCESS: (russianPluginUi() ? "Успешно" : "成功"),
+  FAILED: (russianPluginUi() ? "Ошибка" : "失败"),
+  CANCELLED: (russianPluginUi() ? "Отменено" : "已取消"),
+  pending: (russianPluginUi() ? "Ожидание" : "等待"),
+  running: (russianPluginUi() ? "Выполняется" : "运行中"),
+  success: (russianPluginUi() ? "Успешно" : "成功"),
+  failed: (russianPluginUi() ? "Ошибка" : "失败"),
+  skipped: (russianPluginUi() ? "Пропущено" : "跳过"),
 };
 
 /** Renders a compact node with standard graph handles and execution state. */
@@ -51,7 +51,7 @@ export function WorkflowCard({ data, selected }: NodeProps<GraphNode>) {
       </div>
       <strong>{data.node.name}</strong>
       <div className="node-description">
-        {data.node.description || "双击配置节点"}
+        {data.node.description || (russianPluginUi() ? "Дважды нажмите, чтобы настроить узел" : "双击配置节点")}
       </div>
       <Handle type="source" position={Position.Right} />
     </div>
@@ -102,4 +102,4 @@ export const nodeIcons: Record<WorkflowNode["type"], React.ReactNode> = {
   extract: <FunctionsOutlinedIcon />,
 };
 
-
+function russianPluginUi(): boolean { return new URLSearchParams(location.search).get("lang") === "ru"; }

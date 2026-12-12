@@ -32,10 +32,10 @@ class EmbeddedShizukuRestoreService : JobService() {
                 Log.w("OperitShell", "Service recovery failed", error)
                 val manager = getSystemService(NotificationManager::class.java)
                 if (Build.VERSION.SDK_INT >= 26) {
-                    manager.createNotificationChannel(NotificationChannel("operit_shell_restore", "系统服务恢复", NotificationManager.IMPORTANCE_LOW))
+                    manager.createNotificationChannel(NotificationChannel("operit_shell_restore", getString(app.operit.R.string.operit_restore_channel), NotificationManager.IMPORTANCE_LOW))
                 }
                 manager.notify(4318, NotificationCompat.Builder(this, "operit_shell_restore")
-                    .setSmallIcon(android.R.drawable.stat_notify_error).setContentTitle("Operit 系统服务等待恢复")
+                    .setSmallIcon(android.R.drawable.stat_notify_error).setContentTitle(getString(app.operit.R.string.operit_waiting_to_restore))
                     .setContentText(error.message).setContentIntent(PendingIntent.getActivity(this, 0,
                         Intent(this, EmbeddedShizukuActivity::class.java), PendingIntent.FLAG_IMMUTABLE)).build())
             } finally {

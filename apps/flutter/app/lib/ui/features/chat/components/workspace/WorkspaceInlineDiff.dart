@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -412,7 +413,7 @@ class _WorkspaceInlineDiffState extends State<WorkspaceInlineDiff> {
   Widget build(BuildContext context) {
     if (_document.hunks.isEmpty) {
       return WorkspaceDiffEmptyState(
-        message: '没有可显示的行级变更',
+        message: ruUiText('没有可显示的行级变更'),
         compact: widget.embedded,
       );
     }
@@ -531,7 +532,7 @@ class _WorkspaceSplitDiffState extends State<WorkspaceSplitDiff> {
   @override
   Widget build(BuildContext context) {
     if (_document.hunks.isEmpty) {
-      return const WorkspaceDiffEmptyState(message: '没有可显示的行级变更');
+      return  WorkspaceDiffEmptyState(message: ruUiText('没有可显示的行级变更'));
     }
     final palette = CodeSyntaxPalette(Theme.of(context).brightness);
     final items = _splitItems(
@@ -894,7 +895,7 @@ class _UnchangedGapBar extends StatelessWidget {
                 ),
                 const SizedBox(width: 5),
                 Text(
-                  '$count 行未更改',
+                  (isRussianUi ? 'Без изменений: $count строк' : '$count 行未更改'),
                   style: TextStyle(
                     color: _tappable ? scheme.primary : scheme.outline,
                     fontSize: 10.5,
@@ -1504,7 +1505,7 @@ class WorkspaceDiffEmptyState extends StatelessWidget {
           ),
           const SizedBox(height: 12),
           Text(
-            title,
+            title == '尚无文件变更' ? ruUiText(title) : title,
             style: TextStyle(
               fontSize: 13,
               fontWeight: OperitFontWeight.bold,

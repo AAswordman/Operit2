@@ -25,6 +25,7 @@ void main() {
       expect(AppLanguage.fromPreference('zh_TW'), AppLanguage.chinese);
       expect(AppLanguage.fromPreference('en-US'), AppLanguage.english);
       expect(AppLanguage.fromPreference('fr-CA'), AppLanguage.french);
+      expect(AppLanguage.fromPreference('ru-RU'), AppLanguage.russian);
       // Unknown values fall back to the system default instead of failing
       // startup language resolution.
       expect(AppLanguage.fromPreference('de'), AppLanguage.system);
@@ -58,7 +59,7 @@ void main() {
     await tester.enterText(find.byType(TextField), 'keep my draft');
     await tester.tap(find.byKey(const ValueKey('settings.appLanguage')));
     await tester.pumpAndSettle();
-    for (final label in ['跟随系统', '中文', 'English', 'Français']) {
+    for (final label in ['跟随系统', '中文', 'English', 'Français', 'Русский']) {
       expect(find.text(label), findsWidgets);
     }
     await tester.tap(

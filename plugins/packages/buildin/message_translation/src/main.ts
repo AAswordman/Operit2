@@ -6,7 +6,7 @@ export function registerToolPkg(): boolean {
     id: "translate_message",
     title: {
       zh: "翻译",
-      en: "Translate",
+      en: "Translate", ru: "Перевести",
     },
     icon: "translate",
     order: 20,
@@ -15,7 +15,7 @@ export function registerToolPkg(): boolean {
       screen: TRANSLATE_DIALOG_SCREEN,
       title: {
         zh: "翻译消息",
-        en: "Translate Message",
+        en: "Translate Message", ru: "Перевод сообщения",
       },
     },
     function: openTranslateDialog,

@@ -92,7 +92,7 @@ internal class AndroidUiAutomation(
             connection = null
             val intent = Intent().setComponent(ComponentName(BuildConfig.OPERIT_ACCESSIBILITY_PACKAGE, "app.operit.accessibility.UiAutomationBinderService"))
             check(context.bindService(intent, pending, Context.BIND_AUTO_CREATE)) {
-                "请在应用权限设置中点击 UI 自动化的授予按钮，安装并启用 Operit2 Accessibility。"
+                context.getString(app.operit.R.string.operit_enable_accessibility_in_settings)
             }
             connection = pending
             pending

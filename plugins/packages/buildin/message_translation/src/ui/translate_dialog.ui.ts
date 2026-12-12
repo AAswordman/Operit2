@@ -15,14 +15,14 @@ interface DialogText {
 }
 
 const TEXT_ZH: DialogText = {
-  title: "翻译消息",
-  original: "原文",
-  translated: "译文",
-  hint: "点击“翻译”后生成译文。",
-  translate: "翻译",
-  translating: "翻译中…",
-  close: "关闭",
-  empty: "这条消息没有可翻译内容。",
+  title: (russianPluginUi() ? "Перевод сообщения" : "翻译消息"),
+  original: (russianPluginUi() ? "Оригинал" : "原文"),
+  translated: (russianPluginUi() ? "Перевод" : "译文"),
+  hint: (russianPluginUi() ? "Нажмите «Перевести», чтобы получить перевод." : "点击“翻译”后生成译文。"),
+  translate: (russianPluginUi() ? "Перевести" : "翻译"),
+  translating: (russianPluginUi() ? "Перевод…" : "翻译中…"),
+  close: (russianPluginUi() ? "Закрыть" : "关闭"),
+  empty: (russianPluginUi() ? "В сообщении нет текста для перевода." : "这条消息没有可翻译内容。"),
 };
 
 const TEXT_EN: DialogText = {
@@ -235,3 +235,5 @@ export default function Screen(ctx: ComposeDslContext): ComposeNode {
     },
   });
 }
+
+function russianPluginUi(): boolean { const language = (globalThis as { getLang?: () => string }).getLang; return typeof language === "function" && /^ru(?:[-_]|$)/i.test(language()); }
