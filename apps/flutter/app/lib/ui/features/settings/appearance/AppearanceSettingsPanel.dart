@@ -21,6 +21,7 @@ import 'package:operit_ui/operit_ui.dart'
         ThemeSurfaceRegion,
         ThemeSurfaceStyle,
         ThemeTopBarChrome,
+        decodeThemeImageBytes,
         themeImageFittedSize,
         themeImageMaxDimension,
         themeImageMaxPixels;
@@ -2754,7 +2755,7 @@ Future<ThemeAssetImport?> _recropThemeImageAsset(
   }
 }
 
-/// Activates selected video bytes only after a successful, cleaned-up probe.
+/// Streams selected video into storage and verifies its file-backed decoder before activation.
 Future<void> _pickBackgroundVideo(
   BuildContext context,
   OperitThemeController themeController,
@@ -2772,14 +2773,15 @@ Future<void> _pickBackgroundVideo(
     // Null can mean either cancellation or an unsuccessful provider copy.
     if (file == null || !context.mounted) return;
     reference = file.name;
-    final bytes = await file.readAsBytes();
-    byteLength = bytes.length;
+    byteLength = await file.length();
     if (!context.mounted) return;
-
+    stage = ThemeAssetStage.importAsset;
+    final store = ThemeAssetStore();
+    final storagePath = await store.importVideoFile(file);
     stage = ThemeAssetStage.videoOpen;
-    final probe = ThemeVideoAssetLoader.fromBytes(
-      bytes: bytes,
-      reference: reference,
+    final probe = ThemeVideoAssetLoader(
+      resolver: store,
+      reference: storagePath,
     );
     var initialized = false;
     try {
@@ -2792,15 +2794,9 @@ Future<void> _pickBackgroundVideo(
     }
     if (!context.mounted) return;
 
-    stage = ThemeAssetStage.importAsset;
-    final imported = await ThemeAssetStore().importBytes(
-      bytes: bytes,
-      fileName: reference,
-    );
-    if (!context.mounted) return;
     await themeController.saveThemeSettings(
       useBackgroundImage: true,
-      backgroundImageUri: imported.storagePath,
+      backgroundImageUri: storagePath,
       backgroundMediaType: UserPreferencesManager.MEDIA_TYPE_VIDEO,
       videoBackgroundMuted: true,
       videoBackgroundLoop: true,
@@ -2919,7 +2915,10 @@ Future<Uint8List?> _showThemeImageCropDialog(
   required Uint8List bytes,
   required double aspectRatio,
 }) async {
-  final sourceImage = await _decodeThemeImage(bytes);
+  final sourceImage = await decodeThemeImageBytes(
+    'crop.png', bytes, allowOversized: true,
+    targetSize: MediaQuery.sizeOf(context) * MediaQuery.devicePixelRatioOf(context),
+  );
   if (!context.mounted) {
     sourceImage.dispose();
     return null;
@@ -2933,17 +2932,6 @@ Future<Uint8List?> _showThemeImageCropDialog(
       );
     },
   );
-}
-
-/// Decodes selected image bytes for the crop editor.
-Future<ui.Image> _decodeThemeImage(Uint8List bytes) async {
-  final codec = await ui.instantiateImageCodec(bytes);
-  try {
-    final frame = await codec.getNextFrame();
-    return frame.image;
-  } finally {
-    codec.dispose();
-  }
 }
 
 class _ThemeImageCropSettings {
@@ -8584,22 +8572,18 @@ class _BackgroundMediaSelector extends StatelessWidget {
                     curve: Curves.easeOutCubic,
                     opacity: previewVisualOpacity,
                     child: !isVideo && mediaUri != null
-                        ? previewBlurSigma > 0
-                              ? ImageFiltered(
-                                  imageFilter: ui.ImageFilter.blur(
-                                    sigmaX: previewBlurSigma,
-                                    sigmaY: previewBlurSigma,
-                                    tileMode: TileMode.clamp,
-                                  ),
-                                  child: ThemeAssetImage(
-                                    storagePath: mediaUri!,
-                                    fit: BoxFit.cover,
-                                  ),
-                                )
-                              : ThemeAssetImage(
-                                  storagePath: mediaUri!,
-                                  fit: BoxFit.cover,
-                                )
+                        ? ImageFiltered(
+                            enabled: previewBlurSigma > 0,
+                            imageFilter: ui.ImageFilter.blur(
+                              sigmaX: previewBlurSigma,
+                              sigmaY: previewBlurSigma,
+                              tileMode: TileMode.clamp,
+                            ),
+                            child: ThemeAssetImage(
+                              storagePath: mediaUri!,
+                              fit: BoxFit.cover,
+                            ),
+                          )
                         : DecoratedBox(
                             decoration: BoxDecoration(
                               gradient: LinearGradient(

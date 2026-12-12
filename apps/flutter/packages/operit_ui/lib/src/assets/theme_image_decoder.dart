@@ -15,39 +15,41 @@ const int themeImageMaxPixels = 16777216;
   if (width <= 0 || height <= 0) {
     throw FormatException('theme image dimensions are invalid');
   }
-  var fittedWidth = width;
-  var fittedHeight = height;
-  if (fittedWidth > themeImageMaxDimension) {
-    fittedHeight = math.max(
-      1,
-      (fittedHeight * themeImageMaxDimension) ~/ fittedWidth,
-    );
-    fittedWidth = themeImageMaxDimension;
-  }
-  if (fittedHeight > themeImageMaxDimension) {
-    fittedWidth = math.max(
-      1,
-      (fittedWidth * themeImageMaxDimension) ~/ fittedHeight,
-    );
-    fittedHeight = themeImageMaxDimension;
-  }
-  if (fittedWidth * fittedHeight > themeImageMaxPixels) {
-    final scale = math.sqrt(themeImageMaxPixels / (fittedWidth * fittedHeight));
-    fittedWidth = math.max(1, (fittedWidth * scale).floor());
-    fittedHeight = math.max(1, (fittedHeight * scale).floor());
-  }
-  return (fittedWidth, fittedHeight);
+  final scale = math.min(
+    1.0,
+    math.min(
+      themeImageMaxDimension / math.max(width, height),
+      math.sqrt(themeImageMaxPixels / (width * height)),
+    ),
+  );
+  return (
+    math.max(1, (width * scale).floor()),
+    math.max(1, (height * scale).floor()),
+  );
+}
+
+/// Fits a cover image to its physical display size without upscaling pixels.
+(int, int) _decodeSize(int width, int height, ui.Size? target) {
+  final scale = target != null && target.isFinite && !target.isEmpty
+      ? math.min(1.0, math.max(target.width / width, target.height / height))
+      : 1.0;
+  return (
+    math.max(1, (width * scale).ceil()),
+    math.max(1, (height * scale).ceil()),
+  );
 }
 
 /// Decodes theme images through Flutter's shared renderer.
 ///
 /// SVG packages pass the Rust contract's bounded static-SVG subset check
-/// before reaching this function. They are rasterized at the same intrinsic
-/// pixel size on native and web so bubble nine-slice painting uses one path.
+/// before reaching this function. Bubble assets keep their intrinsic dimensions;
+/// backgrounds use the requested physical display size on every platform.
 Future<ui.Image> decodeThemeImageBytes(
   String reference,
-  Uint8List bytes,
-) async {
+  Uint8List bytes, {
+  ui.Size? targetSize,
+  bool allowOversized = false,
+}) async {
   if (reference.toLowerCase().endsWith('.svg')) {
     final pictureInfo = await vg.loadPicture(SvgBytesLoader(bytes), null);
     try {
@@ -69,33 +71,60 @@ Future<ui.Image> decodeThemeImageBytes(
           'SVG pixel dimensions exceed v1 bounds: $reference',
         );
       }
-      return pictureInfo.picture.toImage(width, height);
+      final (targetWidth, targetHeight) = _decodeSize(
+        width,
+        height,
+        targetSize,
+      );
+      final recorder = ui.PictureRecorder();
+      ui.Canvas(recorder)
+        ..scale(targetWidth / width, targetHeight / height)
+        ..drawPicture(pictureInfo.picture);
+      final picture = recorder.endRecording();
+      try {
+        return await picture.toImage(targetWidth, targetHeight);
+      } finally {
+        picture.dispose();
+      }
     } finally {
       pictureInfo.picture.dispose();
     }
   }
 
-  final codec = await ui.instantiateImageCodec(bytes);
+  final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+  ui.ImageDescriptor? descriptor;
+  ui.Codec? codec;
   try {
+    descriptor = await ui.ImageDescriptor.encoded(buffer);
+    final (maxWidth, maxHeight) = themeImageFittedSize(
+      descriptor.width,
+      descriptor.height,
+    );
+    if (!allowOversized &&
+        (maxWidth != descriptor.width || maxHeight != descriptor.height)) {
+      throw FormatException(
+        'Theme image dimensions exceed v1 bounds: $reference',
+      );
+    }
+    final (targetWidth, targetHeight) = _decodeSize(
+      maxWidth,
+      maxHeight,
+      targetSize,
+    );
+    codec = await descriptor.instantiateCodec(
+      targetWidth: targetWidth,
+      targetHeight: targetHeight,
+    );
     if (codec.frameCount != 1) {
       throw FormatException(
         'Theme images must contain one static frame: $reference',
       );
     }
     final frame = await codec.getNextFrame();
-    final image = frame.image;
-    if (image.width <= 0 ||
-        image.height <= 0 ||
-        image.width > themeImageMaxDimension ||
-        image.height > themeImageMaxDimension ||
-        image.width * image.height > themeImageMaxPixels) {
-      image.dispose();
-      throw FormatException(
-        'Theme image dimensions exceed v1 bounds: $reference',
-      );
-    }
-    return image;
+    return frame.image;
   } finally {
-    codec.dispose();
+    codec?.dispose();
+    descriptor?.dispose();
+    buffer.dispose();
   }
 }

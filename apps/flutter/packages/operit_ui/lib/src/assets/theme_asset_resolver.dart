@@ -11,6 +11,11 @@ abstract interface class ThemeAssetResolver {
   Future<Uint8List> readBytes(String reference);
 }
 
+/// Large media travels through bounded storage frames instead of complete byte arrays.
+abstract interface class ThemeMediaAssetResolver implements ThemeAssetResolver {
+  Stream<Uint8List> readStream(String reference);
+}
+
 /// A prepared immutable image source. The caller owns each returned clone.
 abstract interface class ThemeDecodedImageResolver
     implements ThemeAssetResolver {
@@ -302,6 +307,7 @@ class ResolvedThemeImage extends StatefulWidget {
     this.builder,
     this.purpose = ThemeAssetPurpose.background,
     this.diagnostics,
+    this.decodeSize,
   });
 
   final ThemeAssetResolver resolver;
@@ -310,6 +316,7 @@ class ResolvedThemeImage extends StatefulWidget {
   final ThemeImageWidgetBuilder? builder;
   final ThemeAssetPurpose purpose;
   final ThemeAssetDiagnostics? diagnostics;
+  final Size? decodeSize;
 
   @override
   State<ResolvedThemeImage> createState() => _ResolvedThemeImageState();
@@ -323,6 +330,7 @@ class _ResolvedThemeImageState extends State<ResolvedThemeImage> {
   ThemeAssetDiagnostics? _diagnostics;
   ThemeAssetResolver? _boundResolver;
   String? _boundReference;
+  Size? _boundSize;
   int _epoch = -1;
   int _loadToken = 0;
   bool _streamComplete = true;
@@ -365,6 +373,7 @@ class _ResolvedThemeImageState extends State<ResolvedThemeImage> {
     final epoch = _diagnostics?.retryEpoch(widget.reference) ?? 0;
     if (identical(_boundResolver, widget.resolver) &&
         _boundReference == widget.reference &&
+        _boundSize == widget.decodeSize &&
         _epoch == epoch) {
       return;
     }
@@ -377,6 +386,7 @@ class _ResolvedThemeImageState extends State<ResolvedThemeImage> {
     }
     _boundResolver = widget.resolver;
     _boundReference = widget.reference;
+    _boundSize = widget.decodeSize;
     _epoch = epoch;
     _diagnostics?.release(this);
     _provider = null;
@@ -393,7 +403,7 @@ class _ResolvedThemeImageState extends State<ResolvedThemeImage> {
       }
       return;
     }
-    _provider = _ThemeAssetImageProvider(resolver, reference, epoch);
+    _provider = _ThemeAssetImageProvider(resolver, reference, epoch, widget.decodeSize);
     _streamComplete = false;
     _stream = _provider!.resolve(createLocalImageConfiguration(context));
     _listener = ImageStreamListener(
@@ -501,11 +511,12 @@ class _ResolvedThemeImageState extends State<ResolvedThemeImage> {
 /// Shares in-flight reads and decoded images within Flutter's bounded image cache.
 class _ThemeAssetImageProvider extends ImageProvider<_ThemeAssetImageProvider> {
   /// Identifies one immutable asset within its resolver's lifetime.
-  const _ThemeAssetImageProvider(this.resolver, this.reference, this.epoch);
+  const _ThemeAssetImageProvider(this.resolver, this.reference, this.epoch, this.decodeSize);
 
   final ThemeAssetResolver resolver;
   final String reference;
   final int epoch;
+  final Size? decodeSize;
 
   /// Makes cache hits available during the first build of a newly mounted preview.
   @override
@@ -535,7 +546,7 @@ class _ThemeAssetImageProvider extends ImageProvider<_ThemeAssetImageProvider> {
       }
       stage = ThemeAssetStage.decode;
       kind = ThemeAssetFailureKind.decode;
-      return ImageInfo(image: await decodeThemeImageBytes(reference, bytes));
+      return ImageInfo(image: await decodeThemeImageBytes(reference, bytes, targetSize: decodeSize));
     } catch (error, stack) {
       PaintingBinding.instance.imageCache.evict(this);
       throw ThemeAssetFailure.capture(
@@ -555,9 +566,9 @@ class _ThemeAssetImageProvider extends ImageProvider<_ThemeAssetImageProvider> {
   bool operator ==(Object other) =>
       other is _ThemeAssetImageProvider &&
       identical(resolver, other.resolver) &&
-      reference == other.reference && epoch == other.epoch;
+      reference == other.reference && epoch == other.epoch && decodeSize == other.decodeSize;
 
   /// Matches the resolver identity and asset reference used by equality.
   @override
-  int get hashCode => Object.hash(identityHashCode(resolver), reference, epoch);
+  int get hashCode => Object.hash(identityHashCode(resolver), reference, epoch, decodeSize);
 }

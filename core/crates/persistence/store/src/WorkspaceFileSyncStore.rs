@@ -459,7 +459,7 @@ impl WorkspaceFileSyncStore {
                     state.files.remove(&previous);
                     changes += 1;
                 }
-                files.recordSnapshot(path, &bytes, false)?;
+                files.recordSnapshot(path, Some(&bytes), false)?;
                 state.deferred.remove(path);
                 changes += 1;
             }

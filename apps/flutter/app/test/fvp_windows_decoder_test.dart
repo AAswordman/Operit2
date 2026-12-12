@@ -49,11 +49,11 @@ void main() {
   });
 
   test(
-    'native decoder opens the same data URL used by video backgrounds',
+    'native decoder opens the streamed file used by video backgrounds',
     () async {
-      final request = ThemeVideoAssetLoader.fromBytes(
-        bytes: await File('test/fixtures/background_video.mp4').readAsBytes(),
-        reference: 'background_video.mp4',
+      final request = ThemeVideoAssetLoader(
+        resolver: _DecoderAssets(),
+        reference: 'test/fixtures/background_video.mp4',
       );
       try {
         final controller = await request.initialize();
@@ -71,9 +71,9 @@ void main() {
   );
 
   test('native invalid media fails locally and releases the player', () async {
-    final request = ThemeVideoAssetLoader.fromBytes(
-      bytes: Uint8List.fromList([1, 2, 3]),
-      reference: 'invalid.mp4',
+    final request = ThemeVideoAssetLoader(
+      resolver: _DecoderAssets(),
+      reference: 'pubspec.yaml',
     );
     try {
       await expectLater(
@@ -126,6 +126,15 @@ void main() {
     },
     skip: !enabled,
   );
+}
+
+/// Supplies real local file frames to the platform adapter.
+class _DecoderAssets implements ThemeMediaAssetResolver {
+  /// Feeds the real decoder from file chunks instead of a data URL.
+  @override
+  Stream<Uint8List> readStream(String reference) => File(reference).openRead().map(Uint8List.fromList);
+  @override
+  Future<Uint8List> readBytes(String reference) => throw StateError('Whole-video reads are forbidden');
 }
 
 /// Replaces only texture allocation; media loading and decoding use real MDK.

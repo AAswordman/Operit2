@@ -21,10 +21,8 @@ import '../components/SettingsSatinControls.dart';
 final Uri _websiteUri = Uri.parse('https://operit.app');
 final Uri _wikiUri = Uri.parse('https://luojiaping.github.io/Operit2-wiki/');
 final Uri _projectUri = Uri.parse('https://github.com/AAswordman/Operit2');
-final Uri _contactUri = Uri.parse('mailto:aaswordsman@foxmail.com');
+const String _contactEmail = 'aaswordsman@operit.app';
 final Uri _qqChannelUri = Uri.parse('https://pd.qq.com/g/OperitAI2025/');
-final Uri _xUri = Uri.parse('https://x.com/OperitAI');
-final Uri _discordUri = Uri.parse('https://discord.gg/sWWErVxpD7');
 const String _qqChannelId = '#腾讯频道：OperitAI2025';
 
 /// Maintainer and contributor roster sourced from AAswordman/Operit2 GitHub
@@ -1831,6 +1829,7 @@ class _GitHubGlyphPainter extends CustomPainter {
 class _SupportSection extends StatelessWidget {
   const _SupportSection();
 
+  /// Copies the configured channel identifier for joining outside the app.
   Future<void> _copyQqChannel(BuildContext context) async {
     final l10n = context.l10n;
     await Clipboard.setData(const ClipboardData(text: _qqChannelId));
@@ -1841,6 +1840,7 @@ class _SupportSection extends StatelessWidget {
     }
   }
 
+  /// Keeps primary contacts prominent and social links in a wrapping button row.
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
@@ -1851,8 +1851,11 @@ class _SupportSection extends StatelessWidget {
     final developerTile = _SatinExternalTile(
       icon: Icons.mail_outline_rounded,
       title: l10n.aboutDeveloper,
-      subtitle: 'aaswordsman@foxmail.com',
-      onTap: () => _launchExternalUri(context, _contactUri),
+      subtitle: _contactEmail,
+      onTap: () => _launchExternalUri(
+        context,
+        Uri(scheme: 'mailto', path: _contactEmail),
+      ),
     );
     final qqChannelTile = _SatinExternalTile(
       leading: _QqChannelGlyph(size: 15.5, color: scheme.primary),
@@ -1883,76 +1886,51 @@ class _SupportSection extends StatelessWidget {
         ),
       ),
     );
-    final xTile = _SatinExternalTile(
-      leading: _XBrandGlyph(size: 14, color: scheme.primary),
-      title: 'X',
-      subtitle: '@OperitAI',
-      onTap: () => _launchExternalUri(context, _xUri),
-    );
-    final discordTile = _SatinExternalTile(
-      icon: Icons.discord_rounded,
-      title: 'Discord',
-      subtitle: 'discord.gg/sWWErVxpD7',
-      onTap: () => _launchExternalUri(context, _discordUri),
-    );
+    final socialLinks = [
+      (
+        title: 'Bilibili',
+        detail: 'UID 399922717',
+        url: 'https://space.bilibili.com/399922717',
+        icon: Icon(Icons.smart_display_outlined, size: 16, color: scheme.primary),
+      ),
+      (
+        title: 'X',
+        detail: '@OperitAI',
+        url: 'https://x.com/OperitAI',
+        icon: _XBrandGlyph(size: 14, color: scheme.primary),
+      ),
+      (
+        title: 'Discord',
+        detail: 'discord.gg/sWWErVxpD7',
+        url: 'https://discord.gg/sWWErVxpD7',
+        icon: Icon(Icons.discord_rounded, size: 16, color: scheme.primary),
+      ),
+    ];
 
     return SatinSectionCard(
       title: l10n.aboutContact,
       icon: Icons.alternate_email_rounded,
       margin: EdgeInsets.zero,
       children: <Widget>[
-        LayoutBuilder(
-          builder: (context, constraints) {
-            final twoColGrid = constraints.maxWidth >= 440;
-            final compactPair = constraints.maxWidth >= 260;
-            if (twoColGrid) {
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Expanded(child: developerTile),
-                      const SizedBox(width: 10),
-                      Expanded(child: qqChannelTile),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Expanded(child: xTile),
-                      const SizedBox(width: 10),
-                      Expanded(child: discordTile),
-                    ],
-                  ),
-                ],
-              );
-            }
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                developerTile,
-                const SizedBox(height: 10),
-                qqChannelTile,
-                const SizedBox(height: 10),
-                if (compactPair)
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Expanded(child: xTile),
-                      const SizedBox(width: 10),
-                      Expanded(child: discordTile),
-                    ],
-                  )
-                else ...<Widget>[
-                  xTile,
-                  const SizedBox(height: 10),
-                  discordTile,
-                ],
-              ],
-            );
-          },
+        developerTile,
+        const SizedBox(height: 8),
+        qqChannelTile,
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: <Widget>[
+            for (final link in socialLinks)
+              Tooltip(
+                message: link.detail,
+                child: OutlinedButton.icon(
+                  onPressed: () =>
+                      _launchExternalUri(context, Uri.parse(link.url)),
+                  icon: link.icon,
+                  label: Text(link.title),
+                ),
+              ),
+          ],
         ),
       ],
     );

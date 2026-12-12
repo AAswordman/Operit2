@@ -33,8 +33,8 @@ void main() {
   ThemeVideoAssetLoader loader({
     Duration timeout = const Duration(seconds: 15),
     Uint8List? bytes,
-  }) => ThemeVideoAssetLoader.fromBytes(
-    bytes: bytes ?? Uint8List.fromList([1, 2, 3]),
+  }) => ThemeVideoAssetLoader(
+    resolver: _VideoAssets(bytes: bytes),
     reference: 'runtime/data/user_assets/theme/test.mp4',
     timeout: timeout,
   );
@@ -57,14 +57,13 @@ void main() {
     expect(platform.disposed, [1]);
   });
 
-  test('empty video bytes fail before allocating a native player', () async {
+  test('empty video stream fails before allocating a native player', () async {
     final request = loader(bytes: Uint8List(0));
     await expectLater(
       request.initialize(),
       throwsA(
         isA<ThemeAssetFailure>()
-            .having((failure) => failure.kind, 'kind', ThemeAssetFailureKind.empty)
-            .having((failure) => failure.byteLength, 'byteLength', 0),
+            .having((failure) => failure.stage, 'stage', ThemeAssetStage.read),
       ),
     );
     expect(platform.sources, isEmpty);
@@ -86,7 +85,9 @@ void main() {
       request.initialize(),
       throwsA(isA<FvpCreateCancelledException>()),
     );
-    await Future<void>.delayed(Duration.zero);
+    while (platform.sources.isEmpty) {
+      await Future<void>.delayed(const Duration(milliseconds: 1));
+    }
     request.cancel();
     await request.dispose();
     await expectation;
@@ -144,6 +145,15 @@ void main() {
     expect(platform.disposed, [1]);
     await request.dispose();
     expect(platform.disposed, [1], reason: 'teardown is attempted only once');
+  });
+
+  testWidgets('thumbnail opens a paused frame without starting background playback', (tester) async {
+    final diagnostics = ThemeAssetDiagnostics();
+    await tester.pumpWidget(_scene(_VideoAssets(), diagnostics, 'preview.mp4', autoplay: false));
+    await _pumpRequests(tester);
+    expect(tester.widget<VideoPlayer>(find.byType(VideoPlayer)).controller.value.isPlaying, isFalse);
+    await _unmount(tester);
+    diagnostics.dispose();
   });
 
   testWidgets('failed video keeps text, input and the default background', (tester) async {
@@ -408,11 +418,13 @@ Widget _scene(
   String reference, {
   bool muted = true,
   bool loop = true,
+  bool autoplay = true,
 }) => ThemeAssetScope(
   resolver: resolver,
   diagnostics: diagnostics,
   child: MaterialApp(
     home: OperitThemeBackground(
+      autoplayVideo: autoplay,
       themePreferenceSnapshot: ThemePreferenceSnapshot.fromJson({
         ...ThemePreferenceDefaults.snapshot.toJson(),
         'useBackgroundImage': true,
@@ -452,7 +464,7 @@ Future<void> _pumpRequests(WidgetTester tester) async {
   // Playing media may keep its animation ticker active, so do not settle it.
   for (var frame = 0; frame < 8; frame++) {
     await tester.pump(const Duration(milliseconds: 5));
-    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
   }
 }
 
@@ -483,14 +495,22 @@ Future<void> _expectDefaultBackground(
   expect(rgba, [(argb >> 16) & 255, (argb >> 8) & 255, argb & 255, 255]);
 }
 
-class _VideoAssets implements ThemeAssetResolver {
+class _VideoAssets implements ThemeMediaAssetResolver {
+  _VideoAssets({this.bytes});
+  final Uint8List? bytes;
   final reads = <String>[];
 
+  /// Supplies bounded file frames and forbids whole-video reads.
   @override
-  Future<Uint8List> readBytes(String reference) async {
+  Stream<Uint8List> readStream(String reference) async* {
     reads.add(reference);
-    return Uint8List.fromList([1, 2, 3]);
+    final content = bytes ?? Uint8List.fromList([1, 2, 3]);
+    if (content.isEmpty) throw StateError('Empty video');
+    yield content;
   }
+
+  @override
+  Future<Uint8List> readBytes(String reference) => throw StateError('Whole-video reads are forbidden');
 }
 
 enum _VideoMode { good, openError, invalidSize, pending, lateCreate, internalVolumeError }

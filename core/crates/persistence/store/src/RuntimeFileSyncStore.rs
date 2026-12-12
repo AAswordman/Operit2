@@ -133,17 +133,30 @@ impl RuntimeFileSyncStore {
         self.storageHost
             .writeBytes(storagePath, content)
             .map_err(|error| error.to_string())?;
-        if FileUtils::isPortableFilePath(storagePath) { self.recordSnapshot(storagePath, content, initial)?; }
+        if FileUtils::isPortableFilePath(storagePath) { self.recordSnapshot(storagePath, Some(content), initial)?; }
         Ok(())
     }
 
     /// Records observed bytes without rewriting an externally edited workspace file.
-    pub(crate) fn recordSnapshot(&self, storagePath: &str, content: &[u8], initial: bool) -> Result<RuntimeFileSyncReference, String> {
+    pub(crate) fn recordSnapshot(&self, storagePath: &str, content: Option<&[u8]>, initial: bool) -> Result<RuntimeFileSyncReference, String> {
         requireSpaceFile(storagePath)?;
         if crate::PluginStorage::ownsFile(self.storageHost.clone(),storagePath).map_err(|e|e.to_string())? {
             return Err("Registered database files require record-level storage operations".into());
         }
-        let reference = RuntimeFileSyncReference { contentHash: contentHash(content), size: i64::try_from(content.len()).map_err(|_| "File is too large")? };
+        let reference = match content {
+            Some(content) => RuntimeFileSyncReference { contentHash: contentHash(content), size: i64::try_from(content.len()).map_err(|_| "File is too large")? },
+            None => {
+                let mut digest = Sha256::new();
+                let mut size = 0;
+                loop {
+                    let chunk = self.storageHost.readBytesRange(storagePath, size, 1024 * 1024).map_err(|e| e.to_string())?;
+                    if chunk.is_empty() { break; }
+                    size += chunk.len() as u64;
+                    digest.update(chunk);
+                }
+                RuntimeFileSyncReference { contentHash: format!("{:x}", digest.finalize()), size: i64::try_from(size).map_err(|_| "File is too large")? }
+            }
+        };
         let mut deviceId = self.syncOperationStore.localDeviceId().map_err(|error| error.to_string())?;
         let modifiedAt = Some(self.storageHost.modifiedAt(storagePath).map_err(|e| e.to_string())?);
         let mut payload = serde_json::to_value(RuntimeFileSnapshot { reference: reference.clone(), modifiedAt }).map_err(|e| e.to_string())?;
@@ -180,7 +193,7 @@ impl RuntimeFileSyncStore {
                         Some(limit) => crate::FileSyncPolicy::readLimited(self.storageHost.as_ref(), &path, limit)?,
                         None => self.storageHost.readBytes(&path).map_err(|e|e.to_string())?,
                     };
-                    self.recordSnapshot(&path, &bytes, false)?;
+                    self.recordSnapshot(&path, Some(&bytes), false)?;
                 } else { self.recordDeletion(&path)?; }
                 replaced.insert(path);
             }
@@ -250,7 +263,7 @@ impl RuntimeFileSyncStore {
                 .map(|(path, _)| path.clone()).collect::<Vec<_>>();
             for path in changed {
                 let Some(bytes) = after.read(&path, self.storageHost.readBytes(&path))? else { continue; };
-                self.recordSnapshot(&path, &bytes, false)?;
+                self.recordSnapshot(&path, Some(&bytes), false)?;
             }
             for path in before.files.keys() {
                 if after.files.contains_key(path) || after.excludes(path) { continue; }

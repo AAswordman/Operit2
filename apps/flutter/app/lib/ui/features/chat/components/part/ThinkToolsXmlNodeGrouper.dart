@@ -379,7 +379,6 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
                     child: Padding(
                       padding: ChatActivityRowStyle.headerPadding,
                       child: Row(
-                        mainAxisSize: MainAxisSize.min,
                         children: <Widget>[
                           Flexible(
                             child: ValueListenableBuilder<int>(

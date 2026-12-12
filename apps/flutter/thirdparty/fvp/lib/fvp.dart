@@ -8,6 +8,7 @@ import 'src/video_player_mdk.dart'
 
 export 'src/controller.dart';
 export 'src/live_video.dart';
+export 'src/stream_video_source.dart';
 export 'src/create_cancellation.dart'
     show FvpCreateCancellation, FvpCreateCancelledException;
 

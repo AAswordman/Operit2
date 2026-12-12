@@ -13,6 +13,7 @@ import 'package:flutter/rendering.dart' show PlatformViewHitTestBehavior;
 import 'package:flutter/widgets.dart'; //
 import 'package:flutter/services.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
+import 'package:video_player/video_player.dart' show VideoPlayerController, VideoPlayerOptions;
 import 'package:logging/logging.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
@@ -25,6 +26,7 @@ import 'lib.dart';
 import 'media_info.dart';
 import 'media_source.dart';
 import 'live_video.dart';
+import 'stream_video_source.dart';
 
 import '../mdk.dart' as mdk;
 
@@ -306,6 +308,24 @@ class MdkVideoPlayer extends mdk.Player {
 }
 
 class MdkVideoPlayerPlatform extends VideoPlayerPlatform {
+  /// Materializes a seekable native input without retaining the encoded video in memory.
+  static Future<FvpStreamVideoSource> createStreamVideoSource(Stream<Uint8List> bytes) async {
+    final directory = await Directory.systemTemp.createTemp('fvp-stream-');
+    final file = File('${directory.path}/media');
+    try {
+      final sink = await file.open(mode: FileMode.write);
+      try {
+        await for (final chunk in bytes) { await sink.writeFrom(chunk); }
+      } finally { await sink.close(); }
+      return FvpStreamVideoSource(
+        VideoPlayerController.file(file, videoPlayerOptions: VideoPlayerOptions(allowBackgroundPlayback: true)),
+        () => directory.delete(recursive: true),
+      );
+    } catch (_) {
+      await directory.delete(recursive: true);
+      rethrow;
+    }
+  }
   /// Creates an externally fed native video decoder without a URL or network side channel.
   static FvpLiveVideo createLiveVideo() => _AccessUnitLiveVideo();
   static final _players = <int, MdkVideoPlayer>{};

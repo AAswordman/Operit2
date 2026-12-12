@@ -1,7 +1,6 @@
 // ignore_for_file: file_names
 
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
 import 'package:fvp/fvp.dart';
@@ -9,7 +8,6 @@ import 'package:operit_ui/operit_ui.dart';
 import 'package:video_player/video_player.dart';
 
 import '../../core/logging/ClientLogger.dart';
-import 'OperitThemeAssets.dart';
 
 /// Owns one video request, including cancellation before native teardown.
 class ThemeVideoAssetLoader with WidgetsBindingObserver {
@@ -19,25 +17,14 @@ class ThemeVideoAssetLoader with WidgetsBindingObserver {
     this.diagnostics,
     this.onPlaybackFailure,
     this.timeout = const Duration(seconds: 15),
-  }) : _resolver = resolver,
-       _sourceBytes = null;
-
-  /// Probes selected bytes before a new resource is written or activated.
-  ThemeVideoAssetLoader.fromBytes({
-    required Uint8List bytes,
-    required this.reference,
-    this.diagnostics,
-    this.onPlaybackFailure,
-    this.timeout = const Duration(seconds: 15),
-  }) : _resolver = null,
-       _sourceBytes = bytes;
+  }) : _resolver = resolver;
 
   final String reference;
   final ThemeAssetDiagnostics? diagnostics;
   final ValueChanged<ThemeAssetFailure>? onPlaybackFailure;
   final Duration timeout;
-  final ThemeAssetResolver? _resolver;
-  final Uint8List? _sourceBytes;
+  final ThemeAssetResolver _resolver;
+  FvpStreamVideoSource? _source;
   final FvpCreateCancellation _creationCancellation = FvpCreateCancellation();
   final StackTrace _requestStack = StackTrace.current;
   VideoPlayerController? _controller;
@@ -45,7 +32,6 @@ class ThemeVideoAssetLoader with WidgetsBindingObserver {
   Future<ThemeAssetFailure?>? _disposal;
   ThemeAssetFailure? _asynchronousFailure;
   ThemeAssetStage _stage = ThemeAssetStage.read;
-  int? _byteLength;
   bool _disposed = false;
   bool _observingLifecycle = false;
   bool _foreground = true;
@@ -71,28 +57,10 @@ class ThemeVideoAssetLoader with WidgetsBindingObserver {
   }) async {
     try {
       _checkCurrent();
-      final Uint8List bytes = _sourceBytes ??
-          await _bounded<Uint8List>(_resolver!.readBytes(reference));
+      final source = await _creationCancellation.run(_openSource);
       _checkCurrent();
-      _byteLength = bytes.length;
-      if (bytes.isEmpty) {
-        throw _failure(
-          StateError('Theme video is empty'),
-          StackTrace.current,
-          kind: ThemeAssetFailureKind.empty,
-        );
-      }
       _stage = ThemeAssetStage.videoOpen;
-      final uri = Uri.dataFromBytes(
-        bytes,
-        mimeType: themeAssetVideoMimeType(reference),
-      );
-      final controller = VideoPlayerController.networkUrl(
-        uri,
-        // The library observer starts unguarded pause/play futures. Our own
-        // observer below restores that behavior inside the resource error zone.
-        videoPlayerOptions: VideoPlayerOptions(allowBackgroundPlayback: true),
-      );
+      final controller = source.controller;
       _controller = controller;
       final lifecycle = WidgetsBinding.instance.lifecycleState;
       _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
@@ -113,6 +81,22 @@ class ThemeVideoAssetLoader with WidgetsBindingObserver {
       await dispose();
       Error.throwWithStackTrace(failure, stack);
     }
+  }
+
+  /// Releases a source that finishes opening after cancellation or timeout.
+  Future<FvpStreamVideoSource> _openSource() async {
+    final source = await FvpStreamVideoSource.open(
+      (_resolver as ThemeMediaAssetResolver).readStream(reference).timeout(timeout).map((chunk) {
+        _checkCurrent();
+        return chunk;
+      }),
+    );
+    if (_disposed || _creationCancellation.isCancelled) {
+      await source.controller.dispose();
+      await source.disposeSource();
+      _checkCurrent();
+    }
+    return _source = source;
   }
 
   /// Keeps player callbacks/timers in the same locally guarded resource zone.
@@ -310,13 +294,13 @@ class ThemeVideoAssetLoader with WidgetsBindingObserver {
   }
 
   Future<ThemeAssetFailure?> _disposeController() async {
-    final controller = _controller;
+    final controller = _source?.controller;
     if (controller == null) return null;
     controller.removeListener(_handlePlayerValue);
     try {
       // timeout observes the still-running teardown future, including a late
       // error; it does not claim that native resources were already released.
-      await controller.dispose().timeout(timeout);
+      await controller.dispose().then((_) => _source?.disposeSource()).timeout(timeout);
       return null;
     } catch (error, stack) {
       final failure = _failure(
@@ -344,7 +328,6 @@ class ThemeVideoAssetLoader with WidgetsBindingObserver {
             : _stage == ThemeAssetStage.read
             ? ThemeAssetFailureKind.read
             : ThemeAssetFailureKind.media),
-    byteLength: _byteLength,
     cause: cause,
     originalStackTrace: stack,
     requestStackTrace: _requestStack,

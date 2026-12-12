@@ -55,7 +55,7 @@ dependencies:
   printing: ^5.14.3
   audioplayers: ^6.7.0
   video_player: ^2.11.1
-  # Uses the same native video backend for runtime asset data URIs on every OS.
+  # Uses the shared video backend with bounded runtime asset streams.
   fvp:
     path: ../thirdparty/fvp
   path_provider: ^2.1.5

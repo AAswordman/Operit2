@@ -568,7 +568,7 @@ impl ExtensionStore {
                 .readBytes(&path)
                 .map_err(|error| error.to_string())?;
             RuntimeFileSyncStore::new(self.storage.clone(), RUNTIME_SYNC_DIR_PATH)
-                .recordSnapshot(&path, &bytes, false)?;
+                .recordSnapshot(&path, Some(&bytes), false)?;
         }
         self.write(record)?;
         if !previousSource.is_empty() && previousSource != record.sourceName {

@@ -12,7 +12,6 @@ use operit_util::RuntimeStorageLayout::{
 };
 
 const STORAGE_CHUNK_BYTES: usize = 1024 * 1024;
-const STORAGE_STREAM_MAX_BYTES: usize = 256 * 1024 * 1024;
 
 pub struct RuntimeStorageRepository {
     storageHost: Arc<dyn RuntimeStorageHost>,
@@ -81,35 +80,39 @@ impl RuntimeStorageRepository {
         expectedByteLength: i64,
         mut bytes: ReverseStream<Vec<u8>>,
     ) -> Result<(), String> {
-        if expectedByteLength < 0 || expectedByteLength > STORAGE_STREAM_MAX_BYTES as i64 {
+        if expectedByteLength < 0 {
             return Err("Runtime storage stream byte length is outside its bounds".into());
         }
         let ownership = runtimeStorageOwnership(&path)?;
-        let mut content = Vec::new();
+        if ownership == RuntimeStorageOwnership::Space && (
+            crate::PluginStorage::ownsFile(self.storageHost.clone(), &path).map_err(|e| e.to_string())?
+            || crate::WorkspaceFileSyncStore::WorkspaceFileSyncStore::manages(&path)
+        ) {
+            return Err("Managed files require their owning storage writer".into());
+        }
+        let mut writer = self.storageHost.openWriteSession(&path).map_err(|e| e.to_string())?
+            .ok_or("Runtime storage streaming requires a Host write session")?;
+        let mut received = 0;
         while let Some(chunk) = bytes.recv().await {
             if chunk.len() > STORAGE_CHUNK_BYTES
-                || chunk.len() > expectedByteLength as usize - content.len()
+                || chunk.len() as i64 > expectedByteLength - received
             {
                 return Err(
                     "Runtime storage stream exceeds its chunk or declared byte length".into(),
                 );
             }
-            content
-                .try_reserve(chunk.len())
-                .map_err(|error| error.to_string())?;
-            content.extend_from_slice(&chunk);
+            writer.writeChunk(&chunk).map_err(|e| e.to_string())?;
+            received += chunk.len() as i64;
         }
-        if content.len() != expectedByteLength as usize {
+        if received != expectedByteLength {
             return Err("Runtime storage stream byte length does not match its declaration".into());
         }
-        let storageHost = self.storageHost.clone();
+        writer.commit().map_err(|e| e.to_string())?;
         match ownership {
-            RuntimeStorageOwnership::Space => {
-                runtimeFileSyncStore(storageHost).writeBytes(&path, &content)
+            RuntimeStorageOwnership::Space if operit_util::FileUtils::FileUtils::isPortableFilePath(&path) => {
+                runtimeFileSyncStore(self.storageHost.clone()).recordSnapshot(&path, None, false).map(|_| ())
             }
-            RuntimeStorageOwnership::CoreNode | RuntimeStorageOwnership::Ephemeral => storageHost
-                .writeBytes(&path, &content)
-                .map_err(|error| error.message),
+            _ => Ok(()),
         }
     }
 

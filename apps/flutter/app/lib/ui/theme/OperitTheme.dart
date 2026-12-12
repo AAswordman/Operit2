@@ -1515,6 +1515,7 @@ class OperitThemeBackground extends StatelessWidget {
     super.key,
     this.fit = StackFit.expand,
     this.muteVideo = false,
+    this.autoplayVideo = true,
     required this.themePreferenceSnapshot,
     required this.child,
   });
@@ -1523,6 +1524,7 @@ class OperitThemeBackground extends StatelessWidget {
   final Widget child;
   final StackFit fit;
   final bool muteVideo;
+  final bool autoplayVideo;
 
   @override
   Widget build(BuildContext context) {
@@ -1544,6 +1546,7 @@ class OperitThemeBackground extends StatelessWidget {
               opacity: themePreferenceSnapshot.backgroundImageOpacity,
               muted: muteVideo || themePreferenceSnapshot.videoBackgroundMuted,
               loop: themePreferenceSnapshot.videoBackgroundLoop,
+              autoplay: autoplayVideo,
               blurEnabled: themePreferenceSnapshot.useBackgroundBlur,
               blurRadius: themePreferenceSnapshot.backgroundBlurRadius,
             )
@@ -1561,6 +1564,7 @@ class _ThemeBackgroundMedia extends StatelessWidget {
     required this.opacity,
     required this.muted,
     required this.loop,
+    required this.autoplay,
     required this.blurEnabled,
     required this.blurRadius,
   });
@@ -1570,6 +1574,7 @@ class _ThemeBackgroundMedia extends StatelessWidget {
   final double opacity;
   final bool muted;
   final bool loop;
+  final bool autoplay;
   final bool blurEnabled;
   final double blurRadius;
 
@@ -1580,6 +1585,7 @@ class _ThemeBackgroundMedia extends StatelessWidget {
             mediaPath: mediaPath,
             muted: muted,
             loop: loop,
+            autoplay: autoplay,
             resolver: ThemeAssetScope.of(context),
             diagnostics: ThemeAssetScope.diagnosticsOf(context),
           )
@@ -1598,6 +1604,7 @@ class _VideoThemeBackground extends StatefulWidget {
     required this.mediaPath,
     required this.muted,
     required this.loop,
+    required this.autoplay,
     required this.resolver,
     required this.diagnostics,
   });
@@ -1605,6 +1612,7 @@ class _VideoThemeBackground extends StatefulWidget {
   final String mediaPath;
   final bool muted;
   final bool loop;
+  final bool autoplay;
   final ThemeAssetResolver resolver;
   final ThemeAssetDiagnostics? diagnostics;
 
@@ -1642,7 +1650,7 @@ class _VideoThemeBackgroundState extends State<_VideoThemeBackground> {
   void didUpdateWidget(covariant _VideoThemeBackground oldWidget) {
     super.didUpdateWidget(oldWidget);
     _synchronizeRequest();
-    if (oldWidget.loop != widget.loop || oldWidget.muted != widget.muted) {
+    if (oldWidget.loop != widget.loop || oldWidget.muted != widget.muted || oldWidget.autoplay != widget.autoplay) {
       // Settings errors are observed, including when an older successful video
       // remains visible while its replacement is being prepared.
       _settingsUpdate = _settingsUpdate.then((_) => _updatePlaybackSettings());
@@ -1704,12 +1712,13 @@ class _VideoThemeBackgroundState extends State<_VideoThemeBackground> {
       while (true) {
         final muted = widget.muted;
         final loop = widget.loop;
-        await loader.configure(muted: muted, loop: loop, autoplay: true);
+        final autoplay = widget.autoplay;
+        await loader.configure(muted: muted, loop: loop, autoplay: autoplay);
         if (!_current(loader)) {
           await loader.dispose();
           return;
         }
-        if (muted == widget.muted && loop == widget.loop) break;
+        if (muted == widget.muted && loop == widget.loop && autoplay == widget.autoplay) break;
       }
       // No await between this check and publication: a failed candidate must
       // never dispose the previous successful video.
@@ -1742,7 +1751,7 @@ class _VideoThemeBackgroundState extends State<_VideoThemeBackground> {
     final loader = _activeLoader;
     if (!mounted || loader == null) return;
     try {
-      await loader.configure(muted: widget.muted, loop: widget.loop);
+      await loader.configure(muted: widget.muted, loop: widget.loop, autoplay: widget.autoplay);
     } on ThemeAssetFailure catch (failure) {
       _handlePlaybackFailure(loader, failure);
     } on FvpCreateCancelledException {

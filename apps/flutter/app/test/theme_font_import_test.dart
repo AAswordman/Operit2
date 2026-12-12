@@ -13,6 +13,17 @@ import 'package:operit2/ui/theme/OperitThemeAssets.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('video import and playback request bounded file ranges without whole-file reads', () async {
+    final bridge = _FontStorageBridge();
+    final file = _RangeVideo();
+    final store = ThemeAssetStore(runtimeStorage: GeneratedCoreProxyClients(bridge).repositoryRuntimeStorageRepository);
+    final path = await store.importVideoFile(file);
+    expect(bridge.files[path], file.content);
+    expect(bridge.maxChunkLength, 1024 * 1024);
+    final chunks = await store.readStream(path).toList();
+    expect(chunks.every((chunk) => chunk.length <= 1024 * 1024), isTrue);
+    expect(chunks.fold<int>(0, (length, chunk) => length + chunk.length), file.content.length);
+  });
   test(
     'selected device face saves and reloads without a local file path',
     () async {
@@ -177,6 +188,22 @@ class _FontStorageBridge extends OperitRuntimeBridge {
   @override
   Future<CoreEvent> watchSnapshot(CoreWatchRequest request) =>
       throw UnimplementedError();
+}
+
+class _RangeVideo extends XFile {
+  _RangeVideo() : super('/selected.mp4');
+  final content = Uint8List(3 * 1024 * 1024 + 7)..fillRange(0, 3 * 1024 * 1024 + 7, 23);
+  @override
+  Future<int> length() async => content.length;
+  @override
+  Future<Uint8List> readAsBytes() => throw StateError('Whole-file reads are forbidden');
+  @override
+  Stream<Uint8List> openRead([int? start, int? end]) async* {
+    expect(start, isNotNull);
+    expect(end, isNotNull);
+    expect(end! - start!, lessThanOrEqualTo(1024 * 1024));
+    yield Uint8List.sublistView(content, start, end);
+  }
 }
 
 class _OversizedFont extends XFile {

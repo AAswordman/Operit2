@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' as ui;
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
@@ -9,6 +10,41 @@ import 'package:operit_ui/operit_ui.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  /// Produces a static image with cheap pixel storage for decoder size assertions.
+  Future<Uint8List> png(int width, int height) async {
+    final recorder = ui.PictureRecorder();
+    Canvas(recorder).drawColor(Colors.blue, BlendMode.src);
+    final picture = recorder.endRecording();
+    final image = await picture.toImage(width, height);
+    try {
+      return (await image.toByteData(format: ui.ImageByteFormat.png))!.buffer.asUint8List();
+    } finally {
+      image.dispose();
+      picture.dispose();
+    }
+  }
+
+  test('thumbnail decoding allocates only the cover resolution', () async {
+    final bytes = await png(1000, 500);
+    final image = await decodeThemeImageBytes('background.png', bytes, targetSize: const Size(100, 100));
+    expect((image.width, image.height), (200, 100));
+    image.dispose();
+    final vector = await decodeThemeImageBytes(
+      'background.svg', Uint8List.fromList(utf8.encode('<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="500"><rect width="1000" height="500" fill="blue"/></svg>')),
+      targetSize: const Size(100, 100),
+    );
+    expect((vector.width, vector.height), (200, 100));
+    vector.dispose();
+  });
+
+  test('crop decoding bounds oversized images before obtaining a pixel frame', () async {
+    final bytes = await png(5000, 2);
+    await expectLater(decodeThemeImageBytes('oversized.png', bytes), throwsFormatException);
+    final image = await decodeThemeImageBytes('crop.png', bytes, allowOversized: true);
+    expect(image.width, themeImageMaxDimension);
+    image.dispose();
+  });
 
   Future<Map<String, dynamic>> fixture() async =>
       jsonDecode(

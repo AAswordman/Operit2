@@ -59,6 +59,7 @@ class _ThemeMoodPreview extends StatelessWidget {
     return OperitThemeBackground(
       themePreferenceSnapshot: snapshot,
       muteVideo: true,
+      autoplayVideo: false,
       child: LayoutBuilder(
         builder: (context, constraints) {
           if (!hasMedia) {

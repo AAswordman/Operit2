@@ -4,9 +4,11 @@ import 'dart:js_interop';
 import 'dart:ui_web' as ui_web;
 import 'package:flutter/widgets.dart';
 import 'package:web/web.dart' as web;
+import 'package:video_player/video_player.dart';
 
 import 'media_info_dummy.dart';
 import 'live_video.dart';
+import 'stream_video_source.dart';
 
 /// Owns a browser decoder and canvas while leaving decoded frames in browser-managed memory.
 class _BrowserLiveVideo extends FvpLiveVideo {
@@ -192,6 +194,30 @@ class _BrowserLiveVideo extends FvpLiveVideo {
 
 /// A dummy class for web
 class MdkVideoPlayerPlatform {
+  /// Writes VFS frames to OPFS and lets the browser decoder retain the file object.
+  static Future<FvpStreamVideoSource> createStreamVideoSource(Stream<Uint8List> bytes) async {
+    final root = await web.window.navigator.storage.getDirectory().toDart;
+    final name = 'fvp-stream-${web.window.crypto.randomUUID()}';
+    final file = await root.getFileHandle(name, web.FileSystemGetFileOptions(create: true)).toDart;
+    try {
+      final writer = await file.createWritable().toDart;
+      try {
+        await for (final chunk in bytes) { await writer.write(chunk.toJS).toDart; }
+        await writer.close().toDart;
+      } catch (_) {
+        await writer.abort().toDart;
+        rethrow;
+      }
+      final url = web.URL.createObjectURL(await file.getFile().toDart);
+      return FvpStreamVideoSource(
+        VideoPlayerController.networkUrl(Uri.parse(url), videoPlayerOptions: VideoPlayerOptions(allowBackgroundPlayback: true)),
+        () async { web.URL.revokeObjectURL(url); await root.removeEntry(name).toDart; },
+      );
+    } catch (_) {
+      await root.removeEntry(name).toDart;
+      rethrow;
+    }
+  }
   /// Presents timestamped video through the browser's native low-latency codec API.
   static FvpLiveVideo createLiveVideo() => _BrowserLiveVideo();
   static void registerVideoPlayerPlatformsWith({dynamic options}) {}

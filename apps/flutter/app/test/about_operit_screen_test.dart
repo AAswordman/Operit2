@@ -28,12 +28,13 @@ void main() {
     expect(find.text('Wiki'), findsOneWidget);
     expect(find.text('luojiaping.github.io/Operit2-wiki'), findsOneWidget);
     expect(find.text('项目源码'), findsOneWidget);
+    expect(find.text('aaswordsman@operit.app'), findsOneWidget);
     expect(find.text('QQ 频道'), findsOneWidget);
     expect(find.text('#腾讯频道：OperitAI2025'), findsOneWidget);
     expect(find.text('X'), findsOneWidget);
-    expect(find.text('@OperitAI'), findsOneWidget);
+    expect(find.byTooltip('@OperitAI'), findsOneWidget);
     expect(find.text('Discord'), findsOneWidget);
-    expect(find.text('discord.gg/sWWErVxpD7'), findsOneWidget);
+    expect(find.byTooltip('discord.gg/sWWErVxpD7'), findsOneWidget);
 
     await tester.tap(find.bySemanticsLabel('AAswordman'));
     await tester.pumpAndSettle();

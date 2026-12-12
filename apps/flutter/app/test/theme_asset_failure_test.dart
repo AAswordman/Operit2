@@ -135,7 +135,7 @@ void main() {
     expect(await assets.readBytes(imported.storagePath), bytes);
     expect(bridge.calls.map((call) => call.methodName), [
       'themeAssetsDirPath',
-      'writeBase64',
+      'writeBytesStream',
       'readBase64',
     ]);
   });
@@ -322,11 +322,6 @@ class _AssetStorageBridge extends OperitRuntimeBridge {
         result = bytes == null ? null : base64Encode(bytes);
       case 'themeAssetsDirPath':
         result = 'runtime/data/user_assets/theme';
-      case 'writeBase64':
-        final error = writeError;
-        if (error != null) return _errorFrame(error);
-        files[args['path'] as String] = base64Decode(args['base64Content'] as String);
-        result = null;
       default:
         throw StateError('Unexpected theme asset call: ${request.methodName}');
     }
@@ -336,8 +331,11 @@ class _AssetStorageBridge extends OperitRuntimeBridge {
   Uint8List _errorFrame(CoreLinkError error) => encodeCoreLink({'Err': {'code': error.code, 'message': error.message, 'details': error.details, 'location': null, 'backtrace': error.backtrace}});
 
   @override
-  Future<CorePushSink> push(CorePushRequest request) =>
-      throw UnimplementedError();
+  Future<CorePushSink> push(CorePushRequest request) async {
+    calls.add(CoreCallRequest(requestId: request.requestId, target: request.target, methodName: request.methodName, args: request.args));
+    if (writeError != null) throw writeError!;
+    return _AssetSink(files, request.args as Map);
+  }
 
   @override
   Future<CoreEvent> watchSnapshot(CoreWatchRequest request) =>
@@ -346,4 +344,18 @@ class _AssetStorageBridge extends OperitRuntimeBridge {
   @override
   Stream<CoreEvent> watchStream(CoreWatchRequest request) =>
       throw UnimplementedError();
+}
+
+class _AssetSink extends CorePushSink {
+  _AssetSink(this.files, this.args);
+  final Map<String, Uint8List> files;
+  final Map args;
+  final bytes = BytesBuilder(copy: false);
+  @override
+  Future<void> add(Object? chunk) async => bytes.add(chunk as Uint8List);
+  @override
+  Future<void> close() async {
+    expect(bytes.length, args['expectedByteLength']);
+    files[args['path'] as String] = bytes.takeBytes();
+  }
 }
