@@ -2079,7 +2079,11 @@ class OnboardingAgreementPage extends StatelessWidget {
     );
 
     final l10n = context.l10n;
-    final paragraphs = OnboardingAgreement.paragraphs[l10n.localeName]!;
+    // 协议正文按 locale 查表；supportedLocales 与本表是两个独立清单，
+    // 任一新增语言而另一未跟上时，强制解包会让引导页直接崩溃，故显式回退英语。
+    final paragraphs =
+        OnboardingAgreement.paragraphs[l10n.localeName] ??
+        OnboardingAgreement.paragraphs['en']!;
 
     return Align(
       alignment: Alignment.topCenter,
