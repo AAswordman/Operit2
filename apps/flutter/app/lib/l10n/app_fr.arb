@@ -4990,5 +4990,13 @@
   "uiAppearanceSettingsPanelChildren7": " · Custom",
   "uiAppearanceSettingsPanelChildren8": " · Default",
   "uiThemeGalleryComponentsBuild7": "副本",
-  "usageMonthShort": "{month, select, 1{janv.} 2{févr.} 3{mars} 4{avr.} 5{mai} 6{juin} 7{juil.} 8{août} 9{sept.} 10{oct.} 11{nov.} 12{déc.} other{}}"
+  "usageMonthShort": "{month, select, 1{janv.} 2{févr.} 3{mars} 4{avr.} 5{mai} 6{juin} 7{juil.} 8{août} 9{sept.} 10{oct.} 11{nov.} 12{déc.} other{}}",
+  "workspaceGitMenu": "Contrôle de version Git",
+  "workspaceGitConfigureTitle": "Configurer le contrôle de version Git",
+  "workspaceGitRemoveTitle": "Supprimer le contrôle de version Git",
+  "workspaceGitRemoveConfirm": "Cela supprimera le répertoire .git de cet espace de travail et tout l'historique local des commits. Cette action est irréversible. Continuer ?",
+  "workspaceGitConfigureConfirm": "Initialiser Git dans cet espace de travail et définir le nom et l'e-mail des commits à partir du compte GitHub connecté. Aucun jeton n'est enregistré.",
+  "workspaceGitRemoved": "Contrôle de version Git supprimé",
+  "workspaceGitConfigured": "Contrôle de version Git configuré",
+  "workspaceGitFailed": "Échec de l'opération Git"
 }

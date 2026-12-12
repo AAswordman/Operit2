@@ -81,6 +81,9 @@ extension _LazyWorkspaceContent on _DrawerContentState {
               SidebarDirectory.workspace(section.workspaceId),
             ),
           ),
+          onToggleGit: section.workspaceId == null
+              ? null
+              : () => unawaited(_toggleWorkspaceGit(section)),
           onDelete: section.workspaceId == null
               ? null
               : () => unawaited(_deleteWorkspace(section)),

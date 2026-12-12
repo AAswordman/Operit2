@@ -4884,5 +4884,13 @@
   "uiAppearanceSettingsPanelChildren7": " · 自定义",
   "uiAppearanceSettingsPanelChildren8": " · 默认",
   "uiThemeGalleryComponentsBuild7": "副本",
-  "usageMonthShort": "{month, select, 1{1月} 2{2月} 3{3月} 4{4月} 5{5月} 6{6月} 7{7月} 8{8月} 9{9月} 10{10月} 11{11月} 12{12月} other{}}"
+  "usageMonthShort": "{month, select, 1{1月} 2{2月} 3{3月} 4{4月} 5{5月} 6{6月} 7{7月} 8{8月} 9{9月} 10{10月} 11{11月} 12{12月} other{}}",
+  "workspaceGitMenu": "Git 版本控制",
+  "workspaceGitConfigureTitle": "配置 Git 版本控制",
+  "workspaceGitRemoveTitle": "移除 Git 版本控制",
+  "workspaceGitRemoveConfirm": "将删除该工作区的 .git 目录，本地提交历史会丢失。此操作不可撤销，确定继续？",
+  "workspaceGitConfigureConfirm": "将在此工作区初始化 Git，并使用已登录的 GitHub 身份设置提交用户名和邮箱。不会保存或写入任何令牌。",
+  "workspaceGitRemoved": "Git 版本控制已移除",
+  "workspaceGitConfigured": "Git 版本控制已配置",
+  "workspaceGitFailed": "Git 操作失败"
 }
