@@ -1,5 +1,6 @@
 import type { ComposeDslContext, ComposeNode } from "../../../../types/v201/compose-dsl";
 import type { BindableChat, Card, Snapshot, StoreValues } from "./model";
+import type { CharacterImportAnalysis, ImportTagMatch, TagImportResolution } from "./serialization";
 import { renderManagedEntityScreen, type ManagedEntityRequest, type NativeEntityInput } from "./ui-entity-native";
 import { initializationRecoveryUi } from "./ui-initialization-recovery";
 import { nativeUi, readUiImport, uiRequest, uiState } from "./ui-controls";
@@ -12,6 +13,7 @@ interface BindingDraft { selection: string; query: string; unbound: boolean; cha
 type ManagementPanel = { type: "store"; store: StoreValues; create: boolean }
   | { type: "delete-store"; id: string; name: string }
   | { type: "import"; entity: "card" | "group"; format: "operit" | "tavern" }
+  | { type: "import-review"; analysis: CharacterImportAnalysis; resolutions: TagImportResolution[]; avatarBase64?: string }
   | { type: "binding"; draft: BindingDraft };
 interface ManagementState { snapshot: Snapshot | null; busy: boolean; error: string; notice: string; panel: ManagementPanel | null; memory: MemoryTarget | null; navigation: number; defaultAvatar: string | null }
 
@@ -99,6 +101,27 @@ export function renderManagement(ctx: ComposeDslContext, view: "characters" | "m
       else update({ error: text("someConversationsWereNotBoundTheFailedSelectionsAreKeptSoYouCanR") });
     });
   }
+  /** Proposes a default decision for every tag match; exact id matches stay fixed. */
+  function defaultResolutions(analysis: CharacterImportAnalysis): TagImportResolution[] {
+    return analysis.matches.map(match => {
+      if (match.kind === "none") return { key: match.key, action: "drop" };
+      return { key: match.key, action: "reuse", matchedId: match.matched!.id };
+    });
+  }
+  /** Replaces one tag decision while keeping the remaining choices intact. */
+  function setResolution(key: string, resolution: TagImportResolution): void {
+    const panel = live.current.panel;
+    if (panel?.type !== "import-review" || live.current.busy) return;
+    const resolutions = panel.resolutions.map(item => item.key === key ? resolution : item);
+    update({ panel: { ...panel, resolutions } });
+  }
+  /** Matches a decision's currently selected action id for a given tag row. */
+  function resolutionAction(match: ImportTagMatch, panel: Extract<ManagementPanel, { type: "import-review" }>): string {
+    const found = panel.resolutions.find(item => item.key === match.key);
+    if (found !== undefined) return found.action;
+    if (match.kind === "none") return "drop";
+    return "reuse";
+  }
   /** Renders draft controls without mounting an HTML page behind them. */
   function panelBody(panel: ManagementPanel): ComposeNode[] {
     switch (panel.type) {
@@ -106,7 +129,38 @@ export function renderManagement(ctx: ComposeDslContext, view: "characters" | "m
       case "delete-store": return [ui.text(format("deleteSharedMemoryLibraryThisAffectsTheLinkedCharacters", panel.name)), ui.primary("store-delete-confirm", text("delete2"), () => act(async () => update({ snapshot: await uiRequest({ action: "deleteStore", id: panel.id }), panel: null })))];
       case "import": return [...(panel.entity === "card" ? [ui.choose("import-format", text("characterFormat"), panel.format, [{ id: "operit", label: "Operit JSON" }, { id: "tavern", label: "Tavern JSON" }], format => update({ panel: { ...panel, format: format as "operit" | "tavern" } }))] : []),
         ui.text(panel.entity === "card" ? (text("chooseACharacterCardJsonFileOperitAndTavernFormatsAreSupported")) : (text("chooseAnOperitJsonFileExportedFromAGroup"))),
-        ui.primary("import-submit", text("chooseJsonFileAndImport"), () => act(async () => { const current = live.current.panel; if (current?.type !== "import") return; const imported = await readUiImport(ctx, current.entity === "card" ? current.format : undefined); if (imported === null) return; update({ snapshot: await uiRequest(current.entity === "card" ? { action: "importCharacter", ...imported } : { action: "importGroup", content: imported.content }), panel: null, notice: text("importComplete") }); }))];
+        ui.primary("import-submit", text("chooseJsonFileAndImport"), () => act(async () => { const current = live.current.panel; if (current?.type !== "import") return; const imported = await readUiImport(ctx, current.entity === "card" ? current.format : undefined); if (imported === null) return; if (current.entity === "group") { update({ snapshot: await uiRequest({ action: "importGroup", content: imported.content }), panel: null, notice: text("importComplete") }); return; } const analysis = await uiRequest({ action: "analyzeCharacterImport", format: imported.format, content: imported.content }); update({ panel: { type: "import-review", analysis, resolutions: defaultResolutions(analysis), avatarBase64: imported.avatarBase64 }, error: "" }); }))];
+      case "import-review": {
+        const analysis = panel.analysis;
+        const rows: ComposeNode[] = [ui.text(text("importReviewTitle"), true, "import-review-title"), ui.text(text("importReviewHint"))];
+        if (analysis.matches.length === 0) rows.push(ui.text(text("importNoTags")));
+        for (const match of analysis.matches) {
+          const label = match.values.name.trim() === "" ? match.sourceId : match.values.name.trim();
+          const kindKey = match.kind === "id" ? "importMatchById" : match.kind === "name-and-content" ? "importMatchByNameAndContent" : match.kind === "name-only" ? "importMatchByNameOnly" : match.kind === "content-only" ? "importMatchByContentOnly" : "importMatchByNone";
+          const rowsForMatch: ComposeNode[] = [ui.text(format("importTagRow", label, text(kindKey)), true, "import-tag:" + match.key)];
+          if (!match.hasValues) rowsForMatch.push(ui.text(text("importMatchNoValue")));
+          const action = resolutionAction(match, panel);
+          if (match.kind === "id") {
+            // Fixed: an exact id match is reused without asking.
+          } else if (match.kind === "name-and-content" || match.kind === "name-only" || match.kind === "content-only") {
+            rowsForMatch.push(ui.choices("import-choice:" + match.key, "", action, [
+              { id: "reuse", label: match.kind === "name-and-content" ? text("importUpdateId") : text("importReuseTag") },
+              ...(match.kind === "name-and-content" ? [{ id: "create", label: text("importCreateTag") }] : []),
+              { id: "drop", label: text("importDropTag") },
+            ], id => setResolution(match.key, id === "reuse" ? { key: match.key, action: "reuse", matchedId: match.matched!.id } : id === "create" ? { key: match.key, action: "create" } : { key: match.key, action: "drop" })));
+          } else {
+            rowsForMatch.push(...(match.hasValues ? [ui.choices("import-choice:" + match.key, "", action, [
+              { id: "create", label: text("importCreateTag") }, { id: "drop", label: text("importDropTag") },
+            ], id => setResolution(match.key, id === "create" ? { key: match.key, action: "create" } : { key: match.key, action: "drop" }))] : [ui.text(text("importMatchNoValue"))]));
+          }
+          rows.push(...rowsForMatch);
+        }
+        // The shared dialog footer supplies Cancel (= cancel this import) and the
+        // commit button is returned last so the overlay uses it as Submit.
+        const commit = ui.primary("import-commit", text("importConfirm"), () => act(async () => { const current = live.current.panel; if (current?.type !== "import-review") return; const snapshot = await uiRequest({ action: "commitCharacterImport", analysis: current.analysis, resolutions: current.resolutions, ...(current.avatarBase64 !== undefined ? { avatarBase64: current.avatarBase64 } : {}) }); update({ snapshot, panel: null, notice: text("importComplete") }); }));
+        rows.push(commit);
+        return rows;
+      }
       case "binding": {
         const draft = panel.draft, snapshot = state.snapshot!;
         const query = draft.query.trim().toLocaleLowerCase();
@@ -171,18 +225,18 @@ export function renderManagement(ctx: ComposeDslContext, view: "characters" | "m
   if (state.panel !== null) {
     const panel = state.panel, fields = panelBody(panel), submit = fields.pop()!;
     const close = (): void => { if (!live.current.busy) update({ panel: null, error: "" }); };
-    const title = panel.type === "binding" ? (text("bindConversationsInBulk")) : panel.type === "import" ? panel.entity === "card" ? (text("importCharacterCard")) : (text("importGroup")) : panel.type === "delete-store" ? (text("deleteSharedMemoryLibrary")) : panel.create ? (text("createSharedMemoryLibrary")) : (text("editSharedMemoryLibrary"));
+    const title = panel.type === "binding" ? (text("bindConversationsInBulk")) : panel.type === "import" ? panel.entity === "card" ? (text("importCharacterCard")) : (text("importGroup")) : panel.type === "import-review" ? (text("importReviewTitle")) : panel.type === "delete-store" ? (text("deleteSharedMemoryLibrary")) : panel.create ? (text("createSharedMemoryLibrary")) : (text("editSharedMemoryLibrary"));
     const messages = state.error === "" ? [] : [ctx.UI.Text({ text: state.error, color: ctx.MaterialTheme.colorScheme.error })];
     const body = panel.type === "binding" ? ctx.UI.Column({ fillMaxSize: true }, [
       ctx.UI.Column({ fillMaxWidth: true, paddingHorizontal: 18, spacing: 6 }, fields.filter(node => !String(node.props?.key ?? "").startsWith("binding-chat:") && node.props?.key !== "binding-status")),
       ui.list("binding-chat-list", [...messages, ...fields.filter(node => String(node.props?.key ?? "").startsWith("binding-chat:"))]),
     ]) : ui.list("management-form", [...messages, ...fields]);
-    const cancel = ui.button("management-back", text("cancel"), close);
+    const cancel = ui.button("management-back", panel.type === "import-review" ? text("importCancelAll") : text("cancel"), close);
     const status = fields.find(node => node.props?.key === "binding-status");
     const footer = panel.type !== "binding" ? [cancel, submit] : [ui.size.width <= 600
       ? ctx.UI.Column({ fillMaxWidth: true, spacing: 8 }, [status!, ctx.UI.Row({ fillMaxWidth: true, horizontalArrangement: "end", verticalAlignment: "center", spacing: 8 }, [cancel, submit])])
       : ctx.UI.Row({ fillMaxWidth: true, verticalAlignment: "center", spacing: 8 }, [ctx.UI.Box({ weight: 1 }, status!), cancel, submit])];
-    overlays.push(ui.dialog("management-dialog", title, body, footer, close, panel.type === "binding" || panel.type === "import" ? "large" : "compact"));
+    overlays.push(ui.dialog("management-dialog", title, body, footer, close, panel.type === "binding" || panel.type === "import" || panel.type === "import-review" ? "large" : "compact"));
   }
   if (state.memory !== null) {
     const workspace = renderMemoryWorkspace(ctx, state.memory, () => update({ memory: null }), "management-memory:" + state.navigation);
