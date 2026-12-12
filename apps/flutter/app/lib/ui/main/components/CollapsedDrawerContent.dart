@@ -287,7 +287,7 @@ class SidebarInfoCard extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.titleLarge?.copyWith(
                       color: appearance.titleColor,
-                      fontWeight: OperitFontWeight.medium,
+                      fontWeight: OperitFontWeight.bold,
                       letterSpacing: 0,
                     ),
                   ),
