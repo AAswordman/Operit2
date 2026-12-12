@@ -1253,7 +1253,7 @@ void main() {
   });
 
   testWidgets(
-    'ordinary and duplicate results cannot release an in-flight activation',
+    'duplicate results are ignored without a visible state error while an activation is in flight',
     (tester) async {
       final bridge = _registry();
       final started = <String>[];
@@ -1279,10 +1279,9 @@ void main() {
       callback({'type': 'toolpkg.chat.activate', 'chatId': 'chat-a'});
       await tester.pumpAndSettle();
       expect(started, ['chat-a']);
-      expect(
-        find.textContaining('activation is already running'),
-        findsOneWidget,
-      );
+      // Duplicate activation results are dropped silently: no internal state
+      // error should ever be shown to the user after a quick double tap.
+      expect(find.textContaining('activation is already running'), findsNothing);
       release.complete();
       await tester.pumpAndSettle();
     },
