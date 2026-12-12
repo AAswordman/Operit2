@@ -802,21 +802,6 @@
   "settingsModelProviderSearch": "搜索供应商",
   "settingsModelProviderSearchEmpty": "没有匹配的供应商",
   "settingsModelProviderAlreadyAdded": "已添加",
-  "settingsModelProviderAlreadyAddedTitle": "{provider} 已添加",
-  "@settingsModelProviderAlreadyAddedTitle": {
-    "placeholders": {
-      "provider": {}
-    }
-  },
-  "settingsModelProviderAddAnotherAccount": "添加另一个账号",
-  "settingsModelProviderAddAnotherAccountHint": "使用相同 API 地址可将新 Key 加入「{provider}」的密钥池。修改地址会创建独立的供应商配置。",
-  "@settingsModelProviderAddAnotherAccountHint": {
-    "placeholders": {
-      "provider": {}
-    }
-  },
-  "settingsModelProviderOpenExisting": "打开已有配置",
-  "settingsModelProviderAddAccountKey": "另一个账号的 API Key",
   "settingsModelProviderUnavailable": "供应商类型 {provider} 不可用，因为对应的 ToolPkg 未启用。",
   "@settingsModelProviderUnavailable": {
     "placeholders": {

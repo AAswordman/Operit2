@@ -830,21 +830,6 @@
   "settingsModelProviderSearch": "Поиск провайдеров",
   "settingsModelProviderSearchEmpty": "Подходящих провайдеров нет",
   "settingsModelProviderAlreadyAdded": "Уже добавлен",
-  "settingsModelProviderAlreadyAddedTitle": "Провайдер {provider} уже добавлен",
-  "@settingsModelProviderAlreadyAddedTitle": {
-    "placeholders": {
-      "provider": {}
-    }
-  },
-  "settingsModelProviderAddAnotherAccount": "Добавить ещё один аккаунт",
-  "settingsModelProviderAddAnotherAccountHint": "Используйте ту же конечную точку API, чтобы добавить ключ в пул ключей {provider}, или измените конечную точку, чтобы создать отдельный профиль.",
-  "@settingsModelProviderAddAnotherAccountHint": {
-    "placeholders": {
-      "provider": {}
-    }
-  },
-  "settingsModelProviderOpenExisting": "Открыть настройки провайдера",
-  "settingsModelProviderAddAccountKey": "Ключ API другого аккаунта",
   "settingsModelProviderUnavailable": "Провайдер {provider} недоступен: его ToolPkg не включён.",
   "@settingsModelProviderUnavailable": {
     "placeholders": {

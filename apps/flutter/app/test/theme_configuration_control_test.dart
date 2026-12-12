@@ -466,10 +466,10 @@ void main() {
       expect(find.byType(RawImage), findsOneWidget);
       expect(
         bridge.calls
-            .where((call) => call.methodName == 'readBase64')
+            .where((call) => call.methodName == 'readBase64Chunk' && (call.args as Map)['offset'] == 0)
             .single
             .args,
-        {'path': 'theme-media/current.png'},
+        {'path': 'theme-media/current.png', 'offset': 0, 'length': 1024 * 1024},
       );
       expect(bridge.active, 'migrated');
       expect(bridge.configs.single.snapshot, current.toJson());
@@ -498,7 +498,7 @@ void main() {
       expect(
         bridge.calls.where(
           (call) => !{
-            'readBase64',
+            'readBase64Chunk',
             'list',
             'getPreferences',
             'getToolPkgContainerRuntimes',
@@ -1039,7 +1039,7 @@ void main() {
   );
 
   testWidgets(
-    'horizontal thumbnail loads the saved background without writing preferences',
+    'image library reads visible rows and opens later images only on scroll',
     (tester) async {
       final bridge = _ThemeBridge();
       bridge.assets['theme-media/forest.png'] = (await tester.runAsync(
@@ -1058,6 +1058,14 @@ void main() {
           'backgroundImageOpacity': 1.0,
         },
       );
+      for (var i = 0; i < 40; i++) {
+        final path = 'theme-media/saved-$i.png';
+        bridge.assets[path] = bridge.assets['theme-media/forest.png']!;
+        bridge.configs.add(core.CoreDataPreferencesThemeConfigManagerThemeConfig(
+          id: 'saved-$i', name: 'Saved $i', createdAt: 1, updatedAt: 1,
+          snapshot: {...bridge.configs.first.snapshot, 'backgroundImageUri': path},
+        ));
+      }
       await _mount(tester, bridge, size: const Size(390, 844));
       await tester.runAsync(() async {
         await Future<void>.delayed(const Duration(milliseconds: 100));
@@ -1065,10 +1073,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         bridge.calls
-            .where((call) => call.methodName == 'readBase64')
-            .single
+            .where((call) => call.methodName == 'readBase64Chunk' && (call.args as Map)['offset'] == 0)
+            .first
             .args,
-        {'path': 'theme-media/forest.png'},
+        {'path': 'theme-media/forest.png', 'offset': 0, 'length': 1024 * 1024},
       );
       expect(
         bridge.calls.where((call) => call.methodName == 'patchAppearance'),
@@ -1079,7 +1087,14 @@ void main() {
       );
       final edit = tester.getRect(find.byKey(const ValueKey('theme-edit:day')));
       expect(preview.overlaps(edit), isFalse);
-      expect(find.byType(RawImage), findsOneWidget);
+      expect(find.byType(RawImage), findsWidgets);
+      final reads = bridge.calls.where((call) => call.methodName == 'readBase64Chunk' && (call.args as Map)['offset'] == 0);
+      expect(reads.length, lessThan(10));
+      expect(reads.any((call) => (call.args as Map)['path'] == 'theme-media/saved-39.png'), isFalse);
+      await tester.scrollUntilVisible(find.byKey(ValueKey('theme-card:${bridge.configs.last.id}')), 500);
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+      await tester.pumpAndSettle();
+      expect(reads.any((call) => (call.args as Map)['path'] == 'theme-media/saved-39.png'), isTrue);
       expect(tester.takeException(), isNull);
     },
   );
@@ -1568,8 +1583,12 @@ class _ThemeBridge extends OperitRuntimeBridge {
         );
         result = configs[index].toJson();
         _publish();
-      case 'readBase64':
-        result = base64Encode(assets[args['path']]!);
+      case 'readBase64Chunk':
+        final bytes = assets[args['path']]!;
+        final offset = args['offset'] as int;
+        result = base64Encode(Uint8List.sublistView(
+          bytes, offset, (offset + (args['length'] as int)).clamp(0, bytes.length),
+        ));
       case 'apply':
         if (failure case final Object error) throw error;
         active = args['id'] as String;

@@ -176,167 +176,183 @@ class _ThemeConfigurationControlState extends State<ThemeConfigurationControl> {
           slivers: [
             SliverPadding(
               padding: const EdgeInsets.fromLTRB(20, 20, 20, 28),
-              sliver: SliverList(
-                delegate: SliverChildListDelegate([
-                  if (activeConfig != null && activeSnapshot != null) ...[
-                    ThemeActiveHeroStage(
-                      key: ValueKey('theme-card:${activeConfig.id}'),
-                      config: activeConfig,
-                      snapshot: activeSnapshot,
-                      assets: _assets,
-                      busy: _busy,
-                      onModeChanged: (mode) {
-                        if (!_busy && mode != activeSnapshot.themeMode) {
-                          _run(() async {
-                            await _manager.patchAppearance(
-                              initialSnapshot: activeSnapshot.toJson(),
-                              values: {'theme_mode': mode.name},
-                              removeKeys: const [],
-                            );
-                            await widget.onAppearanceChanged?.call();
-                          });
-                        }
-                      },
-                      onEdit: () => _edit(activeConfig, active: true),
-                      onPreview: () => _preview(activeConfig, isActive: true),
-                      onRename: () => _rename(activeConfig),
-                      onDuplicate: () =>
-                          _create(initialSource: 'config:${activeConfig.id}'),
-                    ),
-                    const SizedBox(height: 24),
-                  ],
-                  if (_busy) ...[
-                    const LinearProgressIndicator(),
-                    const SizedBox(height: 16),
-                  ],
-                  if (_error != null) ...[
-                    Text(_error!, style: TextStyle(color: scheme.error)),
-                    const SizedBox(height: 16),
-                  ],
-                  _buildGallerySection(
-                    context: context,
-                    l10n: l10n,
+              sliver: SliverLayoutBuilder(
+                builder: (context, constraints) {
+                  final width = constraints.crossAxisExtent;
+                  final columns = width >= 780
+                      ? 3
+                      : width >= 440
+                      ? 2
+                      : 1;
+                  const spacing = 12.0;
+                  final cardWidth = (width - spacing * (columns - 1)) / columns;
+                  final createMinHeight = columns == 1
+                      ? 112.0
+                      : (cardWidth * 10 / 16) + 58;
 
-                    totalCount: state.configs.length,
-                    otherConfigs: otherConfigs,
-                  ),
-                  const SizedBox(height: 26),
-                  ThemePluginShelfSection(
-                    templates: _templates,
-                    thumbnails: _templateThumbnails,
-                    busy: _busy,
-                    onImportToolPkg: _importToolPkg,
-                    onOpenMarket: _openMarket,
-                    onOpenStudio: () => unawaited(openWebThemeStudio(context)),
-                    onApplyTemplate: _applyTemplate,
-                    onPreviewTemplate: _previewTemplate,
-                  ),
-                ]),
+                  final rowCount = (otherConfigs.length + columns) ~/ columns;
+                  return SliverList(
+                    delegate: SliverChildBuilderDelegate((context, index) {
+                      if (index == 0) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            if (activeConfig != null &&
+                                activeSnapshot != null) ...[
+                              ThemeActiveHeroStage(
+                                key: ValueKey('theme-card:${activeConfig.id}'),
+                                config: activeConfig,
+                                snapshot: activeSnapshot,
+                                assets: _assets,
+                                busy: _busy,
+                                onModeChanged: (mode) {
+                                  if (!_busy &&
+                                      mode != activeSnapshot.themeMode) {
+                                    _run(() async {
+                                      await _manager.patchAppearance(
+                                        initialSnapshot: activeSnapshot
+                                            .toJson(),
+                                        values: {'theme_mode': mode.name},
+                                        removeKeys: const [],
+                                      );
+                                      await widget.onAppearanceChanged?.call();
+                                    });
+                                  }
+                                },
+                                onEdit: () => _edit(activeConfig, active: true),
+                                onPreview: () =>
+                                    _preview(activeConfig, isActive: true),
+                                onRename: () => _rename(activeConfig),
+                                onDuplicate: () => _create(
+                                  initialSource: 'config:${activeConfig.id}',
+                                ),
+                              ),
+                              const SizedBox(height: 24),
+                            ],
+                            if (_busy) ...[
+                              const LinearProgressIndicator(),
+                              const SizedBox(height: 16),
+                            ],
+                            if (_error != null) ...[
+                              Text(
+                                _error!,
+                                style: TextStyle(color: scheme.error),
+                              ),
+                              const SizedBox(height: 16),
+                            ],
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    l10n.settingsAppearanceThemeLibrary,
+                                    style: theme.textTheme.titleSmall?.copyWith(
+                                      color: scheme.onSurfaceVariant,
+                                      fontWeight: OperitFontWeight.bold,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: scheme.surfaceContainerHighest
+                                        .withValues(alpha: 0.65),
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Text(
+                                    '${state.configs.length}',
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      color: scheme.onSurfaceVariant,
+                                      fontWeight: OperitFontWeight.medium,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 12),
+                          ],
+                        );
+                      }
+                      if (index == rowCount + 1) {
+                        return Padding(
+                          padding: const EdgeInsets.only(top: 26),
+                          child: ThemePluginShelfSection(
+                            templates: _templates,
+                            thumbnails: _templateThumbnails,
+                            busy: _busy,
+                            onImportToolPkg: _importToolPkg,
+                            onOpenMarket: _openMarket,
+                            onOpenStudio: () =>
+                                unawaited(openWebThemeStudio(context)),
+                            onApplyTemplate: _applyTemplate,
+                            onPreviewTemplate: _previewTemplate,
+                          ),
+                        );
+                      }
+                      final row = index - 1;
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: spacing),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          spacing: spacing,
+                          children: List.generate(columns, (column) {
+                            final index = row * columns + column;
+                            if (index > otherConfigs.length) {
+                              return const Spacer();
+                            }
+                            final config = index < otherConfigs.length
+                                ? otherConfigs[index]
+                                : null;
+                            return Expanded(
+                              child: config == null
+                                  ? ConstrainedBox(
+                                      constraints: BoxConstraints(
+                                        minHeight: createMinHeight,
+                                      ),
+                                      child: ThemeCreateCanvasCard(
+                                        key: const ValueKey(
+                                          'theme-config-create',
+                                        ),
+                                        title: l10n.settingsAppearanceThemeNew,
+                                        subtitle: l10n
+                                            .uiThemeConfigurationControlSubtitle,
+                                        busy: _busy,
+                                        onTap: _create,
+                                      ),
+                                    )
+                                  : ThemeGalleryPosterCard(
+                                      key: ValueKey('theme-card:${config.id}'),
+                                      config: config,
+                                      assets: _assets,
+                                      busy: _busy,
+                                      onApply: () => _run(() async {
+                                        await _manager.apply(id: config.id);
+                                      }),
+                                      onEdit: () =>
+                                          _edit(config, active: false),
+                                      onPreview: () =>
+                                          _preview(config, isActive: false),
+                                      onRename: () => _rename(config),
+                                      onDuplicate: () => _create(
+                                        initialSource: 'config:${config.id}',
+                                      ),
+                                      onDelete: () => _delete(config),
+                                    ),
+                            );
+                          }),
+                        ),
+                      );
+                    }, childCount: rowCount + 2),
+                  );
+                },
               ),
             ),
           ],
         );
       },
-    );
-  }
-
-  Widget _buildGallerySection({
-    required BuildContext context,
-    required AppLocalizations l10n,
-
-    required int totalCount,
-    required List<core.CoreDataPreferencesThemeConfigManagerThemeConfig>
-    otherConfigs,
-  }) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                l10n.settingsAppearanceThemeLibrary,
-                style: theme.textTheme.titleSmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                  fontWeight: OperitFontWeight.bold,
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-              decoration: BoxDecoration(
-                color: scheme.surfaceContainerHighest.withValues(alpha: 0.65),
-                borderRadius: BorderRadius.circular(999),
-              ),
-              child: Text(
-                '$totalCount',
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                  fontWeight: OperitFontWeight.medium,
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        LayoutBuilder(
-          builder: (context, constraints) {
-            final width = constraints.maxWidth;
-            final columns = width >= 780
-                ? 3
-                : width >= 440
-                ? 2
-                : 1;
-            const spacing = 12.0;
-            final cardWidth = (width - spacing * (columns - 1)) / columns;
-            final createMinHeight = columns == 1
-                ? 112.0
-                : (cardWidth * 10 / 16) + 58;
-            return Wrap(
-              spacing: spacing,
-              runSpacing: spacing,
-              children: [
-                for (final config in otherConfigs)
-                  SizedBox(
-                    width: cardWidth,
-                    child: ThemeGalleryPosterCard(
-                      key: ValueKey('theme-card:${config.id}'),
-                      config: config,
-                      assets: _assets,
-                      busy: _busy,
-                      onApply: () => _run(() async {
-                        await _manager.apply(id: config.id);
-                      }),
-                      onEdit: () => _edit(config, active: false),
-                      onPreview: () => _preview(config, isActive: false),
-                      onRename: () => _rename(config),
-                      onDuplicate: () =>
-                          _create(initialSource: 'config:${config.id}'),
-                      onDelete: () => _delete(config),
-                    ),
-                  ),
-                SizedBox(
-                  width: cardWidth,
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(minHeight: createMinHeight),
-                    child: ThemeCreateCanvasCard(
-                      key: const ValueKey('theme-config-create'),
-                      title: l10n.settingsAppearanceThemeNew,
-                      subtitle:
-                          context.l10n.uiThemeConfigurationControlSubtitle,
-                      busy: _busy,
-                      onTap: _create,
-                    ),
-                  ),
-                ),
-              ],
-            );
-          },
-        ),
-      ],
     );
   }
 

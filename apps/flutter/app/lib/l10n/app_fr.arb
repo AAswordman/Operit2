@@ -823,21 +823,6 @@
   "settingsModelProviderSearch": "Rechercher un fournisseur",
   "settingsModelProviderSearchEmpty": "Aucun fournisseur correspondant",
   "settingsModelProviderAlreadyAdded": "Déjà ajouté",
-  "settingsModelProviderAlreadyAddedTitle": "{provider} est déjà ajouté",
-  "@settingsModelProviderAlreadyAddedTitle": {
-    "placeholders": {
-      "provider": {}
-    }
-  },
-  "settingsModelProviderAddAnotherAccount": "Ajouter un autre compte",
-  "settingsModelProviderAddAnotherAccountHint": "Gardez la même adresse API pour ajouter la clé au groupe de {provider}, ou modifiez l’adresse pour créer un profil distinct.",
-  "@settingsModelProviderAddAnotherAccountHint": {
-    "placeholders": {
-      "provider": {}
-    }
-  },
-  "settingsModelProviderOpenExisting": "Ouvrir le fournisseur existant",
-  "settingsModelProviderAddAccountKey": "Clé API d’un autre compte",
   "settingsModelProviderUnavailable": "Le type de fournisseur {provider} est indisponible, car son ToolPkg n’est pas actif.",
   "@settingsModelProviderUnavailable": {
     "placeholders": {

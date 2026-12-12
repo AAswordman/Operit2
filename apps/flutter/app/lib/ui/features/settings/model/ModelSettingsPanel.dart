@@ -154,27 +154,9 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel>
         configuredProviderTypeIds: providers
             .map((provider) => provider.providerTypeId)
             .toSet(),
-        configuredProfiles: <String, core_proxy.ProviderProfile>{
-          for (final provider in providers)
-            _providerCatalogKey(provider.providerTypeId): provider,
-        },
         clients: widget.clients,
       );
       if (!mounted || result is! _ProviderEditSaveResult) {
-        if (result is _ProviderEditOpenResult) {
-          await _editProvider(
-            providers.firstWhere(
-              (provider) => provider.id == result.providerId,
-            ),
-            providers,
-          );
-        } else if (result is _ProviderEditAddAccountResult) {
-          await widget.clients.preferencesModelConfigManager.addProviderAccount(
-            providerId: result.providerId,
-            apiKey: result.apiKey,
-          );
-          _reload();
-        }
         return;
       }
       final provider = await widget.clients.application.createProviderProfile(
@@ -798,31 +780,12 @@ class _ProviderEditDeleteResult extends _ProviderEditResult {
   const _ProviderEditDeleteResult();
 }
 
-/// Opens the profile that already serves the selected provider type.
-class _ProviderEditOpenResult extends _ProviderEditResult {
-  const _ProviderEditOpenResult(this.providerId);
-
-  final String providerId;
-}
-
-/// Joins a new key to an existing profile's key pool.
-class _ProviderEditAddAccountResult extends _ProviderEditResult {
-  const _ProviderEditAddAccountResult({
-    required this.providerId,
-    required this.apiKey,
-  });
-
-  final String providerId;
-  final String apiKey;
-}
-
 class _ProviderEditorDialog extends StatefulWidget {
   const _ProviderEditorDialog({
     required this.catalogEntries,
     required this.occupiedProviderNames,
     required this.configuredProviderTypeIds,
     required this.clients,
-    this.configuredProfiles = const <String, core_proxy.ProviderProfile>{},
     this.provider,
   });
 
@@ -830,8 +793,6 @@ class _ProviderEditorDialog extends StatefulWidget {
   final Set<String> occupiedProviderNames;
   final Set<String> configuredProviderTypeIds;
 
-  /// Saved profiles keyed by lowercase provider type id, for types added already.
-  final Map<String, core_proxy.ProviderProfile> configuredProfiles;
   final GeneratedCoreProxyClients clients;
   final core_proxy.ProviderProfile? provider;
 
@@ -841,8 +802,6 @@ class _ProviderEditorDialog extends StatefulWidget {
     required Set<String> occupiedProviderNames,
     required Set<String> configuredProviderTypeIds,
     required GeneratedCoreProxyClients clients,
-    Map<String, core_proxy.ProviderProfile> configuredProfiles =
-        const <String, core_proxy.ProviderProfile>{},
     core_proxy.ProviderProfile? provider,
   }) {
     return showDialog<_ProviderEditResult>(
@@ -851,7 +810,6 @@ class _ProviderEditorDialog extends StatefulWidget {
         catalogEntries: catalogEntries,
         occupiedProviderNames: occupiedProviderNames,
         configuredProviderTypeIds: configuredProviderTypeIds,
-        configuredProfiles: configuredProfiles,
         clients: clients,
         provider: provider,
       ),
@@ -884,9 +842,6 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
   /// Every account of the draft provider, one key each; the first is the primary key.
   late List<core_proxy.ApiKeyInfo> _keyPool;
   bool _keyTesting = false;
-
-  /// The saved profile a new key joins instead of creating another profile.
-  core_proxy.ProviderProfile? _accountTarget;
 
   @override
   void initState() {
@@ -994,55 +949,6 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
   /// The first account's key, which stays in the profile's single-key field.
   String get _primaryKey => _keyPool.firstOrNull?.key.trim() ?? '';
 
-  /// Asks how to use a provider type added already, as the Magpie add sheet does.
-  Future<_ExistingAccountChoice?> _chooseExistingAccount(
-    core_proxy.ProviderCatalogEntry entry,
-    core_proxy.ProviderProfile existing,
-  ) async {
-    final l10n = context.l10n;
-    final name = providerCatalogDisplayName(context, entry);
-    final keyMethod =
-        entry.pluginPackageName == null ||
-        entry.authMethods.any(
-          (method) =>
-              method.id == existing.authMethodId && method.kind == 'api_key',
-        );
-    final poolsKeys =
-        keyMethod &&
-        entry.providerTypeId != 'OPENAI_CODEX' &&
-        entry.providerTypeId != 'LOCAL_MODEL';
-    if (!poolsKeys) {
-      return _ExistingAccountChoice.openExisting;
-    }
-    return showDialog<_ExistingAccountChoice>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(l10n.settingsModelProviderAlreadyAddedTitle(name)),
-        content: Text(l10n.settingsModelProviderAddAnotherAccountHint(name)),
-        actions: <Widget>[
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: Text(l10n.cancel),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(
-              dialogContext,
-            ).pop(_ExistingAccountChoice.openExisting),
-            child: Text(l10n.settingsModelProviderOpenExisting),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(
-              dialogContext,
-            ).pop(_ExistingAccountChoice.addAccount),
-            child: Text(l10n.settingsModelProviderAddAnotherAccount),
-          ),
-        ],
-      ),
-    );
-  }
-
-  bool get _addingAccount => _accountTarget != null;
-
   /// Chooses an unused profile name for the selected provider.
   String _availableProviderName(String baseName) {
     var name = baseName;
@@ -1055,25 +961,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
   }
 
   /// Applies the selected definition while retaining the draft for the current type.
-  Future<void> _onProviderTypeChanged(
-    core_proxy.ProviderCatalogEntry entry,
-  ) async {
-    if (widget.provider == null) {
-      final existing =
-          widget.configuredProfiles[_providerCatalogKey(entry.providerTypeId)];
-      if (existing != null) {
-        final choice = await _chooseExistingAccount(entry, existing);
-        if (!mounted || choice == null) {
-          return;
-        }
-        if (choice == _ExistingAccountChoice.openExisting) {
-          Navigator.of(context).pop(_ProviderEditOpenResult(existing.id));
-          return;
-        }
-        _accountTarget = existing;
-      }
-    }
-    final accountTarget = _accountTarget;
+  void _onProviderTypeChanged(core_proxy.ProviderCatalogEntry entry) {
     final typeChanged = _selectedProviderTypeId != entry.providerTypeId;
     setState(() {
       if (typeChanged) {
@@ -1083,10 +971,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
       }
       _selectedProviderTypeId = entry.providerTypeId;
       _selectingProvider = false;
-      if (accountTarget != null) {
-        _endpointController.text = accountTarget.endpoint;
-        _authMethodId = accountTarget.authMethodId;
-      } else if (widget.provider == null && !_providerNameEdited) {
+      if (widget.provider == null && !_providerNameEdited) {
         _nameController.text = _availableProviderName(
           providerCatalogDisplayName(context, entry),
         );
@@ -1394,21 +1279,9 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
     if (catalog.pluginPackageName != null && _selectedAuthMethod == null) {
       return;
     }
-    final accountTarget = _accountTarget;
-    if (accountTarget != null && _draftEndpoint == accountTarget.endpoint) {
-      Navigator.of(context).pop(
-        _ProviderEditAddAccountResult(
-          providerId: accountTarget.id,
-          apiKey: _apiKeyController.text.trim(),
-        ),
-      );
-      return;
-    }
     Navigator.of(context).pop(
       _ProviderEditSaveResult(
-        name: accountTarget == null
-            ? _nameController.text.trim()
-            : _availableProviderName(accountTarget.name),
+        name: _nameController.text.trim(),
         providerTypeId: catalog.providerTypeId,
         authMethodId: _authMethodId,
         signInAfterSave: authorize ? _interactiveAuthKind : null,
@@ -1417,8 +1290,6 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
             : _draftEndpoint,
         apiKey: !_usesApiKey
             ? ''
-            : _addingAccount
-            ? _apiKeyController.text.trim()
             : _isLocalProvider
             ? _apiKeyController.text
             : _primaryKey,
@@ -1505,7 +1376,6 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                   ? null
                   : () => setState(() {
                       _selectingProvider = true;
-                      _accountTarget = null;
                     }),
               icon: const Icon(Icons.arrow_back_rounded),
             ),
@@ -1513,8 +1383,6 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
             child: Text(
               editing
                   ? l10n.settingsModelEditProvider
-                  : _addingAccount
-                  ? l10n.settingsModelProviderAddAnotherAccount
                   : l10n.settingsModelCreateProvider,
             ),
           ),
@@ -1530,28 +1398,27 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
-                if (!_addingAccount)
-                  _DialogTextField(
-                    controller: _nameController,
-                    label: l10n.settingsModelProfileName,
-                    requiredField: true,
-                    onChanged: (_) => _providerNameEdited = true,
-                    validator: (value) {
-                      final isDuplicate = widget.occupiedProviderNames.contains(
-                        value!.trim(),
-                      );
-                      return isDuplicate
-                          ? l10n.settingsModelDuplicateProviderName
-                          : null;
-                    },
-                  ),
+                _DialogTextField(
+                  controller: _nameController,
+                  label: l10n.settingsModelProfileName,
+                  requiredField: true,
+                  onChanged: (_) => _providerNameEdited = true,
+                  validator: (value) {
+                    final isDuplicate = widget.occupiedProviderNames.contains(
+                      value!.trim(),
+                    );
+                    return isDuplicate
+                        ? l10n.settingsModelDuplicateProviderName
+                        : null;
+                  },
+                ),
                 Padding(
                   padding: const EdgeInsets.only(bottom: 12),
                   child: Semantics(
                     button: true,
                     child: InkWell(
                       borderRadius: BorderRadius.circular(12),
-                      onTap: _keyTesting || _pluginAuthBusy || _addingAccount
+                      onTap: _keyTesting || _pluginAuthBusy
                           ? null
                           : () => setState(() => _selectingProvider = true),
                       child: InputDecorator(
@@ -1623,8 +1490,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                                     : _showEndpointOptionsDialog,
                               )),
                 ),
-                if (!_addingAccount &&
-                    selectedCatalog.pluginPackageName != null &&
+                if (selectedCatalog.pluginPackageName != null &&
                     (selectedCatalog.authMethods.length > 1 ||
                         requiresAuthSelection))
                   Padding(
@@ -1685,20 +1551,13 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                       ],
                     ),
                   )
-                else if (_usesApiKey && (_isLocalProvider || _addingAccount))
+                else if (_usesApiKey && _isLocalProvider)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 12),
                     child: ApiKeyTextField(
                       key: ValueKey<String?>(_selectedProviderTypeId),
                       controller: _apiKeyController,
-                      validator: (_) =>
-                          _addingAccount &&
-                              _apiKeyController.text.trim().isEmpty
-                          ? l10n.required
-                          : null,
-                      labelText: _addingAccount
-                          ? l10n.settingsModelProviderAddAccountKey
-                          : selectedCatalog.pluginPackageName == null
+                      labelText: selectedCatalog.pluginPackageName == null
                           ? l10n.settingsModelApiKey
                           : _authMethodLabel(_selectedAuthMethod!),
                     ),
@@ -1720,54 +1579,54 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                         ? _testPoolEntry
                         : null,
                   ),
-                if (!_addingAccount)
-                  Theme(
-                    data: Theme.of(context).copyWith(
-                      dividerColor: Colors.transparent,
-                      dividerTheme: const DividerThemeData(
-                        color: Colors.transparent,
-                      ),
-                    ),
-                    child: ExpansionTile(
-                      controller: _advancedController,
-                      maintainState: true,
-                      tilePadding: EdgeInsets.zero,
-                      childrenPadding: const EdgeInsets.only(top: 8),
-                      shape: const Border(),
-                      collapsedShape: const Border(),
-                      title: Text(
-                        l10n.settingsAdvanced,
-                        style: Theme.of(context).textTheme.titleMedium
-                            ?.copyWith(fontWeight: OperitFontWeight.bold),
-                      ),
-                      children: <Widget>[
-                        _DialogTextField(
-                          controller: _customHeadersController,
-                          label: l10n.settingsModelCustomHeaders,
-                          maxLines: 4,
-                        ),
-                        Row(
-                          children: <Widget>[
-                            Expanded(
-                              child: _DialogTextField(
-                                controller: _requestLimitController,
-                                label: l10n.settingsModelRequestLimit,
-                                numberOnly: true,
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: _DialogTextField(
-                                controller: _maxConcurrentController,
-                                label: l10n.settingsModelMaxConcurrent,
-                                numberOnly: true,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
+                Theme(
+                  data: Theme.of(context).copyWith(
+                    dividerColor: Colors.transparent,
+                    dividerTheme: const DividerThemeData(
+                      color: Colors.transparent,
                     ),
                   ),
+                  child: ExpansionTile(
+                    controller: _advancedController,
+                    maintainState: true,
+                    tilePadding: EdgeInsets.zero,
+                    childrenPadding: const EdgeInsets.only(top: 8),
+                    shape: const Border(),
+                    collapsedShape: const Border(),
+                    title: Text(
+                      l10n.settingsAdvanced,
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        fontWeight: OperitFontWeight.bold,
+                      ),
+                    ),
+                    children: <Widget>[
+                      _DialogTextField(
+                        controller: _customHeadersController,
+                        label: l10n.settingsModelCustomHeaders,
+                        maxLines: 4,
+                      ),
+                      Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: _DialogTextField(
+                              controller: _requestLimitController,
+                              label: l10n.settingsModelRequestLimit,
+                              numberOnly: true,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: _DialogTextField(
+                              controller: _maxConcurrentController,
+                              label: l10n.settingsModelMaxConcurrent,
+                              numberOnly: true,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
               ],
             ),
           ),
@@ -1794,18 +1653,12 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
           ),
         FilledButton(
           onPressed: _keyTesting || _pluginAuthBusy ? null : _save,
-          child: Text(
-            _addingAccount
-                ? l10n.settingsModelProviderAddAnotherAccount
-                : l10n.save,
-          ),
+          child: Text(l10n.save),
         ),
       ],
     );
   }
 }
-
-enum _ExistingAccountChoice { openExisting, addAccount }
 
 sealed class _AvailableModelSelection {
   const _AvailableModelSelection();

@@ -837,21 +837,6 @@
   "settingsModelProviderSearch": "Search providers",
   "settingsModelProviderSearchEmpty": "No matching providers",
   "settingsModelProviderAlreadyAdded": "Already added",
-  "settingsModelProviderAlreadyAddedTitle": "{provider} is already added",
-  "@settingsModelProviderAlreadyAddedTitle": {
-    "placeholders": {
-      "provider": {}
-    }
-  },
-  "settingsModelProviderAddAnotherAccount": "Add another account",
-  "settingsModelProviderAddAnotherAccountHint": "Use the same API endpoint to add the key to {provider}'s key pool, or change the endpoint to create a separate profile.",
-  "@settingsModelProviderAddAnotherAccountHint": {
-    "placeholders": {
-      "provider": {}
-    }
-  },
-  "settingsModelProviderOpenExisting": "Open existing provider",
-  "settingsModelProviderAddAccountKey": "API key of another account",
   "settingsModelProviderUnavailable": "Provider type {provider} is unavailable because its ToolPkg is not active.",
   "@settingsModelProviderUnavailable": {
     "placeholders": {
