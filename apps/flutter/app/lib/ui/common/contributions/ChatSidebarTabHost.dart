@@ -232,6 +232,7 @@ class _ChatSidebarTabHostState extends State<ChatSidebarTabHost> {
           _selectedId = tabId;
           _preferenceError = null;
           _actionError = null;
+          _reconcileSelection();
         });
       },
       onError: (Object error, StackTrace stackTrace) {
@@ -267,6 +268,10 @@ class _ChatSidebarTabHostState extends State<ChatSidebarTabHost> {
           !ids.add(id)) {
         throw StateError('Invalid or duplicate sidebar tab registration: $id');
       }
+      final plugin = await manager.getToolPkgContainerRuntime(
+        containerPackageName: entry.containerPackageName,
+      );
+      if (plugin == null) continue;
       final matches = routes.where(
         (route) =>
             route.containerPackageName == entry.containerPackageName &&
@@ -279,14 +284,6 @@ class _ChatSidebarTabHostState extends State<ChatSidebarTabHost> {
           entry.action != null) {
         throw StateError(
           'Sidebar tab requires one exact registered Compose route: $id',
-        );
-      }
-      final plugin = await manager.getToolPkgContainerRuntime(
-        containerPackageName: entry.containerPackageName,
-      );
-      if (plugin == null) {
-        throw StateError(
-          'Sidebar tab owner is disabled: ${entry.containerPackageName}',
         );
       }
       tabs.add(
@@ -339,6 +336,7 @@ class _ChatSidebarTabHostState extends State<ChatSidebarTabHost> {
         _tabs = tabs;
         _catalogError = null;
         _catalogLoading = false;
+        _reconcileSelection();
       });
     } catch (error) {
       if (!mounted || generation != _catalogGeneration) return;
@@ -351,12 +349,30 @@ class _ChatSidebarTabHostState extends State<ChatSidebarTabHost> {
     }
   }
 
-  /// Persists an explicit user choice and revalidates its registration before rendering.
+  /// Returns unavailable plugin selections to the workspace after catalog validation.
+  void _reconcileSelection() {
+    final selected = _selectedId;
+    if (selected == null ||
+        _catalogLoading ||
+        _catalogError != null ||
+        selected == UserPreferencesManager.CHAT_SIDEBAR_WORKSPACE_TAB ||
+        _tabs.any((tab) => tab.id == selected)) {
+      return;
+    }
+    _selectedId = UserPreferencesManager.CHAT_SIDEBAR_WORKSPACE_TAB;
+    _actionError = null;
+    unawaited(_selectTab(_selectedId!));
+  }
+
+  /// Persists a tab choice through the shared preference backend.
   Future<void> _selectTab(String id) async {
     try {
       await _preferences.saveChatSidebarTab(id);
       if (!mounted || _selectedId == id) return;
-      setState(() => _selectedId = id);
+      setState(() {
+        _selectedId = id;
+        _reconcileSelection();
+      });
     } catch (error) {
       if (mounted) setState(() => _preferenceError = error);
     }
@@ -431,7 +447,7 @@ class _ChatSidebarTabHostState extends State<ChatSidebarTabHost> {
     }
   }
 
-  /// Displays an explicit invalid state without selecting a different tab.
+  /// Displays catalog, preference, and plugin action failures.
   Widget _error(Object error) => Padding(
     padding: const EdgeInsets.all(12),
     child: Text(
@@ -439,28 +455,6 @@ class _ChatSidebarTabHostState extends State<ChatSidebarTabHost> {
       key: const ValueKey('chat-sidebar-tab-error'),
     ),
   );
-
-  /// Builds real embedded tab content rather than routing through a toolbox shortcut.
-  Widget _content(List<_SidebarTab> tabs, String selectedId) {
-    if (selectedId == UserPreferencesManager.CHAT_SIDEBAR_WORKSPACE_TAB) {
-      return widget.workspaceBuilder(context);
-    }
-    final matches = tabs.where((tab) => tab.id == selectedId);
-    if (matches.length != 1) {
-      return _pluginScroll(
-        selectedId,
-        SliverToBoxAdapter(
-          child: _error(
-            StateError(
-              'Selected plugin sidebar tab is not enabled or registered: $selectedId',
-            ),
-          ),
-        ),
-      );
-    }
-    final tab = matches.single;
-    return _embedded(tab);
-  }
 
   /// Keeps plugin execution intact while the sidebar composes its sliver content.
   Widget _embedded(_SidebarTab tab) {
@@ -501,10 +495,7 @@ class _ChatSidebarTabHostState extends State<ChatSidebarTabHost> {
   Widget _tabSwitch() {
     final scheme = Theme.of(context).colorScheme;
     final entries = <({String id, String label})>[
-      for (final tab in _tabs.where(
-        (tab) => tab.entry.surface == 'chat_sidebar_tabs',
-      ))
-        (id: tab.id, label: tab.entry.title),
+      for (final tab in _tabs) (id: tab.id, label: tab.entry.title),
       (
         id: UserPreferencesManager.CHAT_SIDEBAR_WORKSPACE_TAB,
         label: context.l10n.uiChatSidebarTabHostLabel,
@@ -599,10 +590,6 @@ class _ChatSidebarTabHostState extends State<ChatSidebarTabHost> {
 
   /// Renders the native workspace and every independent registered plugin tab.
   Widget _surface(BuildContext context, String selectedId) {
-    if (_preferenceError != null) return _error(_preferenceError!);
-    if (_selectedId == null) {
-      return const Center(child: M3LoadingIndicator());
-    }
     final workspaceSelected =
         selectedId == UserPreferencesManager.CHAT_SIDEBAR_WORKSPACE_TAB;
     final tabs = _tabSwitch();
@@ -621,7 +608,7 @@ class _ChatSidebarTabHostState extends State<ChatSidebarTabHost> {
           children: [
             _header(tabs),
             if (_actionError != null) _error(_actionError!),
-            Expanded(child: _content(_tabs, selectedId)),
+            Expanded(child: widget.workspaceBuilder(context)),
           ],
         ),
       );
@@ -638,7 +625,7 @@ class _ChatSidebarTabHostState extends State<ChatSidebarTabHost> {
               selectedId,
               const SliverToBoxAdapter(child: SizedBox.shrink()),
             )
-          : _content(_tabs, selectedId),
+          : _embedded(_tabs.singleWhere((tab) => tab.id == selectedId)),
     );
   }
 
@@ -673,9 +660,7 @@ class _ChatSidebarTabHostState extends State<ChatSidebarTabHost> {
     _visitedTabs.add(selected);
     final available = {
       UserPreferencesManager.CHAT_SIDEBAR_WORKSPACE_TAB,
-      ..._tabs
-          .where((tab) => tab.entry.surface == 'chat_sidebar_tabs')
-          .map((tab) => tab.id),
+      ..._tabs.map((tab) => tab.id),
       selected,
     };
     _visitedTabs.removeWhere((id) => !available.contains(id));

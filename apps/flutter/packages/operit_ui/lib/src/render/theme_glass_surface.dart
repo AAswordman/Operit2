@@ -180,28 +180,11 @@ class ThemeGlassSurface extends StatelessWidget {
   }
 }
 
-class _ThemeGlassSurfaceStyle {
-  /// Stores the original blur radius and tint strength for each surface layer.
-  const _ThemeGlassSurfaceStyle({required this.blur, required this.alpha});
-
-  final double blur;
-  final double alpha;
-}
-
 /// Returns the established frosted styling for a theme surface layer.
-_ThemeGlassSurfaceStyle _styleForLayer(ThemeGlassSurfaceLayer layer) {
+({double blur, double alpha}) _styleForLayer(ThemeGlassSurfaceLayer layer) {
   return switch (layer) {
-    ThemeGlassSurfaceLayer.panel => const _ThemeGlassSurfaceStyle(
-      blur: 20,
-      alpha: 0.18,
-    ),
-    ThemeGlassSurfaceLayer.card => const _ThemeGlassSurfaceStyle(
-      blur: 14,
-      alpha: 0.16,
-    ),
-    ThemeGlassSurfaceLayer.control => const _ThemeGlassSurfaceStyle(
-      blur: 10,
-      alpha: 0.28,
-    ),
+    ThemeGlassSurfaceLayer.panel => (blur: 20, alpha: 0.18),
+    ThemeGlassSurfaceLayer.card => (blur: 14, alpha: 0.16),
+    ThemeGlassSurfaceLayer.control => (blur: 10, alpha: 0.28),
   };
 }

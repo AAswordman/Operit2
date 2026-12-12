@@ -77,7 +77,7 @@ class ThemeDesktopSidebarSurface extends StatelessWidget {
             ),
           ],
         ),
-        child: surface,
+        child: ThemeGlassSurfaceGroup(child: surface),
       ),
     );
   }

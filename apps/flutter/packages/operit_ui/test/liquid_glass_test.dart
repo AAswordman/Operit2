@@ -468,7 +468,7 @@ void main() {
     },
   );
   for (final entry in <ThemeGlassSurfaceLayer, double>{
-    ThemeGlassSurfaceLayer.panel: 16,
+    ThemeGlassSurfaceLayer.panel: 20,
     ThemeGlassSurfaceLayer.card: 14,
     ThemeGlassSurfaceLayer.control: 10,
   }.entries) {
