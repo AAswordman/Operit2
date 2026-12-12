@@ -11,7 +11,7 @@ import { listMemoryChats, pruneMissingMemoryChats, requireChat } from "./memory-
 import type { CharacterRepository } from "./canonical";
 import type { Card, Group, GroupValues, Memory, MemoryOwner, MemorySearchOptions, MemorySettings, MemorySearchConfig, Request, RequestOutput, Snapshot, Store, StoreValues, Tag, TagChanges, TagEdit, TagValues, MemoryLink } from "./model";
 import { assertBoolean, assertGroup, assertGroupValues, assertMemory, assertMemorySettings, assertObject, assertSearchConfig, assertSearchOptions, assertString, assertStrings, assertTag, assertTagValues, normalizeNames, requireId, requireName, assertNumber } from "./validation";
-import { decodeCharacterImport, decodeGroupImport, encodeCharacterExport } from "./serialization";
+import { analyzeCharacterImport, applyImportResolutions, decodeCharacterImport, decodeGroupImport, encodeCharacterExport } from "./serialization";
 import { readThemeChoices } from "./selection-application";
 import { independentConfigurations } from "./selection-settings";
 import { uuid } from "./identity";
@@ -778,6 +778,20 @@ export async function dispatch(
       await importCharacter(request, host);
       return snapshot(host);
     }
+    case "analyzeCharacterImport":
+      return analyzeCharacterImport(request.content, request.format, await host.listTags());
+    case "commitCharacterImport": {
+      const { card, tagChanges } = applyImportResolutions(request.analysis, request.resolutions);
+      let saved = await saveCharacter(card, true, tagChanges, host);
+      const base64 = request.avatarBase64;
+      if (base64 !== undefined) {
+        const padding = base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0;
+        const avatarUri = await saveAvatar(readAvatarImport({ contentBase64: base64, size: base64.length / 4 * 3 - padding }));
+        saved = await host.updateCharacter({ ...saved, avatarUri });
+      }
+      void saved;
+      return snapshot(host);
+    }
     case "exportCharacter": {
       const card = await host.getCharacter(requireId(request.id, "角色卡标识"));
       const tags = await host.listTags();
@@ -964,7 +978,7 @@ const handlers: DomainHandlers = {
   /** Serializes the plugin-owned character interchange representation. */
   "character.export": async (input, host) => { const card = await host.getCharacter(input.id), tags = await host.listTags(); return { id: input.id, format: input.format, content: encodeCharacterExport(card, input.format, tags) }; },
   /** Parses and stages interchange imports in the plugin before full canonical persistence. */
-  "character.import": importCharacter,
+  "character.import": async (input, host) => importCharacter(input, host),
   /** Exports the actual canonical records using the original manager backup format. */
   "character.exportBackup": async (_input, host) => ({ content: await exportCharacterBackup(host) }),
   /** Validates the backup in the plugin before invoking canonical identity-preserving restore. */
@@ -1135,11 +1149,11 @@ export function executeDomain<K extends RepositoryDomainOperation>(operation: K,
 /** Imports through one canonical path and copies PNG bytes before publishing the avatar reference. */
 async function importCharacter(input: DomainInput<"character.import">, host: CharacterRepository): Promise<Card> {
   const plan = decodeCharacterImport(input.content, input.format, await host.listTags());
-  const card = await saveCharacter(plan.card, true, plan.tagChanges, host);
+  let card = await saveCharacter(plan.card, true, plan.tagChanges, host);
   if (input.avatarBase64 !== undefined) {
     const contentBase64 = input.avatarBase64, padding = contentBase64.endsWith("==") ? 2 : contentBase64.endsWith("=") ? 1 : 0;
     const avatarUri = await saveAvatar(readAvatarImport({ contentBase64, size: contentBase64.length / 4 * 3 - padding }));
-    return host.updateCharacter({ ...card, avatarUri });
+    card = await host.updateCharacter({ ...card, avatarUri });
   }
   return card;
 }

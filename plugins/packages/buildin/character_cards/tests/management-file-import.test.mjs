@@ -44,6 +44,7 @@ for (const format of ["operit", "tavern"]) test(`native ${format} character impo
   const path = plugin.disk.directory + "/character.json";
   await plugin.disk.files.write(path, "\uFEFF" + content, false); env.select(path);
   await action(ui, "import-submit");
+  await action(ui, "import-commit");
   const after = await plugin.web({ action: "snapshot" });
   const imported = after.cards.find(item => !before.cards.some(previous => previous.id === item.id));
   assert.equal(after.cards.length, before.cards.length + 1, JSON.stringify(composeNodes(ui.render().tree, node => node.type === "Text").map(node => node.props.text)));
@@ -87,9 +88,10 @@ for (const entry of ["ui", "cli"]) test(`${entry} PNG import owns its avatar aft
     const before = plain(await plugin.api("character.list", {}));
     plugin.disk.failNext("writeBinary", new Error("Avatar write failed"));
     await action(ui, "import-submit");
+    await action(ui, "import-commit");
     assert.deepEqual(plain(await plugin.api("character.list", {})), before);
-    keyedNode(ui.render().tree, "import-submit");
-    await action(ui, "import-submit");
+    keyedNode(ui.render().tree, "import-commit");
+    await action(ui, "import-commit");
   } else {
     const result = await plugin.command("character", ["import", "tavern", source]);
     assert.ok(result);

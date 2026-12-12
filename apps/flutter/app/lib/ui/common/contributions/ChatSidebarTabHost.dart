@@ -378,7 +378,12 @@ class _ChatSidebarTabHostState extends State<ChatSidebarTabHost> {
         throw StateError('The activating sidebar tab is no longer current.');
       }
       if (_activating) {
-        throw StateError('A sidebar chat activation is already running.');
+        // A second activation arriving while one is in flight is a duplicate
+        // (for example a double tap or a replayed action result after a page
+        // switch). The in-flight activation is still valid, so drop the
+        // duplicate silently instead of surfacing an internal state error to
+        // the user. Returning here also leaves the in-flight guard untouched.
+        return;
       }
       _activating = true;
       acquiredActivation = true;

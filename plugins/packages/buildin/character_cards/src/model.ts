@@ -304,6 +304,8 @@ export type Request =
   | { action: "writeMemoryOwnerSettings"; ownerKey: string; settings: MemorySettings; config: MemorySearchConfig }
   | { action: "combinePrompts"; characterId: string; additionalTagIds: string[]; promptFunctionType: "CHAT" | "VOICE" }
   | ({ action: "importCharacter" } & import("./api").DomainInput<"character.import">)
+  | ({ action: "analyzeCharacterImport" } & import("./api").DomainInput<"character.import">)
+  | { action: "commitCharacterImport"; analysis: import("./serialization").CharacterImportAnalysis; resolutions: import("./serialization").TagImportResolution[]; avatarBase64?: string }
   | { action: "exportCharacter"; id: string; format: "operit" | "tavern" }
   | { action: "importGroup"; content: string }
   | { action: "exportGroup"; id: string }
@@ -511,6 +513,8 @@ export interface RequestResults {
   writeMemoryOwnerSettings: { settings: MemorySettings; config: MemorySearchConfig };
   combinePrompts: string;
   importCharacter: Snapshot;
+  analyzeCharacterImport: import("./serialization").CharacterImportAnalysis;
+  commitCharacterImport: Snapshot;
   exportCharacter: string;
   importGroup: Snapshot;
   exportGroup: string;
