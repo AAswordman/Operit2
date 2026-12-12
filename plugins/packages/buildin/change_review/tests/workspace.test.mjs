@@ -436,3 +436,33 @@ test('every diff layout uses one zoomable viewport around its bounded lazy list'
     }
   }
 });
+
+test('review workspace reverses the reviewed turn by diff without workspace backup', async () => {
+  const fileStore = { '/workspace/src/a.ts': 'new\n' };
+  const native = host();
+  native.tools.Files.exists = async path => ({ exists: Object.hasOwn(fileStore, path) });
+  native.tools.Files.read = async path => ({ content: fileStore[path] ?? '' });
+  native.tools.Files.write = async (path, content) => { fileStore[path] = content; return {}; };
+  native.tools.Files.deleteFile = async path => { delete fileStore[path]; return {}; };
+  const turn = { path: 'src/a.ts', diffContent: '@@ -1 +1 @@\n-old\n+new', additions: 1, deletions: 1 };
+  const page = await screen('../src/ui/workspace.ui.ts', { workspacePath: '/workspace', input: { files: [turn] } }, { tools: native.tools });
+  await page.settle();
+  const undo = page.nodes().find(node => node.type === 'IconButton' && node.props.tooltip === '按变更记录撤销本轮改动');
+  assert.ok(undo, 'lastTurn source exposes the diff-based undo action');
+  await dispatch(page, undo, 'onClick');
+  const dialog = page.nodes().find(node => node.type === 'AlertDialog');
+  assert.ok(dialog);
+  assert.equal(dialog.props.title, '撤销这些变更？');
+  await dispatch(page, dialog, 'onConfirm');
+  assert.equal(fileStore['/workspace/src/a.ts'], 'old\n');
+  assert.deepEqual(JSON.parse(JSON.stringify(page.toasts)), ['已撤销 1 个文件的变更']);
+});
+
+test('review workspace keeps undo disabled for git and branch sources', async () => {
+  const native = host();
+  const page = await screen('../src/ui/workspace.ui.ts', { workspacePath: '/workspace', input: { files: [] } }, { tools: native.tools });
+  await page.settle();
+  const undo = page.nodes().find(node => node.type === 'IconButton' && node.props.tooltip === '切换到“上一轮变更”后可撤销');
+  assert.ok(undo, 'undo stays visible but disabled without a reviewed turn');
+  assert.equal(undo.props.enabled, false);
+});

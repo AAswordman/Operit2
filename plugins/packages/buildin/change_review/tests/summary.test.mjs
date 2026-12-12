@@ -70,13 +70,52 @@ test('summary is absent for streaming, user messages and results without file ch
   }
 });
 
-test('Undo targets the host-bound message and View changes carries the exact answer revision', async () => {
-  const page = await screen('../src/ui/summary.ui.ts', { message: message(), chatId: 'chat-a', locale: 'en' });
+/** Invokes any callback through its real compiled action address, then settles effects. */
+async function dispatch(page, node, property) {
+  assert.ok(node?.props[property]?.__actionId, `Missing ${property} on ${node?.type}`);
+  await page.context.__operit_dispatch_compose_dsl_action({ actionId: node.props[property].__actionId });
+  await page.settle();
+}
+
+/** File tools that record mutations and resolve VFS paths without touching disk. */
+function fileTools(store) {
+  return {
+    SoftwareSettings: { exec: async args => {
+      const value = args.at(-1);
+      return JSON.stringify({ vfsPath: value, nativePath: value });
+    } },
+    Files: {
+      exists: async path => ({ exists: Object.hasOwn(store, path) }),
+      read: async path => ({ content: store[path] ?? '' }),
+      write: async (path, content) => { store[path] = content; return {}; },
+      deleteFile: async path => { delete store[path]; return {}; },
+    },
+  };
+}
+
+test('Undo asks for confirmation and reverses the reviewed diff instead of emitting a host rollback', async () => {
+  const store = { 'src/a.ts': 'new\n' };
+  const page = await screen('../src/ui/summary.ui.ts', {
+    message: message([toolResult('src/a.ts', '@@ -1 +1 @@\n-old\n+new')]), chatId: 'chat-a', locale: 'en',
+    workspacePath: '/workspace',
+  }, { tools: fileTools(store) });
   const nodes = page.nodes();
   assert.ok(nodes.some(node => node.props.text === 'Edited 1 file'));
   const undo = nodes.find(node => node.type === 'TextButton');
-  const undoResult = await page.click(undo);
-  assert.deepEqual(JSON.parse(JSON.stringify(undoResult.actionResult)), { type: 'toolpkg.message.rollback' });
+  const opened = await page.click(undo);
+  assert.equal(opened.actionResult, undefined);
+  const dialog = page.nodes().find(node => node.type === 'AlertDialog');
+  assert.ok(dialog);
+  assert.equal(dialog.props.title, 'Undo these changes?');
+  await dispatch(page, dialog, 'onConfirm');
+  assert.deepEqual(JSON.parse(JSON.stringify(page.toasts)), ['Undid 1 file change(s)']);
+  assert.equal(store['src/a.ts'], 'old\n');
+});
+
+test('View changes carries the exact answer revision', async () => {
+  const page = await screen('../src/ui/summary.ui.ts', { message: message(), chatId: 'chat-a', locale: 'en' });
+  const nodes = page.nodes();
+  assert.ok(nodes.some(node => node.props.text === 'Edited 1 file'));
   const open = page.nodes().filter(node => node.type === 'InkWell')[1];
   const result = await page.click(open);
   assert.equal(result.actionResult, undefined);
