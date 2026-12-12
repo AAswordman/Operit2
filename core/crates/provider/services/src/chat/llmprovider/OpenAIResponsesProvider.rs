@@ -460,11 +460,11 @@ pub(crate) fn apply_codex_headers(
     );
     headers.insert(
         HeaderName::from_static("originator"),
-        HeaderValue::from_static("operit"),
+        HeaderValue::from_static("codex_cli_rs"),
     );
     headers.insert(
         HeaderName::from_static("user-agent"),
-        HeaderValue::from_static("operit"),
+        HeaderValue::from_static("codex_cli_rs/0.177.3 (Linux; x86_64) operit"),
     );
     Ok(())
 }
