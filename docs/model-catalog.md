@@ -109,8 +109,11 @@ Core 实时转发插件的正文和用量，按请求内的 `index` 分别收集
   错误上抛，界面也不显示后台下载失败。30 分钟内不会自动重试；界面「更新」按钮可手动重试
   （`refreshModelCatalog`）。两份目录完整下载、解析和保存成功才替换，失败不会采用半份目录。
 - 本地运行的模型不依赖此目录。模型服务商自身的模型列表请求和连接错误仍按原流程处理。
-- 没有模型列表接口的服务商（ChatGPT Codex）使用 `core/crates/foundation/model/collects/ModelCatalog.rs`
-  里手工维护的固定列表。
+- ChatGPT Codex 使用已登录账号的 `/backend-api/codex/models?client_version=0.177.3` 获取可用模型。
+  模型发现和对话共用 Codex 客户端身份与 ChatGPT 账号，访问令牌在请求前按需刷新；模型 ID、
+  显示名称、上下文、输入能力和思考档位取自服务端列表。同步只采用账号实际返回的模型，保留
+  用户自建模型及已有设置；未登录或拉取失败时返回错误，不将固定目录当作账号可用列表。
+  `core/crates/foundation/model/collects/ModelCatalog.rs` 中已有条目继续提供已知模型的补充元数据。
 
 上下文窗口以整数 tokens 存储，取值规范至 1～2,147,483,647；超大数值取上限，NaN 取默认 200,000 tokens。
 旧配置中的 K tokens 会在配置迁移时按 1 K = 1,000 tokens 换算一次。变成 `null` 的上下文长度和摘要阈值会在解码时恢复为默认 200,000 tokens 和 85%，保留其他模型及供应商字段；无须清空数据或重新配置。

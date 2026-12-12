@@ -7,6 +7,26 @@ permissions:
   contents: read
 
 jobs:
+  verify-codex:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RUSTFLAGS: -Awarnings
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.95.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core -> target
+      - name: Test Codex model discovery
+        run: cargo test --locked --manifest-path core/Cargo.toml -p operit-providers --test codex_model_catalog
+      - name: Prepare model metadata
+        run: python3 tools/build_scripts/models_dev_bundle.py
+      - name: Check runtime model synchronization
+        run: cargo check --locked --manifest-path core/Cargo.toml -p operit-runtime --no-default-features
+
   build-android-runtime:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -66,7 +86,7 @@ jobs:
           retention-days: 1
 
   build-android:
-    needs: build-android-runtime
+    needs: [build-android-runtime, verify-codex]
     runs-on: windows-2025
     timeout-minutes: 180
     env:
@@ -93,6 +113,16 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 24
+
+      - name: Install Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 4.0.10
+          actions-cache-folder: emsdk-cache
+
+      - name: Install plugin build tools
+        shell: pwsh
+        run: npm install --prefix .ci-tools/typescript --no-audit --no-fund typescript@5.9.3
 
       - name: Install Java
         uses: actions/setup-java@v4
