@@ -159,6 +159,20 @@ jobs:
             throw "Android bindgen libclang was not prepared at $libclang"
           }
 
+      - name: Install Android SDK CMake
+        shell: pwsh
+        run: |
+          $sdk = $env:ANDROID_HOME
+          $sdkmanager = (Get-Command sdkmanager -ErrorAction SilentlyContinue).Source
+          if (-not $sdkmanager) {
+            $sdkmanager = Join-Path $sdk "cmdline-tools/latest/bin/sdkmanager.bat"
+          }
+          "y`ny`ny`ny`ny`ny`ny`ny`n" | & $sdkmanager --sdk_root=$sdk --install "cmake;3.22.1"
+          $cmake = Join-Path $sdk "cmake/3.22.1/bin/cmake.exe"
+          if (-not (Test-Path -LiteralPath $cmake)) {
+            throw "Android SDK CMake was not installed at $cmake"
+          }
+
       - name: Cache source-built Android V8
         uses: actions/cache@v4
         with:
