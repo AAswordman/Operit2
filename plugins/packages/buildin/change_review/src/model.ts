@@ -15,6 +15,7 @@ export interface ReviewFile extends Record<string, ToolPkg.JsonValue> {
   diffContent: string;
   additions: number;
   deletions: number;
+  undoChanges?: { diffContent: string; created: boolean }[];
 }
 
 /** Decodes the explicit XML entity encoding used by persisted tool attributes. */
@@ -59,7 +60,7 @@ function envelopeDiffs(text: string): Array<{ path: string; diffContent: string 
 
 /** Extracts only results explicitly declared with the file-diff renderer. */
 export function reviewForMessage(message: ReviewMessage): ReviewFile[] {
-  const files = new Map<string, string>();
+  const files = new Map<string, { diffContent: string; created: boolean }[]>();
   for (const part of message.parts) {
     if (part.kind !== "tool_result" || part.attributes.status === "error") continue;
     const display = metadata(part.attributes.display);
@@ -68,6 +69,7 @@ export function reviewForMessage(message: ReviewMessage): ReviewFile[] {
         Array.isArray(display.label) ||
         Object.values(display.label).some(value => typeof value !== "string")) continue;
     let changes: Array<{ path: string; diffContent: string }>;
+    let created = false;
     if (part.attributes.result_data === undefined || part.attributes.result_data === '') {
       changes = envelopeDiffs(part.content);
     } else {
@@ -77,14 +79,18 @@ export function reviewForMessage(message: ReviewMessage): ReviewFile[] {
       const typed = operation as Record<string, unknown>;
       if (typeof typed.path !== 'string' || typeof data?.diffContent !== 'string' ||
           (typed.details !== undefined && typed.details !== null && typeof typed.details !== 'string')) throw new Error('Invalid typed file diff');
+      created = typed.operation === 'create';
       changes = data.diffContent.length === 0 ? [] : [{ path: typed.path, diffContent: data.diffContent }];
     }
     for (const file of changes) {
       const previous = files.get(file.path);
-      files.set(file.path, previous === undefined ? file.diffContent : previous + "\n" + file.diffContent);
+      files.set(file.path, [...(previous ?? []), { diffContent: file.diffContent, created }]);
     }
   }
-  return [...files].map(([path, diffContent]) => ({ path, diffContent, ...lineStats(diffContent) }));
+  return [...files].map(([path, undoChanges]) => {
+    const diffContent = undoChanges.map(change => change.diffContent).join("\n");
+    return { path, diffContent, undoChanges, ...lineStats(diffContent) };
+  });
 }
 
 /** Returns the original filename and slash-normalized parent shown by the summary. */

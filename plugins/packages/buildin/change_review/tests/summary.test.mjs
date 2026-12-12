@@ -87,8 +87,8 @@ function fileTools(store) {
     Files: {
       exists: async path => ({ exists: Object.hasOwn(store, path) }),
       read: async path => ({ content: store[path] ?? '' }),
-      write: async (path, content) => { store[path] = content; return {}; },
-      deleteFile: async path => { delete store[path]; return {}; },
+      write: async (path, content) => { store[path] = content; return { operation: { successful: true } }; },
+      deleteFile: async path => { delete store[path]; return { successful: true }; },
     },
   };
 }
@@ -110,6 +110,31 @@ test('Undo asks for confirmation and reverses the reviewed diff instead of emitt
   await dispatch(page, dialog, 'onConfirm');
   assert.deepEqual(JSON.parse(JSON.stringify(page.toasts)), ['Undid 1 file change(s)']);
   assert.equal(store['src/a.ts'], 'old\n');
+});
+
+test('Undo confirmation retains its message operations and workspace when host input changes', async () => {
+  const store = { '/first/src/a.ts': 'new\n', '/second/src/b.ts': 'second\n' };
+  const tools = fileTools(store);
+  tools.SoftwareSettings.exec = async args => {
+    const path = `${args[args.indexOf('--from') + 1]}/${args.at(-1)}`;
+    return JSON.stringify({ vfsPath: path, nativePath: path });
+  };
+  const page = await screen('../src/ui/summary.ui.ts', {
+    message: message([toolResult('src/a.ts', '@@ -1 +1 @@\n-old\n+new')]), workspacePath: '/first',
+  }, { tools });
+  await page.click(page.nodes().find(node => node.type === 'TextButton'));
+  await page.update({ message: message([toolResult('src/b.ts', '@@ -1 +1 @@\n-other\n+second')]), workspacePath: '/second' });
+  await dispatch(page, page.nodes().find(node => node.type === 'AlertDialog'), 'onConfirm');
+  assert.equal(store['/first/src/a.ts'], 'old\n'); assert.equal(store['/second/src/b.ts'], 'second\n');
+});
+
+test('semantic operations retain creation identity and the ordered edits for each file', () => {
+  const created = toolResult('a', '@@ -0,0 +1 @@\n+first');
+  created.attributes.result_data = JSON.stringify({ operation: { path: 'a', operation: 'create' }, diffContent: '@@ -0,0 +1 @@\n+first' });
+  const [file] = model.reviewForMessage(message([created, toolResult('a', '@@ -1 +1 @@\n-first\n+second')]));
+  assert.deepEqual(JSON.parse(JSON.stringify(file.undoChanges)), [
+    { created: true, diffContent: '@@ -0,0 +1 @@\n+first' }, { created: false, diffContent: '@@ -1 +1 @@\n-first\n+second' },
+  ]);
 });
 
 test('View changes carries the exact answer revision', async () => {

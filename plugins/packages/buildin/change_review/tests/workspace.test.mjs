@@ -442,9 +442,10 @@ test('review workspace reverses the reviewed turn by diff without workspace back
   const native = host();
   native.tools.Files.exists = async path => ({ exists: Object.hasOwn(fileStore, path) });
   native.tools.Files.read = async path => ({ content: fileStore[path] ?? '' });
-  native.tools.Files.write = async (path, content) => { fileStore[path] = content; return {}; };
-  native.tools.Files.deleteFile = async path => { delete fileStore[path]; return {}; };
+  native.tools.Files.write = async (path, content) => { fileStore[path] = content; return { operation: { successful: true } }; };
+  native.tools.Files.deleteFile = async path => { delete fileStore[path]; return { successful: true }; };
   const turn = { path: 'src/a.ts', diffContent: '@@ -1 +1 @@\n-old\n+new', additions: 1, deletions: 1 };
+  turn.undoChanges = [{ diffContent: turn.diffContent, created: false }];
   const page = await screen('../src/ui/workspace.ui.ts', { workspacePath: '/workspace', input: { files: [turn] } }, { tools: native.tools });
   await page.settle();
   const undo = page.nodes().find(node => node.type === 'IconButton' && node.props.tooltip === '按变更记录撤销本轮改动');

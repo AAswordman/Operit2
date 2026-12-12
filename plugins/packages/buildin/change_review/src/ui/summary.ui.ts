@@ -2,8 +2,7 @@ import type { ComposeDslContext, ComposeNode } from "../../../../../types/v200/c
 import { fileIcon } from "../icons";
 import { format, text } from "../lang.js";
 import { fileIdentity, reviewForMessage, type ReviewFile, type ReviewMessage } from "../model";
-import { resolveResource } from "../git";
-import { revertFiles, toolsFileIo } from "../revert";
+import { useUndo } from "./undo";
 
 const ROUTE = "toolpkg:com.operit.change_review:ui:workspace";
 
@@ -15,14 +14,13 @@ export default function Summary(ctx: ComposeDslContext): ComposeNode {
   const [streaming] = ctx.useState("isStreaming", false);
   const [expanded, setExpanded] = ctx.useState("files-expanded", true);
   const [workspace] = ctx.useState<string | null>("workspacePath", null);
-  const [confirmUndo, setConfirmUndo] = ctx.useState("confirm-undo", false);
-  const [undoing, setUndoing] = ctx.useState("undoing", false);
   const { UI, Modifier: M } = ctx;
   const c = ctx.MaterialTheme.colorScheme;
   const dark = ctx.Theme.getCurrent().brightness === "dark";
   const addedColor = dark ? "#FF8DD3A8" : "#FF267344";
   const removedColor = dark ? "#FFF0A5A0" : "#FFB23D38";
   const files = ctx.useMemo("review", () => message === null || message.sender !== 'ai' || streaming ? [] : reviewForMessage(message), [message, streaming]);
+  const undo = useUndo(ctx, files, workspace);
   if (message === null || message.sender !== "ai" || streaming || files.length === 0) return UI.Spacer({ width: 0, height: 0 });
   const totals = files.reduce((sum, file) => ({ additions: sum.additions + file.additions, deletions: sum.deletions + file.deletions }), { additions: 0, deletions: 0 });
 
@@ -32,25 +30,6 @@ export default function Summary(ctx: ComposeDslContext): ComposeNode {
       chatId, messageTimestamp: message!.timestamp, variantIndex: message!.variantIndex,
       files: file === undefined ? files : [file, ...files.filter(item => item.path !== file.path)],
     });
-  }
-
-  /** Reverses exactly the changes shown in this card, independent of workspace backup snapshots. */
-  async function undoChanges(): Promise<void> {
-    setConfirmUndo(false);
-    setUndoing(true);
-    const targets = files;
-    try {
-      const outcomes = await revertFiles(targets, toolsFileIo(async path => (await resolveResource(workspace ?? '', path)).vfsPath));
-      const failed = outcomes.filter(outcome => outcome.action === 'failed');
-      const done = outcomes.length - failed.length;
-      ctx.showToast(failed.length === 0
-        ? format("undoDone", done)
-        : format("undoPartial", done, failed.length, failed[0].detail ?? ''));
-    } catch (error) {
-      ctx.reportError(error);
-    } finally {
-      setUndoing(false);
-    }
   }
 
   /** Preserves both counts, including zero, with color confined to the numbers. */
@@ -95,8 +74,8 @@ export default function Summary(ctx: ComposeDslContext): ComposeNode {
     ]),
     UI.Spacer({ width: 8 }),
     UI.Tooltip({ message: text("undo"), waitMillis: 400 },
-      UI.TextButton({ compact: true, enabled: !undoing, contentColor: c.onSurfaceVariant, contentPadding: { horizontal: 6, vertical: 5 },
-        onClick: () => setConfirmUndo(true) }, [
+      UI.TextButton({ compact: true, enabled: !undo.busy, contentColor: c.onSurfaceVariant, contentPadding: { horizontal: 6, vertical: 5 },
+        onClick: undo.open }, [
         UI.Icon({ name: "undo_rounded", size: 15 }),
         UI.Spacer({ width: 6 }),
         UI.Text({ inheritStyle: true, text: text("undo"), fontSize: 11.5 }),
@@ -119,13 +98,5 @@ export default function Summary(ctx: ComposeDslContext): ComposeNode {
     UI.Card({ themeSurface: "card", material: false, containerColor: c.surfaceContainer,
       shape: { cornerRadius: 10 }, border: { color: c.outlineVariant, alpha: 0.65, width: 0.8 } },
       UI.Column({ fillMaxWidth: true }, [header, body])));
-  const dialog = confirmUndo ? UI.AlertDialog({
-    title: text("undoConfirmTitle"),
-    text: format("undoConfirmText", files.length),
-    confirmText: text("undo"), dismissText: text("cancel"),
-    onDismiss: () => setConfirmUndo(false),
-    onDismissRequest: () => setConfirmUndo(false),
-    onConfirm: () => undoChanges(),
-  }) : UI.Spacer({ width: 0 });
-  return UI.Box({}, [card, dialog]);
+  return UI.Box({}, [card, undo.dialog]);
 }

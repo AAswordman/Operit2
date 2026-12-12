@@ -3,7 +3,7 @@ import type { FileEntry } from '../../../../../types/v200/results';
 import { fileIdentity, reviewForMessage, type ReviewFile, type ReviewMessage } from '../model';
 import { parseDiff, diffItems, type DiffLine } from '../diff';
 import { resolvePath, resolveResource, openPath, loadWorkspaceChanges, loadFileDiff, type GitFile } from '../git';
-import { revertFiles, toolsFileIo } from '../revert';
+import { useUndo } from './undo';
 import { fileIcon } from '../icons';
 import { buildChangeTree, changeTreeRows, fileKey as key, type ChangeTreeRow } from '../change_tree';
 import { format as fmt, text as t } from '../lang.js';
@@ -77,8 +77,7 @@ export default function Workspace(ctx: ComposeDslContext): ComposeNode {
   const previewRequest = ctx.useRef('preview-request', 0);
   const [opener, setOpener] = ctx.useState('opener', 1);
   const [refresh, setRefresh] = ctx.useState('refresh', 0);
-  const [confirmUndo, setConfirmUndo] = ctx.useState('confirm-undo', false);
-  const [undoing, setUndoing] = ctx.useState('undoing', false);
+  const undo = useUndo(ctx, lastTurn, workspace, () => setRefresh(refresh + 1));
   const sourceNames = [t('sourceGit'), t('sourceBranch'), t('sourceLastTurn')];
   const sources: Source[] = ['git', 'branch', 'lastTurn'];
   const green = '#FF3FB950', red = '#FFF85149';
@@ -119,26 +118,6 @@ export default function Workspace(ctx: ComposeDslContext): ComposeNode {
     if (workspace === null || workspace === '') throw new Error('当前对话未绑定工作区');
     const gitFile = file as GitFile;
     return (await resolvePath(join(gitFile.root, file.path), true, gitFile.workspace)).vfsPath;
-  }
-
-  /** Reverses exactly the reviewed turn's diffs, independent of workspace backup snapshots. */
-  async function undoReviewedChanges(): Promise<void> {
-    setConfirmUndo(false);
-    setUndoing(true);
-    const targets = lastTurn;
-    try {
-      const outcomes = await revertFiles(targets, toolsFileIo(async path => (await resolveResource(workspace ?? '', path)).vfsPath));
-      const failed = outcomes.filter(outcome => outcome.action === 'failed');
-      const done = outcomes.length - failed.length;
-      ctx.showToast(failed.length === 0
-        ? fmt('undoDone', done)
-        : fmt('undoPartial', done, failed.length, failed[0].detail ?? ''));
-      setRefresh(refresh + 1);
-    } catch (failure) {
-      ctx.showToast(String(failure));
-    } finally {
-      setUndoing(false);
-    }
   }
 
   /** Loads only the selected file, without letting a late request overwrite a later selection. */
@@ -332,7 +311,7 @@ export default function Workspace(ctx: ComposeDslContext): ComposeNode {
         navigation('arrow_forward', t('nextChange'), () => select(key(rows[Math.min(rows.length - 1, currentIndex + 1)])), rows.length > 0),
         UI.VerticalDivider({ width: 8, height: 14 }), openerMenu,
         UI.VerticalDivider({ width: 8, height: 14 }),
-        navigation('undo_rounded', source === 'lastTurn' ? t('undoReviewedChanges') : t('undoUnavailable'), () => setConfirmUndo(true), source === 'lastTurn' && lastTurn.length > 0 && !undoing)]), UI.Spacer({ width: 8 }), layout, UI.Spacer({ width: 6 }),
+        navigation('undo_rounded', source === 'lastTurn' ? t('undoReviewedChanges') : t('undoUnavailable'), undo.open, source === 'lastTurn' && lastTurn.length > 0 && !undo.busy)]), UI.Spacer({ width: 8 }), layout, UI.Spacer({ width: 6 }),
         toggle(full ? 'unfold_more_outlined' : 'compress_outlined', current === null ? t('selectFileBeforeFullView') : full ? t('showLinesNearChanges') : t('showEntireFile'), () => { setError(''); setFull(!full); }, full, current !== null), UI.Spacer({ width: 6 }),
         toggle('wrap_text_outlined', wrap ? t('disableWordWrap') : t('enableWordWrap'), () => setWrap(!wrap), wrap),
       ])));
@@ -468,13 +447,6 @@ export default function Workspace(ctx: ComposeDslContext): ComposeNode {
   ]), ...(pane === 'closed' ? [] : [UI.Box({ key: 'sidebar-splitter', width: 12, fillMaxHeight: true, modifier: M.offset(sidebarWidth - 5.5, 0).cursor('resizeColumn').dragGestures({
     onDragStart: () => { listDrag.current = sidebarWidth; }, onDrag: event => dragSidebar(event.deltaX),
   }) })]),
-  ...(confirmUndo ? [UI.AlertDialog({
-    title: t('undoConfirmTitle'),
-    text: fmt('undoConfirmText', lastTurn.length),
-    confirmText: t('undo'), dismissText: t('cancel'),
-    onDismiss: () => setConfirmUndo(false),
-    onDismissRequest: () => setConfirmUndo(false),
-    onConfirm: () => undoReviewedChanges(),
-  })] : []),
+  undo.dialog,
   ]);
 }
