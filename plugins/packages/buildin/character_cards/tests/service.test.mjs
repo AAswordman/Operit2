@@ -67,7 +67,11 @@ test("Operit import and export are pure domain operations with complete binding 
   record.sharedMemoryMounts = [{ sharedMemoryId: "shared-main", readable: true, writable: true }];
   record.toolAccessConfig.allowedPackages = ["fixture-package"];
   const exported = serialization.encodeCharacterExport(record, "operit", data.snapshot.tags);
-  assert.deepEqual(JSON.parse(exported), record);
+  const bundle = JSON.parse(exported);
+  assert.equal(bundle.schema, "operit_character_bundle_v1");
+  assert.deepEqual(bundle.card, record);
+  // Full tag records travel with the card so they can be recreated elsewhere.
+  assert.deepEqual(bundle.tags.map(tag => tag.id), ["tag-persona", "tag-travel"]);
   const plan = serialization.decodeCharacterImport(exported, "operit", data.snapshot.tags);
   assert.deepEqual(plain(plan.card), { ...record, id: "", createdAt: 0, updatedAt: 0 });
   assert.deepEqual(plain(plan.tagChanges), { created: [], updated: [], deleted: [] });
@@ -213,4 +217,113 @@ test("canonical memory merge resolves duplicate titles and redirects external li
   assert.equal(saved.chunks.length, 0); assert.equal(merged.isDocumentNode, false);
   assert.deepEqual(plain(saved.links.map(link => ({ id: link.id, sourceMemoryId: link.sourceMemoryId, targetMemoryId: link.targetMemoryId, description: link.description }))),
     [{ id: "external", sourceMemoryId: merged.id, targetMemoryId: "three", description: "keep" }]);
+});
+
+/** Verifies a same-named tag with different content is only reused when the user chooses to bind it. */
+test("Operit bundle name-only match is reused only on an explicit bind decision", () => {
+  const data = fixture(), card = data.snapshot.cards[0];
+  const exported = serialization.encodeCharacterExport(card, "operit", data.snapshot.tags);
+  // Target device has the same tag name "友好" but a completely different id and content.
+  const localTags = [{ id: "local-friendly", name: "友好", description: "", promptContent: "本地已创建的提示词", tagType: "CUSTOM", createdAt: 1, updatedAt: 1 }];
+  const analysis = serialization.analyzeCharacterImport(exported, "operit", localTags);
+  const nameOnly = analysis.matches.filter(match => match.kind === "name-only");
+  assert.ok(nameOnly.length > 0);
+  assert.equal(nameOnly[0].matched.id, "local-friendly");
+  // Programmatic decode never auto-binds a name-only match; it stages a fresh tag.
+  const programmatic = serialization.decodeCharacterImport(exported, "operit", localTags);
+  assert.ok(programmatic.card.attachedTagIds.every(id => id !== "local-friendly"));
+  // An explicit user decision to bind reuses the existing canonical id.
+  const decided = serialization.applyImportResolutions(analysis, analysis.matches.map(match =>
+    match.kind === "name-only" ? { key: match.key, action: "reuse", matchedId: match.matched.id }
+      : match.kind === "none" ? { key: match.key, action: "drop" }
+        : { key: match.key, action: "reuse", matchedId: match.matched.id }));
+  assert.ok(decided.card.attachedTagIds.includes("local-friendly"));
+});
+
+/** Verifies embedded tag records are staged into new drafts when the target has no matching tags. */
+test("Operit bundle import stages full tag records when the target has no tags", () => {
+  const data = fixture(), card = data.snapshot.cards[1];
+  const exported = serialization.encodeCharacterExport(card, "operit", data.snapshot.tags);
+  const plan = serialization.decodeCharacterImport(exported, "operit", []);
+  assert.equal(plan.tagChanges.created.length, 2);
+  const stagedIds = plan.tagChanges.created.map(draft => draft.draftId);
+  for (const id of plan.card.attachedTagIds) assert.ok(stagedIds.indexOf(id) >= 0);
+  // Prompt content from the export is preserved in the staged drafts.
+  assert.deepEqual(plain(plan.tagChanges.created.map(draft => draft.values.promptContent).sort()), ["使用友好的语言。", "帮助规划旅行。"]);
+});
+
+/** Verifies a legacy id-only card keeps importing and drops tags it cannot match. */
+test("legacy Operit card import drops unmatched tag ids without failing the card", () => {
+  const data = fixture(), legacyCard = { ...data.snapshot.cards[0], attachedTagIds: ["tag-persona", "missing-tag"] };
+  const plan = serialization.decodeCharacterImport(JSON.stringify(legacyCard), "operit", data.snapshot.tags);
+  assert.deepEqual(plain(plan.card.attachedTagIds), ["tag-persona"]);
+  assert.equal(plan.card.name, legacyCard.name);
+});
+
+/** Verifies Tavern id-only extensions also report unmatched tags instead of throwing. */
+test("Tavern id-only import drops unmatched tag ids without failing the card", () => {
+  const content = JSON.stringify({ spec: "chara_card_v2", spec_version: "2.0", data: { name: "旧角色", description: "", personality: "", first_mes: "", avatar: "", mes_example: "", scenario: "", creator_notes: "", system_prompt: "", post_history_instructions: "", alternate_greetings: [], tags: [], character_book: null, extensions: { operit: { schema: "operit_character_card_v1", character_card: { name: "旧角色", attachedTagIds: ["missing-tag"], attachedTags: [] } } } } });
+  const plan = serialization.decodeCharacterImport(content, "tavern", []);
+  assert.deepEqual(plain(plan.card.attachedTagIds), []);
+  assert.equal(plan.card.name, "旧角色");
+});
+
+/** Verifies the analysis classifies each binding by id, name, content, both, or no local match. */
+test("analyzeCharacterImport classifies every tag match kind", () => {
+  const card = JSON.parse(JSON.stringify(fixture().snapshot.cards[0]));
+  const embedded = [
+    { id: "tag-persona", name: "友好", description: "温和的表达", promptContent: "使用友好的语言。", tagType: "TONE" },  // same id
+    { id: "ext-same-both", name: "旅行", description: "旅行助手", promptContent: "帮助规划旅行。", tagType: "CUSTOM" },   // same name+content, different id
+    { id: "ext-same-name", name: "友好", description: "新描述", promptContent: "完全不同的提示词。", tagType: "CUSTOM" },  // name only
+    { id: "ext-same-content", name: "另一个名字", description: "新描述", promptContent: "使用友好的语言。", tagType: "CUSTOM" }, // content only
+    { id: "ext-none", name: "全新标签", description: "描述", promptContent: "独特内容。", tagType: "CUSTOM" },                // none, valued
+  ];
+  card.attachedTagIds = embedded.map(tag => tag.id);
+  const content = JSON.stringify({ schema: "operit_character_bundle_v1", card, tags: embedded });
+  const analysis = serialization.analyzeCharacterImport(content, "operit", fixture().snapshot.tags);
+  assert.equal(analysis.matches.length, 5);
+  assert.deepEqual(plain(analysis.matches.map(m => m.kind)), ["id", "name-and-content", "name-only", "content-only", "none"]);
+  assert.deepEqual(plain(analysis.matches.map(m => m.matchedBy)), [["name", "content"], ["name", "content"], ["name"], ["content"], []]);
+  assert.equal(analysis.matches[4].hasValues, true);
+});
+
+/** Verifies confirmed decisions drive the final card and staged tag changes. */
+test("applyImportResolutions honors reuse, create and drop decisions", () => {
+  const card = JSON.parse(JSON.stringify(fixture().snapshot.cards[0]));
+  const embedded = [
+    { id: "tag-persona", name: "友好", description: "温和的表达", promptContent: "使用友好的语言。", tagType: "TONE" },
+    { id: "ext-none", name: "全新标签", description: "描述", promptContent: "独特内容。", tagType: "CUSTOM" },
+    { id: "ext-drop", name: "被剔除", description: "描述", promptContent: "剔除内容。", tagType: "CUSTOM" },
+  ];
+  card.attachedTagIds = embedded.map(tag => tag.id);
+  const content = JSON.stringify({ schema: "operit_character_bundle_v1", card, tags: embedded });
+  const analysis = serialization.analyzeCharacterImport(content, "operit", fixture().snapshot.tags);
+  const resolutions = analysis.matches.map((m, i) => i === 0
+    ? { key: m.key, action: "reuse", matchedId: "tag-persona" }
+    : i === 1 ? { key: m.key, action: "create" } : { key: m.key, action: "drop" });
+  const plan = serialization.applyImportResolutions(analysis, resolutions);
+  // Reused tag keeps its canonical id; created tag gets a draft id; dropped tag is absent.
+  assert.equal(plan.card.attachedTagIds.length, 2);
+  assert.equal(plan.card.attachedTagIds[0], "tag-persona");
+  assert.equal(plan.tagChanges.created.length, 1);
+  assert.equal(plan.card.attachedTagIds[1], plan.tagChanges.created[0].draftId);
+  assert.equal(plan.tagChanges.created[0].values.name, "全新标签");
+});
+
+/** Verifies an invalid reuse decision cannot bind a tag that was not actually matched. */
+test("applyImportResolutions rejects a reuse of a non-matched tag", () => {
+  const card = JSON.parse(JSON.stringify(fixture().snapshot.cards[0]));
+  const embedded = [{ id: "ext-none", name: "全新标签", description: "描述", promptContent: "独特内容。", tagType: "CUSTOM" }];
+  card.attachedTagIds = embedded.map(tag => tag.id);
+  const analysis = serialization.analyzeCharacterImport(JSON.stringify({ schema: "operit_character_bundle_v1", card, tags: embedded }), "operit", []);
+  assert.throws(() => serialization.applyImportResolutions(analysis, [{ key: analysis.matches[0].key, action: "reuse", matchedId: "fabricated" }]), /绑定的本地标签不存在/);
+});
+
+/** Verifies id-only legacy bindings carry no values so the UI offers no recreate action. */
+test("analyzeCharacterImport marks legacy id-only bindings as valueless", () => {
+  const data = fixture(), legacyCard = { ...data.snapshot.cards[0], attachedTagIds: ["missing-tag"] };
+  const analysis = serialization.analyzeCharacterImport(JSON.stringify(legacyCard), "operit", data.snapshot.tags);
+  assert.equal(analysis.matches.length, 1);
+  assert.equal(analysis.matches[0].kind, "none");
+  assert.equal(analysis.matches[0].hasValues, false);
 });
