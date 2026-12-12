@@ -22,6 +22,7 @@ import 'package:operit2/ui/features/chat/components/style/input/agent/AgentChatI
 import 'package:operit2/ui/features/chat/components/style/input/agent/AgentModelSelectorPopup.dart';
 import 'package:operit2/ui/features/chat/viewmodel/ChatViewModel.dart';
 import 'package:operit2/ui/features/settings/model/ProviderLogo.dart';
+import 'package:operit2/ui/features/settings/model/ProviderTypePicker.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 import 'support/chat_voice_input_session.dart';
 
@@ -565,6 +566,116 @@ void main() {
   );
 
   setUp(ClientLogger.initialize);
+
+  testWidgets('catalog display names use locale, English, then the base name', (
+    tester,
+  ) async {
+    late BuildContext context;
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('ru'),
+        supportedLocales: AppLocalizations.supportedLocales,
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        home: Builder(
+          builder: (childContext) {
+            context = childContext;
+            return const SizedBox.shrink();
+          },
+        ),
+      ),
+    );
+    final cases = <(Map<String, String>, String)>[
+      ({'ru': 'Перевод', 'en': 'English'}, 'Перевод'),
+      ({'ru': ' ', 'en': 'English', 'zh': '中文'}, 'English'),
+      ({'en': ' ', 'zh': '中文'}, 'Catalog name'),
+      ({}, 'Catalog name'),
+    ];
+    for (final (names, expected) in cases) {
+      expect(
+        providerCatalogDisplayName(
+          context,
+          core.ProviderCatalogEntry(
+            providerTypeId: 'ADDON',
+            displayName: 'Catalog name',
+            displayNames: names,
+            category: 'plugin',
+            logoAsset: null,
+            logoColored: false,
+            pluginPackageName: null,
+            authMethods: const [],
+            defaultEndpoint: '',
+            endpointOptions: const [],
+            operations: const [],
+            models: const [],
+          ),
+        ),
+        expected,
+      );
+    }
+  });
+
+  for (final (language, providerLabel) in [
+    (AppLanguage.russian, 'Local Gateway'),
+    (AppLanguage.chinese, '本地网关'),
+    (AppLanguage.english, 'Local Gateway'),
+  ]) {
+    testWidgets('creates and saves a provider with ${language.name} UI', (
+      tester,
+    ) async {
+      final previousLanguage = UserPreferencesManager.appLanguage.value;
+      UserPreferencesManager.appLanguage.value = language;
+      addTearDown(() => UserPreferencesManager.appLanguage.value = previousLanguage);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(412, 892);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final bridge = _ModelSettingsBridge();
+      final key = GlobalKey<ModelSettingsPanelState>();
+      await _pumpModelSettings(tester, bridge, key);
+      final l10n = AppLocalizations.of(key.currentContext!)!;
+      expect(Localizations.localeOf(key.currentContext!).languageCode,
+          language.locale!.languageCode);
+
+      await tester.tap(find.byTooltip(l10n.settingsModelAddProvider));
+      await tester.pumpAndSettle();
+      expect(find.text(l10n.settingsModelCreateProvider), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      final search = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      );
+      await tester.enterText(search, 'LOCAL_GATEWAY');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(providerLabel));
+      await tester.pumpAndSettle();
+
+      final endpoint = find.widgetWithText(TextFormField, l10n.settingsModelApiEndpoint);
+      const testEndpoint = 'http://127.0.0.1:49197/v1/chat/completions';
+      const dummyKey = 'fixture-provider-key-not-real';
+      await tester.enterText(endpoint, testEndpoint);
+      final addKey = find.byTooltip(l10n.settingsModelAddApiKey);
+      await tester.ensureVisible(addKey);
+      await tester.tap(addKey);
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const ValueKey('pool-key-input')), dummyKey);
+      await tester.tap(find.widgetWithText(FilledButton, l10n.settingsSectionAdd));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, l10n.save));
+      await tester.pumpAndSettle();
+
+      final saved = bridge.createdProvider!;
+      expect(saved.providerTypeId, 'LOCAL_GATEWAY');
+      expect(saved.name, providerLabel);
+      expect(saved.endpoint, testEndpoint);
+      expect(saved.apiKey, dummyKey);
+      expect(saved.apiKeyPool.single.key, dummyKey);
+      expect(bridge.connectionTestCalls, 0);
+      expect(bridge.availableModelsCalls, 0);
+      expect((await key.currentState!.loadFuture).providers
+          .singleWhere((profile) => profile.id == saved.id).toJson(), saved.toJson());
+      expect(tester.takeException(), isNull);
+    }, variant: TargetPlatformVariant({TargetPlatform.android}));
+  }
   testWidgets(
     'provider editor validates and persists accounts in the main form',
     (tester) async {
@@ -1637,7 +1748,10 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
         );
         result = null;
       case 'getProviderProfiles':
-        result = [provider.toJson()];
+        result = [
+          provider.toJson(),
+          if (createdProvider case final newProfile?) newProfile.toJson(),
+        ];
       case 'getAllModelSummaries':
         result = [
           for (final item in provider.models)
@@ -1787,7 +1901,7 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
                   providerTypeId: 'LOCAL_GATEWAY',
                   displayName: 'Local Gateway',
                   category: 'local',
-                  displayNames: {'en': 'Local Gateway'},
+                  displayNames: {'en': 'Local Gateway', 'zh': '本地网关'},
                   logoAsset: null,
                   logoColored: false,
                   pluginPackageName: null,
