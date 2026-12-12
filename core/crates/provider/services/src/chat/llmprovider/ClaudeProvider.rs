@@ -1230,14 +1230,16 @@ fn fit_max_tokens_to_thinking_budget(
 }
 
 fn sanitize_tool_call_id(raw: &str) -> String {
+    let valid = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-';
+    // Valid IDs are opaque. Collapsing underscores can merge distinct parallel calls.
+    if !raw.is_empty() && raw.chars().all(valid) {
+        return raw.to_owned();
+    }
+
     let mut output = String::new();
     let mut previous_underscore = false;
     for ch in raw.chars() {
-        let next = if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
-            ch
-        } else {
-            '_'
-        };
+        let next = if valid(ch) { ch } else { '_' };
         if next == '_' {
             if !previous_underscore {
                 output.push(next);
