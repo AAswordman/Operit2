@@ -4,7 +4,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:operit2/ui/common/markdown/MarkdownCodeTypeface.dart';
-import 'package:operit2/l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import 'package:flutter/services.dart';
 import 'package:operit2/core/bridge/PlatformCoreProxy.dart';
 import 'package:operit2/core/bridge/ProxyCoreRuntimeBridge.dart';
@@ -206,7 +206,7 @@ class _ImageLightboxViewerState extends State<_ImageLightboxViewer>
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final size = MediaQuery.of(context).size;
     final topPadding = MediaQuery.of(context).padding.top;
     final title = _cleanImageTitle(widget.attachment.filename, l10n);
@@ -451,7 +451,7 @@ class _GeneralAttachmentViewer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final isAudio = attachment.mimeType.startsWith('audio/');

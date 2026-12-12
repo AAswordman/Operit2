@@ -2,7 +2,7 @@
 
 import 'package:flutter/material.dart';
 
-import '../../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 /// Confirms a workspace or folder detachment and keeps failures available for retry.
 class WorkspaceUnbindDialog extends StatefulWidget {
@@ -49,7 +49,7 @@ class _WorkspaceUnbindDialogState extends State<WorkspaceUnbindDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final folderName = widget.folderName;
     final title = folderName == null
         ? l10n.workspaceUnbindTitle

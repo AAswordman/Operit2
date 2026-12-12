@@ -3,7 +3,7 @@
 import 'package:flutter/material.dart';
 import '../../../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core;
-import '../../../../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../viewmodel/ChatViewModel.dart';
 
 /// Route label and the send action to use while that label is visible.
@@ -71,7 +71,7 @@ class _ChatRouteStatusHintState extends State<ChatRouteStatusHint> {
     if (_claimInFlight) return;
     final chatId = widget.chatId;
     if (chatId == null) return;
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     _claimInFlight = true;
     try {
       final accepted = await showDialog<bool>(
@@ -109,7 +109,7 @@ class _ChatRouteStatusHintState extends State<ChatRouteStatusHint> {
   /// Renders the effective device and preserves the remote-owner offline explanation.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     if (widget.chatId == null) {
       return widget.builder(
         const ChatRouteComposerHint(

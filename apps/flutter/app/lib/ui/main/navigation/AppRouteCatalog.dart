@@ -3,7 +3,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
-import '../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../common/icons/MaterialIconNameResolver.dart';
 import '../screens/OperitScreens.dart';
 import '../screens/ScreenRouteRegistry.dart';
@@ -25,7 +25,7 @@ class AppRouteCatalog {
     List<core_proxy.ToolPkgNavigationEntry> toolPkgNavigationEntries =
         const <core_proxy.ToolPkgNavigationEntry>[],
   }) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final toolPkgRouteSpecs = <RouteSpec>[
       for (final route in toolPkgUiRoutes)
         if (route.runtime.trim().toLowerCase() == _toolPkgRuntimeComposeDsl)

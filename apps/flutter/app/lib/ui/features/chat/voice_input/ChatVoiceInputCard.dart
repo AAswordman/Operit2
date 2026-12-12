@@ -8,7 +8,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:operit_ui/operit_ui.dart';
 
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../theme/OperitTheme.dart';
 import 'ChatVoiceInputSession.dart';
 import 'ChatVoiceWave.dart';
@@ -679,7 +679,7 @@ class _ChatVoiceInputCardState extends State<ChatVoiceInputCard>
         ),
       );
     }
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final problem = session.problem;
     final (String message, Color color) = switch (session.phase) {
       ChatVoiceInputPhase.error => (
@@ -710,7 +710,7 @@ class _ChatVoiceInputCardState extends State<ChatVoiceInputCard>
         phase == ChatVoiceInputPhase.thinking ||
         phase == ChatVoiceInputPhase.typing;
     final label = showsThinking
-        ? AppLocalizations.of(context)!.chatVoiceThinking
+        ? context.l10n.chatVoiceThinking
         : '${elapsed.inMinutes}:${(elapsed.inSeconds % 60).toString().padLeft(2, '0')}';
     return AnimatedOpacity(
       opacity: phase == ChatVoiceInputPhase.listening || showsThinking ? 1 : 0,
@@ -768,7 +768,7 @@ class _ChatVoiceInputCardState extends State<ChatVoiceInputCard>
           : scheme.onSurface.withValues(alpha: 0.08),
       onTap: onTap,
       tooltip: phase == ChatVoiceInputPhase.listening
-          ? AppLocalizations.of(context)!.chatVoiceStopListening
+          ? context.l10n.chatVoiceStopListening
           : '',
       child: switch (phase) {
         ChatVoiceInputPhase.listening => Container(

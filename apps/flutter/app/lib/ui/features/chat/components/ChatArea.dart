@@ -1,6 +1,6 @@
 // ignore_for_file: file_names
 
-import 'package:operit2/l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 import 'dart:async';
 import 'dart:math' as math;
@@ -254,7 +254,8 @@ class _ChatAreaState extends State<ChatArea>
     final hasThemeBackground =
         themeSnapshot.useBackgroundImage &&
         (themeSnapshot.backgroundImageUri?.trim().isNotEmpty ?? false);
-    final showEmptyWordmark = !widget.hasCustomBackground && !hasThemeBackground;
+    final showEmptyWordmark =
+        !widget.hasCustomBackground && !hasThemeBackground;
     final showLoadingIndicator = _shouldShowLoadingIndicator();
     final itemCount =
         widget.messages.length +
@@ -1549,7 +1550,7 @@ class _MessageVariantSwitcher extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           IconButton(
-            tooltip: AppLocalizations.of(context)!.chatPreviousVariant,
+            tooltip: context.l10n.chatPreviousVariant,
             visualDensity: VisualDensity.compact,
             onPressed: hasPrevious
                 ? () async {
@@ -1568,7 +1569,7 @@ class _MessageVariantSwitcher extends StatelessWidget {
             ),
           ),
           IconButton(
-            tooltip: AppLocalizations.of(context)!.chatNextVariant,
+            tooltip: context.l10n.chatNextVariant,
             visualDensity: VisualDensity.compact,
             onPressed: hasNext
                 ? () async {
@@ -1623,7 +1624,7 @@ class _StatusMessage extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
       child: SelectableText(
-        isError ? apiErrorText(text, AppLocalizations.of(context)!) : text,
+        isError ? apiErrorText(text, context.l10n) : text,
         style: theme.textTheme.bodySmall?.copyWith(
           color: isError
               ? theme.colorScheme.error

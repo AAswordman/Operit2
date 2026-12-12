@@ -2,7 +2,7 @@
 
 import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:flutter/material.dart';
-import 'package:operit2/l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 import '../../../../../core/host/FileSaveService.dart';
 import '../../../../../core/host/FileShareService.dart';
@@ -32,7 +32,7 @@ class _ChatShareImagePreviewDialogState
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final colorScheme = Theme.of(context).colorScheme;
     return OperitDialogScaffold(
       title: l10n.chatSharePreview,
@@ -72,29 +72,29 @@ class _ChatShareImagePreviewDialogState
   }
 
   Future<void> _saveImage() {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return _runAction(l10n.chatShareSaveFailed, () async {
-    final path = await FileSaveService.saveBytes(
-      bytes: widget.image.bytes,
-      name: _fileName,
-      mimeType: 'image/png',
-      acceptedTypeGroups: <XTypeGroup>[
-        XTypeGroup(
-          label: l10n.chatSharePng,
-          extensions: <String>['png'],
-          mimeTypes: <String>['image/png'],
-          uniformTypeIdentifiers: <String>['public.png'],
-        ),
-      ],
-    );
-    if (path != null && mounted) {
-      _showMessage(l10n.chatShareSaved);
-    }
+      final path = await FileSaveService.saveBytes(
+        bytes: widget.image.bytes,
+        name: _fileName,
+        mimeType: 'image/png',
+        acceptedTypeGroups: <XTypeGroup>[
+          XTypeGroup(
+            label: l10n.chatSharePng,
+            extensions: <String>['png'],
+            mimeTypes: <String>['image/png'],
+            uniformTypeIdentifiers: <String>['public.png'],
+          ),
+        ],
+      );
+      if (path != null && mounted) {
+        _showMessage(l10n.chatShareSaved);
+      }
     });
   }
 
   Future<void> _shareImage(BuildContext buttonContext) async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final box = buttonContext.findRenderObject()! as RenderBox;
     final origin = box.localToGlobal(Offset.zero) & box.size;
     await _runAction(

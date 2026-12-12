@@ -3,7 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 abstract final class SettingsControlStyles {
   static const Size activePillSize = Size(78, 28);
@@ -270,7 +270,7 @@ class SettingsSectionAddButton extends StatelessWidget {
                 Icon(icon, size: 13, color: colorScheme.primary),
                 const SizedBox(width: 3),
                 Text(
-                  label ?? AppLocalizations.of(context)!.settingsSectionAdd,
+                  label ?? context.l10n.settingsSectionAdd,
                   style: Theme.of(context).textTheme.labelSmall?.copyWith(
                     color: colorScheme.onSurface,
                     fontSize: 11,

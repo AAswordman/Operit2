@@ -100,7 +100,10 @@ bool _ttsProviderCatalogUsesPlaceholder(
       );
 }
 
-bool _ttsConfigUsesPlaceholder(core_proxy.CoreOperitModelTtsConfigTtsConfig config, String name) {
+bool _ttsConfigUsesPlaceholder(
+  core_proxy.CoreOperitModelTtsConfigTtsConfig config,
+  String name,
+) {
   return _templateHasPlaceholder(config.endpoint, name) ||
       _templateHasPlaceholder(config.requestBody, name) ||
       config.headers.any(
@@ -118,11 +121,18 @@ bool _templateHasPlaceholder(String template, String name) {
   return false;
 }
 
-List<_TtsProviderGroup> _ttsProviderGroups(List<core_proxy.CoreOperitModelTtsConfigTtsConfig> configs) {
+List<_TtsProviderGroup> _ttsProviderGroups(
+  List<core_proxy.CoreOperitModelTtsConfigTtsConfig> configs,
+) {
   final byKey = <String, List<core_proxy.CoreOperitModelTtsConfigTtsConfig>>{};
   for (final config in configs) {
     final key = _ttsProviderGroupKey(config);
-    byKey.putIfAbsent(key, () => <core_proxy.CoreOperitModelTtsConfigTtsConfig>[]).add(config);
+    byKey
+        .putIfAbsent(
+          key,
+          () => <core_proxy.CoreOperitModelTtsConfigTtsConfig>[],
+        )
+        .add(config);
   }
   final groups = <_TtsProviderGroup>[];
   for (final entry in byKey.entries) {
@@ -144,11 +154,16 @@ List<_TtsProviderGroup> _ttsProviderGroups(List<core_proxy.CoreOperitModelTtsCon
   return groups;
 }
 
-String _ttsProviderGroupKey(core_proxy.CoreOperitModelTtsConfigTtsConfig config) {
+String _ttsProviderGroupKey(
+  core_proxy.CoreOperitModelTtsConfigTtsConfig config,
+) {
   return '${config.providerType}\u001F${config.endpoint}\u001F${config.name}';
 }
 
-int _compareTtsConfig(core_proxy.CoreOperitModelTtsConfigTtsConfig left, core_proxy.CoreOperitModelTtsConfigTtsConfig right) {
+int _compareTtsConfig(
+  core_proxy.CoreOperitModelTtsConfigTtsConfig left,
+  core_proxy.CoreOperitModelTtsConfigTtsConfig right,
+) {
   return _ttsConfigModelVoiceText(
     left,
   ).toLowerCase().compareTo(_ttsConfigModelVoiceText(right).toLowerCase());
@@ -236,20 +251,23 @@ String _formatSttModelDisplay(
   };
   final tokens = withoutDate
       .split('-')
-      .where((token) => token.isNotEmpty && !noiseTokens.contains(token.toLowerCase()))
-      .map(
-        (token) => token[0].toUpperCase() + token.substring(1),
+      .where(
+        (token) =>
+            token.isNotEmpty && !noiseTokens.contains(token.toLowerCase()),
       )
+      .map((token) => token[0].toUpperCase() + token.substring(1))
       .toList(growable: false);
   final baseName = tokens.isEmpty ? cleanId : tokens.join(' ');
   return dateSuffix == null ? baseName : '$baseName ($dateSuffix)';
 }
 
-String _ttsConfigModelVoiceText(core_proxy.CoreOperitModelTtsConfigTtsConfig config) {
+String _ttsConfigModelVoiceText(
+  core_proxy.CoreOperitModelTtsConfigTtsConfig config,
+) {
   final model = config.model.trim();
   final voice = config.voice.trim();
   if (model.isEmpty && voice.isEmpty) {
-    return ruUiText('系统默认音色');
+    return AppLocalizationContext.current.uiTtsSettingsModelsMessage;
   }
   if (model.isEmpty) {
     return voice;
@@ -296,7 +314,7 @@ String _availableTtsVoiceTitle(core_proxy.AvailableTtsVoice voice) {
   final model = voice.model.trim();
   final voiceName = voice.voice.trim();
   if (model.isEmpty && voiceName.isEmpty) {
-    return ruUiText('系统默认音色');
+    return AppLocalizationContext.current.uiTtsSettingsModelsMessage;
   }
   if (model.isEmpty) {
     return voiceName;
@@ -339,10 +357,12 @@ List<core_proxy.TtsHttpHeader> _parseHeaders(
   String label,
 ) {
   return items
-      .map((item) => core_proxy.TtsHttpHeader(
-        name: _jsonString(item['name'], '$label.name'),
-        value: _jsonString(item['value'], '$label.value'),
-      ))
+      .map(
+        (item) => core_proxy.TtsHttpHeader(
+          name: _jsonString(item['name'], '$label.name'),
+          value: _jsonString(item['value'], '$label.value'),
+        ),
+      )
       .toList(growable: false);
 }
 
@@ -356,7 +376,10 @@ List<core_proxy.TtsHttpResponsePipelineStep> _decodePipeline(
         final (index, item) = entry;
         final step = '$label[${index + 1}]';
         return core_proxy.TtsHttpResponsePipelineStep(
-          stepType: _jsonString(item['stepType'] ?? item['type'], '$step.stepType'),
+          stepType: _jsonString(
+            item['stepType'] ?? item['type'],
+            '$step.stepType',
+          ),
           path: _jsonString(item['path'], '$step.path'),
           headers: _parseHeaders(
             _jsonObjects(item['headers'] ?? const [], '$step.headers'),
@@ -374,12 +397,20 @@ List<Map<String, Object?>> _decodeJsonList(String raw, String label) =>
 /// Reads an array of objects with a field-specific diagnostic.
 List<Map<String, Object?>> _jsonObjects(Object? value, String label) {
   if (value is! List<Object?>) {
-    throw FormatException((isRussianUi ? '$label должно быть массивом' : '$label 必须是数组'));
+    throw FormatException(
+      AppLocalizationContext.current.uiTtsSettingsModelsMessage2(
+        (label).toString(),
+      ),
+    );
   }
   return value
       .map((item) {
         if (item is! Map<String, Object?>) {
-          throw FormatException((isRussianUi ? 'Элементы $label должны быть объектами' : '$label 每一项必须是对象'));
+          throw FormatException(
+            AppLocalizationContext.current.uiTtsSettingsModelsMessage3(
+              (label).toString(),
+            ),
+          );
         }
         return item;
       })
@@ -389,7 +420,11 @@ List<Map<String, Object?>> _jsonObjects(Object? value, String label) {
 /// Reads a required JSON string, including a deliberately empty value.
 String _jsonString(Object? value, String field) {
   if (value is String) return value;
-  throw FormatException((isRussianUi ? '$field должно быть строкой' : '$field 必须是字符串'));
+  throw FormatException(
+    AppLocalizationContext.current.uiTtsSettingsModelsMessage4(
+      (field).toString(),
+    ),
+  );
 }
 
 String _encodeJsonList(List<Object> value) {

@@ -226,7 +226,7 @@ class _SttProviderWorkspaceState extends State<_SttProviderWorkspace> {
   }
 
   void _submit() {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     if (!(_formKey.currentState?.validate() ?? false)) {
       return;
     }
@@ -283,7 +283,7 @@ class _SttProviderWorkspaceState extends State<_SttProviderWorkspace> {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final catalog = _requiredSttProviderCatalog(
       widget.providerCatalogEntries,
       _providerType,
@@ -294,9 +294,9 @@ class _SttProviderWorkspaceState extends State<_SttProviderWorkspace> {
           widget.config == null
               ? l10n.speechNewSttProvider
               : l10n.speechEditSttProvider,
-          style: Theme.of(context).textTheme.titleMedium?.copyWith(
-            fontWeight: OperitFontWeight.bold,
-          ),
+          style: Theme.of(
+            context,
+          ).textTheme.titleMedium?.copyWith(fontWeight: OperitFontWeight.bold),
         ),
         actions: <Widget>[
           if (_modelLoadGeneration > 0)
@@ -393,7 +393,11 @@ class _SttProviderWorkspaceState extends State<_SttProviderWorkspace> {
                       onChanged: (_) => setState(() {}),
                     ),
                     if (!localModel) ...<Widget>[
-                      _field(_endpointController, 'Endpoint', requiredField: true),
+                      _field(
+                        _endpointController,
+                        'Endpoint',
+                        requiredField: true,
+                      ),
                       Padding(
                         padding: const EdgeInsets.only(bottom: 10),
                         child: ApiKeyTextField(
@@ -426,7 +430,11 @@ class _SttProviderWorkspaceState extends State<_SttProviderWorkspace> {
                             l10n.speechTranscriptJsonPath,
                             requiredField: true,
                           ),
-                          _field(_headersController, 'Headers JSON', minLines: 3),
+                          _field(
+                            _headersController,
+                            'Headers JSON',
+                            minLines: 3,
+                          ),
                         ],
                       )
                     else if (!localModel)
@@ -458,7 +466,11 @@ class _SttProviderWorkspaceState extends State<_SttProviderWorkspace> {
                             l10n.speechTranscriptJsonPath,
                             requiredField: true,
                           ),
-                          _field(_headersController, 'Headers JSON', minLines: 3),
+                          _field(
+                            _headersController,
+                            'Headers JSON',
+                            minLines: 3,
+                          ),
                         ],
                       ),
                   ],
@@ -479,7 +491,9 @@ class _SttProviderWorkspaceState extends State<_SttProviderWorkspace> {
             ),
             const SizedBox(width: 8),
             FilledButton(
-              onPressed: _loadingModels || _modelLoadError != null ? null : _submit,
+              onPressed: _loadingModels || _modelLoadError != null
+                  ? null
+                  : _submit,
               child: Text(l10n.save),
             ),
           ],
@@ -499,9 +513,7 @@ class _SttProviderWorkspaceState extends State<_SttProviderWorkspace> {
       decoration: BoxDecoration(
         color: colorScheme.errorContainer.withValues(alpha: 0.25),
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(
-          color: colorScheme.error.withValues(alpha: 0.35),
-        ),
+        border: Border.all(color: colorScheme.error.withValues(alpha: 0.35)),
       ),
       child: Row(
         children: <Widget>[
@@ -542,9 +554,9 @@ class _SttProviderWorkspaceState extends State<_SttProviderWorkspace> {
           Expanded(
             child: Text(
               _errorMessage!,
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: colorScheme.error,
-              ),
+              style: Theme.of(
+                context,
+              ).textTheme.bodySmall?.copyWith(color: colorScheme.error),
             ),
           ),
           IconButton(
@@ -619,7 +631,7 @@ class _SttProviderWorkspaceState extends State<_SttProviderWorkspace> {
   }
 
   Widget _buildModelSection(bool localModel, bool jsonAudio) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final colorScheme = Theme.of(context).colorScheme;
     if (!localModel &&
         !jsonAudio &&
@@ -706,7 +718,11 @@ class _SttProviderWorkspaceState extends State<_SttProviderWorkspace> {
             ),
           ),
         ),
-        for (var index = 0; index < _availableModels.length; index++) ...<Widget>[
+        for (
+          var index = 0;
+          index < _availableModels.length;
+          index++
+        ) ...<Widget>[
           if (index > 0) const SizedBox(height: 6),
           _buildLocalModelCard(_availableModels[index], selectedModelId),
         ],
@@ -818,7 +834,7 @@ class _SttProviderWorkspaceState extends State<_SttProviderWorkspace> {
     Widget? suffixIcon,
     ValueChanged<String>? onChanged,
   }) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: TextFormField(

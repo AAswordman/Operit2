@@ -1,6 +1,6 @@
+import 'package:operit2/l10n/AppLocalization.dart';
 // ignore_for_file: file_names
 
-import 'package:operit2/l10n/legacy_ru_ui.dart';
 import '../../../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
 import '../../../../viewmodel/ChatViewModel.dart';
@@ -59,10 +59,9 @@ List<SlashCommandOption> builtinSlashCommandOptions({
   return <SlashCommandOption>[
     SlashCommandOption(
       name: 'new',
-      title: (isRussianUi ? 'Новый чат' : useEnglish ? 'New chat' : '新建对话'),
-      description: (isRussianUi ? 'Создать новый чат' : useEnglish
-          ? 'Start a new conversation'
-          : '创建一个新的对话'),
+      title: AppLocalizationContext.current.uiSlashCommandCatalogTitle,
+      description:
+          AppLocalizationContext.current.uiSlashCommandCatalogDescription,
       usage: '/new',
       argumentHint: null,
       acceptsArguments: false,
@@ -71,10 +70,9 @@ List<SlashCommandOption> builtinSlashCommandOptions({
     ),
     SlashCommandOption(
       name: 'undo',
-      title: (isRussianUi ? 'Отменить' : useEnglish ? 'Undo' : '撤销'),
-      description: (isRussianUi ? 'Отменить последнее сообщение' : useEnglish
-          ? 'Undo the last user message'
-          : '撤销上一条消息'),
+      title: AppLocalizationContext.current.workspaceUndo,
+      description:
+          AppLocalizationContext.current.uiSlashCommandCatalogDescription2,
       usage: '/undo',
       argumentHint: null,
       acceptsArguments: false,
@@ -83,10 +81,9 @@ List<SlashCommandOption> builtinSlashCommandOptions({
     ),
     SlashCommandOption(
       name: 'compact',
-      title: (isRussianUi ? 'Сжать контекст' : useEnglish ? 'Compact' : '压缩上下文'),
-      description: (isRussianUi ? 'Сократить контекст с помощью сводки чата' : useEnglish
-          ? 'Summarize conversation to reduce context size'
-          : '总结会话以减少上下文大小'),
+      title: AppLocalizationContext.current.uiSlashCommandCatalogTitle2,
+      description:
+          AppLocalizationContext.current.uiSlashCommandCatalogDescription3,
       usage: '/compact',
       argumentHint: null,
       acceptsArguments: false,
@@ -95,10 +92,9 @@ List<SlashCommandOption> builtinSlashCommandOptions({
     ),
     SlashCommandOption(
       name: 'fork',
-      title: (isRussianUi ? 'Создать ветку' : useEnglish ? 'Fork' : '创建分支'),
-      description: (isRussianUi ? 'Начать отдельную ветку текущего чата' : useEnglish
-          ? 'Create a new branch from the current conversation'
-          : '从当前会话创建分支新会话'),
+      title: AppLocalizationContext.current.chatCreateBranch,
+      description:
+          AppLocalizationContext.current.uiSlashCommandCatalogDescription4,
       usage: '/fork',
       argumentHint: null,
       acceptsArguments: false,
@@ -107,10 +103,9 @@ List<SlashCommandOption> builtinSlashCommandOptions({
     ),
     SlashCommandOption(
       name: 'export',
-      title: (isRussianUi ? 'Экспорт чата' : useEnglish ? 'Export' : '导出会话'),
-      description: (isRussianUi ? 'Сохранить историю текущего чата в JSON' : useEnglish
-          ? 'Export the current conversation history to JSON'
-          : '将当前会话记录导出为 JSON'),
+      title: AppLocalizationContext.current.uiSlashCommandCatalogTitle3,
+      description:
+          AppLocalizationContext.current.uiSlashCommandCatalogDescription5,
       usage: '/export',
       argumentHint: null,
       acceptsArguments: false,
@@ -119,10 +114,9 @@ List<SlashCommandOption> builtinSlashCommandOptions({
     ),
     SlashCommandOption(
       name: 'terminal',
-      title: (isRussianUi ? 'Терминал' : useEnglish ? 'Terminal' : '终端'),
-      description: (isRussianUi ? 'Открыть терминал проекта' : useEnglish
-          ? 'Open a workspace terminal session'
-          : '打开工作区终端'),
+      title: AppLocalizationContext.current.terminal,
+      description:
+          AppLocalizationContext.current.uiSlashCommandCatalogDescription6,
       usage: '/terminal',
       argumentHint: null,
       acceptsArguments: false,
@@ -131,10 +125,9 @@ List<SlashCommandOption> builtinSlashCommandOptions({
     ),
     SlashCommandOption(
       name: 'mcp',
-      title: (isRussianUi ? 'Сервисы MCP' : useEnglish ? 'MCP' : 'MCP 服务'),
-      description: (isRussianUi ? 'Просмотреть и настроить включённые серверы MCP' : useEnglish
-          ? 'View or disable currently enabled MCP servers'
-          : '查看或管理当前已开启的 MCP 服务器'),
+      title: AppLocalizationContext.current.settingsToolsMcp,
+      description:
+          AppLocalizationContext.current.uiSlashCommandCatalogDescription7,
       usage: '/mcp',
       argumentHint: null,
       acceptsArguments: false,
@@ -143,10 +136,9 @@ List<SlashCommandOption> builtinSlashCommandOptions({
     ),
     SlashCommandOption(
       name: 'model',
-      title: (isRussianUi ? 'Сменить модель' : useEnglish ? 'Model' : '切换模型'),
-      description: (isRussianUi ? 'Выбрать другую модель' : useEnglish
-          ? 'Select a different chat model'
-          : '选择不同的模型'),
+      title: AppLocalizationContext.current.uiSlashCommandCatalogTitle4,
+      description:
+          AppLocalizationContext.current.uiSlashCommandCatalogDescription8,
       usage: '/model',
       argumentHint: null,
       acceptsArguments: false,
@@ -226,7 +218,9 @@ SlashCommandOption? findSlashCommandByName(
   return null;
 }
 
-SlashCommandOption _pluginCommandOption(core_proxy.ToolPkgCoreCommandInfo info) {
+SlashCommandOption _pluginCommandOption(
+  core_proxy.ToolPkgCoreCommandInfo info,
+) {
   final name = info.name.trim();
   final usage = info.usage.trim().isNotEmpty ? info.usage.trim() : '/$name';
   final hint = _extractArgumentHint(name: name, usage: usage, args: info.args);

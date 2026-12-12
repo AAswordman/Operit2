@@ -11,7 +11,7 @@ import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
 import 'package:operit2/core/proxy/ToolArguments.dart';
 
-import '../../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../common/interactions/ChainedScrollController.dart';
 import '../../../../common/markdown/StreamMarkdownRenderer.dart';
 import 'ChatActivityDisclosure.dart';
@@ -460,9 +460,7 @@ class _ToolCallRowState extends State<ToolCallRow> {
   Widget build(BuildContext context) {
     final presentation = widget.presentation;
     final theme = Theme.of(context);
-    final l10n =
-        AppLocalizations.of(context) ??
-        lookupAppLocalizations(Localizations.localeOf(context));
+    final l10n = context.l10n;
     final title =
         presentation.display?.labelFor(
           Localizations.localeOf(context),
@@ -651,11 +649,7 @@ class DirectoryListingDisplay extends StatelessWidget {
                 ),
               if (entries.isEmpty)
                 Text(
-                  (AppLocalizations.of(context) ??
-                          lookupAppLocalizations(
-                            Localizations.localeOf(context),
-                          ))
-                      .emptyFolder,
+                  (context.l10n).emptyFolder,
                   style: style.copyWith(
                     color: theme.colorScheme.onSurfaceVariant,
                   ),

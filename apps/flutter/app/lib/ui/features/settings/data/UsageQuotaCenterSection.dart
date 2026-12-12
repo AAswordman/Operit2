@@ -6,7 +6,7 @@ import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core;
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../model/ProviderLogo.dart';
 import 'UsageBentoComponents.dart';
 import 'UsageFormatters.dart';
@@ -54,8 +54,7 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
       final state = await widget.clients.servicesProviderCheckinService
           .checkinProvider(providerId: providerId, targetNodeId: null);
       await widget.onStateUpdated();
-      if (mounted)
-        _showSnack(_checkinSummary(AppLocalizations.of(context)!, state));
+      if (mounted) _showSnack(_checkinSummary(context.l10n, state));
     } catch (error) {
       if (mounted) _showSnack('$error');
     } finally {
@@ -71,7 +70,7 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
           .checkinAll();
       await widget.onStateUpdated();
       if (!mounted) return;
-      final l10n = AppLocalizations.of(context)!;
+      final l10n = context.l10n;
       final pressed = states.where((state) => state.last != null).length;
       _showSnack(l10n.settingsQuotaCheckinAllDone(pressed));
     } catch (error) {
@@ -245,7 +244,7 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final colors = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
     final snapshots = widget.quotaState.snapshots;
@@ -984,7 +983,7 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
     TextTheme text,
     core.QuotaWindow window,
   ) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final pctUsed = (window.usedPercent ?? 0.0).clamp(0.0, 100.0);
     // A window set aside doesn't stop the account when it's used up, so its bar
     // stays neutral however full it is.
@@ -1322,7 +1321,7 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
     core.ProviderQuotaSnapshot snapshot,
     core.ProviderLocalBudget? existing,
   ) async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final limitCtrl = TextEditingController(
       text: existing != null
           ? existing.monthlyBudget.toStringAsFixed(2)
@@ -1442,7 +1441,7 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
     core.ProviderQuotaProbeConfig? existing,
     List<core.RuntimeDeviceSpaceDevice> peers,
   ) async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     var protocol = existing?.protocol ?? core.ProviderBalanceProtocol.auto;
     String? preferredNodeId = existing?.preferredProbeNodeId;
     final pathCtrl = TextEditingController(text: existing?.customPath ?? '');

@@ -1,4 +1,5 @@
-import 'package:operit2/l10n/legacy_ru_ui.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
+
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
@@ -32,7 +33,7 @@ class SidebarMoreMenuButton<T> extends StatelessWidget {
     required this.actions,
     required this.onSelected,
     required this.color,
-    this.tooltip = '更多操作',
+    this.tooltip,
     this.onMenuOpenChanged,
     this.compact = false,
     this.child,
@@ -41,7 +42,7 @@ class SidebarMoreMenuButton<T> extends StatelessWidget {
   final List<SidebarMenuAction<T>> actions;
   final ValueChanged<T> onSelected;
   final Color color;
-  final String tooltip;
+  final String? tooltip;
   final ValueChanged<bool>? onMenuOpenChanged;
   final bool compact;
   final Widget? child;
@@ -53,7 +54,7 @@ class SidebarMoreMenuButton<T> extends StatelessWidget {
     return SizedBox.square(
       dimension: side,
       child: PopupMenuButton<T>(
-        tooltip: (tooltip == '更多操作' ? ruUiText(tooltip) : tooltip),
+        tooltip: (tooltip ?? context.l10n.localModelsMoreActions),
         padding: EdgeInsets.zero,
         borderRadius: BorderRadius.circular(6),
         color: Color.alphaBlend(

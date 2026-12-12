@@ -1,6 +1,6 @@
+import 'package:operit2/l10n/AppLocalization.dart';
 // ignore_for_file: file_names
 
-import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
 
 /// Identifies the device that executes a workspace artifact.
@@ -36,5 +36,10 @@ class WorkspaceArtifactOwner {
   }
 
   /// Describes the execution location in artifact chrome.
-  String get label => (isRussianUi ? '$deviceName · $platform${isLocal ? ' · это устройство' : ''}' : '$deviceName · $platform${isLocal ? ' · 本设备' : ''}');
+  String get label =>
+      AppLocalizationContext.current.uiWorkspaceArtifactOwnerLabel(
+        (deviceName).toString(),
+        (platform).toString(),
+        (isLocal).toString(),
+      );
 }

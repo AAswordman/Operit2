@@ -3,7 +3,7 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 /// Manual invocation uses the same send/get/cancel operations as AI package calls.
 class A2ATaskDialog extends StatefulWidget {
@@ -61,7 +61,7 @@ class _A2ATaskDialogState extends State<A2ATaskDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return AlertDialog(
       title: Text(l10n.a2aTaskTitle),
       content: SizedBox(

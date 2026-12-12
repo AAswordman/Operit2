@@ -4,7 +4,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core;
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../components/ApiKeyTextField.dart';
 import '../components/SettingsControlStyles.dart';
 
@@ -88,7 +88,7 @@ class _ApiKeyPoolEditorState extends State<ApiKeyPoolEditor> {
 
   /// Opens the shared entry form for a new batch or a saved key.
   Future<void> _edit([core.ApiKeyInfo? entry]) async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final name = TextEditingController(text: entry?.name);
     final keyText = TextEditingController(text: entry?.key);
     final form = GlobalKey<FormState>();
@@ -317,7 +317,7 @@ class _ApiKeyPoolEditorState extends State<ApiKeyPoolEditor> {
   /// Builds compact controls that also fit the mobile provider dialog.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),

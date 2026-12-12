@@ -11,7 +11,7 @@ import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/link/CoreLinkProtocol.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../common/components/CommonNetworkErrorView.dart';
 import '../../../common/ApiErrorText.dart';
 import '../../../common/ThinkingLevelText.dart';
@@ -93,7 +93,7 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel>
     core_proxy.FunctionType functionType,
     ModelSettingsData data,
   ) async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final selected = await _FunctionModelSelectorDialog.show(
       context: context,
       clients: widget.clients,
@@ -206,7 +206,7 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel>
         return;
       }
       await _showProviderConfigError(
-        title: AppLocalizations.of(context)!.settingsModelCreateProvider,
+        title: context.l10n.settingsModelCreateProvider,
         error: error,
       );
     }
@@ -228,7 +228,7 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel>
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return FutureBuilder<ModelSettingsData>(
       future: _future,
       builder: (context, snapshot) {
@@ -383,7 +383,7 @@ mixin _ModelSettingsActions<T extends StatefulWidget> on State<T> {
 
   /// Selects the global chat model from the active settings surface.
   Future<void> _selectChatModel(String providerId, String modelId) async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     if (modelId.toLowerCase().contains('autoglm')) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(l10n.settingsModelChatAutoGlmWarning)),
@@ -411,7 +411,7 @@ mixin _ModelSettingsActions<T extends StatefulWidget> on State<T> {
       }
       if (_findProviderCatalogEntry(catalogEntries, provider.providerTypeId) ==
           null) {
-        final l10n = AppLocalizations.of(context)!;
+        final l10n = context.l10n;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
@@ -466,7 +466,7 @@ mixin _ModelSettingsActions<T extends StatefulWidget> on State<T> {
         return;
       }
       await _showProviderConfigError(
-        title: AppLocalizations.of(context)!.settingsModelEditProvider,
+        title: context.l10n.settingsModelEditProvider,
         error: error,
       );
     }
@@ -622,7 +622,7 @@ mixin _ModelSettingsActions<T extends StatefulWidget> on State<T> {
       if (!mounted) {
         return null;
       }
-      final l10n = AppLocalizations.of(context)!;
+      final l10n = context.l10n;
       final action = await _AddProviderModelErrorDialog.show(
         context: context,
         title: l10n.settingsModelSyncModels,
@@ -641,7 +641,7 @@ mixin _ModelSettingsActions<T extends StatefulWidget> on State<T> {
   Future<void> _createCustomProviderModel(
     core_proxy.ProviderProfile provider,
   ) async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final modelId = await _TextInputDialog.show(
       context: context,
       title: l10n.settingsModelAddManual,
@@ -999,7 +999,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
     core_proxy.ProviderCatalogEntry entry,
     core_proxy.ProviderProfile existing,
   ) async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final name = providerCatalogDisplayName(context, entry);
     final keyMethod =
         entry.pluginPackageName == null ||
@@ -1286,7 +1286,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
     await showDialog<void>(
       context: context,
       builder: (dialogContext) {
-        final l10n = AppLocalizations.of(dialogContext)!;
+        final l10n = dialogContext.l10n;
         return AlertDialog(
           title: Text(l10n.settingsModelApiEndpoint),
           content: ConstrainedBox(
@@ -1335,9 +1335,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
   /// Probes a draft credential using the current endpoint, headers, and first model.
   Future<core_proxy.ApiKeyInfo> _testPoolEntry(core_proxy.ApiKeyInfo entry) {
     if (!_validateProviderForm()) {
-      return Future.error(
-        FormatException(AppLocalizations.of(context)!.settingsAdvanced),
-      );
+      return Future.error(FormatException(context.l10n.settingsAdvanced));
     }
     final provider = widget.provider!;
     final requestLimit = int.tryParse(_requestLimitController.text, radix: 10);
@@ -1346,9 +1344,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
       radix: 10,
     );
     if (requestLimit == null || maxConcurrent == null) {
-      throw FormatException(
-        AppLocalizations.of(context)!.settingsModelProviderInvalidNumber,
-      );
+      throw FormatException(context.l10n.settingsModelProviderInvalidNumber);
     }
     return widget.clients.application.testProviderApiKey(
       provider: core_proxy.ProviderProfile(
@@ -1447,7 +1443,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
   /// Builds editable provider settings for both new and existing profiles.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final editing = widget.provider != null;
     if (_selectingProvider) {
       final configuredKeys = widget.configuredProviderTypeIds
@@ -2312,7 +2308,7 @@ class _AvailableModelDialogState extends State<_AvailableModelDialog> {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final textTheme = theme.textTheme;
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final query = _searchController.text.trim();
     final filteredModels = _filteredModels(l10n);
     final includeSource = _scope == _AvailableModelListScope.all;
@@ -2662,7 +2658,7 @@ class _AvailableModelItemCard extends StatelessWidget {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final textTheme = theme.textTheme;
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final contextLengthText = _formatContextLength(
       model.context?.maxContextTokens,
     );
@@ -2832,7 +2828,7 @@ class _CatalogStatusLine extends StatelessWidget {
   /// Builds the model selection controls with the current dialog state.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final error = retryError;
@@ -2944,7 +2940,7 @@ class _TextInputDialogState extends State<_TextInputDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return AlertDialog(
       title: Text(widget.title),
       content: Form(
@@ -3028,7 +3024,7 @@ class _ProviderCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final colorScheme = Theme.of(context).colorScheme;
     final chatProvider = provider.id == chatBinding.providerId;
     final displayedModel = _displayedModelForProvider(provider, chatBinding);
@@ -3570,7 +3566,7 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen>
     if (!mounted) {
       return;
     }
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     _notify(l10n.settingsModelSaveFailed(_errorMessage(error)), error: true);
   }
 
@@ -3639,7 +3635,7 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen>
   }
 
   void _notifySyncResult(core_proxy.ProviderModelSyncResult result) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     for (final adjustment in result.bindingAdjustments) {
       if (adjustment.newModelId == null) {
         _notify(
@@ -3747,9 +3743,7 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen>
       // A test of this model is already running, or a batch has it queued.
       return null;
     }
-    final appliedNote = AppLocalizations.of(
-      context,
-    )!.settingsModelCapabilitiesApplied;
+    final appliedNote = context.l10n.settingsModelCapabilitiesApplied;
     final manager = widget.clients.preferencesModelConfigManager;
     setState(() {
       _tests[key] = const _ModelTestResult.testing();
@@ -3830,7 +3824,7 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen>
     if (!mounted || _batchRunning || models.isEmpty) {
       return;
     }
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     setState(() {
       _batchRunning = true;
       _batchStopping = false;
@@ -3924,7 +3918,7 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen>
 
   /// Deletes the checked models once the user confirms; models a function uses are kept.
   Future<void> _deleteChecked(core_proxy.ProviderProfile provider) async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final chosen = _checkedModels(provider);
     if (chosen.isEmpty) {
       return;
@@ -4001,7 +3995,7 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen>
     BuildContext buttonContext,
     core_proxy.ProviderProfile provider,
   ) async {
-    final l10n = AppLocalizations.of(buttonContext)!;
+    final l10n = buttonContext.l10n;
     final button = buttonContext.findRenderObject()! as RenderBox;
     final startEdge = Directionality.of(buttonContext) == TextDirection.ltr
         ? button.size.bottomLeft(Offset.zero)
@@ -4049,7 +4043,7 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen>
   /// Builds the provider details and the actions that populate its model list.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final colorScheme = Theme.of(context).colorScheme;
     final provider = _provider;
     if (provider == null) {
@@ -4315,7 +4309,7 @@ class _ModelListToolbar extends StatelessWidget {
   /// Builds the controls for the current toolbar mode.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final labelStyle = theme.textTheme.labelLarge?.copyWith(
@@ -4596,7 +4590,7 @@ class _DeleteModelsConfirmDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     return AlertDialog(
       title: Text(l10n.settingsModelDeleteModelsTitle(count)),
@@ -4951,7 +4945,7 @@ class _ProviderModelTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
@@ -5211,7 +5205,7 @@ class _TestStatusDotState extends State<_TestStatusDot>
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final result = widget.result;
@@ -5415,7 +5409,7 @@ class _TestResultBubbleState extends State<_TestResultBubble> {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
@@ -5695,7 +5689,7 @@ class _ModelInlineSettingsViewState extends State<_ModelInlineSettingsView> {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
       decoration: BoxDecoration(
@@ -6169,7 +6163,7 @@ class _ModelInlineSettingsFormState extends State<_ModelInlineSettingsForm> {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return LayoutBuilder(
       builder: (context, constraints) {
         final wide = constraints.maxWidth >= _wideLayoutWidth;
@@ -6469,7 +6463,7 @@ class _ModelCardMenu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     PopupMenuItem<_ModelCardAction> item(
@@ -6612,7 +6606,7 @@ class _ModelThinkingControl extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     if (settings.levels.isEmpty) {
       return ConstrainedBox(
@@ -7050,7 +7044,7 @@ class _ThinkingDescribeDialogState extends State<_ThinkingDescribeDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     return AlertDialog(
@@ -7542,7 +7536,7 @@ class _ModelCapabilityCapsules extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
 
     final creditRate = _creditRateOf(model);
     final capsules = <Widget>[
@@ -7718,7 +7712,7 @@ class _FunctionMappingGroupsState extends State<_FunctionMappingGroups> {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final colorScheme = Theme.of(context).colorScheme;
     final followingCount = widget.data.functionBindings.entries
         .where(
@@ -7901,7 +7895,7 @@ class _FunctionMappingRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final colorScheme = Theme.of(context).colorScheme;
     final warning = summary == null
         ? l10n.settingsModelFunctionMappingsMissing(
@@ -8019,7 +8013,7 @@ class _FollowChatBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final colorScheme = Theme.of(context).colorScheme;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
@@ -8178,7 +8172,7 @@ class _FunctionModelSelectorDialogState
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     if (widget.summaries.isEmpty) {
       return AlertDialog(
         title: Text(
@@ -8282,7 +8276,7 @@ class _FollowChatQuickOption extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final colorScheme = Theme.of(context).colorScheme;
     return Material(
       color: selected
@@ -8499,7 +8493,7 @@ class _ProviderConfigErrorDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return AlertDialog(
       title: Text(title),
       content: Text(message),
@@ -8571,7 +8565,7 @@ class _AddProviderModelErrorDialog extends StatelessWidget {
   /// Builds the model import error dialog.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return AlertDialog(
       title: Text(title ?? l10n.settingsModelAddModel),
       content: SizedBox(
@@ -8630,7 +8624,7 @@ class _DeleteModelBlockedDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final names = functionTypes
         .map((functionType) => _functionTypeTitle(l10n, functionType))
         .join(' · ');
@@ -8669,7 +8663,7 @@ class _DeleteProviderBlockedDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final names = functionTypes
         .map((functionType) => _functionTypeTitle(l10n, functionType))
         .join(' · ');
@@ -8711,7 +8705,7 @@ class _DeleteProviderConfirmDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return AlertDialog(
       title: Text(l10n.delete),
       content: Text(
@@ -8752,7 +8746,7 @@ class _ProviderPluginAuthField extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final language = Localizations.localeOf(context).languageCode;
     final label = method.labels[language] ?? method.label;
     final signedIn = status?.signedIn == true;
@@ -8817,7 +8811,7 @@ class _CodexLoginField extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final signedIn = status?.signedIn == true;
     final account = status == null
         ? ''
@@ -8903,9 +8897,7 @@ class _DialogTextField extends StatelessWidget {
             return label;
           }
           if (numberOnly && int.tryParse(text, radix: 10) == null) {
-            return AppLocalizations.of(
-              context,
-            )!.settingsModelProviderInvalidNumber;
+            return context.l10n.settingsModelProviderInvalidNumber;
           }
           return validator?.call(value);
         },

@@ -18,7 +18,7 @@ import '../../../core/backup/ChatBackupService.dart';
 import '../../common/Operit1SnapshotImportFlow.dart';
 export '../../common/Operit1SnapshotImportFlow.dart'
     show OnboardingSnapshotImportPage;
-import '../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../common/StorageDirectorySelectionError.dart';
 import '../../common/DeviceSpaceDiscoveryPanel.dart';
 import '../../common/OperitLogoMark.dart';
@@ -488,7 +488,7 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
       }
       setState(() {
         _setupError = error is SameStorageDirectoryException
-            ? AppLocalizations.of(context)!.storageDirectoriesMustDiffer
+            ? context.l10n.storageDirectoriesMustDiffer
             : '$error';
       });
     } finally {
@@ -723,7 +723,7 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
 
   /// Persists the selected storage location and enters runtime-backed setup.
   Future<void> _confirmStorageLocation() async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final runtimeRoot = _runtimeRootController.text.trim();
     final workspaceRoot = _workspaceRootController.text.trim();
     if (runtimeRoot.isEmpty || workspaceRoot.isEmpty) {
@@ -918,7 +918,7 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
   }
 
   Future<void> _saveModelSetup() async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final formState = _modelFormKey.currentState;
     if (formState == null) {
       throw StateError('model setup form state is not ready');
@@ -1292,7 +1292,7 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
   }
 
   String get _primaryActionLabel {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     if (_isAgreementPage) {
       if (_agreementWaitSeconds > 0) {
         return l10n.onboardingWait;
@@ -1332,9 +1332,9 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
   }
 
   String get _progressLabel {
-    final l10n = AppLocalizations.of(context)!;
-    if (_isRestorePage) return AppLocalizations.of(context)!.chatRestoreTitle;
-    if (_isBackupPage) return AppLocalizations.of(context)!.chatBackupTitle;
+    final l10n = context.l10n;
+    if (_isRestorePage) return context.l10n.chatRestoreTitle;
+    if (_isBackupPage) return context.l10n.chatBackupTitle;
     if (_isAgreementPage) {
       return l10n.onboardingAgreement;
     }
@@ -1503,7 +1503,7 @@ class _AiSetupSharedChrome extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     return AnimatedBuilder(
@@ -1786,7 +1786,7 @@ class _AiSetupIntroPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final bodyColor = colorScheme.onSurfaceVariant;
@@ -1950,7 +1950,7 @@ class _AiSetupModePage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return Align(
       alignment: Alignment.topCenter,
       child: SingleChildScrollView(
@@ -1993,10 +1993,8 @@ class _AiSetupModePage extends StatelessWidget {
               const SizedBox(height: 10),
               _SetupModeTile(
                 icon: Icons.restore_rounded,
-                title: AppLocalizations.of(context)!.chatRestoreOnboardingTitle,
-                subtitle: AppLocalizations.of(
-                  context,
-                )!.chatRestoreOnboardingDescription,
+                title: context.l10n.chatRestoreOnboardingTitle,
+                subtitle: context.l10n.chatRestoreOnboardingDescription,
                 selected: selectedMode == _AiSetupStartMode.chatRestore,
                 onTap: () => onModeChanged(_AiSetupStartMode.chatRestore),
               ),
@@ -2024,7 +2022,7 @@ class _AiSetupDeviceSpacePage extends StatelessWidget {
   /// Builds nearby device-space discovery inside the onboarding flow.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return Align(
       alignment: Alignment.topCenter,
       child: SingleChildScrollView(
@@ -2080,7 +2078,7 @@ class OnboardingAgreementPage extends StatelessWidget {
       fontWeight: OperitFontWeight.bold,
     );
 
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final paragraphs = OnboardingAgreement.paragraphs[l10n.localeName]!;
 
     return Align(
@@ -2101,9 +2099,7 @@ class OnboardingAgreementPage extends StatelessWidget {
                 ),
                 const SizedBox(height: 12),
                 Text(
-                  l10n.onboardingAgreementVersion(
-                    OnboardingAgreement.version,
-                  ),
+                  l10n.onboardingAgreementVersion(OnboardingAgreement.version),
                   style: textTheme.labelMedium?.copyWith(
                     color: colorScheme.onSurfaceVariant,
                     letterSpacing: 0,
@@ -2139,12 +2135,20 @@ class OnboardingAgreementPage extends StatelessWidget {
                             child: Divider(),
                           )
                         else if (i > 0)
-                          SizedBox(height: i == 1 ? 10 : i <= 7 ? 12 : 14),
+                          SizedBox(
+                            height: i == 1
+                                ? 10
+                                : i <= 7
+                                ? 12
+                                : 14,
+                          ),
                         Text(
                           paragraphs[i],
                           style: i == 0 || i == 6
                               ? headingStyle
-                              : i == 2 ? boldBodyStyle : bodyStyle,
+                              : i == 2
+                              ? boldBodyStyle
+                              : bodyStyle,
                         ),
                       ],
                     ],
@@ -2183,7 +2187,7 @@ class _AiSetupStoragePage extends StatelessWidget {
   /// Builds the storage-location confirmation page.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     return Align(
@@ -2287,7 +2291,7 @@ class _StoragePathField extends StatelessWidget {
   /// Builds one editable storage path field with a directory picker.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return TextField(
       controller: controller,
       enabled: enabled,
@@ -2447,7 +2451,7 @@ class _AiSetupModelPage extends StatelessWidget {
       return;
     }
     final selectedEndpoint = endpointController.text.trim();
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     await showDialog<void>(
       context: context,
       builder: (dialogContext) {
@@ -2492,7 +2496,7 @@ class _AiSetupModelPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final endpointOptions = _endpointOptionsForSelection();
     return Align(
       alignment: Alignment.topCenter,
@@ -2682,7 +2686,7 @@ class _OnboardingAvailableModelPickerState
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final visibleModels = _visibleModels();
     final selectedIsVisible = visibleModels.any(
       (model) => model.modelId == widget.selectedModelId,
@@ -2768,7 +2772,7 @@ class _AiSetupPermissionPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     return Align(
@@ -2836,7 +2840,7 @@ class _PermissionTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final colorScheme = Theme.of(context).colorScheme;
     final granted = requirement.status == 'Satisfied';
     final canRequest =

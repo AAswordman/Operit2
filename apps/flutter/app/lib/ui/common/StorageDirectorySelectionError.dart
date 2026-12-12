@@ -5,7 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:operit_folder_access/operit_folder_access.dart';
 
 import '../../core/runtime/RuntimeBootstrapManager.dart';
-import '../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 /// Picks one storage root and keeps the previous value when it conflicts.
 Future<void> pickStorageRoot({
@@ -33,9 +33,7 @@ Future<void> pickStorageRoot({
     showError(null);
   } catch (error) {
     if (!context.mounted) return;
-    showError(
-      storageDirectorySelectionErrorMessage(AppLocalizations.of(context)!, error),
-    );
+    showError(storageDirectorySelectionErrorMessage(context.l10n, error));
   }
 }
 

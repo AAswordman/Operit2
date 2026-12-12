@@ -1,6 +1,5 @@
 // ignore_for_file: file_names
 
-import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -16,7 +15,7 @@ import '../../../theme/OperitGlassSurface.dart';
 import '../components/EmptyState.dart';
 import '../market/ArtifactPublishLogo.dart';
 import '../market/ArtifactMarketSupport.dart';
-import 'package:operit2/l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 const String _forgeRepoName = 'OperitForge';
@@ -256,7 +255,7 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
     final publishAssetSource = _selectedPublishAssetSource();
     if (publishAssetSource == null) {
       setState(() {
-        _errorMessage = ruUiText('请选择 GitHub Release 及其资源文件。');
+        _errorMessage = context.l10n.uiArtifactPublishScreenPublish;
       });
       return;
     }
@@ -264,7 +263,7 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
       _publishing = true;
       _errorMessage = null;
       _pendingMarketRegistration = null;
-      _progressMessage = ruUiText('正在检查发布信息');
+      _progressMessage = context.l10n.uiArtifactPublishScreenPublish2;
     });
     try {
       final result = await _publishArtifact(
@@ -299,7 +298,7 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
         context: context,
         builder: (context) => AlertDialog(
           icon: const Icon(Icons.check_circle_outline),
-          title:  Text(ruUiText('发布完成')),
+          title: Text(context.l10n.uiArtifactPublishScreenTitle),
           content: SelectableText(
             '+expr+'
             '+expr+'
@@ -311,7 +310,7 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
           actions: <Widget>[
             FilledButton(
               onPressed: () => Navigator.of(context).pop(),
-              child:  Text(ruUiText('确定')),
+              child: Text(context.l10n.ok),
             ),
           ],
         ),
@@ -328,18 +327,21 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
         context: context,
         builder: (context) => AlertDialog(
           icon: const Icon(Icons.store_outlined),
-          title:  Text(ruUiText('初始化 OperitForge')),
+          title: Text(context.l10n.uiArtifactPublishScreenTitle2),
           content: Text(
-            (isRussianUi ? 'Для хранения файлов релиза потребуется создать открытый репозиторий $_forgeRepoName в аккаунте @${request.publisherLogin}.' : '需要在 @${request.publisherLogin} 下创建公开仓库 $_forgeRepoName，用于保存发布资产。'),
+            context.l10n.uiArtifactPublishScreenContent(
+              (request.publisherLogin).toString(),
+              (_forgeRepoName).toString(),
+            ),
           ),
           actions: <Widget>[
             TextButton(
               onPressed: () => Navigator.of(context).pop(false),
-              child:  Text(ruUiText('取消')),
+              child: Text(context.l10n.cancel),
             ),
             FilledButton(
               onPressed: () => Navigator.of(context).pop(true),
-              child:  Text(ruUiText('创建并继续')),
+              child: Text(context.l10n.uiArtifactPublishScreenChild),
             ),
           ],
         ),
@@ -383,7 +385,8 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
     setState(() {
       _retryingMarketRegistration = true;
       _errorMessage = null;
-      _progressMessage = ruUiText('正在重新登记市场');
+      _progressMessage =
+          context.l10n.uiArtifactPublishScreenRetryMarketRegistration;
     });
     try {
       final response = await _registerMarketEntry(
@@ -405,7 +408,7 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
         context: context,
         builder: (context) => AlertDialog(
           icon: const Icon(Icons.check_circle_outline),
-          title:  Text(ruUiText('发布完成')),
+          title: Text(context.l10n.uiArtifactPublishScreenTitle),
           content: SelectableText(
             '+expr+'
             '+expr+'
@@ -417,7 +420,7 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
           actions: <Widget>[
             FilledButton(
               onPressed: () => Navigator.of(context).pop(),
-              child:  Text(ruUiText('确定')),
+              child: Text(context.l10n.ok),
             ),
           ],
         ),
@@ -453,12 +456,16 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
       backgroundColor: Colors.transparent,
       appBar: AppBar(
         backgroundColor: Colors.transparent,
-        title: Text(isContinuationMode ? ruUiText('发布更新版本') : ruUiText('发布 Artifact')),
+        title: Text(
+          isContinuationMode
+              ? context.l10n.uiArtifactPublishScreenTitle3
+              : context.l10n.uiArtifactPublishScreenTitle4,
+        ),
         actions: <Widget>[
           IconButton(
             onPressed: _loading || _publishing ? null : _loadSources,
             icon: const Icon(Icons.refresh),
-            tooltip: ruUiText('刷新'),
+            tooltip: context.l10n.refresh,
           ),
         ],
       ),
@@ -470,12 +477,12 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
           if (error != null && _sources.isEmpty) {
             return EmptyState(
               icon: Icons.error_outline,
-              title: ruUiText('加载失败'),
+              title: context.l10n.pluginLoadingFailed,
               message: error,
               action: TextButton.icon(
                 onPressed: _loadSources,
                 icon: const Icon(Icons.refresh),
-                label:  Text(ruUiText('刷新')),
+                label: Text(context.l10n.refresh),
               ),
             );
           }
@@ -483,11 +490,11 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
             return EmptyState(
               icon: Icons.inventory_2_outlined,
               title: isContinuationMode
-                  ? ruUiText('没有对应的本地 Artifact')
-                  : ruUiText('没有可发布的本地 Artifact'),
+                  ? context.l10n.uiArtifactPublishScreenTitle5
+                  : context.l10n.uiArtifactPublishScreenTitle6,
               message: isContinuationMode
-                  ? ruUiText('当前是基于版本发布，但本地还没有找到同一运行时包。')
-                  : ruUiText('安装外部 JS/HJSON 包或 ToolPkg 后再发布。'),
+                  ? context.l10n.uiArtifactPublishScreenMessage
+                  : context.l10n.uiArtifactPublishScreenMessage2,
               scrollable: false,
             );
           }
@@ -503,8 +510,8 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
                 key: ValueKey<String?>(source?.packageName),
                 initialValue: source?.packageName,
                 style: OperitFormStyles.dropdownTextStyle(context),
-                decoration:  InputDecoration(
-                  labelText: ruUiText('本地 Artifact'),
+                decoration: InputDecoration(
+                  labelText: context.l10n.uiArtifactPublishScreenLabelText,
                   border: OutlineInputBorder(),
                 ),
                 items: _sources
@@ -530,8 +537,8 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
               const SizedBox(height: 12),
               if (source != null) ...<Widget>[
                 InputDecorator(
-                  decoration:  InputDecoration(
-                    labelText: ruUiText('API 版本'),
+                  decoration: InputDecoration(
+                    labelText: context.l10n.uiArtifactPublishScreenLabelText2,
                     border: OutlineInputBorder(),
                   ),
                   child: Text(source.apiVersion ?? '1.0.0'),
@@ -542,19 +549,22 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
                 ArtifactPublishLogoPreview(read: _packageLogoRead!),
                 const SizedBox(height: 12),
               ],
-              Text(ruUiText('发布资源来源'), style: Theme.of(context).textTheme.titleSmall),
+              Text(
+                context.l10n.uiArtifactPublishScreenChildren,
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
               const SizedBox(height: 8),
               SegmentedButton<_ArtifactPublishAssetSource>(
-                segments:  <ButtonSegment<_ArtifactPublishAssetSource>>[
+                segments: <ButtonSegment<_ArtifactPublishAssetSource>>[
                   ButtonSegment<_ArtifactPublishAssetSource>(
                     value: _ArtifactPublishAssetSource.directUpload,
                     icon: Icon(Icons.cloud_upload_outlined),
-                    label: Text(ruUiText('直接发布本地插件')),
+                    label: Text(context.l10n.uiArtifactPublishScreenLabel),
                   ),
                   ButtonSegment<_ArtifactPublishAssetSource>(
                     value: _ArtifactPublishAssetSource.githubReleaseAsset,
                     icon: Icon(Icons.link_outlined),
-                    label: Text(ruUiText('引用 GitHub Release 资产')),
+                    label: Text(context.l10n.uiArtifactPublishScreenLabel2),
                   ),
                 ],
                 selected: <_ArtifactPublishAssetSource>{_assetSource},
@@ -574,8 +584,8 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
                   controller: _githubRepositoryController,
                   enabled: !_publishing,
                   keyboardType: TextInputType.url,
-                  decoration:  InputDecoration(
-                    labelText: ruUiText('GitHub 仓库链接'),
+                  decoration: InputDecoration(
+                    labelText: context.l10n.uiArtifactPublishScreenLabelText3,
                     hintText: 'https://github.com/owner/repository',
                     border: OutlineInputBorder(),
                   ),
@@ -601,8 +611,8 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
                       : const Icon(Icons.refresh),
                   label: Text(
                     _loadingGitHubReleaseCatalog
-                        ? ruUiText('正在读取 Release')
-                        : ruUiText('读取 Release'),
+                        ? context.l10n.uiArtifactPublishScreenLabel3
+                        : context.l10n.uiArtifactPublishScreenLabel4,
                   ),
                 ),
                 if (_githubReleaseCatalogError != null) ...<Widget>[
@@ -664,8 +674,8 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
                     initialValue: _selectedGitHubReleaseAssetName,
                     isExpanded: true,
                     style: OperitFormStyles.dropdownTextStyle(context),
-                    decoration:  InputDecoration(
-                      labelText: ruUiText('Release 资产'),
+                    decoration: InputDecoration(
+                      labelText: context.l10n.uiArtifactPublishScreenLabelText4,
                       border: OutlineInputBorder(),
                     ),
                     items: selectedGitHubRelease.assets
@@ -694,9 +704,11 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
                 controller: _displayNameController,
                 enabled: !_publishing && !isDisplayNameLocked,
                 decoration: InputDecoration(
-                  labelText: ruUiText('显示名称'),
+                  labelText: context.l10n.uiArtifactPublishScreenLabelText5,
                   border: const OutlineInputBorder(),
-                  helperText: !isDisplayNameLocked ? null : ruUiText('基于版本发布时，名字沿用来源版本。'),
+                  helperText: !isDisplayNameLocked
+                      ? null
+                      : context.l10n.uiArtifactPublishScreenHelperText,
                 ),
               ),
               const SizedBox(height: 12),
@@ -705,8 +717,8 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
                 enabled: !_publishing,
                 minLines: 2,
                 maxLines: 4,
-                decoration:  InputDecoration(
-                  labelText: ruUiText('简介'),
+                decoration: InputDecoration(
+                  labelText: context.l10n.uiMCPConfigDialogsLabelText,
                   border: OutlineInputBorder(),
                 ),
               ),
@@ -716,8 +728,8 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
                 enabled: !_publishing,
                 minLines: 5,
                 maxLines: 12,
-                decoration:  InputDecoration(
-                  labelText: ruUiText('详情'),
+                decoration: InputDecoration(
+                  labelText: context.l10n.uiArtifactPublishScreenLabelText6,
                   border: OutlineInputBorder(),
                 ),
               ),
@@ -726,8 +738,8 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
                 context,
                 initialValue: _selectedCategoryId,
                 style: OperitFormStyles.dropdownTextStyle(context),
-                decoration:  InputDecoration(
-                  labelText: ruUiText('分类'),
+                decoration: InputDecoration(
+                  labelText: context.l10n.category,
                   border: OutlineInputBorder(),
                 ),
                 items: _categories
@@ -735,10 +747,7 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
                       (category) => DropdownMenuItem<String>(
                         value: category.id,
                         child: Text(
-                          marketCategoryText(
-                            category,
-                            AppLocalizations.of(context)!,
-                          ).name,
+                          marketCategoryText(category, context.l10n).name,
                         ),
                       ),
                     )
@@ -762,8 +771,8 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
                           _allowPublicUpdates = value;
                         });
                       },
-                title:  Text(ruUiText('允许所有人发布新版本')),
-                subtitle:  Text(ruUiText('开启后，登录用户可为该插件提交新版本。')),
+                title: Text(context.l10n.uiArtifactPublishScreenTitle7),
+                subtitle: Text(context.l10n.uiArtifactPublishScreenSubtitle),
               ),
               const SizedBox(height: 12),
               if (_assetSource ==
@@ -779,16 +788,16 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
                             _minifyArtifact = value;
                           });
                         },
-                  title:  Text(ruUiText('压缩并混淆插件脚本')),
-                  subtitle:  Text(ruUiText('开启后会压缩可执行 JavaScript，产物仍可直接导入。')),
+                  title: Text(context.l10n.uiArtifactPublishScreenTitle8),
+                  subtitle: Text(context.l10n.uiArtifactPublishScreenSubtitle2),
                 ),
               ],
               const SizedBox(height: 12),
               TextField(
                 controller: _versionController,
                 enabled: !_publishing,
-                decoration:  InputDecoration(
-                  labelText: ruUiText('版本'),
+                decoration: InputDecoration(
+                  labelText: context.l10n.version,
                   border: OutlineInputBorder(),
                 ),
               ),
@@ -808,7 +817,11 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
                         : const Icon(Icons.refresh),
-                    label: Text(_retryingMarketRegistration ? ruUiText('重试中') : ruUiText('重试市场登记')),
+                    label: Text(
+                      _retryingMarketRegistration
+                          ? context.l10n.uiArtifactPublishScreenLabel5
+                          : context.l10n.uiArtifactPublishScreenLabel6,
+                    ),
                   ),
                 ],
               ],
@@ -831,10 +844,10 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
                     : const Icon(Icons.cloud_upload_outlined),
                 label: Text(
                   _publishing
-                      ? ruUiText('发布中')
+                      ? context.l10n.uiArtifactPublishScreenLabel7
                       : isContinuationMode
-                      ? ruUiText('发布更新版本')
-                      : ruUiText('发布到市场'),
+                      ? context.l10n.uiArtifactPublishScreenTitle3
+                      : context.l10n.uiArtifactPublishScreenLabel8,
                 ),
               ),
             ],
@@ -865,7 +878,7 @@ class _PublishContinuationPanel extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             Text(
-              ruUiText('为现有 Artifact 发布新版本'),
+              context.l10n.uiArtifactPublishScreenChildren2,
               style: textTheme.titleSmall?.copyWith(
                 fontWeight: OperitFontWeight.bold,
               ),
@@ -880,7 +893,9 @@ class _PublishContinuationPanel extends StatelessWidget {
             if (contextInfo.lockedDisplayName.trim().isNotEmpty) ...<Widget>[
               const SizedBox(height: 4),
               Text(
-                (isRussianUi ? 'Название плагина сохранится: ${contextInfo.lockedDisplayName.trim()}' : '插件名字将沿用 ${contextInfo.lockedDisplayName.trim()}'),
+                context.l10n.uiArtifactPublishScreenChildren3(
+                  (contextInfo.lockedDisplayName.trim()).toString(),
+                ),
                 style: textTheme.bodySmall?.copyWith(
                   color: colorScheme.onSurfaceVariant,
                 ),
@@ -1157,17 +1172,23 @@ _GitHubReleaseRepository _parseGitHubReleaseRepositoryUrl(
 ) {
   final uri = Uri.tryParse(repositoryUrl.trim());
   if (uri == null || uri.scheme.toLowerCase() != 'https') {
-    throw StateError(ruUiText('GitHub 仓库链接必须使用 HTTPS。'));
+    throw StateError(
+      AppLocalizationContext.current.uiArtifactPublishScreenMessage3,
+    );
   }
   if (uri.host.toLowerCase() != 'github.com' &&
       uri.host.toLowerCase() != 'www.github.com') {
-    throw StateError(ruUiText('GitHub 仓库链接必须指向 github.com。'));
+    throw StateError(
+      AppLocalizationContext.current.uiArtifactPublishScreenMessage4,
+    );
   }
   final segments = uri.pathSegments
       .where((segment) => segment.isNotEmpty)
       .toList(growable: false);
   if (segments.length < 2) {
-    throw StateError(ruUiText('GitHub 仓库链接必须包含 owner 和 repository。'));
+    throw StateError(
+      AppLocalizationContext.current.uiArtifactPublishScreenMessage5,
+    );
   }
   final owner = segments[0];
   final repository = segments[1].endsWith('.git')
@@ -1175,7 +1196,9 @@ _GitHubReleaseRepository _parseGitHubReleaseRepositoryUrl(
       : segments[1];
   final segmentPattern = RegExp(r'^[A-Za-z0-9_.-]+$');
   if (!segmentPattern.hasMatch(owner) || !segmentPattern.hasMatch(repository)) {
-    throw StateError(ruUiText('GitHub 仓库链接包含无效的 owner 或 repository。'));
+    throw StateError(
+      AppLocalizationContext.current.uiArtifactPublishScreenMessage6,
+    );
   }
   return _GitHubReleaseRepository(owner: owner, repository: repository);
 }
@@ -1219,7 +1242,9 @@ _GitHubReleaseAssetInfo _requireGitHubReleaseAsset({
 }) {
   final asset = _findGitHubReleaseAsset(release.assets, assetName);
   if (asset == null) {
-    throw StateError(ruUiText('所选 GitHub Release 资产不存在。'));
+    throw StateError(
+      AppLocalizationContext.current.uiArtifactPublishScreenMessage7,
+    );
   }
   return asset;
 }
@@ -1246,21 +1271,29 @@ Future<_PublishResult> _publishArtifact({
   final trimmedDetail = detail.trim();
   final trimmedCategoryId = categoryId.trim();
   if (trimmedDisplayName.isEmpty) {
-    throw StateError(ruUiText('插件名称不能为空'));
+    throw StateError(
+      AppLocalizationContext.current.uiArtifactPublishScreenMessage8,
+    );
   }
   if (trimmedDescription.isEmpty) {
-    throw StateError(ruUiText('简介不能为空'));
+    throw StateError(
+      AppLocalizationContext.current.uiArtifactPublishScreenMessage9,
+    );
   }
   if (trimmedDetail.isEmpty) {
-    throw StateError(ruUiText('详情不能为空'));
+    throw StateError(
+      AppLocalizationContext.current.uiArtifactPublishScreenMessage10,
+    );
   }
   if (trimmedCategoryId.isEmpty) {
-    throw StateError(ruUiText('分类不能为空'));
+    throw StateError(
+      AppLocalizationContext.current.uiArtifactPublishScreenMessage11,
+    );
   }
   final cleanVersion = _normalizeArtifactVersion(version);
   if (packageLogo != null) validatePublishLogo(packageLogo);
 
-  onProgress(ruUiText('正在读取 GitHub 账号'));
+  onProgress(AppLocalizationContext.current.uiArtifactPublishScreenMessage12);
   final currentUser = await clients.application
       .marketStatsApiService()
       .getCurrentGithubUser();
@@ -1269,7 +1302,7 @@ Future<_PublishResult> _publishArtifact({
   );
   if (publishContext == null) {
     _validateStandaloneArtifactRuntimePackageId(source.packageName);
-    onProgress(ruUiText('正在检查名称和 ID'));
+    onProgress(AppLocalizationContext.current.uiArtifactPublishScreenMessage13);
     await _ensureFreshPublishIdentityAvailable(
       clients: clients,
       displayName: trimmedDisplayName,
@@ -1302,7 +1335,7 @@ Future<_PublishResult> _publishArtifact({
       : source.fileExtension.trim();
   late final _ResolvedReleaseAsset resolvedAsset;
   if (publishAssetSource is _DirectUploadArtifactSource) {
-    onProgress(ruUiText('正在准备 OperitForge'));
+    onProgress(AppLocalizationContext.current.uiArtifactPublishScreenMessage14);
     final forgeRepo = await _ensureForgeRepository(
       clients: clients,
       publisherLogin: currentUser.login,
@@ -1311,7 +1344,7 @@ Future<_PublishResult> _publishArtifact({
     final assetName = '$normalizedRuntimePackageId-v$cleanVersion.$extension';
     final releaseTag =
         '${_artifactReleaseTagPrefix(source.type)}-$normalizedRuntimePackageId-v$cleanVersion';
-    onProgress(ruUiText('正在创建 Release'));
+    onProgress(AppLocalizationContext.current.uiArtifactPublishScreenMessage15);
     final release = await _createOrUpdateRelease(
       clients: clients,
       owner: currentUser.login,
@@ -1326,7 +1359,11 @@ Future<_PublishResult> _publishArtifact({
         version: cleanVersion,
       ),
     );
-    onProgress(publishAssetSource.minifyArtifact ? ruUiText('正在压缩并处理插件脚本') : ruUiText('正在处理插件资源'));
+    onProgress(
+      publishAssetSource.minifyArtifact
+          ? AppLocalizationContext.current.uiArtifactPublishScreenMessage16
+          : AppLocalizationContext.current.uiArtifactPublishScreenMessage17,
+    );
     final Uint8List fileBytes = await clients.application
         .packageManager()
         .protectArtifactFile(
@@ -1337,7 +1374,7 @@ Future<_PublishResult> _publishArtifact({
           author: <String>[currentUser.login],
           minifyArtifact: publishAssetSource.minifyArtifact,
         );
-    onProgress(ruUiText('正在上传资源文件'));
+    onProgress(AppLocalizationContext.current.uiArtifactPublishScreenMessage18);
     final asset = await _uploadReleaseAsset(
       clients: clients,
       owner: currentUser.login,
@@ -1356,7 +1393,7 @@ Future<_PublishResult> _publishArtifact({
       sha256: crypto.sha256.convert(fileBytes).toString(),
     );
   } else if (publishAssetSource is _GitHubReleaseArtifactSource) {
-    onProgress(ruUiText('正在核对 GitHub Release 资产'));
+    onProgress(AppLocalizationContext.current.uiArtifactPublishScreenMessage19);
     final release = await _loadGitHubReleaseByTag(
       clients: clients,
       owner: publishAssetSource.owner,
@@ -1374,7 +1411,9 @@ Future<_PublishResult> _publishArtifact({
     final localBytes = await readRuntimeFileBytes(clients, source.sourcePath);
     final remoteSha256 = crypto.sha256.convert(remoteBytes).toString();
     if (remoteSha256 != crypto.sha256.convert(localBytes).toString()) {
-      throw StateError(ruUiText('所选 GitHub Release 资产与本地插件文件不一致。'));
+      throw StateError(
+        AppLocalizationContext.current.uiArtifactPublishScreenMessage20,
+      );
     }
     resolvedAsset = _ResolvedReleaseAsset(
       owner: publishAssetSource.owner,
@@ -1385,11 +1424,13 @@ Future<_PublishResult> _publishArtifact({
       sha256: remoteSha256,
     );
   } else {
-    throw StateError(ruUiText('未知的发布资源来源。'));
+    throw StateError(
+      AppLocalizationContext.current.uiArtifactPublishScreenMessage21,
+    );
   }
 
   if (packageLogo != null) {
-    onProgress(ruUiText('正在上传资源文件'));
+    onProgress(AppLocalizationContext.current.uiArtifactPublishScreenMessage18);
     await _uploadReleaseAsset(
       clients: clients,
       owner: resolvedAsset.owner,
@@ -1424,7 +1465,7 @@ Future<_PublishResult> _publishArtifact({
     'apiVersion': source.apiVersion,
   };
 
-  onProgress(ruUiText('正在登记市场'));
+  onProgress(AppLocalizationContext.current.uiArtifactPublishScreenMessage22);
   final result = _PublishResult(
     displayName: resolvedDisplayName,
     projectId: projectId,
@@ -1747,7 +1788,11 @@ Future<void> _ensureFreshPublishIdentityAvailable({
       (entry) => _normalizePublishTitle(entry.title) == normalizedTitle,
     );
     if (titleConflict) {
-      throw StateError((isRussianUi ? 'Название «$displayName» уже занято.' : '名字「$displayName」已存在。'));
+      throw StateError(
+        AppLocalizationContext.current.uiArtifactPublishScreenMessage23(
+          (displayName).toString(),
+        ),
+      );
     }
     final runtimeConflict = entries.any((entry) {
       final existingRuntimePackageId = entry.artifact?.runtimePackageId ?? '';
@@ -1760,7 +1805,11 @@ Future<void> _ensureFreshPublishIdentityAvailable({
               normalizedRuntimePackageId;
     });
     if (runtimeConflict) {
-      throw StateError((isRussianUi ? 'ID «$runtimePackageId» уже занят.' : 'ID「$runtimePackageId」已存在。'));
+      throw StateError(
+        AppLocalizationContext.current.uiArtifactPublishScreenMessage24(
+          (runtimePackageId).toString(),
+        ),
+      );
     }
   }
 }
@@ -1902,7 +1951,11 @@ void _validateStandaloneArtifactRuntimePackageId(String runtimePackageId) {
   if (trimmed.isNotEmpty &&
       _normalizeMarketArtifactId(trimmed) == 'artifact' &&
       trimmed.toLowerCase() != 'artifact') {
-    throw StateError((isRussianUi ? 'Не удалось получить постоянный ID проекта для пакета «$runtimePackageId».' : '当前包 ID「$runtimePackageId」无法生成稳定的市场项目 ID。'));
+    throw StateError(
+      AppLocalizationContext.current.uiArtifactPublishScreenMessage25(
+        (runtimePackageId).toString(),
+      ),
+    );
   }
 }
 

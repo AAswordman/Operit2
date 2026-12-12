@@ -1,6 +1,6 @@
+import 'package:operit2/l10n/AppLocalization.dart';
 // ignore_for_file: file_names
 
-import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -632,11 +632,15 @@ class _AgentInputMenuPopupState extends State<AgentInputMenuPopup> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
-                    Text((isRussianUi ? 'Не удалось загрузить меню: ${snapshot.error}' : '菜单加载失败：${snapshot.error}')),
+                    Text(
+                      context.l10n.uiAgentInputMenuPopupChildren(
+                        (snapshot.error).toString(),
+                      ),
+                    ),
                     const SizedBox(height: 4),
                     TextButton(
                       onPressed: _reloadSettings,
-                      child:  Text(ruUiText('重试')),
+                      child: Text(context.l10n.retry),
                     ),
                   ],
                 ),
@@ -973,14 +977,14 @@ class _SegmentedTabBar extends StatelessWidget {
         if (index == 0) {
           return _SegmentedTabLabel(
             svg: _kSvgSliders,
-            label: ruUiText('控制'),
+            label: context.l10n.uiAgentInputMenuPopupLabel,
             color: color,
             textTheme: textTheme,
           );
         }
         return _SegmentedTabLabel(
           svg: _kSvgBlocks,
-          label: ruUiText('插件'),
+          label: context.l10n.settingsToolsPlugins,
           color: color,
           textTheme: textTheme,
           trailing: _pluginBadge(
@@ -1109,7 +1113,7 @@ class _ControlsTabPane extends StatelessWidget {
                   ),
                   const SizedBox(width: 5),
                   Text(
-                    ruUiText('工具'),
+                    context.l10n.toolApprovalToolLabel,
                     style: textTheme.labelSmall?.copyWith(
                       fontSize: 11,
                       color: colorScheme.onSurfaceVariant,
@@ -1136,7 +1140,7 @@ class _ControlsTabPane extends StatelessWidget {
                         key: ValueKey<_ToolPermissionMode>(permissionMode),
                         alignment: Alignment.centerRight,
                         child: Text(
-                          ruUiText(permissionMode.hint),
+                          permissionMode.hint,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: textTheme.labelSmall?.copyWith(
@@ -1166,7 +1170,7 @@ class _ControlsTabPane extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.fromLTRB(10, 6, 10, 1),
           child: Text(
-            ruUiText('行为'),
+            context.l10n.uiAgentInputMenuPopupChild,
             style: textTheme.labelSmall?.copyWith(
               fontSize: 11,
               color: colorScheme.onSurfaceVariant,
@@ -1219,7 +1223,7 @@ class _ControlsTabPane extends StatelessWidget {
                         mainAxisSize: MainAxisSize.min,
                         children: <Widget>[
                           Text(
-                            ruUiText('流式输出'),
+                            context.l10n.settingsChatStreamOutput,
                             style: textTheme.bodySmall?.copyWith(
                               fontSize: 11.5,
                               color: colorScheme.onSurface,
@@ -1233,7 +1237,9 @@ class _ControlsTabPane extends StatelessWidget {
                               key: ValueKey<bool>(isStreaming),
                               alignment: Alignment.centerLeft,
                               child: Text(
-                                isStreaming ? ruUiText('逐字实时输出响应') : ruUiText('生成完成后整段显示'),
+                                isStreaming
+                                    ? context.l10n.uiAgentInputMenuPopupChild2
+                                    : context.l10n.uiAgentInputMenuPopupChild3,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: textTheme.labelSmall?.copyWith(
@@ -1383,7 +1389,7 @@ class _PluginsTabPane extends StatelessWidget {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    ruUiText('暂无可用插件开关'),
+                    context.l10n.uiAgentInputMenuPopupChildren2,
                     style: textTheme.bodySmall?.copyWith(
                       fontSize: 11.5,
                       color: colorScheme.onSurfaceVariant,
@@ -1392,7 +1398,7 @@ class _PluginsTabPane extends StatelessWidget {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    ruUiText('启用快捷插件或绑定角色卡后将显示在此处'),
+                    context.l10n.uiAgentInputMenuPopupChildren3,
                     textAlign: TextAlign.center,
                     style: textTheme.labelSmall?.copyWith(
                       fontSize: 10,
@@ -1456,9 +1462,7 @@ class _PluginToggleRow extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final enabled = toggle.isEnabled;
-    final legacyBuiltin = toggle.id == 'goal_mode_input_slot' || toggle.id == 'plan_mode';
-    final rawDescription = toggle.description?.trim() ?? '';
-    final description = legacyBuiltin ? ruUiText(rawDescription) : rawDescription;
+    final description = toggle.description?.trim() ?? '';
     final iconColor = !enabled
         ? colorScheme.onSurfaceVariant.withValues(alpha: 0.45)
         : checked
@@ -1503,7 +1507,7 @@ class _PluginToggleRow extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
                     Text(
-                      legacyBuiltin ? ruUiText(toggle.title ?? toggle.id) : (toggle.title ?? toggle.id),
+                      toggle.title ?? toggle.id,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: textTheme.bodySmall?.copyWith(
@@ -1811,7 +1815,13 @@ class _ChatSessionSummarySectionState
       ToolPkgCatalogChangeBus.notifyCatalogChanged();
     } catch (error) {
       if (ownsCurrentContext() && messenger.mounted) {
-        messenger.showSnackBar(SnackBar(content: Text((isRussianUi ? 'Не удалось выполнить действие плагина: $error' : '插件操作失败：$error'))));
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              context.l10n.uiChatInputMenuHostContent((error).toString()),
+            ),
+          ),
+        );
       }
     } finally {
       ChatSelectionTransition.requests.removeListener(onSelectionTransition);
@@ -1997,14 +2007,17 @@ class _ChatSessionSummarySectionState
     required ContextBudgetSnapshot? budget,
   }) {
     if (budget == null) {
-      return ruUiText('加载中...');
+      return context.l10n.uiAgentChatInputSectionMessage;
     }
     final primary =
         '${_formatTokenCount(currentWindowSize)} / ${_formatTokenCount(budget.effectiveLimit)}';
     if (!budget.hasCompressionSupplement) {
       return primary;
     }
-    return (isRussianUi ? '$primary (макс. ${_formatTokenCount(budget.rawMaxTokens)})' : '$primary (最大 ${_formatTokenCount(budget.rawMaxTokens)})');
+    return context.l10n.uiAgentInputMenuPopupContextWindowLabel(
+      (primary).toString(),
+      (_formatTokenCount(budget.rawMaxTokens)).toString(),
+    );
   }
 
   /// Formats token counts with compact thousands separators.
@@ -2086,24 +2099,25 @@ class _AgentInputMenuData {
 }
 
 enum _ToolPermissionMode {
-  readOnly('只读', '仅查看文件与检索', _kSvgEye, core_proxy.AiPermissionMode.readOnly),
-  workspaceWrite(
-    '读写',
-    '仅限当前工作区读写',
-    _kSvgFilePen,
-    core_proxy.AiPermissionMode.workspaceWrite,
-  ),
-  full('完整', '开放全部工具与终端', _kSvgZap, core_proxy.AiPermissionMode.full);
+  readOnly(_kSvgEye, core_proxy.AiPermissionMode.readOnly),
+  workspaceWrite(_kSvgFilePen, core_proxy.AiPermissionMode.workspaceWrite),
+  full(_kSvgZap, core_proxy.AiPermissionMode.full);
 
-  const _ToolPermissionMode(
-    this.label,
-    this.hint,
-    this.svgIcon,
-    this.permissionMode,
-  );
+  const _ToolPermissionMode(this.svgIcon, this.permissionMode);
 
-  final String label;
-  final String hint;
+  /// Resolves permission copy independently of the stable permission value.
+  String get label => switch (this) {
+    readOnly => AppLocalizationContext.current.settingsToolsReadOnly,
+    workspaceWrite => AppLocalizationContext.current.settingsToolsReadWrite,
+    full => AppLocalizationContext.current.uiAgentInputMenuPopupLabel2,
+  };
+
+  /// Explains the selected permission scope in the current application language.
+  String get hint => switch (this) {
+    readOnly => AppLocalizationContext.current.uiAgentInputMenuPopupHint,
+    workspaceWrite => AppLocalizationContext.current.uiAgentInputMenuPopupHint2,
+    full => AppLocalizationContext.current.uiAgentInputMenuPopupHint3,
+  };
   final String svgIcon;
   final core_proxy.AiPermissionMode permissionMode;
 }
@@ -2224,7 +2238,7 @@ class _PermissionModeSelectorState extends State<_PermissionModeSelector>
             ),
             const SizedBox(width: 3.5),
             Text(
-              ruUiText(mode.label),
+              mode.label,
               style: textTheme.bodySmall!.copyWith(
                 fontSize: 11.5,
                 color: color,

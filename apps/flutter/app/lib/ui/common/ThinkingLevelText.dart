@@ -1,7 +1,7 @@
 // ignore_for_file: file_names
 
 import '../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
-import '../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 /// Returns the name a thinking level is shown with: its API spelling, such as `low`
 /// or `xhigh`, the same in every language.

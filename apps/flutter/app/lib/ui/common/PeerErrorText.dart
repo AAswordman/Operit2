@@ -1,7 +1,7 @@
 // ignore_for_file: file_names
 
 import '../../core/link/CoreLinkProtocol.dart';
-import '../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 final _peerErrorCode = RegExp(
   r'\b(?:(?:PEER|PAIRING|SPACE|CORE_NODE|RELAY|ROUTE|LINK|CONNECTION_CODE)_[A-Z0-9_]+|INVALID_CONNECTION_CODE)\b',

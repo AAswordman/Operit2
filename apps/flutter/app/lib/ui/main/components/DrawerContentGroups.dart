@@ -15,7 +15,8 @@ class _NativeWorkspaceGroup {
   final String? name;
   final List<core_proxy.ChatHistoryListItem> histories;
 
-  String get label => name ?? ruUiText('未分组');
+  String get label =>
+      name ?? AppLocalizationContext.current.uiDrawerContentMatchesHistory;
   SidebarDirectory get directory =>
       SidebarDirectory.group(workspaceId: workspaceId, groupName: name);
 }
@@ -99,7 +100,7 @@ extension _NativeWorkspaceGroups on _DrawerContentState {
   Future<String?> _groupNameDialog(
     String title,
     String name, {
-    String labelText = '分组名称',
+    String? labelText,
   }) async {
     var value = name;
     return showDialog<String>(
@@ -109,7 +110,11 @@ extension _NativeWorkspaceGroups on _DrawerContentState {
         content: TextFormField(
           initialValue: name,
           autofocus: true,
-          decoration: InputDecoration(labelText: (labelText == '分组名称' ? ruUiText(labelText) : labelText)),
+          decoration: InputDecoration(
+            labelText:
+                (labelText ??
+                AppLocalizationContext.current.uiDrawerContentGroupsLabelText),
+          ),
           onChanged: (text) => value = text,
           onFieldSubmitted: (text) {
             if (text.trim().isNotEmpty) Navigator.pop(context, text.trim());
@@ -118,13 +123,13 @@ extension _NativeWorkspaceGroups on _DrawerContentState {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
-            child:  Text(ruUiText('取消')),
+            child: Text(AppLocalizationContext.current.cancel),
           ),
           FilledButton(
             onPressed: () {
               if (value.trim().isNotEmpty) Navigator.pop(context, value.trim());
             },
-            child:  Text(ruUiText('确认')),
+            child: Text(AppLocalizationContext.current.onboardingConfirm),
           ),
         ],
       ),
@@ -143,16 +148,28 @@ extension _NativeWorkspaceGroups on _DrawerContentState {
           name != replacing,
     );
     if (duplicate) {
-      throw StateError((isRussianUi ? 'В проекте уже есть группа «$name»' : '当前项目已存在分组“$name”'));
+      throw StateError(
+        AppLocalizationContext.current
+            .uiDrawerContentGroupsCheckGroupNameAvailable((name).toString()),
+      );
     }
   }
 
   Future<void> _createWorkspaceGroup(_WorkspaceSection section) async {
     if (!section.canCreate) {
-      _showGroupError(StateError(ruUiText('项目记录缺失，无法新建分组')));
+      _showGroupError(
+        StateError(
+          AppLocalizationContext
+              .current
+              .uiDrawerContentGroupsCreateWorkspaceGroup,
+        ),
+      );
       return;
     }
-    final name = await _groupNameDialog(ruUiText('新建分组'), '');
+    final name = await _groupNameDialog(
+      AppLocalizationContext.current.uiDrawerContentLabel,
+      '',
+    );
     if (name == null || !mounted) return;
     try {
       _checkGroupNameAvailable(section, name);
@@ -168,7 +185,11 @@ extension _NativeWorkspaceGroups on _DrawerContentState {
     String? name,
   ) async {
     if (!section.canCreate) {
-      throw StateError(ruUiText('项目记录缺失，无法新建对话'));
+      throw StateError(
+        AppLocalizationContext
+            .current
+            .uiDrawerContentGroupsCreateGroupedConversation,
+      );
     }
     final id = await _chatCoreProxy.createNewChat(
       setAsCurrentChat: false,
@@ -188,7 +209,10 @@ extension _NativeWorkspaceGroups on _DrawerContentState {
   ) async {
     final name = group.name;
     if (name == null) return;
-    final renamed = await _groupNameDialog(ruUiText('重命名分组'), name);
+    final renamed = await _groupNameDialog(
+      AppLocalizationContext.current.uiDrawerContentGroupsRenameWorkspaceGroup,
+      name,
+    );
     if (renamed == null || renamed == name || !mounted) return;
     try {
       _checkGroupNameAvailable(section, renamed, replacing: name);
@@ -385,7 +409,8 @@ class _GroupSectionHeaderState extends State<_GroupSectionHeader> {
                             ignoring: !showActions,
                             child: SidebarMoreMenuButton<_GroupQuickAction>(
                               compact: true,
-                              tooltip: ruUiText('分组操作'),
+                              tooltip:
+                                  context.l10n.uiDrawerContentGroupsTooltip,
                               color: appearance.itemColor.withValues(
                                 alpha: 0.78,
                               ),
@@ -397,33 +422,37 @@ class _GroupSectionHeaderState extends State<_GroupSectionHeader> {
                                 SidebarMenuAction(
                                   value: _GroupQuickAction.createChat,
                                   icon: Icons.add_comment_outlined,
-                                  label: ruUiText('新建对话'),
+                                  label:
+                                      context.l10n.uiSlashCommandCatalogTitle,
                                   enabled: widget.canCreate,
                                 ),
                                 SidebarMenuAction(
                                   value: _GroupQuickAction.createGroup,
                                   icon: Icons.create_new_folder_outlined,
-                                  label: ruUiText('新建分组'),
+                                  label: context.l10n.uiDrawerContentLabel,
                                   enabled: widget.canCreate,
                                 ),
                                 if (widget.group.name != null)
-                                   SidebarMenuAction(
+                                  SidebarMenuAction(
                                     value: _GroupQuickAction.rename,
                                     icon: Icons.edit_outlined,
-                                    label: ruUiText('重命名'),
+                                    label: context.l10n.workspaceFileRename,
                                   ),
                                 SidebarMenuAction(
                                   value: _GroupQuickAction.togglePinned,
                                   icon: widget.pinned
                                       ? Icons.push_pin_outlined
                                       : Icons.push_pin_rounded,
-                                  label: widget.pinned ? ruUiText('取消置顶') : ruUiText('置顶'),
+                                  label: widget.pinned
+                                      ? context.l10n.unpin
+                                      : context.l10n.pin,
                                 ),
                                 if (widget.group.name != null)
-                                   SidebarMenuAction(
+                                  SidebarMenuAction(
                                     value: _GroupQuickAction.dissolve,
                                     icon: Icons.folder_off_outlined,
-                                    label: ruUiText('解散分组'),
+                                    label:
+                                        context.l10n.uiDrawerContentGroupsLabel,
                                     dividerBefore: true,
                                   ),
                               ],

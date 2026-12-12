@@ -3,7 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
-import '../../../../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 /// Delivery choices for a draft submitted while the current turn is still busy.
 enum ChatComposerSendAction { queue, guide, sendNow }
@@ -23,7 +23,7 @@ class ChatComposerSendActionMenu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final colorScheme = Theme.of(context).colorScheme;
     return PopupMenuButton<ChatComposerSendAction>(
       key: const ValueKey<String>('chat.send-options'),

@@ -1,12 +1,11 @@
 // ignore_for_file: file_names
 
-import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
-import '../../../../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../../../theme/OperitGlassSurface.dart';
 import '../../../../viewmodel/ChatViewModel.dart';
 import '../../../../viewmodel/WorkspaceFileModels.dart';
@@ -425,7 +424,7 @@ class _MentionSuggestionPanelState extends State<MentionSuggestionPanel> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final commands = _filteredCommands;
     final packages = _filteredPackages;
     final files = _filteredFiles;
@@ -501,7 +500,11 @@ class _MentionSuggestionPanelState extends State<MentionSuggestionPanel> {
       if (showCommandSection) {
         children.add(
           _MentionSuggestionSectionHeader(
-            title: _mentionText(l10n, zh: ruUiText('命令'), en: 'Commands'),
+            title: _mentionText(
+              l10n,
+              zh: context.l10n.uiMentionSuggestionPanelZh,
+              en: 'Commands',
+            ),
           ),
         );
         if (_commandsError != null) {
@@ -515,7 +518,7 @@ class _MentionSuggestionPanelState extends State<MentionSuggestionPanel> {
             _MentionSuggestionEmptyRow(
               text: _mentionText(
                 l10n,
-                zh: ruUiText('暂无可用命令'),
+                zh: context.l10n.uiMentionSuggestionPanelZh2,
                 en: 'No available commands',
               ),
             ),
@@ -558,7 +561,11 @@ class _MentionSuggestionPanelState extends State<MentionSuggestionPanel> {
       }
       children.add(
         _MentionSuggestionSectionHeader(
-          title: _mentionText(l10n, zh: ruUiText('工具包'), en: 'Packages'),
+          title: _mentionText(
+            l10n,
+            zh: context.l10n.settingsToolsPackages,
+            en: 'Packages',
+          ),
         ),
       );
       if (_packagesError != null) {
@@ -604,7 +611,7 @@ class _MentionSuggestionPanelState extends State<MentionSuggestionPanel> {
         _MentionSuggestionEmptyRow(
           text: _mentionText(
             l10n,
-            zh: ruUiText('没有匹配的命令或工具包'),
+            zh: context.l10n.uiMentionSuggestionPanelZh3,
             en: 'No matching commands or packages',
           ),
         ),
@@ -628,7 +635,7 @@ class _MentionSuggestionPanelState extends State<MentionSuggestionPanel> {
           _MentionSuggestionEmptyRow(
             text: _mentionText(
               l10n,
-              zh: ruUiText('请先选择对话'),
+              zh: context.l10n.uiMentionSuggestionPanelZh4,
               en: 'Select a conversation first',
             ),
           ),
@@ -643,12 +650,12 @@ class _MentionSuggestionPanelState extends State<MentionSuggestionPanel> {
             text: !hasQuery
                 ? _mentionText(
                     l10n,
-                    zh: ruUiText('输入名称或路径搜索文件'),
+                    zh: context.l10n.uiMentionSuggestionPanelZh5,
                     en: 'Enter a name or path to search files',
                   )
                 : _mentionText(
                     l10n,
-                    zh: ruUiText('没有匹配的文件或文件夹'),
+                    zh: context.l10n.uiMentionSuggestionPanelZh6,
                     en: 'No matching files or folders',
                   ),
           ),
@@ -837,10 +844,7 @@ class _MentionSuggestionPackageRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final subtitle = buildMentionPackageSubtitle(
-      AppLocalizations.of(context)!,
-      option,
-    );
+    final subtitle = buildMentionPackageSubtitle(context.l10n, option);
     return Material(
       color: selected
           ? colors.primaryContainer.withValues(alpha: 0.42)

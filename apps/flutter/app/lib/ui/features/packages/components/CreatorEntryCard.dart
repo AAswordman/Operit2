@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../settings/components/SettingsControlStyles.dart';
 import '../market/ArtifactMarketSupport.dart';
 import 'ExtensionAvatar.dart';
@@ -136,7 +136,7 @@ class CreatorReviewFlow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final colorScheme = Theme.of(context).colorScheme;
     final motion = ExtensionMotion.of(context);
     final reviewColor = state.color(colorScheme);
@@ -313,7 +313,7 @@ class _CreatorEntryCardState extends State<CreatorEntryCard> {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final motion = ExtensionMotion.of(context);
@@ -569,7 +569,7 @@ class _StatusBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final colorScheme = Theme.of(context).colorScheme;
     final state = access.state;
     final (background, foreground) = switch (state) {

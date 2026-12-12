@@ -3,7 +3,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:operit2/l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
@@ -361,9 +361,7 @@ class _TransformedChatMessageState extends State<TransformedChatMessage> {
         ).dispatch(context);
         if (snapshot.hasError) {
           return Text(
-            AppLocalizations.of(
-              context,
-            )!.messageTransformFailed(snapshot.error.toString()),
+            context.l10n.messageTransformFailed(snapshot.error.toString()),
           );
         }
         if (!snapshot.hasData) {

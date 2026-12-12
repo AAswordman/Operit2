@@ -3,7 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
-import '../../../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../WorkspaceTabModels.dart';
 import 'WorkspaceExternalOpenAction.dart';
 
@@ -54,7 +54,7 @@ class WorkspaceOpenOnlyPreviewBody extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final filePath = tab.filePath;
     return Center(
       child: Padding(

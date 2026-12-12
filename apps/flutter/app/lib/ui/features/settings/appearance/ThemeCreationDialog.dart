@@ -7,7 +7,7 @@ import 'package:operit_ui/operit_ui.dart';
 
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core;
 import '../../../../data/preferences/UserPreferencesManager.dart';
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../common/components/OperitDialog.dart';
 import '../../../main/components/TopBarTitleText.dart';
 import '../../../theme/OperitTheme.dart';
@@ -88,7 +88,8 @@ class _ThemeCreationDialogState extends State<ThemeCreationDialog> {
       }
     }
     for (final template in widget.templates) {
-      if (_source == 'template:${template.packageName}:${template.templateId}') {
+      if (_source ==
+          'template:${template.packageName}:${template.templateId}') {
         return template.templateName.isNotEmpty
             ? template.templateName
             : template.label;
@@ -145,8 +146,8 @@ class _ThemeCreationDialogState extends State<ThemeCreationDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
-    final isEnglish = Localizations.localeOf(context).languageCode == 'en';
+    final l10n = context.l10n;
+
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
 
@@ -191,9 +192,7 @@ class _ThemeCreationDialogState extends State<ThemeCreationDialog> {
                   autofocus: false,
                   onChanged: (value) => _draftName.value = value.trim(),
                   decoration: InputDecoration(
-                    hintText: isEnglish
-                        ? 'e.g. Midnight Indigo'
-                        : '例如：星夜蓝 / 暖纸笔记',
+                    hintText: context.l10n.uiThemeCreationDialogHintText,
                     prefixIcon: const Icon(Icons.palette_outlined, size: 18),
                     filled: true,
                     fillColor: scheme.surfaceContainerLow,
@@ -279,8 +278,7 @@ class _ThemeCreationDialogState extends State<ThemeCreationDialog> {
             height: previewHeight,
             child: LayoutBuilder(
               builder: (context, stageConstraints) {
-                final useThumbnail =
-                    !wide && stageConstraints.maxWidth < 260;
+                final useThumbnail = !wide && stageConstraints.maxWidth < 260;
                 return _CreationPreviewStage(
                   loading: _loading,
                   error: _error,
@@ -380,7 +378,7 @@ class _ThemeCreationDialogState extends State<ThemeCreationDialog> {
   };
 
   Widget _sources(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
 
@@ -603,7 +601,7 @@ class _CreationPreviewStage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;

@@ -3,7 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart';
 
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../main/MainLayoutController.dart';
 import '../../../main/TopBarController.dart';
 import '../../../main/components/TopBarTitleText.dart';
@@ -97,7 +97,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   /// Builds the settings panes while preserving the backdrop during motion.
   Widget _buildWideSettingsLayout(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final colorScheme = Theme.of(context).colorScheme;
     final topPadding = MediaQuery.paddingOf(context).top;
     final shellScope = TopBarShellScope.maybeOf(context);
@@ -289,10 +289,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       controller.clearTitleContent(owner: this);
       return;
     }
-    final spec = SettingsCategorySpec.of(
-      category,
-      AppLocalizations.of(context)!,
-    );
+    final spec = SettingsCategorySpec.of(category, context.l10n);
     controller.setTitleContent(
       TopBarTitleContent(
         (context) => Text(

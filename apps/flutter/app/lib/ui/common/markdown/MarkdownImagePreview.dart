@@ -1,7 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
-import 'package:operit2/l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 /// Full-screen image inspection, independent of external link navigation.
 class MarkdownImagePreview extends StatefulWidget {
@@ -42,7 +42,7 @@ class _MarkdownImagePreviewState extends State<MarkdownImagePreview> {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context);
+    final l10n = context.l10n;
     return Dialog.fullscreen(
       backgroundColor: Colors.black,
       child: Stack(
@@ -70,7 +70,7 @@ class _MarkdownImagePreviewState extends State<MarkdownImagePreview> {
                         padding: const EdgeInsets.symmetric(horizontal: 16),
                         child: Text(
                           widget.alt.trim().isEmpty
-                              ? (l10n?.imagePreview ?? 'Image preview')
+                              ? (l10n.imagePreview)
                               : widget.alt.trim(),
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
@@ -105,7 +105,7 @@ class _MarkdownImagePreviewState extends State<MarkdownImagePreview> {
                     children: <Widget>[
                       IconButton(
                         color: Colors.white,
-                        tooltip: l10n?.zoomOut ?? 'Zoom out',
+                        tooltip: l10n.zoomOut,
                         onPressed: () => _zoom(1 / 1.5),
                         icon: const Icon(Icons.zoom_out),
                       ),
@@ -118,7 +118,7 @@ class _MarkdownImagePreviewState extends State<MarkdownImagePreview> {
                       ),
                       IconButton(
                         color: Colors.white,
-                        tooltip: l10n?.zoomIn ?? 'Zoom in',
+                        tooltip: l10n.zoomIn,
                         onPressed: () => _zoom(1.5),
                         icon: const Icon(Icons.zoom_in),
                       ),

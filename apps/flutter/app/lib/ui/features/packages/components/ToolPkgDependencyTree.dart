@@ -1,6 +1,6 @@
+import 'package:operit2/l10n/AppLocalization.dart';
 // ignore_for_file: file_names
 
-import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -81,7 +81,7 @@ class ToolPkgDependencyTree extends StatelessWidget {
             sourceNames: {
               for (final source in node.sources)
                 source.parentId: source.parentId == rootId
-                    ? ruUiText('当前插件')
+                    ? context.l10n.uiToolPkgDependencyTreeSourceNames
                     : name(source.parentId),
             },
           ),
@@ -128,7 +128,11 @@ class ToolPkgDependencyTree extends StatelessWidget {
           ),
           const SizedBox(width: 6),
           Text(
-            (isRussianUi ? '${required ? 'обязательно' : 'необязательно'}: $ready/${group.length}' : '${required ? '必需' : '可选'} $ready/${group.length}'),
+            context.l10n.uiToolPkgDependencyTreeChildren(
+              (required).toString(),
+              (ready).toString(),
+              (group.length).toString(),
+            ),
             style: Theme.of(context).textTheme.labelMedium,
           ),
         ],
@@ -136,7 +140,7 @@ class ToolPkgDependencyTree extends StatelessWidget {
     }
 
     return StoreDetailSection(
-      title: ruUiText('插件依赖'),
+      title: context.l10n.uiToolPkgDependencyTreeTitle,
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -152,7 +156,10 @@ class ToolPkgDependencyTree extends StatelessWidget {
           const SizedBox(width: 5),
           Text(
             '$satisfied/${nodes.length}',
-            semanticsLabel: (isRussianUi ? 'Доступно: $satisfied из ${nodes.length} зависимостей' : '已满足 $satisfied，共 ${nodes.length} 个依赖'),
+            semanticsLabel: context.l10n.uiToolPkgDependencyTreeSemanticsLabel(
+              (satisfied).toString(),
+              (nodes.length).toString(),
+            ),
           ),
         ],
       ),
@@ -236,7 +243,12 @@ class _DependencyTreeRow extends StatelessWidget {
               ),
               const SizedBox(height: 8),
               Text(node.state.label),
-              if (node.entry != null) Text((isRussianUi ? 'Установлена версия ${node.entry!.version}' : '已安装 v${node.entry!.version}')),
+              if (node.entry != null)
+                Text(
+                  context.l10n.uiToolPkgDependencyTreeChildren2(
+                    (node.entry!.version).toString(),
+                  ),
+                ),
               for (final source in node.sources)
                 ListTile(
                   contentPadding: EdgeInsets.zero,
@@ -246,7 +258,10 @@ class _DependencyTreeRow extends StatelessWidget {
                         : Icons.account_tree_outlined,
                   ),
                   title: Text(
-                    (isRussianUi ? '${sourceNames[source.parentId]}${source.optional ? ' (необязательно)' : ' требует'}' : '${sourceNames[source.parentId]}${source.optional ? '（可选）' : '需要'}'),
+                    context.l10n.uiToolPkgDependencyTreeTitle2(
+                      (sourceNames[source.parentId]).toString(),
+                      (source.optional).toString(),
+                    ),
                   ),
                   subtitle: Text(
                     [
@@ -277,7 +292,11 @@ class _DependencyTreeRow extends StatelessWidget {
     final title = entry?.displayName ?? node.id;
     final depth = math.min(ancestors.length, maxDepth);
     return Semantics(
-      label: (isRussianUi ? '$title, ${node.state.label}${repeated ? ', общая зависимость' : ''}' : '$title，${node.state.label}${repeated ? '，共享依赖' : ''}'),
+      label: context.l10n.uiToolPkgDependencyTreeLabel(
+        (title).toString(),
+        (node.state.label).toString(),
+        (repeated).toString(),
+      ),
       child: InkWell(
         onTap: entry == null
             ? () => _showInfo(context)
@@ -342,7 +361,7 @@ class _DependencyTreeRow extends StatelessWidget {
                   Padding(
                     padding: const EdgeInsets.only(left: 4),
                     child: Text(
-                      ruUiText('可选'),
+                      context.l10n.packageEnvironmentOptional,
                       style: theme.textTheme.labelSmall?.copyWith(
                         color: theme.colorScheme.onSurfaceVariant,
                       ),
@@ -350,7 +369,7 @@ class _DependencyTreeRow extends StatelessWidget {
                   ),
                 if (repeated)
                   Tooltip(
-                    message: ruUiText('共享依赖，已在树中展开'),
+                    message: context.l10n.uiToolPkgDependencyTreeMessage,
                     child: Icon(
                       Icons.link_rounded,
                       size: 15,
@@ -358,7 +377,10 @@ class _DependencyTreeRow extends StatelessWidget {
                     ),
                   ),
                 IconButton(
-                  tooltip: (isRussianUi ? '$title · ${node.state.label} · Требования к версии' : '$title · ${node.state.label} · 查看版本要求'),
+                  tooltip: context.l10n.uiToolPkgDependencyTreeTooltip(
+                    (title).toString(),
+                    (node.state.label).toString(),
+                  ),
                   onPressed: () => _showInfo(context),
                   visualDensity: VisualDensity.compact,
                   constraints: const BoxConstraints(

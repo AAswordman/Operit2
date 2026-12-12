@@ -1,6 +1,5 @@
 // ignore_for_file: file_names
 
-import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:async';
 import 'dart:ui';
 
@@ -9,7 +8,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../core/host/AppToastController.dart';
-import '../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import 'ApiErrorText.dart';
 import 'OperitLogoMark.dart';
 
@@ -441,7 +440,7 @@ class _NoticeBody extends StatelessWidget {
   Widget build(BuildContext context) {
     final message = apiErrorHttpStatus(notice.text) == null
         ? notice.text
-        : apiErrorText(notice.text, AppLocalizations.of(context)!);
+        : apiErrorText(notice.text, context.l10n);
     return LayoutBuilder(
       builder: (context, constraints) {
         final painter = TextPainter(
@@ -457,11 +456,9 @@ class _NoticeBody extends StatelessWidget {
         if (!needsExpansion) {
           return text;
         }
-        final l10n = AppLocalizations.of(context);
-        final useChinese = Localizations.localeOf(context).languageCode == 'zh';
-        final label = expanded
-            ? l10n?.noticeCollapse ?? ((isRussianUi ? 'Свернуть' : useChinese ? '收起' : 'Collapse'))
-            : l10n?.noticeExpand ?? ((isRussianUi ? 'Развернуть' : useChinese ? '展开全文' : 'Expand'));
+        final l10n = context.l10n;
+
+        final label = expanded ? l10n.noticeCollapse : l10n.noticeExpand;
         final expandedHeight = (MediaQuery.sizeOf(context).height * 0.5).clamp(
           _maxBodyHeight,
           420.0,

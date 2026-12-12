@@ -3,7 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../runtime/RuntimeSettingsPanel.dart';
 
 class AccessLinksSettingsPanel extends StatelessWidget {
@@ -26,7 +26,7 @@ class AccessLinksSettingsPanel extends StatelessWidget {
 
   /// 打开在线网页应用，不启动本地 Web Access server，也不携带 token。
   Widget _buildWebEntry(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return ListTile(
       leading: const Icon(Icons.open_in_browser_outlined),
       title: const Text('web.operit.app'),
@@ -41,9 +41,9 @@ class AccessLinksSettingsPanel extends StatelessWidget {
           // 无可用浏览器时保留可复制的网页地址；不启动本地替代服务。
         }
         if (!context.mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: SelectableText(uri.toString())),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: SelectableText(uri.toString())));
       },
     );
   }

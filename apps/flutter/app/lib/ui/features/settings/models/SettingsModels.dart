@@ -2,7 +2,7 @@
 
 import 'package:flutter/material.dart';
 
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 /// Defines host-owned settings; plugin editors register their own navigation.
 enum SettingsCategory {

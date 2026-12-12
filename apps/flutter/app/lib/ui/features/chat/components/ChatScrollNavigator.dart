@@ -7,7 +7,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../viewmodel/ChatViewModel.dart';
 import 'ChatScrollRailGeometry.dart';
 import 'ChatMessageLocatorContent.dart';
@@ -190,9 +190,7 @@ class _ChatScrollNavigatorState extends State<ChatScrollNavigator> {
                 top: 16,
                 child: IconButton(
                   key: const ValueKey('chat-message-index-retry'),
-                  tooltip: AppLocalizations.of(
-                    context,
-                  )!.messageLocatorLoadFailed,
+                  tooltip: context.l10n.messageLocatorLoadFailed,
                   onPressed: _loadLocatorEntries,
                   icon: const Icon(Icons.refresh_rounded),
                 ),
@@ -831,7 +829,7 @@ class _CodexHoverTooltipCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final isUser = entry.sender == 'user';
     final displayName = isUser ? '' : entry.displayName.trim();
     final title = displayName.isNotEmpty
@@ -919,7 +917,7 @@ class _ScrollToBottomCircleButton extends StatelessWidget {
     return Material(
       color: Colors.transparent,
       child: Tooltip(
-        message: AppLocalizations.of(context)!.chatScrollToBottom,
+        message: context.l10n.chatScrollToBottom,
         child: InkWell(
           borderRadius: BorderRadius.circular(14),
           onTap: onTap,

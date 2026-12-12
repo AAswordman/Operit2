@@ -1,6 +1,6 @@
 // ignore_for_file: file_names
 
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 /// Converts built-in identity names into localized labels.
 String spaceIdentityDisplayName(String name, AppLocalizations l10n) {

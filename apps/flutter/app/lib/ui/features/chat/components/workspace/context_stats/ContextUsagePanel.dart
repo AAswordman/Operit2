@@ -1,6 +1,5 @@
 // ignore_for_file: file_names
 
-import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -8,7 +7,7 @@ import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
-import '../../../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../style/MessageHeaderMetadata.dart';
 import 'TopBarCapsuleModels.dart';
 
@@ -54,7 +53,7 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -105,7 +104,7 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
       runSpacing: 4,
       children: <Widget>[
         Text(
-          ruUiText('上下文占用'),
+          context.l10n.uiContextUsagePanelChildren,
           style: theme.textTheme.labelLarge?.copyWith(
             fontWeight: OperitFontWeight.bold,
           ),
@@ -131,8 +130,8 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
               onExit: (_) => setState(() => _hoveringCompact = false),
               child: Tooltip(
                 message: widget.canCompact
-                    ? ruUiText('手动压缩当前对话历史为总结检查点')
-                    : ruUiText('当前没有可压缩的上下文窗口'),
+                    ? context.l10n.uiContextUsagePanelMessage
+                    : context.l10n.uiContextUsagePanelMessage2,
                 child: Material(
                   color: Colors.transparent,
                   child: InkWell(
@@ -155,7 +154,9 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
                         borderRadius: BorderRadius.circular(999),
                       ),
                       child: Text(
-                        widget.compacting ? ruUiText('压缩中') : ruUiText('压缩'),
+                        widget.compacting
+                            ? context.l10n.uiContextUsagePanelChild
+                            : context.l10n.uiContextUsagePanelChild2,
                         style: theme.textTheme.labelSmall?.copyWith(
                           fontSize: 11,
                           color: widget.compacting
@@ -205,38 +206,38 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
       if (breakdown != null) ...<ContextSegmentEntry>[
         ContextSegmentEntry(
           id: 'system',
-          label: ruUiText('系统提示词'),
+          label: context.l10n.uiContextUsagePanelLabel,
           tokens: breakdown.systemPromptTokens,
           color: colorsPalette.systemPrompt,
         ),
         ContextSegmentEntry(
           id: 'tools',
-          label: ruUiText('工具'),
+          label: context.l10n.toolApprovalToolLabel,
           tokens: breakdown.toolTokens,
           color: colorsPalette.tools,
         ),
         ContextSegmentEntry(
           id: 'files',
-          label: ruUiText('文件'),
+          label: context.l10n.attachmentFile,
           tokens: breakdown.fileTokens,
           color: colorsPalette.files,
         ),
         ContextSegmentEntry(
           id: 'tool_results',
-          label: ruUiText('工具结果'),
+          label: context.l10n.uiContextUsagePanelLabel2,
           tokens: breakdown.toolResultTokens,
           color: colorsPalette.toolResults,
         ),
         ContextSegmentEntry(
           id: 'conversation',
-          label: ruUiText('会话内容'),
+          label: context.l10n.uiContextUsagePanelLabel3,
           tokens: breakdown.conversationTokens,
           color: colorsPalette.conversation,
         ),
       ] else
         ContextSegmentEntry(
           id: 'window',
-          label: ruUiText('上下文窗口'),
+          label: context.l10n.uiContextUsagePanelLabel4,
           tokens: used,
           color: accent,
         ),
@@ -301,10 +302,12 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
     }
     final cacheRate = summary.cacheHitRate;
     final cachedTokens = summary.cachedInputTokenCount;
-    final ioReadout =
-        (isRussianUi ? 'Вход: ${formatCompactTokenCount(summary.inputTokenCount)} · Выход: ${formatCompactTokenCount(summary.outputTokenCount)}' : '入 ${formatCompactTokenCount(summary.inputTokenCount)} · 出 ${formatCompactTokenCount(summary.outputTokenCount)}');
+    final ioReadout = context.l10n.uiContextUsagePanelBuildSegmentedView(
+      (formatCompactTokenCount(summary.inputTokenCount)).toString(),
+      (formatCompactTokenCount(summary.outputTokenCount)).toString(),
+    );
     final trailingReadout = _hoveringCompact && widget.canCompact
-        ? ruUiText('压缩后保留关键上下文')
+        ? context.l10n.uiContextUsagePanelBuildSegmentedView2
         : hoveredItem != null
         ? '${hoveredItem.label} ${hoveredItem.value}'
         : ioReadout;
@@ -328,8 +331,16 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
               flex: 3,
               child: Tooltip(
                 message: budget.hasCompressionSupplement
-                    ? (isRussianUi ? '$used / $limit (порог сжатия · макс. ${budget.rawMaxTokens})' : '$used / $limit（压缩阈值 · 最大 ${budget.rawMaxTokens}）')
-                    : (isRussianUi ? '$used / ${hasLimit ? limit : "без лимита"}' : '$used / ${hasLimit ? limit : "未设置上限"}'),
+                    ? context.l10n.uiContextUsagePanelMessage3(
+                        (used).toString(),
+                        (limit).toString(),
+                        (budget.rawMaxTokens).toString(),
+                      )
+                    : context.l10n.uiContextUsagePanelMessage4(
+                        (used).toString(),
+                        (hasLimit).toString(),
+                        (limit).toString(),
+                      ),
                 child: Text.rich(
                   TextSpan(
                     children: <InlineSpan>[
@@ -345,7 +356,7 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
                       TextSpan(
                         text: hasLimit
                             ? ' / ${formatCompactTokenCount(limit)}'
-                            : ruUiText(' / 未设置上限'),
+                            : context.l10n.uiContextUsagePanelText,
                         style: theme.textTheme.labelSmall?.copyWith(
                           color: colors.onSurfaceVariant,
                           fontFeatures: const <FontFeature>[
@@ -355,8 +366,11 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
                       ),
                       if (budget.hasCompressionSupplement)
                         TextSpan(
-                          text:
-                              (isRussianUi ? ' (макс. ${formatCompactTokenCount(budget.rawMaxTokens)})' : ' (最大 ${formatCompactTokenCount(budget.rawMaxTokens)})'),
+                          text: context.l10n.uiContextUsagePanelText2(
+                            (formatCompactTokenCount(
+                              budget.rawMaxTokens,
+                            )).toString(),
+                          ),
                           style: theme.textTheme.labelSmall?.copyWith(
                             fontSize: 10.5,
                             color: colors.onSurfaceVariant.withValues(
@@ -398,10 +412,18 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
                   ),
                   Tooltip(
                     message: cachedTokens != null
-                        ? (isRussianUi ? 'Всего кэшированных входных токенов: $cachedTokens' : '累计输入缓存命中 $cachedTokens tokens')
-                        : ruUiText('累计输入缓存命中率'),
+                        ? context.l10n.uiContextUsagePanelMessage5(
+                            (cachedTokens).toString(),
+                          )
+                        : context.l10n.uiContextUsagePanelMessage6,
                     child: Text(
-                      (isRussianUi ? 'Попадания в кэш: ${cacheRate == null ? '—' : formatCacheHitPercentage(cacheRate)}' : '缓存命中 ${cacheRate == null ? '—' : formatCacheHitPercentage(cacheRate)}'),
+                      context.l10n.uiContextUsagePanelChild3(
+                        (cacheRate == null).toString(),
+                        (cacheRate == null
+                                ? ''
+                                : formatCacheHitPercentage(cacheRate))
+                            .toString(),
+                      ),
                       textAlign: TextAlign.end,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
@@ -515,9 +537,17 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
             color: palette.systemPrompt,
           ),
         if (breakdown.toolTokens > 0)
-          (label: ruUiText('工具'), tokens: breakdown.toolTokens, color: palette.tools),
+          (
+            label: context.l10n.toolApprovalToolLabel,
+            tokens: breakdown.toolTokens,
+            color: palette.tools,
+          ),
         if (breakdown.fileTokens > 0)
-          (label: ruUiText('文件'), tokens: breakdown.fileTokens, color: palette.files),
+          (
+            label: context.l10n.attachmentFile,
+            tokens: breakdown.fileTokens,
+            color: palette.files,
+          ),
         if (breakdown.toolResultTokens > 0)
           (
             label: '工具结果',
@@ -583,26 +613,34 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
                     _TelemetryRow(
-                      label: ruUiText('上下文窗口'),
+                      label: context.l10n.uiContextUsagePanelLabel4,
                       value: hasLimit
                           ? budget.hasCompressionSupplement
-                                ? (isRussianUi ? '${formatCompactTokenCount(used)} / ${formatCompactTokenCount(limit)} (макс. ${formatCompactTokenCount(budget.rawMaxTokens)})' : '${formatCompactTokenCount(used)} / ${formatCompactTokenCount(limit)} (最大 ${formatCompactTokenCount(budget.rawMaxTokens)})')
+                                ? context.l10n.uiContextUsagePanelValue(
+                                    (formatCompactTokenCount(used)).toString(),
+                                    (formatCompactTokenCount(limit)).toString(),
+                                    (formatCompactTokenCount(
+                                      budget.rawMaxTokens,
+                                    )).toString(),
+                                  )
                                 : '${formatCompactTokenCount(used)} / ${formatCompactTokenCount(limit)}'
-                          : (isRussianUi ? '${formatCompactTokenCount(used)} / без лимита' : '${formatCompactTokenCount(used)} / 未设置上限'),
+                          : context.l10n.uiContextUsagePanelValue2(
+                              (formatCompactTokenCount(used)).toString(),
+                            ),
                       emphasized: true,
                     ),
                     if (hasLimit)
                       _TelemetryRow(
-                        label: ruUiText('可用余量'),
+                        label: context.l10n.uiContextUsagePanelLabel5,
                         value: formatCompactTokenCount(remaining),
                       ),
                     _TelemetryRow(
-                      label: ruUiText('输入 / 输出'),
+                      label: context.l10n.uiContextUsagePanelLabel6,
                       value:
                           '${formatCompactTokenCount(summary.inputTokenCount)} / ${formatCompactTokenCount(summary.outputTokenCount)}',
                     ),
                     _TelemetryRow(
-                      label: ruUiText('缓存命中'),
+                      label: context.l10n.uiContextUsagePanelLabel7,
                       value: switch ((
                         summary.cacheHitRate,
                         summary.cachedInputTokenCount,
@@ -683,12 +721,12 @@ class _ModeSegmentedPill extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           _ModeOption(
-            label: ruUiText('分段'),
+            label: context.l10n.uiContextUsagePanelLabel8,
             selected: mode == ContextVisualMode.segmented,
             onTap: () => onChanged(ContextVisualMode.segmented),
           ),
           _ModeOption(
-            label: ruUiText('仪表'),
+            label: context.l10n.uiContextUsagePanelLabel9,
             selected: mode == ContextVisualMode.telemetry,
             onTap: () => onChanged(ContextVisualMode.telemetry),
           ),

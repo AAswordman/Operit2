@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../data/preferences/UserPreferencesManager.dart';
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../common/components/OperitDialog.dart';
 import '../components/SettingsSatinControls.dart';
 
@@ -31,7 +31,7 @@ class _AppLanguageControlState extends State<AppLanguageControl> {
 
   /// Presents the full language list and applies a committed selection immediately.
   Future<void> _chooseLanguage() async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final current = UserPreferencesManager.appLanguage.value;
     final selected = await showDialog<AppLanguage>(
       context: context,
@@ -56,7 +56,8 @@ class _AppLanguageControlState extends State<AppLanguageControl> {
                     AppLanguage.values[i].nativeName ??
                     l10n.settingsAppLanguageSystem,
                 selected: AppLanguage.values[i] == current,
-                onTap: () => Navigator.of(dialogContext).pop(AppLanguage.values[i]),
+                onTap: () =>
+                    Navigator.of(dialogContext).pop(AppLanguage.values[i]),
               ),
             ],
           ],
@@ -76,9 +77,7 @@ class _AppLanguageControlState extends State<AppLanguageControl> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            AppLocalizations.of(
-              context,
-            )!.settingsAppLanguageSaveError(error.toString()),
+            context.l10n.settingsAppLanguageSaveError(error.toString()),
           ),
         ),
       );
@@ -90,19 +89,17 @@ class _AppLanguageControlState extends State<AppLanguageControl> {
   /// Displays the selected mode and an immediate-application hint.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     return ValueListenableBuilder<AppLanguage>(
       valueListenable: UserPreferencesManager.appLanguage,
       builder: (context, language, _) {
-        final displayName = language.nativeName ?? l10n.settingsAppLanguageSystem;
+        final displayName =
+            language.nativeName ?? l10n.settingsAppLanguageSystem;
 
         Widget row = Padding(
-          padding: const EdgeInsets.symmetric(
-            horizontal: 8,
-            vertical: 7,
-          ),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
           child: Row(
             children: <Widget>[
               _LanguageScriptGlyph(
@@ -133,9 +130,7 @@ class _AppLanguageControlState extends State<AppLanguageControl> {
                       style: theme.textTheme.bodySmall?.copyWith(
                         fontSize: 11.2,
                         height: 1.32,
-                        color: scheme.onSurfaceVariant.withValues(
-                          alpha: 0.84,
-                        ),
+                        color: scheme.onSurfaceVariant.withValues(alpha: 0.84),
                       ),
                     ),
                   ],
@@ -157,9 +152,7 @@ class _AppLanguageControlState extends State<AppLanguageControl> {
                     size: 18,
                     color: _hovered
                         ? scheme.primary
-                        : scheme.onSurfaceVariant.withValues(
-                            alpha: 0.7,
-                          ),
+                        : scheme.onSurfaceVariant.withValues(alpha: 0.7),
                   ),
                 ),
             ],
@@ -174,9 +167,7 @@ class _AppLanguageControlState extends State<AppLanguageControl> {
         }
 
         return MouseRegion(
-          cursor: _saving
-              ? SystemMouseCursors.basic
-              : SystemMouseCursors.click,
+          cursor: _saving ? SystemMouseCursors.basic : SystemMouseCursors.click,
           onEnter: (_) => setState(() => _hovered = true),
           onExit: (_) => setState(() => _hovered = false),
           child: AnimatedContainer(
@@ -327,10 +318,7 @@ class _LanguageChoiceTileState extends State<_LanguageChoiceTile> {
 }
 
 class _LanguageScriptGlyph extends StatelessWidget {
-  const _LanguageScriptGlyph({
-    required this.language,
-    required this.active,
-  });
+  const _LanguageScriptGlyph({required this.language, required this.active});
 
   final AppLanguage language;
   final bool active;

@@ -6,8 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
-import '../../l10n/generated/app_localizations.dart';
-import '../../data/preferences/UserPreferencesManager.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../bridge/ProxyCoreRuntimeBridge.dart';
 import '../logging/ClientLogger.dart';
 import '../proxy/generated/CoreProxyClients.g.dart';
@@ -140,8 +139,7 @@ class AppNotificationService with WidgetsBindingObserver {
   }
 
   /// Resolves notification wording against the selected application language.
-  AppLocalizations _localizations() =>
-      lookupAppLocalizations(UserPreferencesManager.resolvedAppLocale);
+  AppLocalizations _localizations() => AppLocalizationContext.current;
 
   /// Sends one system notification only while this application is not foregrounded.
   Future<void> _sendWhenBackground(

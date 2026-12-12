@@ -1,6 +1,6 @@
+import 'package:operit2/l10n/AppLocalization.dart';
 // ignore_for_file: file_names
 
-import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -29,7 +29,7 @@ Future<void> launchWorkspaceTerminal({
               child: Material(
                 elevation: 4,
                 borderRadius: BorderRadius.circular(8),
-                child:  Padding(
+                child: Padding(
                   padding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -39,7 +39,13 @@ Future<void> launchWorkspaceTerminal({
                         child: CircularProgressIndicator(strokeWidth: 2),
                       ),
                       SizedBox(width: 12),
-                      Flexible(child: Text(ruUiText('正在启动终端，首次使用可能需要下载组件…'))),
+                      Flexible(
+                        child: Text(
+                          AppLocalizationContext
+                              .current
+                              .uiWorkspaceTerminalLaunchChild,
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -70,13 +76,15 @@ Future<void> launchWorkspaceTerminal({
     await showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
-        title:  Text(ruUiText('终端启动失败')),
+        title: Text(
+          AppLocalizationContext.current.uiWorkspaceTerminalContentChildren,
+        ),
         scrollable: true,
         content: SelectableText('$terminal / $terminalType\n\n$error'),
         actions: <Widget>[
           TextButton(
             onPressed: () => Navigator.of(context).pop(),
-            child:  Text(ruUiText('关闭')),
+            child: Text(AppLocalizationContext.current.close),
           ),
         ],
       ),

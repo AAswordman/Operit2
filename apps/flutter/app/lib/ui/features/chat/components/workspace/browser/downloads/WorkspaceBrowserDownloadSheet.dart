@@ -4,7 +4,7 @@ import 'package:flutter/foundation.dart' show AsyncCallback;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../../../../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../file_preview/WorkspaceExternalOpenAction.dart';
 import '../chrome/WorkspaceBrowserPopupWidgets.dart';
 import 'WorkspaceBrowserDownloadStore.dart';
@@ -42,7 +42,7 @@ class _WorkspaceBrowserDownloadSheetState
     return AnimatedBuilder(
       animation: widget.store,
       builder: (context, _) {
-        final l10n = AppLocalizations.of(context)!;
+        final l10n = context.l10n;
         final all = widget.store.items;
         final items = all.where((item) => _matches(item, _filter));
         final labels = <_DownloadFilter, String>{
@@ -141,7 +141,7 @@ class _WorkspaceBrowserDownloadSheetState
     BuildContext context,
     WorkspaceBrowserDownloadItem item,
   ) async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     await showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
@@ -208,7 +208,7 @@ class _DownloadCard extends StatelessWidget {
   /// Keeps filenames, progress, paths, and action targets readable on phones.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final active =
         item.state == WorkspaceBrowserDownloadState.pending ||

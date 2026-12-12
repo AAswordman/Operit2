@@ -2,7 +2,7 @@
 
 import 'package:flutter/material.dart';
 
-import '../../../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import 'WorkspaceTextDocument.dart';
 
 /// Requires an explicit save or discard decision before closing a dirty tab.
@@ -11,7 +11,7 @@ Future<bool> confirmWorkspaceTextClose(
   required WorkspaceTextDocument document,
   required Future<void> Function(String text) write,
 }) async {
-  final l10n = AppLocalizations.of(context)!;
+  final l10n = context.l10n;
   final confirmed = await showDialog<bool>(
     context: context,
     builder: (dialogContext) => ListenableBuilder(

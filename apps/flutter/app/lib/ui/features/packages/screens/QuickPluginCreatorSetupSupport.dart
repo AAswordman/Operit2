@@ -1,6 +1,6 @@
+import 'package:operit2/l10n/AppLocalization.dart';
 // ignore_for_file: file_names
 
-import 'package:operit2/l10n/legacy_ru_ui.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../main/navigation/ToolPkgCatalogChangeBus.dart';
 
@@ -34,7 +34,11 @@ Future<QuickPluginCreatorSetupResult> runQuickPluginCreatorSetup(
         .packageManager()
         .isPackageEnabled(packageName: 'operit_editor');
     if (!editorEnabled) {
-      throw StateError((isRussianUi ? 'operit_editor не включён. Подготовка к разработке не завершена. $packageResult' : 'operit_editor 未启用，插件创作准备未完成。$packageResult'));
+      throw StateError(
+        AppLocalizationContext.current.uiQuickPluginCreatorSetupSupportMessage(
+          (packageResult).toString(),
+        ),
+      );
     }
     ToolPkgCatalogChangeBus.notifyCatalogChanged();
     return QuickPluginCreatorSetupResult(

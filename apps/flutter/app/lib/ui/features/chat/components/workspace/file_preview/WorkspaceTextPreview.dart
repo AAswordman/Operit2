@@ -5,7 +5,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../../../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../../common/components/RetainedPage.dart';
 import '../../../../../common/markdown/StreamMarkdownRenderer.dart';
 import '../../../../../common/markdown/MarkdownLink.dart';
@@ -230,7 +230,7 @@ class _WorkspaceTextPreviewState extends State<WorkspaceTextPreview> {
 
   /// Uses the top row for editing actions instead of gesture zoom controls.
   Widget _buildControls(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final isMarkdown =
         widget.tab.previewKind == WorkspaceFilePreviewKind.markdown;
     return TextFieldTapRegion(
@@ -282,7 +282,7 @@ class _WorkspaceTextPreviewState extends State<WorkspaceTextPreview> {
 
   /// Provides a compact scrollable symbol row without stealing input focus.
   Widget _buildQuickInput(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     const symbols = <String>[
       '{',
       '}',
@@ -341,8 +341,9 @@ class _WorkspaceTextPreviewState extends State<WorkspaceTextPreview> {
                       visualDensity: VisualDensity.standard,
                       textStyle: TextStyle(
                         fontFamily: operitCodeFontFamilyOf(context),
-                        fontFamilyFallback:
-                            operitCodeFontFamilyFallbackOf(context),
+                        fontFamilyFallback: operitCodeFontFamilyFallbackOf(
+                          context,
+                        ),
                         fontSize: 18,
                         height: 1,
                       ),

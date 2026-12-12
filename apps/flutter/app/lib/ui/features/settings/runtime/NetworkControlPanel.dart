@@ -8,7 +8,7 @@ import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as generated;
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
 import '../components/SettingsControlStyles.dart';
 import 'SpaceAuditLabels.dart';
@@ -86,7 +86,7 @@ class _NetworkControlPanelState extends State<NetworkControlPanel> {
   /// Builds the panel sections the current identity is allowed to see.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final state = _state;
     final topology = _topology;
     return Column(
@@ -744,7 +744,7 @@ class _CapabilityLabels extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final values = capabilities.contains('*')
         ? const <String>['*']
         : capabilities;
@@ -919,9 +919,7 @@ class _IdentityEditorState extends State<_IdentityEditor> {
                 controller: _name,
                 autofocus: true,
                 decoration: InputDecoration(
-                  labelText: AppLocalizations.of(
-                    context,
-                  )!.settingsRuntimeControlIdentityName,
+                  labelText: context.l10n.settingsRuntimeControlIdentityName,
                   border: OutlineInputBorder(),
                 ),
               ),

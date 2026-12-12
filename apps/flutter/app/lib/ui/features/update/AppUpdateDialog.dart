@@ -6,7 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../core/update/AppUpdateController.dart';
-import '../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../core/update/AppUpdateModels.dart';
 import '../../common/components/OperitDialog.dart';
 
@@ -75,7 +75,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: widget.controller,
     builder: (context, _) {
-      final l10n = AppLocalizations.of(context)!;
+      final l10n = context.l10n;
       final controller = widget.controller;
       final release = controller.release;
       if (release == null) return const SizedBox.shrink();
@@ -458,7 +458,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
 
   /// Keeps the normal update action prominent while offering optional transports below.
   Widget _buildUpdatePrompt(BuildContext context, AppUpdateRelease release) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final ready = widget.controller.phase == AppUpdatePhase.ready;
@@ -582,7 +582,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
 
   /// Hides manual controls behind a compact, neutral disclosure.
   Widget _buildDownloadOptions(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final controller = widget.controller;
     final muted = theme.colorScheme.onSurfaceVariant;
@@ -649,7 +649,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
 
   /// Names source identifiers without guessing transport behavior from error strings.
   String _sourceLabel(BuildContext context, String? source) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return switch (source) {
       null => l10n.appUpdateSourceAutomatic,
       'direct' => l10n.appUpdateSourceDirect,
@@ -662,7 +662,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
     try {
       final sources = await widget.controller.downloadSources();
       if (!mounted) return;
-      final l10n = AppLocalizations.of(context)!;
+      final l10n = context.l10n;
       await showDialog<void>(
         context: context,
         builder: (pickerContext) => OperitDialogScaffold(
@@ -723,9 +723,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
       final opened = await launchUrl(url, mode: LaunchMode.externalApplication);
       if (!mounted) return;
       if (!opened) {
-        throw StateError(
-          AppLocalizations.of(context)!.appUpdateOpenReleaseFailed,
-        );
+        throw StateError(context.l10n.appUpdateOpenReleaseFailed);
       }
       setState(() => _browserDownloadOpened = true);
     } catch (error) {
@@ -743,7 +741,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
 
   /// Shows the external-download handoff without pretending the app can track browser progress.
   Widget _buildBrowserDownload(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return OperitDialogScaffold(
       title: l10n.appUpdateBrowserOpened,
       icon: const Icon(Icons.open_in_new),
@@ -810,7 +808,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
   }
 
   Future<void> _openReleasePage() async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     try {
       final opened = await launchUrl(
         widget.controller.release!.releasePageUrl,

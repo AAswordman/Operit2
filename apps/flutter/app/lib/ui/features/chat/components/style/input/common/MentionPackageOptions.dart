@@ -2,7 +2,7 @@
 
 import '../../../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
-import '../../../../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../../packages/utils/PackageDisplayUtils.dart';
 import '../../../../viewmodel/ChatViewModel.dart';
 
@@ -59,10 +59,11 @@ Future<List<MentionPackageOption>> loadMentionPackageOptions(
   final mcpServers = results[3] as Map<String, core_proxy.ServerConfig>;
   final mcpMetadata = results[4] as Map<String, core_proxy.PluginMetadata>;
 
-  final packageEntries = availablePackages.entries
-      .where((entry) => enabledPackageNames.contains(entry.key))
-      .toList()
-    ..sort((left, right) => left.key.compareTo(right.key));
+  final packageEntries =
+      availablePackages.entries
+          .where((entry) => enabledPackageNames.contains(entry.key))
+          .toList()
+        ..sort((left, right) => left.key.compareTo(right.key));
   for (final entry in packageEntries) {
     final packageName = entry.key;
     final isContainer = await packageManager.isToolPkgContainer(
@@ -96,10 +97,9 @@ Future<List<MentionPackageOption>> loadMentionPackageOptions(
     );
   }
 
-  final mcpEntries = mcpServers.entries
-      .where((entry) => !entry.value.disabled)
-      .toList()
-    ..sort((left, right) => left.key.compareTo(right.key));
+  final mcpEntries =
+      mcpServers.entries.where((entry) => !entry.value.disabled).toList()
+        ..sort((left, right) => left.key.compareTo(right.key));
   for (final entry in mcpEntries) {
     final metadata = mcpMetadata[entry.key];
     options.putIfAbsent(

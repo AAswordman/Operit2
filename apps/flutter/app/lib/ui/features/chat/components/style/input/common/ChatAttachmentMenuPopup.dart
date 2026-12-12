@@ -1,6 +1,5 @@
 // ignore_for_file: file_names
 
-import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -12,7 +11,7 @@ import '../../../../../../../core/application/PluginHotReload.dart';
 import '../../../../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
-import '../../../../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../viewmodel/ChatViewModel.dart';
 import '../../../../../../common/contributions/ContributionPresentationResult.dart';
 import '../../../../../../common/contributions/EmbeddedContributionDialog.dart';
@@ -373,15 +372,18 @@ class _ChatAttachmentMenuPopupState extends State<ChatAttachmentMenuPopup> {
       }
     } catch (error) {
       if (messenger.mounted) {
-        messenger.showSnackBar(SnackBar(content: Text((isRussianUi ? 'Не удалось добавить вложение: $error' : '附件操作失败：$error'))));
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              context.l10n.uiChatAttachmentMenuPopupContent((error).toString()),
+            ),
+          ),
+        );
       }
     } finally {
       if (mounted) setState(() => _opening = false);
     }
   }
-
-  bool _isZh(AppLocalizations l10n) =>
-      l10n.localeName.toLowerCase().startsWith('zh');
 
   List<_QuickInputOption> _availableQuickInputs(AppLocalizations l10n) =>
       <_QuickInputOption>[
@@ -406,27 +408,26 @@ class _ChatAttachmentMenuPopupState extends State<ChatAttachmentMenuPopup> {
       ];
 
   List<_LiveContextOption> _availableLiveContexts(AppLocalizations l10n) {
-    final zh = _isZh(l10n);
     return <_LiveContextOption>[
       if (widget.onAttachScreenContent != null)
         _LiveContextOption(
           icon: Icons.screenshot_monitor,
           title: l10n.attachmentScreenContent,
-          subtitle: (isRussianUi ? 'Сделать снимок экрана и распознать текст' : zh ? '截取当前画面并识别文本' : 'Capture visible screen text'),
+          subtitle: context.l10n.uiChatAttachmentMenuPopupSubtitle,
           onTap: widget.onAttachScreenContent!,
         ),
       if (widget.onAttachNotifications != null)
         _LiveContextOption(
           icon: Icons.notifications_none_rounded,
           title: l10n.attachmentNotifications,
-          subtitle: (isRussianUi ? 'Приложить недавние уведомления устройства' : zh ? '读取当前设备最近通知' : 'Attach recent device notifications'),
+          subtitle: context.l10n.uiChatAttachmentMenuPopupSubtitle2,
           onTap: widget.onAttachNotifications!,
         ),
       if (widget.onAttachLocation != null)
         _LiveContextOption(
           icon: Icons.location_on_outlined,
           title: l10n.attachmentLocation,
-          subtitle: (isRussianUi ? 'Получить координаты устройства' : zh ? '获取当前所在位置坐标' : 'Attach current device location'),
+          subtitle: context.l10n.uiChatAttachmentMenuPopupSubtitle3,
           onTap: widget.onAttachLocation!,
         ),
     ];
@@ -434,7 +435,7 @@ class _ChatAttachmentMenuPopupState extends State<ChatAttachmentMenuPopup> {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final activeChild = switch (_activePage) {
       _AttachmentMenuPage.root => _buildRootPage(context, l10n),
       _AttachmentMenuPage.packages => _buildPackagesPage(context, l10n),
@@ -464,7 +465,6 @@ class _ChatAttachmentMenuPopupState extends State<ChatAttachmentMenuPopup> {
   }
 
   Widget _buildRootPage(BuildContext context, AppLocalizations l10n) {
-    final zh = _isZh(l10n);
     final quickInputs = _availableQuickInputs(l10n);
     final liveContexts = _availableLiveContexts(l10n);
     final showWorkspace =
@@ -481,7 +481,7 @@ class _ChatAttachmentMenuPopupState extends State<ChatAttachmentMenuPopup> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           if (quickInputs.isNotEmpty) ...<Widget>[
-            _sectionLabel(context, (isRussianUi ? 'Ввод' : zh ? '输入' : 'Input')),
+            _sectionLabel(context, context.l10n.settingsDataInputTokens),
             const SizedBox(height: 5),
             _QuickInputTileStrip(
               options: quickInputs,
@@ -489,21 +489,24 @@ class _ChatAttachmentMenuPopupState extends State<ChatAttachmentMenuPopup> {
             ),
             const SizedBox(height: 8),
           ],
-          _sectionLabel(context, (isRussianUi ? 'Контекст и инструменты' : zh ? '上下文与能力' : 'Context & Capabilities')),
+          _sectionLabel(
+            context,
+            context.l10n.uiChatAttachmentMenuPopupChildren,
+          ),
           const SizedBox(height: 3),
           if (showWorkspace)
             _menuRow(
               index: 1,
               icon: Icons.folder_open_outlined,
-              title: (isRussianUi ? 'Файлы проекта' : zh ? '工作区文件' : 'Workspace Files'),
-              subtitle: (isRussianUi ? 'Приложить код или документ проекта' : zh ? '引用当前项目代码或文档' : 'Reference bound workspace files'),
+              title: context.l10n.uiChatAttachmentMenuPopupTitle,
+              subtitle: context.l10n.uiChatAttachmentMenuPopupSubtitle4,
               trailingChevron: true,
               action: () => _openSubpage(_AttachmentMenuPage.workspace),
             ),
           _menuRow(
             index: 2,
             icon: Icons.auto_awesome_outlined,
-            title: (isRussianUi ? 'Навыки и наборы инструментов' : zh ? '技能与工具包' : 'Packages & Skills'),
+            title: context.l10n.uiChatAttachmentMenuPopupTitle2,
             subtitle: 'Package · Skill · MCP',
             accent: true,
             trailingChevron: supportsInlinePackages,
@@ -515,7 +518,7 @@ class _ChatAttachmentMenuPopupState extends State<ChatAttachmentMenuPopup> {
             _menuRow(
               index: 3,
               icon: Icons.sensors_outlined,
-              title: (isRussianUi ? 'Данные устройства' : zh ? '设备实时感知' : 'Live Device Context'),
+              title: context.l10n.uiChatAttachmentMenuPopupTitle3,
               subtitle: liveContexts.map((item) => item.title).join(' · '),
               badgeText: '${liveContexts.length}',
               trailingChevron: true,
@@ -531,10 +534,14 @@ class _ChatAttachmentMenuPopupState extends State<ChatAttachmentMenuPopup> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
-                      Text((isRussianUi ? 'Не удалось загрузить вложения плагинов: ${snapshot.error}' : '插件附件入口加载失败：${snapshot.error}')),
+                      Text(
+                        context.l10n.uiChatAttachmentMenuPopupChildren2(
+                          (snapshot.error).toString(),
+                        ),
+                      ),
                       TextButton(
                         onPressed: _reloadEntries,
-                        child:  Text(ruUiText('重试')),
+                        child: Text(context.l10n.retry),
                       ),
                     ],
                   ),
@@ -564,7 +571,7 @@ class _ChatAttachmentMenuPopupState extends State<ChatAttachmentMenuPopup> {
                       ).colorScheme.outlineVariant.withValues(alpha: 0.45),
                     ),
                   ),
-                  _sectionLabel(context, (isRussianUi ? 'Расширения' : zh ? '扩展' : 'Extensions')),
+                  _sectionLabel(context, context.l10n.extensionsTab),
                   const SizedBox(height: 2),
                   for (var i = 0; i < entries.length; i++)
                     _menuRow(
@@ -590,7 +597,6 @@ class _ChatAttachmentMenuPopupState extends State<ChatAttachmentMenuPopup> {
   }
 
   Widget _buildPackagesPage(BuildContext context, AppLocalizations l10n) {
-    final zh = _isZh(l10n);
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     return Padding(
@@ -599,7 +605,7 @@ class _ChatAttachmentMenuPopupState extends State<ChatAttachmentMenuPopup> {
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           _SubpageHeader(
-            title: (isRussianUi ? 'Навыки и наборы инструментов' : zh ? '技能与工具包' : l10n.attachmentPackageSelectTitle),
+            title: context.l10n.uiChatAttachmentMenuPopupTitle4,
             onBack: _returnToRoot,
           ),
           const SizedBox(height: 6),
@@ -614,7 +620,7 @@ class _ChatAttachmentMenuPopupState extends State<ChatAttachmentMenuPopup> {
             builder: (context, snapshot) {
               if (snapshot.hasError && snapshot.data == null) {
                 return _SubpageMessage(
-                  message: (isRussianUi ? 'Не удалось загрузить инструменты' : zh ? '加载工具列表失败' : 'Failed to load capabilities'),
+                  message: context.l10n.uiChatAttachmentMenuPopupMessage,
                   color: colorScheme.error,
                 );
               }
@@ -665,7 +671,6 @@ class _ChatAttachmentMenuPopupState extends State<ChatAttachmentMenuPopup> {
   }
 
   Widget _buildWorkspacePage(BuildContext context, AppLocalizations l10n) {
-    final zh = _isZh(l10n);
     final colorScheme = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.fromLTRB(8, 8, 8, 6),
@@ -673,13 +678,13 @@ class _ChatAttachmentMenuPopupState extends State<ChatAttachmentMenuPopup> {
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           _SubpageHeader(
-            title: (isRussianUi ? 'Файлы проекта' : zh ? '工作区文件' : 'Workspace Files'),
+            title: context.l10n.uiChatAttachmentMenuPopupTitle,
             onBack: _returnToRoot,
           ),
           const SizedBox(height: 6),
           _InlineSearchField(
             controller: _workspaceSearchController,
-            hintText: (isRussianUi ? 'Поиск по имени файла или пути…' : zh ? '搜索项目文件名或路径…' : 'Filter workspace files…'),
+            hintText: context.l10n.uiChatAttachmentMenuPopupHintText,
           ),
           const SizedBox(height: 6),
           FutureBuilder<List<core_proxy.WorkspaceFileEntry>>(
@@ -690,7 +695,7 @@ class _ChatAttachmentMenuPopupState extends State<ChatAttachmentMenuPopup> {
             builder: (context, snapshot) {
               if (snapshot.hasError && snapshot.data == null) {
                 return _SubpageMessage(
-                  message: (isRussianUi ? 'Не удалось прочитать папку проекта' : zh ? '无法读取工作区目录' : 'Unable to list workspace files'),
+                  message: context.l10n.uiChatAttachmentMenuPopupMessage2,
                   color: colorScheme.error,
                 );
               }
@@ -700,7 +705,7 @@ class _ChatAttachmentMenuPopupState extends State<ChatAttachmentMenuPopup> {
               }
               if (entries.isEmpty) {
                 return _SubpageMessage(
-                  message: (isRussianUi ? 'Подходящих файлов нет' : zh ? '没有匹配的工作区文件' : 'No matching workspace files'),
+                  message: context.l10n.uiChatAttachmentMenuPopupMessage3,
                   color: colorScheme.onSurfaceVariant,
                 );
               }
@@ -730,7 +735,6 @@ class _ChatAttachmentMenuPopupState extends State<ChatAttachmentMenuPopup> {
   }
 
   Widget _buildLiveContextPage(BuildContext context, AppLocalizations l10n) {
-    final zh = _isZh(l10n);
     final items = _availableLiveContexts(l10n);
     return Padding(
       padding: const EdgeInsets.fromLTRB(8, 8, 8, 6),
@@ -738,7 +742,7 @@ class _ChatAttachmentMenuPopupState extends State<ChatAttachmentMenuPopup> {
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           _SubpageHeader(
-            title: (isRussianUi ? 'Данные устройства' : zh ? '设备实时感知' : 'Live Device Context'),
+            title: context.l10n.uiChatAttachmentMenuPopupTitle3,
             onBack: _returnToRoot,
             badgeText: '${items.length}',
           ),
@@ -1427,7 +1431,7 @@ class _SubpageHeader extends StatelessWidget {
                   ),
                   const SizedBox(width: 2),
                   Text(
-                    AppLocalizations.of(context)!.back,
+                    context.l10n.back,
                     style: theme.textTheme.labelMedium?.copyWith(
                       fontSize: 12,
                       fontWeight: OperitFontWeight.bold,

@@ -5,11 +5,12 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
-import 'package:operit_ui/operit_ui.dart' show OperitFontWeight, ThemePreferenceSnapshot;
+import 'package:operit_ui/operit_ui.dart'
+    show OperitFontWeight, ThemePreferenceSnapshot;
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core;
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../theme/OperitThemeAssets.dart';
 import '../../../theme/ThemeTemplateService.dart';
 import '../components/SettingsSatinControls.dart';
@@ -66,11 +67,11 @@ class ThemeActiveHeroStage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
-    final isEnglish = Localizations.localeOf(context).languageCode == 'en';
+
     final cardSurface = Color.alphaBlend(
       scheme.primary.withValues(alpha: isDark ? 0.06 : 0.035),
       scheme.surfaceContainerLow,
@@ -105,7 +106,7 @@ class ThemeActiveHeroStage extends StatelessWidget {
               config: config,
               snapshot: snapshot,
               busy: busy,
-              isEnglish: isEnglish,
+
               onModeChanged: onModeChanged,
               onEdit: onEdit,
               onRename: onRename,
@@ -294,7 +295,7 @@ class _HeroControlsPane extends StatelessWidget {
     required this.config,
     required this.snapshot,
     required this.busy,
-    required this.isEnglish,
+
     required this.onModeChanged,
     required this.onEdit,
     required this.onRename,
@@ -304,7 +305,7 @@ class _HeroControlsPane extends StatelessWidget {
   final core.CoreDataPreferencesThemeConfigManagerThemeConfig config;
   final ThemePreferenceSnapshot snapshot;
   final bool busy;
-  final bool isEnglish;
+
   final ValueChanged<ThemeMode> onModeChanged;
   final VoidCallback onEdit;
   final VoidCallback onRename;
@@ -312,13 +313,13 @@ class _HeroControlsPane extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
     final styleTag = snapshot.userChatStyle == 'bubble'
-        ? (isEnglish ? 'Bubble' : '气泡风格')
-        : (isEnglish ? 'Cursor' : '极简光标');
+        ? context.l10n.uiThemeGalleryComponentsBuild
+        : context.l10n.uiThemeGalleryComponentsBuild2;
 
     return Padding(
       padding: const EdgeInsets.all(16),
@@ -382,7 +383,7 @@ class _HeroControlsPane extends StatelessWidget {
           _HeroUnifiedActionBar(
             configId: config.id,
             busy: busy,
-            isEnglish: isEnglish,
+
             onEdit: onEdit,
             onRename: onRename,
             onDuplicate: onDuplicate,
@@ -398,7 +399,7 @@ class _HeroUnifiedActionBar extends StatefulWidget {
   const _HeroUnifiedActionBar({
     required this.configId,
     required this.busy,
-    required this.isEnglish,
+
     required this.onEdit,
     required this.onRename,
     required this.onDuplicate,
@@ -406,7 +407,7 @@ class _HeroUnifiedActionBar extends StatefulWidget {
 
   final String configId;
   final bool busy;
-  final bool isEnglish;
+
   final VoidCallback onEdit;
   final VoidCallback onRename;
   final VoidCallback onDuplicate;
@@ -465,12 +466,12 @@ class _HeroUnifiedActionBarState extends State<_HeroUnifiedActionBar>
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final satin = ThemeSatinPalette.of(theme);
     final renameLabel = l10n.workspaceFileRename;
-    final duplicateLabel = widget.isEnglish ? 'Copy' : '副本';
+    final duplicateLabel = context.l10n.uiThemeGalleryComponentsBuild7;
 
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -530,7 +531,8 @@ class _HeroUnifiedActionBarState extends State<_HeroUnifiedActionBar>
                                         style: theme.textTheme.labelLarge
                                             ?.copyWith(
                                               color: satin.primaryLabelColor,
-                                              fontWeight: OperitFontWeight.medium,
+                                              fontWeight:
+                                                  OperitFontWeight.medium,
                                               fontSize: 12.5,
                                             ),
                                       ),
@@ -584,8 +586,8 @@ class _HeroUnifiedActionBarState extends State<_HeroUnifiedActionBar>
                                       label: showSecondaryLabels
                                           ? duplicateLabel
                                           : null,
-                                      tooltip: l10n
-                                          .settingsAppearanceThemeDuplicate,
+                                      tooltip:
+                                          l10n.settingsAppearanceThemeDuplicate,
                                       fillColor: satin.secondaryFill,
                                       borderColor: satin.secondaryBorder,
                                       onTap: widget.busy
@@ -755,7 +757,7 @@ class _ThemeModeVisualGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final items = <(ThemeMode, String)>[
       (ThemeMode.system, l10n.settingsAppearanceThemeSystem),
       (ThemeMode.light, l10n.settingsAppearanceThemeLight),
@@ -844,7 +846,9 @@ class _ModeVisualChip extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.labelSmall?.copyWith(
                     color: selected ? scheme.primary : scheme.onSurfaceVariant,
-                    fontWeight: selected ? OperitFontWeight.bold : OperitFontWeight.medium,
+                    fontWeight: selected
+                        ? OperitFontWeight.bold
+                        : OperitFontWeight.medium,
                   ),
                 ),
               ],
@@ -930,7 +934,7 @@ class ThemeGalleryPosterCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
@@ -1221,15 +1225,15 @@ class ThemePluginShelfSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
-    final isEnglish = Localizations.localeOf(context).languageCode == 'en';
-    final sectionTitle = isEnglish ? 'Plugin Theme Packs' : '插件主题包';
-    final importLabel = isEnglish ? 'Import .toolpkg' : '导入 .toolpkg';
-    final marketLabel = isEnglish ? 'Explore Market' : '发现更多主题';
-    final studioLabel = isEnglish ? 'Theme Studio ↗' : '主题工坊 ↗';
+
+    final sectionTitle = context.l10n.uiThemeGalleryComponentsBuild3;
+    final importLabel = context.l10n.uiThemeGalleryComponentsBuild4;
+    final marketLabel = context.l10n.uiThemeGalleryComponentsBuild5;
+    final studioLabel = context.l10n.uiThemeGalleryComponentsBuild6;
     final satin = ThemeSatinPalette.of(theme);
 
     return Column(
@@ -1372,9 +1376,7 @@ class ThemePluginShelfSection extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          isEnglish
-                              ? 'No plugin theme packs installed'
-                              : '暂未安装插件主题包',
+                          context.l10n.uiThemeGalleryComponentsChildren,
                           style: theme.textTheme.bodyMedium?.copyWith(
                             fontWeight: OperitFontWeight.medium,
                           ),
@@ -1415,7 +1417,7 @@ class ThemePluginShelfSection extends StatelessWidget {
                         thumbnail:
                             thumbnails['${template.packageName}:${template.templateId}'],
                         busy: busy,
-                        isEnglish: isEnglish,
+
                         onApply: () => onApplyTemplate(template),
                         onPreview: () => onPreviewTemplate(template),
                       ),
@@ -1435,7 +1437,7 @@ class _PluginTemplateCard extends StatelessWidget {
     required this.template,
     required this.thumbnail,
     required this.busy,
-    required this.isEnglish,
+
     required this.onApply,
     required this.onPreview,
   });
@@ -1443,13 +1445,13 @@ class _PluginTemplateCard extends StatelessWidget {
   final ThemeTemplateSource template;
   final ThemeTemplateThumbnail? thumbnail;
   final bool busy;
-  final bool isEnglish;
+
   final VoidCallback onApply;
   final VoidCallback onPreview;
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
@@ -1462,7 +1464,7 @@ class _PluginTemplateCard extends StatelessWidget {
     final sourcePackage = template.packageDisplayName.isNotEmpty
         ? template.packageDisplayName
         : template.packageName;
-    final applyLabel = isEnglish ? 'Create & Use' : '创建并启用';
+    final applyLabel = context.l10n.uiThemeConfigurationControlApplyLabel;
     final previewBytes = thumbnail?.previewPng;
     final previewSnapshot = thumbnail?.snapshot;
     final satin = ThemeSatinPalette.of(theme);

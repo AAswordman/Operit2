@@ -2,7 +2,7 @@
 
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart';
-import 'package:operit2/l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 /// Minimum client version recorded for every marketplace publication.
 const String marketMinimumAppVersion = '2.0.0';
@@ -103,16 +103,49 @@ String formatMarketDate(String value) {
   MarketCategoryInfo category,
   AppLocalizations l10n,
 ) => switch (category.id) {
-  'search_research' => (name: l10n.marketCategorySearch, description: l10n.marketCategorySearchDescription),
-  'dev_code' => (name: l10n.marketCategoryDevelopment, description: l10n.marketCategoryDevelopmentDescription),
-  'automation_workflow' => (name: l10n.marketCategoryAutomation, description: l10n.marketCategoryAutomationDescription),
-  'docs_knowledge' => (name: l10n.marketCategoryDocuments, description: l10n.marketCategoryDocumentsDescription),
-  'media_content' => (name: l10n.marketCategoryMedia, description: l10n.marketCategoryMediaDescription),
-  'chat_communication' => (name: l10n.marketCategoryCommunication, description: l10n.marketCategoryCommunicationDescription),
-  'integration_api' => (name: l10n.marketCategoryIntegration, description: l10n.marketCategoryIntegrationDescription),
-  'system_data' => (name: l10n.marketCategorySystem, description: l10n.marketCategorySystemDescription),
-  'business_productivity' => (name: l10n.marketCategoryProductivity, description: l10n.marketCategoryProductivityDescription),
-  'life_entertainment' => (name: l10n.marketCategoryEntertainment, description: l10n.marketCategoryEntertainmentDescription),
-  'other' => (name: l10n.marketCategoryOther, description: l10n.marketCategoryOtherDescription),
+  'search_research' => (
+    name: l10n.marketCategorySearch,
+    description: l10n.marketCategorySearchDescription,
+  ),
+  'dev_code' => (
+    name: l10n.marketCategoryDevelopment,
+    description: l10n.marketCategoryDevelopmentDescription,
+  ),
+  'automation_workflow' => (
+    name: l10n.marketCategoryAutomation,
+    description: l10n.marketCategoryAutomationDescription,
+  ),
+  'docs_knowledge' => (
+    name: l10n.marketCategoryDocuments,
+    description: l10n.marketCategoryDocumentsDescription,
+  ),
+  'media_content' => (
+    name: l10n.marketCategoryMedia,
+    description: l10n.marketCategoryMediaDescription,
+  ),
+  'chat_communication' => (
+    name: l10n.marketCategoryCommunication,
+    description: l10n.marketCategoryCommunicationDescription,
+  ),
+  'integration_api' => (
+    name: l10n.marketCategoryIntegration,
+    description: l10n.marketCategoryIntegrationDescription,
+  ),
+  'system_data' => (
+    name: l10n.marketCategorySystem,
+    description: l10n.marketCategorySystemDescription,
+  ),
+  'business_productivity' => (
+    name: l10n.marketCategoryProductivity,
+    description: l10n.marketCategoryProductivityDescription,
+  ),
+  'life_entertainment' => (
+    name: l10n.marketCategoryEntertainment,
+    description: l10n.marketCategoryEntertainmentDescription,
+  ),
+  'other' => (
+    name: l10n.marketCategoryOther,
+    description: l10n.marketCategoryOtherDescription,
+  ),
   _ => (name: category.name, description: category.description ?? ''),
 };

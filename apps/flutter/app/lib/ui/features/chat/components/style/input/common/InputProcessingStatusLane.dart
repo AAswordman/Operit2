@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
-import '../../../../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 /// The fixed vertical space reserved at the bottom of the transcript.
 const double inputProcessingStatusLaneHeight = 56;

@@ -3,7 +3,7 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
-import '../../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../theme/OperitGlassSurface.dart';
 
 class WorkspacePathBar extends StatelessWidget {
@@ -42,7 +42,7 @@ class WorkspacePathBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     if (!isEditable) {
       return _WorkspacePathStrip(
         onRefresh: onRefresh,
@@ -135,7 +135,7 @@ class _WorkspacePathStrip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return OperitGlassSurface(
       color: theme.colorScheme.surfaceContainerLow.withValues(alpha: 0.5),
       layer: OperitGlassSurfaceLayer.control,

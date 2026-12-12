@@ -1,6 +1,6 @@
+import 'package:operit2/l10n/AppLocalization.dart';
 // ignore_for_file: file_names
 
-import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -81,7 +81,7 @@ class _MCPToolRunDialogState extends State<MCPToolRunDialog> {
               if (_parameters.isNotEmpty) ...<Widget>[
                 const SizedBox(height: 16),
                 Text(
-                  ruUiText('参数'),
+                  context.l10n.toolParametersLabel,
                   style: theme.textTheme.titleSmall?.copyWith(
                     fontWeight: OperitFontWeight.bold,
                   ),
@@ -116,7 +116,7 @@ class _MCPToolRunDialogState extends State<MCPToolRunDialog> {
       actions: <Widget>[
         TextButton(
           onPressed: _executing ? null : () => Navigator.of(context).pop(),
-          child:  Text(ruUiText('关闭')),
+          child: Text(context.l10n.close),
         ),
         FilledButton.icon(
           onPressed: _executing ? null : _execute,
@@ -127,7 +127,11 @@ class _MCPToolRunDialogState extends State<MCPToolRunDialog> {
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
               : const Icon(Icons.play_arrow),
-          label: Text(_executing ? ruUiText('运行中') : ruUiText('运行')),
+          label: Text(
+            _executing
+                ? context.l10n.uiTopBarCapsuleModelsExecutionActivityLabel5
+                : context.l10n.uiDecentralizedFiberTopologyPanelChild7,
+          ),
         ),
       ],
     );
@@ -158,7 +162,9 @@ class _MCPToolRunDialogState extends State<MCPToolRunDialog> {
                   .CoreOperitPluginSdkJsSdkResultsToolResultData.stringResultData(
                 value: const core_proxy.StringResultData(value: ''),
               ),
-          error: (isRussianUi ? 'Не заданы обязательные параметры: ${missing.join(", ")}' : '缺少必填参数：${missing.join(", ")}'),
+          error: context.l10n.uiMCPToolRunDialogError(
+            (missing.join(", ")).toString(),
+          ),
         );
       });
       return;

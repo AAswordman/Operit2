@@ -1,7 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
-import 'package:operit2/l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 import 'TtsPlaybackController.dart';
 
@@ -85,7 +85,7 @@ class _TtsFloatingPanelState extends State<TtsFloatingPanel> {
     double panelWidth,
     double maxPanelHeight,
   ) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return Material(
       elevation: 10,
       borderRadius: BorderRadius.circular(8),
@@ -204,7 +204,9 @@ String _statusText(TtsPlaybackState state, AppLocalizations l10n) {
   final segment = state.audioCount > 0
       ? ' · ${state.audioIndex}/${state.audioCount}'
       : '';
-  final queued = state.queueLength > 0 ? ' · ${l10n.speechQueue(state.queueLength)}' : '';
+  final queued = state.queueLength > 0
+      ? ' · ${l10n.speechQueue(state.queueLength)}'
+      : '';
   return '${_phaseText(state.phase, l10n)}$segment$queued';
 }
 

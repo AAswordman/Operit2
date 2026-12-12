@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import '../components/ExtensionScopeControls.dart';
 
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 class SkillImportResult {
   const SkillImportResult({required this.message});
@@ -47,7 +47,7 @@ class _SkillImportDialogState extends State<SkillImportDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final colorScheme = Theme.of(context).colorScheme;
     return AlertDialog(
       icon: const Icon(Icons.build_outlined),
@@ -256,7 +256,7 @@ class _SkillImportDialogState extends State<SkillImportDialog> {
   }
 
   Future<void> _import() async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     if (!_formKey.currentState!.validate()) {
       return;
     }
@@ -348,9 +348,7 @@ class _SkillImportDialogState extends State<SkillImportDialog> {
   }
 
   String? _required(String? value) {
-    return value == null || value.trim().isEmpty
-        ? AppLocalizations.of(context)!.required
-        : null;
+    return value == null || value.trim().isEmpty ? context.l10n.required : null;
   }
 }
 
@@ -368,7 +366,7 @@ class _ZipPickerRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final colorScheme = Theme.of(context).colorScheme;
     return OutlinedButton.icon(
       onPressed: enabled ? onPick : null,

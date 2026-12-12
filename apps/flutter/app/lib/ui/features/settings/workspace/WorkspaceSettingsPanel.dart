@@ -9,7 +9,7 @@ import 'package:flutter/services.dart';
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
 import '../components/SettingsSatinControls.dart';
 import 'TerminalProfilesSettings.dart';
@@ -61,7 +61,7 @@ class _WorkspaceSettingsPanelState extends State<WorkspaceSettingsPanel> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) {
-        final l10n = AppLocalizations.of(context)!;
+        final l10n = context.l10n;
         return AlertDialog(
           title: Text(l10n.settingsWorkspaceConfirmDeleteTitle),
           content: Text(
@@ -96,7 +96,7 @@ class _WorkspaceSettingsPanelState extends State<WorkspaceSettingsPanel> {
   }
 
   Future<void> _deleteSelectedWorkspaces() async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final targets = Set<String>.from(_selectedWorkspaceNames);
     setState(() => _deleteInProgress = true);
     try {
@@ -151,7 +151,7 @@ class _WorkspaceSettingsPanelState extends State<WorkspaceSettingsPanel> {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return FutureBuilder<_WorkspaceSettingsData>(
       future: _future,
       builder: (context, snapshot) {
@@ -512,7 +512,7 @@ class _UnboundWorkspaceCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
@@ -535,7 +535,10 @@ class _UnboundWorkspaceCard extends StatelessWidget {
                 ),
               ),
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 3.5,
+                ),
                 child: Text(
                   '${selectedWorkspaceNames.length} / ${workspaces.length}',
                   style: TextStyle(
@@ -732,7 +735,7 @@ class _UnboundWorkspaceRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final colorScheme = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
 

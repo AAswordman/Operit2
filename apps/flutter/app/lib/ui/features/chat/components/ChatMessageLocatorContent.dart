@@ -4,11 +4,11 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../viewmodel/ChatViewModel.dart';
 
 String senderLabel(BuildContext context, String sender) {
-  final l10n = AppLocalizations.of(context)!;
+  final l10n = context.l10n;
   switch (sender) {
     case 'user':
       return l10n.messageSenderUser;

@@ -2,7 +2,7 @@
 
 import 'package:flutter/material.dart';
 
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../chat/components/style/bubble/BubbleSurface.dart';
 import '../components/SettingsControlStyles.dart';
 
@@ -188,7 +188,7 @@ class _BubbleImageAdjustEditorState extends State<BubbleImageAdjustEditor> {
   /// Keeps the comparison above the scrollable parameter tabs.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final controls = Column(
       children: <Widget>[
         TabBar(

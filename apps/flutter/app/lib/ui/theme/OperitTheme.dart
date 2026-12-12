@@ -1,6 +1,5 @@
 // ignore_for_file: file_names
 
-import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -17,7 +16,7 @@ import '../../core/host/AppToastController.dart';
 import '../../core/logging/ClientLogger.dart';
 import '../../core/runtime/RuntimeBootstrapManager.dart';
 import '../../data/preferences/UserPreferencesManager.dart';
-import '../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../common/AppToastHost.dart';
 import '../common/MacNoticeScaffoldMessenger.dart';
 import '../common/RuntimeBootstrapScreen.dart';
@@ -103,7 +102,8 @@ class _OperitThemeState extends State<OperitTheme> {
   int _runtimeGeneration = 0;
   String? _activeIdentityId;
   Timer? _runtimeStartupStatusTimer;
-  String _runtimeStartupMessage = ruUiText('正在准备本地运行时');
+  String _runtimeStartupMessage =
+      AppLocalizationContext.current.onboardingPreparingRuntime;
 
   static const MethodChannel _runtimeChannel = MethodChannel('operit/runtime');
 
@@ -148,7 +148,9 @@ class _OperitThemeState extends State<OperitTheme> {
 
   void _syncAssetContext() {
     final snapshot = _controller.themePreferenceSnapshot;
-    if (_assetSnapshot != null && mapEquals(_assetSnapshot!.toJson(), snapshot.toJson())) return;
+    if (_assetSnapshot != null &&
+        mapEquals(_assetSnapshot!.toJson(), snapshot.toJson()))
+      return;
     _assetSnapshot = snapshot;
     _assetDiagnostics.updateContext(
       themeRevision: ++_assetRevision,
@@ -179,7 +181,7 @@ class _OperitThemeState extends State<OperitTheme> {
         _runtimeStartupError = null;
         _runtimeStartFuture = null;
         _preserveUnconfiguredChild = widget.unconfiguredChildEnabled;
-        _runtimeStartupMessage = ruUiText('正在准备本地运行时');
+        _runtimeStartupMessage = context.l10n.onboardingPreparingRuntime;
       });
       return;
     }
@@ -200,7 +202,8 @@ class _OperitThemeState extends State<OperitTheme> {
     try {
       await startFuture;
       final zoom = await _zoomPreferences.load();
-      final appLanguage = await const UserPreferencesManager().loadAppLanguage();
+      final appLanguage = await const UserPreferencesManager()
+          .loadAppLanguage();
       final enterSendsMessage = await const UserPreferencesManager()
           .loadEnterSendsMessage();
       final chatScrollNavigatorOnLeft = await const UserPreferencesManager()
@@ -432,9 +435,9 @@ class _OperitThemeState extends State<OperitTheme> {
                       )
                     : RuntimeBootstrapScreen(
                         message: runtimeReady
-                            ? ruUiText('正在读取外观设置')
+                            ? context.l10n.uiOperitThemeMessage
                             : !runtimeConfigured
-                            ? ruUiText('请先在主窗口配置运行时目录和工作区目录')
+                            ? context.l10n.uiOperitThemeMessage2
                             : _runtimeStartupMessage,
                         errorText: _runtimeStartupError?.toString(),
                       ),
@@ -600,7 +603,7 @@ class _ThemeAssetNoticeHostState extends State<ThemeAssetNoticeHost> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _scheduled = false;
       if (!mounted) return;
-      final l10n = AppLocalizations.of(context) ?? lookupAppLocalizations(const Locale('en'));
+      final l10n = AppLocalizationContext.current;
       final failures = widget.diagnostics.failures;
       final current = failures.map(_noticeKey).toSet();
       _shown.retainAll(current);
@@ -648,7 +651,7 @@ class _ThemeAssetNoticeHostState extends State<ThemeAssetNoticeHost> {
   Widget build(BuildContext context) {
     final failures = widget.diagnostics.failures;
     final failure = failures.isEmpty ? null : failures.first;
-    final l10n = AppLocalizations.of(context) ?? lookupAppLocalizations(const Locale('en'));
+    final l10n = AppLocalizationContext.current;
     final colors = Theme.of(context).colorScheme;
     // This parent is stable even as notices appear, disappear, or are retried.
     return Stack(
@@ -680,7 +683,8 @@ class _ThemeAssetNoticeHostState extends State<ThemeAssetNoticeHost> {
                       ),
                     ),
                     TextButton(
-                      onPressed: () => widget.diagnostics.retry(failure.reference),
+                      onPressed: () =>
+                          widget.diagnostics.retry(failure.reference),
                       child: Text(l10n.settingsAppearanceAssetRetry),
                     ),
                   ],
@@ -702,7 +706,8 @@ String _themeAssetFailureMessage(
     failure.reference,
   ).replaceAll('\\', '/').split('/').last;
   final extension = reference.split('.').last.toLowerCase();
-  final video = failure.stage == ThemeAssetStage.videoOpen ||
+  final video =
+      failure.stage == ThemeAssetStage.videoOpen ||
       failure.stage == ThemeAssetStage.playback ||
       const {'mp4', 'mov', 'm4v', 'webm', 'mkv', 'avi'}.contains(extension);
   final message = failure.retainedPrevious
@@ -722,6 +727,7 @@ Set<String> _themeAssetReferences(ThemePreferenceSnapshot snapshot) {
   void add(String? reference) {
     if (reference != null && reference.isNotEmpty) references.add(reference);
   }
+
   if (snapshot.useBackgroundImage) add(snapshot.backgroundImageUri);
   if (snapshot.useSidebarBackgroundImage) {
     add(snapshot.sidebarBackgroundImageUri);
@@ -1242,7 +1248,8 @@ class _OperitThemePreviewState extends State<OperitThemePreview> {
     final visual = widget.visual;
     final runtime = widget.assets ?? _scopeResolver ?? _assets;
     if (_boundRuntime == null ||
-        !identical(_boundVisual, visual) || !identical(_boundRuntime, runtime)) {
+        !identical(_boundVisual, visual) ||
+        !identical(_boundRuntime, runtime)) {
       _resolver = visual == null
           ? runtime
           : _PreviewAssetResolver(visual: visual.resources, runtime: runtime);
@@ -1295,9 +1302,9 @@ class _OperitThemePreviewState extends State<OperitThemePreview> {
         if (preparation.hasError) {
           return Center(
             child: Text(
-              AppLocalizations.of(
-                context,
-              )!.settingsAppearanceThemeConfigFailed('${preparation.error}'),
+              context.l10n.settingsAppearanceThemeConfigFailed(
+                '${preparation.error}',
+              ),
             ),
           );
         }
@@ -1651,7 +1658,8 @@ class _VideoThemeBackgroundState extends State<_VideoThemeBackground> {
       if (failure != null && failure.reference == widget.mediaPath) {
         widget.diagnostics?.report(failure, owner: this);
       }
-      if (_boundReference == widget.mediaPath && identical(_boundResolver, widget.resolver)) {
+      if (_boundReference == widget.mediaPath &&
+          identical(_boundResolver, widget.resolver)) {
         // Keep a successful player and pending request; only the diagnostic
         // owner moves. Its retry epoch now belongs to the new scope.
         _retryEpoch = epoch;

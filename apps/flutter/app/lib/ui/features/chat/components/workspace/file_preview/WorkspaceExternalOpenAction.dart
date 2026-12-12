@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 import '../../../../../../core/host/AppToastController.dart';
 import '../../../../../../core/link/CoreLinkProtocol.dart';
 import '../../../../../../core/logging/ClientLogger.dart';
-import '../../../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 typedef WorkspaceExternalOpenRunner =
     Future<void> Function(AsyncCallback action);
@@ -89,7 +89,7 @@ class _WorkspaceExternalOpenActionState
         stackTrace: safeStackTrace,
       );
       if (mounted && generation == _generation) {
-        final l10n = AppLocalizations.of(context)!;
+        final l10n = context.l10n;
         final timedOut =
             error is CoreLinkError &&
             error.code == 'COMMAND_ERROR' &&

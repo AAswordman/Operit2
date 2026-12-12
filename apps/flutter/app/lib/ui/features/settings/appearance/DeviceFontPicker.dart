@@ -2,7 +2,7 @@
 
 import 'package:flutter/material.dart';
 
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../common/components/OperitDialog.dart';
 import '../../../theme/DeviceFontService.dart';
 
@@ -97,7 +97,7 @@ class _DeviceFontPickerState extends State<DeviceFontPicker> {
   /// Renders a bounded searchable catalog with a real registered-font preview.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return OperitDialogScaffold(
       title: l10n.settingsAppearanceDeviceFonts,
       maxWidth: 580,

@@ -1,6 +1,6 @@
+import 'package:operit2/l10n/AppLocalization.dart';
 // ignore_for_file: file_names
 
-import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -62,7 +62,9 @@ class _MCPMetadataEditDialogState extends State<MCPMetadataEditDialog> {
     final theme = Theme.of(context);
     return AlertDialog(
       icon: const Icon(Icons.edit_note_outlined),
-      title: Text((isRussianUi ? 'Изменить ${widget.serverId}' : '编辑 ${widget.serverId}')),
+      title: Text(
+        context.l10n.uiMCPConfigDialogsTitle((widget.serverId).toString()),
+      ),
       content: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 520),
         child: SingleChildScrollView(
@@ -71,8 +73,8 @@ class _MCPMetadataEditDialogState extends State<MCPMetadataEditDialog> {
             children: <Widget>[
               TextField(
                 controller: _nameController,
-                decoration:  InputDecoration(
-                  labelText: ruUiText('名称'),
+                decoration: InputDecoration(
+                  labelText: context.l10n.workspaceFileName,
                   border: OutlineInputBorder(),
                 ),
               ),
@@ -81,8 +83,8 @@ class _MCPMetadataEditDialogState extends State<MCPMetadataEditDialog> {
                 controller: _descriptionController,
                 minLines: 3,
                 maxLines: 6,
-                decoration:  InputDecoration(
-                  labelText: ruUiText('简介'),
+                decoration: InputDecoration(
+                  labelText: context.l10n.uiMCPConfigDialogsLabelText,
                   border: OutlineInputBorder(),
                 ),
               ),
@@ -92,8 +94,8 @@ class _MCPMetadataEditDialogState extends State<MCPMetadataEditDialog> {
                   Expanded(
                     child: TextField(
                       controller: _authorController,
-                      decoration:  InputDecoration(
-                        labelText: ruUiText('作者'),
+                      decoration: InputDecoration(
+                        labelText: context.l10n.author,
                         border: OutlineInputBorder(),
                       ),
                     ),
@@ -103,8 +105,8 @@ class _MCPMetadataEditDialogState extends State<MCPMetadataEditDialog> {
                     width: 150,
                     child: TextField(
                       controller: _versionController,
-                      decoration:  InputDecoration(
-                        labelText: ruUiText('版本'),
+                      decoration: InputDecoration(
+                        labelText: context.l10n.version,
                         border: OutlineInputBorder(),
                       ),
                     ),
@@ -130,7 +132,7 @@ class _MCPMetadataEditDialogState extends State<MCPMetadataEditDialog> {
       actions: <Widget>[
         TextButton(
           onPressed: _saving ? null : () => Navigator.of(context).pop(),
-          child:  Text(ruUiText('取消')),
+          child: Text(context.l10n.cancel),
         ),
         FilledButton.icon(
           onPressed: _saving ? null : _save,
@@ -141,7 +143,9 @@ class _MCPMetadataEditDialogState extends State<MCPMetadataEditDialog> {
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
               : const Icon(Icons.save_outlined),
-          label: Text(_saving ? ruUiText('保存中') : ruUiText('保存')),
+          label: Text(
+            _saving ? context.l10n.onboardingSaving : context.l10n.save,
+          ),
         ),
       ],
     );
@@ -256,7 +260,9 @@ class _MCPConfigEditDialogState extends State<MCPConfigEditDialog> {
     final theme = Theme.of(context);
     return AlertDialog(
       icon: const Icon(Icons.tune_outlined),
-      title: Text((isRussianUi ? 'Изменить ${widget.serverId}' : '编辑 ${widget.serverId}')),
+      title: Text(
+        context.l10n.uiMCPConfigDialogsTitle((widget.serverId).toString()),
+      ),
       content: SizedBox(
         width: 560,
         child: ConstrainedBox(
@@ -269,15 +275,15 @@ class _MCPConfigEditDialogState extends State<MCPConfigEditDialog> {
                 Align(
                   alignment: Alignment.centerLeft,
                   child: SegmentedButton<bool>(
-                    segments:  <ButtonSegment<bool>>[
+                    segments: <ButtonSegment<bool>>[
                       ButtonSegment<bool>(
                         value: false,
-                        label: Text(ruUiText('本地')),
+                        label: Text(context.l10n.local),
                         icon: Icon(Icons.terminal_outlined),
                       ),
                       ButtonSegment<bool>(
                         value: true,
-                        label: Text(ruUiText('远程')),
+                        label: Text(context.l10n.uiMCPConfigDialogsLabel),
                         icon: Icon(Icons.public_outlined),
                       ),
                     ],
@@ -303,8 +309,8 @@ class _MCPConfigEditDialogState extends State<MCPConfigEditDialog> {
                     context,
                     initialValue: _type,
                     style: OperitFormStyles.dropdownTextStyle(context),
-                    decoration:  InputDecoration(
-                      labelText: ruUiText('传输'),
+                    decoration: InputDecoration(
+                      labelText: context.l10n.uiMCPConfigDialogsLabelText2,
                       border: OutlineInputBorder(),
                     ),
                     items: const <DropdownMenuItem<String>>[
@@ -340,17 +346,17 @@ class _MCPConfigEditDialogState extends State<MCPConfigEditDialog> {
                     controller: _headersController,
                     minLines: 3,
                     maxLines: 6,
-                    decoration:  InputDecoration(
+                    decoration: InputDecoration(
                       labelText: 'Headers',
-                      helperText: ruUiText('每行一个，格式：Name: Value'),
+                      helperText: context.l10n.uiMCPConfigDialogsHelperText,
                       border: OutlineInputBorder(),
                     ),
                   ),
                 ] else ...<Widget>[
                   TextField(
                     controller: _commandController,
-                    decoration:  InputDecoration(
-                      labelText: ruUiText('命令'),
+                    decoration: InputDecoration(
+                      labelText: context.l10n.uiMentionSuggestionPanelZh,
                       border: OutlineInputBorder(),
                     ),
                   ),
@@ -359,9 +365,9 @@ class _MCPConfigEditDialogState extends State<MCPConfigEditDialog> {
                     controller: _argsController,
                     minLines: 3,
                     maxLines: 6,
-                    decoration:  InputDecoration(
-                      labelText: ruUiText('参数'),
-                      helperText: ruUiText('每行一个参数'),
+                    decoration: InputDecoration(
+                      labelText: context.l10n.toolParametersLabel,
+                      helperText: context.l10n.uiMCPConfigDialogsHelperText2,
                       border: OutlineInputBorder(),
                     ),
                   ),
@@ -370,9 +376,9 @@ class _MCPConfigEditDialogState extends State<MCPConfigEditDialog> {
                     controller: _envController,
                     minLines: 3,
                     maxLines: 6,
-                    decoration:  InputDecoration(
-                      labelText: ruUiText('环境变量'),
-                      helperText: ruUiText('每行一个，格式：Name: Value'),
+                    decoration: InputDecoration(
+                      labelText: context.l10n.environmentVariables,
+                      helperText: context.l10n.uiMCPConfigDialogsHelperText,
                       border: OutlineInputBorder(),
                     ),
                   ),
@@ -382,9 +388,9 @@ class _MCPConfigEditDialogState extends State<MCPConfigEditDialog> {
                   controller: _autoApproveController,
                   minLines: 2,
                   maxLines: 5,
-                  decoration:  InputDecoration(
-                    labelText: ruUiText('自动批准工具'),
-                    helperText: ruUiText('每行一个工具名'),
+                  decoration: InputDecoration(
+                    labelText: context.l10n.uiMCPConfigDialogsLabelText3,
+                    helperText: context.l10n.uiMCPConfigDialogsHelperText3,
                     border: OutlineInputBorder(),
                   ),
                 ),
@@ -405,7 +411,7 @@ class _MCPConfigEditDialogState extends State<MCPConfigEditDialog> {
       actions: <Widget>[
         TextButton(
           onPressed: _saving ? null : () => Navigator.of(context).pop(),
-          child:  Text(ruUiText('取消')),
+          child: Text(context.l10n.cancel),
         ),
         FilledButton.icon(
           onPressed: _saving ? null : _save,
@@ -416,7 +422,9 @@ class _MCPConfigEditDialogState extends State<MCPConfigEditDialog> {
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
               : const Icon(Icons.save_outlined),
-          label: Text(_saving ? ruUiText('保存中') : ruUiText('保存')),
+          label: Text(
+            _saving ? context.l10n.onboardingSaving : context.l10n.save,
+          ),
         ),
       ],
     );
@@ -429,7 +437,10 @@ class _MCPConfigEditDialogState extends State<MCPConfigEditDialog> {
     });
     try {
       final headers = _parseMapLines(_headersController.text, 'Headers');
-      final env = _parseMapLines(_envController.text, ruUiText('环境变量'));
+      final env = _parseMapLines(
+        _envController.text,
+        context.l10n.environmentVariables,
+      );
       final bearerToken = _bearerTokenController.text.trim();
       final server = core_proxy.ServerConfig(
         command: _remote ? '' : _commandController.text.trim(),
@@ -455,7 +466,7 @@ class _MCPConfigEditDialogState extends State<MCPConfigEditDialog> {
       if (!saved) {
         setState(() {
           _saving = false;
-          _error = ruUiText('配置未保存，请检查必填字段。');
+          _error = context.l10n.uiMCPConfigDialogsSave;
         });
         return;
       }
@@ -500,12 +511,18 @@ class _MCPConfigEditDialogState extends State<MCPConfigEditDialog> {
       }
       final separatorIndex = line.indexOf(':');
       if (separatorIndex <= 0) {
-        throw (isRussianUi ? '$label: неверный формат строки $line' : '$label 格式错误：$line');
+        throw context.l10n.uiMCPConfigDialogsParseMapLines(
+          (label).toString(),
+          (line).toString(),
+        );
       }
       final key = line.substring(0, separatorIndex).trim();
       final value = line.substring(separatorIndex + 1).trim();
       if (key.isEmpty) {
-        throw (isRussianUi ? '$label: отсутствует имя в строке $line' : '$label 名称不能为空：$line');
+        throw context.l10n.uiMCPConfigDialogsParseMapLines2(
+          (label).toString(),
+          (line).toString(),
+        );
       }
       map[key] = value;
     }

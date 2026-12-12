@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:file_selector/file_selector.dart';
 
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 /// Adds and edits the same portable a2aAgents manifest that the marketplace installs.
 class A2AImportDialog extends StatefulWidget {
@@ -61,7 +61,7 @@ class _A2AImportDialogState extends State<A2AImportDialog> {
     final headers = jsonDecode(_headers.text);
     if (headers is! Map<String, dynamic> ||
         headers.values.any((v) => v is! String)) {
-      throw FormatException(AppLocalizations.of(context)!.a2aHeadersInvalid);
+      throw FormatException(context.l10n.a2aHeadersInvalid);
     }
     return <String, dynamic>{
       ..._savedConfig,
@@ -122,7 +122,7 @@ class _A2AImportDialogState extends State<A2AImportDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return AlertDialog(
       title: Text(widget.id == null ? l10n.a2aAdd : l10n.a2aEdit),
       content: SizedBox(

@@ -129,7 +129,7 @@ void main() {
           );
           await tester.pumpAndSettle();
 
-          final modelLabel = find.textContaining('gpt-6.1-sol · OpenAI');
+          final modelLabel = find.textContaining('Gpt 6.1 Sol · OpenAI');
           expect(modelLabel, findsOneWidget);
           final modelText = tester.widget<Text>(modelLabel);
           expect(modelText.maxLines, isNull);

@@ -1,5 +1,6 @@
+import 'package:operit2/l10n/AppLocalization.dart';
 // ignore_for_file: file_names
-import 'package:operit2/l10n/legacy_ru_ui.dart';
+
 import 'dart:async';
 
 import 'package:floating_windows/floating_windows.dart';
@@ -130,7 +131,6 @@ class FloatingWindowFrameState extends State<FloatingWindowFrame> {
 
   @override
   Widget build(BuildContext context) {
-    final zh = Localizations.localeOf(context).languageCode == 'zh';
     final toolbar = Material(
       color: Theme.of(context).colorScheme.surface.withValues(alpha: 0.45),
       borderRadius: BorderRadius.circular(24),
@@ -140,8 +140,8 @@ class FloatingWindowFrameState extends State<FloatingWindowFrame> {
           IconButton(
             key: const ValueKey('window-toggle-fullscreen'),
             tooltip: _fullscreen
-                ? ((isRussianUi ? 'Вернуть малое окно' : zh ? '还原小窗' : 'Restore window'))
-                : ((isRussianUi ? 'Во весь экран' : zh ? '全屏' : 'Full screen')),
+                ? context.l10n.uiFloatingWindowFrameTooltip
+                : context.l10n.uiFloatingWindowFrameTooltip2,
             onPressed: _busy ? null : () => unawaited(_toggleFullscreen()),
             icon: Icon(_fullscreen ? Icons.fullscreen_exit : Icons.fullscreen),
           ),
@@ -177,7 +177,7 @@ class FloatingWindowFrameState extends State<FloatingWindowFrame> {
                 behavior: HitTestBehavior.opaque,
                 onPanUpdate: (_) {},
                 child: Tooltip(
-                  message: (isRussianUi ? 'Потяните, чтобы изменить размер' : zh ? '拖动调整大小' : 'Drag to resize'),
+                  message: context.l10n.uiFloatingWindowFrameMessage,
                   child: const SizedBox(
                     width: 36,
                     height: 36,

@@ -2,7 +2,7 @@
 
 import 'package:flutter/material.dart';
 
-import '../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../features/packages/components/PackageTab.dart';
 import '../../features/packages/market/MarketStatsSupport.dart';
 import '../../features/settings/models/SettingsModels.dart';
@@ -217,9 +217,7 @@ class ScreenRouteRegistry {
     );
   }
 
-  static OperitScreen _buildMarketEntryDetailScreen(
-    Map<String, Object?> args,
-  ) {
+  static OperitScreen _buildMarketEntryDetailScreen(Map<String, Object?> args) {
     return MarketEntryDetailScreenRoute(
       entryId: _requiredString(args, 'entryId'),
     );

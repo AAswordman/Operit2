@@ -27,6 +27,28 @@ const List<_V86GuestAsset> _v86GuestAssets = <_V86GuestAsset>[
 void main(List<String> args) async {
   await build(args, (input, output) async {
     final packageRoot = Directory.fromUri(input.packageRoot);
+    final flutterSdk = packageRoot.uri.resolve('.fvm/flutter_sdk/');
+    await _run(
+      File.fromUri(
+        flutterSdk.resolve(
+          'bin/cache/dart-sdk/bin/dart${Platform.isWindows ? '.exe' : ''}',
+        ),
+      ).path,
+      [
+        '--packages=${File.fromUri(flutterSdk.resolve('packages/flutter_tools/.dart_tool/package_config.json')).path}',
+        File.fromUri(
+          flutterSdk.resolve('bin/cache/flutter_tools.snapshot'),
+        ).path,
+        'gen-l10n',
+      ],
+      workingDirectory: packageRoot.path,
+    );
+    output.dependencies.add(packageRoot.uri.resolve('l10n.yaml'));
+    await _addDirectoryFileDependencies(
+      output,
+      Directory.fromUri(packageRoot.uri.resolve('lib/l10n/')),
+      {'.arb', '.dart'},
+    );
     final repoRoot = Directory.fromUri(input.packageRoot.resolve('../../../'));
     final pluginsRoot = Directory.fromUri(
       input.packageRoot.resolve('../../../plugins/'),
@@ -110,11 +132,15 @@ void main(List<String> args) async {
 
     if (shouldBuildWebAssets) {
       final fontScript = File.fromUri(
-        repoRoot.uri.resolve('tools/build_scripts/flutter_assets/prepare_flutter_web_fonts.py'),
+        repoRoot.uri.resolve(
+          'tools/build_scripts/flutter_assets/prepare_flutter_web_fonts.py',
+        ),
       );
       output.dependencies.add(fontScript.uri);
       output.dependencies.add(
-        repoRoot.uri.resolve('tools/build_scripts/flutter_assets/flutter_web_fonts.lock.json'),
+        repoRoot.uri.resolve(
+          'tools/build_scripts/flutter_assets/flutter_web_fonts.lock.json',
+        ),
       );
       await _run(_pythonExecutable(repoRoot), [
         fontScript.path,

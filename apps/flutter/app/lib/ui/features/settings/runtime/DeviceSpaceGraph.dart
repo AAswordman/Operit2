@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as generated;
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../common/PeerErrorText.dart';
 import '../../../common/device/DeviceSphere.dart';
 import 'DeviceSpaceConnectionLabels.dart';
@@ -153,7 +153,7 @@ class _DeviceSpaceGraphState extends State<DeviceSpaceGraph>
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final copy = _GraphCopy(context);
     final devices = widget.topology.devices;
     final online = devices.where((device) => device.online).length;
@@ -488,7 +488,7 @@ class _DeviceSpaceGraphState extends State<DeviceSpaceGraph>
 
   Future<void> _disconnect(generated.RuntimeDeviceSpaceDevice device) async {
     if (_disconnecting || widget.busy) return;
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -608,7 +608,7 @@ class _GraphDeviceNodeState extends State<_GraphDeviceNode>
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final copy = _GraphCopy(context);
     final current = widget.current;
     final metrics = widget.metrics;
@@ -868,7 +868,7 @@ class _GraphDeviceDetails extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final copy = _GraphCopy(context);
     final peers = {
       for (final member in topology.devices) member.deviceId: member,
@@ -1040,7 +1040,7 @@ class _GraphDeviceDetails extends StatelessWidget {
 
 /// Provides localized labels for the device space graph.
 class _GraphCopy {
-  _GraphCopy(BuildContext context) : l10n = AppLocalizations.of(context)!;
+  _GraphCopy(BuildContext context) : l10n = context.l10n;
 
   final AppLocalizations l10n;
   String get relationships => l10n.spaceGraphRelationships;

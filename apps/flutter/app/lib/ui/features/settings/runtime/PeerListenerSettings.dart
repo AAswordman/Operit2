@@ -7,7 +7,7 @@ import 'package:flutter/services.dart';
 
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart';
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../common/components/OperitDialog.dart';
 import '../../../theme/OperitFormStyles.dart';
 
@@ -50,7 +50,7 @@ class _PeerListenerSettingsDialogState
   /// Builds the shared dialog shell and its save action.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return PopScope(
       canPop: !_busy,
       child: OperitDialogScaffold(
@@ -175,7 +175,7 @@ class _PeerListenerSettingsState extends State<PeerListenerSettings> {
   /// Persists listener settings, reporting success only after listeners restart.
   Future<bool> _apply() async {
     if (_busy || !_loaded || !widget.enabled) return false;
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final relayServer = _relayServer.text.trim();
     final discoveryToken = _relayDiscoveryToken.text;
     if (relayServer.isNotEmpty &&
@@ -486,7 +486,7 @@ class _PeerListenerSettingsState extends State<PeerListenerSettings> {
   /// Renders every settings section with matching card and header styling.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final enabled = widget.enabled && _loaded && !_busy;

@@ -1,7 +1,7 @@
 // ignore_for_file: file_names
 
 import '../../core/proxy/generated/CoreProxyModels.g.dart';
-import '../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 /// Localizes host-owned terminal labels without rewriting persisted user names.
 abstract final class TerminalLabels {

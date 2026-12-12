@@ -1,7 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
-import 'package:operit2/l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import 'package:flutter/services.dart';
 
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
@@ -68,7 +68,7 @@ class _MessageCopyPreviewSheetState extends State<MessageCopyPreviewSheet> {
   /// Builds the format selector, scrollable preview, and copy command.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final mediaQuery = MediaQuery.of(context);
     final copyText = _format == MessageCopyFormat.markdownSource
@@ -120,7 +120,9 @@ class _MessageCopyPreviewSheetState extends State<MessageCopyPreviewSheet> {
                         if (snapshot.hasError) {
                           return Center(
                             child: Text(
-                              l10n.chatPlainTextConversionFailed(snapshot.error.toString()),
+                              l10n.chatPlainTextConversionFailed(
+                                snapshot.error.toString(),
+                              ),
                               style: TextStyle(color: theme.colorScheme.error),
                             ),
                           );
@@ -153,7 +155,7 @@ class _MessageCopyPreviewSheetState extends State<MessageCopyPreviewSheet> {
 
   /// Copies the selected representation and reports completion in the sheet.
   Future<void> _copyText(BuildContext context, String text) async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     try {
       await Clipboard.setData(ClipboardData(text: text));
     } on PlatformException catch (error) {
@@ -161,7 +163,9 @@ class _MessageCopyPreviewSheetState extends State<MessageCopyPreviewSheet> {
         return;
       }
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        SnackBar(content: Text(l10n.chatCopyFailed(error.message ?? error.code))),
+        SnackBar(
+          content: Text(l10n.chatCopyFailed(error.message ?? error.code)),
+        ),
       );
       return;
     }

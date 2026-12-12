@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 import 'package:flutter/rendering.dart' show ScrollDirection;
 
-import '../../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 import '../../../../../util/ChatMarkupRegex.dart';
 import '../../../../common/interactions/ChainedScrollController.dart';
@@ -312,9 +312,7 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
       _tickerTimer = null;
     }
 
-    final l10n =
-        AppLocalizations.of(context) ??
-        lookupAppLocalizations(Localizations.localeOf(context));
+    final l10n = context.l10n;
     String buildDynamicTitle() {
       final counts = <String>[
         if (thinkCount > 0) l10n.toolGroupThinkingCount(thinkCount),

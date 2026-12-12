@@ -4,7 +4,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:operit2/l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
@@ -49,98 +49,23 @@ class _OperitMaintainer {
 
 const List<_OperitMaintainer> _operitMaintainers = <_OperitMaintainer>[
   // Inner semicircular flanks (core maintainers)
-  _OperitMaintainer(
-    login: 'AAswordman',
-    core: true,
-    ring: 0,
-    angleDeg: 180,
-  ),
-  _OperitMaintainer(
-    login: 'h4rm00n',
-    core: true,
-    ring: 0,
-    angleDeg: 0,
-  ),
-  _OperitMaintainer(
-    login: 'luojiaping',
-    core: true,
-    ring: 0,
-    angleDeg: 138,
-  ),
-  _OperitMaintainer(
-    login: 'yizhen47',
-    core: true,
-    ring: 0,
-    angleDeg: -42,
-  ),
-  _OperitMaintainer(
-    login: 'AvaEthan',
-    core: true,
-    ring: 0,
-    angleDeg: 222,
-  ),
-  _OperitMaintainer(
-    login: 'XYXinghe',
-    core: true,
-    ring: 0,
-    angleDeg: 42,
-  ),
+  _OperitMaintainer(login: 'AAswordman', core: true, ring: 0, angleDeg: 180),
+  _OperitMaintainer(login: 'h4rm00n', core: true, ring: 0, angleDeg: 0),
+  _OperitMaintainer(login: 'luojiaping', core: true, ring: 0, angleDeg: 138),
+  _OperitMaintainer(login: 'yizhen47', core: true, ring: 0, angleDeg: -42),
+  _OperitMaintainer(login: 'AvaEthan', core: true, ring: 0, angleDeg: 222),
+  _OperitMaintainer(login: 'XYXinghe', core: true, ring: 0, angleDeg: 42),
 
   // Outer semicircular flanks (contributors)
-  _OperitMaintainer(
-    login: 'hanguan512',
-    core: false,
-    ring: 1,
-    angleDeg: 118,
-  ),
-  _OperitMaintainer(
-    login: 'YunXi-Aurora',
-    core: false,
-    ring: 1,
-    angleDeg: -62,
-  ),
-  _OperitMaintainer(
-    login: '200621',
-    core: false,
-    ring: 1,
-    angleDeg: 159,
-  ),
-  _OperitMaintainer(
-    login: 'ylh440104',
-    core: false,
-    ring: 1,
-    angleDeg: -31,
-  ),
-  _OperitMaintainer(
-    login: 'K-S-D-M',
-    core: false,
-    ring: 1,
-    angleDeg: 201,
-  ),
-  _OperitMaintainer(
-    login: 'hzblwhp',
-    core: false,
-    ring: 1,
-    angleDeg: 0,
-  ),
-  _OperitMaintainer(
-    login: 'PlutoZB',
-    core: false,
-    ring: 1,
-    angleDeg: 242,
-  ),
-  _OperitMaintainer(
-    login: 'xinchenok',
-    core: false,
-    ring: 1,
-    angleDeg: 31,
-  ),
-  _OperitMaintainer(
-    login: 'Rilomilo',
-    core: false,
-    ring: 1,
-    angleDeg: 62,
-  ),
+  _OperitMaintainer(login: 'hanguan512', core: false, ring: 1, angleDeg: 118),
+  _OperitMaintainer(login: 'YunXi-Aurora', core: false, ring: 1, angleDeg: -62),
+  _OperitMaintainer(login: '200621', core: false, ring: 1, angleDeg: 159),
+  _OperitMaintainer(login: 'ylh440104', core: false, ring: 1, angleDeg: -31),
+  _OperitMaintainer(login: 'K-S-D-M', core: false, ring: 1, angleDeg: 201),
+  _OperitMaintainer(login: 'hzblwhp', core: false, ring: 1, angleDeg: 0),
+  _OperitMaintainer(login: 'PlutoZB', core: false, ring: 1, angleDeg: 242),
+  _OperitMaintainer(login: 'xinchenok', core: false, ring: 1, angleDeg: 31),
+  _OperitMaintainer(login: 'Rilomilo', core: false, ring: 1, angleDeg: 62),
 ];
 
 /// Displays Operit2's identity, orbital maintainer contribution wall, update
@@ -150,7 +75,7 @@ class AboutOperitScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final updates =
         AppUpdateScope.maybeOf(context) ?? AppUpdateController.instance;
     return LayoutBuilder(
@@ -212,7 +137,8 @@ class _AboutHeroContributionStage extends StatefulWidget {
       _AboutHeroContributionStageState();
 }
 
-class _AboutHeroContributionStageState extends State<_AboutHeroContributionStage>
+class _AboutHeroContributionStageState
+    extends State<_AboutHeroContributionStage>
     with SingleTickerProviderStateMixin {
   late final Future<String> _appVersion;
   late final AnimationController _entranceController;
@@ -264,12 +190,14 @@ class _AboutHeroContributionStageState extends State<_AboutHeroContributionStage
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final radius = BorderRadius.circular(18);
     final active = _activeMaintainer;
 
     return OperitGlassSurface(
-      color: scheme.surfaceContainerHigh.withValues(alpha: isDark ? 0.30 : 0.64),
+      color: scheme.surfaceContainerHigh.withValues(
+        alpha: isDark ? 0.30 : 0.64,
+      ),
       borderRadius: radius,
       border: Border.all(
         color: scheme.onSurface.withValues(alpha: isDark ? 0.085 : 0.09),
@@ -295,11 +223,15 @@ class _AboutHeroContributionStageState extends State<_AboutHeroContributionStage
             final maxWidth = constraints.maxWidth;
             final horizontalShowcase = maxWidth >= 740;
             final compact = maxWidth < 430;
-            final horizontalPad = compact ? 12.0 : (horizontalShowcase ? 24.0 : 20.0);
+            final horizontalPad = compact
+                ? 12.0
+                : (horizontalShowcase ? 24.0 : 20.0);
             final stageWidth = horizontalShowcase
                 ? 344.0
                 : math.max(240.0, maxWidth - horizontalPad * 2);
-            final stageHeight = compact ? 198.0 : (horizontalShowcase ? 240.0 : 254.0);
+            final stageHeight = compact
+                ? 198.0
+                : (horizontalShowcase ? 240.0 : 254.0);
             final rxInner = compact
                 ? 68.0
                 : horizontalShowcase
@@ -311,10 +243,18 @@ class _AboutHeroContributionStageState extends State<_AboutHeroContributionStage
                 : horizontalShowcase
                 ? 130.0
                 : (stageWidth * 0.31).clamp(124.0, 148.0);
-            final ryOuter = compact ? 86.0 : (horizontalShowcase ? 106.0 : 114.0);
-            final logoDiameter = compact ? 62.0 : (horizontalShowcase ? 72.0 : 78.0);
-            final innerAvatarSize = compact ? 28.0 : (horizontalShowcase ? 34.0 : 38.0);
-            final outerAvatarSize = compact ? 24.0 : (horizontalShowcase ? 28.0 : 31.0);
+            final ryOuter = compact
+                ? 86.0
+                : (horizontalShowcase ? 106.0 : 114.0);
+            final logoDiameter = compact
+                ? 62.0
+                : (horizontalShowcase ? 72.0 : 78.0);
+            final innerAvatarSize = compact
+                ? 28.0
+                : (horizontalShowcase ? 34.0 : 38.0);
+            final outerAvatarSize = compact
+                ? 24.0
+                : (horizontalShowcase ? 28.0 : 31.0);
 
             final center = Offset(stageWidth / 2, stageHeight / 2);
             final activeOffset = active == null
@@ -518,8 +458,10 @@ class _AboutHeroContributionStageState extends State<_AboutHeroContributionStage
       ((_entranceController.value - delayFraction) / (1.0 - delayFraction))
           .clamp(0.0, 1.0),
     );
-    final opacity =
-        ((_entranceController.value - delayFraction) / 0.35).clamp(0.0, 1.0);
+    final opacity = ((_entranceController.value - delayFraction) / 0.35).clamp(
+      0.0,
+      1.0,
+    );
     final isSelected = activeLogin == maintainer.login;
     final hasAnyActive = activeLogin != null;
 
@@ -562,10 +504,7 @@ Offset _orbitOffset({
   required double ry,
 }) {
   final rad = angleDeg * math.pi / 180.0;
-  return Offset(
-    center.dx + rx * math.cos(rad),
-    center.dy + ry * math.sin(rad),
-  );
+  return Offset(center.dx + rx * math.cos(rad), center.dy + ry * math.sin(rad));
 }
 
 class _CenterLogoMedallion extends StatelessWidget {
@@ -607,17 +546,16 @@ class _CenterLogoMedallion extends StatelessWidget {
         boxShadow: <BoxShadow>[
           BoxShadow(
             color: scheme.primary.withValues(
-              alpha: highlighted ? (isDark ? 0.26 : 0.18) : (isDark ? 0.14 : 0.08),
+              alpha: highlighted
+                  ? (isDark ? 0.26 : 0.18)
+                  : (isDark ? 0.14 : 0.08),
             ),
             blurRadius: highlighted ? 22 : 14,
           ),
         ],
       ),
       child: Center(
-        child: OperitLogoMark(
-          size: logoSize,
-          color: scheme.primary,
-        ),
+        child: OperitLogoMark(size: logoSize, color: scheme.primary),
       ),
     );
   }
@@ -755,24 +693,25 @@ class _OrbitWallPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     // Layered ambient radial aura behind the central Operit medallion.
     final haloPaint = Paint()
-      ..shader = RadialGradient(
-        colors: <Color>[
-          primaryColor.withValues(
-            alpha: (isDark ? 0.20 : 0.11) * introProgress,
-          ),
-          primaryColor.withValues(
-            alpha: (isDark ? 0.06 : 0.03) * introProgress,
-          ),
-          primaryColor.withValues(alpha: 0.0),
-        ],
-        stops: const <double>[0.0, 0.52, 1.0],
-      ).createShader(
-        Rect.fromCenter(
-          center: center,
-          width: rxOuter * 2.1,
-          height: ryOuter * 2.1,
-        ),
-      );
+      ..shader =
+          RadialGradient(
+            colors: <Color>[
+              primaryColor.withValues(
+                alpha: (isDark ? 0.20 : 0.11) * introProgress,
+              ),
+              primaryColor.withValues(
+                alpha: (isDark ? 0.06 : 0.03) * introProgress,
+              ),
+              primaryColor.withValues(alpha: 0.0),
+            ],
+            stops: const <double>[0.0, 0.52, 1.0],
+          ).createShader(
+            Rect.fromCenter(
+              center: center,
+              width: rxOuter * 2.1,
+              height: ryOuter * 2.1,
+            ),
+          );
     canvas.drawRect(Offset.zero & size, haloPaint);
 
     // Subtle precision reticle ring hugging the central logo medallion.
@@ -959,7 +898,7 @@ class _MaintainerFloatingBadge extends StatelessWidget {
     final scheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
     final satin = SettingsSatinPalette.of(theme);
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final current = active;
 
     return SizedBox(
@@ -1161,11 +1100,7 @@ class _SpotlightActionPill extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 2.5),
-              Icon(
-                Icons.north_east_rounded,
-                size: 11,
-                color: scheme.primary,
-              ),
+              Icon(Icons.north_east_rounded, size: 11, color: scheme.primary),
             ],
           ),
         ),
@@ -1184,7 +1119,7 @@ class _IdentityVersionRow extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final satin = SettingsSatinPalette.of(theme);
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
 
     return FutureBuilder<String>(
       future: appVersionFuture,
@@ -1243,10 +1178,7 @@ class _IdentityVersionRow extends StatelessWidget {
 }
 
 class _MissionStatementText extends StatelessWidget {
-  const _MissionStatementText({
-    required this.description,
-    this.maxWidth = 540,
-  });
+  const _MissionStatementText({required this.description, this.maxWidth = 540});
 
   final String description;
   final double maxWidth;
@@ -1283,7 +1215,7 @@ class _AboutUpdateAction extends StatelessWidget {
   ) async {
     if (!controller.visible) await controller.check(force: true);
     if (!context.mounted) return;
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     if (controller.visible) {
       await showAppUpdateDialog(context, controller: controller);
     } else if (controller.error == null) {
@@ -1295,7 +1227,7 @@ class _AboutUpdateAction extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final controller =
         AppUpdateScope.maybeOf(context) ?? AppUpdateController.instance;
     return ListenableBuilder(
@@ -1407,7 +1339,7 @@ class _ProjectLinksSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return SatinSectionCard(
       title: l10n.aboutProject,
       icon: Icons.hub_outlined,
@@ -1556,11 +1488,7 @@ class _SatinExternalTileState extends State<_SatinExternalTile> {
                   child: Center(
                     child:
                         widget.leading ??
-                        Icon(
-                          widget.icon,
-                          size: 16,
-                          color: scheme.primary,
-                        ),
+                        Icon(widget.icon, size: 16, color: scheme.primary),
                   ),
                 ),
                 const SizedBox(width: 10),
@@ -1904,7 +1832,7 @@ class _SupportSection extends StatelessWidget {
   const _SupportSection();
 
   Future<void> _copyQqChannel(BuildContext context) async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     await Clipboard.setData(const ClipboardData(text: _qqChannelId));
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1915,7 +1843,7 @@ class _SupportSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final satin = SettingsSatinPalette.of(theme);
@@ -2137,10 +2065,26 @@ class _QqChannelGlyphPainter extends CustomPainter {
       ..strokeWidth = 1.85
       ..strokeCap = StrokeCap.round
       ..isAntiAlias = true;
-    canvas.drawLine(const Offset(10.3, 6.8), const Offset(8.6, 17.2), hashPaint);
-    canvas.drawLine(const Offset(15.4, 6.8), const Offset(13.7, 17.2), hashPaint);
-    canvas.drawLine(const Offset(6.8, 10.0), const Offset(17.2, 10.0), hashPaint);
-    canvas.drawLine(const Offset(6.8, 14.2), const Offset(17.2, 14.2), hashPaint);
+    canvas.drawLine(
+      const Offset(10.3, 6.8),
+      const Offset(8.6, 17.2),
+      hashPaint,
+    );
+    canvas.drawLine(
+      const Offset(15.4, 6.8),
+      const Offset(13.7, 17.2),
+      hashPaint,
+    );
+    canvas.drawLine(
+      const Offset(6.8, 10.0),
+      const Offset(17.2, 10.0),
+      hashPaint,
+    );
+    canvas.drawLine(
+      const Offset(6.8, 14.2),
+      const Offset(17.2, 14.2),
+      hashPaint,
+    );
     canvas.restore();
   }
 
@@ -2155,7 +2099,7 @@ class _CopyrightNotice extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return Text(
       l10n.aboutCopyright,
       textAlign: TextAlign.center,
@@ -2223,7 +2167,7 @@ const List<_OpenSourceComponent> _openSourceComponents = <_OpenSourceComponent>[
 /// copies the address to the clipboard and notifies the user instead of
 /// surfacing an unhandled platform exception.
 Future<void> _launchExternalUri(BuildContext context, Uri uri) async {
-  final l10n = AppLocalizations.of(context)!;
+  final l10n = context.l10n;
   try {
     final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
     if (!launched) {
@@ -2241,7 +2185,7 @@ Future<void> _launchExternalUri(BuildContext context, Uri uri) async {
 
 /// Opens the bundled component license list.
 Future<void> _showOpenSourceLicenses(BuildContext context) {
-  final l10n = AppLocalizations.of(context)!;
+  final l10n = context.l10n;
   return showDialog<void>(
     context: context,
     builder: (dialogContext) {
@@ -2252,11 +2196,7 @@ Future<void> _showOpenSourceLicenses(BuildContext context) {
       return AlertDialog(
         title: Row(
           children: <Widget>[
-            Icon(
-              Icons.verified_user_outlined,
-              size: 20,
-              color: scheme.primary,
-            ),
+            Icon(Icons.verified_user_outlined, size: 20, color: scheme.primary),
             const SizedBox(width: 8),
             Expanded(child: Text(l10n.aboutLicenses)),
           ],

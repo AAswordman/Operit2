@@ -8,7 +8,7 @@ import '../../../../core/host/AppToastController.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import 'ChatToolPermissionPanel.dart';
 import '../../../../data/preferences/UserPreferencesManager.dart';
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
 import '../../../theme/OperitThemeAssets.dart';
 import '../../../common/interactions/DrawerGestureExclusion.dart';
@@ -227,7 +227,7 @@ class ChatScreenContent extends StatelessWidget {
         inputProcessingState.message == 'enhanced_processing_input' ||
         inputProcessingState.message == 'message_processing';
     final processingStatus = inputProcessingStatusText(
-      AppLocalizations.of(context)!,
+      context.l10n,
       inputProcessingState,
     );
     final hasVisibleStatus =
@@ -580,7 +580,7 @@ class ChatScreenContent extends StatelessWidget {
 
   /// Captures the displayed transcript and message variant before any asynchronous voice work.
   Future<void> _playVoice(BuildContext context, ChatUiMessage message) async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     try {
       final chatId = currentChatId;
       if (chatId == null || chatId.trim().isEmpty) {
@@ -637,7 +637,7 @@ class ChatScreenContent extends StatelessWidget {
 
   /// Copies the selected messages into the system clipboard.
   Future<void> _copySelectedMessages(BuildContext context) async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final text = buildMessagesCopyText(_selectedVisibleMessages);
     try {
       await Clipboard.setData(ClipboardData(text: text));
@@ -646,20 +646,24 @@ class ChatScreenContent extends StatelessWidget {
         return;
       }
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        SnackBar(content: Text(l10n.chatCopyFailed(error.message ?? error.code))),
+        SnackBar(
+          content: Text(l10n.chatCopyFailed(error.message ?? error.code)),
+        ),
       );
     }
   }
 
   /// Confirms deletion of the selected messages.
   Future<void> _confirmDeleteSelected(BuildContext context) async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) {
         return AlertDialog(
           title: Text(l10n.chatMessageDeleteConfirmTitle),
-          content: Text(l10n.chatSelectionDeleteConfirm(selectedMessageTimestamps.length)),
+          content: Text(
+            l10n.chatSelectionDeleteConfirm(selectedMessageTimestamps.length),
+          ),
           actions: <Widget>[
             TextButton(
               onPressed: () => Navigator.of(context).pop(false),
@@ -680,7 +684,7 @@ class ChatScreenContent extends StatelessWidget {
 
   /// Generates and previews a share image for the selected messages.
   Future<void> _generateShareImage(BuildContext context) async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     showDialog<void>(
       context: context,
       barrierDismissible: false,
@@ -726,9 +730,9 @@ class ChatScreenContent extends StatelessWidget {
         return;
       }
       Navigator.of(context).pop();
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(l10n.chatShareImageFailed(error.toString()))));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(l10n.chatShareImageFailed(error.toString()))),
+      );
     }
   }
 }

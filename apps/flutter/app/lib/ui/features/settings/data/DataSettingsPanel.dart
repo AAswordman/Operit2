@@ -22,7 +22,7 @@ import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart';
 import '../../../../core/runtime/RuntimeBootstrapManager.dart';
 import '../../../../core/snapshot/SnapshotImportUploader.dart';
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../common/StorageDirectorySelectionError.dart';
 import '../../../common/Operit1SnapshotImportFlow.dart';
 import '../../../common/ChatBackupRestorePanel.dart';
@@ -92,7 +92,7 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
 
   /// Lets the user select and migrate the local storage location.
   Future<void> _changeStorageLocation() async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final currentPaths = await RuntimeBootstrapManager.instance
         .localRuntimeStorageBasePaths();
     if (!mounted) {
@@ -189,7 +189,7 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
 
   /// Saves a streamed raw snapshot and releases its host-owned staging file.
   Future<void> _exportRawSnapshot() {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final suggestedName = _rawSnapshotSuggestedName();
     return _runTransfer(
       l10n.settingsDataExportRawSnapshot,
@@ -272,7 +272,7 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
 
   /// Reviews a portable archive and restarts the application after replacing runtime data.
   Future<void> _importRawSnapshot() {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return _runTransfer(
       l10n.settingsDataImportRawSnapshot,
       l10n.settingsDataSnapshotImportError,
@@ -314,7 +314,7 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
 
   /// Opens the shared migration page with selection, live progress and a persistent result.
   Future<void> _importOperit1Snapshot() {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return _runTransfer(
       l10n.settingsDataImportOperit1Snapshot,
       l10n.settingsDataOperit1SnapshotImportError,
@@ -390,7 +390,7 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
 
   /// Exports merged Core/client diagnostics through the platform save dialog.
   Future<void> _exportDiagnosticLogs() async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     setState(() {
       _busy = true;
       _exportingLogs = true;
@@ -447,7 +447,7 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
 
   /// Exports only the selected data type in its portable JSON format.
   Future<void> _exportJson({required bool chat}) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final title = chat
         ? l10n.settingsDataExportChatJson
         : l10n.settingsDataExportModelJson;
@@ -470,7 +470,7 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
 
   /// Confirms which JSON file will update matching records before applying it.
   Future<void> _importJson({required bool chat}) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final title = chat
         ? l10n.settingsDataImportChatJson
         : l10n.settingsDataImportModelJson;
@@ -565,9 +565,7 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
             onPressed: _busy ? null : _exportDiagnosticLogs,
             style: SettingsControlStyles.sectionFilledButton().copyWith(
               shape: WidgetStatePropertyAll<OutlinedBorder>(
-                RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10),
-                ),
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
               ),
             ),
             icon: _exportingLogs
@@ -600,248 +598,243 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
   }
 
   /// Shows the saved destination and the latest successful database copy.
-  Widget _buildBackupCard(AppLocalizations l10n, {required bool isWide}) =>
-      ListenableBuilder(
-        listenable: _backupService,
-        builder: (context, _) {
-          final service = _backupService;
-          final directory = service.directory;
-          final ready = directory != null && !service.needsDirectory;
-          final lastSuccess = service.lastSuccess?.toLocal();
-          final material = MaterialLocalizations.of(context);
-          final theme = Theme.of(context);
-          final scheme = theme.colorScheme;
-          final isDark = theme.brightness == Brightness.dark;
-          final satin = SettingsSatinPalette.of(theme);
+  Widget _buildBackupCard(
+    AppLocalizations l10n, {
+    required bool isWide,
+  }) => ListenableBuilder(
+    listenable: _backupService,
+    builder: (context, _) {
+      final service = _backupService;
+      final directory = service.directory;
+      final ready = directory != null && !service.needsDirectory;
+      final lastSuccess = service.lastSuccess?.toLocal();
+      final material = MaterialLocalizations.of(context);
+      final theme = Theme.of(context);
+      final scheme = theme.colorScheme;
+      final isDark = theme.brightness == Brightness.dark;
+      final satin = SettingsSatinPalette.of(theme);
 
-          final metadata = Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+      final metadata = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Row(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              Row(
+              Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: ready
+                      ? scheme.primary
+                      : scheme.onSurfaceVariant.withValues(alpha: 0.45),
+                  boxShadow: ready
+                      ? <BoxShadow>[
+                          BoxShadow(
+                            color: scheme.primary.withValues(alpha: 0.45),
+                            blurRadius: 6,
+                          ),
+                        ]
+                      : const <BoxShadow>[],
+                ),
+              ),
+              const SizedBox(width: 7),
+              Flexible(
+                child: Text(
+                  ready
+                      ? l10n.settingsDataBackupScheduled
+                      : l10n.settingsDataBackupUnavailable,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: OperitFontWeight.bold,
+                    color: scheme.onSurface,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (directory != null) ...<Widget>[
+            const SizedBox(height: 6),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Icon(
+                  Icons.folder_outlined,
+                  size: 13.5,
+                  color: scheme.onSurfaceVariant.withValues(alpha: 0.8),
+                ),
+                const SizedBox(width: 5),
+                Flexible(
+                  child: SelectableText(
+                    directory.label,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontFamily: 'monospace',
+                      color: scheme.onSurface.withValues(alpha: 0.88),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+          if (lastSuccess != null || ready) ...<Widget>[
+            const SizedBox(height: 4),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Icon(
+                  Icons.schedule_rounded,
+                  size: 13,
+                  color: scheme.onSurfaceVariant.withValues(alpha: 0.75),
+                ),
+                const SizedBox(width: 5),
+                Flexible(
+                  child: Text(
+                    lastSuccess != null
+                        ? l10n.chatBackupLastSuccess(
+                            '${material.formatMediumDate(lastSuccess)} · '
+                            '${material.formatTimeOfDay(TimeOfDay.fromDateTime(lastSuccess))}',
+                          )
+                        : l10n.chatBackupNever,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+          if (service.error != null) ...<Widget>[
+            const SizedBox(height: 8),
+            DecoratedBox(
+              decoration: BoxDecoration(
+                color: scheme.errorContainer.withValues(
+                  alpha: isDark ? 0.30 : 0.45,
+                ),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: scheme.error.withValues(alpha: 0.35),
+                  width: 0.75,
+                ),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                child: SelectableText(
+                  service.directorySelectionFailed || service.needsDirectory
+                      ? l10n.chatBackupDirectoryUnavailable
+                      : service.error!,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: scheme.error,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ],
+      );
+
+      final buttonShape = RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(9.5),
+      );
+      final buttons = Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: <Widget>[
+          if (ready)
+            FilledButton.icon(
+              style: SettingsControlStyles.sectionFilledButton().copyWith(
+                shape: WidgetStatePropertyAll<OutlinedBorder>(buttonShape),
+              ),
+              onPressed: _busy || service.backingUp
+                  ? null
+                  : () => _runBackupAction(() async {
+                      await service.backupNow();
+                      if (mounted && service.error == null) {
+                        _showMessage(l10n.settingsDataBackupSaved);
+                      }
+                    }),
+              icon: const Icon(Icons.backup_outlined, size: 17),
+              label: Text(l10n.settingsDataBackupNow),
+            ),
+          OutlinedButton.icon(
+            style: SettingsControlStyles.sectionFilledButton().copyWith(
+              shape: WidgetStatePropertyAll<OutlinedBorder>(buttonShape),
+              side: WidgetStatePropertyAll<BorderSide>(
+                BorderSide(
+                  color: satin.trackBorder.withValues(alpha: 0.65),
+                  width: 0.9,
+                ),
+              ),
+            ),
+            onPressed: _busy || service.backingUp
+                ? null
+                : () => _runBackupAction(() async {
+                    await service.selectDirectory();
+                  }),
+            icon: const Icon(Icons.folder_open_outlined, size: 17),
+            label: Text(ready ? l10n.chatBackupChange : l10n.chatBackupChoose),
+          ),
+        ],
+      );
+
+      return SatinSectionCard(
+        icon: Icons.backup_outlined,
+        title: l10n.settingsDataDatabaseBackup,
+        margin: const EdgeInsets.only(bottom: 10),
+        children: <Widget>[
+          Text(
+            l10n.settingsDataDatabaseBackupDescription,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: scheme.onSurfaceVariant,
+              height: 1.42,
+            ),
+          ),
+          const SizedBox(height: 10),
+          DecoratedBox(
+            decoration: BoxDecoration(
+              color: satin.trackFill.withValues(alpha: isDark ? 0.58 : 0.74),
+              borderRadius: BorderRadius.circular(11),
+              border: Border.all(
+                color: satin.trackBorder.withValues(alpha: 0.46),
+                width: 0.8,
+              ),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 11, 12, 11),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
-                  Container(
-                    width: 7,
-                    height: 7,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: ready
-                          ? scheme.primary
-                          : scheme.onSurfaceVariant.withValues(alpha: 0.45),
-                      boxShadow: ready
-                          ? <BoxShadow>[
-                              BoxShadow(
-                                color: scheme.primary.withValues(alpha: 0.45),
-                                blurRadius: 6,
-                              ),
-                            ]
-                          : const <BoxShadow>[],
-                    ),
-                  ),
-                  const SizedBox(width: 7),
-                  Flexible(
-                    child: Text(
-                      ready
-                          ? l10n.settingsDataBackupScheduled
-                          : l10n.settingsDataBackupUnavailable,
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: OperitFontWeight.bold,
-                        color: scheme.onSurface,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              if (directory != null) ...<Widget>[
-                const SizedBox(height: 6),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Icon(
-                      Icons.folder_outlined,
-                      size: 13.5,
-                      color: scheme.onSurfaceVariant.withValues(alpha: 0.8),
-                    ),
-                    const SizedBox(width: 5),
-                    Flexible(
-                      child: SelectableText(
-                        directory.label,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontFamily: 'monospace',
-                          color: scheme.onSurface.withValues(alpha: 0.88),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-              if (lastSuccess != null || ready) ...<Widget>[
-                const SizedBox(height: 4),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Icon(
-                      Icons.schedule_rounded,
-                      size: 13,
-                      color: scheme.onSurfaceVariant.withValues(alpha: 0.75),
-                    ),
-                    const SizedBox(width: 5),
-                    Flexible(
-                      child: Text(
-                        lastSuccess != null
-                            ? l10n.chatBackupLastSuccess(
-                                '${material.formatMediumDate(lastSuccess)} · '
-                                '${material.formatTimeOfDay(TimeOfDay.fromDateTime(lastSuccess))}',
-                              )
-                            : l10n.chatBackupNever,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-              if (service.error != null) ...<Widget>[
-                const SizedBox(height: 8),
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: scheme.errorContainer.withValues(
-                      alpha: isDark ? 0.30 : 0.45,
-                    ),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                      color: scheme.error.withValues(alpha: 0.35),
-                      width: 0.75,
-                    ),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 9,
-                      vertical: 6,
-                    ),
-                    child: SelectableText(
-                      service.directorySelectionFailed || service.needsDirectory
-                          ? l10n.chatBackupDirectoryUnavailable
-                          : service.error!,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: scheme.error,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ],
-          );
-
-          final buttonShape = RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(9.5),
-          );
-          final buttons = Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: <Widget>[
-              if (ready)
-                FilledButton.icon(
-                  style: SettingsControlStyles.sectionFilledButton().copyWith(
-                    shape: WidgetStatePropertyAll<OutlinedBorder>(buttonShape),
-                  ),
-                  onPressed: _busy || service.backingUp
-                      ? null
-                      : () => _runBackupAction(() async {
-                          await service.backupNow();
-                          if (mounted && service.error == null) {
-                            _showMessage(l10n.settingsDataBackupSaved);
-                          }
-                        }),
-                  icon: const Icon(Icons.backup_outlined, size: 17),
-                  label: Text(l10n.settingsDataBackupNow),
-                ),
-              OutlinedButton.icon(
-                style: SettingsControlStyles.sectionFilledButton().copyWith(
-                  shape: WidgetStatePropertyAll<OutlinedBorder>(buttonShape),
-                  side: WidgetStatePropertyAll<BorderSide>(
-                    BorderSide(
-                      color: satin.trackBorder.withValues(alpha: 0.65),
-                      width: 0.9,
-                    ),
-                  ),
-                ),
-                onPressed: _busy || service.backingUp
-                    ? null
-                    : () => _runBackupAction(() async {
-                        await service.selectDirectory();
-                      }),
-                icon: const Icon(Icons.folder_open_outlined, size: 17),
-                label: Text(
-                  ready ? l10n.chatBackupChange : l10n.chatBackupChoose,
-                ),
-              ),
-            ],
-          );
-
-          return SatinSectionCard(
-            icon: Icons.backup_outlined,
-            title: l10n.settingsDataDatabaseBackup,
-            margin: const EdgeInsets.only(bottom: 10),
-            children: <Widget>[
-              Text(
-                l10n.settingsDataDatabaseBackupDescription,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                  height: 1.42,
-                ),
-              ),
-              const SizedBox(height: 10),
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  color: satin.trackFill.withValues(
-                    alpha: isDark ? 0.58 : 0.74,
-                  ),
-                  borderRadius: BorderRadius.circular(11),
-                  border: Border.all(
-                    color: satin.trackBorder.withValues(alpha: 0.46),
-                    width: 0.8,
-                  ),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 11, 12, 11),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      if (isWide)
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.center,
-                          children: <Widget>[
-                            Expanded(child: metadata),
-                            const SizedBox(width: 14),
-                            buttons,
-                          ],
-                        )
-                      else ...<Widget>[
-                        metadata,
-                        const SizedBox(height: 12),
+                  if (isWide)
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: <Widget>[
+                        Expanded(child: metadata),
+                        const SizedBox(width: 14),
                         buttons,
                       ],
-                      if (service.backingUp) ...<Widget>[
-                        const SizedBox(height: 11),
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(999),
-                          child: const LinearProgressIndicator(minHeight: 5),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
+                    )
+                  else ...<Widget>[
+                    metadata,
+                    const SizedBox(height: 12),
+                    buttons,
+                  ],
+                  if (service.backingUp) ...<Widget>[
+                    const SizedBox(height: 11),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(999),
+                      child: const LinearProgressIndicator(minHeight: 5),
+                    ),
+                  ],
+                ],
               ),
-            ],
-          );
-        },
+            ),
+          ),
+        ],
       );
+    },
+  );
 
   /// Shows application feedback for completed or failed operations.
   void _showMessage(String message) {
@@ -997,7 +990,7 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
     BuildContext context,
     AsyncSnapshot<_DataSettingsData> runtime,
   ) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final colorScheme = Theme.of(context).colorScheme;
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -1035,10 +1028,7 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
                 ],
               ),
               const SizedBox(height: 10),
-            ] else ...<Widget>[
-              recoveryCard,
-              importCard,
-            ],
+            ] else ...<Widget>[recoveryCard, importCard],
             _buildExportCard(l10n, isWide: isWide),
             if (isWide)
               Row(
@@ -1049,10 +1039,7 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
                   Expanded(flex: 4, child: logsCard),
                 ],
               )
-            else ...<Widget>[
-              runtimeCard,
-              logsCard,
-            ],
+            else ...<Widget>[runtimeCard, logsCard],
           ],
         );
       },
@@ -1247,9 +1234,7 @@ class _SatinDataActionTileState extends State<_SatinDataActionTile> {
                       const M3LoadingIndicator(size: 18)
                     else
                       AnimatedSlide(
-                        offset: _hovered
-                            ? const Offset(0.10, 0)
-                            : Offset.zero,
+                        offset: _hovered ? const Offset(0.10, 0) : Offset.zero,
                         duration: const Duration(milliseconds: 160),
                         curve: Curves.easeOutCubic,
                         child: Icon(
@@ -1362,7 +1347,7 @@ class _StorageLocationPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
@@ -1746,7 +1731,7 @@ class _StorageLocationConfirmDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return AlertDialog(
       title: Text(l10n.settingsDataStorageConfirmTitle),
       content: SizedBox(
@@ -1848,7 +1833,7 @@ class _StorageLocationEditDialogState
 
   /// Validates manually entered roots before confirming migration.
   Future<void> _submit() async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final runtimeRoot = _runtimeRootController.text.trim();
     final workspaceRoot = _workspaceRootController.text.trim();
     if (runtimeRoot.isEmpty || workspaceRoot.isEmpty) {
@@ -1868,14 +1853,16 @@ class _StorageLocationEditDialogState
       Navigator.of(context).pop(roots);
     } catch (error) {
       if (!mounted) return;
-      setState(() => _errorText = storageDirectorySelectionErrorMessage(l10n, error));
+      setState(
+        () => _errorText = storageDirectorySelectionErrorMessage(l10n, error),
+      );
     }
   }
 
   /// Builds the editable runtime and workspace root dialog.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return AlertDialog(
       title: Text(l10n.settingsDataEditStorageRootsTitle),
       content: SizedBox(
@@ -1975,7 +1962,7 @@ class _RawSnapshotRestoreDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return AlertDialog(
       title: Text(l10n.settingsDataSnapshotRestoreConfirmTitle),
       scrollable: true,

@@ -3,7 +3,7 @@
 import 'dart:async';
 
 import 'package:flutter/widgets.dart';
-import '../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../data/preferences/UserPreferencesManager.dart';
 import 'package:operit_keep_alive/operit_keep_alive.dart';
 
@@ -23,7 +23,7 @@ class WorkActivityPresentationService with WidgetsBindingObserver {
     ProxyCoreRuntimeBridge(),
   );
   static WorkPresentationLabels labels = _labelsFor(
-    lookupAppLocalizations(UserPreferencesManager.resolvedAppLocale),
+    AppLocalizationContext.current,
   );
   String? _localeName;
 
@@ -59,9 +59,7 @@ class WorkActivityPresentationService with WidgetsBindingObserver {
 
   /// Uses the same explicit or system language as the application root.
   void _refreshLanguage() {
-    _configureLocalizations(
-      lookupAppLocalizations(UserPreferencesManager.resolvedAppLocale),
-    );
+    _configureLocalizations(AppLocalizationContext.current);
   }
 
   /// Applies the resolved locale to future and currently displayed system information.

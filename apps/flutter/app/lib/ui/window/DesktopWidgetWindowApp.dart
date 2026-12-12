@@ -6,7 +6,7 @@ import '../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../core/errors/UnhandledErrorReporter.dart';
 import '../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
-import '../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../data/preferences/UserPreferencesManager.dart';
 import '../features/packages/screens/ToolPkgUiLauncherScreen.dart';
 
@@ -41,7 +41,7 @@ class _DesktopWidgetWindowAppState extends State<DesktopWidgetWindowApp> {
 
   /// Presents controls only in response to an explicit secondary click.
   Future<void> _menu(BuildContext context, Offset position) async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final overlay =
         Overlay.of(context).context.findRenderObject()! as RenderBox;
     final choice = await showMenu<String>(

@@ -8,7 +8,7 @@ import '../../../../../../../core/application/PluginHotReload.dart';
 import '../../../../../../../core/logging/ClientLogger.dart';
 import '../../../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
-import '../../../../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../../packages/screens/ToolPkgUiLauncherScreen.dart';
 import '../../../../../../main/navigation/ToolPkgCatalogChangeBus.dart';
 import '../../../../../../theme/OperitTheme.dart';
@@ -120,8 +120,7 @@ class _ChatComposerSlotHostState extends State<ChatComposerSlotHost> {
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
-                        AppLocalizations.of(context)?.pageLoadFailed ??
-                            'Page load failed',
+                        context.l10n.pageLoadFailed,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontSize: 12, color: errorColor),

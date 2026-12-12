@@ -1,6 +1,5 @@
 // ignore_for_file: file_names
 
-import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -12,7 +11,7 @@ import '../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../core/logging/ClientLogger.dart';
 import '../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
-import '../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../common/contributions/ChatSidebarTabHost.dart';
 import '../../features/chat/viewmodel/ChatSelectionTransition.dart';
 import '../../features/chat/viewmodel/ChatMessageLookupRequests.dart';
@@ -230,15 +229,15 @@ class _DrawerContentState extends State<DrawerContent> {
   ) async {
     final chatId = history.id;
     if (chatId.trim().isEmpty) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar( SnackBar(content: Text(ruUiText('对话 ID 无效'))));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(context.l10n.uiDrawerContentContent)),
+      );
       return;
     }
     final choice = await showDialog<_WorkspaceBindingChoice>(
       context: context,
       builder: (context) => SimpleDialog(
-        title:  Text(ruUiText('绑定对话到项目')),
+        title: Text(context.l10n.uiDrawerContentTitle),
         children: <Widget>[
           if (_workspaces.any(
             (workspace) =>
@@ -247,31 +246,31 @@ class _DrawerContentState extends State<DrawerContent> {
             SimpleDialogOption(
               onPressed: () =>
                   Navigator.of(context).pop(_WorkspaceBindingChoice.existing),
-              child:  ListTile(
+              child: ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: Icon(Icons.folder_special_outlined),
-                title: Text(ruUiText('选择已有项目')),
-                subtitle: Text(ruUiText('把当前对话移动到已有项目')),
+                title: Text(context.l10n.uiDrawerContentTitle2),
+                subtitle: Text(context.l10n.uiDrawerContentSubtitle),
               ),
             ),
           SimpleDialogOption(
             onPressed: () =>
                 Navigator.of(context).pop(_WorkspaceBindingChoice.folder),
-            child:  ListTile(
+            child: ListTile(
               contentPadding: EdgeInsets.zero,
               leading: Icon(Icons.folder_open_outlined),
-              title: Text(ruUiText('绑定本地文件夹')),
-              subtitle: Text(ruUiText('无项目时创建项目，有项目时追加文件夹')),
+              title: Text(context.l10n.uiDrawerContentTitle3),
+              subtitle: Text(context.l10n.uiDrawerContentSubtitle2),
             ),
           ),
           SimpleDialogOption(
             onPressed: () =>
                 Navigator.of(context).pop(_WorkspaceBindingChoice.create),
-            child:  ListTile(
+            child: ListTile(
               contentPadding: EdgeInsets.zero,
               leading: Icon(Icons.create_new_folder_outlined),
-              title: Text(ruUiText('新建空白项目')),
-              subtitle: Text(ruUiText('创建内部项目并移动当前对话')),
+              title: Text(context.l10n.uiDrawerContentTitle4),
+              subtitle: Text(context.l10n.uiDrawerContentSubtitle3),
             ),
           ),
         ],
@@ -562,9 +561,7 @@ class _DrawerContentState extends State<DrawerContent> {
               .where((chat) => chat.id == history.id)
               .single;
           if (currentHistory.workspaceId != history.workspaceId) {
-            throw StateError(
-              AppLocalizations.of(dialogContext)!.workspaceUnbindChanged,
-            );
+            throw StateError(dialogContext.l10n.workspaceUnbindChanged);
           }
           await _chatCoreProxy.unbindChatFromWorkspace(chatId: history.id);
         },
@@ -586,7 +583,7 @@ class _DrawerContentState extends State<DrawerContent> {
       if (deleted || !mounted) {
         return;
       }
-      final l10n = AppLocalizations.of(context)!;
+      final l10n = context.l10n;
       setState(() {
         _errorMessage = l10n.chatLockedCannotDelete;
       });
@@ -683,11 +680,11 @@ class _DrawerContentState extends State<DrawerContent> {
   String _workspaceLabel(core_proxy.ChatHistoryListItem history) {
     final id = history.workspaceId?.trim();
     if (id == null || id.isEmpty) {
-      return ruUiText('未关联项目');
+      return context.l10n.uiDrawerContentWorkspaceLabel;
     }
     final name = history.workspaceName?.trim();
     if (name == null || name.isEmpty) {
-      return ruUiText('项目记录缺失');
+      return context.l10n.uiDrawerContentWorkspaceLabel2;
     }
     return name;
   }
@@ -695,7 +692,9 @@ class _DrawerContentState extends State<DrawerContent> {
   bool _matchesHistory(core_proxy.ChatHistoryListItem history, String query) =>
       query.isEmpty ||
       history.title.toLowerCase().contains(query) ||
-      (history.group ?? ruUiText('未分组')).toLowerCase().contains(query) ||
+      (history.group ?? context.l10n.uiDrawerContentMatchesHistory)
+          .toLowerCase()
+          .contains(query) ||
       _workspaceLabel(history).toLowerCase().contains(query);
 
   /// Projects persisted workspaces first, then places canonical chats inside them.
@@ -728,7 +727,7 @@ class _DrawerContentState extends State<DrawerContent> {
     if (unbound.any((history) => matchingIds.contains(history.id))) {
       final section = _WorkspaceSection(
         key: 'workspace:unbound',
-        label: ruUiText('未关联项目'),
+        label: context.l10n.uiDrawerContentWorkspaceLabel,
         canCreate: true,
       );
       section.histories.addAll(
@@ -913,7 +912,9 @@ class _DrawerContentState extends State<DrawerContent> {
     childToggle: childCount == 0
         ? null
         : Tooltip(
-            message: childrenExpanded ? ruUiText('收起子会话') : (isRussianUi ? 'Развернуть дочерние чаты ($childCount)' : '展开子会话（$childCount）'),
+            message: childrenExpanded
+                ? context.l10n.uiDrawerContentMessage
+                : context.l10n.uiDrawerContentMessage2((childCount).toString()),
             child: SizedBox(
               width: 20,
               height: 20,
@@ -989,7 +990,9 @@ class _DrawerContentState extends State<DrawerContent> {
               color: Colors.transparent,
               borderRadius: BorderRadius.circular(8),
               child: IconButton(
-                tooltip: widget.conversationsOnly ? ruUiText('收起会话列表') : ruUiText('收起侧边栏'),
+                tooltip: widget.conversationsOnly
+                    ? context.l10n.uiDrawerContentTooltip
+                    : context.l10n.uiDrawerContentTooltip2,
                 onPressed: onCollapse,
                 icon: Icon(
                   Icons.chevron_left,
@@ -1084,7 +1087,9 @@ class _DrawerContentState extends State<DrawerContent> {
                         icon: _searchExpanded
                             ? Icons.search_off_rounded
                             : Icons.search_rounded,
-                        tooltip: _searchExpanded ? ruUiText('收起搜索') : ruUiText('搜索对话'),
+                        tooltip: _searchExpanded
+                            ? context.l10n.uiDrawerContentTooltip3
+                            : context.l10n.uiCollapsedDrawerContentHintText,
                         appearance: widget.appearance,
                         active: _searchExpanded || searching,
                         onClick: _toggleSearchExpanded,
@@ -1124,7 +1129,9 @@ class _DrawerContentState extends State<DrawerContent> {
             if (sections.isEmpty && !widget.loading)
               SliverToBoxAdapter(
                 child: SidebarStatusText(
-                  text: searching ? ruUiText('没有匹配的会话') : ruUiText('暂无会话'),
+                  text: searching
+                      ? context.l10n.uiDrawerContentText
+                      : context.l10n.uiDrawerContentText2,
                   appearance: widget.appearance,
                 ),
               ),
@@ -1185,7 +1192,7 @@ class _DrawerContentState extends State<DrawerContent> {
                 Expanded(
                   child: BottomSidebarAction(
                     icon: Icons.inventory_2_outlined,
-                    label: ruUiText('包管理'),
+                    label: context.l10n.packageManager,
                     appearance: widget.appearance,
                     selected:
                         widget.selectedRouteId ==
@@ -1199,7 +1206,7 @@ class _DrawerContentState extends State<DrawerContent> {
                 Expanded(
                   child: BottomSidebarAction(
                     icon: Icons.settings_outlined,
-                    label: ruUiText('设置'),
+                    label: context.l10n.settings,
                     appearance: widget.appearance,
                     selected:
                         widget.selectedRouteId ==
@@ -1268,7 +1275,7 @@ class _WorkspaceCreateBar extends StatelessWidget {
                       const SizedBox(width: 6),
                       Flexible(
                         child: Text(
-                          ruUiText('新建对话'),
+                          context.l10n.uiCollapsedDrawerContentTooltip,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -1577,32 +1584,32 @@ class _WorkspaceActionsMenu extends StatelessWidget {
   Widget build(BuildContext context) =>
       SidebarMoreMenuButton<_WorkspaceQuickAction>(
         compact: true,
-        tooltip: ruUiText('项目操作'),
+        tooltip: context.l10n.uiDrawerContentTooltip4,
         color: appearance.itemColor.withValues(alpha: 0.78),
         onSelected: onSelected,
         actions: <SidebarMenuAction<_WorkspaceQuickAction>>[
           SidebarMenuAction(
             value: _WorkspaceQuickAction.createChat,
             icon: Icons.add_comment_outlined,
-            label: ruUiText('新建对话'),
+            label: context.l10n.uiCollapsedDrawerContentTooltip,
             enabled: canCreate,
           ),
           SidebarMenuAction(
             value: _WorkspaceQuickAction.createGroup,
             icon: Icons.create_new_folder_outlined,
-            label: ruUiText('新建分组'),
+            label: context.l10n.uiDrawerContentLabel,
             enabled: canCreate,
           ),
           SidebarMenuAction(
             value: _WorkspaceQuickAction.togglePinned,
             icon: pinned ? Icons.push_pin_outlined : Icons.push_pin_rounded,
-            label: pinned ? ruUiText('取消置顶') : ruUiText('置顶'),
+            label: pinned ? context.l10n.unpin : context.l10n.pin,
           ),
           if (canDelete)
-             SidebarMenuAction(
+            SidebarMenuAction(
               value: _WorkspaceQuickAction.delete,
               icon: Icons.delete_outline_rounded,
-              label: ruUiText('删除工作区'),
+              label: context.l10n.uiDrawerContentLabel2,
               dividerBefore: true,
               danger: true,
             ),

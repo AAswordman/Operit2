@@ -9,7 +9,7 @@ import 'package:flutter/services.dart';
 
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart';
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../common/TerminalLabels.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
 import '../components/SettingsControlStyles.dart';
@@ -113,7 +113,7 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings> {
 
   /// Explains permanent file removal and requires another default before uninstalling its filesystem.
   Future<void> _uninstall(TerminalDistributionInstance instance) async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final profiles = _instanceProfiles(instance);
     final isDefault = instance.profileIds.contains(_settings?.defaultProfileId);
     final confirmed = await showDialog<bool>(
@@ -170,7 +170,7 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings> {
 
   /// Clears resumable download files only after explaining that future downloads start again.
   Future<void> _clearCache() async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -308,7 +308,7 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings> {
 
   /// Names a fresh instance so the same distribution can be installed more than once.
   Future<void> _download(TerminalDistribution distribution) async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final form = GlobalKey<FormState>();
     var instanceName = distribution.name;
     final name = await showDialog<String>(
@@ -486,7 +486,7 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings> {
 
   /// Deletes a non-default profile after explaining that its running sessions stay open.
   Future<void> _delete(TerminalProfile profile) async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -548,7 +548,7 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings> {
   /// Shows saved profiles with satin selection cards, header add action, and inline edit/delete.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final settings = _settings;
     final colors = Theme.of(context).colorScheme;
     return Column(
@@ -990,15 +990,14 @@ class _SatinAddProfileButtonState extends State<_SatinAddProfileButton> {
               borderRadius: BorderRadius.circular(9),
               onTap: widget.enabled ? widget.onPressed : null,
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 5,
+                ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(
-                      Icons.add_rounded,
-                      size: 14.5,
-                      color: scheme.primary,
-                    ),
+                    Icon(Icons.add_rounded, size: 14.5, color: scheme.primary),
                     const SizedBox(width: 5),
                     Text(
                       widget.label,
@@ -1230,10 +1229,7 @@ class _TerminalProfileTileState extends State<_TerminalProfileTile> {
           decoration: BoxDecoration(
             color: fillColor,
             borderRadius: BorderRadius.circular(11),
-            border: Border.all(
-              color: borderColor,
-              width: active ? 1.0 : 0.8,
-            ),
+            border: Border.all(color: borderColor, width: active ? 1.0 : 0.8),
             boxShadow: active
                 ? [
                     BoxShadow(
@@ -1674,7 +1670,7 @@ class _TerminalProfileDialogState extends State<_TerminalProfileDialog> {
     final profile = widget.profile;
     _initialDisplayName = profile == null
         ? ''
-        : TerminalLabels.profileName(AppLocalizations.of(context)!, profile);
+        : TerminalLabels.profileName(context.l10n, profile);
     _name.text = _initialDisplayName!;
   }
 
@@ -1738,7 +1734,7 @@ class _TerminalProfileDialogState extends State<_TerminalProfileDialog> {
     if (field == 'rootfs' &&
         _implementation.terminal == 'chroot' &&
         (text == null || text.trim().isEmpty)) {
-      return AppLocalizations.of(context)!.terminalProfileRootfsRequired;
+      return context.l10n.terminalProfileRootfsRequired;
     }
     if (field != 'arguments' || text == null || text.trim().isEmpty) {
       return null;
@@ -1754,13 +1750,13 @@ class _TerminalProfileDialogState extends State<_TerminalProfileDialog> {
     } on FormatException {
       /* Report malformed structured arguments below. */
     }
-    return AppLocalizations.of(context)!.terminalProfileArgumentsError;
+    return context.l10n.terminalProfileArgumentsError;
   }
 
   /// Builds a responsive form from the host's supported configuration fields.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final distributions =
         _implementation.fieldChoices?[_wslDistributionField] ??
         const <String>[];
@@ -1999,7 +1995,7 @@ class _TerminalProfileDialogState extends State<_TerminalProfileDialog> {
   /// Leaves platform-specific path checks to the terminal host.
   String? _validateMountPath(String? value) =>
       value == null || value.trim().isEmpty
-      ? AppLocalizations.of(context)!.terminalProfileMountPathRequired
+      ? context.l10n.terminalProfileMountPathRequired
       : null;
 }
 

@@ -1,6 +1,5 @@
 // ignore_for_file: file_names
 
-import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
@@ -27,7 +26,7 @@ import '../../../../main/layout/SidebarDockController.dart';
 import '../../../../main/navigation/ToolPkgCatalogChangeBus.dart';
 import '../../../../main/components/DrawerContentDialogs.dart';
 
-import '../../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../theme/OperitTheme.dart';
 import 'WorkspacePanelSurface.dart';
 import 'file_preview/WorkspaceTextDocument.dart';
@@ -732,11 +731,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
   }) {
     if (_session.dirtyPluginFiles.contains(tab)) {
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        SnackBar(
-          content: Text(
-            AppLocalizations.of(context)!.workspacePluginUnsavedChanges,
-          ),
-        ),
+        SnackBar(content: Text(context.l10n.workspacePluginUnsavedChanges)),
       );
       return;
     }
@@ -1092,7 +1087,9 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     );
     final title = tabState.title.trim().isNotEmpty
         ? tabState.title.trim()
-        : (tabState.siteHost.isNotEmpty ? tabState.siteHost : ruUiText('浏览器'));
+        : (tabState.siteHost.isNotEmpty
+              ? tabState.siteHost
+              : context.l10n.browser);
     final tab = WorkspaceTab(
       kind: WorkspaceTabKind.browser,
       owner: owner,
@@ -1204,7 +1201,9 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
         stackTrace: stackTrace,
       );
       if (mounted) {
-        AppToastController.instance.show((isRussianUi ? 'Не удалось открыть браузер: $error' : '打开浏览器失败: $error'));
+        AppToastController.instance.show(
+          context.l10n.uiWorkspacePanelOpenBrowserTabAsync((error).toString()),
+        );
       }
     }
   }
@@ -1249,7 +1248,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
           WorkspaceTab(
             kind: WorkspaceTabKind.deviceSurface,
             title: chosen.surface.windowId == null
-                ? ruUiText('主屏幕')
+                ? context.l10n.uiWorkspaceDeviceSurfaceContentSelectAction
                 : chosen.surface.title,
             icon: Icons.desktop_windows,
             owner: chosen.owner,
@@ -1261,7 +1260,9 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
       });
     } catch (error) {
       if (mounted) {
-        AppToastController.instance.show((isRussianUi ? 'Не удалось открыть экран устройства: $error' : '打开设备界面失败: $error'));
+        AppToastController.instance.show(
+          context.l10n.uiWorkspacePanelOpenDeviceSurface((error).toString()),
+        );
       }
     }
   }
@@ -1530,10 +1531,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     final sessionsClient = WorkspaceTerminalSessions(
       targetNodeId: executionOwner.nodeId,
     );
-    final name = TerminalLabels.runtimeName(
-      AppLocalizations.of(context)!,
-      terminal,
-    );
+    final name = TerminalLabels.runtimeName(context.l10n, terminal);
     await launchWorkspaceTerminal(
       context: context,
       terminal: terminal.terminal,
@@ -1567,7 +1565,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     return showDialog<core_proxy.RuntimeTerminalTypeInfo>(
       context: context,
       builder: (context) {
-        final l10n = AppLocalizations.of(context)!;
+        final l10n = context.l10n;
         return WorkspaceArtifactPicker(
           title: l10n.terminalProfileSelect,
           closeLabel: l10n.cancel,
@@ -1604,16 +1602,24 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     final directory =
         widget.fileDirectory?.trim() ?? widget.workspacePath?.trim();
     if (directory == null || directory.isEmpty) {
-      throw StateError(ruUiText('当前对话的文件目录尚未就绪'));
+      throw StateError(
+        context.l10n.uiWorkspacePanelManualTerminalWorkingDirectory,
+      );
     }
     return directory;
   }
 
+  int _manualTerminalSequence = 0;
+
+  /// Numbers sessions independently of their displayed language or authored names.
   String _nextManualTerminalSessionName() {
-    final manualCount = _terminalSessionEntries
-        .where((session) => session.sessionName.trim().startsWith(ruUiText('手动终端')))
-        .length;
-    return (isRussianUi ? 'Отдельный терминал ${manualCount + 1}' : '手动终端 ${manualCount + 1}');
+    if (_manualTerminalSequence < _terminalSessionEntries.length) {
+      _manualTerminalSequence = _terminalSessionEntries.length;
+    }
+    _manualTerminalSequence++;
+    return context.l10n.uiWorkspacePanelNextManualTerminalSessionName(
+      (_manualTerminalSequence).toString(),
+    );
   }
 
   /// Opens all online devices' terminal sessions.
@@ -1738,7 +1744,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
                 ? sessionState.title.trim()
                 : (sessionState.siteHost.isNotEmpty
                       ? sessionState.siteHost
-                      : ruUiText('浏览器'));
+                      : context.l10n.browser);
             if (tab.title != newTitle || tab.url != sessionState.url) {
               tabs[i] = WorkspaceTab(
                 kind: tab.kind,
@@ -1876,9 +1882,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
             if (!mounted ||
                 widget.currentChatId != chatId ||
                 widget.workspacePath != workspacePath) {
-              throw StateError(
-                AppLocalizations.of(context)!.workspaceUnbindChanged,
-              );
+              throw StateError(context.l10n.workspaceUnbindChanged);
             }
             await onUnbindWorkspace();
           },
@@ -1907,7 +1911,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
       builder: (context) => WorkspaceUnbindDialog(
         folderName: folder.name,
         onUnbindWorkspace: () async {
-          final l10n = AppLocalizations.of(context)!;
+          final l10n = context.l10n;
           if (!mounted ||
               widget.currentChatId != chatId ||
               widget.workspacePath != workspacePath ||
@@ -1958,16 +1962,14 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
         (tab.filePath == path || tab.filePath?.startsWith('$path/') == true);
     if (operation != WorkspaceFileOperation.copy &&
         _session.dirtyPluginFiles.any(affected)) {
-      throw StateError(
-        AppLocalizations.of(context)!.workspacePluginUnsavedChanges,
-      );
+      throw StateError(context.l10n.workspacePluginUnsavedChanges);
     }
     if (operation != WorkspaceFileOperation.copy &&
         [
           ..._session.tabs,
           ..._session.secondaryTabs,
         ].any((tab) => affected(tab) && tab.textDocument?.isSaving == true)) {
-      throw StateError(AppLocalizations.of(context)!.workspaceFileSaving);
+      throw StateError(context.l10n.workspaceFileSaving);
     }
     await widget.onMutateWorkspaceFile!(operation, path, destination);
     if (!mounted ||
@@ -2047,7 +2049,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
 
   /// Opens the workspace folder picker for binding or mounting.
   void _openWorkspaceBindingPickerTab() {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     _openSingletonTab(
       WorkspaceTab(
         kind: WorkspaceTabKind.workspacePicker,
@@ -2379,7 +2381,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     final path = tab.filePath;
     if (path == null) return;
     final chatId = widget.currentChatId;
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     try {
       final openers = await _fileOpeners(tab.absolutePath ?? path, path);
       if (!mounted ||
@@ -2468,7 +2470,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
   }
 
   Future<bool> _confirmDiscardPluginFile() async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return await showDialog<bool>(
           context: context,
           builder: (dialogContext) => AlertDialog(

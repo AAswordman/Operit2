@@ -2,7 +2,7 @@
 
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
-import 'package:operit2/l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import 'package:flutter/services.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
@@ -248,7 +248,7 @@ class _ChatMessageAttachmentsState extends State<ChatMessageAttachments> {
 
   /// Poker card stack: layers cards with rotation and offset.
   Widget _buildPokerCardStack() {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final count = _visualAttachments.length;
     final visibleCount = math.min(count, 3);
     const stackWidth = _cardSize + 16.0;
@@ -372,7 +372,7 @@ class _ChatMessageAttachmentsState extends State<ChatMessageAttachments> {
 
   /// Expanded grid: displays all thumbnails with a collapse toggle.
   Widget _buildExpandedGrid() {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final count = _visualAttachments.length;
 
@@ -612,7 +612,7 @@ class ChatMessageContextMetadata extends StatelessWidget {
         .where((attachment) => attachment.isInlineContext)
         .toList();
     if (contexts.isEmpty) return const SizedBox.shrink();
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     return Material(
       color: Colors.transparent,
@@ -640,7 +640,7 @@ class ChatMessageContextMetadata extends StatelessWidget {
   }
 
   void _showDetails(BuildContext context, List<AttachmentData> contexts) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final content = contexts.length == 1
         ? contexts.single.content
         : contexts

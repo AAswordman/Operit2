@@ -2,7 +2,7 @@
 
 import 'package:flutter/material.dart';
 
-import '../../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../viewmodel/WorkspaceFileModels.dart';
 
 class WorkspaceFileRenameDialog extends StatefulWidget {
@@ -51,7 +51,7 @@ class _WorkspaceFileRenameDialogState extends State<WorkspaceFileRenameDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return AlertDialog(
       title: Text(l10n.workspaceFileRename),
       content: TextField(

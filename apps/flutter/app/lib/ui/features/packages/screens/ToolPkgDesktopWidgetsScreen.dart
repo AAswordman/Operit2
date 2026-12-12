@@ -1,12 +1,11 @@
 // ignore_for_file: file_names
 
-import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:desktop_widgets/desktop_widgets.dart';
 
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import 'ToolPkgUiLauncherScreen.dart';
 
 /// Shows a package's registered widget render routes through the shared Flutter host.
@@ -93,9 +92,7 @@ class _ToolPkgDesktopWidgetsScreenState
     return Scaffold(
       appBar: AppBar(
         title: Text(
-          AppLocalizations.of(
-            context,
-          )!.desktopWidgetsCount(widget.plugin.desktopWidgets.length),
+          context.l10n.desktopWidgetsCount(widget.plugin.desktopWidgets.length),
         ),
       ),
       body: FutureBuilder<List<core_proxy.ToolPkgDesktopWidget>>(
@@ -135,7 +132,11 @@ class _ToolPkgDesktopWidgetsScreenState
                           onPressed: () => _addToDesktop(definition),
                           icon: const Icon(Icons.add_to_home_screen),
                           label: Text(
-                            _language == 'en' ? 'Add to desktop' : ruUiText('添加到桌面'),
+                            _language == 'en'
+                                ? 'Add to desktop'
+                                : context
+                                      .l10n
+                                      .uiToolPkgDesktopWidgetsScreenLabel,
                           ),
                         ),
                       ),

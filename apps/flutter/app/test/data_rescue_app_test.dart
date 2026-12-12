@@ -1,3 +1,4 @@
+import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'dart:convert';
 import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:file_selector_android/file_selector_android.dart';
@@ -9,6 +10,8 @@ import 'package:operit2/ui/rescue/DataRescueApp.dart';
 /// Verifies the independent launch contract and maintenance-only request sequence.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() => UserPreferencesManager.appLanguage.value = AppLanguage.chinese);
+  tearDown(() => UserPreferencesManager.appLanguage.value = AppLanguage.system);
   test('matches only explicit maintenance entry contracts', () {
     expect(
       isDataRescueLaunch(

@@ -10,7 +10,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import '../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../core/proxy/generated/CoreProxyModels.g.dart' as generated;
 import '../../core/runtime/PeerQrImage.dart';
-import '../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import 'components/OperitDialog.dart';
 import 'PairingErrorText.dart';
 
@@ -206,7 +206,7 @@ class _PeerQrCodeDialogState extends State<PeerQrCodeDialog> {
 
   Future<void> _inspect(String value) async {
     if (_busy || _candidate != null || value == _lastScan) return;
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final generation = ++_generation;
     setState(() {
       _busy = true;
@@ -240,7 +240,7 @@ class _PeerQrCodeDialogState extends State<PeerQrCodeDialog> {
 
   Future<void> _importImage() async {
     if (_busy) return;
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final generation = ++_generation;
     setState(() {
       _busy = true;
@@ -297,7 +297,7 @@ class _PeerQrCodeDialogState extends State<PeerQrCodeDialog> {
   }
 
   Widget _showCode() {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final code = _iceCode ?? _ownCode;
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -415,7 +415,7 @@ class _PeerQrCodeDialogState extends State<PeerQrCodeDialog> {
   }
 
   Widget _scanCode() {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final candidate = _candidate;
     if (candidate != null) {
       return Column(
@@ -545,7 +545,7 @@ class _PeerQrCodeDialogState extends State<PeerQrCodeDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final colors = Theme.of(context).colorScheme;
     return OperitDialogScaffold(
       title: l10n.peerQrTitle,
@@ -699,7 +699,7 @@ class _PeerCameraState extends State<_PeerCamera> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return MobileScanner(
       controller: _controller,
       onDetect: (capture) {

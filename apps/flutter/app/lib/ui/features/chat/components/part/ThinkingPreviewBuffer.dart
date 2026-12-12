@@ -1,6 +1,5 @@
 // ignore_for_file: file_names
 
-import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:typed_data';
 
 /// Incrementally applies the thinking header's text cleanup to append-only
@@ -8,7 +7,7 @@ import 'dart:typed_data';
 /// the source snapshot is referenced, rather than copied into another buffer.
 class ThinkingPreviewBuffer {
   static const int capacity = 1000;
-  static final _codePlaceholder = ruUiText(' [代码] ').codeUnits;
+  String _codePlaceholder = ' [代码] ';
 
   String _source = '';
   String _preview = '';
@@ -21,12 +20,16 @@ class ThinkingPreviewBuffer {
   /// restore this too, so a closed code block can move the window backwards.
   int get textOffset => _tags.textOffset;
 
-  String update(String text) {
-    if (identical(text, _source) || text == _source) return _preview;
+  /// Rebuilds retained syntax state when either source or display language changes.
+  String update(String text, {String codePlaceholder = ' [代码] '}) {
+    final languageChanged = _codePlaceholder != codePlaceholder;
+    if (!languageChanged && (identical(text, _source) || text == _source))
+      return _preview;
     var start = _source.length;
     // Snapshots may be replaced or rolled back, so verify the existing prefix
     // before reusing state. Do not allocate a substring for the appended text.
-    if (!text.startsWith(_source)) {
+    if (languageChanged || !text.startsWith(_source)) {
+      _codePlaceholder = codePlaceholder;
       _tags = _TagCleaner();
       _fenceStart = null;
       _insideFence = false;
@@ -58,7 +61,7 @@ class ThinkingPreviewBuffer {
         _tags = _fenceStart!;
         _fenceStart = null;
         _insideFence = false;
-        for (final placeholderUnit in _codePlaceholder) {
+        for (final placeholderUnit in _codePlaceholder.codeUnits) {
           _tags.append(placeholderUnit);
         }
         return;

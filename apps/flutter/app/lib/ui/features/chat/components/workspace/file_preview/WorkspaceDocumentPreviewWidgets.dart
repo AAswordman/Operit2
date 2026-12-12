@@ -5,7 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:printing/printing.dart';
 
-import '../../../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import 'WorkspaceDocumentPreviewParsers.dart';
 import 'WorkspaceTextPreview.dart';
 
@@ -87,7 +87,7 @@ class _WorkspaceSpreadsheetPreviewState
   Widget build(BuildContext context) {
     final rows = workspaceSpreadsheetPreviewRows(widget.bytes, widget.fileName);
     final theme = Theme.of(context);
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     if (rows.isEmpty) {
       return Center(
         child: Text(

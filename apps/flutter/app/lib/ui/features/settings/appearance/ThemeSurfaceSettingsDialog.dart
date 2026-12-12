@@ -3,7 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart';
 
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../common/components/OperitDialog.dart';
 import '../components/SettingsControlStyles.dart';
 
@@ -60,7 +60,7 @@ class _ThemeSurfaceSettingsDialogState
   /// Renders each region with a responsive three-way material selector.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return PopScope(
       canPop: !_saving,
       child: OperitDialogScaffold(

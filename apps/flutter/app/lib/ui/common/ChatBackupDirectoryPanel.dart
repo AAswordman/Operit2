@@ -3,7 +3,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../core/backup/ChatBackupService.dart';
-import '../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 /// Shares directory selection and status across onboarding and repair.
 class ChatBackupDirectoryPanel extends StatefulWidget {
@@ -56,7 +56,7 @@ class _ChatBackupDirectoryPanelState extends State<ChatBackupDirectoryPanel> {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: _service,
     builder: (context, _) {
-      final l10n = AppLocalizations.of(context)!;
+      final l10n = context.l10n;
       final selected = _service.directory;
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,

@@ -3,7 +3,7 @@
 import 'package:flutter/material.dart';
 
 import '../../core/logging/ClientLogger.dart';
-import '../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 /// Shows the appearance error and offers only explicit retry and reset actions.
 class ThemeAppearanceErrorScreen extends StatefulWidget {
@@ -58,7 +58,7 @@ class _ThemeAppearanceErrorScreenState
   /// Keeps repair actions accessible even when the saved palette or font cannot render.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final errorStyle = TextStyle(color: colorScheme.error);
@@ -88,10 +88,7 @@ class _ThemeAppearanceErrorScreenState
                 SelectableText(widget.error.toString(), style: errorStyle),
                 if (_actionError != null) ...<Widget>[
                   const SizedBox(height: 12),
-                  SelectableText(
-                    _actionError.toString(),
-                    style: errorStyle,
-                  ),
+                  SelectableText(_actionError.toString(), style: errorStyle),
                 ],
                 const SizedBox(height: 20),
                 Wrap(

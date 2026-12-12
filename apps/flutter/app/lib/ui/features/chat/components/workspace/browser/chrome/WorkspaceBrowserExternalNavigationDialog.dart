@@ -2,7 +2,7 @@
 
 import 'package:flutter/material.dart';
 
-import '../../../../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 /// Keeps application targets readable and confirmation reachable on narrow screens.
 Future<bool> showWorkspaceBrowserExternalNavigationDialog(
@@ -12,7 +12,7 @@ Future<bool> showWorkspaceBrowserExternalNavigationDialog(
   final confirmed = await showDialog<bool>(
     context: context,
     builder: (context) {
-      final l10n = AppLocalizations.of(context)!;
+      final l10n = context.l10n;
       return AlertDialog(
         title: Text(l10n.openExternalApplication),
         content: SingleChildScrollView(child: SelectableText(url)),

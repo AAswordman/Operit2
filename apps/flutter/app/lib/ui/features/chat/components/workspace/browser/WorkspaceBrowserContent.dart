@@ -7,7 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../../../../core/host/AppToastController.dart';
-import '../../../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../../common/layout/ApplicationZoom.dart';
 import '../../../../../common/layout/OverlayGeometry.dart';
 import '../../../../../theme/OperitGlassSurface.dart';
@@ -232,7 +232,7 @@ class _WorkspaceBrowserContentState extends State<WorkspaceBrowserContent> {
 
   /// Keeps download progress and completion reachable without opening the menu.
   Widget _buildDownloadStatus() {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final items = _sessionStore.stores.downloads.items;
     final active = items.where(
       (item) =>
@@ -448,11 +448,7 @@ class _WorkspaceBrowserContentState extends State<WorkspaceBrowserContent> {
     } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            AppLocalizations.of(context)!.browserExternalNavigationFailed,
-          ),
-        ),
+        SnackBar(content: Text(context.l10n.browserExternalNavigationFailed)),
       );
     }
   }
@@ -716,9 +712,7 @@ class _WorkspaceBrowserContentState extends State<WorkspaceBrowserContent> {
         onSaveToWorkspace: (path) async {
           await _saveDownloadToWorkspace(path);
           if (mounted) {
-            AppToastController.instance.show(
-              AppLocalizations.of(context)!.savedTo(path),
-            );
+            AppToastController.instance.show(context.l10n.savedTo(path));
           }
         },
       ),

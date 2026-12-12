@@ -3,7 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart';
 
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../common/components/OperitDialog.dart';
 import '../../../common/OperitLogoMark.dart';
 import '../../../main/components/TopBarTitleText.dart';
@@ -73,8 +73,8 @@ class _ThemeLivePreviewDialogState extends State<ThemeLivePreviewDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
-    final isEnglish = Localizations.localeOf(context).languageCode == 'en';
+    final l10n = context.l10n;
+
     final effectiveMode = _overrideThemeMode ?? widget.snapshot.themeMode;
 
     return OperitDialogScaffold(
@@ -110,7 +110,7 @@ class _ThemeLivePreviewDialogState extends State<ThemeLivePreviewDialog> {
             effectiveMode: effectiveMode,
             phoneViewport: _phoneViewport,
             isActive: widget.isActive,
-            isEnglish: isEnglish,
+
             onModeSelected: (mode) => setState(() {
               _overrideThemeMode = mode == widget.snapshot.themeMode
                   ? null
@@ -143,7 +143,7 @@ class _ShowcaseControlStrip extends StatelessWidget {
     required this.effectiveMode,
     required this.phoneViewport,
     required this.isActive,
-    required this.isEnglish,
+
     required this.onModeSelected,
     required this.onViewportChanged,
   });
@@ -152,18 +152,18 @@ class _ShowcaseControlStrip extends StatelessWidget {
   final ThemeMode effectiveMode;
   final bool phoneViewport;
   final bool isActive;
-  final bool isEnglish;
+
   final ValueChanged<ThemeMode> onModeSelected;
   final ValueChanged<bool> onViewportChanged;
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
-    final desktopLabel = isEnglish ? 'Desktop' : '桌面';
-    final phoneLabel = isEnglish ? 'Phone' : '手机';
+    final desktopLabel = context.l10n.uiThemeLivePreviewDialogBuild;
+    final phoneLabel = context.l10n.uiThemeLivePreviewDialogBuild2;
 
     return Wrap(
       spacing: 10,

@@ -139,7 +139,7 @@ class _TtsProviderCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final colorScheme = Theme.of(context).colorScheme;
     final activeConfig = _activeConfig();
     final currentProvider = activeConfig != null;
@@ -199,7 +199,9 @@ class _TtsProviderCard extends StatelessWidget {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: Theme.of(context).textTheme.bodySmall!
-                                  .copyWith(color: colorScheme.onSurfaceVariant),
+                                  .copyWith(
+                                    color: colorScheme.onSurfaceVariant,
+                                  ),
                             ),
                           ),
                         if (isLocalOrSystem) ...<Widget>[
@@ -212,13 +214,15 @@ class _TtsProviderCard extends StatelessWidget {
                             label: _formatTtsSpeed(activeConfig.speed),
                           ),
                         ],
-                        if (group.configs.length > 1 || activeConfig == null) ...<Widget>[
+                        if (group.configs.length > 1 ||
+                            activeConfig == null) ...<Widget>[
                           if (subtitle.isNotEmpty ||
                               isLocalOrSystem ||
                               activeConfig != null)
                             const SizedBox(width: 6),
                           SettingsInfoBadge(
-                            label: '${group.configs.length} ${l10n.speechVoice}',
+                            label:
+                                '${group.configs.length} ${l10n.speechVoice}',
                           ),
                         ],
                       ],
@@ -259,9 +263,7 @@ class _TtsVoiceMeta extends StatelessWidget {
       runSpacing: 4,
       children: <Widget>[
         if (showFormat)
-          SettingsInfoBadge(
-            label: config.responseFormat.trim().toUpperCase(),
-          ),
+          SettingsInfoBadge(label: config.responseFormat.trim().toUpperCase()),
         SettingsInfoBadge(label: _formatTtsSpeed(config.speed)),
       ],
     );

@@ -1,7 +1,7 @@
 // ignore_for_file: file_names
 
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart';
 import 'MarketStatsSupport.dart';
 
@@ -10,18 +10,20 @@ export 'MarketStatsSupport.dart';
 enum MarketTimeRange { week, month, all }
 
 /// Returns the localized publication period.
-String marketTimeRangeLabel(MarketTimeRange range, AppLocalizations l10n) => switch (range) {
-  MarketTimeRange.week => l10n.marketRangeWeek,
-  MarketTimeRange.month => l10n.marketRangeMonth,
-  MarketTimeRange.all => l10n.marketRangeAll,
-};
+String marketTimeRangeLabel(MarketTimeRange range, AppLocalizations l10n) =>
+    switch (range) {
+      MarketTimeRange.week => l10n.marketRangeWeek,
+      MarketTimeRange.month => l10n.marketRangeMonth,
+      MarketTimeRange.all => l10n.marketRangeAll,
+    };
 
 /// Returns the localized ranking label.
-String marketSortLabel(MarketSortOption sort, AppLocalizations l10n) => switch (sort) {
-  MarketSortOption.updated => l10n.marketSortUpdated,
-  MarketSortOption.downloads => l10n.marketSortDownloads,
-  MarketSortOption.likes => l10n.marketSortLikes,
-};
+String marketSortLabel(MarketSortOption sort, AppLocalizations l10n) =>
+    switch (sort) {
+      MarketSortOption.updated => l10n.marketSortUpdated,
+      MarketSortOption.downloads => l10n.marketSortDownloads,
+      MarketSortOption.likes => l10n.marketSortLikes,
+    };
 
 String marketSortId(MarketSortOption sort) => switch (sort) {
   MarketSortOption.updated => 'updated',

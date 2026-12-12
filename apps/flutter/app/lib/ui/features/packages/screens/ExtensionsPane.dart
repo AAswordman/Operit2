@@ -1,6 +1,6 @@
+import 'package:operit2/l10n/AppLocalization.dart';
 // ignore_for_file: file_names
 
-import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
@@ -114,34 +114,34 @@ class _ExtensionsPaneState extends State<ExtensionsPane> {
           id: 'space',
           title: storeScopeLabel('space'),
           icon: storeScopeIcon('space'),
-          subtitle: ruUiText('同步到设备空间的所有设备，那里的对话都能用'),
+          subtitle: context.l10n.uiExtensionsPaneSubtitle,
           entries: where((entry) => entry.scope == 'space'),
         ),
         _Group(
           id: 'device',
           title: storeScopeLabel('device'),
           icon: storeScopeIcon('device'),
-          subtitle: ruUiText('只在这台设备上，只有在这里运行的对话能用'),
+          subtitle: context.l10n.uiExtensionsPaneSubtitle2,
           entries: where((entry) => entry.scope == 'device'),
         ),
         _Group(
           id: 'localOnly',
           title: storeScopeLabel('localOnly'),
           icon: storeScopeIcon('localOnly'),
-          subtitle: ruUiText('本地命令型 MCP，只能在这台设备上运行'),
+          subtitle: context.l10n.uiExtensionsPaneSubtitle3,
           entries: where((entry) => entry.scope == 'localOnly'),
         ),
       ],
       ExtensionGrouping.status => <_Group>[
         _Group(
           id: 'problem',
-          title: ruUiText('需要处理'),
+          title: context.l10n.uiExtensionsPaneTitle,
           icon: Icons.error_outline_rounded,
           entries: where(ExtensionCatalogController.hasProblem),
         ),
         _Group(
           id: 'enabled',
-          title: ruUiText('已启用'),
+          title: context.l10n.uiExtensionEntryTilesLabel9,
           icon: Icons.toggle_on_outlined,
           entries: where(
             (entry) =>
@@ -151,7 +151,7 @@ class _ExtensionsPaneState extends State<ExtensionsPane> {
         ),
         _Group(
           id: 'disabled',
-          title: ruUiText('已停用'),
+          title: context.l10n.uiExtensionEntryTilesLabel8,
           icon: Icons.toggle_off_outlined,
           entries: where(
             (entry) =>
@@ -173,10 +173,17 @@ class _ExtensionsPaneState extends State<ExtensionsPane> {
         .where((entry) => entry.runtimeState.startsWith('error:'))
         .length;
     return <String>[
-      (isRussianUi ? 'Работает: $running' : '$running 个运行中'),
+      AppLocalizationContext.current.uiExtensionsPaneMcpSummary(
+        (running).toString(),
+      ),
       if (servers.length - running - failed > 0)
-        (isRussianUi ? 'Не запущено: ${servers.length - running - failed}' : '${servers.length - running - failed} 个未运行'),
-      if (failed > 0) (isRussianUi ? 'Ошибок запуска: $failed' : '$failed 个启动失败'),
+        AppLocalizationContext.current.uiExtensionsPaneMcpSummary2(
+          (servers.length - running - failed).toString(),
+        ),
+      if (failed > 0)
+        AppLocalizationContext.current.uiExtensionsPaneMcpSummary3(
+          (failed).toString(),
+        ),
     ].join(' · ');
   }
 
@@ -194,11 +201,11 @@ class _ExtensionsPaneState extends State<ExtensionsPane> {
               child: StoreNoticeCard(
                 icon: Icons.error_outline_rounded,
                 tone: StoreNoticeTone.error,
-                title: ruUiText('扩展目录加载失败'),
+                title: context.l10n.uiExtensionsPaneTitle2,
                 message: error,
                 action: TextButton(
                   onPressed: _controller.refresh,
-                  child:  Text(ruUiText('重试')),
+                  child: Text(context.l10n.retry),
                 ),
               ),
             ),
@@ -286,21 +293,21 @@ class _ExtensionsPaneState extends State<ExtensionsPane> {
                     child: SettingsSegmentedSelector<ExtensionGrouping>(
                       value: _grouping,
                       onChanged: _setGrouping,
-                      segments:  <ButtonSegment<ExtensionGrouping>>[
+                      segments: <ButtonSegment<ExtensionGrouping>>[
                         ButtonSegment<ExtensionGrouping>(
                           value: ExtensionGrouping.kind,
                           icon: Icon(Icons.category_outlined, size: 16),
-                          label: Text(ruUiText('按类型')),
+                          label: Text(context.l10n.uiExtensionsPaneLabel),
                         ),
                         ButtonSegment<ExtensionGrouping>(
                           value: ExtensionGrouping.location,
                           icon: Icon(Icons.hub_outlined, size: 16),
-                          label: Text(ruUiText('按位置')),
+                          label: Text(context.l10n.uiExtensionsPaneLabel2),
                         ),
                         ButtonSegment<ExtensionGrouping>(
                           value: ExtensionGrouping.status,
                           icon: Icon(Icons.toggle_on_outlined, size: 16),
-                          label: Text(ruUiText('按状态')),
+                          label: Text(context.l10n.uiExtensionsPaneLabel3),
                         ),
                       ],
                     ),
@@ -446,19 +453,22 @@ class _ExtensionsPaneState extends State<ExtensionsPane> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   Text(
-                    ruUiText('加载诊断'),
+                    context.l10n.uiExtensionsPaneChildren,
                     style: SettingsControlStyles.sectionTitleTextStyle(context),
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    ruUiText('查看加载错误和重复安装警告。'),
+                    context.l10n.uiExtensionsPaneChildren2,
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
                   ),
                   const SizedBox(height: 14),
                   if (diagnostics.isEmpty)
-                    Text(ruUiText('已经全部处理完了。'), style: theme.textTheme.bodyMedium)
+                    Text(
+                      context.l10n.uiExtensionsPaneChildren3,
+                      style: theme.textTheme.bodyMedium,
+                    )
                   else
                     Flexible(
                       child: SingleChildScrollView(
@@ -497,10 +507,10 @@ class _ExtensionsPaneState extends State<ExtensionsPane> {
     if (!diagnostic.canDelete) {
       return Tooltip(
         message: diagnostic.code == 'duplicate_scope'
-            ? ruUiText('已使用设备空间版本，本机副本和数据保留')
+            ? context.l10n.uiExtensionsPaneMessage
             : diagnostic.packageKind == 'skill'
-            ? ruUiText('技能扫描错误会在目录刷新时重新计算')
-            : ruUiText('此加载错误没有可删除的安装来源'),
+            ? context.l10n.uiExtensionsPaneMessage2
+            : context.l10n.uiExtensionsPaneMessage3,
         child: const Icon(Icons.info_outline_rounded),
       );
     }
@@ -512,8 +522,9 @@ class _ExtensionsPaneState extends State<ExtensionsPane> {
     }
     return IconButton(
       tooltip: switch (diagnostic.code) {
-        'import_failed' || 'market_import_failed' => ruUiText('删除失败记录'),
-        _ => ruUiText('删除失败来源'),
+        'import_failed' ||
+        'market_import_failed' => context.l10n.uiExtensionsPaneTooltip,
+        _ => context.l10n.uiExtensionsPaneTooltip2,
       },
       onPressed: () => _run(() => _controller.deleteDiagnostic(diagnostic)),
       icon: const Icon(Icons.delete_outline_rounded),
@@ -560,7 +571,7 @@ class _SummaryBar extends StatelessWidget {
                   color: colorScheme.onSurface,
                 ),
               ),
-               TextSpan(text: ruUiText(' 个扩展 · ')),
+              TextSpan(text: context.l10n.uiExtensionsPaneText),
               TextSpan(
                 text: '$enabled',
                 style: TextStyle(
@@ -568,7 +579,7 @@ class _SummaryBar extends StatelessWidget {
                   fontWeight: OperitFontWeight.bold,
                 ),
               ),
-               TextSpan(text: ruUiText(' 个已启用')),
+              TextSpan(text: context.l10n.uiExtensionsPaneText2),
             ],
           ),
           style: theme.textTheme.bodyMedium?.copyWith(
@@ -582,14 +593,16 @@ class _SummaryBar extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.only(right: 8),
                 child: Text(
-                  updates > 0 ? (isRussianUi ? 'Найдено обновлений: $updates' : '发现 $updates 个更新') : ruUiText('未发现可用更新'),
+                  updates > 0
+                      ? context.l10n.uiExtensionsPaneChild((updates).toString())
+                      : context.l10n.uiExtensionsPaneChild2,
                   style: theme.textTheme.labelSmall?.copyWith(
                     color: colorScheme.onSurfaceVariant,
                   ),
                 ),
               ),
             StoreGetButton(
-              label: ruUiText('检查更新'),
+              label: context.l10n.extensionsCheckUpdates,
               icon: Icons.refresh_rounded,
               busy: checking,
               onPressed: onCheck,
@@ -633,14 +646,14 @@ class _AttentionBlock extends StatelessWidget {
       children: <Widget>[
         StoreSectionHeader(
           icon: Icons.notifications_active_outlined,
-          title: ruUiText('需要处理'),
+          title: context.l10n.uiExtensionsPaneTitle,
           count: count,
           trailing: updates.length > 1
               ? TextButton.icon(
                   onPressed: updating ? null : onUpdateAll,
                   style: SettingsControlStyles.sectionTextButton(),
                   icon: const Icon(Icons.system_update_alt_rounded, size: 18),
-                  label:  Text(ruUiText('全部更新')),
+                  label: Text(context.l10n.uiExtensionsPaneLabel4),
                 )
               : null,
         ),
@@ -660,7 +673,7 @@ class _AttentionBlock extends StatelessWidget {
                 controller: controller,
                 entry: entry,
                 trailing: StoreGetButton(
-                  label: ruUiText('更新'),
+                  label: context.l10n.settingsModelCatalogRetry,
                   prominent: true,
                   busy: controller.isBusy(
                     ExtensionCatalogController.entryKey(entry),
@@ -674,8 +687,10 @@ class _AttentionBlock extends StatelessWidget {
                   icon: Icons.report_gmailerrorred_rounded,
                   color: theme.colorScheme.tertiary,
                 ),
-                title: (isRussianUi ? 'Сообщений диагностики: ${diagnostics.length}' : '${diagnostics.length} 条加载诊断'),
-                subtitle: ruUiText('查看加载错误和重复安装警告'),
+                title: context.l10n.uiExtensionsPaneTitle3(
+                  (diagnostics.length).toString(),
+                ),
+                subtitle: context.l10n.uiExtensionsPaneSubtitle4,
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: onShowDiagnostics,
               ),
@@ -706,14 +721,18 @@ class _EmptyLibrary extends StatelessWidget {
           ),
           const SizedBox(height: 12),
           Text(
-            query.isEmpty ? ruUiText('还没有安装扩展') : (isRussianUi ? 'По запросу «$query» ничего не найдено' : '没有找到「$query」'),
+            query.isEmpty
+                ? context.l10n.uiExtensionsPaneChildren4
+                : context.l10n.uiExtensionsPaneChildren5((query).toString()),
             style: theme.textTheme.titleMedium?.copyWith(
               fontWeight: OperitFontWeight.bold,
             ),
           ),
           const SizedBox(height: 4),
           Text(
-            query.isEmpty ? ruUiText('从市场获取，或导入自己的插件、技能和 MCP。') : ruUiText('换个关键词试试。'),
+            query.isEmpty
+                ? context.l10n.uiExtensionsPaneChildren6
+                : context.l10n.uiExtensionsPaneChildren7,
             style: theme.textTheme.bodySmall?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,
             ),
@@ -724,7 +743,7 @@ class _EmptyLibrary extends StatelessWidget {
               onPressed: onAdd,
               style: SettingsControlStyles.sectionFilledButton(),
               icon: const Icon(Icons.add_rounded, size: 18),
-              label:  Text(ruUiText('添加扩展')),
+              label: Text(context.l10n.extensionsAdd),
             ),
           ],
         ],

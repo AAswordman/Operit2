@@ -1,7 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
-import 'package:operit2/l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../viewmodel/ChatViewModel.dart';
@@ -23,7 +23,7 @@ class HiddenUserMessagePlaceholder extends StatelessWidget {
   /// Builds the same compact marker for both transcript styles.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final dividerColor = Theme.of(
       context,
     ).colorScheme.primary.withValues(alpha: 0.28);
@@ -65,7 +65,7 @@ class HiddenUserMessagePlaceholder extends StatelessWidget {
 
   /// Opens the complete stored source without interpreting embedded markup.
   Future<void> _showSource(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(

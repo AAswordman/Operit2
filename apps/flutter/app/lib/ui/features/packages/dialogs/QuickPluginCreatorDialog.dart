@@ -1,6 +1,6 @@
+import 'package:operit2/l10n/AppLocalization.dart';
 // ignore_for_file: file_names
 
-import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
@@ -52,7 +52,7 @@ class _QuickPluginCreatorDialogState extends State<QuickPluginCreatorDialog> {
     final requirement = _requirementController.text.trim();
     if (requirement.isEmpty) {
       setState(() {
-        _requirementError = ruUiText('请先输入插件需求');
+        _requirementError = context.l10n.uiQuickPluginCreatorDialogConfirm;
       });
       return;
     }
@@ -80,7 +80,7 @@ class _QuickPluginCreatorDialogState extends State<QuickPluginCreatorDialog> {
     final colorScheme = Theme.of(context).colorScheme;
     final setupResult = _setupResult;
     return AlertDialog(
-      title:  Text(ruUiText('快速创作你的插件')),
+      title: Text(context.l10n.uiQuickPluginCreatorDialogTitle),
       content: SizedBox(
         width: 520,
         child: SingleChildScrollView(
@@ -88,10 +88,12 @@ class _QuickPluginCreatorDialogState extends State<QuickPluginCreatorDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-               _DialogSectionTitle(ruUiText('插件需求')),
+              _DialogSectionTitle(
+                context.l10n.uiQuickPluginCreatorDialogChildren,
+              ),
               const SizedBox(height: 8),
               Text(
-                ruUiText('确认后会准备并开放 Operit 插件开发套件 Skill、启用 operit_editor 平台编辑工具包，然后跳转聊天并填入需求草稿。发送草稿后才开始开发；本操作不会自动生成、安装或发布插件。'),
+                context.l10n.uiQuickPluginCreatorDialogChildren2,
                 style: TextStyle(color: colorScheme.onSurfaceVariant),
               ),
               const SizedBox(height: 10),
@@ -101,7 +103,7 @@ class _QuickPluginCreatorDialogState extends State<QuickPluginCreatorDialog> {
                 maxLines: 8,
                 decoration: InputDecoration(
                   border: const OutlineInputBorder(),
-                  hintText: ruUiText('例如：做一个可以批量整理下载目录图片并生成索引的工具'),
+                  hintText: context.l10n.uiQuickPluginCreatorDialogHintText,
                   errorText: _requirementError,
                 ),
                 onChanged: (_) {
@@ -126,13 +128,13 @@ class _QuickPluginCreatorDialogState extends State<QuickPluginCreatorDialog> {
       actions: <Widget>[
         TextButton(
           onPressed: _confirmRunning ? null : () => Navigator.of(context).pop(),
-          child:  Text(ruUiText('取消')),
+          child: Text(context.l10n.cancel),
         ),
         FilledButton(
           onPressed: _confirmRunning ? null : _confirm,
           child: _confirmRunning
               ? const M3LoadingIndicator(size: 16)
-              :  Text(ruUiText('准备并前往聊天')),
+              : Text(context.l10n.uiQuickPluginCreatorDialogChild),
         ),
       ],
     );

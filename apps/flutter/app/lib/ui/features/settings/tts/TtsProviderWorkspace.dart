@@ -121,7 +121,7 @@ class _TtsProviderWorkspaceState extends State<_TtsProviderWorkspace> {
   String get _providerGroupKey => _ttsProviderGroupKey(_configs.first);
 
   String? get _deleteProviderBlockedReason {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     for (final config in _configs) {
       if (config.id.trim() == _currentConfigId.trim()) {
         return l10n.settingsTtsCurrentConfigCannotDelete;
@@ -142,10 +142,13 @@ class _TtsProviderWorkspaceState extends State<_TtsProviderWorkspace> {
     final manager = widget.clients.preferencesTtsConfigManager;
     final allConfigs = await manager.getAllTtsConfigs();
     final currentId = await manager.getCurrentTtsConfigId();
-    final updated = allConfigs
-        .where((config) => _ttsProviderGroupKey(config) == _providerGroupKey)
-        .toList()
-      ..sort(_compareTtsConfig);
+    final updated =
+        allConfigs
+            .where(
+              (config) => _ttsProviderGroupKey(config) == _providerGroupKey,
+            )
+            .toList()
+          ..sort(_compareTtsConfig);
     if (!mounted) return;
     if (updated.isEmpty) {
       widget.onChanged();
@@ -177,7 +180,7 @@ class _TtsProviderWorkspaceState extends State<_TtsProviderWorkspace> {
   Future<void> _previewVoice(
     core_proxy.CoreOperitModelTtsConfigTtsConfig config,
   ) async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final configId = config.id.trim();
     if (configId.isEmpty) {
       _setStatus(l10n.speechTtsMissingId, isError: true);
@@ -330,7 +333,7 @@ class _TtsProviderWorkspaceState extends State<_TtsProviderWorkspace> {
   Future<void> _deleteVoiceConfig(
     core_proxy.CoreOperitModelTtsConfigTtsConfig config,
   ) async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final blocked = _ttsConfigDeleteBlockedReason(
       config,
       _currentConfigId,
@@ -362,7 +365,7 @@ class _TtsProviderWorkspaceState extends State<_TtsProviderWorkspace> {
   }
 
   Future<void> _saveProviderSettings() async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     if (!(_providerFormKey.currentState?.validate() ?? false)) {
       return;
     }
@@ -434,7 +437,7 @@ class _TtsProviderWorkspaceState extends State<_TtsProviderWorkspace> {
   }
 
   Future<void> _deleteEntireProvider() async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final blocked = _deleteProviderBlockedReason;
     if (blocked != null) {
       _setStatus(blocked, isError: true);
@@ -466,7 +469,7 @@ class _TtsProviderWorkspaceState extends State<_TtsProviderWorkspace> {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final deleteBlockedReason = _deleteProviderBlockedReason;
 
     return _SpeechWorkspaceShell(
@@ -569,9 +572,7 @@ class _TtsProviderWorkspaceState extends State<_TtsProviderWorkspace> {
       decoration: BoxDecoration(
         color: colorScheme.errorContainer.withValues(alpha: 0.25),
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(
-          color: colorScheme.error.withValues(alpha: 0.35),
-        ),
+        border: Border.all(color: colorScheme.error.withValues(alpha: 0.35)),
       ),
       child: Row(
         children: <Widget>[
@@ -734,7 +735,9 @@ class _TtsProviderWorkspaceState extends State<_TtsProviderWorkspace> {
                 itemBuilder: (context, index) {
                   final voice = _availableVoices[index];
                   return Material(
-                    color: colorScheme.surfaceContainerLow.withValues(alpha: 0.5),
+                    color: colorScheme.surfaceContainerLow.withValues(
+                      alpha: 0.5,
+                    ),
                     borderRadius: BorderRadius.circular(10),
                     child: InkWell(
                       borderRadius: BorderRadius.circular(10),
@@ -755,16 +758,16 @@ class _TtsProviderWorkspaceState extends State<_TtsProviderWorkspace> {
                                     style: Theme.of(context)
                                         .textTheme
                                         .bodyMedium
-                                        ?.copyWith(fontWeight: OperitFontWeight.medium),
+                                        ?.copyWith(
+                                          fontWeight: OperitFontWeight.medium,
+                                        ),
                                   ),
                                   const SizedBox(height: 2),
                                   Text(
                                     _availableTtsVoiceSubtitle(voice),
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .bodySmall
+                                    style: Theme.of(context).textTheme.bodySmall
                                         ?.copyWith(
                                           color: colorScheme.onSurfaceVariant,
                                         ),
@@ -945,7 +948,7 @@ class _TtsProviderWorkspaceState extends State<_TtsProviderWorkspace> {
     bool requiredField = false,
     int minLines = 1,
   }) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: TextFormField(
@@ -1064,7 +1067,7 @@ class _TtsWorkspaceVoiceCardState extends State<_TtsWorkspaceVoiceCard> {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final colorScheme = Theme.of(context).colorScheme;
     final config = widget.config;
     final isSystem = _isSystemProviderType(config.providerType);
@@ -1195,7 +1198,8 @@ class _TtsWorkspaceVoiceCardState extends State<_TtsWorkspaceVoiceCard> {
                       controller: _voiceController,
                       decoration: InputDecoration(
                         labelText: switch (config.providerType) {
-                          _TtsProviderTypes.system => l10n.speechSystemVoiceName,
+                          _TtsProviderTypes.system =>
+                            l10n.speechSystemVoiceName,
                           _ => l10n.speechVoice,
                         },
                       ),
@@ -1383,7 +1387,7 @@ class _TtsCreateWorkspaceState extends State<_TtsCreateWorkspace> {
   }
 
   void _submit() {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     if (!(_formKey.currentState?.validate() ?? false)) {
       return;
     }
@@ -1431,14 +1435,14 @@ class _TtsCreateWorkspaceState extends State<_TtsCreateWorkspace> {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     if (_selectingProvider) {
       return _SpeechWorkspaceShell(
         header: Text(
           l10n.speechNewTtsProvider,
-          style: Theme.of(context).textTheme.titleMedium?.copyWith(
-            fontWeight: OperitFontWeight.bold,
-          ),
+          style: Theme.of(
+            context,
+          ).textTheme.titleMedium?.copyWith(fontWeight: OperitFontWeight.bold),
         ),
         body: Padding(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
@@ -1505,11 +1509,17 @@ class _TtsCreateWorkspaceState extends State<_TtsCreateWorkspace> {
                   padding: const EdgeInsets.only(bottom: 10),
                   child: Text(
                     _errorMessage!,
-                    style: TextStyle(color: Theme.of(context).colorScheme.error),
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
                   ),
                 ),
               ],
-              _field(_nameController, l10n.speechProviderName, requiredField: true),
+              _field(
+                _nameController,
+                l10n.speechProviderName,
+                requiredField: true,
+              ),
               if (isLocalModelTts) ...<Widget>[
                 _field(
                   _modelController,
@@ -1615,7 +1625,7 @@ class _TtsCreateWorkspaceState extends State<_TtsCreateWorkspace> {
     int minLines = 1,
     ValueChanged<String>? onChanged,
   }) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: TextFormField(

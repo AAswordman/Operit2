@@ -4,7 +4,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
-import '../../../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 import 'TopBarCapsuleModels.dart';
 
@@ -51,7 +51,7 @@ class TopBarDynamicCapsule extends StatelessWidget {
 
     return Tooltip(
       message: syncing
-          ? '${presentation.tooltip} · ${AppLocalizations.of(context)!.runtimeActivitySyncing}'
+          ? '${presentation.tooltip} · ${context.l10n.runtimeActivitySyncing}'
           : presentation.tooltip,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 240),

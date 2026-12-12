@@ -1,22 +1,29 @@
+import 'package:operit2/l10n/AppLocalization.dart';
 // ignore_for_file: file_names
 
-import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'package:pub_semver/pub_semver.dart';
 
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import 'ExtensionCatalogController.dart';
 
 enum ToolPkgDependencyState {
-  satisfied('已满足'),
-  missing('未安装'),
-  incompatible('版本不满足'),
-  disabled('未启用'),
-  blocked('依赖未满足'),
-  cycle('循环依赖');
+  satisfied,
+  missing,
+  incompatible,
+  disabled,
+  blocked,
+  cycle;
 
-  const ToolPkgDependencyState(this._label);
-  final String _label;
-  String get label => ruUiText(_label);
+  /// Resolves dependency status without treating translated copy as state.
+  String get label => switch (this) {
+    satisfied => AppLocalizationContext.current.uiToolPkgDependencyGraphLabel,
+    missing => AppLocalizationContext.current.extensionDependencyMissing,
+    incompatible =>
+      AppLocalizationContext.current.uiToolPkgDependencyGraphLabel2,
+    disabled => AppLocalizationContext.current.extensionDependencyDisabled,
+    blocked => AppLocalizationContext.current.uiToolPkgDependencyGraphLabel3,
+    cycle => AppLocalizationContext.current.uiToolPkgDependencyGraphLabel4,
+  };
 }
 
 class ToolPkgDependencySource {

@@ -6,7 +6,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../common/ModelDisplayName.dart';
 import 'UsageBentoComponents.dart';
 import 'UsageFormatters.dart';
@@ -541,7 +541,7 @@ class _UsageTimelineState extends State<UsageTimeline> {
   );
 
   Widget _buildInsights(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final colors = Theme.of(context).colorScheme;
     final inWindow = _insightRecords ??= widget.records.where((record) {
       final at = record.occurredAt.millisecondsSinceEpoch;
@@ -866,7 +866,7 @@ class _UsageTimelineState extends State<UsageTimeline> {
   }) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        final l10n = AppLocalizations.of(context)!;
+        final l10n = context.l10n;
         final colors = Theme.of(context).colorScheme;
         final text = Theme.of(context).textTheme;
         final width = constraints.maxWidth;
@@ -1035,7 +1035,7 @@ class _UsageTimelineState extends State<UsageTimeline> {
   );
 
   Widget _buildContent(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final colors = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
     final data = _data;

@@ -54,7 +54,7 @@ class _LocalModelFileImportDialogState
 
   /// Opens the platform's bounded input picker and retains a valid selection.
   Future<void> _pickFiles() async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     var selected = <SelectedFileInput>[];
     setState(() {
       _picking = true;
@@ -121,7 +121,7 @@ class _LocalModelFileImportDialogState
 
   /// Publishes the selection as an installed model through the Core import service.
   Future<void> _importFiles() async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final files = _files;
     final totalBytes = _totalBytes;
     FocusScope.of(context).unfocus();
@@ -178,7 +178,7 @@ class _LocalModelFileImportDialogState
   /// Lays out format, file selection, and transfer status in a scrollable dialog.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final locked = _picking || _importing;
@@ -287,7 +287,7 @@ class _LocalModelFileImportDialogState
 
   /// Shows the picker action and summarizes the files once selected.
   Widget _buildFileTile(BuildContext context, {required bool locked}) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final hasFiles = _files.isNotEmpty;
@@ -373,7 +373,7 @@ class _LocalModelFileImportDialogState
 
   /// Distinguishes byte transfer from the final commit to the registry.
   Widget _buildProgress(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final style = Theme.of(context).textTheme.bodySmall;
     final progress = (_copiedBytes / _totalBytes).clamp(0.0, 1.0);
     final phase = progress < 1

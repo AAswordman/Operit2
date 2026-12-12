@@ -6,7 +6,7 @@ import '../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../core/snapshot/SnapshotImportUploader.dart';
 import '../../core/logging/ClientLogger.dart';
-import '../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 const snapshotImportSections = [
   'model_config',
@@ -96,7 +96,7 @@ class Operit1SnapshotImportFlowState extends State<Operit1SnapshotImportFlow> {
 
   /// Uploads the selected snapshot and displays a tolerant preview before writes begin.
   Future<void> _pick() async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     setState(() {
       _reading = true;
       _error = null;
@@ -158,7 +158,7 @@ class Operit1SnapshotImportFlowState extends State<Operit1SnapshotImportFlow> {
   Future<void> importSnapshot() async {
     final session = _session;
     if (session == null || _sections.isEmpty || _reading || _importing) return;
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     setState(() {
       _importing = true;
       _error = null;
@@ -303,7 +303,7 @@ class OnboardingSnapshotImportPage extends StatelessWidget {
   @override
   /// Builds the current-format snapshot preview and import error details.
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final preview = snapshot;

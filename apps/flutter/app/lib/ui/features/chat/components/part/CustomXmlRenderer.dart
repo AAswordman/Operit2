@@ -12,7 +12,7 @@ import '../../../../../core/logging/ClientLogger.dart';
 import '../../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
-import '../../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../common/interactions/ChainedScrollController.dart';
 import '../../../../common/interactions/MessagePressShield.dart';
 import '../../../../common/markdown/MarkdownNodeGrouper.dart';
@@ -888,9 +888,14 @@ class _ThinkPanelState extends State<_ThinkPanel> {
     if (contentText.isEmpty && !widget.isStreaming) {
       return const SizedBox.shrink();
     }
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final thinkingTitle = l10n.thinkingProcess;
-    final previewText = _expanded ? '' : _previewBuffer.update(contentText);
+    final previewText = _expanded
+        ? ''
+        : _previewBuffer.update(
+            contentText,
+            codePlaceholder: context.l10n.uiCustomXmlRendererCodePlaceholder,
+          );
     final hasStreamingMarkdown =
         widget.isStreaming && widget.markdownEventStream != null;
     final shouldRenderBody =
@@ -1398,7 +1403,7 @@ class _SearchPanelState extends State<_SearchPanel> {
       );
     }
     final theme = Theme.of(context);
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final bodyText = state.bodyText.trim();
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 0),
@@ -1591,7 +1596,7 @@ class _SearchSourceDetailDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final icon = source.url.isEmpty ? Icons.search : Icons.language;
     return AlertDialog(
       icon: source.faviconUrl.isNotEmpty
@@ -1927,7 +1932,7 @@ class _StatusChip extends StatelessWidget {
     };
 
     if (statusType == 'warning') {
-      final l10n = AppLocalizations.of(context)!;
+      final l10n = context.l10n;
       return _WarningStatusRow(
         summaryText: l10n.statusWarningAiErrorSummary,
         detailText: statusContent,

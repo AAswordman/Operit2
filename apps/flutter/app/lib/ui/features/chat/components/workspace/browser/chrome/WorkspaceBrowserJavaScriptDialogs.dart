@@ -3,7 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:webview_all/webview_all.dart';
 
-import '../../../../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 Future<void> showWorkspaceBrowserAlertDialog(
   BuildContext context,
@@ -14,7 +14,7 @@ Future<void> showWorkspaceBrowserAlertDialog(
     context: context,
     dismissed: dismissed,
     builder: (context) {
-      final l10n = AppLocalizations.of(context)!;
+      final l10n = context.l10n;
       return AlertDialog(
         title: Text(_hostLabel(l10n, request.url)),
         content: Text(request.message),
@@ -38,7 +38,7 @@ Future<bool> showWorkspaceBrowserConfirmDialog(
     context: context,
     dismissed: dismissed,
     builder: (context) {
-      final l10n = AppLocalizations.of(context)!;
+      final l10n = context.l10n;
       return AlertDialog(
         title: Text(_hostLabel(l10n, request.url)),
         content: Text(request.message),
@@ -68,7 +68,7 @@ Future<String?> showWorkspaceBrowserPromptDialog(
     context: context,
     dismissed: dismissed,
     builder: (context) {
-      final l10n = AppLocalizations.of(context)!;
+      final l10n = context.l10n;
       return AlertDialog(
         title: Text(_hostLabel(l10n, request.url)),
         content: Column(

@@ -5,7 +5,7 @@ import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 import '../../core/logging/ClientLogger.dart';
 import '../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../core/proxy/generated/CoreProxyModels.g.dart' as generated;
-import '../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import 'SpaceJoinWidgets.dart';
 
 /// Application-wide monitoring, below the Navigator. Independent incoming/outgoing
@@ -121,7 +121,7 @@ class _AppPeerDialogHostState extends State<AppPeerDialogHost> {
                 !_shownPairings.contains(prompt.pairingId)) {
               return;
             }
-            final l10n = AppLocalizations.of(context)!;
+            final l10n = context.l10n;
             try {
               await showDialog<void>(
                 context: context,

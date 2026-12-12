@@ -1,6 +1,6 @@
 // ignore_for_file: file_names
 
-import '../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 final _apiHttpStatus = RegExp(
   r'^\s*(?:[A-Za-z_][\w.]*:\s*)*'

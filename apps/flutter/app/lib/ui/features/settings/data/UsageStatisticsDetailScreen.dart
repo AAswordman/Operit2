@@ -1,6 +1,5 @@
 // ignore_for_file: file_names
 
-import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -11,7 +10,7 @@ import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../common/ModelDisplayName.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
 import '../../../main/MainLayoutController.dart';
@@ -119,7 +118,7 @@ class _UsageStatisticsDetailScreenState
 
   /// Builds the overflow menu in the shell's top-right action slot.
   List<Widget> _buildTopBarActions(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return <Widget>[
       PopupMenuButton<_UsageReportAction>(
         key: const ValueKey('usage-report-actions-menu'),
@@ -213,7 +212,7 @@ class _UsageStatisticsDetailScreenState
   }
 
   Future<void> _resetStatistics() async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     var selectedScope = core_proxy.UsageResetScope.localOnly;
 
     final scope = await showDialog<core_proxy.UsageResetScope>(
@@ -315,7 +314,7 @@ class _UsageStatisticsDetailScreenState
     UsagePricingIndex pricing, {
     required bool asCsv,
   }) async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     late final String content;
     if (asCsv) {
       final buffer = StringBuffer()
@@ -459,7 +458,7 @@ class _UsageStatisticsDetailScreenState
   /// Displays the report below the shared settings top bar.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
 
     return FutureBuilder<_UsageStatisticsSnapshot>(
       future: _future,
@@ -1258,7 +1257,7 @@ class _UsageStatisticsHeaderBar extends StatelessWidget {
   /// Arranges report tabs and wrapping filters for the available width.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final colorScheme = Theme.of(context).colorScheme;
 
     return BentoSurfaceCard(
@@ -1447,7 +1446,7 @@ class _DateRangePickerDialogState extends State<_DateRangePickerDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return AlertDialog(
       title: Text(l10n.settingsDataDetailedStatsCustomRangePickerTitle),
       content: SingleChildScrollView(
@@ -1695,7 +1694,7 @@ class _ModelCompositionBentoCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final colors = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
     final grandTokens = math.max(1, viewData.totalTokens);
@@ -2015,8 +2014,7 @@ class _UsageHeatmapCardState extends State<_UsageHeatmapCard> {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final l10n = AppLocalizations.of(context)!;
-    final locale = Localizations.localeOf(context);
+    final l10n = context.l10n;
     final accent = _accentFor(colorScheme);
 
     final days = _buildHeatmapDays(
@@ -2134,7 +2132,7 @@ class _UsageHeatmapCardState extends State<_UsageHeatmapCard> {
                 hoveredDay: _hoveredDay,
                 axisStyle: axisStyle,
                 textDirection: Directionality.of(context),
-                locale: locale,
+                l10n: l10n,
               ),
             ),
           ),
@@ -2335,7 +2333,7 @@ class _UsageHeatmapPainter extends CustomPainter {
     required this.hoveredDay,
     required this.axisStyle,
     required this.textDirection,
-    required this.locale,
+    required this.l10n,
   });
 
   final List<_HeatmapDay> days;
@@ -2352,7 +2350,7 @@ class _UsageHeatmapPainter extends CustomPainter {
   final _HeatmapDay? hoveredDay;
   final TextStyle axisStyle;
   final TextDirection textDirection;
-  final Locale locale;
+  final AppLocalizations l10n;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -2382,7 +2380,7 @@ class _UsageHeatmapPainter extends CustomPainter {
       if (labelDate == null) continue;
       final x = col * step;
       if (x - lastLabelRight < 28) continue;
-      final label = _monthShortLabel(locale, labelDate.month);
+      final label = l10n.usageMonthShort(labelDate.month.toString());
       final painter = TextPainter(
         text: TextSpan(text: label, style: axisStyle),
         textDirection: textDirection,
@@ -2448,44 +2446,8 @@ class _UsageHeatmapPainter extends CustomPainter {
         oldDelegate.maxValue != maxValue ||
         oldDelegate.selectedDay != selectedDay ||
         oldDelegate.hoveredDay != hoveredDay ||
-        oldDelegate.locale != locale;
+        oldDelegate.l10n.localeName != l10n.localeName;
   }
-}
-
-String _monthShortLabel(Locale locale, int month) {
-  if (locale.languageCode == 'zh') return (isRussianUi ? '$month' : '$month月');
-  if (locale.languageCode == 'fr') {
-    const frMonths = <String>[
-      'janv.',
-      'févr.',
-      'mars',
-      'avr.',
-      'mai',
-      'juin',
-      'juil.',
-      'août',
-      'sept.',
-      'oct.',
-      'nov.',
-      'déc.',
-    ];
-    return frMonths[month - 1];
-  }
-  const enMonths = <String>[
-    'Jan',
-    'Feb',
-    'Mar',
-    'Apr',
-    'May',
-    'Jun',
-    'Jul',
-    'Aug',
-    'Sep',
-    'Oct',
-    'Nov',
-    'Dec',
-  ];
-  return enMonths[month - 1];
 }
 
 List<_HeatmapDay> _buildHeatmapDays(

@@ -9,7 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../../../core/link/CoreLinkProtocol.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../common/ApiErrorText.dart';
 
 /// Guides an OAuth or device-code sign-in for a saved ToolPkg provider.
@@ -117,9 +117,7 @@ class _ProviderPluginAuthDialogState extends State<_ProviderPluginAuthDialog> {
         _endSession();
         setState(() {
           _submitting = false;
-          _error = AppLocalizations.of(
-            context,
-          )!.settingsModelProviderAuthExpired;
+          _error = context.l10n.settingsModelProviderAuthExpired;
         });
       });
       if (widget.deviceCode) {
@@ -127,7 +125,7 @@ class _ProviderPluginAuthDialogState extends State<_ProviderPluginAuthDialog> {
       }
     } on CoreLinkError catch (error) {
       if (mounted && !_closed) {
-        final l10n = AppLocalizations.of(context)!;
+        final l10n = context.l10n;
         setState(() => _error = apiErrorText(error.message, l10n));
       }
     } finally {
@@ -172,7 +170,7 @@ class _ProviderPluginAuthDialogState extends State<_ProviderPluginAuthDialog> {
       if (!mounted || _session != session) {
         return;
       }
-      final l10n = AppLocalizations.of(context)!;
+      final l10n = context.l10n;
       _endSession();
       setState(() {
         _error = apiErrorText(error.message, l10n);
@@ -196,9 +194,7 @@ class _ProviderPluginAuthDialogState extends State<_ProviderPluginAuthDialog> {
     }
     if (mounted && _session == session) {
       setState(() {
-        _error = AppLocalizations.of(
-          context,
-        )!.settingsModelProviderAuthOpenFailed;
+        _error = context.l10n.settingsModelProviderAuthOpenFailed;
       });
     }
   }
@@ -208,9 +204,7 @@ class _ProviderPluginAuthDialogState extends State<_ProviderPluginAuthDialog> {
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(
-            AppLocalizations.of(context)!.settingsModelProviderAuthCodeCopied,
-          ),
+          content: Text(context.l10n.settingsModelProviderAuthCodeCopied),
         ),
       );
     }
@@ -218,7 +212,7 @@ class _ProviderPluginAuthDialogState extends State<_ProviderPluginAuthDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final session = _session;
     final uri = session == null ? null : Uri.parse(session.url);

@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../../../../data/preferences/UserPreferencesManager.dart';
 import '../../../../data/preferences/VoiceInputPreferences.dart';
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../main/layout/NavigationLayoutMetrics.dart';
 import '../components/SettingsSatinControls.dart';
 import 'AppLanguageControl.dart';
@@ -22,7 +22,7 @@ class GlobalBehaviorSettingsPanel extends StatelessWidget {
   /// Builds application language and global chat behavior settings.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final dividerColor = Theme.of(
       context,
     ).colorScheme.outlineVariant.withValues(alpha: 0.16);
@@ -199,7 +199,7 @@ class _LongPastedTextBehaviorControlState
   /// Builds the toggle row and recessed scrub capsule for long pasted text.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final satin = SettingsSatinPalette.of(Theme.of(context));
 
     return ValueListenableBuilder<LongPastedTextInputSettings>(
@@ -286,9 +286,7 @@ class _VoiceInputBehaviorControlState extends State<VoiceInputBehaviorControl> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(
-              AppLocalizations.of(context)!.settingsModelSaveFailed('$error'),
-            ),
+            content: Text(context.l10n.settingsModelSaveFailed('$error')),
           ),
         );
       }
@@ -305,7 +303,7 @@ class _VoiceInputBehaviorControlState extends State<VoiceInputBehaviorControl> {
   /// Renders compact text and the same capsule used by the neighboring preference.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final satin = SettingsSatinPalette.of(theme);
     return StreamBuilder<int>(

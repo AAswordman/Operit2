@@ -33,3 +33,14 @@ When adding a translated app language, update the ARB resources and `AppLanguage
 choices together. Regenerate localization sources with `fvm flutter gen-l10n`
 from `apps/flutter/app`. The language tests verify that the selectable languages
 match the generated supported locales.
+
+UI copy lives in the ARB catalogs. Widgets read it through `context.l10n` from
+`AppLocalization.dart`; non-widget surfaces use `AppLocalizationContext.current`.
+Callers do not select between language-specific strings. Authored content and
+stable application identities stay separate from translated display copy.
+
+`lib/l10n/generated/` is ignored by Git. The existing asset build hook runs
+`gen-l10n` with the selected FVM SDK before tests and builds. It tracks the ARB
+catalogs, configuration and generated files so missing output is regenerated
+even with a warm build cache. Only source catalogs are maintained. After changing
+catalogs, run `fvm flutter gen-l10n` before a standalone Dart analysis command.

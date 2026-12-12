@@ -3,7 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:webview_all/webview_all.dart';
 
-import '../../../../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../chrome/WorkspaceBrowserPopupWidgets.dart';
 import 'WorkspaceBrowserPermissionStore.dart';
 
@@ -17,7 +17,7 @@ class WorkspaceBrowserPermissionSheet extends StatelessWidget {
     return AnimatedBuilder(
       animation: store,
       builder: (context, child) {
-        final l10n = AppLocalizations.of(context)!;
+        final l10n = context.l10n;
         final theme = Theme.of(context);
         final records = store.records;
         return WorkspaceBrowserPopupBody(

@@ -3,7 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 /// Explains the first local download before enabling automatic file syncing.
 class ChatFileDownloadDialog extends StatelessWidget {
@@ -18,7 +18,7 @@ class ChatFileDownloadDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final megabytes = (downloadBytes / 1000000).toStringAsFixed(2);

@@ -9,7 +9,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:operit_ui/operit_ui.dart';
 import '../../core/application/OperitBuildIdentity.dart';
-import '../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 /// Desktop windows share one navigation surface around their content panel.
 bool get usesDesktopWindowChrome =>
@@ -420,7 +420,7 @@ class _DesktopWindowCaption extends StatelessWidget {
   /// Keeps dragging separate from the caption's accessible window buttons.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final foreground = Theme.of(context).colorScheme.onSurface;
     return Material(
       type: MaterialType.transparency,

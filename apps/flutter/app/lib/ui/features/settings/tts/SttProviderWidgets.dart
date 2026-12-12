@@ -20,7 +20,7 @@ class _SttProviderManager extends StatelessWidget {
   /// Builds the ordered STT provider configuration list.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     if (configs.isEmpty) {
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 8),
@@ -118,7 +118,7 @@ class _SttProviderTile extends StatelessWidget {
   /// Builds one single-layer STT provider card aligned with LLM and TTS cards.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final colorScheme = Theme.of(context).colorScheme;
     final radius = BorderRadius.circular(12);
     final endpoint = Uri.tryParse(config.endpoint.trim());
@@ -139,9 +139,9 @@ class _SttProviderTile extends StatelessWidget {
       subtitleText,
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
-      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-        color: colorScheme.onSurfaceVariant,
-      ),
+      style: Theme.of(
+        context,
+      ).textTheme.bodySmall?.copyWith(color: colorScheme.onSurfaceVariant),
     );
 
     return Material(
@@ -190,7 +190,8 @@ class _SttProviderTile extends StatelessWidget {
                         children: <Widget>[
                           if (subtitleText.isNotEmpty)
                             Flexible(
-                              child: rawModelId.isNotEmpty &&
+                              child:
+                                  rawModelId.isNotEmpty &&
                                       rawModelId != subtitleText
                                   ? Tooltip(
                                       message: rawModelId,

@@ -5,7 +5,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../viewmodel/ChatViewModel.dart';
 import 'ChatMessageLocatorContent.dart';
 
@@ -123,7 +123,7 @@ class _ChatMessageLocatorPanelState extends State<ChatMessageLocatorPanel> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final entries = _favoritesOnly
         ? _entries.where(_isFavorite).toList(growable: false)
         : _entries;
@@ -354,7 +354,7 @@ class _ChatMessageLocatorPanelState extends State<ChatMessageLocatorPanel> {
   Widget _entry(ChatMessageLocatorPreview entry) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final title = entry.displayName.trim().isEmpty
         ? senderLabel(context, entry.sender)
         : entry.displayName.trim();

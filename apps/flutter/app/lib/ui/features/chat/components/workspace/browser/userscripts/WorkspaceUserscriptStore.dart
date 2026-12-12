@@ -1,6 +1,6 @@
+import 'package:operit2/l10n/AppLocalization.dart';
 // ignore_for_file: file_names
 
-import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -97,7 +97,12 @@ class WorkspaceUserscriptStore {
     } else {
       _items.insert(0, item);
     }
-    addLog(metadata.name, ruUiText('已安装脚本'));
+    addLog(
+      metadata.name,
+      AppLocalizationContext
+          .current
+          .uiWorkspaceUserscriptStoreInstallFromPreview,
+    );
     _persist();
     return item;
   }
@@ -126,7 +131,12 @@ class WorkspaceUserscriptStore {
       resourceTexts: resourceTexts,
       resourceUrls: resourceUrls,
     );
-    addLog(item.metadata.name, ruUiText('依赖和资源已缓存'));
+    addLog(
+      item.metadata.name,
+      AppLocalizationContext
+          .current
+          .uiWorkspaceUserscriptStoreRefreshDependencies,
+    );
     _persist();
   }
 
@@ -157,18 +167,34 @@ class WorkspaceUserscriptStore {
     if (sourceUri.host.isNotEmpty &&
         updateUri.host.isNotEmpty &&
         sourceUri.host != updateUri.host) {
-      addLog(item.metadata.name, ruUiText('更新来源和安装来源不一致'));
+      addLog(
+        item.metadata.name,
+        AppLocalizationContext
+            .current
+            .uiWorkspaceUserscriptStoreCheckAndInstallUpdate,
+      );
       return false;
     }
     final response = await http.get(updateUri);
     final preview = createInstallPreview(response.body, sourceUrl: updateUrl);
     if (preview.metadata.version == item.metadata.version) {
-      addLog(item.metadata.name, ruUiText('已经是最新版本'));
+      addLog(
+        item.metadata.name,
+        AppLocalizationContext
+            .current
+            .uiWorkspaceUserscriptStoreCheckAndInstallUpdate2,
+      );
       return false;
     }
     final updated = installFromPreview(preview);
     await refreshDependencies(updated.id);
-    addLog(updated.metadata.name, (isRussianUi ? 'Обновлено до ${updated.metadata.version}' : '已更新到 ${updated.metadata.version}'));
+    addLog(
+      updated.metadata.name,
+      AppLocalizationContext.current
+          .uiWorkspaceUserscriptStoreCheckAndInstallUpdate3(
+            (updated.metadata.version).toString(),
+          ),
+    );
     return true;
   }
 

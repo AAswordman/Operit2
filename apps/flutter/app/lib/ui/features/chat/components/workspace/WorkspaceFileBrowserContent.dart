@@ -1,10 +1,9 @@
 // ignore_for_file: file_names
 
-import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
-import '../../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../viewmodel/WorkspaceFileModels.dart';
 import 'WorkspacePathBar.dart';
 import 'WorkspaceFileIcon.dart';
@@ -86,7 +85,7 @@ class _WorkspaceFileBrowserContentState
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return LayoutBuilder(
       builder: (context, constraints) => Column(
         children: <Widget>[
@@ -241,7 +240,9 @@ class _WorkspaceFileBrowserContentState
     final entries = Future<List<WorkspaceFileEntry>>.sync(() {
       if (!_directorySelectionEnabled &&
           !_isWorkspaceRelativePath(_currentPath)) {
-        throw StateError(ruUiText('工作区目录路径必须是相对路径'));
+        throw StateError(
+          context.l10n.uiWorkspaceFileBrowserContentLoadCurrentPath,
+        );
       }
       return widget.onListWorkspaceFiles(_currentPath);
     });
@@ -254,7 +255,9 @@ class _WorkspaceFileBrowserContentState
 
   Future<List<WorkspaceFileEntry>> _listTreeDirectory(String path) {
     if (!_isWorkspaceRelativePath(path)) {
-      return Future.error(StateError(ruUiText('工作区目录路径必须是相对路径')));
+      return Future.error(
+        StateError(context.l10n.uiWorkspaceFileBrowserContentLoadCurrentPath),
+      );
     }
     return widget.onListWorkspaceFiles(path);
   }
@@ -266,7 +269,7 @@ class _WorkspaceFileBrowserContentState
     }
     if (!_directorySelectionEnabled && !_isWorkspaceRelativePath(path)) {
       setState(() {
-        _pathError = ruUiText('工作区目录路径必须是相对路径');
+        _pathError = context.l10n.uiWorkspaceFileBrowserContentLoadCurrentPath;
       });
       return;
     }
@@ -316,7 +319,7 @@ class _WorkspaceFileBrowserContentState
     if (normalizedPath == null) {
       setState(() {
         _editingPath = false;
-        _pathError = ruUiText('路径必须位于当前工作区内');
+        _pathError = context.l10n.uiWorkspaceFileBrowserContentSubmitEditedPath;
       });
       return;
     }
@@ -383,7 +386,7 @@ class _WorkspaceFileBrowserContentState
   /// Keeps selection actions visible while long errors scroll within the footer.
   Widget _buildDirectorySelectionBar(BuildContext context) {
     final theme = Theme.of(context);
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return DecoratedBox(
       decoration: BoxDecoration(
         color: theme.colorScheme.surface,

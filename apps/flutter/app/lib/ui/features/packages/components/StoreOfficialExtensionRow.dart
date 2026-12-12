@@ -1,6 +1,6 @@
+import 'package:operit2/l10n/AppLocalization.dart';
 // ignore_for_file: file_names
 
-import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'package:flutter/material.dart';
 
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
@@ -55,7 +55,7 @@ class StoreOfficialExtensionRow extends StatelessWidget {
           ? kind.label
           : '${kind.label} · ${candidate.description}',
       action: StoreGetButton(
-        label: ruUiText('获取'),
+        label: context.l10n.uiStoreCardsLabel,
         busy: controller.isBusy(
           ExtensionCatalogController.candidateKey(candidate),
         ),

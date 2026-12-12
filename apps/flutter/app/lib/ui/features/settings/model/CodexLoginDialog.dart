@@ -7,7 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import 'CodexLoginCallback.dart';
 
 /// Signs in to ChatGPT Codex through the browser callback or a device code.
@@ -72,7 +72,7 @@ class _CodexLoginDialogState extends State<CodexLoginDialog> {
   }
 
   Future<void> _browserLogin() async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     setState(() {
       _busy = true;
       _error = null;
@@ -182,7 +182,7 @@ class _CodexLoginDialogState extends State<CodexLoginDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final status = _status;
     final account = status == null
         ? ''

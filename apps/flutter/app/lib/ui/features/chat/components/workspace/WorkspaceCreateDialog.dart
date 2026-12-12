@@ -1,7 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
-import '../../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 /// Displays the workspace creation form and owns its text controller.
 class WorkspaceCreateDialog extends StatefulWidget {
@@ -26,7 +26,7 @@ class _WorkspaceCreateDialogState extends State<WorkspaceCreateDialog> {
     if (_dialogBusy) {
       return;
     }
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final name = _nameController.text.trim();
     if (name.isEmpty) {
       setState(() => _dialogError = l10n.workspaceNameHint);
@@ -63,7 +63,7 @@ class _WorkspaceCreateDialogState extends State<WorkspaceCreateDialog> {
   /// Builds the workspace creation form.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return AlertDialog(
       title: Text(l10n.workspaceCreateTitle),
       content: SizedBox(

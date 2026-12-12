@@ -1,6 +1,6 @@
+import 'package:operit2/l10n/AppLocalization.dart';
 // ignore_for_file: file_names
 
-import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'package:flutter/material.dart';
 
 import 'WorkspaceArtifactOwner.dart';
@@ -59,7 +59,7 @@ class WorkspaceArtifactPicker extends StatelessWidget {
                   if (onRefresh != null)
                     IconButton(
                       onPressed: onRefresh,
-                      tooltip: ruUiText('刷新'),
+                      tooltip: context.l10n.refresh,
                       style: headerAction,
                       icon: const Icon(Icons.refresh),
                     ),
@@ -150,7 +150,9 @@ class WorkspaceArtifactDeviceGroup extends StatelessWidget {
                     Flexible(
                       child: Text(
                         owner.isLocal
-                            ? (isRussianUi ? '${owner.platform} · Это устройство' : '${owner.platform} · 本设备')
+                            ? context.l10n.uiWorkspaceArtifactPickerChild(
+                                (owner.platform).toString(),
+                              )
                             : owner.platform,
                         style: theme.textTheme.labelSmall?.copyWith(
                           color: colors.onSurfaceVariant,

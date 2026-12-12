@@ -1,3 +1,4 @@
+import 'package:operit2/core/logging/ClientLogger.dart';
 import 'dart:typed_data';
 
 import 'package:flutter/gestures.dart';
@@ -19,6 +20,7 @@ import 'package:operit2/ui/theme/OperitTheme.dart';
 import 'package:operit_ui/operit_ui.dart';
 
 void main() {
+  setUpAll(ClientLogger.initialize);
   testWidgets('keeps one shell header and readable metrics on narrow screens', (
     tester,
   ) async {
@@ -1219,9 +1221,8 @@ class _UsageStatisticsBridge extends OperitRuntimeBridge {
   Future<Uint8List> callBytes(CoreCallRequest request) async {
     if (request.methodName == 'readToolPkgLogoBytes') {
       expect((request.args as Map)['packageName'], 'com.operit.workbuddy');
-      return encodeCoreLink(<Object?>[
-        0,
-        <String, Object?>{
+      return encodeCoreLink({
+        'Ok': <String, Object?>{
           'resourceKey': 'package_logo',
           'mimeType': 'image/svg+xml',
           'fileName': 'logo.svg',
@@ -1231,11 +1232,13 @@ class _UsageStatisticsBridge extends OperitRuntimeBridge {
                 .codeUnits,
           ),
         },
-      ]);
+      });
     }
     switch (request.methodName) {
       case 'getAllRequestRecords':
-        return encodeCoreLink({'Ok': resetCount == 0 ? [..._records, ...extraRecords] : <Object?>[]});
+        return encodeCoreLink({
+          'Ok': resetCount == 0 ? [..._records, ...extraRecords] : <Object?>[],
+        });
       case 'resetTokenStatistics':
         resetCount++;
         lastResetScope = 'LOCAL_ONLY';
@@ -1249,7 +1252,8 @@ class _UsageStatisticsBridge extends OperitRuntimeBridge {
         lastResetScope = args['scope'] as String?;
         return encodeCoreLink({'Ok': null});
       case 'getProviderCatalogEntries':
-        return encodeCoreLink({'Ok': <Object?>[
+        return encodeCoreLink({
+          'Ok': <Object?>[
             <String, Object?>{
               'providerTypeId': 'toolpkg:com.operit.workbuddy:workbuddy',
               'displayName': 'WorkBuddy-国内版',
@@ -1264,16 +1268,16 @@ class _UsageStatisticsBridge extends OperitRuntimeBridge {
               'operations': <Object?>[],
               'models': <Object?>[],
             },
-          ]});
+          ],
+        });
       case 'getQuotaCenterState':
-        return encodeCoreLink(<Object?>[
-          0,
-          <String, Object?>{
+        return encodeCoreLink({
+          'Ok': <String, Object?>{
             'snapshots': _mockSnapshots,
             'budgets': _savedBudgets.values.toList(),
             'probeConfigs': _savedConfigs.values.toList(),
           },
-        ]);
+        });
       case 'refreshProviderQuota':
         probeCount++;
         return encodeCoreLink({'Ok': _mockSnapshots.first});
@@ -1295,9 +1299,8 @@ class _UsageStatisticsBridge extends OperitRuntimeBridge {
         _savedConfigs[config['providerId'] as String] = config;
         return encodeCoreLink({'Ok': config});
       case 'deviceSpaceSnapshot':
-        return encodeCoreLink(<Object?>[
-          0,
-          <String, Object?>{
+        return encodeCoreLink({
+          'Ok': <String, Object?>{
             'space': <String, Object?>{
               'spaceId': 'space-1',
               'spaceName': 'My Space',
@@ -1337,12 +1340,13 @@ class _UsageStatisticsBridge extends OperitRuntimeBridge {
               'connections': const <Object?>[],
             },
           },
-        ]);
+        });
       case 'getAllModelSummaries':
         return encodeCoreLink({'Ok': <Object?>[]});
       case 'getAllTokenStatsModels':
         if (failPricing) throw StateError('Unavailable pricing');
-        return encodeCoreLink({'Ok': [
+        return encodeCoreLink({
+          'Ok': [
             for (final provider in ['OpenAI', 'Anthropic'])
               <String, Object?>{
                 'configId': provider,
@@ -1357,7 +1361,8 @@ class _UsageStatisticsBridge extends OperitRuntimeBridge {
                 'outputPricePerMillion': provider == 'OpenAI' ? 8.0 : 15.0,
                 'pricePerRequest': null,
               },
-          ]});
+          ],
+        });
       default:
         throw StateError('Unexpected Core call: ${request.methodName}');
     }

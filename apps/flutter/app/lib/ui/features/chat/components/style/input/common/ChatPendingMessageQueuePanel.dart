@@ -1,10 +1,9 @@
 // ignore_for_file: file_names
 
-import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
-import '../../../../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../../../theme/OperitTheme.dart';
 import 'PendingQueueMessageItem.dart';
 
@@ -39,7 +38,7 @@ class ChatPendingMessageQueuePanel extends StatelessWidget {
     }
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final floating = OperitTheme.of(
       context,
     ).themePreferenceSnapshot.chatInputFloating;
@@ -214,7 +213,7 @@ class _PendingQueueMessageTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final defaultIconColor = colorScheme.onSurfaceVariant.withValues(
       alpha: 0.7,
     );

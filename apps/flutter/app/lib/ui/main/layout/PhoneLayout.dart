@@ -11,7 +11,7 @@ import 'package:flutter/rendering.dart';
 
 import '../../../core/bridge/OperitRuntimeBridge.dart';
 import '../../../core/bridge/ProxyCoreRuntimeBridge.dart';
-import '../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 import '../components/DrawerConversationState.dart';
 import '../components/DrawerContent.dart';
@@ -528,7 +528,7 @@ class _PhoneWorkspaceDropTarget extends StatelessWidget {
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      AppLocalizations.of(context)!.workspaceDockDropTarget,
+                      context.l10n.workspaceDockDropTarget,
                       textAlign: TextAlign.center,
                       style: theme.textTheme.labelMedium?.copyWith(
                         color: hovered

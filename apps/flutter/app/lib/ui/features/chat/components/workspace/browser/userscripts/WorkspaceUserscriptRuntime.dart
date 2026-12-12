@@ -1,6 +1,6 @@
+import 'package:operit2/l10n/AppLocalization.dart';
 // ignore_for_file: file_names
 
-import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:convert';
 
 import 'package:webview_all/webview_all.dart';
@@ -25,7 +25,12 @@ class WorkspaceUserscriptRuntime {
     for (final item in scripts) {
       final wrapped = _wrap(item, url);
       await controller.runJavaScript(wrapped);
-      store.addLog(item.metadata.name, (isRussianUi ? 'Подключён к $url' : '已注入 $url'));
+      store.addLog(
+        item.metadata.name,
+        AppLocalizationContext.current.uiWorkspaceUserscriptRuntimeInjectForUrl(
+          (url).toString(),
+        ),
+      );
     }
   }
 

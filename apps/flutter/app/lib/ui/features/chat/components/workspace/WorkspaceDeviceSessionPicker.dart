@@ -1,6 +1,6 @@
+import 'package:operit2/l10n/AppLocalization.dart';
 // ignore_for_file: file_names
 
-import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:operit2/core/bridge/ProxyCoreRuntimeBridge.dart';
 import 'package:operit2/core/browser/BrowserSessions.dart';
@@ -88,8 +88,10 @@ class _DeviceSessionPickerState extends State<_DeviceSessionPicker> {
   /// Presents one device group with its own progress and route errors.
   @override
   Widget build(BuildContext context) => WorkspaceArtifactPicker(
-    title: widget.terminal ? ruUiText('添加终端') : ruUiText('添加浏览器页面'),
-    closeLabel: ruUiText('关闭'),
+    title: widget.terminal
+        ? context.l10n.uiWorkspaceDeviceSessionPickerTitle
+        : context.l10n.uiWorkspaceDeviceSessionPickerTitle2,
+    closeLabel: context.l10n.close,
     onRefresh: () => setState(_reload),
     child: FutureBuilder<RuntimeDeviceSpaceTopology>(
       key: ObjectKey(_topology),
@@ -97,13 +99,15 @@ class _DeviceSessionPickerState extends State<_DeviceSessionPicker> {
       builder: (context, snapshot) {
         if (snapshot.hasError) {
           return WorkspaceArtifactPickerStatus(
-            ruUiText('无法读取设备列表'),
+            context.l10n.uiWorkspaceDeviceSurfacePickerBuilder,
             error: snapshot.error,
           );
         }
         final topology = snapshot.data;
         if (topology == null) {
-          return  WorkspaceArtifactPickerStatus(ruUiText('正在查找在线设备…'));
+          return WorkspaceArtifactPickerStatus(
+            context.l10n.uiWorkspaceDeviceSurfacePickerBuilder2,
+          );
         }
         final devices = topology.devices
             .where(
@@ -121,7 +125,9 @@ class _DeviceSessionPickerState extends State<_DeviceSessionPicker> {
               : localOrder;
         });
         if (devices.isEmpty) {
-          return  WorkspaceArtifactPickerStatus(ruUiText('设备空间暂无在线设备'));
+          return WorkspaceArtifactPickerStatus(
+            context.l10n.uiWorkspaceDeviceSurfacePickerBuilder3,
+          );
         }
         final owners = devices.map(
           (device) => WorkspaceArtifactOwner.fromDevice(
@@ -178,7 +184,9 @@ class _DeviceSessions extends StatelessWidget {
     children: [
       WorkspaceArtifactPrimaryAction(
         icon: Icons.add,
-        label: terminal ? ruUiText('新建终端') : ruUiText('新建页面'),
+        label: terminal
+            ? context.l10n.uiWorkspaceDeviceSessionPickerLabel
+            : context.l10n.uiWorkspaceDeviceSessionPickerLabel2,
         onTap: () => _select(context),
       ),
       FutureBuilder<List<Object>>(
@@ -186,13 +194,15 @@ class _DeviceSessions extends StatelessWidget {
         builder: (context, snapshot) {
           if (snapshot.hasError) {
             return WorkspaceArtifactPickerStatus(
-              ruUiText('无法读取已有会话'),
+              context.l10n.uiWorkspaceDeviceSessionPickerBuilder,
               error: snapshot.error,
             );
           }
           final available = snapshot.data;
           if (available == null) {
-            return  WorkspaceArtifactPickerStatus(ruUiText('正在读取已有会话…'));
+            return WorkspaceArtifactPickerStatus(
+              context.l10n.uiWorkspaceDeviceSessionPickerBuilder2,
+            );
           }
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -224,7 +234,7 @@ class _DeviceSessions extends StatelessWidget {
                   ),
                   onTap: () => _select(context, session: session),
                   trailing: PopupMenuButton<bool>(
-                    tooltip: ruUiText('会话操作'),
+                    tooltip: context.l10n.uiWorkspaceDeviceSessionPickerTooltip,
                     child: const SizedBox.square(
                       dimension: kMinInteractiveDimension,
                       child: Align(
@@ -237,7 +247,13 @@ class _DeviceSessions extends StatelessWidget {
                     itemBuilder: (context) => [
                       PopupMenuItem(
                         value: true,
-                        child: Text(terminal ? ruUiText('结束进程') : ruUiText('关闭页面')),
+                        child: Text(
+                          terminal
+                              ? context.l10n.uiWorkspaceDeviceSessionPickerChild
+                              : context
+                                    .l10n
+                                    .uiWorkspaceDeviceSessionPickerChild2,
+                        ),
                       ),
                     ],
                   ),

@@ -1,6 +1,6 @@
+import 'package:operit2/l10n/AppLocalization.dart';
 // ignore_for_file: file_names
 
-import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -45,7 +45,9 @@ class StoreMarketGetButton extends StatelessWidget {
     final update = state == MarketLocalInstallState.updateAvailable;
     final installed = state == MarketLocalInstallState.installed;
     return StoreGetButton(
-      label: update ? ruUiText('更新') : ruUiText('获取'),
+      label: update
+          ? context.l10n.settingsModelCatalogRetry
+          : context.l10n.uiStoreCardsLabel,
       busy: installState.isInstalling(entry.id),
       done: installed,
       prominent: prominent || update,
@@ -236,7 +238,7 @@ class StoreMarketCard extends StatelessWidget {
             ),
             const SizedBox(height: 2),
             Text(
-              publisher.isEmpty ? ruUiText('社区市场') : publisher,
+              publisher.isEmpty ? context.l10n.uiStoreCardsChildren : publisher,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: theme.textTheme.bodySmall?.copyWith(
@@ -460,7 +462,10 @@ class StoreFeaturedBanner extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
                       Text(
-                        (isRussianUi ? '${entry.featured ? 'выбор редакции' : 'рекомендуем'} · ${kind.label}' : '${entry.featured ? '精选' : '推荐'} · ${kind.label}'),
+                        context.l10n.uiStoreCardsChildren2(
+                          (entry.featured).toString(),
+                          (kind.label).toString(),
+                        ),
                         style: theme.textTheme.labelMedium?.copyWith(
                           color: ink.withValues(alpha: 0.72),
                           fontWeight: OperitFontWeight.bold,
@@ -495,7 +500,9 @@ class StoreFeaturedBanner extends StatelessWidget {
                               mainAxisSize: MainAxisSize.min,
                               children: <Widget>[
                                 Text(
-                                  publisher.isEmpty ? ruUiText('社区市场') : publisher,
+                                  publisher.isEmpty
+                                      ? context.l10n.uiStoreCardsChildren
+                                      : publisher,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: theme.textTheme.labelLarge?.copyWith(

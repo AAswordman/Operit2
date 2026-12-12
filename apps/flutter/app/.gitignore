@@ -33,6 +33,9 @@ migrate_working_dir/
 /build/
 /coverage/
 
+# Generated from the ARB catalogs by Flutter's generate: true lifecycle.
+/lib/l10n/generated/
+
 # Symbolication related
 app.*.symbols
 

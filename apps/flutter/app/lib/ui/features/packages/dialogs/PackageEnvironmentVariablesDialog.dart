@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
 import '../utils/PackageDisplayUtils.dart';
 
@@ -157,7 +157,7 @@ class _PackageEnvironmentVariablesDialogState
   /// Builds the grouped editor with explicit loading and persistence errors.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     return PopScope(
       canPop: !_saving,
@@ -241,7 +241,7 @@ class _PackageEnvironmentVariablesDialogState
     String packageName,
     core_proxy.EnvVar env,
   ) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final description = localizedText(env.description);
     return Padding(

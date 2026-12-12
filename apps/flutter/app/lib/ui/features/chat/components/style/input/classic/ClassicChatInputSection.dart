@@ -8,7 +8,7 @@ import 'package:operit_ui/operit_ui.dart';
 
 import '../../../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
-import '../../../../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../../../common/layout/OverlayGeometry.dart';
 import '../../../../../../theme/OperitTheme.dart';
 import '../../../../voice_input/ChatVoiceInputCard.dart';
@@ -654,7 +654,7 @@ class _ClassicInputBody extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final showMissingHost =
         hostMissing && !showCancelAction && !showQueueAction;
     final inputContent = ThemeClassicComposerBody(
@@ -1031,7 +1031,7 @@ class _ClassicAttachmentChip extends StatelessWidget {
                 top: 3,
                 right: 3,
                 child: _ClassicAttachmentImageRemoveButton(
-                  tooltip: AppLocalizations.of(context)!.close,
+                  tooltip: context.l10n.close,
                   onTap: onRemoveAttachment == null
                       ? null
                       : () => onRemoveAttachment!(attachment.filePath),
@@ -1082,7 +1082,7 @@ class _ClassicAttachmentChip extends StatelessWidget {
                   ),
                 ),
                 _ClassicAttachmentRemoveButton(
-                  tooltip: AppLocalizations.of(context)!.close,
+                  tooltip: context.l10n.close,
                   color: colorScheme.onSurfaceVariant,
                   onTap: onRemoveAttachment == null
                       ? null

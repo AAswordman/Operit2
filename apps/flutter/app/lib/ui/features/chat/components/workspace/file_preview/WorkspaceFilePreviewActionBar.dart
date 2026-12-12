@@ -3,7 +3,7 @@
 import 'package:flutter/foundation.dart' show AsyncCallback;
 import 'package:flutter/material.dart';
 
-import '../../../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../../theme/OperitGlassSurface.dart';
 import 'WorkspaceExternalOpenAction.dart';
 
@@ -28,7 +28,7 @@ class WorkspaceFilePreviewActionBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return OperitGlassSurface(
       color: theme.colorScheme.surfaceContainerLowest.withValues(alpha: 0.58),
       layer: OperitGlassSurfaceLayer.control,
@@ -46,9 +46,7 @@ class WorkspaceFilePreviewActionBar extends StatelessWidget {
               WorkspaceExternalOpenAction(
                 identity: workspaceFileIdentity ?? 'workspace-open',
                 builder: (context, opening, run) => IconButton(
-                  tooltip: opening
-                      ? l10n.workspaceFileOpening
-                      : l10n.openFile,
+                  tooltip: opening ? l10n.workspaceFileOpening : l10n.openFile,
                   onPressed: opening || onOpenWorkspaceFile == null
                       ? null
                       : () => run(onOpenWorkspaceFile!),

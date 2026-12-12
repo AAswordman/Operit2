@@ -1,6 +1,6 @@
+import 'package:operit2/l10n/AppLocalization.dart';
 // ignore_for_file: file_names
 
-import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:operit2/ui/common/markdown/MarkdownCodeTypeface.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
@@ -417,7 +417,11 @@ class _StoreExpandableTextState extends State<StoreExpandableText> {
             TextButton(
               onPressed: () => setState(() => _expanded = !_expanded),
               style: SettingsControlStyles.sectionTextButton(),
-              child: Text(_expanded ? ruUiText('收起') : ruUiText('展开全文')),
+              child: Text(
+                _expanded
+                    ? context.l10n.noticeCollapse
+                    : context.l10n.noticeExpand,
+              ),
             ),
           ],
         );
@@ -672,7 +676,7 @@ class _StoreInlineConfirmState extends State<StoreInlineConfirm> {
                                     : () => setState(() => _open = false),
                                 style:
                                     SettingsControlStyles.sectionTextButton(),
-                                child:  Text(ruUiText('取消')),
+                                child: Text(context.l10n.cancel),
                               ),
                               const SizedBox(width: 6),
                               FilledButton(
@@ -999,7 +1003,7 @@ class _StoreCommentTileState extends State<StoreCommentTile> {
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
               child: Text(
-                ruUiText('原评论已删除或暂不可用'),
+                context.l10n.uiStoreDetailKitChild,
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: colors.onSurfaceVariant,
                 ),
@@ -1063,7 +1067,7 @@ class _StoreCommentTileState extends State<StoreCommentTile> {
                               ),
                               if (hasParent) ...[
                                 Text(
-                                  ruUiText('回复'),
+                                  context.l10n.chatMessageResponse,
                                   style: theme.textTheme.bodySmall?.copyWith(
                                     color: colors.onSurfaceVariant,
                                   ),
@@ -1082,7 +1086,7 @@ class _StoreCommentTileState extends State<StoreCommentTile> {
                           SizedBox.square(
                             dimension: 24,
                             child: PopupMenuButton<String>(
-                              tooltip: ruUiText('评论操作'),
+                              tooltip: context.l10n.uiStoreDetailKitTooltip,
                               padding: EdgeInsets.zero,
                               iconSize: 18,
                               icon: Icon(
@@ -1095,14 +1099,18 @@ class _StoreCommentTileState extends State<StoreCommentTile> {
                               },
                               itemBuilder: (_) => [
                                 if (widget.onEdit != null)
-                                   PopupMenuItem(
+                                  PopupMenuItem(
                                     value: 'edit',
-                                    child: Text(ruUiText('编辑评论')),
+                                    child: Text(
+                                      context.l10n.uiStoreDetailKitChild2,
+                                    ),
                                   ),
                                 if (widget.onDelete != null)
-                                   PopupMenuItem(
+                                  PopupMenuItem(
                                     value: 'delete',
-                                    child: Text(ruUiText('删除评论')),
+                                    child: Text(
+                                      context.l10n.uiStoreDetailKitChild3,
+                                    ),
                                   ),
                               ],
                             ),
@@ -1130,7 +1138,7 @@ class _StoreCommentTileState extends State<StoreCommentTile> {
                             key: ValueKey('comment-reply-${comment.id}'),
                             onPressed: widget.onReply,
                             style: actionStyle,
-                            child:  Text(ruUiText('回复')),
+                            child: Text(context.l10n.chatMessageResponse),
                           ),
                         if (hasParent && widget.loadConversation != null)
                           TextButton(
@@ -1143,10 +1151,10 @@ class _StoreCommentTileState extends State<StoreCommentTile> {
                             ),
                             child: Text(
                               _open
-                                  ? ruUiText('收起对话')
+                                  ? context.l10n.uiStoreDetailKitChild4
                                   : _failed
-                                  ? ruUiText('重试')
-                                  : ruUiText('查看对话'),
+                                  ? context.l10n.retry
+                                  : context.l10n.uiStoreDetailKitChild5,
                             ),
                           ),
                         if (_loading)

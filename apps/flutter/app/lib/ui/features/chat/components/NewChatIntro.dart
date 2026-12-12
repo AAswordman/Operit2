@@ -6,7 +6,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart';
 
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 /// Whether the new-chat intro currently owns the empty-chat stage.
 ///
@@ -229,7 +229,7 @@ class _NewChatIntroOverlayState extends State<NewChatIntroOverlay>
       return const SizedBox.shrink();
     }
     final colorScheme = Theme.of(context).colorScheme;
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final greeting = l10n.chatIntroGreeting;
     final typeStepMs = math.max(
       1,

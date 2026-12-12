@@ -1,10 +1,9 @@
 // ignore_for_file: file_names
 
-import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
-import '../../../../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../../../theme/OperitGlassSurface.dart';
 import '../tabs/WorkspaceBrowserTabModels.dart';
 
@@ -73,7 +72,7 @@ class _WorkspaceBrowserUrlBarState extends State<WorkspaceBrowserUrlBar> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final tab = widget.tab;
     final urlText = tab.url.trim().isEmpty
         ? (tab.title.trim().isEmpty ? 'about:blank' : tab.title)
@@ -231,7 +230,7 @@ class _WorkspaceBrowserUrlBarState extends State<WorkspaceBrowserUrlBar> {
                   if (!_isEditing) ...<Widget>[
                     if (widget.onNewTab != null)
                       _ToolbarIconButton(
-                        tooltip: ruUiText('新建标签页'),
+                        tooltip: context.l10n.newTab,
                         icon: Icons.add_rounded,
                         onPressed: widget.onNewTab,
                       ),

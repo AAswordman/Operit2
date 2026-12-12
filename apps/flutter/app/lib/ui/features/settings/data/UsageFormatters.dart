@@ -1,7 +1,7 @@
 // ignore_for_file: file_names
 
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core;
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 /// Applies Magpie's 100ms streaming minimum when deciding whether a request yields valid `tok/s`.
 bool isSpeedSampleEligible(core.UsageRequestRecord record) {

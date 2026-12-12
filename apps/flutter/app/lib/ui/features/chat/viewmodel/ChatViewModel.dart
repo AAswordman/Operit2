@@ -1,6 +1,6 @@
+import 'package:operit2/l10n/AppLocalization.dart';
 // ignore_for_file: file_names
 
-import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -725,7 +725,9 @@ class ChatViewModel {
   Future<String> _requiredCurrentChatId() async {
     final chatId = await _chat.currentChatIdFlow().first;
     if (chatId == null || chatId.isEmpty) {
-      throw StateError(ruUiText('当前没有对话'));
+      throw StateError(
+        AppLocalizationContext.current.uiChatViewModelRequiredCurrentChatId,
+      );
     }
     return chatId;
   }

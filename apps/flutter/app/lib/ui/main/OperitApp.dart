@@ -12,7 +12,7 @@ import '../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../core/runtime/RuntimeBootstrapManager.dart';
 import '../../core/update/AppUpdateController.dart';
 import '../../data/preferences/UserPreferencesManager.dart';
-import '../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../features/packages/screens/ToolPkgComposeDslWebView.dart';
 import '../theme/OperitTheme.dart';
 import '../common/AppPeerDialogHost.dart';
@@ -179,7 +179,7 @@ class _AppDialogHostState extends State<_AppDialogHost> {
       if (!mounted) {
         return;
       }
-      final l10n = AppLocalizations.of(context)!;
+      final l10n = context.l10n;
       showDialog<void>(
         context: context,
         builder: (context) {

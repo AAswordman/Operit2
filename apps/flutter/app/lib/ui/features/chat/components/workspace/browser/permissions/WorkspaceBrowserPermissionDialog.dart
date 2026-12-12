@@ -3,7 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:webview_all/webview_all.dart';
 
-import '../../../../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 class WorkspaceBrowserPermissionDialog extends StatelessWidget {
   const WorkspaceBrowserPermissionDialog({
@@ -18,7 +18,7 @@ class WorkspaceBrowserPermissionDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return AlertDialog(
       title: Text(l10n.browserPermissionRequestTitle),
       content: Column(

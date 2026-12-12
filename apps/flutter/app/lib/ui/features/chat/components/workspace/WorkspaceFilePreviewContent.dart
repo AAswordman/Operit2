@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 import '../../../packages/screens/ComposeDslImageSource.dart';
 import '../../../../common/markdown/StreamMarkdownRenderer.dart';
 
-import '../../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import 'file_preview/WorkspaceDocumentPreviewWidgets.dart';
 import 'file_preview/WorkspaceFilePreviewActionBar.dart';
 import 'file_preview/WorkspaceImagePreview.dart';
@@ -44,7 +44,7 @@ class WorkspaceFilePreviewContent extends StatelessWidget {
   /// Routes editable text formats to the editor and other formats to previews.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final kind = tab.previewKind ?? WorkspaceFilePreviewKind.binary;
     switch (kind) {
       case WorkspaceFilePreviewKind.text:
@@ -154,7 +154,7 @@ class _WorkspaceBytesPreviewState extends State<_WorkspaceBytesPreview> {
     return FutureBuilder<Uint8List>(
       future: _bytesFuture,
       builder: (context, snapshot) {
-        final l10n = AppLocalizations.of(context)!;
+        final l10n = context.l10n;
         if (snapshot.connectionState != ConnectionState.done) {
           return const Center(child: CircularProgressIndicator());
         }
@@ -181,8 +181,7 @@ class _WorkspaceBytesPreviewState extends State<_WorkspaceBytesPreview> {
                   filePath,
                   tab.absolutePath,
                 ),
-                onOpenWorkspaceFile: () =>
-                    widget.onOpenWorkspaceFile(filePath),
+                onOpenWorkspaceFile: () => widget.onOpenWorkspaceFile(filePath),
               ),
               Expanded(
                 child: KeyedSubtree(

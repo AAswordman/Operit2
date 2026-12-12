@@ -1,12 +1,11 @@
 // ignore_for_file: file_names
 
-import 'package:operit2/l10n/legacy_ru_ui.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 import '../../../../common/markdown/StreamMarkdownRenderer.dart';
 
-import '../../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../theme/OperitGlassSurface.dart';
 import '../../viewmodel/WorkspaceFileModels.dart';
 import 'browser/WorkspaceBrowserContent.dart';
@@ -136,7 +135,7 @@ class WorkspaceTabContent extends StatelessWidget {
   /// Builds the selected tab with shared workspace capability callbacks.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     switch (tab.kind) {
       case WorkspaceTabKind.home:
         return WorkspaceHomeContent(
@@ -222,7 +221,7 @@ class WorkspaceTabContent extends StatelessWidget {
           return _WorkspaceSimplePane(
             icon: Icons.terminal,
             title: l10n.terminal,
-            subtitle: ruUiText('终端会话未指定。'),
+            subtitle: context.l10n.uiWorkspaceTabContentSubtitle,
           );
         }
         return WorkspaceTerminalContent(
@@ -267,7 +266,7 @@ class WorkspaceTabContent extends StatelessWidget {
           return _WorkspaceSimplePane(
             icon: Icons.travel_explore,
             title: 'visit_web',
-            subtitle: ruUiText('visit_web 请求未指定。'),
+            subtitle: context.l10n.uiWorkspaceTabContentSubtitle2,
           );
         }
         return WorkspaceWebVisitContent(request: request);
@@ -280,7 +279,7 @@ class WorkspaceTabContent extends StatelessWidget {
             unavailable: Center(
               child: TextButton(
                 onPressed: onChooseFileOpener,
-                child: Text(AppLocalizations.of(context)!.workspaceOpenWith),
+                child: Text(context.l10n.workspaceOpenWith),
               ),
             ),
             onActionResult: (result) {
@@ -341,7 +340,7 @@ class _WorkspaceSyncedFolderNotice extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return ColoredBox(
       color: colors.secondaryContainer,
       child: Padding(

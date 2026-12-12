@@ -15,122 +15,129 @@ import 'package:operit2/ui/features/chat/viewmodel/ChatViewModel.dart';
 void main() {
   for (final direction in TextDirection.values) {
     for (final screenWidth in <double>[400, 900, 1440]) {
-      testWidgets('context menu respects pane bounds at $screenWidth / $direction', (
-        tester,
-      ) async {
-        tester.view.physicalSize = Size(screenWidth, 800);
-        tester.view.devicePixelRatio = 1;
-        addTearDown(tester.view.resetPhysicalSize);
-        addTearDown(tester.view.resetDevicePixelRatio);
-        final open = ValueNotifier<bool>(false);
-        final width = ValueNotifier<double>(screenWidth >= 1200
-            ? screenWidth - 280
-            : screenWidth);
-        addTearDown(open.dispose);
-        addTearDown(width.dispose);
-        const chatKey = ValueKey('chat-pane');
-        const panelKey = ValueKey('workspace-pane');
-        final content = Column(
-          key: chatKey,
-          children: <Widget>[
-            SizedBox(
-              height: 56,
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: <Widget>[
-                  ChatContextStatsTopBarButton(
-                    viewModel: ChatViewModel(bridge: _PendingStatsBridge()),
-                    currentChatId: null,
-                  ),
-                ],
+      testWidgets(
+        'context menu respects pane bounds at $screenWidth / $direction',
+        (tester) async {
+          tester.view.physicalSize = Size(screenWidth, 800);
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.resetPhysicalSize);
+          addTearDown(tester.view.resetDevicePixelRatio);
+          final open = ValueNotifier<bool>(false);
+          final width = ValueNotifier<double>(
+            screenWidth >= 1200 ? screenWidth - 280 : screenWidth,
+          );
+          addTearDown(open.dispose);
+          addTearDown(width.dispose);
+          const chatKey = ValueKey('chat-pane');
+          const panelKey = ValueKey('workspace-pane');
+          final content = Column(
+            key: chatKey,
+            children: <Widget>[
+              SizedBox(
+                height: 56,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: <Widget>[
+                    ChatContextStatsTopBarButton(
+                      viewModel: ChatViewModel(bridge: _PendingStatsBridge()),
+                      currentChatId: null,
+                    ),
+                  ],
+                ),
               ),
-            ),
-            const Expanded(child: SizedBox.expand()),
-          ],
-        );
-        await tester.pumpWidget(
-          MaterialApp(
-            localizationsDelegates: AppLocalizations.localizationsDelegates,
-            supportedLocales: AppLocalizations.supportedLocales,
-            home: Directionality(
-              textDirection: direction,
-              child: Scaffold(
-                body: Align(
-                  alignment: AlignmentDirectional.centerEnd,
-                  child: ListenableBuilder(
-                    listenable: Listenable.merge(<Listenable>[open, width]),
-                    child: content,
-                    builder: (context, child) => SizedBox(
-                      width: width.value,
-                      child: AdaptiveSidePanel(
-                        open: open.value,
-                        onOpenChanged: (value) => open.value = value,
-                        animate: false,
-                        defaultWidthFraction: 0.45,
-                        panel: const SizedBox.expand(key: panelKey),
-                        child: child!,
+              const Expanded(child: SizedBox.expand()),
+            ],
+          );
+          await tester.pumpWidget(
+            MaterialApp(
+              locale: const Locale('zh'),
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: Directionality(
+                textDirection: direction,
+                child: Scaffold(
+                  body: Align(
+                    alignment: AlignmentDirectional.centerEnd,
+                    child: ListenableBuilder(
+                      listenable: Listenable.merge(<Listenable>[open, width]),
+                      child: content,
+                      builder: (context, child) => SizedBox(
+                        width: width.value,
+                        child: AdaptiveSidePanel(
+                          open: open.value,
+                          onOpenChanged: (value) => open.value = value,
+                          animate: false,
+                          defaultWidthFraction: 0.45,
+                          panel: const SizedBox.expand(key: panelKey),
+                          child: child!,
+                        ),
                       ),
                     ),
                   ),
                 ),
               ),
             ),
-          ),
-        );
-        await tester.pumpAndSettle();
+          );
+          await tester.pumpAndSettle();
 
-        final hostWidths = screenWidth >= 900
-            ? <double>[width.value, 640]
-            : <double>[width.value];
-        for (final hostWidth in hostWidths) {
-          width.value = hostWidth;
-          for (final expanded in <bool>[false, if (hostWidth >= 600) true]) {
-            open.value = expanded;
-            await tester.pumpAndSettle();
-            await tester.tap(find.byType(TopBarDynamicCapsule));
-            await tester.pumpAndSettle();
-            final menu = find.ancestor(
-              of: find.text('上下文占用'),
-              matching: find.byType(SingleChildScrollView),
-            ).first;
-            final menuRect = tester.getRect(menu);
-            final chatRect = tester.getRect(find.byKey(chatKey));
-            expect(menuRect.left, greaterThanOrEqualTo(chatRect.left));
-            expect(menuRect.right, lessThanOrEqualTo(chatRect.right));
-            expect(menuRect.width, closeTo(276, 0.1));
-            expect(find.text('添加设备'), findsNothing);
-            final addDevice = find.byTooltip('添加设备');
-            expect(addDevice, findsOneWidget);
-            expect(
-              find.descendant(
-                of: addDevice,
-                matching: find.byIcon(Icons.add_rounded),
-              ),
-              findsOneWidget,
-            );
-            expect(
-              tester.getCenter(addDevice).dy,
-              closeTo(tester.getCenter(find.text('节点与路由')).dy, 0.1),
-            );
-            expect(
-              tester.getCenter(addDevice).dx,
-              direction == TextDirection.ltr
-                  ? greaterThan(tester.getCenter(find.text('节点与路由')).dx)
-                  : lessThan(tester.getCenter(find.text('节点与路由')).dx),
-            );
-            if (expanded) {
-              expect(menuRect.overlaps(tester.getRect(find.byKey(panelKey))), isFalse);
+          final hostWidths = screenWidth >= 900
+              ? <double>[width.value, 640]
+              : <double>[width.value];
+          for (final hostWidth in hostWidths) {
+            width.value = hostWidth;
+            for (final expanded in <bool>[false, if (hostWidth >= 600) true]) {
+              open.value = expanded;
+              await tester.pumpAndSettle();
+              await tester.tap(find.byType(TopBarDynamicCapsule));
+              await tester.pumpAndSettle();
+              final menu = find
+                  .ancestor(
+                    of: find.text('上下文占用'),
+                    matching: find.byType(SingleChildScrollView),
+                  )
+                  .first;
+              final menuRect = tester.getRect(menu);
+              final chatRect = tester.getRect(find.byKey(chatKey));
+              expect(menuRect.left, greaterThanOrEqualTo(chatRect.left));
+              expect(menuRect.right, lessThanOrEqualTo(chatRect.right));
+              expect(menuRect.width, closeTo(276, 0.1));
+              expect(find.text('添加设备'), findsNothing);
+              final addDevice = find.byTooltip('添加设备');
+              expect(addDevice, findsOneWidget);
+              expect(
+                find.descendant(
+                  of: addDevice,
+                  matching: find.byIcon(Icons.add_rounded),
+                ),
+                findsOneWidget,
+              );
+              expect(
+                tester.getCenter(addDevice).dy,
+                closeTo(tester.getCenter(find.text('节点与路由')).dy, 0.1),
+              );
+              expect(
+                tester.getCenter(addDevice).dx,
+                direction == TextDirection.ltr
+                    ? greaterThan(tester.getCenter(find.text('节点与路由')).dx)
+                    : lessThan(tester.getCenter(find.text('节点与路由')).dx),
+              );
+              if (expanded) {
+                expect(
+                  menuRect.overlaps(tester.getRect(find.byKey(panelKey))),
+                  isFalse,
+                );
+              }
+              expect(tester.takeException(), isNull);
+              await tester.tap(find.byType(TopBarDynamicCapsule));
+              await tester.pumpAndSettle();
+              expect(find.text('上下文占用'), findsNothing);
             }
-            expect(tester.takeException(), isNull);
-            await tester.tap(find.byType(TopBarDynamicCapsule));
-            await tester.pumpAndSettle();
-            expect(find.text('上下文占用'), findsNothing);
           }
-        }
-        await tester.pumpWidget(const SizedBox.shrink());
-        // Let the last summary timeout complete after stopping the poll timer.
-        await tester.pump(const Duration(seconds: 5));
-      });
+          await tester.pumpWidget(const SizedBox.shrink());
+          // Let the last summary timeout complete after stopping the poll timer.
+          await tester.pump(const Duration(seconds: 5));
+        },
+      );
     }
   }
 }
@@ -144,7 +151,8 @@ class _PendingStatsBridge extends OperitRuntimeBridge {
 
   /// Rejects pushes unrelated to the context menu.
   @override
-  Future<CorePushSink> push(CorePushRequest request) => throw UnimplementedError();
+  Future<CorePushSink> push(CorePushRequest request) =>
+      throw UnimplementedError();
 
   /// Rejects snapshots unrelated to the context menu.
   @override

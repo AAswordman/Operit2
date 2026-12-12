@@ -1,6 +1,6 @@
 // ignore_for_file: file_names
 
-import 'package:operit2/l10n/legacy_ru_ui.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -10,7 +10,6 @@ import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/link/CoreLinkProtocol.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
-import '../../../../l10n/generated/app_localizations.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
 import '../../../theme/OperitFormStyles.dart';
 import '../../chat/tts/TtsPlaybackController.dart';
@@ -26,7 +25,6 @@ part 'TtsProviderWorkspace.dart';
 part 'TtsSettingsModels.dart';
 part 'SttProviderWidgets.dart';
 part 'SttProviderWorkspace.dart';
-
 
 /// Section widget that manages TTS providers and voices.
 class TtsProviderSection extends StatefulWidget {
@@ -94,9 +92,9 @@ class _TtsProviderSectionState extends State<TtsProviderSection> {
       _reload();
     } on CoreLinkError catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(error.message)),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error.message)));
     }
   }
 
@@ -121,7 +119,7 @@ class _TtsProviderSectionState extends State<TtsProviderSection> {
   /// Builds the single-layer TTS provider card list.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return FutureBuilder<_TtsSectionData>(
       future: _future,
       builder: (context, snapshot) {
@@ -282,7 +280,7 @@ class _SttProviderSectionState extends State<SttProviderSection> {
     core_proxy.SttConfig config,
     String? currentConfigId,
   ) async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     if (config.id == currentConfigId) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(l10n.speechSttCurrentCannotDelete)),
@@ -305,7 +303,7 @@ class _SttProviderSectionState extends State<SttProviderSection> {
       if (!mounted) {
         return;
       }
-      final l10n = AppLocalizations.of(context)!;
+      final l10n = context.l10n;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(l10n.speechSttFailed(error.toString()))),
       );
@@ -314,7 +312,7 @@ class _SttProviderSectionState extends State<SttProviderSection> {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     return FutureBuilder<_SttSectionData>(
       future: _future,
       builder: (context, snapshot) {

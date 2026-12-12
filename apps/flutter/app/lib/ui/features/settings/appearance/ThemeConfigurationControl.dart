@@ -4,13 +4,14 @@ import 'dart:async';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
-import 'package:operit_ui/operit_ui.dart' show OperitFontWeight, PreparedThemeVisual;
+import 'package:operit_ui/operit_ui.dart'
+    show OperitFontWeight, PreparedThemeVisual;
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core;
 import '../../../../data/preferences/UserPreferencesManager.dart';
-import '../../../../l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../common/components/OperitDialog.dart';
 import '../../../main/navigation/AppNavigationModels.dart';
 import '../../../main/navigation/ToolPkgCatalogChangeBus.dart';
@@ -112,9 +113,7 @@ class _ThemeConfigurationControlState extends State<ThemeConfigurationControl> {
     } catch (error) {
       if (mounted && revision == _templateLoadRevision) {
         setState(() {
-          _error = AppLocalizations.of(
-            context,
-          )!.settingsAppearanceThemeConfigFailed('$error');
+          _error = context.l10n.settingsAppearanceThemeConfigFailed('$error');
         });
       }
     }
@@ -139,8 +138,8 @@ class _ThemeConfigurationControlState extends State<ThemeConfigurationControl> {
   /// Displays the active hero stage, saved poster gallery, and plugin theme shelf.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
-    final isEnglish = Localizations.localeOf(context).languageCode == 'en';
+    final l10n = context.l10n;
+
     return StreamBuilder<core.ThemeConfigState>(
       stream: _catalog,
       builder: (context, snapshot) {
@@ -217,7 +216,7 @@ class _ThemeConfigurationControlState extends State<ThemeConfigurationControl> {
                   _buildGallerySection(
                     context: context,
                     l10n: l10n,
-                    isEnglish: isEnglish,
+
                     totalCount: state.configs.length,
                     otherConfigs: otherConfigs,
                   ),
@@ -244,7 +243,7 @@ class _ThemeConfigurationControlState extends State<ThemeConfigurationControl> {
   Widget _buildGallerySection({
     required BuildContext context,
     required AppLocalizations l10n,
-    required bool isEnglish,
+
     required int totalCount,
     required List<core.CoreDataPreferencesThemeConfigManagerThemeConfig>
     otherConfigs,
@@ -326,9 +325,8 @@ class _ThemeConfigurationControlState extends State<ThemeConfigurationControl> {
                     child: ThemeCreateCanvasCard(
                       key: const ValueKey('theme-config-create'),
                       title: l10n.settingsAppearanceThemeNew,
-                      subtitle: isEnglish
-                          ? 'From defaults, current, or plugin packs'
-                          : '从默认、当前或插件模板衍生',
+                      subtitle:
+                          context.l10n.uiThemeConfigurationControlSubtitle,
                       busy: _busy,
                       onTap: _create,
                     ),
@@ -353,9 +351,9 @@ class _ThemeConfigurationControlState extends State<ThemeConfigurationControl> {
     } catch (error) {
       if (mounted) {
         setState(
-          () => _error = AppLocalizations.of(
-            context,
-          )!.settingsAppearanceThemeConfigFailed('$error'),
+          () => _error = context.l10n.settingsAppearanceThemeConfigFailed(
+            '$error',
+          ),
         );
       }
     } finally {
@@ -401,7 +399,7 @@ class _ThemeConfigurationControlState extends State<ThemeConfigurationControl> {
   Future<void> _delete(
     core.CoreDataPreferencesThemeConfigManagerThemeConfig config,
   ) async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final accepted = await showDialog<bool>(
       context: context,
       builder: (context) => OperitDialogScaffold(
@@ -489,9 +487,9 @@ class _ThemeConfigurationControlState extends State<ThemeConfigurationControl> {
     core.CoreDataPreferencesThemeConfigManagerThemeConfig config,
   ) async {
     final name = await _readName(
-      AppLocalizations.of(context)!.settingsAppearanceThemeConfigRename,
+      context.l10n.settingsAppearanceThemeConfigRename,
       config.name,
-      AppLocalizations.of(context)!.save,
+      context.l10n.save,
     );
     if (name == null || !mounted) return;
     await _run(() async {
@@ -556,7 +554,7 @@ class _ThemeConfigurationControlState extends State<ThemeConfigurationControl> {
     final title = template.templateName.isNotEmpty
         ? template.templateName
         : template.label;
-    final isEnglish = Localizations.localeOf(context).languageCode == 'en';
+
     final applied = await ThemeLivePreviewDialog.show(
       context,
       title: title,
@@ -565,7 +563,7 @@ class _ThemeConfigurationControlState extends State<ThemeConfigurationControl> {
       ),
       visual: prepared,
       assets: _assets,
-      applyLabel: isEnglish ? 'Create & Use' : '创建并启用',
+      applyLabel: context.l10n.uiThemeConfigurationControlApplyLabel,
     );
     prepared.dispose();
     if (applied == true && mounted) {
@@ -579,7 +577,7 @@ class _ThemeConfigurationControlState extends State<ThemeConfigurationControl> {
     String initial,
     String actionLabel,
   ) async {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     var selectedName = initial;
     final form = GlobalKey<FormState>();
     return showDialog<String>(
