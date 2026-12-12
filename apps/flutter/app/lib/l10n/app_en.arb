@@ -7090,5 +7090,13 @@
         "type": "String"
       }
     }
-  }
+  },
+  "workspaceGitMenu": "Git version control",
+  "workspaceGitConfigureTitle": "Configure Git version control",
+  "workspaceGitRemoveTitle": "Remove Git version control",
+  "workspaceGitRemoveConfirm": "This deletes the workspace's .git directory and all local commit history. This cannot be undone. Continue?",
+  "workspaceGitConfigureConfirm": "Initialize Git in this workspace and set the commit name and email from the signed-in GitHub account. No token is saved or written anywhere.",
+  "workspaceGitRemoved": "Git version control removed",
+  "workspaceGitConfigured": "Git version control configured",
+  "workspaceGitFailed": "Git operation failed"
 }

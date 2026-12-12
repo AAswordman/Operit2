@@ -5732,5 +5732,13 @@
   "uiAppearanceSettingsPanelChildren7": " · Custom",
   "uiAppearanceSettingsPanelChildren8": " · Default",
   "uiThemeGalleryComponentsBuild7": "副本",
-  "usageMonthShort": "{month, select, 1{янв.} 2{февр.} 3{мар.} 4{апр.} 5{май} 6{июн.} 7{июл.} 8{авг.} 9{сен.} 10{окт.} 11{ноя.} 12{дек.} other{}}"
+  "usageMonthShort": "{month, select, 1{янв.} 2{февр.} 3{мар.} 4{апр.} 5{май} 6{июн.} 7{июл.} 8{авг.} 9{сен.} 10{окт.} 11{ноя.} 12{дек.} other{}}",
+  "workspaceGitMenu": "Контроль версий Git",
+  "workspaceGitConfigureTitle": "Настроить контроль версий Git",
+  "workspaceGitRemoveTitle": "Удалить контроль версий Git",
+  "workspaceGitRemoveConfirm": "Будет удалён каталог .git этой рабочей области и вся локальная история коммитов. Действие необратимо. Продолжить?",
+  "workspaceGitConfigureConfirm": "Git будет инициализирован в этой рабочей области, а имя и адрес электронной почты для коммитов будут взяты из учётной записи GitHub. Никакие токены не сохраняются.",
+  "workspaceGitRemoved": "Контроль версий Git удалён",
+  "workspaceGitConfigured": "Контроль версий Git настроен",
+  "workspaceGitFailed": "Операция Git завершилась ошибкой"
 }

@@ -26,6 +26,7 @@ import '../screens/ScreenRouteRegistry.dart';
 import '../../theme/OperitTheme.dart';
 import '../../window/DetachedChatWindowLauncher.dart';
 import '../../window/OperitWindowPlatform.dart';
+import '../../../util/workspace_git_service.dart';
 import 'CollapsedDrawerContent.dart';
 import 'ChatHistoryTree.dart';
 import '../../common/components/M3LoadingIndicator.dart';
@@ -517,6 +518,63 @@ class _DrawerContentState extends State<DrawerContent> {
       () => _chatCoreProxy.moveChatToWorkspace(
         chatId: history.id,
         workspaceId: workspaceId,
+      ),
+    );
+  }
+
+  /// Configures or removes local Git version control for a workspace.
+  ///
+  /// One menu entry inspects the current repository state first: an existing
+  /// repository is offered removal (with confirmation), otherwise the signed-in
+  /// GitHub identity is used to initialize one. Credentials are never written
+  /// to the command line or the workspace.
+  Future<void> _toggleWorkspaceGit(_WorkspaceSection section) async {
+    final workspaceId = section.workspaceId;
+    if (workspaceId == null || !mounted) return;
+    final service = WorkspaceGitService(_clients);
+    final isRepo = await service.isRepository(workspaceId);
+    if (!mounted) return;
+
+    final l10n = context.l10n;
+    final remove = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(isRepo
+            ? l10n.workspaceGitRemoveTitle
+            : l10n.workspaceGitConfigureTitle),
+        content: Text(
+          isRepo
+              ? l10n.workspaceGitRemoveConfirm
+              : l10n.workspaceGitConfigureConfirm,
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: Text(l10n.cancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: Text(l10n.ok),
+          ),
+        ],
+      ),
+    );
+    if (remove != true || !mounted) return;
+
+    final result = isRepo
+        ? await service.remove(workspaceId)
+        : await service.configure(workspaceId);
+    if (!mounted) return;
+    final currentL10n = context.l10n;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          result.ok
+              ? (isRepo
+                  ? currentL10n.workspaceGitRemoved
+                  : currentL10n.workspaceGitConfigured)
+              : '${currentL10n.workspaceGitFailed}: ${result.message}',
+        ),
       ),
     );
   }
@@ -1316,7 +1374,13 @@ class _WorkspaceSection {
       <core_proxy.ChatHistoryListItem>[];
 }
 
-enum _WorkspaceQuickAction { createChat, createGroup, togglePinned, delete }
+enum _WorkspaceQuickAction {
+  createChat,
+  createGroup,
+  togglePinned,
+  toggleGit,
+  delete,
+}
 
 class _WorkspaceHeader extends StatelessWidget {
   const _WorkspaceHeader({
@@ -1333,6 +1397,7 @@ class _WorkspaceHeader extends StatelessWidget {
     required this.onCreateConversation,
     required this.onCreateGroup,
     required this.onTogglePinned,
+    this.onToggleGit,
     this.onDelete,
   });
 
@@ -1348,6 +1413,7 @@ class _WorkspaceHeader extends StatelessWidget {
   final VoidCallback onCreateConversation;
   final VoidCallback onCreateGroup;
   final VoidCallback onTogglePinned;
+  final VoidCallback? onToggleGit;
   final VoidCallback? onDelete;
 
   void _select(_WorkspaceQuickAction action) {
@@ -1358,6 +1424,8 @@ class _WorkspaceHeader extends StatelessWidget {
         onCreateGroup();
       case _WorkspaceQuickAction.togglePinned:
         onTogglePinned();
+      case _WorkspaceQuickAction.toggleGit:
+        onToggleGit?.call();
       case _WorkspaceQuickAction.delete:
         onDelete?.call();
     }
@@ -1422,6 +1490,7 @@ class _WorkspaceHeader extends StatelessWidget {
               pinned: pinned,
               canCreate: canCreate,
               onSelected: _select,
+              canManageGit: onToggleGit != null,
               canDelete: onDelete != null,
             ),
             const SizedBox(width: 4),
@@ -1571,6 +1640,7 @@ class _WorkspaceActionsMenu extends StatelessWidget {
     required this.pinned,
     required this.canCreate,
     required this.canDelete,
+    required this.canManageGit,
     required this.onSelected,
   });
 
@@ -1578,6 +1648,7 @@ class _WorkspaceActionsMenu extends StatelessWidget {
   final bool pinned;
   final bool canCreate;
   final bool canDelete;
+  final bool canManageGit;
   final ValueChanged<_WorkspaceQuickAction> onSelected;
 
   @override
@@ -1605,6 +1676,12 @@ class _WorkspaceActionsMenu extends StatelessWidget {
             icon: pinned ? Icons.push_pin_outlined : Icons.push_pin_rounded,
             label: pinned ? context.l10n.unpin : context.l10n.pin,
           ),
+          if (canManageGit)
+            SidebarMenuAction(
+              value: _WorkspaceQuickAction.toggleGit,
+              icon: Icons.source_outlined,
+              label: context.l10n.workspaceGitMenu,
+            ),
           if (canDelete)
             SidebarMenuAction(
               value: _WorkspaceQuickAction.delete,
