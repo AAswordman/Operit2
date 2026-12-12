@@ -44,43 +44,43 @@ const _widths = <
   (
     viewport: 320,
     normalColumn: 288,
-    normalAvatar: 186,
-    normal: 216,
+    normalAvatar: 210.8,
+    normal: 244.8,
     wide: 288,
   ),
   (
     viewport: 360,
     normalColumn: 328,
-    normalAvatar: 216,
-    normal: 246,
+    normalAvatar: 244.8,
+    normal: 278.8,
     wide: 328,
   ),
   (
     viewport: 464,
     normalColumn: 432,
-    normalAvatar: 294,
-    normal: 324,
+    normalAvatar: 333.2,
+    normal: 367.2,
     wide: 432,
   ),
   (
     viewport: 934,
     normalColumn: 700,
-    normalAvatar: 495,
-    normal: 525,
+    normalAvatar: 561,
+    normal: 595,
     wide: 902,
   ),
   (
     viewport: 1574,
     normalColumn: 700,
-    normalAvatar: 495,
-    normal: 525,
+    normalAvatar: 561,
+    normal: 595,
     wide: 1040,
   ),
   (
     viewport: 513.7,
     normalColumn: 481.7,
-    normalAvatar: 331.275,
-    normal: 361.275,
+    normalAvatar: 375.445,
+    normal: 409.445,
     wide: 481.7,
   ),
 ];
@@ -95,7 +95,7 @@ void main() {
           'production chat pane ${row.viewport}, wide=$wide, avatar=$avatar',
           (tester) async {
             final expectedWidth = wide
-                ? row.wide * 0.75
+                ? row.wide
                 : avatar
                 ? row.normalAvatar
                 : row.normal;
@@ -233,8 +233,8 @@ void main() {
     );
     final surface = find.byType(BubbleSurface);
     final compactWidth = tester.getSize(surface).width;
-    expect(_maximumWidth(tester, surface), closeTo(216.0, 0.01));
-    expect(compactWidth, lessThanOrEqualTo(216.0));
+    expect(_maximumWidth(tester, surface), closeTo(244.8, 0.01));
+    expect(compactWidth, lessThanOrEqualTo(244.8));
     _expectInsets(tester, surface, left: 8, right: 8);
     _previewInsets(tester, {
       'bubbleUserContentPaddingLeft': 12.0,
@@ -243,13 +243,13 @@ void main() {
     await tester.pumpAndSettle();
     _expectInsets(tester, surface, left: 12, right: 12);
     final comfortableWidth = tester.getSize(surface).width;
-    expect(comfortableWidth, lessThanOrEqualTo(216.0));
+    expect(comfortableWidth, lessThanOrEqualTo(244.8));
     expect(comfortableWidth - compactWidth, closeTo(8, 0.01));
     debugPrint(
       'Short user bubble: compact=$compactWidth, comfortable=$comfortableWidth, '
-      'maximum=216.0',
+      'maximum=244.8',
     );
-    expect(_maximumWidth(tester, surface), closeTo(216.0, 0.01));
+    expect(_maximumWidth(tester, surface), closeTo(244.8, 0.01));
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -449,7 +449,7 @@ void main() {
     expect(find.byType(MarkdownImageRenderer), findsOneWidget);
     expect(
       tester.getSize(find.byType(MarkdownImageRenderer)).width,
-      closeTo(216.0, 0.01),
+      closeTo(244.8, 0.01),
     );
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());

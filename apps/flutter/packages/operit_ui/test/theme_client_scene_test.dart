@@ -34,51 +34,45 @@ void main() {
     (
       sceneWidth: 320.0,
       normalColumn: 288.0,
-      normalOn: 186.0,
-      normalOff: 216.0,
+      normalOn: 210.8,
+      normalOff: 244.8,
       wideColumn: 288.0,
-      wideBubble: 216.0,
     ),
     (
       sceneWidth: 360.0,
       normalColumn: 328.0,
-      normalOn: 216.0,
-      normalOff: 246.0,
+      normalOn: 244.8,
+      normalOff: 278.8,
       wideColumn: 328.0,
-      wideBubble: 246.0,
     ),
     (
       sceneWidth: 464.0,
       normalColumn: 432.0,
-      normalOn: 294.0,
-      normalOff: 324.0,
+      normalOn: 333.2,
+      normalOff: 367.2,
       wideColumn: 432.0,
-      wideBubble: 324.0,
     ),
     // The fixed Studio sidebar consumes 280 of the local scene width.
     (
       sceneWidth: 793.7,
       normalColumn: 481.7,
-      normalOn: 331.275,
-      normalOff: 361.275,
+      normalOn: 375.445,
+      normalOff: 409.445,
       wideColumn: 481.7,
-      wideBubble: 361.275,
     ),
     (
       sceneWidth: 1214.0,
       normalColumn: 700.0,
-      normalOn: 495.0,
-      normalOff: 525.0,
+      normalOn: 561.0,
+      normalOff: 595.0,
       wideColumn: 902.0,
-      wideBubble: 676.5,
     ),
     (
       sceneWidth: 1854.0,
       normalColumn: 700.0,
-      normalOn: 495.0,
-      normalOff: 525.0,
+      normalOn: 561.0,
+      normalOff: 595.0,
       wideColumn: 1040.0,
-      wideBubble: 780.0,
     ),
   ];
   for (final geometry in bubbleGeometry) {
@@ -101,7 +95,7 @@ void main() {
                   ? geometry.wideColumn
                   : geometry.normalColumn;
               final expectedBubble = wide
-                  ? geometry.wideBubble
+                  ? geometry.wideColumn
                   : showAvatar
                   ? geometry.normalOn
                   : geometry.normalOff;
@@ -148,10 +142,10 @@ void main() {
                 showAvatar: showAvatar,
                 columnWidth: 288,
                 bubbleWidth: wide
-                    ? 216.0
+                    ? 288
                     : showAvatar
-                    ? 186.0
-                    : 216.0,
+                    ? 210.8
+                    : 244.8,
                 left: left,
                 right: right,
               );
@@ -163,7 +157,7 @@ void main() {
     }
   }
 
-  testWidgets('wide short AI and user bubbles both remain compact', (
+  testWidgets('wide short AI fills the column while user remains compact', (
     tester,
   ) async {
     await _pumpLocalBubbleScene(
@@ -175,10 +169,7 @@ void main() {
     );
     final ai = _sceneBubble(false);
     final user = _sceneBubble(true);
-    final aiSurface = tester.widget<BubbleSurface>(ai);
-    final aiPadding = aiSurface.child as Padding;
-    final aiTextWidth = tester.getSize(find.byWidget(aiPadding.child!)).width;
-    expect(tester.getSize(ai).width, closeTo(aiTextWidth + 16, 0.01));
+    expect(tester.getSize(ai).width, closeTo(328, 0.01));
     final userSurface = tester.widget<BubbleSurface>(user);
     final userPadding = userSurface.child as Padding;
     final textWidth = tester.getSize(find.byWidget(userPadding.child!)).width;
@@ -188,7 +179,6 @@ void main() {
           .ancestor(of: _sceneMessageTarget(true), matching: find.byType(Column))
           .first,
     );
-    expect(tester.getRect(ai).left, closeTo(column.left, 0.01));
     expect(tester.getRect(user).right, closeTo(column.right, 0.01));
     expect(tester.takeException(), isNull);
   });
@@ -231,7 +221,7 @@ void main() {
       );
       await tester.pump();
       final user = _sceneBubble(true);
-      expect(tester.getSize(user).width, closeTo(186.0, 0.01));
+      expect(tester.getSize(user).width, closeTo(210.8, 0.01));
       expect(
         (tester.widget<BubbleSurface>(user).child as Padding).padding,
         const EdgeInsets.all(16),

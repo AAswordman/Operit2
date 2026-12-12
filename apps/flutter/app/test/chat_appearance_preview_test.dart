@@ -153,10 +153,10 @@ void main() {
             matching: find.byType(BubbleSurface),
           );
           final expectedMaximum = wide
-              ? 216.0
+              ? 288.0
               : avatar
-              ? 186.0
-              : 216.0;
+              ? 210.8
+              : 244.8;
           for (final surface in [ai, user]) {
             expect(
               _bubbleMaximumWidth(tester, surface),
