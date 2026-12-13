@@ -9,6 +9,8 @@ void main() {
   for (final (width, fontSize, scale, locale) in [
     (280.0, 12.0, 1.0, const Locale('zh')),
     (280.0, 16.0, 1.5, const Locale('zh')),
+    (328.0, 12.0, 1.0, const Locale('zh')),
+    (280.0, 16.0, 1.5, const Locale('en')),
     (640.0, 12.0, 1.0, const Locale('en')),
     (640.0, 16.0, 1.5, const Locale('en')),
   ]) {
@@ -119,6 +121,15 @@ void main() {
           expect(
             tester.getSize(thinkingHeader).height,
             tester.getSize(toolHeader).height,
+          );
+          final previewViewport = find.ancestor(
+            of: preview,
+            matching: find.byType(SingleChildScrollView),
+          );
+          expect(
+            tester.getRect(previewViewport).right,
+            closeTo(tester.getRect(thinkingHeader).right, 0.001),
+            reason: 'the preview must use all space after the title',
           );
 
           // Compare complete rows as well as headers: trailing padding must
