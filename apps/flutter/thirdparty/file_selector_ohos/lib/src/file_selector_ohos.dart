@@ -4,6 +4,8 @@
 
 // ignore_for_file: public_member_api_docs
 
+import 'dart:io';
+
 import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/services.dart';
@@ -52,6 +54,26 @@ class FileSelectorOhos extends FileSelectorPlatform {
     }
   }
 
+  /// Stages memory-backed exports privately and writes the picker URI through its native handle.
+  @override
+  Future<FileSaveLocation?> saveFile({
+    required XFile file,
+    List<XTypeGroup>? acceptedTypeGroups,
+    SaveDialogOptions options = const SaveDialogOptions(),
+  }) async {
+    final location = await getSaveLocation(
+        acceptedTypeGroups: acceptedTypeGroups, options: options);
+    if (location == null) return null;
+    final directory = await Directory.systemTemp.createTemp('operit-export-');
+    try {
+      final path = '${directory.path}/payload';
+      await file.saveTo(path);
+      return await _copyToDocument(path, location);
+    } finally {
+      await directory.delete(recursive: true);
+    }
+  }
+
   /// Copies a host-backed snapshot into the selected document without reading its bytes in Dart.
   @override
   Future<FileSaveLocation?> saveFileReference({
@@ -64,8 +86,14 @@ class FileSelectorOhos extends FileSelectorPlatform {
     if (location == null) {
       return null;
     }
+    return _copyToDocument(file.path, location);
+  }
+
+  /// Keeps the document grant intact until the native copy completes.
+  Future<FileSaveLocation> _copyToDocument(
+      String path, FileSaveLocation location) async {
     await _saveChannel.invokeMethod<void>('copyFileFromPath', <String, Object?>{
-      'sourcePath': file.path,
+      'sourcePath': path,
       'destinationUri': location.path,
     });
     return location;
@@ -126,6 +154,18 @@ class FileSelectorOhos extends FileSelectorPlatform {
     String? confirmButtonText,
   }) async {
     return _api.getDirectoryPath(initialDirectory);
+  }
+
+  @override
+  Future<List<String>> getDirectoryPaths({
+    String? initialDirectory,
+    String? confirmButtonText,
+  }) async {
+    final directory = await getDirectoryPath(
+      initialDirectory: initialDirectory,
+      confirmButtonText: confirmButtonText,
+    );
+    return directory == null ? <String>[] : <String>[directory];
   }
 
   XFile _xFileFromFileResponse(FileResponse file) {

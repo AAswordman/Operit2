@@ -326,6 +326,7 @@ export class OperitRuntimeChannel {
   private runtimeRoot: string = '';
   private workspaceRoot: string = '';
   private windowStage: window.WindowStage | null = null;
+  private folderGrantsReady: Promise<void>;
   private musicPlayer: media.AVPlayer | null = null;
   private musicState: string = 'stopped';
   private musicSource: string | null = null;
@@ -390,19 +391,22 @@ export class OperitRuntimeChannel {
   };
 
   /// Creates the OpenHarmony runtime channel.
-  constructor(channel: MethodChannel, context: common.UIAbilityContext, windowStage: window.WindowStage | null) {
+  constructor(channel: MethodChannel, context: common.UIAbilityContext, windowStage: window.WindowStage | null,
+    folderGrantsReady: Promise<void>) {
     this.channel = channel;
     this.context = context;
     this.windowStage = windowStage;
+    this.folderGrantsReady = folderGrantsReady;
   }
 
   /// Registers the OpenHarmony runtime MethodChannel handler.
   static register(
     channel: MethodChannel,
     context: common.UIAbilityContext,
-    windowStage: window.WindowStage | null
+    windowStage: window.WindowStage | null,
+    folderGrantsReady: Promise<void>
   ): OperitRuntimeChannel {
-    const runtimeChannel = new OperitRuntimeChannel(channel, context, windowStage);
+    const runtimeChannel = new OperitRuntimeChannel(channel, context, windowStage, folderGrantsReady);
     OperitRuntimeChannel.activeRuntimeChannel = runtimeChannel;
     channel.setMethodCallHandler({
       onMethodCall: (call: MethodCall, result: MethodResult): void => {
@@ -644,7 +648,7 @@ export class OperitRuntimeChannel {
     });
   }
 
-  /// Returns default OpenHarmony runtime storage paths.
+  /// Returns default OpenHarmony runtime and workspace storage paths.
   private defaultStoragePaths(): StoragePaths {
     return {
       runtimeRoot: `${this.context.filesDir}/runtime`,
@@ -781,6 +785,7 @@ export class OperitRuntimeChannel {
     if (this.runtimeRoot.length === 0 || this.workspaceRoot.length === 0) {
       throw new Error('Runtime and workspace roots must be set before runtime creation');
     }
+    await this.folderGrantsReady;
     await this.stageOhosVrootAssets();
     if (this.destroyed) throw new Error('Runtime channel was destroyed during asset staging');
     try {

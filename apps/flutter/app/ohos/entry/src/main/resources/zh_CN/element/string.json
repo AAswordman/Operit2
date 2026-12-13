@@ -28,6 +28,10 @@
       "name": "permission_pasteboard_reason",
       "value": "用于读取粘贴到聊天输入框的文字和图片。"
     },
+    {
+      "name": "permission_file_access_persist_reason",
+      "value": "用于持续访问用户在系统文件选择器中选定的文件夹。"
+    },
     { "name": "clipboard_paste_image_prompt", "value": "点击粘贴以添加剪贴板中的图片。" },
     { "name": "clipboard_paste_cancel", "value": "取消" }
   ]

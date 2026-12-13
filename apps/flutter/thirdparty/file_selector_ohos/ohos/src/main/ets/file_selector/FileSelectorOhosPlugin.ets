@@ -13,20 +13,37 @@ import {
   FlutterPluginBinding
 } from '@ohos/flutter_ohos/src/main/ets/embedding/engine/plugins/FlutterPlugin';
 import { FileSelectorApiImpl } from './FileSelectorApiImpl'
+import common from '@ohos.app.ability.common';
+import { restoreFolderGrants as restoreStoredFolderGrants } from './OhosFolderGrantStore';
 
 const TAG = "FileSelectorOhosPlugin"
 
 export default class FileSelectorOhosPlugin implements FlutterPlugin, AbilityAware {
+  private static folderGrantRestores: Map<string, Promise<void>> = new Map<string, Promise<void>>();
 
   private pluginBinding: FlutterPluginBinding | null = null;
   private fileSelectorApi: FileSelectorApiImpl | null = null;
+  private folderGrantsReady: Promise<void> = Promise.resolve();
+
+  /// Restores persisted system folder grants once for the current application storage.
+  static restoreFolderGrants(context: common.UIAbilityContext): Promise<void> {
+    const existing = this.folderGrantRestores.get(context.filesDir);
+    if (existing !== undefined) return existing;
+    const pending = restoreStoredFolderGrants(context).catch((error: Object): never => {
+      this.folderGrantRestores.delete(context.filesDir);
+      throw error;
+    });
+    this.folderGrantRestores.set(context.filesDir, pending);
+    return pending;
+  }
 
   getUniqueClassName(): string {
     return "FileSelectorOhosPlugin"
   }
 
   onAttachedToAbility(binding: AbilityPluginBinding): void {
-    this.fileSelectorApi = new FileSelectorApiImpl(binding);
+    this.folderGrantsReady = FileSelectorOhosPlugin.restoreFolderGrants(binding.getAbility().context);
+    this.fileSelectorApi = new FileSelectorApiImpl(binding, this.folderGrantsReady);
     if (this.pluginBinding != null) {
       this.fileSelectorApi.setup(this.pluginBinding.getBinaryMessenger(), binding);
     }

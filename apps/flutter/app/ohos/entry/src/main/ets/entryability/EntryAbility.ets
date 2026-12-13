@@ -11,6 +11,7 @@ import MethodChannel from '@ohos/flutter_ohos/src/main/ets/plugin/common/MethodC
 import Want from '@ohos.app.ability.Want';
 import AbilityConstant from '@ohos.app.ability.AbilityConstant';
 import { OperitRuntimeChannel } from './OperitRuntimeChannel';
+import FileSelectorOhosPlugin from 'file_selector_ohos';
 
 export default class EntryAbility extends FlutterAbility {
   private pdfPreview: OperitPdfPreview | null = null;
@@ -37,6 +38,7 @@ export default class EntryAbility extends FlutterAbility {
   /// Configures Flutter plugins and the Operit runtime channel.
   configureFlutterEngine(flutterEngine: FlutterEngine) {
     super.configureFlutterEngine(flutterEngine)
+    const folderGrantsReady = FileSelectorOhosPlugin.restoreFolderGrants(this.context);
     GeneratedPluginRegistrant.registerWith(flutterEngine)
     this.registerPackageInfoChannel(flutterEngine)
     this.audioPlayers = new OperitAudioPlayers(flutterEngine, this.context)
@@ -58,7 +60,7 @@ export default class EntryAbility extends FlutterAbility {
       }
     })
     const channel = new MethodChannel(flutterEngine.getDartExecutor(), 'operit/runtime')
-    const runtime = OperitRuntimeChannel.register(channel, this.context, this.currentWindowStage)
+    const runtime = OperitRuntimeChannel.register(channel, this.context, this.currentWindowStage, folderGrantsReady)
     this.operitRuntimeChannel = runtime
     this.pdfPreview = new OperitPdfPreview(flutterEngine, this.context,
       (request: string): Promise<string> => runtime.renderPdf(request))

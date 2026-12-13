@@ -118,11 +118,22 @@ impl SlavePty for Slave {
     /// Copies shell arguments and starts the architecture-selected interpreter asynchronously.
     fn spawn_command(&self, command: CommandBuilder) -> anyhow::Result<Box<dyn Child + Send + Sync>> {
         let root = CString::new(self.0.root.as_os_str().as_bytes())?;
-        let hosts: Vec<CString> = self.0.hosts.iter().map(|path| CString::new(path.as_os_str().as_bytes())).collect::<Result<_,_>>()?;
-        let guests: Vec<CString> = self.0.hosts.iter().map(|path| CString::new(format!("/mnt/host-root{}", path.display()))).collect::<Result<_,_>>()?;
+        let working_directory = command.get_cwd().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Linux cwd is required"))?;
+        let mut host_paths = self.0.hosts.clone();
+        if let Some(host_path) = working_directory.strip_prefix("/mnt/host-root") {
+            let host_path = PathBuf::from(host_path);
+            if !host_path.is_absolute() || !host_path.is_dir() {
+                return Err(io::Error::new(io::ErrorKind::NotFound, "Linux terminal working directory is not an accessible host directory").into());
+            }
+            if !host_paths.iter().any(|mounted| host_path.starts_with(mounted)) {
+                host_paths.push(host_path);
+            }
+        }
+        let hosts: Vec<CString> = host_paths.iter().map(|path| CString::new(path.as_os_str().as_bytes())).collect::<Result<_,_>>()?;
+        let guests: Vec<CString> = host_paths.iter().map(|path| CString::new(format!("/mnt/host-root{}", path.display()))).collect::<Result<_,_>>()?;
         let mut sources: Vec<_> = hosts.iter().map(|path| path.as_ptr()).collect(); sources.push(std::ptr::null());
         let mut targets: Vec<_> = guests.iter().map(|path| path.as_ptr()).collect(); targets.push(std::ptr::null());
-        let cwd = CString::new(command.get_cwd().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Linux cwd is required"))?.as_bytes())?;
+        let cwd = CString::new(working_directory.as_bytes())?;
         let args: Vec<CString> = command.get_argv().iter().map(|value| CString::new(value.as_bytes())).collect::<Result<_, _>>()?;
         let env: Vec<CString> = command.iter_extra_env_as_str().map(|(key,value)| CString::new(format!("{key}={value}"))).collect::<Result<_, _>>()?;
         let mut argv: Vec<_> = args.iter().map(|value| value.as_ptr()).collect(); argv.push(std::ptr::null());
