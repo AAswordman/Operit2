@@ -291,7 +291,13 @@ class _ChatContextStatsTopBarButtonState
       });
     } catch (error, stackTrace) {
       if (!mounted || epoch != _requestEpoch) return;
-      if (!_loadFailed) {
+      // During compaction the Core is busy generating the summary, so the window
+      // estimate is expected to be temporarily unavailable (or to exceed our
+      // timeout). Treat it as a transient state instead of a load failure: keep the
+      // last good snapshot and do not surface "context info unavailable". The
+      // Completed/Idle processing-state callback reloads it once summarization ends.
+      final summarizing = _compacting || _processingState.tag == 'Summarizing';
+      if (!summarizing && !_loadFailed) {
         ClientLogger.e(
           'Failed to load chat context summary chatId=${widget.currentChatId}',
           tag: 'ChatContextStats',
@@ -302,7 +308,7 @@ class _ChatContextStatsTopBarButtonState
       // Keep the last snapshot; the panel displays the refresh error alongside it.
       setState(() {
         _loading = false;
-        _loadFailed = true;
+        if (!summarizing) _loadFailed = true;
       });
     } finally {
       if (epoch == _requestEpoch) _pollingSummary = false;
