@@ -1,10 +1,6 @@
 import type { Card, Group, TagValues } from "./model";
 
-/**
- * Orders cards by their persisted manual position, then creation time and identity as
- * stable fallbacks. Cards written before sortOrder existed all default to 0, so legacy
- * installations keep a deterministic creation order instead of an arbitrary storage order.
- */
+/** Orders cards by manual position, creation time and identity for deterministic ties. */
 export function compareCardsByOrder(left: Card, right: Card): number {
   return left.sortOrder - right.sortOrder || left.createdAt - right.createdAt || left.id.localeCompare(right.id);
 }
@@ -47,12 +43,10 @@ export function readCharacter(value: unknown, id = ""): Card {
   if (card.themeConfigId?.trim() === "") card.themeConfigId = null;
   card.attachedTagIds = card.attachedTagIds.filter((tag): tag is string => typeof tag === "string");
   if (card.memoryBindingMode !== "SHARED") card.memoryBindingMode = "CHARACTER";
-  for (const field of ["createdAt", "updatedAt"] as const) {
+  for (const field of ["createdAt", "updatedAt", "sortOrder"] as const) {
     const timestamp = typeof source[field] === "string" ? Number(source[field]) : source[field];
     card[field] = typeof timestamp === "number" && Number.isSafeInteger(timestamp) && timestamp >= 0 ? timestamp : 0;
   }
-  const order = typeof source.sortOrder === "string" ? Number(source.sortOrder) : source.sortOrder;
-  card.sortOrder = typeof order === "number" && Number.isSafeInteger(order) && order >= 0 ? order : 0;
   const policy = card.toolAccessConfig;
   card.toolAccessConfig = { ...defaults.toolAccessConfig };
   card.toolAccessConfig.enabled = policy.enabled === true;

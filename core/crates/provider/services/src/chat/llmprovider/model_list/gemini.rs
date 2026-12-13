@@ -13,38 +13,18 @@ pub(super) fn request_url(
     operation: &ProviderOperationSpec,
 ) -> Result<String, String> {
     let mut url = url::Url::parse(&provider.endpoint).map_err(|error| error.to_string())?;
-    let segments: Vec<_> = url
-        .path_segments()
-        .ok_or_else(|| "Google model-list endpoint must have URL path segments".to_string())?
-        .filter(|segment| !segment.is_empty())
-        .collect();
-    // Match the version anywhere so gateway prefixes (e.g. /relay/v1beta) are preserved,
-    // mirroring the OpenAI-compatible `models_path()` semantics. Rebuild as
-    // "<prefix>/<version>/models" instead of discarding the configured prefix.
-    // The version may be followed by `models` (and optional trailing resource segments).
-    let is_version = |segment: &str| segment == "v1" || segment == "v1beta";
-    let path = if segments.is_empty() {
+    let path = url.path().trim_end_matches('/');
+    let segments: Vec<_> = path.split('/').collect();
+    let path = if path.is_empty() {
         operation.path.clone()
     } else {
-        let version_index = segments.iter().enumerate().find(|(index, segment)| {
-            is_version(segment)
-                && segments
-                    .get(index + 1)
-                    .map_or(true, |next| *next == "models")
-        });
-        match version_index {
-            Some((index, _)) => {
-                let mut parts = segments[..index + 1].to_vec();
-                parts.push("models");
-                format!("/{}", parts.join("/"))
-            }
-            None => {
-                return Err(format!(
-                    "unsupported Google model-list endpoint path: {}",
-                    url.path()
-                ));
-            }
-        }
+        let index = segments.iter().enumerate().rfind(|(index, segment)| {
+            matches!(**segment, "v1" | "v1beta")
+                && (index + 1 == segments.len() || segments[index + 1] == "models")
+        }).map(|(index, _)| index).ok_or_else(|| format!(
+            "unsupported Google model-list endpoint path: {}", url.path()
+        ))?;
+        format!("{}/models", segments[..=index].join("/"))
     };
     url.set_path(&path);
     url.set_query(None);

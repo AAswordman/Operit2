@@ -25,6 +25,7 @@ export interface SidebarLayoutActions {
 export const sectionDragType = 'character-sidebar.section';
 /** Marks a section-reorder payload so a shared drop target can tell it from a chat-id payload. */
 export interface SectionDragData { sectionId: string }
+/** Recognizes a role-section payload separately from conversation identities. */
 export function isSectionDragData(value: unknown): value is SectionDragData {
   return value !== null && typeof value === 'object' && typeof (value as { sectionId?: unknown }).sectionId === 'string';
 }

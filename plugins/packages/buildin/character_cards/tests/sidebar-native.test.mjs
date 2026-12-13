@@ -281,7 +281,7 @@ test('expanded conversations recycle bounded windows without catalog IO and refi
   assert.equal(composeNodes(expanded.tree, node => node.props.key === 'sidebar-chat-c1999').length, 0);
   assert.ok(targets.every(node => node.props.acceptedData === undefined));
   assert.equal(targets.reduce((count, node) => count + (node.props.excludedData?.length ?? 0), 0), visibleChats);
-  assert.ok(targets.every(node => node.props.acceptedTypes.length === 1));
+  assert.ok(targets.every(node => node.props.acceptedTypes.length === (node.props.key.startsWith('sidebar-category-drop-') ? 2 : 1)));
   assert.equal(screen.calls.length, calls, 'Local expansion must not read authoritative catalogs or resources');
   assert.equal(screen.events.length - before, 1, 'A synchronous toggle must render only its final commit');
   const update = screen.events[before].response.update;
@@ -561,6 +561,27 @@ test('long-press pin survives concurrent host reorder and closes the action dial
   assert.equal(result.state['native-sidebar-state'].loading, false);
   assert.equal(composeNodes(result.tree, node => node.type === 'Dialog').length, 0);
   for (const chat of chats) assert.ok(keyedNode(result.tree, 'sidebar-chat-' + chat.id));
+});
+
+test('role header drag reorders cards including hidden empty cards without moving conversations', async () => {
+  const chats = [summary('c1')], data = catalog(chats);
+  data.sections.push({ ...data.sections[0], id: 'card:second', selection: 'card:second',
+    chats: [summary('c2')], conversationGroups: [], ungroupedChats: [summary('c2')] });
+  const screen = mount(context([...chats, summary('c2')]), data, { domain: request => {
+    assert.equal(request.operation, 'character.reorder');
+    assert.deepEqual(JSON.parse(JSON.stringify(request.input)), { ids: ['empty', 'second', 'travel'] });
+    data.sections.push(data.sections.shift());
+    return [];
+  } });
+  const { tree } = await screen.load();
+  const drag = keyedNode(tree, 'sidebar-section-drag-card:travel');
+  assert.equal(drag.props.longPress, true);
+  assert.equal(drag.props.dragType, 'character-sidebar.section');
+  const result = await screen.dispatch(keyedNode(tree, 'sidebar-category-drop-card:second').props.onDrop, drag.props.data);
+  assert.deepEqual(composeNodes(result.tree, node => node.type === 'Draggable' && node.props.dragType === 'character-sidebar.section')
+    .map(node => node.props.data.sectionId), ['card:second', 'card:travel']);
+  assert.equal(screen.calls.filter(call => call.name === 'character-memory.domain').length, 1);
+  assert.ok(screen.calls.filter(call => call.name === 'character-sidebar.catalog').length >= 2);
 });
 
 test('generic drop commits native membership before canonical order, and refuses stale IDs', async () => {

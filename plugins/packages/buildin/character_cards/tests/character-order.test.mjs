@@ -34,9 +34,13 @@ test("character.reorder persists an exact manual order that survives a fresh ope
   const all = plain(await owner.run(session => session.listCharacters())).map(value => value.id);
   assert.equal(all.length, 4);
   const reverse = [...all].reverse();
+  const stale = plain(await owner.run(session => session.getCharacter(all[0])));
   const reordered = plain(await owner.run(session => session.reorderCharacters(reverse)));
   assert.deepEqual(reordered.map(value => value.id), reverse);
   assert.deepEqual(reordered.map(value => value.sortOrder), [0, 1, 2, 3]);
+  await owner.run(session => session.updateCharacter({ ...stale, name: "Renamed" }));
+  const added = await owner.run(session => session.createCharacter(card("New after reorder")));
+  reverse.push(added.id);
   // A fresh repository reads the same order from storage, not from insertion or key order.
   const reopened = await open(disk);
   assert.deepEqual(plain(await reopened.run(session => session.listCharacters())).map(value => value.id), reverse);

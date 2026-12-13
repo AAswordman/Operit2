@@ -108,6 +108,14 @@ fn google_model_list_preserves_configured_origin_and_version() {
             "https://example.com/api/gemini/v1/models",
             "https://example.com/api/gemini/v1/models",
         ),
+        (
+            "https://example.com/gateway//tenant%2Fone/v1beta/models/test:generateContent?key=old#part",
+            "https://example.com/gateway//tenant%2Fone/v1beta/models",
+        ),
+        (
+            "https://example.com/v1/models/gateway/v1beta/",
+            "https://example.com/v1/models/gateway/v1beta/models",
+        ),
     ] {
         provider.endpoint = endpoint.to_string();
         assert_eq!(
