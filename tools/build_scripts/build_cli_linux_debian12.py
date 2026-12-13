@@ -130,9 +130,7 @@ def git_files(directory: Path) -> set[str]:
 
 
 def reset_workspace_entry(path: Path) -> None:
-    """Remove a workspace entry of any shape; tracked paths are files or symlinks,
-    but an interrupted sync or an upstream file-to-symlink reshape can leave a
-    stale directory in their place which git's index no longer lists."""
+    """Remove a stale tracked entry of any filesystem shape."""
     if path.is_dir() and not path.is_symlink():
         shutil.rmtree(path)
     else:
@@ -151,10 +149,8 @@ def sync_workspace(repo_root: Path, workspace: Path) -> None:
     for name in names:
         source, target = repo_root / name, workspace / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        # shutil.copy2 resolves the destination *inside* an existing directory,
-        # so a stale entry at the tracked path must go before the copy or it
-        # raises FileExistsError on the remnant (e.g. tools/runtime/ios/arm64).
-        reset_workspace_entry(target)
+        if source.is_symlink() or target.is_symlink() or target.is_dir():
+            reset_workspace_entry(target)
         if source.is_symlink() and not source.resolve().is_relative_to(repo_root.resolve()):
             raise RuntimeError(f"Tracked symlink leaves the source tree: {source}")
         shutil.copy2(source, target, follow_symlinks=False)
