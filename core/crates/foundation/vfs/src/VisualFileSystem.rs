@@ -4,6 +4,7 @@ use operit_host_contract::{
     FileEntry, FileExistence, FileInfo, FileSystemHost, FindFilesRequest, GrepCodeRequest,
     GrepCodeResult, GrepFileMatch, HostError, HttpHost, HttpRequestData,
 };
+use operit_host_contract::RuntimeStorageLayout::FILE_TOOL_PROTECTED_DIR_PATHS;
 
 use crate::PathMapper::{PathMapper, ResolvedVfsPath};
 
@@ -12,6 +13,7 @@ use crate::PathMapper::{PathMapper, ResolvedVfsPath};
 pub struct VisualFileSystem {
     host: Arc<dyn FileSystemHost>,
     mapper: PathMapper,
+    protectInternalWrites: bool,
 }
 
 impl VisualFileSystem {
@@ -33,7 +35,7 @@ impl VisualFileSystem {
         &self,
         path: &str,
     ) -> Result<Box<dyn operit_host_contract::FileAppendHandle>, String> {
-        let resolved = self.resolvePath(path)?;
+        let resolved = self.resolveWritePath(path)?;
         let handle = self.host
             .openAppendFile(&resolved.physicalPath)
             .map_err(hostErrorMessage)?;
@@ -106,7 +108,27 @@ impl VisualFileSystem {
 
     /// Builds the internal mapping boundary; callers never construct a mapper themselves.
     pub(crate) fn new(host: Arc<dyn FileSystemHost>, mapper: PathMapper) -> Self {
-        Self { host, mapper }
+        Self { host, mapper, protectInternalWrites: false }
+    }
+
+    /// Restricts AI tool mutations while retaining the owning runtime's mappings.
+    pub fn forAiTools(mut self) -> Self {
+        self.protectInternalWrites = true;
+        self
+    }
+
+    /// Rejects mutations of internal state and its ancestors, including mount aliases.
+    pub(crate) fn resolveWritePath(&self, path: &str) -> Result<ResolvedVfsPath, String> {
+        let resolved = self.resolvePath(path)?;
+        if self.protectInternalWrites {
+            for storagePath in FILE_TOOL_PROTECTED_DIR_PATHS {
+                let root = Self::runtimePath(storagePath)?;
+                if self.isWithin(&root, path)? || self.isWithin(path, &root)? {
+                    return Err(format!("File tools cannot modify protected application data: {path}. Use the application's dedicated settings or data tools."));
+                }
+            }
+        }
+        Ok(resolved)
     }
 
     /// Normalizes an ingress path once against its explicit current directory.
@@ -169,7 +191,7 @@ impl VisualFileSystem {
         path: &str,
     ) -> Result<u64, String> {
         let target = self.file(path)?;
-        self.resolvePath(path)?;
+        self.resolveWritePath(path)?;
         let result = http
             .downloadToFile(request, &target)
             .map_err(hostErrorMessage)?;
@@ -194,7 +216,7 @@ impl VisualFileSystem {
             .iter()
             .map(|target| target as &dyn operit_host_contract::FileTarget)
             .collect::<Vec<_>>();
-        let paths = request.files.iter().map(|file| self.resolvePath(&file.targetPath))
+        let paths = request.files.iter().map(|file| self.resolveWritePath(&file.targetPath))
             .collect::<Result<Vec<_>, _>>().map_err(HostError::new)?;
         let result = http.downloadFilesTo(request, &references, control, progress)?;
         crate::FileChanges::publish(&paths.iter().map(|path| path.physicalPath.as_str()).collect::<Vec<_>>()).map_err(HostError::new)?;
@@ -268,7 +290,7 @@ impl VisualFileSystem {
     /// Writes text to a mapped host file.
     #[allow(non_snake_case)]
     pub fn writeFile(&self, path: &str, content: &str, append: bool) -> Result<(), String> {
-        let resolved = self.resolvePath(path)?;
+        let resolved = self.resolveWritePath(path)?;
         self.host
             .writeFile(&resolved.physicalPath, content, append)
             .map_err(hostErrorMessage)?;
@@ -278,7 +300,7 @@ impl VisualFileSystem {
     /// Writes raw bytes to a mapped host file.
     #[allow(non_snake_case)]
     pub fn writeFileBytes(&self, path: &str, content: &[u8]) -> Result<(), String> {
-        let resolved = self.resolvePath(path)?;
+        let resolved = self.resolveWritePath(path)?;
         self.host
             .writeFileBytes(&resolved.physicalPath, content)
             .map_err(hostErrorMessage)?;
@@ -287,7 +309,7 @@ impl VisualFileSystem {
 
     /// Appends a bounded chunk through the selected filesystem backend.
     pub fn appendFileBytes(&self, path: &str, content: &[u8]) -> Result<(), String> {
-        let resolved = self.resolvePath(path)?;
+        let resolved = self.resolveWritePath(path)?;
         self.host
             .appendFileBytes(&resolved.physicalPath, content)
             .map_err(hostErrorMessage)?;
@@ -297,7 +319,7 @@ impl VisualFileSystem {
     /// Deletes a mapped host file or directory.
     #[allow(non_snake_case)]
     pub fn deleteFile(&self, path: &str, recursive: bool) -> Result<(), String> {
-        let resolved = self.resolvePath(path)?;
+        let resolved = self.resolveWritePath(path)?;
         self.host
             .deleteFile(&resolved.physicalPath, recursive)
             .map_err(hostErrorMessage)?;
@@ -332,8 +354,8 @@ impl VisualFileSystem {
     #[allow(non_snake_case)]
     pub fn moveFile(&self, source: &str, destination: &str) -> Result<(), String> {
         self.validateTransfer(source, destination, self.fileExists(source)?.isDirectory)?;
-        let source = self.resolvePath(source)?;
-        let destination = self.resolvePath(destination)?;
+        let source = self.resolveWritePath(source)?;
+        let destination = self.resolveWritePath(destination)?;
         self.host
             .moveFile(&source.physicalPath, &destination.physicalPath)
             .map_err(hostErrorMessage)?;
@@ -345,7 +367,7 @@ impl VisualFileSystem {
     pub fn copyFile(&self, source: &str, destination: &str, recursive: bool) -> Result<(), String> {
         self.validateTransfer(source, destination, self.fileExists(source)?.isDirectory)?;
         let source = self.resolvePath(source)?;
-        let destination = self.resolvePath(destination)?;
+        let destination = self.resolveWritePath(destination)?;
         self.host
             .copyFile(&source.physicalPath, &destination.physicalPath, recursive)
             .map_err(hostErrorMessage)?;
@@ -355,7 +377,7 @@ impl VisualFileSystem {
     /// Creates a directory through the mapped host file system.
     #[allow(non_snake_case)]
     pub fn makeDirectory(&self, path: &str, createParents: bool) -> Result<(), String> {
-        let resolved = self.resolvePath(path)?;
+        let resolved = self.resolveWritePath(path)?;
         self.host
             .makeDirectory(&resolved.physicalPath, createParents)
             .map_err(hostErrorMessage)
@@ -423,7 +445,7 @@ impl VisualFileSystem {
     #[allow(non_snake_case)]
     pub fn zipFiles(&self, source: &str, destination: &str) -> Result<(), String> {
         let source = self.resolvePath(source)?;
-        let destination = self.resolvePath(destination)?;
+        let destination = self.resolveWritePath(destination)?;
         self.host
             .zipFiles(&source.physicalPath, &destination.physicalPath)
             .map_err(hostErrorMessage)?;
@@ -434,7 +456,7 @@ impl VisualFileSystem {
     #[allow(non_snake_case)]
     pub fn unzipFiles(&self, source: &str, destination: &str) -> Result<(), String> {
         let source = self.resolvePath(source)?;
-        let destination = self.resolvePath(destination)?;
+        let destination = self.resolveWritePath(destination)?;
         self.host
             .unzipFiles(&source.physicalPath, &destination.physicalPath)
             .map_err(hostErrorMessage)?;
@@ -600,6 +622,20 @@ mod tests {
         let bytes = vfs.downloadFile(&http, request.clone(), &path).unwrap();
         assert_eq!(bytes as usize, vfs.readFileBytes(&path).unwrap().len());
         assert_eq!(vfs.readFile(&path).unwrap(), "downloaded through VFS");
+        let tools = vfs.clone().forAiTools();
+        assert!(tools.downloadFile(&http, request.clone(), "/app/data/sync/journal").is_err());
+        let batch = HttpDownloadRequest {
+            downloadId: "protected".into(),
+            files: vec![operit_host_contract::HttpDownloadFileRequest {
+                fileId: "journal".into(), url: request.url.clone(),
+                targetPath: "/operitapp/data/data/database/operit2.sqlite".into(),
+                headers: vec![], expectedBytes: 0,
+            }],
+            maxConcurrency: 1, connectTimeoutSeconds: 1, readTimeoutSeconds: 1,
+            followRedirects: true, ignoreSsl: false, proxyHost: String::new(), proxyPort: 0,
+        };
+        assert!(tools.downloadFiles(&http, batch, HttpDownloadControl::default(), Arc::new(|_| {})).is_err());
+        assert_eq!(http.calls.load(Ordering::SeqCst), 1);
         assert!(vfs
             .downloadFile(&http, request.clone(), "/unknown/download")
             .is_err());
@@ -644,6 +680,72 @@ mod tests {
             PathMapper::new(root.clone(), root.join("workspaces"), storage),
         );
         (vfs, root)
+    }
+
+    /// File tools cannot corrupt internal state through writes, transfers or parent removal.
+    #[test]
+    fn file_tools_protect_internal_state_and_aliases() {
+        let (files, root) = vfs();
+        let tools = files.clone().forAiTools();
+        let workspace = "/operitapp/workspaces/main";
+        files.makeDirectory(workspace, true).unwrap();
+        let source = format!("{workspace}/source.txt");
+        tools.writeFile(&source, "workspace", false).unwrap();
+        let nativeRoot = files.storageLocations().unwrap().into_iter()
+            .find(|location| location.vfsPath == "/operitapp/data").unwrap().locationVfsPath;
+        let storage = Arc::new(NativeRuntimeStorageHost::new(root.clone(), root.join("workspaces")));
+        let mount = crate::MountRegistry::MountRegistry::withStorage(storage)
+            .register("/virtual/test/folders", "native", root.to_str().unwrap(), "runtime").unwrap();
+        for storagePath in FILE_TOOL_PROTECTED_DIR_PATHS {
+            let directory = VisualFileSystem::runtimePath(storagePath).unwrap();
+            let relative = crate::VfsPath::relativePath(
+                operit_host_contract::RuntimeStorageLayout::VFS_RUNTIME_ROOT, &directory,
+            ).unwrap().unwrap();
+            let protected = format!("{directory}/state");
+            files.makeDirectory(&directory, true).unwrap();
+            files.writeFile(&protected, "internal", false).unwrap();
+            for base in ["/operitapp/data", "/app/data", nativeRoot.as_str(), &mount.vfsPath()] {
+                let path = format!("{base}/{relative}/state");
+                assert_eq!(tools.readFile(&path).unwrap(), "internal");
+                assert!(tools.writeFile(&path, "corrupt", false).unwrap_err().contains("protected application data"));
+                assert!(tools.writeFile(&path, "corrupt", true).is_err());
+                assert!(tools.writeFileBytes(&path, b"corrupt").is_err());
+                assert!(tools.appendFileBytes(&path, b"corrupt").is_err());
+                assert!(tools.openAppendFile(&path).is_err());
+                assert!(tools.deleteFile(&path, false).is_err());
+                assert!(tools.moveFile(&path, &format!("{workspace}/moved")).is_err());
+                assert!(tools.moveFile(&source, &path).is_err());
+                assert!(tools.copyFile(&source, &path, false).is_err());
+                assert!(tools.makeDirectory(&format!("{path}/child"), true).is_err());
+                assert!(tools.zipFiles(&source, &path).is_err());
+                assert!(tools.unzipFiles(&source, &path).is_err());
+                let target = tools.file(&path).unwrap();
+                assert!(operit_host_contract::FileTarget::nativePath(&target).is_err());
+                assert!(operit_host_contract::FileTarget::writeBytes(&target, b"corrupt").is_err());
+            }
+            assert!(tools.deleteFile(&directory, true).is_err());
+            assert_eq!(files.readFile(&protected).unwrap(), "internal");
+            files.writeFile(&protected, "app update", false).unwrap();
+            assert_eq!(tools.readFile(&protected).unwrap(), "app update");
+        }
+        for base in ["/operitapp/data", "/app/data", nativeRoot.as_str(), &mount.vfsPath()] {
+            assert!(tools.deleteFile(base, true).is_err());
+            assert!(tools.moveFile(base, &format!("{workspace}/runtime")).is_err());
+        }
+        assert_eq!(tools.readFile(&source).unwrap(), "workspace");
+        use operit_host_contract::RuntimeStorageLayout::*;
+        for storagePath in [CONFIG_PREFERENCES_DIR_PATH, RUNTIME_SYNC_LOCAL_DEVICE_ID_PATH,
+            RUNTIME_SPACE_MEMBERS_DIR_PATH, RUNTIME_LINK_ACCESS_IDENTITY_PATH,
+            CLIENT_RUNTIME_BOOTSTRAP_PATH, CURRENT_CHAT_ID_PREFERENCES_PATH, SQLITE_DATABASE_PATH] {
+            let path = VisualFileSystem::runtimePath(storagePath).unwrap();
+            assert!(tools.resolveWritePath(&path).is_err(), "{storagePath}");
+        }
+        for path in ["/operitapp/outputs/main/output.txt", "/operitapp/data/extensions/device/plugins/data/test.txt", "/operitapp/data/data/memory/shared/main/USER.md", "/operitapp/data/sync-notes/state"] {
+            tools.writeFile(path, "ordinary", false).unwrap();
+            assert_eq!(tools.readFile(path).unwrap(), "ordinary");
+            tools.deleteFile(path, false).unwrap();
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// Observers follow committed alias writes, appends, replacements and parent removal across VFS instances.

@@ -87,6 +87,7 @@ impl CoreDeviceToolRuntime {
         &self,
         request: JsToolCallRequest,
         device: JsDeviceToolCall,
+        aiCall: bool,
     ) -> Result<JsToolCallResult, String> {
         if device.action == JsDeviceToolAction::Transport {
             return self.execute_transport(request, device).await;
@@ -114,7 +115,7 @@ impl CoreDeviceToolRuntime {
                 "deviceTool",
             )),
             target: DEVICE_TOOL_TARGET.into(),
-            propertyName: if catalog { "catalog" } else { "execute" }.into(),
+            propertyName: if catalog { "catalog" } else if aiCall { "execute_ai" } else { "execute" }.into(),
             args: if catalog {
                 CoreValue::Null
             } else {
@@ -186,6 +187,8 @@ impl DeviceToolRuntime for CoreDeviceToolRuntime {
             key,
         };
         let runtime = self.clone();
+        let aiCall = operit_tools::ToolExecutionManager::ToolExecutionManager::currentToolInvocationContext()
+            .is_some_and(|context| context.isAiCall());
         let (mut send, receive) = oneshot::channel();
         let scheduled = self.scheduler.scheduleHostRuntimeAsyncTask(
             "core-device-tool",
@@ -193,7 +196,7 @@ impl DeviceToolRuntime for CoreDeviceToolRuntime {
                 Box::pin(async move {
                     let transport_open=device.action==JsDeviceToolAction::Transport && request.parameters.get("op").and_then(serde_json::Value::as_str)==Some("open");
                     let transport_receive=device.action==JsDeviceToolAction::Transport && request.parameters.get("op").and_then(serde_json::Value::as_str)==Some("next");
-                    let execution = runtime.execute_device(request, device);
+                    let execution = runtime.execute_device(request, device, aiCall);
                     let result = tokio::select! {
                         biased;
                         _ = cancelled => failure("Device tool call cancelled"),
