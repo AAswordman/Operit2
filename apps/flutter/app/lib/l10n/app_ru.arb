@@ -4115,6 +4115,11 @@
   "settingsToolsReadOnly": "Читать только",
   "settingsToolsReadWrite": "Читать и писать",
   "settingsToolsFullAccess": "Полный доступ",
+  "settingsToolsDisabled": "Отключено",
+  "settingsToolsReadOnlyCompact": "Чтение",
+  "settingsToolsReadWriteCompact": "Запись",
+  "settingsToolsFullAccessCompact": "Полный",
+  "settingsToolsDisabledCompact": "Нет",
   "settingsToolsSandboxed": "Sandboxed (с поддержкой MacOS App Sandbox)",
   "settingsToolsUnsandboxed": "Не песочница (отключение MacOS App Sandbox)",
   "settingsToolsIsolation": "Изоляция приложений",
@@ -4138,6 +4143,7 @@
   "settingsToolsReadOnlyDescription": "ИИ может читать текущее рабочее пространство и не может запускать инструменты, которые пишут на него.",
   "settingsToolsReadWriteDescription": "ИИ может читать и писать в текущее рабочее пространство. Песочница в приложении остается включенной.",
   "settingsToolsFullAccessDescription": "ИИ может читать и писать в текущее рабочее пространство. Этот режим отключает песочницу в приложении.",
+  "settingsToolsDisabledDescription": "ИИ не может использовать инструменты, а сведения о рабочем пространстве исключаются из запросов.",
   "settingsToolsAuthorizationFailed": "Разрешение не удалось: {error}",
   "@settingsToolsAuthorizationFailed": {
     "placeholders": {

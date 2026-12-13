@@ -353,6 +353,7 @@ class _ToolSettingsData {
 }
 
 enum _PermissionMode {
+  disabled(core_proxy.AiPermissionMode.disabled),
   readOnly(core_proxy.AiPermissionMode.readOnly),
   workspaceWrite(core_proxy.AiPermissionMode.workspaceWrite),
   full(core_proxy.AiPermissionMode.full);
@@ -363,6 +364,7 @@ enum _PermissionMode {
 
   String label(AppLocalizations l10n) {
     return switch (this) {
+      _PermissionMode.disabled => l10n.settingsToolsDisabled,
       _PermissionMode.readOnly => l10n.settingsToolsReadOnly,
       _PermissionMode.workspaceWrite => l10n.settingsToolsReadWrite,
       _PermissionMode.full => l10n.settingsToolsFullAccess,
@@ -371,6 +373,7 @@ enum _PermissionMode {
 
   IconData get icon {
     return switch (this) {
+      _PermissionMode.disabled => Icons.block_outlined,
       _PermissionMode.readOnly => Icons.visibility_outlined,
       _PermissionMode.workspaceWrite => Icons.edit_note_rounded,
       _PermissionMode.full => Icons.verified_user_outlined,
@@ -416,6 +419,7 @@ class _ModeHeaderTag extends StatelessWidget {
 
 Color _modeAccent(core_proxy.AiPermissionMode mode, ColorScheme scheme) {
   return switch (mode) {
+    core_proxy.AiPermissionMode.disabled => scheme.error,
     core_proxy.AiPermissionMode.readOnly => scheme.secondary,
     core_proxy.AiPermissionMode.workspaceWrite => scheme.primary,
     core_proxy.AiPermissionMode.full => scheme.tertiary,
@@ -557,6 +561,17 @@ class _PermissionModeGlyphPainter extends CustomPainter {
     canvas.drawPath(shield, stroke);
 
     switch (mode) {
+      case core_proxy.AiPermissionMode.disabled:
+        canvas.drawLine(
+          Offset(size.width * 0.42, size.height * 0.42),
+          Offset(size.width * 0.58, size.height * 0.58),
+          stroke,
+        );
+        canvas.drawLine(
+          Offset(size.width * 0.58, size.height * 0.42),
+          Offset(size.width * 0.42, size.height * 0.58),
+          stroke,
+        );
       case core_proxy.AiPermissionMode.readOnly:
         canvas.drawCircle(
           Offset(size.width * 0.50, size.height * 0.49),
@@ -1126,7 +1141,8 @@ class _PermissionChain extends StatelessWidget {
         '${data.host.displayName} · ${data.host.platform.value}',
       ),
       (l10n.settingsToolsRestrictions, '${mode.label} · ${mode.description}'),
-      (l10n.settingsToolsConfirmCalls, l10n.settingsToolsConfirmDirectCalls),
+      if (activeMode != core_proxy.AiPermissionMode.disabled)
+        (l10n.settingsToolsConfirmCalls, l10n.settingsToolsConfirmDirectCalls),
     ];
 
     return DecoratedBox(
@@ -1524,6 +1540,10 @@ class _ModeSummary {
 
 _ModeSummary _modeFor(core_proxy.AiPermissionMode mode, AppLocalizations l10n) {
   return switch (mode) {
+    core_proxy.AiPermissionMode.disabled => _ModeSummary(
+      label: l10n.settingsToolsDisabled,
+      description: l10n.settingsToolsDisabledDescription,
+    ),
     core_proxy.AiPermissionMode.readOnly => _ModeSummary(
       label: l10n.settingsToolsReadOnly,
       description: l10n.settingsToolsReadOnlyDescription,

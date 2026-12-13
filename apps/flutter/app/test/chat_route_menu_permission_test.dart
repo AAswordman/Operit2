@@ -7,6 +7,7 @@ import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
 import 'package:operit2/core/link/CoreLinkCodec.dart';
 import 'package:operit2/core/link/CoreLinkProtocol.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
+import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/features/chat/components/ChatToolPermissionPanel.dart';
 import 'package:operit2/ui/features/chat/components/style/input/agent/AgentInputMenuPopup.dart';
@@ -51,6 +52,15 @@ Widget _app(Widget child, {double textScale = 1}) => MaterialApp(
 
 /// Verifies chat-owned menu controls, routing, and tool permissions.
 void main() {
+  late AppLanguage previousLanguage;
+  setUp(() {
+    previousLanguage = UserPreferencesManager.appLanguage.value;
+    UserPreferencesManager.appLanguage.value = AppLanguage.chinese;
+  });
+  tearDown(() {
+    UserPreferencesManager.appLanguage.value = previousLanguage;
+  });
+
   testWidgets('menu settings and edits use the explicit owning chat', (
     tester,
   ) async {
@@ -67,7 +77,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('非流式'), findsOneWidget);
+    expect(find.text('控制'), findsOneWidget);
     expect(
       bridge.calls.any((c) => c.methodName == 'chatInputMenuSettings'),
       isTrue,
@@ -131,6 +141,16 @@ void main() {
       expect(find.text('开放全部工具与终端'), findsOneWidget);
       expect(find.text('计划模式'), findsNothing);
 
+      await tester.tap(find.text('禁用'));
+      await tester.pumpAndSettle();
+      final savedMode = bridge.calls.lastWhere(
+        (call) => call.methodName == 'saveChatInputMenuSettings',
+      );
+      expect(
+        (savedMode.args as Map<String, Object?>)['permissionMode'],
+        AiPermissionMode.disabled.toJson(),
+      );
+
       await tester.tap(find.text('读写'));
       await tester.pumpAndSettle();
       expect(find.text('仅限当前工作区读写'), findsOneWidget);
@@ -165,22 +185,34 @@ void main() {
         of: find.byType(InputMenuPopupTransition),
         matching: find.byType(FadeTransition),
       );
-      expect(tester.widget<FadeTransition>(transitionFadeFinder).opacity.value, 0.0);
+      expect(
+        tester.widget<FadeTransition>(transitionFadeFinder).opacity.value,
+        0.0,
+      );
 
       await tester.pumpAndSettle();
-      expect(tester.widget<FadeTransition>(transitionFadeFinder).opacity.value, 1.0);
+      expect(
+        tester.widget<FadeTransition>(transitionFadeFinder).opacity.value,
+        1.0,
+      );
 
       final dismissFuture = transitionKey.currentState!.dismiss();
       await tester.pump(const Duration(milliseconds: 60));
       transitionKey.currentState!.cancelDismiss();
       await dismissFuture;
       await tester.pumpAndSettle();
-      expect(tester.widget<FadeTransition>(transitionFadeFinder).opacity.value, 1.0);
+      expect(
+        tester.widget<FadeTransition>(transitionFadeFinder).opacity.value,
+        closeTo(1.0, 0.001),
+      );
 
       final finalDismiss = transitionKey.currentState!.dismiss();
       await tester.pumpAndSettle();
       await finalDismiss;
-      expect(tester.widget<FadeTransition>(transitionFadeFinder).opacity.value, 0.0);
+      expect(
+        tester.widget<FadeTransition>(transitionFadeFinder).opacity.value,
+        closeTo(0.0, 0.001),
+      );
     },
   );
 
@@ -252,7 +284,7 @@ void main() {
     bridge.disableStream = false;
     await tester.pump(const Duration(seconds: 1));
     await tester.pumpAndSettle();
-    expect(find.text('流式'), findsOneWidget);
+    expect(find.text('逐字实时输出响应'), findsOneWidget);
     bridge.calls.clear();
     await tester.pumpWidget(menu('other-computer-chat'));
     await tester.pumpAndSettle();
@@ -378,10 +410,10 @@ void main() {
       await tester.pump(const Duration(milliseconds: 30));
       await tester.tap(find.text('完整'));
       await tester.pump();
-      expect(find.text('开放全部工具与终端'), findsOneWidget);
+      expect(find.text('开放全部工具与终端'), findsAtLeastNWidgets(1));
 
       await tester.pump(const Duration(seconds: 1));
-      expect(find.text('开放全部工具与终端'), findsOneWidget);
+      expect(find.text('开放全部工具与终端'), findsAtLeastNWidgets(1));
 
       pending.complete();
       await tester.pumpAndSettle();

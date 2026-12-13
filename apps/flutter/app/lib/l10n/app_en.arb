@@ -4147,6 +4147,11 @@
   "settingsToolsReadOnly": "Read only",
   "settingsToolsReadWrite": "Read and write",
   "settingsToolsFullAccess": "Full access",
+  "settingsToolsDisabled": "Disabled",
+  "settingsToolsReadOnlyCompact": "Read",
+  "settingsToolsReadWriteCompact": "Write",
+  "settingsToolsFullAccessCompact": "Full",
+  "settingsToolsDisabledCompact": "Off",
   "settingsToolsSandboxed": "Sandboxed (macOS App Sandbox enabled)",
   "settingsToolsUnsandboxed": "Not sandboxed (macOS App Sandbox disabled)",
   "settingsToolsIsolation": "Application isolation",
@@ -4170,6 +4175,7 @@
   "settingsToolsReadOnlyDescription": "The AI can read the current workspace and cannot run tools that write to it.",
   "settingsToolsReadWriteDescription": "The AI can read and write to the current workspace. The in-app sandbox stays enabled.",
   "settingsToolsFullAccessDescription": "The AI can read and write to the current workspace. This mode disables the in-app sandbox.",
+  "settingsToolsDisabledDescription": "The AI cannot use tools, and workspace details are omitted from prompts.",
   "settingsToolsAuthorizationFailed": "Authorization failed: {error}",
   "@settingsToolsAuthorizationFailed": {
     "placeholders": {

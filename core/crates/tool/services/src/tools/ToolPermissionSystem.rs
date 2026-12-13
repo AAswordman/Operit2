@@ -13,6 +13,7 @@ use operit_tools::ToolExecutionManager::{AITool, ToolEffect};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AiPermissionMode {
+    Disabled,
     ReadOnly,
     WorkspaceWrite,
     Full,
@@ -22,6 +23,7 @@ impl AiPermissionMode {
     pub fn fromString(value: Option<&str>) -> Result<Self, PreferencesDataStoreError> {
         match value {
             None => Ok(Self::WorkspaceWrite),
+            Some("Disabled") | Some("DISABLED") => Ok(Self::Disabled),
             Some("ReadOnly") | Some("READ_ONLY") => Ok(Self::ReadOnly),
             Some("WorkspaceWrite") | Some("WORKSPACE_WRITE") => Ok(Self::WorkspaceWrite),
             Some("Full") | Some("FULL") => Ok(Self::Full),
@@ -33,6 +35,7 @@ impl AiPermissionMode {
 
     pub fn name(&self) -> &'static str {
         match self {
+            Self::Disabled => "Disabled",
             Self::ReadOnly => "ReadOnly",
             Self::WorkspaceWrite => "WorkspaceWrite",
             Self::Full => "Full",
@@ -41,6 +44,7 @@ impl AiPermissionMode {
 
     pub fn allowsEffect(&self, effect: ToolEffect) -> bool {
         match (self, effect) {
+            (Self::Disabled, _) => false,
             (Self::ReadOnly, ToolEffect::READ) => true,
             (Self::ReadOnly, ToolEffect::WRITE) => false,
             (Self::WorkspaceWrite | Self::Full, _) => true,
@@ -271,5 +275,20 @@ mod owner_tests {
         firstSystem.sessionApprovedTools.lock().unwrap().insert("write_file".into());
         assert!(firstAgain.sessionApprovedTools.lock().unwrap().contains("write_file"));
         assert!(secondSystem.sessionApprovedTools.lock().unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod permission_mode_tests {
+    use super::AiPermissionMode;
+    use operit_tools::ToolExecutionManager::ToolEffect;
+
+    #[test]
+    fn disabled_mode_has_a_stable_value_and_rejects_every_effect() {
+        assert_eq!(AiPermissionMode::fromString(Some("Disabled")).unwrap(), AiPermissionMode::Disabled);
+        assert_eq!(AiPermissionMode::Disabled.name(), "Disabled");
+        assert_eq!(serde_json::to_string(&AiPermissionMode::Disabled).unwrap(), "\"Disabled\"");
+        assert!(!AiPermissionMode::Disabled.allowsEffect(ToolEffect::READ));
+        assert!(!AiPermissionMode::Disabled.allowsEffect(ToolEffect::WRITE));
     }
 }

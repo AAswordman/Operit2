@@ -22,7 +22,7 @@ pub fn run_approval_command(
             output.setJsonStdout(serde_json::json!({"mode": mode.name()}));
             Ok(())
         }
-        "read-only" | "workspace-write" | "full" => {
+        "disabled" | "read-only" | "workspace-write" | "full" => {
             let mode = parse_ai_permission_mode_arg(Some(args[0].as_str()))?;
             permissionSystem
                 .saveAiPermissionMode(mode.clone())
@@ -41,12 +41,13 @@ pub fn run_approval_command(
 /// Parses an AI permission mode from a command argument.
 fn parse_ai_permission_mode_arg(value: Option<&str>) -> Result<AiPermissionMode, String> {
     match value {
+        Some("disabled") | Some("DISABLED") | Some("Disabled") => Ok(AiPermissionMode::Disabled),
         Some("read-only") | Some("READ_ONLY") | Some("ReadOnly") => Ok(AiPermissionMode::ReadOnly),
         Some("workspace-write") | Some("WORKSPACE_WRITE") | Some("WorkspaceWrite") => {
             Ok(AiPermissionMode::WorkspaceWrite)
         }
         Some("full") | Some("FULL") | Some("Full") => Ok(AiPermissionMode::Full),
-        _ => Err("expected read-only, workspace-write, or full".to_string()),
+        _ => Err("expected disabled, read-only, workspace-write, or full".to_string()),
     }
 }
 
@@ -54,7 +55,7 @@ fn parse_ai_permission_mode_arg(value: Option<&str>) -> Result<AiPermissionMode,
 fn print_approval_usage(output: &mut CoreCommandOutput) {
     let lines = vec![
         "operit2 approval status",
-        "operit2 approval <read-only|workspace-write|full>",
+        "operit2 approval <disabled|read-only|workspace-write|full>",
     ];
     for line in &lines {
         output.push_stdout_line(line);
