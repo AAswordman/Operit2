@@ -9,8 +9,16 @@ downloads_dir="$cache_dir/downloads"
 work_dir="$cache_dir/work"
 apk_static_dir="$cache_dir/apk-static"
 
-mirror="https://dl-cdn.alpinelinux.org/alpine"
-branch="v3.23"
+readarray -t alpine_config < <(python3 - "$repo_dir/tools/runtime/alpine-rootfs.json" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding='utf-8') as source:
+    metadata = json.load(source)
+print(metadata['mirror'])
+print(metadata['branch'])
+PY
+)
+mirror="${alpine_config[0]}"
+branch="${alpine_config[1]}"
 host_arch="x86_64"
 
 packages=(
@@ -99,26 +107,15 @@ install_apk_static() {
 minirootfs_metadata() {
     local alpine_arch="$1"
 
-    curl -fsSL "$mirror/$branch/releases/$alpine_arch/latest-releases.yaml" | awk '
-        BEGIN { RS = "-\n"; FS = "\n" }
-        found != 1 && $0 ~ /flavor: alpine-minirootfs/ {
-            for (i = 1; i <= NF; i++) {
-                line = $i
-                sub(/^ +/, "", line)
-                gsub(/"/, "", line)
-                split(line, parts, ": ")
-                if (parts[1] == "branch") release_branch = parts[2]
-                if (parts[1] == "version") version = parts[2]
-                if (parts[1] == "file") file = parts[2]
-                if (parts[1] == "sha256") sha256 = parts[2]
-            }
-            print release_branch
-            print version
-            print file
-            print sha256
-            found = 1
-        }
-    '
+    python3 - "$repo_dir/tools/runtime/alpine-rootfs.json" "$alpine_arch" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding='utf-8') as source:
+    metadata = json.load(source)
+rootfs = metadata['architectures'][sys.argv[2]]
+print(metadata['version'])
+print(rootfs['url'].rsplit('/', 1)[-1])
+print(rootfs['sha256'])
+PY
 }
 
 ## Writes package repositories, DNS and runtime defaults into the packaged rootfs.
@@ -156,7 +153,6 @@ build_rootfs_for_abi() {
     local abi="$1"
     local alpine_arch
     local metadata
-    local release_branch
     local version
     local file
     local sha256
@@ -167,12 +163,11 @@ build_rootfs_for_abi() {
 
     alpine_arch="$(alpine_arch_for_abi "$abi")"
     mapfile -t metadata < <(minirootfs_metadata "$alpine_arch")
-    release_branch="${metadata[0]}"
-    version="${metadata[1]}"
-    file="${metadata[2]}"
-    sha256="${metadata[3]}"
+    version="${metadata[0]}"
+    file="${metadata[1]}"
+    sha256="${metadata[2]}"
 
-    test -n "$release_branch"
+    test -n "$branch"
     test -n "$version"
     test -n "$file"
     test -n "$sha256"
@@ -187,7 +182,7 @@ build_rootfs_for_abi() {
     rm -rf "$root_dir"
     mkdir -p "$root_dir" "$output_dir"
     tar -xzf "$archive_path" -C "$root_dir"
-    write_rootfs_config "$root_dir" "$release_branch"
+    write_rootfs_config "$root_dir" "$branch"
 
     "$apk_static_dir/sbin/apk.static" \
         --usermode \

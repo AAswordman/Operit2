@@ -16,13 +16,23 @@ kernel_file="operit-runtime-bzimage.bin"
 kernel_url="https://i.copy.sh/buildroot-bzimage.bin"
 kernel_sha256="7befbaea31e249d9a518c4b95fa42b2a193d0e3de46250d617cbdeb866ee28b0"
 alpine_mirror="https://dl-cdn.alpinelinux.org/alpine"
-alpine_branch="v3.23"
-alpine_version="3.23.6"
 alpine_arch="x86"
 alpine_host_arch="x86_64"
+readarray -t alpine_rootfs_metadata < <(python3 - "$repo_dir/tools/runtime/alpine-rootfs.json" "$alpine_arch" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding='utf-8') as source:
+    metadata = json.load(source)
+rootfs = metadata['architectures'][sys.argv[2]]
+print(metadata['branch'])
+print(metadata['version'])
+print(rootfs['sha256'])
+PY
+)
+alpine_branch="${alpine_rootfs_metadata[0]}"
+alpine_version="${alpine_rootfs_metadata[1]}"
 alpine_rootfs_archive="alpine-minirootfs-$alpine_version-$alpine_arch.tar.gz"
 alpine_rootfs_url="$alpine_mirror/$alpine_branch/releases/$alpine_arch/$alpine_rootfs_archive"
-alpine_rootfs_sha256="8e058c4feb00ea72bd4711125d75e4bda17213b76eb4b278eae203fde9139f40"
+alpine_rootfs_sha256="${alpine_rootfs_metadata[2]}"
 python_archive="Python-3.12.11.tgz"
 python_url="https://www.python.org/ftp/python/3.12.11/$python_archive"
 python_sha256="7b8d59af8216044d2313de8120bfc2cc00a9bd2e542f15795e1d616c51faf3d6"
@@ -110,7 +120,8 @@ prepare_node_runtime() {
     local installed_db="$node_alpine_root/lib/apk/db/installed"
     local repository_file="$node_alpine_root/etc/apk/repositories"
 
-    if ! refresh_requested && [[ -x "$node_alpine_root/usr/bin/node" ]] && \
+    if ! refresh_requested && [[ -x "$node_alpine_root/usr/bin/node" && \
+        "$(<"$node_alpine_root/etc/alpine-release")" == "$alpine_version" ]] && \
         python3 "$repo_dir/tools/runtime/node24/verify_alpine_node24.py" "$installed_db" >/dev/null 2>&1; then
         return
     fi

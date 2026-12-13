@@ -127,7 +127,8 @@ def main():
     parser.add_argument('--sha256')
     parser.add_argument('--output', type=Path, default=HERE / 'build/rootfs')
     options = parser.parse_args()
-    metadata = json.loads((HERE / 'rootfs.json').read_text())
+    metadata = json.loads((HERE.parents[1] / 'alpine-rootfs.json').read_text())
+    metadata = metadata['architectures']['aarch64']
     if options.archive:
         if not options.sha256:
             parser.error('--archive requires --sha256')

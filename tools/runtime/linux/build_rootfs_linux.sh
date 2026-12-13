@@ -5,17 +5,20 @@ repo_dir="$(cd "$script_dir/../../.." && pwd)"
 architecture="${1:?Select aarch64 or x86}"
 profile="${3:-ohos}"
 [[ "$(uname -s)" == Linux && "$EUID" -eq 0 ]] || { echo 'Run this build as root on Linux.' >&2; exit 1; }
+node_version=24
 case "$architecture" in
-    aarch64) manifest="$script_dir/arm64/rootfs.json"; node_version=24 ;;
-    x86) manifest="$script_dir/ish/rootfs.json"; node_version=20 ;;
+    aarch64|x86) ;;
     *) echo "Unsupported guest architecture: $architecture" >&2; exit 1 ;;
 esac
 output="${2:-$script_dir/build/rootfs-$architecture.tar.gz}"
-readarray -t metadata < <(python3 - "$manifest" <<'PY'
+manifest="$script_dir/../alpine-rootfs.json"
+readarray -t metadata < <(python3 - "$manifest" "$architecture" <<'PY'
 import json, sys
-metadata = json.load(open(sys.argv[1]))
-print(metadata['url'])
-print(metadata['sha256'])
+with open(sys.argv[1], encoding='utf-8') as source:
+    metadata = json.load(source)
+rootfs = metadata['architectures'][sys.argv[2]]
+print(rootfs['url'])
+print(rootfs['sha256'])
 PY
 )
 url="${metadata[0]}"

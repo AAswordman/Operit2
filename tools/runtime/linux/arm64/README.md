@@ -5,7 +5,7 @@
 | 路径 | 职责 |
 | --- | --- |
 | `build.sh` | host、iOS device、iOS Simulator、XCFramework |
-| `rootfs.json` | 固定原版 Alpine AArch64 输入和 SHA-256 |
+| `../../alpine-rootfs.json` | 全平台统一固定的 Alpine 输入和 SHA-256 |
 | `prepare_rootfs.py` | 校验、受限提取、架构检查、原子发布测试 root |
 | `build_rootfs_linux.sh` | 在 Linux 上安装完整 Alpine AArch64 开发工具与 Node 24 |
 | `package_rootfs.py` | 验证并发布 Runner 的 ARM64 根目录归档和摘要 |
@@ -28,7 +28,7 @@ ctest --test-dir tools/runtime/linux/arm64/build/host --output-on-failure
 bash tools/runtime/linux/arm64/build.sh xcframework
 ```
 
-默认 root 固定为 Alpine 3.23.6 aarch64。传入自有归档时必须提供摘要：
+默认 root 固定为 Alpine 3.23.8 aarch64。传入自有归档时必须提供摘要：
 
 ```sh
 python3 tools/runtime/linux/arm64/prepare_rootfs.py \

@@ -10,7 +10,7 @@ Docker is not used.
 - talloc 2.4.3
 - Bash 5.2.37
 - Android NDK r29-beta4
-- Alpine v3.23 minirootfs
+- Alpine 3.23.8 minirootfs shared with the other product runtimes
 
 The Operit PRoot changes are stored in:
 
@@ -42,12 +42,10 @@ records the upstream URL and SHA-256 for each fixed source archive:
 | Android NDK | r29-beta4 | `https://dl.google.com/android/repository/android-ndk-r29-beta4-linux.zip` | `fetch_ndk_wsl.sh` |
 | Fedora WSL | 43 | FedoraLinux-43 distribution | commands in this document |
 
-`fetch_sources.ps1` is the source of truth for the fixed archive checksums.
-The Alpine rootfs script uses the `v3.23` branch at
-`https://dl-cdn.alpinelinux.org/alpine` and reads the release version, archive
-name, and SHA-256 from that branch's `latest-releases.yaml` for each target
-architecture. Record the resolved Alpine release in build logs when producing
-an artifact.
+`fetch_sources.ps1` is the source of truth for the fixed source checksums.
+All platform rootfs builders use the pinned Alpine version, architecture URLs,
+and SHA-256 values in `tools/runtime/alpine-rootfs.json`. Package repositories
+use the matching Alpine branch.
 
 The dependency lockfiles are checked in with the runtime sources. Do not
 regenerate them with a different package mirror or toolchain and commit the

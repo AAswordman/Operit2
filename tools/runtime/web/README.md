@@ -53,7 +53,7 @@ wsl -d FedoraLinux-43 -- bash -lc 'cd /mnt/d/Code/prog/assistance2 && OPERIT_RUN
 
 ## Node.js 24
 
-Node and its musl dependencies come from Alpine v3.23 x86. They are staged
+Node and its musl dependencies come from the shared Alpine 3.23.8 x86 rootfs. They are staged
 separately from the glibc-linked Python runtime; the Node ELF has a private
 RPATH rather than a global `LD_LIBRARY_PATH`. The builder checks the installed
 Node major before packaging and does not fall back to the old Node 20 image.
