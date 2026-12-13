@@ -13,14 +13,7 @@ String providerCatalogDisplayName(
   BuildContext context,
   core_proxy.ProviderCatalogEntry entry,
 ) {
-  final language = Localizations.localeOf(context).languageCode;
-  // Bundled and plugin catalogs can lag behind the app's supported locales.
-  for (final name in [entry.displayNames[language], entry.displayNames['en']]) {
-    if (name != null && name.trim().isNotEmpty) {
-      return name;
-    }
-  }
-  return entry.displayName;
+  return entry.displayNames[Localizations.localeOf(context).languageCode]!;
 }
 
 /// Searches and groups the provider definitions supplied by the active Core.
