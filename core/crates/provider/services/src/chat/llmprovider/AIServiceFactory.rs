@@ -52,7 +52,7 @@ pub enum ApiKeyProviderSpec {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ProviderCreateParams {
     LocalGatewayProvider { config: ResolvedModelConfig },
-    LocalModelProvider { model_binding: String, settings: operit_model::ModelConfigData::LocalModelRuntimeSettings },
+    LocalModelProvider { model_binding: String, settings: operit_model::ModelConfigData::LocalModelRuntimeSettings, enable_tool_call: bool },
     OpenAIProvider {
         api_endpoint: String,
         api_key_provider: ApiKeyProviderSpec,
@@ -395,7 +395,7 @@ impl AIServiceFactory {
             ),
             ApiProviderType::LOCAL_MODEL => Ok(ProviderServiceSpec {
                 kind: ProviderServiceKind::LocalModelProvider,
-                params: ProviderCreateParams::LocalModelProvider { model_binding: model_name, settings: config.localRuntime.clone() },
+                params: ProviderCreateParams::LocalModelProvider { model_binding: model_name, settings: config.localRuntime.clone(), enable_tool_call },
             }),
             ApiProviderType::ALIYUN => Self::qwen_provider(
                 api_endpoint,

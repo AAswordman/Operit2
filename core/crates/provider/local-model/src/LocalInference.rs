@@ -71,6 +71,9 @@ pub struct LocalChatRequest {
 #[allow(non_snake_case)]
 pub struct LocalChatResponse {
     pub text: String,
+    /// Engine-decoded assistant content, reasoning and native function calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<Value>,
     pub metadata: Value,
 }
 

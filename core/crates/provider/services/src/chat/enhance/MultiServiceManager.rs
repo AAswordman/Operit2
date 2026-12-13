@@ -666,9 +666,9 @@ impl MultiServiceManager {
                     _ => Err(AiServiceError::RequestFailed("Unsupported local gateway protocol".into())),
                 }
             },
-            ProviderCreateParams::LocalModelProvider { model_binding, settings } => Ok(Box::new(
+            ProviderCreateParams::LocalModelProvider { model_binding, settings, enable_tool_call } => Ok(Box::new(
                 crate::chat::llmprovider::LocalModelProvider::LocalChatAIProvider::new(
-                    model_binding, settings, runtime_context.clone(),
+                    model_binding, settings, runtime_context.clone(), enable_tool_call,
                 ),
             )),
             ProviderCreateParams::OpenAIProvider {

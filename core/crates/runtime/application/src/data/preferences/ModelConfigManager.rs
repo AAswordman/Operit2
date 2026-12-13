@@ -2258,7 +2258,7 @@ impl ModelConfigManager {
                 model.capabilitiesOverride.toolCall = Some(true);
             }
             if model.requestOverride.supportsStructuredTools.is_none() {
-                model.requestOverride.supportsStructuredTools = Some(false);
+                model.requestOverride.supportsStructuredTools = Some(true);
             }
             models.push(model);
         }
@@ -2742,9 +2742,12 @@ mod tests {
             let provider_id = local_provider(&manager);
             let mut model = manager.getModelProfile(&provider_id, &model_id).unwrap();
             assert_eq!(model.listed.as_ref().unwrap().name.as_ref(), Some(&model_name));
+            assert_eq!(model.capabilitiesOverride.toolCall, Some(true));
+            assert_eq!(model.requestOverride.supportsStructuredTools, Some(true));
             assert!(!model.localRuntime.inferenceBindingKey.is_empty());
             model.localRuntime.llamaThreadCount = 7;
             model.localRuntime.llamaContextSize = 4096;
+            model.capabilitiesOverride.toolCall = Some(false);
             manager
                 .updateModelProfile(&provider_id, model.clone())
                 .unwrap();
@@ -2755,6 +2758,7 @@ mod tests {
                     .localRuntime,
                 model.localRuntime
             );
+            assert_eq!(manager.getModelProfile(&provider_id, &model_id).unwrap().capabilitiesOverride.toolCall, Some(false));
             operit_store::CoreNodeBindingStore::CoreNodeBindingStore::new(storage)
                 .unwrap()
                 .create("remote-llm", "model-device")

@@ -24,3 +24,30 @@ file(READ "${dflashSource}" dflashContent)
 string(REPLACE "#include <cmath>\n" "" dflashContent "${dflashContent}")
 string(REPLACE "#include \"generate.hpp\"" "#include <cmath>\n#include \"generate.hpp\"" dflashContent "${dflashContent}")
 file(WRITE "${dflashSource}" "${dflashContent}")
+
+# Expose the effective tokenizer template so native tool handling preserves the
+# template embedded in tokenizer.txt as well as explicit model configuration.
+set(llmHeader "transformers/llm/engine/include/llm/llm.hpp")
+file(READ "${llmHeader}" llmHeaderContent)
+if(NOT llmHeaderContent MATCHES "chat_template_config\\(\\)")
+string(REPLACE "    std::string dump_config();"
+    "    std::string dump_config();\n    // Returns effective model template metadata for native chat adapters.\n    std::string chat_template_config() const;"
+    llmHeaderContent "${llmHeaderContent}")
+file(WRITE "${llmHeader}" "${llmHeaderContent}")
+endif()
+set(tokenizerHeader "transformers/llm/engine/src/tokenizer/tokenizer.hpp")
+file(READ "${tokenizerHeader}" tokenizerHeaderContent)
+if(NOT tokenizerHeaderContent MATCHES "chat_template_bos\\(\\)")
+string(REPLACE "    const std::string& chat_template_eos() const { return chat_template_eos_; }"
+    "    const std::string& chat_template_eos() const { return chat_template_eos_; }\n    // Returns the tokenizer's model-native beginning token.\n    const std::string& chat_template_bos() const { return chat_template_bos_; }"
+    tokenizerHeaderContent "${tokenizerHeaderContent}")
+file(WRITE "${tokenizerHeader}" "${tokenizerHeaderContent}")
+endif()
+set(llmSource "transformers/llm/engine/src/llm.cpp")
+file(READ "${llmSource}" llmSourceContent)
+if(NOT llmSourceContent MATCHES "Llm::chat_template_config\\(\\)")
+string(REPLACE "std::string Llm::dump_config() {"
+    "// Returns the loaded tokenizer's effective native chat template.\nstd::string Llm::chat_template_config() const {\n    return nlohmann::json{{\"chat_template\", mTokenizer->chat_template()}, {\"bos\", mTokenizer->chat_template_bos()}, {\"eos\", mTokenizer->chat_template_eos()}}.dump();\n}\n\nstd::string Llm::dump_config() {"
+    llmSourceContent "${llmSourceContent}")
+file(WRITE "${llmSource}" "${llmSourceContent}")
+endif()
