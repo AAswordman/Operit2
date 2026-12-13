@@ -837,21 +837,6 @@
   "settingsModelProviderSearch": "Search providers",
   "settingsModelProviderSearchEmpty": "No matching providers",
   "settingsModelProviderAlreadyAdded": "Already added",
-  "settingsModelProviderAlreadyAddedTitle": "{provider} is already added",
-  "@settingsModelProviderAlreadyAddedTitle": {
-    "placeholders": {
-      "provider": {}
-    }
-  },
-  "settingsModelProviderAddAnotherAccount": "Add another account",
-  "settingsModelProviderAddAnotherAccountHint": "Use the same API endpoint to add the key to {provider}'s key pool, or change the endpoint to create a separate profile.",
-  "@settingsModelProviderAddAnotherAccountHint": {
-    "placeholders": {
-      "provider": {}
-    }
-  },
-  "settingsModelProviderOpenExisting": "Open existing provider",
-  "settingsModelProviderAddAccountKey": "API key of another account",
   "settingsModelProviderUnavailable": "Provider type {provider} is unavailable because its ToolPkg is not active.",
   "@settingsModelProviderUnavailable": {
     "placeholders": {
@@ -2061,7 +2046,7 @@
   "settingsDataDetailedStatsModels": "Models",
   "settingsDataDetailedStatsUnknownTokenRecords": "Records with unknown tokens",
   "settingsDataDetailedStatsHeatmapTitle": "Usage heatmap",
-  "settingsDataDetailedStatsHeatmapSubtitle": "Daily token intensity across the selected range",
+  "settingsDataDetailedStatsHeatmapSubtitle": "Daily usage by calendar year",
   "settingsDataDetailedStatsHeatmapTapHint": "Tap a cell to view details",
   "settingsDataDetailedStatsHeatmapDayDetail": "{date} used {tokens} tokens · {requests} requests",
   "@settingsDataDetailedStatsHeatmapDayDetail": {
@@ -3104,6 +3089,8 @@
   "peerQrMethodsHint": "You can also scan a QR code to connect and join the other device’s Space.",
   "toolParametersLabel": "Parameters",
   "toolResultLabel": "Result",
+  "toolDetailsPending": "Waiting for tool details",
+  "toolDetailsUnavailable": "Tool details temporarily unavailable",
   "toolGroupThinkingCount": "{count} thinking",
   "toolGroupCallCount": "{count, plural, one{{count} call} other{{count} calls}}",
   "toolGroupSearchCount": "{count} search",
@@ -4426,14 +4413,6 @@
   "@settingsQuotaSummaryAlertCount": {
     "placeholders": {
       "count": {
-        "type": "int"
-      }
-    }
-  },
-  "settingsUsageHeatmapSubtitle": "Daily usage over the last {weeks} weeks",
-  "@settingsUsageHeatmapSubtitle": {
-    "placeholders": {
-      "weeks": {
         "type": "int"
       }
     }

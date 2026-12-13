@@ -45,6 +45,43 @@ fn chat_reasoning_replays_with_native_and_xml_tools() {
     }
 }
 
+/// Layout fragments from stored parallel results must not become intervening assistant messages.
+#[test]
+fn parallel_results_are_contiguous_in_chat_requests() {
+    use crate::chat::llmprovider::ProviderMediaTestSupport::send_request;
+    use crate::chat::llmprovider::ProviderResponse::{prepare_history, validate_history};
+    use operit_model::MessagePart::MessagePart;
+
+    let provider = DeepseekProvider::new(
+        "https://fixture.invalid/chat/completions".into(), String::new().into(), "test".into(),
+        "DEEPSEEK".into(), Vec::new(), false, false, false, Vec::new(), true,
+        test_runtime_context(),
+    );
+    let parts = vec![
+        MessagePart::toolCall("first".into(), 0, "a".into(), "read".into(), Default::default()),
+        MessagePart::toolCall("second".into(), 1, "b".into(), "list".into(), Default::default()),
+        MessagePart::markdown("before".into(), 2, "\n".into()),
+        MessagePart::toolResult("ra".into(), 3, Some("a".into()), "read".into(), "success".into(), "one".into()),
+        MessagePart::markdown("between".into(), 4, "\n".into()),
+        MessagePart::toolResult("rb".into(), 5, Some("b".into()), "list".into(), "success".into(), "two".into()),
+        MessagePart::markdown("after".into(), 6, "\n".into()),
+    ];
+    let mut request = send_request(vec![
+        PromptTurn::from_parts(PromptTurnKind::ASSISTANT, parts),
+        PromptTurn::new(PromptTurnKind::USER, "continue"),
+    ]);
+    prepare_history(&mut request.chat_history);
+    validate_history(&request.chat_history).unwrap();
+    let body = provider.create_request_body(&request).unwrap();
+    let messages = body["messages"].as_array().unwrap();
+    assert_eq!(messages[0]["tool_calls"][0]["id"], "a");
+    assert_eq!(messages[0]["tool_calls"][1]["id"], "b");
+    assert_eq!(messages[1], json!({"role":"tool", "tool_call_id":"a", "content":"one"}));
+    assert_eq!(messages[2], json!({"role":"tool", "tool_call_id":"b", "content":"two"}));
+    assert_eq!(messages[3], json!({"role":"user", "content":"continue"}));
+    assert_eq!(messages.len(), 4);
+}
+
 /// Exposes DeepSeek's transport counters when its wrapper has not completed collection.
 #[test]
 fn paused_deepseek_reads_active_parent_usage() {
@@ -114,5 +151,69 @@ fn commentary_replays_as_reasoning_text() {
 fn web_search_metadata_does_not_remove_thinking_content() {
     use operit_model::AiResponseStream::AiResponseEvent;
     let body = continuation(vec![AiResponseEvent::thinking("raw thinking"), AiResponseEvent::text("<think>visible</think>"), OpenAIResponsesPayloadAdapter::create_output_item_metadata_tag(&json!({"type":"web_search_call","id":"search"})).unwrap().unwrap()], "call-id");
+    assert_eq!(body["input"][0], json!({"type":"reasoning","content":[{"type":"reasoning_text","text":"raw thinking"}]}));
+    assert_eq!(body["input"][1]["type"], "web_search_call");
     assert!(body["input"].as_array().unwrap().iter().any(|item| item["type"] == "message" && item["content"] == "<think>visible</think>"));
+}
+
+/// XML tools remain text while their reasoning is replayed as a distinct Responses item.
+#[test]
+fn responses_xml_tool_history_keeps_reasoning_separate() {
+    use crate::chat::llmprovider::ProviderMediaTestSupport::send_request;
+    use operit_model::MessagePart::MessagePart;
+    let provider = DeepseekProvider::new(
+        "https://fixture.invalid/responses".into(), String::new().into(), "test".into(),
+        "DEEPSEEK".into(), Vec::new(), false, false, false, Vec::new(), false, test_runtime_context(),
+    );
+    let parts = vec![
+        MessagePart::thinking("thought".into(), 0, "inspect".into()),
+        MessagePart::toolCall("call".into(), 1, "a".into(), "read".into(), Default::default()),
+        MessagePart::toolResult("result".into(), 2, Some("a".into()), "read".into(), "success".into(), "file".into()),
+    ];
+    let request = send_request(vec![PromptTurn::from_parts(PromptTurnKind::ASSISTANT, parts)]);
+    let body = provider.create_request_body(&request).unwrap();
+    let input = body["input"].as_array().unwrap();
+    assert_eq!(input.len(), 3);
+    assert_eq!(input[0]["content"][0]["text"], "inspect");
+    assert_eq!(input[1]["role"], "assistant");
+    assert!(input[1]["content"].as_str().unwrap().starts_with("<tool "));
+    assert_eq!(input[2]["role"], "user");
+    assert!(input[2]["content"].as_str().unwrap().starts_with("<tool_result"));
+}
+
+/// Server-default thinking must preserve both structured and text-only turns across searches.
+#[test]
+fn responses_replay_each_turn_once_with_default_settings() {
+    use crate::chat::llmprovider::ProviderMediaTestSupport::send_request;
+    use crate::chat::llmprovider::ProviderResponse::response_parts;
+    use operit_model::AiResponseStream::AiResponseEvent;
+    let item = json!({"type":"reasoning","id":"rs_1","content":[{"type":"reasoning_text","text":"first"}]});
+    let parsed = DeepseekResponsesPayloadAdapter::parse_non_streaming_response(&json!({"output":[
+        item, {"type":"web_search_call","id":"ws_1"},
+        {"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}
+    ]})).unwrap();
+    let mut request = send_request(vec![
+        PromptTurn::new(PromptTurnKind::USER, "search"),
+        PromptTurn::from_parts(PromptTurnKind::ASSISTANT, response_parts(parsed.events)),
+        PromptTurn::new(PromptTurnKind::USER, "follow up"),
+        PromptTurn::from_parts(PromptTurnKind::ASSISTANT, response_parts(vec![
+            AiResponseEvent::thinking("second"), AiResponseEvent::text("done"),
+        ])),
+        PromptTurn::new(PromptTurnKind::USER, "continue"),
+    ]);
+    request.preserve_think_in_history = false;
+    for native in [true, false] {
+        let provider = DeepseekProvider::new(
+            "https://fixture.invalid/responses".into(), String::new().into(), "test".into(),
+            "DEEPSEEK".into(), Vec::new(), false, false, false, Vec::new(), native, test_runtime_context(),
+        );
+        let body = provider.create_request_body(&request).unwrap();
+        let input = body["input"].as_array().unwrap();
+        assert_eq!(input[1], item);
+        assert_eq!(input[2]["id"], "ws_1");
+        assert_eq!(input[3]["content"], "answer");
+        assert_eq!(input[5]["content"][0]["text"], "second");
+        assert_eq!(input[6]["content"], "done");
+        assert_eq!(input.len(), 8);
+    }
 }

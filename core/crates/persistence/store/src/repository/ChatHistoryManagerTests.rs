@@ -7,6 +7,23 @@ use std::time::Duration;
 const CHAT_ID: &str = "chat-variants";
 const MESSAGE_TIMESTAMP: i64 = 123;
 
+/// Metadata saves and namespace edits must never republish unrelated message bodies.
+#[test]
+fn memory_regression_metadata_keeps_history_out_of_sync() {
+    let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let (manager, database) = chatOrderFixture("metadata-only-sync");
+    manager.addMessage("recent".into(), ChatMessage::new_with_markdown_timestamp("ai".into(), "x".repeat(65536), 1)).unwrap();
+    let mut history = manager.loadChatHistoriesByIds(&["recent".into()]).unwrap().remove(0);
+    history.title = "changed".into();
+    manager.saveChatHistory(history).unwrap();
+    manager.syncStore.mutatePluginExtension("fixture.owner", &operit_model::PluginExtensionTarget::PluginExtensionTarget::Chat {
+        chatId: "recent".into(),
+    }, Some(serde_json::json!({"edited":true}))).unwrap();
+    let rows = database.store().queryScalar::<i64>("SELECT COUNT(*) FROM sync_sql_message_part_rows JOIN sync_sql_operations USING(opId) WHERE entityType='chat'", vec![]).unwrap();
+    assert_eq!(rows, 0);
+    assert_eq!(database.store().queryScalar::<i64>("SELECT COUNT(*) FROM message_parts", vec![]).unwrap(), 1);
+}
+
 /// Bounds SQLite work on all context queries, including histories without a summary checkpoint.
 #[test]
 fn context_summary_lookup_runs_once_for_long_histories() {
@@ -728,30 +745,14 @@ fn replies_edits_and_duplicate_user_saves_do_not_promote_chat() {
     let (manager, database) = chatOrderFixture("chat-order-no-promote-on-update");
     let userMessage =
         ChatMessage::new_with_markdown_timestamp("user".to_string(), "original".to_string(), 100);
-    manager
-        .addMessage("older".to_string(), userMessage.clone())
-        .unwrap();
-    manager
-        .addMessage(
-            "recent".to_string(),
-            ChatMessage::new_with_markdown_timestamp("user".to_string(), "latest".to_string(), 101),
-        )
-        .unwrap();
-    let savedOrder = database
-        .chatDao()
-        .getChatById("older")
-        .unwrap()
-        .unwrap()
-        .displayOrder;
-    manager
-        .updateMessage(
-            "older".to_string(),
-            ChatMessage::new_with_markdown_timestamp("user".to_string(), "edited".to_string(), 100),
-        )
-        .unwrap();
-    manager
-        .addMessage("older".to_string(), userMessage)
-        .unwrap();
+    manager.addMessage("older".into(), userMessage.clone()).unwrap();
+    let latest = ChatMessage::new_with_markdown_timestamp("user".into(), "latest".into(), 101);
+    manager.addMessage("recent".into(), latest).unwrap();
+    let order = || database.chatDao().getChatById("older").unwrap().unwrap().displayOrder;
+    let savedOrder = order();
+    let edited = ChatMessage::new_with_markdown_timestamp("user".into(), "edited".into(), 100);
+    manager.updateMessage("older".into(), edited).unwrap();
+    manager.addMessage("older".into(), userMessage).unwrap();
     for (index, sender) in ["ai", "summary", "tool"].into_iter().enumerate() {
         let mut message = ChatMessage::new_with_markdown_timestamp(
             sender.to_string(),
@@ -764,15 +765,7 @@ fn replies_edits_and_duplicate_user_saves_do_not_promote_chat() {
         message.completedAt = 200;
         manager.updateMessage("older".to_string(), message).unwrap();
         assert_eq!(sidebarChatIds(&manager), ["pinned", "recent", "older"]);
-        assert_eq!(
-            database
-                .chatDao()
-                .getChatById("older")
-                .unwrap()
-                .unwrap()
-                .displayOrder,
-            savedOrder
-        );
+        assert_eq!(order(), savedOrder);
     }
 }
 

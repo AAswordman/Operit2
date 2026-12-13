@@ -1,6 +1,8 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart'
+    as core_proxy;
 import 'package:operit2/ui/features/chat/components/part/ToolDisplayComponents.dart';
 
 /// Verifies the established XML tool display normalization.
@@ -19,6 +21,71 @@ void main() {
       '<param name="limit">20</param>',
     );
   });
+
+  test('shows canonical typed package parameters in structured display', () {
+    final presentation = ToolPresentation.fromStructuredCall(
+      'package_proxy',
+      core_proxy.ToolCallArguments(
+        values: {
+          'tool_name': core_proxy.ToolArgumentValue.string(
+            text: 'super_admin:terminal',
+          ),
+          'params': core_proxy.ToolArgumentValue.object(
+            fields: core_proxy.ToolCallArguments(
+              values: {
+                'command': core_proxy.ToolArgumentValue.string(text: 'pwd'),
+                'options': core_proxy.ToolArgumentValue.object(
+                  fields: core_proxy.ToolCallArguments(
+                    values: {
+                      'quiet': core_proxy.ToolArgumentValue.boolean(
+                        enabled: true,
+                      ),
+                    },
+                  ),
+                ),
+              },
+            ),
+          ),
+        },
+      ),
+      callId: 'call-1',
+      detailsUnavailableStatus: 'Tool details temporarily unavailable',
+    );
+
+    expect(presentation.toolName, 'super_admin:terminal');
+    expect(presentation.parameters?.values['command']?.text, 'pwd');
+    expect(
+      presentation.parameters?.values['options']?.fields?.values['quiet']?.tag,
+      'boolean',
+    );
+    expect(presentation.detailsStatus, isNull);
+  });
+
+  test(
+    'marks noncanonical package parameters unavailable without parsing text',
+    () {
+      final presentation = ToolPresentation.fromStructuredCall(
+        'package_proxy',
+        core_proxy.ToolCallArguments(
+          values: {
+            'tool_name': core_proxy.ToolArgumentValue.string(
+              text: 'super_admin:terminal',
+            ),
+            'params': core_proxy.ToolArgumentValue.string(text: 'not-json'),
+          },
+        ),
+        callId: 'call-2',
+        detailsUnavailableStatus: 'Tool details temporarily unavailable',
+      );
+
+      expect(presentation.toolName, 'super_admin:terminal');
+      expect(presentation.parameters, isNull);
+      expect(
+        presentation.detailsStatus,
+        'Tool details temporarily unavailable',
+      );
+    },
+  );
 
   test('JSON proxy parameters preserve scripts and nested types', () {
     const content =

@@ -433,7 +433,6 @@ class _MessageContextMenuState extends State<MessageContextMenu> {
         if (widget.isChatBusy) return;
         try {
           await widget.onRegenerateMessage?.call(widget.message.timestamp);
-          await widget.onRefresh?.call();
         } catch (error, stackTrace) {
           ClientLogger.e(
             'Failed to regenerate message',

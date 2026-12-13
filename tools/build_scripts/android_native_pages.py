@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify Android 64-bit ELF load segments and APK native library ZIP alignment."""
+"""Verify Android PRoot options, 64-bit ELF segments and APK ZIP alignment."""
 from __future__ import annotations
 
 import argparse
@@ -11,6 +11,13 @@ import zipfile
 
 PAGE_SIZE = 16384
 ABI_MACHINES = {"arm64-v8a": 183, "x86_64": 62}
+PROOT_LIBRARY = "liboperit_proot.so"
+
+
+def verify_proot(binary: bytes) -> None:
+    """Require the exact NUL-terminated CLI option used by the Android document bridge."""
+    if b"--operit-document-fs\0" not in binary:
+        raise ValueError("missing --operit-document-fs; rebuild PRoot per tools/runtime/android/BUILDING.md")
 
 
 def verify_elf(source: BinaryIO, size: int, machine: int) -> None:
@@ -56,10 +63,14 @@ def verify_apk(apk: Path) -> int:
     with zipfile.ZipFile(apk) as archive, apk.open("rb") as raw:
         for entry in archive.infolist():
             parts = entry.filename.split("/")
-            if len(parts) != 3 or parts[0] != "lib" or parts[1] not in ABI_MACHINES or not parts[2].endswith(".so"):
+            if len(parts) != 3 or parts[0] != "lib" or not parts[2].endswith(".so"):
                 continue
-            count += 1
             try:
+                if parts[2] == PROOT_LIBRARY:
+                    verify_proot(archive.read(entry))
+                if parts[1] not in ABI_MACHINES:
+                    continue
+                count += 1
                 with archive.open(entry) as source:
                     verify_elf(source, entry.file_size, ABI_MACHINES[parts[1]])
                 if entry.compress_type == zipfile.ZIP_STORED:
@@ -74,7 +85,7 @@ def verify_apk(apk: Path) -> int:
             except ValueError as error:
                 errors.append(f"{entry.filename}: {error}")
     if errors:
-        raise ValueError(f"{apk}: Android 16 KB compatibility failed:\n" + "\n".join(errors))
+        raise ValueError(f"{apk}: Android native library validation failed:\n" + "\n".join(errors))
     return count
 
 
@@ -84,16 +95,18 @@ def verify_directory(directory: Path) -> int:
     count = 0
     for library in sorted(directory.rglob("*.so")):
         abi = library.parent.name
-        if abi not in ABI_MACHINES:
-            continue
-        count += 1
         try:
+            if library.name == PROOT_LIBRARY:
+                verify_proot(library.read_bytes())
+            if abi not in ABI_MACHINES:
+                continue
+            count += 1
             with library.open("rb") as source:
                 verify_elf(source, library.stat().st_size, ABI_MACHINES[abi])
         except ValueError as error:
             errors.append(f"{library}: {error}")
     if errors:
-        raise ValueError("Android 16 KB compatibility failed:\n" + "\n".join(errors))
+        raise ValueError("Android native library validation failed:\n" + "\n".join(errors))
     return count
 
 

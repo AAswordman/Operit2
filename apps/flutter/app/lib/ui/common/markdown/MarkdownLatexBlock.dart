@@ -68,13 +68,18 @@ class MarkdownInlineLatex extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final latexContent = extractLatexContent(content.trim());
+    final style = DefaultTextStyle.of(context).style.copyWith(color: textColor);
+    final equation = Math.tex(
+      latexContent,
+      mathStyle: MathStyle.text,
+      textStyle: style,
+      onErrorFallback: (_) => Text(content, style: style),
+    );
     return ExcludeSemantics(
-      child: Math.tex(
-        latexContent,
-        mathStyle: MathStyle.text,
-        textStyle: DefaultTextStyle.of(
-          context,
-        ).style.copyWith(color: textColor),
+      child: Wrap(
+        spacing: 0,
+        runSpacing: 0,
+        children: equation.texBreak(enforceNoBreak: false).parts,
       ),
     );
   }

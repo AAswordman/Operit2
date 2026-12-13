@@ -151,6 +151,48 @@ void main() {
       isTrue,
     );
   });
+
+  testWidgets('invalid inline math displays its complete source', (
+    tester,
+  ) async {
+    const source = r'$\unknownCommand$';
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: MarkdownInlineLatex(content: source, textColor: Colors.black),
+        ),
+      ),
+    );
+
+    expect(find.text(source), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('inline math wraps at its TeX break points', (tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 72,
+            child: MarkdownInlineLatex(
+              content: r'$x+x+x+x+x+x+x+x+x+x+x+x$',
+              textColor: Colors.black,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final wrap = find.byType(Wrap);
+    final parts = find.descendant(of: wrap, matching: find.byType(Math));
+    expect(parts, findsWidgets);
+    expect(tester.getSize(wrap).width, lessThanOrEqualTo(72));
+    expect(
+      tester.getSize(wrap).height,
+      greaterThan(tester.getSize(parts.first).height),
+    );
+    expect(tester.takeException(), isNull);
+  });
 }
 
 /// Walks the parsed tree to inspect the semantics beneath layout wrappers.

@@ -155,6 +155,7 @@ pub struct ToolInvocationContext {
 pub(crate) struct ToolInvocationSnapshot {
     pub turnSnapshot: Option<ToolRuntimeContext>,
     activeHooks: BTreeSet<String>,
+    pub(crate) aiCall: bool,
 }
 
 impl ToolInvocationContext {
@@ -163,7 +164,7 @@ impl ToolInvocationContext {
         let snapshot = match TOOL_INVOCATION_CONTEXT.try_with(|context| context.snapshot.clone()) {
             Ok(snapshot) => snapshot,
             Err(_) => match TOOL_RUNTIME_CONTEXT.try_with(Clone::clone) {
-                Ok(turn) => ToolInvocationSnapshot { turnSnapshot: Some(turn), activeHooks: BTreeSet::new() },
+                Ok(turn) => ToolInvocationSnapshot { turnSnapshot: Some(turn), aiCall: host.invocationSnapshot.aiCall, ..Default::default() },
                 Err(_) => host.invocationSnapshot.clone(),
             },
         };
@@ -172,6 +173,15 @@ impl ToolInvocationContext {
 
     /// Clones the immutable snapshot for transfer to an engine-bound native host.
     pub(crate) fn snapshot(&self) -> ToolInvocationSnapshot { self.snapshot.clone() }
+
+    /// Retains AI origin across nested plugin calls without restricting independent user calls.
+    pub(crate) fn withPolicy(mut self, policy: &ToolExecutionPolicy) -> Self {
+        self.snapshot.aiCall |= matches!(policy, ToolExecutionPolicy::Ai);
+        self
+    }
+
+    /// Identifies AI-originated work from native caller state, never public tool arguments.
+    pub fn isAiCall(&self) -> bool { self.snapshot.aiCall }
 
     /// Borrows the immutable caller-bound handler carrying its authenticated owner and storage session.
     pub fn host(&self) -> &AIToolHandler { &self.host }

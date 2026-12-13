@@ -16,7 +16,6 @@ import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/common/ApiErrorText.dart';
 import 'package:operit2/ui/common/components/M3LoadingIndicator.dart';
 import 'package:operit2/ui/common/contributions/ToolPkgChatUiCatalog.dart';
-import 'package:operit2/ui/features/settings/components/ApiKeyTextField.dart';
 import 'package:operit2/ui/features/settings/model/ModelSettingsPanel.dart';
 import 'package:operit2/ui/features/chat/components/style/input/agent/AgentChatInputSection.dart';
 import 'package:operit2/ui/features/chat/components/style/input/agent/AgentModelSelectorPopup.dart';
@@ -607,80 +606,63 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
-  testWidgets('an added provider type takes another account into its pool', (
-    tester,
-  ) async {
-    final bridge = _ModelSettingsBridge();
-    final panelKey = GlobalKey<ModelSettingsPanelState>();
-    await _pumpModelSettings(tester, bridge, panelKey);
-    final l10n = AppLocalizations.of(panelKey.currentContext!)!;
-    await tester.tap(find.byTooltip(l10n.settingsModelAddProvider));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('OpenAI'));
-    await tester.pumpAndSettle();
-    expect(
-      find.text(l10n.settingsModelProviderAlreadyAddedTitle('OpenAI')),
-      findsOneWidget,
-    );
-    await tester.tap(find.text(l10n.settingsModelProviderOpenExisting));
-    await tester.pumpAndSettle();
-    expect(find.text(l10n.settingsModelEditProvider), findsOneWidget);
-    await tester.tap(find.text(l10n.cancel).last);
-    await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip(l10n.settingsModelAddProvider));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('OpenAI'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text(l10n.settingsModelProviderAddAnotherAccount));
-    await tester.pumpAndSettle();
-    await tester.enterText(
-      find.descendant(
-        of: find.byType(ApiKeyTextField),
-        matching: find.byType(EditableText),
-      ),
-      'another-account',
-    );
-    await tester.tap(
-      find.text(l10n.settingsModelProviderAddAnotherAccount).last,
-    );
-    await tester.pumpAndSettle();
-    expect(bridge.addedAccount, (bridge.provider.id, 'another-account'));
-    expect(bridge.savedProvider, isNull);
-    expect(tester.takeException(), isNull);
-  });
-  testWidgets('another account can use a different API endpoint', (tester) async {
-    final bridge = _ModelSettingsBridge();
-    final panelKey = GlobalKey<ModelSettingsPanelState>();
-    await _pumpModelSettings(tester, bridge, panelKey);
-    final l10n = AppLocalizations.of(panelKey.currentContext!)!;
-    await tester.tap(find.byTooltip(l10n.settingsModelAddProvider));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('OpenAI'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text(l10n.settingsModelProviderAddAnotherAccount));
-    await tester.pumpAndSettle();
-    final endpoint = find.widgetWithText(
-      TextFormField,
-      l10n.settingsModelApiEndpoint,
-    );
-    expect(
-      tester.widget<EditableText>(find.descendant(
-        of: endpoint,
-        matching: find.byType(EditableText),
-      )).readOnly,
-      isFalse,
-    );
-    await tester.enterText(endpoint, 'https://another.example/v1');
-    await tester.enterText(find.byType(ApiKeyTextField), 'another-account');
-    await tester.tap(find.text(l10n.settingsModelProviderAddAnotherAccount).last);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(bridge.addedAccount, isNull);
-    expect(bridge.provider.endpoint, 'https://example.com/v1');
-    expect(bridge.createdProvider?.endpoint, 'https://another.example/v1');
-    expect(bridge.createdProvider?.apiKey, 'another-account');
-    expect(bridge.createdProvider?.name, 'Test Provider 2');
-  });
+  for (final type in [
+    core.ApiProviderType.openai,
+    core.ApiProviderType.openaiGeneric,
+  ]) {
+    for (final endpoint in [
+      'https://example.com/v1',
+      'https://another.example/v1',
+    ]) {
+      testWidgets(
+        'adding ${type.value} at $endpoint creates an independent provider',
+        (tester) async {
+          final bridge = _ModelSettingsBridge()..providerType = type;
+          final original = bridge.provider.toJson();
+          final panelKey = GlobalKey<ModelSettingsPanelState>();
+          await _pumpModelSettings(tester, bridge, panelKey);
+          final l10n = AppLocalizations.of(panelKey.currentContext!)!;
+          await tester.tap(find.byTooltip(l10n.settingsModelAddProvider));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('OpenAI'));
+          await tester.pumpAndSettle();
+          expect(find.text(l10n.settingsModelCreateProvider), findsOneWidget);
+          await tester.enterText(
+            find.widgetWithText(TextFormField, l10n.settingsModelProfileName),
+            'Second Site',
+          );
+          await tester.enterText(
+            find.widgetWithText(TextFormField, l10n.settingsModelApiEndpoint),
+            endpoint,
+          );
+          await tester.tap(find.byTooltip(l10n.settingsModelAddApiKey));
+          await tester.pumpAndSettle();
+          await tester.enterText(
+            find.byKey(const ValueKey('pool-key-input')),
+            'second-site-key',
+          );
+          await tester.tap(
+            find.widgetWithText(FilledButton, l10n.settingsSectionAdd),
+          );
+          await tester.pumpAndSettle();
+          await tester.tap(find.text(l10n.save).last);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 400));
+          expect(bridge.addedAccount, isNull);
+          expect(bridge.savedProvider, isNull);
+          expect(bridge.provider.toJson(), original);
+          final created = bridge.createdProvider!;
+          expect(created.id, isNot(bridge.provider.id));
+          expect(created.providerType, type);
+          expect(created.name, 'Second Site');
+          expect(created.endpoint, endpoint);
+          expect(created.apiKey, 'second-site-key');
+          expect(created.apiKeyPool.single.key, 'second-site-key');
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
+  }
   testWidgets('model picker opens with a loading indicator immediately', (
     tester,
   ) async {
@@ -798,6 +780,47 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+  testWidgets('deleting a full model selection sends one request', (
+    tester,
+  ) async {
+    final bridge = _ModelSettingsBridge();
+    final extras = List.generate(
+      373,
+      (index) => bridge.buildModel('extra-$index'),
+    );
+    bridge.overrideModels = [bridge.model, ...extras];
+    final key = GlobalKey<ModelSettingsPanelState>();
+    await _pumpModelSettings(tester, bridge, key);
+    final l10n = AppLocalizations.of(key.currentContext!)!;
+    await tester.tap(find.text('Test Provider'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(l10n.settingsModelSelect));
+    await tester.pumpAndSettle();
+    final toolbar = find
+        .ancestor(
+          of: find.text(l10n.settingsModelCheckAll),
+          matching: find.byType(Row),
+        )
+        .first;
+    await tester.tap(
+      find.descendant(of: toolbar, matching: find.byType(InkWell)).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(l10n.delete).last);
+    await tester.pumpAndSettle();
+    expect(find.text(l10n.settingsModelDeleteModelsTitle(373)), findsOneWidget);
+    expect(
+      find.text(l10n.settingsModelDeleteModelsKept(1, bridge.model.id)),
+      findsOneWidget,
+    );
+    await tester.tap(find.widgetWithText(FilledButton, l10n.delete));
+    await tester.pumpAndSettle();
+    expect(bridge.deletedModelBatches, [
+      extras.map((model) => model.id).toList(),
+    ]);
+    expect(bridge.provider.models.single.id, bridge.model.id);
+    expect(find.text(l10n.settingsModelDeletedCount(373)), findsOneWidget);
+  });
   testWidgets(
     'sync provider models replaces stale non-custom models and preserves custom models',
     (tester) async {
@@ -1375,6 +1398,7 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
   final Map<String, core.FunctionModelBinding> chatBindings = {};
   core.ProviderProfile? savedProvider;
   core.ProviderProfile? createdProvider;
+  core.ApiProviderType providerType = core.ApiProviderType.openai;
   (String providerId, String apiKey)? addedAccount;
   int? catalogUpdatedAt;
   int catalogRefreshCalls = 0;
@@ -1389,6 +1413,7 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
   String? requestedModelChatId;
   List<core.ModelProfile>? overrideModels;
   core.ProviderModelSyncResult Function(String providerId)? syncHandler;
+  final deletedModelBatches = <List<String>>[];
   String? syncModelsError;
   int syncModelsCalls = 0;
   final List<(String, String)> createdCustomModels = [];
@@ -1464,8 +1489,8 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
       core.ProviderProfile(
         id: binding.providerId,
         name: 'Test Provider',
-        providerTypeId: 'OPENAI',
-        providerType: core.ApiProviderType.openai,
+        providerTypeId: providerType.value,
+        providerType: providerType,
         authMethodId: null,
         endpoint: 'https://example.com/v1',
         apiKey: '',
@@ -1610,6 +1635,16 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
           buildModel(addedModelId, custom: true),
         ];
         result = addedModelId;
+      case 'deleteModels':
+        final args = request.args as Map;
+        expect(args['providerId'], provider.id);
+        final ids = (args['modelIds'] as List).cast<String>();
+        deletedModelBatches.add(ids);
+        final before = provider.models.length;
+        overrideModels = provider.models
+            .where((model) => !ids.contains(model.id))
+            .toList();
+        result = before - overrideModels!.length;
       case 'getModelBindingForFunction':
         if (missingChatBinding) throw StateError('No chat model binding');
         result = chatBinding.toJson();
@@ -1765,8 +1800,8 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
             request.target == 'core/preferences.modelConfigManager' ||
                 request.target == 'core/application'
             ? [
-                const core.ProviderCatalogEntry(
-                  providerTypeId: 'OPENAI',
+                core.ProviderCatalogEntry(
+                  providerTypeId: providerType.value,
                   displayName: 'OpenAI',
                   category: 'vendor',
                   displayNames: {
@@ -1837,6 +1872,7 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
           for (final type in core.FunctionType.values) type: chatBinding,
         });
       case 'createProviderModel':
+      case 'deleteModels':
       case 'addProviderModelFromAvailable':
       case 'updateProviderProfile':
       case 'updateCapabilitiesForModel':

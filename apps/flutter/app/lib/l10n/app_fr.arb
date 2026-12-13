@@ -823,21 +823,6 @@
   "settingsModelProviderSearch": "Rechercher un fournisseur",
   "settingsModelProviderSearchEmpty": "Aucun fournisseur correspondant",
   "settingsModelProviderAlreadyAdded": "Déjà ajouté",
-  "settingsModelProviderAlreadyAddedTitle": "{provider} est déjà ajouté",
-  "@settingsModelProviderAlreadyAddedTitle": {
-    "placeholders": {
-      "provider": {}
-    }
-  },
-  "settingsModelProviderAddAnotherAccount": "Ajouter un autre compte",
-  "settingsModelProviderAddAnotherAccountHint": "Gardez la même adresse API pour ajouter la clé au groupe de {provider}, ou modifiez l’adresse pour créer un profil distinct.",
-  "@settingsModelProviderAddAnotherAccountHint": {
-    "placeholders": {
-      "provider": {}
-    }
-  },
-  "settingsModelProviderOpenExisting": "Ouvrir le fournisseur existant",
-  "settingsModelProviderAddAccountKey": "Clé API d’un autre compte",
   "settingsModelProviderUnavailable": "Le type de fournisseur {provider} est indisponible, car son ToolPkg n’est pas actif.",
   "@settingsModelProviderUnavailable": {
     "placeholders": {
@@ -2047,7 +2032,7 @@
   "settingsDataDetailedStatsModels": "Modèles",
   "settingsDataDetailedStatsUnknownTokenRecords": "Relevés avec tokens inconnus",
   "settingsDataDetailedStatsHeatmapTitle": "Carte thermique d'utilisation",
-  "settingsDataDetailedStatsHeatmapSubtitle": "Intensité quotidienne des tokens sur la période sélectionnée",
+  "settingsDataDetailedStatsHeatmapSubtitle": "Utilisation quotidienne par année civile",
   "settingsDataDetailedStatsHeatmapTapHint": "Touchez une cellule pour afficher les détails",
   "settingsDataDetailedStatsHeatmapDayDetail": "{date} : {tokens} tokens utilisés · {requests} requêtes",
   "@settingsDataDetailedStatsHeatmapDayDetail": {
@@ -3083,6 +3068,8 @@
   "peerQrMethodsHint": "Vous pouvez aussi scanner un code QR pour vous connecter et rejoindre l’espace de l’autre appareil.",
   "toolParametersLabel": "Paramètres",
   "toolResultLabel": "Résultat",
+  "toolDetailsPending": "En attente des détails de l’outil",
+  "toolDetailsUnavailable": "Détails de l’outil temporairement indisponibles",
   "toolGroupThinkingCount": "{count} réflexion",
   "toolGroupCallCount": "{count, plural, one{{count} appel} other{{count} appels}}",
   "toolGroupSearchCount": "{count} recherche",
@@ -3927,7 +3914,6 @@
   "settingsQuotaSummaryTotalRemaining": "Solde suivi",
   "settingsQuotaSummaryProviders": "{ready} actifs · {total} configurés",
   "settingsQuotaSummaryAlertCount": "{count} alertes",
-  "settingsUsageHeatmapSubtitle": "Activité quotidienne sur les {weeks} dernières semaines",
   "settingsUsageHeatmapMetricTokens": "Tokens",
   "settingsUsageHeatmapMetricRequests": "Requêtes",
   "settingsUsageHeatmapMetricCost": "Coût",

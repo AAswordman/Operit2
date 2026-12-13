@@ -3,7 +3,7 @@ use futures_util::{SinkExt, StreamExt};
 use operit_relay::Relay;
 use operit_relay_protocol::{self as wire, Request, Response};
 use std::time::Duration;
-use tokio::net::TcpStream;
+use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpStream};
 use tokio_tungstenite::{connect_async, tungstenite::Message, MaybeTlsStream, WebSocketStream};
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -22,23 +22,51 @@ impl Drop for Server {
 
 /// Starts an isolated relay on an ephemeral loopback port.
 async fn server() -> Server {
-    serve(Relay::new(TOKEN.into()).unwrap()).await
+    serve(Relay::new(TOKEN.into()).unwrap().router()).await
 }
 
 /// Starts a relay with the caller's access policy.
-async fn serve(relay: Relay) -> Server {
+async fn serve(router: axum::Router) -> Server {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!(
-        "ws://{}{path}",
-        listener.local_addr().unwrap(),
-        path = wire::PATH
-    );
-    let task = tokio::spawn(async move {
-        axum::serve(listener, relay.router())
-            .await
-            .unwrap();
-    });
+    let url = format!("ws://{}{}", listener.local_addr().unwrap(), wire::PATH);
+    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     Server { url, task }
+}
+
+/// Reads one management response over the same listener as the data plane.
+async fn admin(server: &Server, action: &str, token: &str, status: u16) -> String {
+    let address = server.url.strip_prefix("ws://").unwrap().strip_suffix(wire::PATH).unwrap();
+    let mut socket = TcpStream::connect(address).await.unwrap();
+    let request = format!("{action} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n");
+    socket.write_all(request.as_bytes()).await.unwrap();
+    let mut response = String::new();
+    tokio::time::timeout(Duration::from_secs(3), socket.read_to_string(&mut response)).await.unwrap().unwrap();
+    assert!(response.starts_with(&format!("HTTP/1.1 {status} ")));
+    response.split_once("\r\n\r\n").unwrap().1.to_owned()
+}
+
+/// Maintenance rejects new leases and dials without touching established pipes.
+#[tokio::test]
+async fn standalone_admin_controls_admission_without_directory_access() {
+    let key = wire::digest("test", "admin");
+    admin(&server().await, "GET /admin", &key, 404).await;
+    assert!(Relay::new(key.clone()).unwrap().admin_router(&key).is_err());
+    let server = serve(Relay::new(TOKEN.into()).unwrap().admin_router(&key).unwrap()).await;
+    admin(&server, "PUT /admin/paused/true", TOKEN, 401).await;
+    let secret = wire::digest("test", "receiver");
+    let mut listener = receiver(&server.url, &secret).await;
+    let (mut left, mut right, _) = pipe(&server.url, &mut listener, &secret).await;
+    let snapshot = admin(&server, "PUT /admin/paused/true", &key, 200).await;
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&snapshot).unwrap(), serde_json::json!({
+        "paused":true, "groups":1, "groupLimit":256, "sockets":3, "socketLimit":1024, "pending":0, "receivers":1
+    }));
+    for command in [listen(&secret, TOKEN), dial(&secret)] {
+        let mut rejected = request(&server.url, command).await;
+        assert!(matches!(response(&mut rejected).await, Response::Error { code } if code == "RELAY_PAUSED"));
+    }
+    transfer(&mut left, &mut right, vec![42]).await;
+    admin(&server, "PUT /admin/paused/false", &key, 200).await;
+    let _ = pipe(&server.url, &mut listener, &secret).await;
 }
 
 /// One workspace grant cannot cross discovery groups, and revocation closes the live relay pipe.
@@ -49,7 +77,9 @@ async fn managed_grant_scopes_discovery_and_interrupts_existing_connections() {
     let group = wire::digest("discovery-group", "家");
     let grant = directory.join(&group);
     std::fs::write(&grant, wire::digest("workspace-access", TOKEN)).unwrap();
-    let relay = serve(Relay::managed(directory.clone()).unwrap()).await;
+    let managed = Relay::managed(directory.clone()).unwrap();
+    assert!(managed.clone().admin_router(&wire::digest("test", "admin")).is_err());
+    let relay = serve(managed.router()).await;
     let mut outsider = request(&relay.url, Request::Discover {
         version: wire::VERSION, group: wire::digest("discovery-group", "other"), token: TOKEN.into(),
     }).await;
@@ -57,8 +87,7 @@ async fn managed_grant_scopes_discovery_and_interrupts_existing_connections() {
     let secret = wire::digest("test", "managed-receiver");
     let mut listener = group_receiver(&relay.url, &group, &secret, "Managed device").await;
     let (mut caller, mut receiver, _) = pipe(&relay.url, &mut listener, &secret).await;
-    caller.send(Message::Binary(vec![1])).await.unwrap();
-    assert_eq!(receiver.next().await.unwrap().unwrap(), Message::Binary(vec![1]));
+    transfer(&mut caller, &mut receiver, vec![1]).await;
     std::fs::remove_file(grant).unwrap();
     std::fs::remove_dir(directory).unwrap();
     let closed = tokio::time::timeout(Duration::from_secs(4), caller.next()).await.unwrap();
@@ -201,10 +230,7 @@ async fn discovery_groups_never_replace_server_authorization() {
 /// Opens and sends one versioned control request.
 async fn request(url: &str, request: Request) -> Socket {
     let (mut socket, _) = connect_async(url).await.unwrap();
-    socket
-        .send(Message::Binary(wire::encode(&request).unwrap()))
-        .await
-        .unwrap();
+    socket.send(Message::Binary(wire::encode(&request).unwrap())).await.unwrap();
     socket
 }
 
@@ -214,63 +240,54 @@ async fn response(socket: &mut Socket) -> Response {
         loop {
             match socket.next().await.unwrap().unwrap() {
                 Message::Binary(bytes) => {
-                    assert_eq!(
-                        u32::from_be_bytes(bytes[..4].try_into().unwrap()) as usize,
-                        bytes.len() - 4
-                    );
+                    assert_eq!(u32::from_be_bytes(bytes[..4].try_into().unwrap()) as usize, bytes.len() - 4);
                     return serde_json::from_slice(&bytes[4..]).unwrap();
                 }
                 Message::Ping(bytes) => socket.send(Message::Pong(bytes)).await.unwrap(),
                 other => panic!("Unexpected relay message: {other:?}"),
             }
         }
-    })
-    .await
-    .unwrap()
+    }).await.unwrap()
+}
+
+/// Requests a lease in the test group's directory.
+fn listen(secret: &str, token: &str) -> Request {
+    Request::Listen { version: wire::VERSION, group: wire::digest("discovery-group", "家"),
+        token: token.into(), receiver: secret.into(), identity: None }
+}
+
+/// Addresses the matching test receiver without publishing its private key.
+fn dial(secret: &str) -> Request {
+    Request::Dial { version: wire::VERSION, group: wire::digest("discovery-group", "家"),
+        token: TOKEN.into(), endpoint: wire::digest("receiver", secret) }
+}
+
+/// Redeems a test ticket using the device credential, never the admin credential.
+fn accept(ticket: String) -> Request {
+    Request::Accept { version: wire::VERSION, group: wire::digest("discovery-group", "家"), token: TOKEN.into(), ticket }
+}
+
+/// Verifies a bounded, byte-exact relay transfer.
+async fn transfer(sender: &mut Socket, peer: &mut Socket, payload: Vec<u8>) {
+    sender.send(Message::Binary(payload.clone())).await.unwrap();
+    let received = tokio::time::timeout(Duration::from_secs(3), peer.next()).await.unwrap().unwrap().unwrap();
+    assert_eq!(received, Message::Binary(payload));
 }
 
 /// Registers one test receiver using an independent deployment key.
 async fn receiver(url: &str, secret: &str) -> Socket {
-    let mut socket = request(
-        url,
-        Request::Listen {
-            version: wire::VERSION,
-            group: wire::digest("discovery-group", "家"),
-            token: TOKEN.into(),
-            receiver: secret.into(),
-            identity: None,
-        },
-    )
-    .await;
+    let mut socket = request(url, listen(secret, TOKEN)).await;
     assert!(matches!(response(&mut socket).await, Response::Listening));
     socket
 }
 
 /// Builds a data pipe from two outbound connections and one receiver notification.
 async fn pipe(url: &str, listener: &mut Socket, secret: &str) -> (Socket, Socket, String) {
-    let mut dialing = request(
-        url,
-        Request::Dial {
-            version: wire::VERSION,
-            group: wire::digest("discovery-group", "家"),
-            token: TOKEN.into(),
-            endpoint: wire::digest("receiver", secret),
-        },
-    )
-    .await;
+    let mut dialing = request(url, dial(secret)).await;
     let Response::Incoming { ticket } = response(listener).await else {
         panic!("Missing connection ticket")
     };
-    let mut accepting = request(
-        url,
-        Request::Accept {
-            version: wire::VERSION,
-            group: wire::digest("discovery-group", "家"),
-            token: TOKEN.into(),
-            ticket: ticket.clone(),
-        },
-    )
-    .await;
+    let mut accepting = request(url, accept(ticket.clone())).await;
     assert!(matches!(response(&mut accepting).await, Response::Ready));
     assert!(matches!(response(&mut dialing).await, Response::Ready));
     (dialing, accepting, ticket)
@@ -283,37 +300,10 @@ async fn opaque_data_is_bidirectional_and_accept_ticket_is_single_use() {
     let secret = wire::digest("test", "receiver");
     let mut listener = receiver(&server.url, &secret).await;
     let (mut left, mut right, ticket) = pipe(&server.url, &mut listener, &secret).await;
-    let payload = vec![0xa5; 1024 * 1024];
-    left.send(Message::Binary(payload.clone())).await.unwrap();
-    assert_eq!(
-        tokio::time::timeout(Duration::from_secs(3), right.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap(),
-        Message::Binary(payload)
-    );
-    right
-        .send(Message::Binary(vec![0, 255, 1, 128]))
-        .await
-        .unwrap();
-    assert_eq!(
-        left.next().await.unwrap().unwrap(),
-        Message::Binary(vec![0, 255, 1, 128])
-    );
-    let mut replay = request(
-        &server.url,
-        Request::Accept {
-            version: wire::VERSION,
-            group: wire::digest("discovery-group", "家"),
-            token: TOKEN.into(),
-            ticket,
-        },
-    )
-    .await;
-    assert!(
-        matches!(response(&mut replay).await, Response::Error { code } if code == "TICKET_EXPIRED")
-    );
+    transfer(&mut left, &mut right, vec![0xa5; 1024 * 1024]).await;
+    transfer(&mut right, &mut left, vec![0, 255, 1, 128]).await;
+    let mut replay = request(&server.url, accept(ticket)).await;
+    assert!(matches!(response(&mut replay).await, Response::Error { code } if code == "TICKET_EXPIRED"));
 }
 
 /// Rejects unauthorized registration and lets the authenticated owner renew a stale control lease.
@@ -321,20 +311,8 @@ async fn opaque_data_is_bidirectional_and_accept_ticket_is_single_use() {
 async fn deployment_authentication_and_receiver_ownership_are_enforced() {
     let server = server().await;
     let secret = wire::digest("test", "receiver");
-    let mut denied = request(
-        &server.url,
-        Request::Listen {
-            version: wire::VERSION,
-            group: wire::digest("discovery-group", "家"),
-            token: "wrong".into(),
-            receiver: secret.clone(),
-            identity: None,
-        },
-    )
-    .await;
-    assert!(
-        matches!(response(&mut denied).await, Response::Error { code } if code == "REGISTRATION_DENIED")
-    );
+    let mut denied = request(&server.url, listen(&secret, "wrong")).await;
+    assert!(matches!(response(&mut denied).await, Response::Error { code } if code == "REGISTRATION_DENIED"));
     let _previous = receiver(&server.url, &secret).await;
     let mut listener = receiver(&server.url, &secret).await;
     let _ = pipe(&server.url, &mut listener, &secret).await;
@@ -385,11 +363,7 @@ async fn closing_one_pipe_does_not_close_another_pipe() {
         closed,
         None | Some(Ok(Message::Close(_))) | Some(Err(_))
     ));
-    other_left.send(Message::Binary(vec![42])).await.unwrap();
-    assert_eq!(
-        other_right.next().await.unwrap().unwrap(),
-        Message::Binary(vec![42])
-    );
+    transfer(&mut other_left, &mut other_right, vec![42]).await;
 }
 
 /// Rejects malformed protocol versions and invalid frame lengths before registration.

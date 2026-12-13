@@ -1,5 +1,7 @@
 package app.operit
 
+import android.content.ContextWrapper
+import android.content.pm.ApplicationInfo
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
@@ -99,5 +101,39 @@ class AndroidRuntimeExecutableLinkTest {
         assertTrue(error?.message.orEmpty().contains(target.absolutePath))
         assertEquals(OsConstants.ENOTEMPTY, (error?.cause as ErrnoException).errno)
         assertEquals("keep", child.readText())
+    }
+
+    /** Preserves guest files across changed or missing image markers and refreshes APK links. */
+    @Test
+    fun updatePreservesInstalledRootfs() {
+        val base = InstrumentationRegistry.getInstrumentation().targetContext
+        val context = object : ContextWrapper(base) {
+            override fun getFilesDir() = fixtures
+            override fun getApplicationInfo() = ApplicationInfo(base.applicationInfo).apply {
+                dataDir = fixtures.absolutePath
+            }
+        }
+        val abi = AndroidRuntimeAssets.selectPackagedAbi(
+            android.os.Build.SUPPORTED_ABIS.toList(), context.assets.list("android-runtime")!!.toSet(),
+        )
+        val runtime = File(fixtures, "android-runtime/$abi").apply { mkdirs() }
+        val rootfs = File(runtime, "rootfs").apply { mkdir() }
+        val guest = File(rootfs, "user-package").apply { writeText("keep installed package") }
+        val marker = File(runtime, "rootfs.installed.sha256").apply { writeText("previous-image") }
+        Os.symlink("/previous-apk/liboperit_proot.so", File(runtime, "proot").absolutePath)
+        val environment = listOf("RUNTIME_DIR", "NATIVE_LIBRARY_DIR", "BUSYBOX", "BASH", "PROOT", "LOADER", "ROOTFS_DIR",
+            "RUNTIME_ROOT", "WORKSPACE_ROOT", "INTERNAL_ROOT", "RUNTIME_TMP").associate { "OPERIT_ANDROID_$it" to Os.getenv("OPERIT_ANDROID_$it") }
+        try { repeat(2) {
+            val paths = AndroidRuntimeAssets.prepare(context, fixtures, fixtures)
+            assertEquals(rootfs, paths.rootfsDir)
+            assertEquals("keep installed package", guest.readText())
+            assertEquals(File(base.applicationInfo.nativeLibraryDir, "liboperit_proot.so").absolutePath,
+                Os.readlink(paths.proot.absolutePath))
+            if (it == 0) assertEquals("previous-image", marker.readText())
+            marker.delete()
+        } } finally { environment.forEach { (key, value) -> if (value == null) Os.unsetenv(key) else Os.setenv(key, value, true) } }
+        val error = runCatching { AndroidRuntimeAssets.installRootfs(target, target, rootfs, marker) }.exceptionOrNull()
+        assertTrue(error is IllegalStateException)
+        assertEquals("keep installed package", guest.readText())
     }
 }

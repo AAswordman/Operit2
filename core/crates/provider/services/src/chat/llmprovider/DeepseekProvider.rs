@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 
 use super::OpenAIProvider::{OpenAIProvider, ResponsesStreamProtocol};
 use super::OpenAIResponsesProvider::{
-    append_web_search_tool, build_responses_web_search_chunks,
-     OpenAIResponsesPayloadAdapter, ParsedResponseOutput,
+    append_web_search_tool, build_responses_web_search_chunks, provider_metadata,
+    OpenAIResponsesPayloadAdapter, ParsedResponseOutput,
     RESPONSES_OUTPUT_ITEM_META_PROVIDER, RESPONSES_REASONING_META_PROVIDER,
 };
 use super::StructuredToolCallBridge::StructuredToolCallBridge;
@@ -41,12 +41,50 @@ pub(crate) struct DeepseekResponsesPayloadAdapter;
 impl DeepseekResponsesPayloadAdapter {
     /// Converts chat messages with DeepSeek plaintext reasoning replay semantics.
     pub fn to_responses_request(chatStyleRequest: Value) -> Value {
-        OpenAIResponsesPayloadAdapter::to_deepseek_responses_request(chatStyleRequest)
+        OpenAIResponsesPayloadAdapter::with_assistant_history(chatStyleRequest, Self::append_assistant)
+    }
+
+    /// Replays each thought once, keeping search records separate from plaintext reasoning.
+    fn append_assistant(message: &Map<String, Value>, input: &mut Vec<Value>) {
+        let start = input.len();
+        for record in provider_metadata(message, RESPONSES_REASONING_META_PROVIDER) {
+            let Some(content) = record["content"].as_array().filter(|parts| Self::contains_reasoning_text(parts)) else { continue; };
+            let mut item = json!({"type":"reasoning", "content":content});
+            if let Some(id) = record["reasoning_id"].as_str().filter(|id| !id.is_empty()) {
+                item["id"] = json!(id);
+            }
+            input.push(item);
+        }
+        for record in provider_metadata(message, RESPONSES_OUTPUT_ITEM_META_PROVIDER) {
+            if record["type"] == "web_search_call" && record["id"].as_str().is_some_and(|id| !id.trim().is_empty()) {
+                input.push(record);
+            } else if record["type"] == "message" && record["role"] == "assistant" {
+                let Some(parts) = record["content"].as_array() else { continue; };
+                let content = Self::commentary_to_reasoning_content(parts);
+                if content.is_empty() { continue; }
+                let mut item = json!({"type":"reasoning", "content":content});
+                if let Some(id) = record["id"].as_str().filter(|id| !id.trim().is_empty()) {
+                    item["id"] = json!(id);
+                }
+                input.push(item);
+            }
+        }
+        if let Some(text) = message.get("reasoning_content").and_then(Value::as_str).filter(|text| !text.is_empty()) {
+            if !input[start..].iter().any(|item| item["type"] == "reasoning") {
+                input.insert(start, json!({"type":"reasoning","content":[{"type":"reasoning_text","text":text}]}));
+            }
+        }
+        OpenAIResponsesPayloadAdapter::append_message(message, "assistant", input);
+        OpenAIResponsesPayloadAdapter::append_function_calls(message, input);
     }
 
     /// Parses DeepSeek Responses output while preserving stateless continuation metadata.
     pub fn parse_non_streaming_response(response: &Value) -> Result<ParsedResponseOutput, AiServiceError> {
-        OpenAIResponsesPayloadAdapter::parse_response_events(response, true)
+        OpenAIResponsesPayloadAdapter::parse_response_events(response, |item, events| {
+            events.extend(Self::create_reasoning_metadata_tag(item)?);
+            events.extend(Self::reasoning_texts(item).into_iter().map(AiResponseEvent::thinking));
+            Ok(())
+        }, Self::create_commentary_metadata_tag)
     }
 
     /// Decodes plaintext reasoning once into its concrete continuation record.
@@ -80,11 +118,7 @@ impl DeepseekResponsesPayloadAdapter {
 
     /// Returns whether one Responses message is DeepSeek commentary.
     pub fn is_commentary_message(item: &Value) -> bool {
-        item.get("type").and_then(Value::as_str) == Some("message")
-            && item
-                .get("phase")
-                .and_then(Value::as_str)
-                .is_some_and(|phase| phase.trim().eq_ignore_ascii_case("commentary"))
+        OpenAIResponsesPayloadAdapter::is_commentary_message(item)
     }
 
     /// Extracts plaintext reasoning parts from one completed reasoning item.
@@ -396,15 +430,43 @@ impl DeepseekProvider {
         })
     }
 
+    /// Keeps Responses continuation data separate from the XML tool transcript.
+    fn xml_responses_messages(&self, history: &[PromptTurn]) -> Value {
+        use operit_model::MessagePart::MessagePartKind;
+        use operit_model::MessagePartCodec::MessagePartCodec;
+        let mut history = StructuredToolCallBridge::compileHistoryForProvider(history, false);
+        for turn in &mut history {
+            if turn.kind == PromptTurnKind::TOOL_RESULT { turn.kind = PromptTurnKind::USER; }
+            for part in &mut turn.parts {
+                if matches!(part.kind, MessagePartKind::ToolCall | MessagePartKind::ToolResult) {
+                    part.content = MessagePartCodec::assistantMarkup(std::slice::from_ref(part));
+                    part.kind = MessagePartKind::Markdown;
+                }
+            }
+        }
+        let mut messages = StructuredToolCallBridge::buildMessagesValueFromCompiled(history, true, true);
+        self.open_ai_parent(true).rewrite_message_media_content(&mut messages);
+        messages
+    }
+
+    /// Encodes DeepSeek history independently of the requested generation effort.
     pub fn create_request_body(
         &self,
         request: &SendMessageRequest,
     ) -> Result<Value, AiServiceError> {
         if self.uses_responses_protocol()? {
-            let protocol_history = super::ProviderResponse::history_for_thinking(&request.chat_history, request.thinking.is_on());
-            let parent = self.open_ai_parent(true);
-            let request_object = parent
-                .create_request_body_without_thinking_for_history(request, &protocol_history)?;
+            let request_object = if self.enable_tool_call {
+                let mut parent = self.open_ai_parent(true);
+                parent.preserve_reasoning_content = true;
+                parent.create_request_body_without_thinking(request)?
+            } else {
+                let mut fields = Map::new();
+                fields.insert("model".into(), json!(self.model_name));
+                fields.insert("stream".into(), json!(request.stream));
+                self.apply_model_parameters(&mut fields, &request.model_parameters);
+                fields.insert("messages".into(), self.xml_responses_messages(&request.chat_history));
+                Value::Object(fields)
+            };
             let mut responses_request =
                 DeepseekResponsesPayloadAdapter::to_responses_request(request_object);
             ThinkingDialect::DeepSeekResponses.apply(&mut responses_request, &request.thinking)?;

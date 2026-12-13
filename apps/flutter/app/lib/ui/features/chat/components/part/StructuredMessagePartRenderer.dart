@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 import '../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
@@ -362,13 +363,13 @@ class _StreamingStructuredMessageRendererState
       () => ValueListenableBuilder<_PartView>(
         key: ValueKey('semantic-part-${view.part.partId}'),
         valueListenable: notifier,
-        builder: (context, view, _) => _buildPart(view),
+        builder: (context, view, _) => _buildPart(context, view),
       ),
     );
   }
 
   /// Builds a single changed part; hidden groups never decode results or instantiate Markdown details.
-  Widget _buildPart(_PartView view) {
+  Widget _buildPart(BuildContext context, _PartView view) {
     final part = view.part;
     final result = view.result;
     final key = ValueKey<String>(part.partId);
@@ -416,11 +417,18 @@ class _StreamingStructuredMessageRendererState
             part.arguments != null &&
             part.toolName?.isNotEmpty == true &&
             part.toolCallId?.isNotEmpty == true;
+        final target = part.toolName == 'package_proxy'
+            ? part.arguments?.values['tool_name']
+            : null;
+        final targetName = target == null || target.tag != 'string'
+            ? null
+            : target.text;
         final presentation = complete
             ? ToolPresentation.fromStructuredCall(
                 part.toolName!,
                 part.arguments!,
                 callId: part.toolCallId!,
+                detailsUnavailableStatus: context.l10n.toolDetailsUnavailable,
                 result: result?.content ?? '',
                 isSuccess: result == null ? null : _toolResultSuccess(result),
                 display: display,
@@ -429,13 +437,17 @@ class _StreamingStructuredMessageRendererState
                 ),
               )
             : ToolPresentation(
-                toolName: part.toolName ?? '',
+                toolName: targetName?.trim().isNotEmpty == true
+                    ? targetName!
+                    : part.toolName ?? '',
                 icon: toolDisplayIcon(display?.icon),
-                parameterSummary: part.content,
                 result: result?.content ?? '',
                 isSuccess: result == null ? null : _toolResultSuccess(result),
                 fileDiffs: const [],
                 display: display,
+                detailsStatus: view.streaming
+                    ? context.l10n.toolDetailsPending
+                    : context.l10n.toolDetailsUnavailable,
               );
         return ToolCallRow(
           key: key,
@@ -485,8 +497,16 @@ class _StreamingStructuredMessageRendererState
     };
     _presentations.clear();
     final nodes = <MarkdownNodeStable>[];
-    final ordered = List.of(_parts)
-      ..sort((a, b) => a.sequence.compareTo(b.sequence));
+    // Canonical snapshots and stream events already preserve message order.
+    // A late part can arrive after a higher sequence and split one activity
+    // group. Sequence values are reliable when unique; live placeholders may
+    // temporarily reuse a sequence, in which case event arrival is canonical.
+    final sequenceNumbers = _parts.map((part) => part.sequence).toSet();
+    final hasUniqueSequences = sequenceNumbers.length == _parts.length;
+    final ordered = hasUniqueSequences
+        ? (List.of(_parts)
+            ..sort((left, right) => left.sequence.compareTo(right.sequence)))
+        : _parts;
     final lastContent = ordered.lastIndexWhere(
       (part) =>
           part.content.trim().isNotEmpty ||

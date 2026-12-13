@@ -5,22 +5,20 @@ import '@fontsource-variable/inter'
 import type { PanelData } from '../../src/shared/contracts'
 import { api, type Post } from './api'
 import { Modal, type ModalSpec } from './components/ui'
-import { Shell, adminNav, securityNav, userNav } from './components/Shell'
+import { Shell, admin, nav } from './components/Shell'
 import { Accounts, Nodes, Overview, WorkspaceAdmin } from './pages/Admin'
 import { AccountSecurity, UserWorkspaces } from './pages/User'
 import { Auth } from './pages/Auth'
 import { Operations } from './pages/Operations'
 import './styles.css'
 
-const admin = location.pathname === '/admin'
-const nav = admin ? adminNav : userNav
 const panelApi = `/api/panel${admin ? '?view=admin' : ''}`
 
 // Resolve a shareable console subsection from the current URL.
 function currentSection() {
   const section = location.hash.slice(1)
   const detail = /^(?:nodes|operations)\/[a-f0-9]{24}$/.test(section)
-  return [...nav, securityNav].some(item => item.id === section) || (admin && (section === 'workspaces/pending' || detail)) ? section : nav[0].id
+  return nav.some(item => item.id === section) || (admin && (section === 'workspaces/pending' || detail)) ? section : nav[0].id
 }
 
 // Load session data, route between console pages, and coordinate authenticated mutations.
@@ -78,7 +76,7 @@ function App() {
     overview: <Overview {...props} />, workspaces: <WorkspaceAdmin {...props} />, nodes: <Nodes {...props} nodeId={detail} />,
     operations: <Operations {...props} workspaceId={detail} />, accounts: <Accounts {...props} />,
   }[page] : <UserWorkspaces {...props} />
-  return <><Shell account={data.account} admin={admin} section={section} go={go} pending={data.workspaces.filter(item => item.state === 'pending').length} refreshing={refreshing} updatedAt={updatedAt} refresh={() => void refresh(true)} logout={() => modal({ title: '退出登录', submit: '退出', action: async () => { await post('/account/logout', {}); location.assign('/') } })}>
+  return <><Shell data={data} section={section} refreshing={refreshing} updatedAt={updatedAt} refresh={() => void refresh(true)} logout={() => modal({ title: '退出登录', submit: '退出', action: async () => { await post('/account/logout', {}); location.assign('/') } })}>
     {failure && <div className="error" role="alert"><CircleAlert size={16} />{failure}</div>}{content}
   </Shell>{dialog && <Modal key={dialog.id} spec={dialog.spec} close={() => setDialog(current => current?.id === dialog.id ? undefined : current)} />}
   {notice && <div className="toast" role="status"><CheckCircle2 size={18} />{notice}<button className="button secondary icon-only" aria-label="关闭通知" onClick={() => notify('')}><X size={15} /></button></div>}</>

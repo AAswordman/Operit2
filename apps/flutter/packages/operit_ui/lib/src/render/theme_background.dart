@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../model/theme_preference_snapshot.dart';
 import 'liquid_glass.dart';
+import 'theme_glass_surface.dart';
 
 const _backgroundDuration = Duration(milliseconds: 360);
 
@@ -52,7 +53,7 @@ class ThemeBackground extends StatelessWidget {
             ),
         ],
       ),
-      child: child,
+      child: ThemeGlassSurfaceGroup(child: child),
     );
   }
 }

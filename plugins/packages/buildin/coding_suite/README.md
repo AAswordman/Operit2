@@ -38,9 +38,9 @@ file contributes no project instructions. Read failures are reported through the
 prompt hook error mechanism; an inaccessible file is not treated as missing.
 Nested directory instructions remain the coding agent's responsibility when it
 works in those directories. The plugin reads the exact `AGENTS.md` filename.
-Send and estimate requests share this composition hook. Time is attached during
-input processing and persisted with the user message, preserving it in later
-history for prompt caching. The send-only hook only records the memory destination.
+Send and estimate requests share this composition hook. The plugin does not add
+time information to user input. The send-only hook only records the memory
+destination.
 
 ## Project timeline
 

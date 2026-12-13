@@ -1,0 +1,23 @@
+{
+  "mirror": "https://dl-cdn.alpinelinux.org/alpine",
+  "branch": "v3.23",
+  "version": "3.23.8",
+  "architectures": {
+    "aarch64": {
+      "url": "https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/aarch64/alpine-minirootfs-3.23.8-aarch64.tar.gz",
+      "sha256": "3f1bd6811370264cc363bb991ff15ac67621b239ea6e25ff2eb22af3d0641473"
+    },
+    "armv7": {
+      "url": "https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/armv7/alpine-minirootfs-3.23.8-armv7.tar.gz",
+      "sha256": "ef53a3a88f1a4d1ff7c3487b2d388ad55b192e3d59cb250e2e24731422a58c5c"
+    },
+    "x86": {
+      "url": "https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/x86/alpine-minirootfs-3.23.8-x86.tar.gz",
+      "sha256": "2e8ba8a8801fb74cd0d32ab8ba8bae3f6ba9f271ed6a086f5ce4cb0226ee4ed4"
+    },
+    "x86_64": {
+      "url": "https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/x86_64/alpine-minirootfs-3.23.8-x86_64.tar.gz",
+      "sha256": "56e2810205c17a5dff78cdd7b2c2af4ccdef16f18d765d5bb0f527438b136676"
+    }
+  }
+}

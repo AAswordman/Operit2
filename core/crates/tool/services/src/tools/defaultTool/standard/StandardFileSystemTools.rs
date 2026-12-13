@@ -148,7 +148,12 @@ impl StandardFileSystemTools {
 
     /// Clones the runtime-owned filesystem without rebuilding backend mappings in tools.
     fn vfs(&self) -> VisualFileSystem {
-        self.filesystem.clone()
+        let files = self.filesystem.clone();
+        if ToolExecutionManager::currentToolInvocationContext().is_some_and(|context| context.isAiCall()) {
+            files.forAiTools()
+        } else {
+            files
+        }
     }
 
     /// File tools honor registered storage ownership; no extension-specific synchronization.
@@ -1518,8 +1523,14 @@ impl AsyncToolExecutor for FileSystemToolExecutor {
                     effect: ToolEffect::READ,
                 },
             },
-            FileSystemToolOperation::MoveFile
-            | FileSystemToolOperation::CopyFile
+            FileSystemToolOperation::MoveFile => ToolAccessSpec {
+                effect: ToolEffect::WRITE,
+                boundary: ToolBoundary::FilePair {
+                    source: ToolEffect::WRITE,
+                    destination: ToolEffect::WRITE,
+                },
+            },
+            FileSystemToolOperation::CopyFile
             | FileSystemToolOperation::ZipFiles
             | FileSystemToolOperation::UnzipFiles => ToolAccessSpec {
                 effect: ToolEffect::WRITE,
@@ -1562,12 +1573,12 @@ impl AsyncToolExecutor for FileSystemToolExecutor {
     fn invokeAndStreamAsync<'a>(
         &'a self,
         tool: &'a AITool,
-        _context: &'a ToolInvocationContext,
+        context: &'a ToolInvocationContext,
     ) -> ToolInvocationFuture<'a> {
         let tools = self.tools.clone();
         let operation = self.operation.clone();
         let request = tool.clone();
-        let runtimeContext = ToolExecutionManager::currentToolRuntimeContext();
+        let context = context.clone();
         let (sender, receiver) = tokio::sync::oneshot::channel();
         let scheduled = operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost()
             .scheduleHostRuntimeBlockingAsyncTask(
@@ -1611,13 +1622,7 @@ impl AsyncToolExecutor for FileSystemToolExecutor {
                             };
                             vec![result]
                         };
-                        let results = match runtimeContext {
-                            Some(context) => {
-                                ToolExecutionManager::scopeToolRuntimeContext(context, invocation)
-                                    .await
-                            }
-                            None => invocation.await,
-                        };
+                        let results = context.scope(invocation).await;
                         let _ = sender.send(results);
                     })
                 }),

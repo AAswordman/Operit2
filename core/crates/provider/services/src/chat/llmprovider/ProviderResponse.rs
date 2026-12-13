@@ -4,12 +4,22 @@ use operit_model::AiResponseStream::{
     AiResponseEvent, AiResponseStream, ColdAiResponseStream, TerminalFailureState,
 };
 use operit_model::MessagePart::{MessagePart, MessagePartKind};
-use operit_model::MessagePartData::{MessageProviderData, ToolArgumentValue, ToolCallArguments};
 use operit_model::MessagePartCodec::AssistantMarkupStreamState;
+use operit_model::MessagePartData::{MessageProviderData, ToolArgumentValue, ToolCallArguments};
 use operit_util::stream::Stream::FnStream;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use super::AIService::AiServiceError;
+
+/// Identifies turns that start a new context for tool calls and results.
+pub(super) fn is_tool_history_boundary(kind: &operit_model::PromptTurn::PromptTurnKind) -> bool {
+    use operit_model::PromptTurn::PromptTurnKind;
+    matches!(
+        kind,
+        PromptTurnKind::USER | PromptTurnKind::SYSTEM | PromptTurnKind::SUMMARY
+    )
+}
 
 /// Rejects invalid semantic histories before vendor encoding can fabricate or misassociate tool results.
 pub fn validate_history(
@@ -28,10 +38,9 @@ pub fn validate_history(
                 "Tool history requires semantic parts".into(),
             ));
         }
-        if matches!(turn.kind, PromptTurnKind::USER | PromptTurnKind::SYSTEM) && !pending.is_empty()
-        {
+        if is_tool_history_boundary(&turn.kind) && !pending.is_empty() {
             return Err(AiServiceError::RequestFailed(
-                "Tool history crosses a user boundary without finalized results".into(),
+                "Tool history crosses a context boundary without finalized results".into(),
             ));
         }
         for part in &turn.parts {
@@ -76,7 +85,18 @@ pub fn validate_history(
     Ok(())
 }
 
-/// Excludes only invalid tool relationships from the provider copy, preserving stored historical records.
+/// Keeps scoped calls and their results within the 64-character limit without discarding distinguishing suffixes.
+fn compact_tool_call_id(part: &mut MessagePart) {
+    if let Some(id) = part
+        .toolCallId
+        .as_mut()
+        .filter(|id| id.chars().count() > 64)
+    {
+        *id = format!("{:x}", Sha256::digest(id.as_bytes()));
+    }
+}
+
+/// Normalizes legacy IDs and excludes invalid tool relationships only in the provider copy.
 pub fn prepare_history(history: &mut [operit_model::PromptTurn::PromptTurn]) {
     use operit_model::PromptTurn::PromptTurnKind;
     let mut calls = HashMap::<String, (usize, usize)>::new();
@@ -84,32 +104,59 @@ pub fn prepare_history(history: &mut [operit_model::PromptTurn::PromptTurn]) {
     let mut invalid = std::collections::HashSet::new();
     let mut seen = std::collections::HashSet::new();
     for turnIndex in 0..history.len() {
-        if history[turnIndex].parts.is_empty() && matches!(history[turnIndex].kind, PromptTurnKind::TOOL_CALL | PromptTurnKind::TOOL_RESULT) {
+        if history[turnIndex].parts.is_empty()
+            && matches!(
+                history[turnIndex].kind,
+                PromptTurnKind::TOOL_CALL | PromptTurnKind::TOOL_RESULT
+            )
+        {
             history[turnIndex].kind = PromptTurnKind::ASSISTANT;
         }
-        if matches!(history[turnIndex].kind, PromptTurnKind::USER | PromptTurnKind::SYSTEM) {
+        if is_tool_history_boundary(&history[turnIndex].kind) {
             invalid.extend(calls.drain().map(|(_, index)| index));
         }
         for partIndex in 0..history[turnIndex].parts.len() {
-            let part = &history[turnIndex].parts[partIndex];
+            let part = &mut history[turnIndex].parts[partIndex];
+            compact_tool_call_id(part);
             let index = (turnIndex, partIndex);
             match part.kind {
                 MessagePartKind::ToolCall => {
-                    if part.incomplete || part.arguments.is_none() || part.toolName.as_ref().is_none_or(|name| name.trim().is_empty()) {
+                    if part.incomplete
+                        || part.arguments.is_none()
+                        || part
+                            .toolName
+                            .as_ref()
+                            .is_none_or(|name| name.trim().is_empty())
+                    {
                         invalid.insert(index);
                         continue;
                     }
                     if let Some(id) = part.toolCallId.as_ref().filter(|id| !id.is_empty()) {
                         if !seen.insert(id.clone()) {
                             invalid.insert(index);
-                            if let Some(previous) = calls.remove(id) { invalid.insert(previous); }
-                            for (call, result, callId) in &paired { if callId == id { invalid.insert(*call); invalid.insert(*result); } }
-                        } else { calls.insert(id.clone(), index); }
-                    } else { invalid.insert(index); }
+                            if let Some(previous) = calls.remove(id) {
+                                invalid.insert(previous);
+                            }
+                            for (call, result, callId) in &paired {
+                                if callId == id {
+                                    invalid.insert(*call);
+                                    invalid.insert(*result);
+                                }
+                            }
+                        } else {
+                            calls.insert(id.clone(), index);
+                        }
+                    } else {
+                        invalid.insert(index);
+                    }
                 }
                 MessagePartKind::ToolResult => {
                     if !part.incomplete {
-                        if let Some((id, call)) = part.toolCallId.as_ref().and_then(|id| calls.remove(id).map(|call| (id, call))) {
+                        if let Some((id, call)) = part
+                            .toolCallId
+                            .as_ref()
+                            .and_then(|id| calls.remove(id).map(|call| (id, call)))
+                        {
                             paired.insert((call, index, id.clone()));
                             continue;
                         }
@@ -121,7 +168,9 @@ pub fn prepare_history(history: &mut [operit_model::PromptTurn::PromptTurn]) {
         }
     }
     invalid.extend(calls.into_values());
-    for (turn, part) in invalid { history[turn].parts[part].incomplete = true; }
+    for (turn, part) in invalid {
+        history[turn].parts[part].incomplete = true;
+    }
 }
 
 /// Namespaces part identities once at the concrete provider boundary so rounds cannot overwrite each other.
@@ -146,8 +195,9 @@ pub fn scope_response(mut source: Box<dyn AiResponseStream>) -> Box<dyn AiRespon
                                 && part.providerData.providerCallId.is_none()
                             {
                                 if let Some(id) = part.toolCallId.take() {
-                                    part.providerData.providerCallId = Some(id.clone());
                                     part.toolCallId = Some(format!("{prefix}_{id}"));
+                                    part.providerData.providerCallId = Some(id);
+                                    compact_tool_call_id(part);
                                 }
                             }
                         }
@@ -186,26 +236,66 @@ pub fn native_tool_call(
     } else {
         id.to_string()
     };
-    Ok(AiResponseEvent::Part(MessagePart::nativeToolCall(
+    let mut part = MessagePart::nativeToolCall(
         format!("tool-{id}"),
         id,
         name.into(),
         ToolCallArguments::from_provider(arguments).map_err(AiServiceError::RequestFailed)?,
-    )))
+    );
+    normalize_package_proxy_call(&mut part);
+    Ok(AiResponseEvent::Part(part))
+}
+
+/// Converts the supported JSON-text proxy parameter encoding into canonical typed fields.
+fn normalize_package_proxy_call(part: &mut MessagePart) {
+    if part.toolName.as_deref() != Some("package_proxy") {
+        return;
+    }
+    let params = part
+        .arguments
+        .as_ref()
+        .and_then(|arguments| arguments.values.get("params"))
+        .and_then(|value| match value {
+            ToolArgumentValue::String { text } => serde_json::from_str::<Value>(text).ok(),
+            _ => None,
+        })
+        .and_then(|value| value.as_object().cloned());
+    if let Some(params) = params {
+        part.arguments
+            .as_mut()
+            .expect("package call arguments remain present")
+            .values
+            .insert(
+                "params".to_string(),
+                ToolArgumentValue::from_provider(Value::Object(params)),
+            );
+    }
 }
 
 /// Preserves a received native payload as an unexecutable part when its completed arguments are invalid.
 pub fn received_tool_call(id: &str, name: &str, raw: Option<&Value>) -> AiResponseEvent {
     let decoded = match raw {
-        Some(Value::String(raw)) => serde_json::from_str(raw).map_err(|error| AiServiceError::RequestFailed(error.to_string())),
+        Some(Value::String(raw)) => serde_json::from_str(raw)
+            .map_err(|error| AiServiceError::RequestFailed(error.to_string())),
         Some(raw) => Ok(raw.clone()),
-        None => Err(AiServiceError::RequestFailed("Tool arguments are missing".into())),
+        None => Err(AiServiceError::RequestFailed(
+            "Tool arguments are missing".into(),
+        )),
     };
     match decoded.and_then(|arguments| native_tool_call(id, name, arguments)) {
         Ok(event) => event,
         Err(_) => {
-            let content = match raw { Some(Value::String(raw)) => raw.clone(), Some(raw) => raw.to_string(), None => String::new() };
-            let mut part = MessagePart::new(format!("invalid-tool-{}", uuid::Uuid::new_v4().simple()), 0, MessagePartKind::ToolCall, content);
+            let content = match raw {
+                Some(Value::String(raw)) => raw.clone(),
+                Some(raw) => raw.to_string(),
+                None => String::new(),
+            };
+            let mut part = MessagePart::new(
+                format!("invalid-tool-{}", uuid::Uuid::new_v4().simple()),
+                0,
+                MessagePartKind::ToolCall,
+                content,
+            );
             part.toolCallId = (!id.is_empty()).then(|| id.into());
             part.toolName = (!name.is_empty()).then(|| name.into());
             part.incomplete = true;
@@ -227,7 +317,9 @@ pub fn provider_data(data: MessageProviderData) -> AiResponseEvent {
 
 /// Decodes a vendor record once into its concrete protocol metadata type.
 pub fn decode_metadata<T: serde::de::DeserializeOwned>(data: &Value) -> Result<T, AiServiceError> {
-    serde_json::from_value(data.clone()).map_err(|error| AiServiceError::RequestFailed(format!("Invalid provider metadata: {error}")))
+    serde_json::from_value(data.clone()).map_err(|error| {
+        AiServiceError::RequestFailed(format!("Invalid provider metadata: {error}"))
+    })
 }
 
 /// Decodes native OpenAI function-call payloads into typed events.
@@ -343,12 +435,17 @@ impl TextProtocolDecoder {
             let accepted = self.textBytes.entry(index).or_default();
             let partId = format!("{}-part-{index}", self.prefix);
             if *accepted == 0 {
-                let mut part = MessagePart::new(partId, index as i32, MessagePartKind::ToolCall, raw.into());
+                let mut part =
+                    MessagePart::new(partId, index as i32, MessagePartKind::ToolCall, raw.into());
                 part.incomplete = true;
                 part.toolCallId = Some(part.partId.clone());
                 emit(AiResponseEvent::Part(part));
             } else if raw.len() > *accepted {
-                emit(AiResponseEvent::TextDelta { partId, kind: MessagePartKind::ToolCall, text: raw[*accepted..].into() });
+                emit(AiResponseEvent::TextDelta {
+                    partId,
+                    kind: MessagePartKind::ToolCall,
+                    text: raw[*accepted..].into(),
+                });
             }
             *accepted = raw.len();
         }
@@ -394,53 +491,66 @@ impl TextProtocolDecoder {
                 if part.kind == MessagePartKind::ToolCall {
                     part.toolCallId = Some(part.partId.clone());
                     let validation = (|| -> Result<(), String> {
-                    if !part.incomplete {
-                        if let Some(schema) = self
-                            .tools
-                            .iter()
-                            .find(|tool| Some(&tool.name) == part.toolName.as_ref())
-                            .and_then(|tool| tool.parametersStructured.as_ref())
-                        {
-                            let arguments = part
-                                .arguments
-                                .as_mut()
-                                .ok_or("Text tool arguments are missing")?;
-                            for parameter in schema {
-                                if parameter.r#type == "string" {
-                                    continue;
-                                }
-                                if let Some(ToolArgumentValue::String { text }) = arguments.values.get(&parameter.name) {
-                                    let value: Value =
-                                        serde_json::from_str(text).map_err(|error| {
-                                            format!(
-                                                "Invalid typed text-tool argument {}: {error}",
-                                                parameter.name
-                                            )
-                                        })?;
-                                    let valid = match parameter.r#type.as_str() {
-                                        "object" => value.is_object(),
-                                        "array" => value.is_array(),
-                                        "boolean" => value.is_boolean(),
-                                        "integer" => value.is_i64() || value.is_u64(),
-                                        "number" => value.is_number(),
-                                        _ => false,
-                                    };
-                                    if !valid {
-                                        return Err(format!("Text-tool argument {} does not match its declared type", parameter.name));
+                        if !part.incomplete {
+                            if let Some(schema) = self
+                                .tools
+                                .iter()
+                                .find(|tool| Some(&tool.name) == part.toolName.as_ref())
+                                .and_then(|tool| tool.parametersStructured.as_ref())
+                            {
+                                let arguments = part
+                                    .arguments
+                                    .as_mut()
+                                    .ok_or("Text tool arguments are missing")?;
+                                for parameter in schema {
+                                    if parameter.r#type == "string" {
+                                        continue;
                                     }
-                                    arguments.values.insert(parameter.name.clone(), ToolArgumentValue::from_provider(value));
+                                    if let Some(ToolArgumentValue::String { text }) =
+                                        arguments.values.get(&parameter.name)
+                                    {
+                                        let value: Value =
+                                            serde_json::from_str(text).map_err(|error| {
+                                                format!(
+                                                    "Invalid typed text-tool argument {}: {error}",
+                                                    parameter.name
+                                                )
+                                            })?;
+                                        let valid = match parameter.r#type.as_str() {
+                                            "object" => value.is_object(),
+                                            "array" => value.is_array(),
+                                            "boolean" => value.is_boolean(),
+                                            "integer" => value.is_i64() || value.is_u64(),
+                                            "number" => value.is_number(),
+                                            _ => false,
+                                        };
+                                        if !valid {
+                                            return Err(format!(
+                                                "Text-tool argument {} does not match its declared type",
+                                                parameter.name
+                                            ));
+                                        }
+                                        arguments.values.insert(
+                                            parameter.name.clone(),
+                                            ToolArgumentValue::from_provider(value),
+                                        );
+                                    }
                                 }
                             }
                         }
-                    }
-                    Ok(())
+                        Ok(())
                     })();
                     if let Err(error) = validation {
                         part.incomplete = true;
-                        part.content = self.parser.toolSource(&original.partId).ok_or("Invalid text tool source is missing")?.to_string();
+                        part.content = self
+                            .parser
+                            .toolSource(&original.partId)
+                            .ok_or("Invalid text tool source is missing")?
+                            .to_string();
                         emit(AiResponseEvent::Part(part));
                         return Err(error);
                     }
+                    normalize_package_proxy_call(&mut part);
                 }
                 emit(AiResponseEvent::Part(part));
                 self.emitted.insert(index, original.clone());
@@ -479,4 +589,68 @@ pub(crate) fn response_parts(
         state.apply(&event).unwrap();
     }
     state.parts().to_vec()
+}
+
+#[cfg(test)]
+mod package_proxy_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Converts the executor's supported legacy JSON-text envelope into typed object arguments.
+    #[test]
+    fn native_package_proxy_calls_normalize_json_text_params() {
+        let event = native_tool_call(
+            "call-1",
+            "package_proxy",
+            json!({"tool_name":"super_admin:terminal","params":"{\"command\":\"pwd\"}"}),
+        )
+        .unwrap();
+        let AiResponseEvent::Part(part) = event else {
+            panic!("native tool call must be published as a part");
+        };
+        let params = part.arguments.as_ref().unwrap().object("params").unwrap();
+        assert_eq!(params.string("command"), Some("pwd"));
+    }
+
+    /// Applies the same proxy parameter contract to provider adapters using received payloads.
+    #[test]
+    fn received_package_proxy_calls_normalize_json_text_params() {
+        let event = received_tool_call(
+            "call-1",
+            "package_proxy",
+            Some(&json!({
+                "tool_name": "super_admin:terminal",
+                "params": "{\"command\":\"pwd\",\"options\":{\"quiet\":true}}"
+            })),
+        );
+        let AiResponseEvent::Part(part) = event else {
+            panic!("received tool call must be published as a part");
+        };
+        let params = part.arguments.as_ref().unwrap().object("params").unwrap();
+        assert_eq!(params.string("command"), Some("pwd"));
+        assert_eq!(
+            params
+                .object("options")
+                .and_then(|options| options.values.get("quiet")),
+            Some(&ToolArgumentValue::Boolean { enabled: true })
+        );
+    }
+
+    /// Leaves malformed proxy text intact for the renderer and executor to report.
+    #[test]
+    fn native_package_proxy_calls_preserve_invalid_params_for_display() {
+        let event = native_tool_call(
+            "call-2",
+            "package_proxy",
+            json!({"tool_name":"super_admin:terminal","params":"not-json"}),
+        )
+        .unwrap();
+        let AiResponseEvent::Part(part) = event else {
+            panic!("native tool call must be published as a part");
+        };
+        assert_eq!(
+            part.arguments.as_ref().unwrap().string("params"),
+            Some("not-json")
+        );
+    }
 }

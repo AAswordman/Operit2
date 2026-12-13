@@ -1,6 +1,7 @@
 """Regression checks for the independent ARM64 rootfs import boundary."""
 import importlib.util
 import io
+import json
 from pathlib import Path
 import struct
 import tarfile
@@ -14,6 +15,16 @@ SPEC.loader.exec_module(ROOTFS)
 
 
 class RootfsTests(unittest.TestCase):
+    def test_platform_rootfs_architectures_share_the_pinned_alpine_release(self):
+        metadata = json.loads((SCRIPT.parents[2] / 'alpine-rootfs.json').read_text())
+        self.assertEqual(metadata['version'], '3.23.8')
+        self.assertEqual(metadata['branch'], 'v3.23')
+        self.assertEqual(set(metadata['architectures']), {'aarch64', 'armv7', 'x86', 'x86_64'})
+        for architecture, rootfs in metadata['architectures'].items():
+            with self.subTest(architecture=architecture):
+                self.assertIn(f"/v3.23/releases/{architecture}/alpine-minirootfs-3.23.8-{architecture}.tar.gz", rootfs['url'])
+                self.assertRegex(rootfs['sha256'], r'^[0-9a-f]{64}$')
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='operit root import ')
         self.addCleanup(self.temp.cleanup)

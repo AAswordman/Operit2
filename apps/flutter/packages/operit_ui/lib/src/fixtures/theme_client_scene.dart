@@ -630,7 +630,9 @@ class _PreviewBubble extends StatelessWidget {
     );
     final content = Padding(
       padding: bubbleStyle || user ? padding : EdgeInsets.zero,
-      child: messageText,
+      child: wideLayout && !user
+          ? SizedBox(width: double.infinity, child: messageText)
+          : messageText,
     );
     if (!user && !bubbleStyle) {
       return Padding(
@@ -698,7 +700,7 @@ class _PreviewBubble extends StatelessWidget {
           ],
           Align(
             alignment: user ? Alignment.centerRight : Alignment.centerLeft,
-            child: bubble,
+            child: user ? bubble : SizedBox(width: contentWidth, child: bubble),
           ),
         ],
       );

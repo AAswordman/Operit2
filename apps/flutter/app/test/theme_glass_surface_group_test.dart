@@ -77,23 +77,24 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('overlapping pages keep independent backdrop identities', (
+  testWidgets('independent backgrounds keep separate frost identities', (
     tester,
   ) async {
     final captureKey = GlobalKey();
     await _pumpScene(tester, captureKey, _overlappingPages(grouped: false));
     final original = await _pixels(tester, captureKey);
     await _pumpScene(tester, captureKey, _overlappingPages(grouped: true));
+    _expectSamePixels(original, await _pixels(tester, captureKey));
     final filters = tester
         .widgetList<BackdropFilter>(find.byType(BackdropFilter))
         .toList();
-    expect(filters, hasLength(2));
+    expect(filters, hasLength(12));
     expect(
       filters.map((filter) => filter.backdropGroupKey),
       everyElement(isNotNull),
     );
-    expect(filters[0].backdropGroupKey, isNot(filters[1].backdropGroupKey));
-    _expectSamePixels(original, await _pixels(tester, captureKey));
+    expect(filters[0].backdropGroupKey, same(filters[1].backdropGroupKey));
+    expect(filters[0].backdropGroupKey, isNot(filters[6].backdropGroupKey));
     expect(tester.takeException(), isNull);
   });
 
@@ -282,31 +283,37 @@ Widget _nestedSurfaces() {
   );
 }
 
-/// Models two pages whose frosted rectangles overlap during a transition.
+/// Models independent preview backgrounds inside a shared settings frost group.
 Widget _overlappingPages({required bool grouped}) {
-  return Stack(
-    children: [
-      for (var index = 0; index < 2; index++)
-        Positioned(
-          left: 16 + index * 70,
-          top: 16 + index * 40,
-          width: 210,
-          height: 150,
-          child: grouped
-              ? ThemeGlassSurfaceGroup(child: _pageSurface(index))
-              : _pageSurface(index),
-        ),
-    ],
+  return ThemeGlassSurfaceGroup(
+    child: Stack(
+      children: [
+        for (var index = 0; index < 2; index++)
+          Positioned(
+            left: 16 + index * 70,
+            top: 16 + index * 40,
+            width: 210,
+            height: 210,
+            child: grouped
+                ? _pageSurface(index)
+                : ThemeGlassSurfaceGroup(child: _pageSurface(index)),
+          ),
+      ],
+    ),
   );
 }
 
-/// Gives each page a distinct tint while keeping the same blur strength.
+/// Gives each scene its own background and matching sibling frost surfaces.
 Widget _pageSurface(int index) {
-  return ThemeGlassSurface(
-    surfaceStyle: ThemeSurfaceStyle.frosted,
-    color: index == 0 ? Colors.white : Colors.blue,
-    borderRadius: BorderRadius.circular(12),
-    child: const SizedBox.expand(),
+  return ThemeBackground(
+    themePreferenceSnapshot: ThemePreferenceSnapshot.fromJson(
+      ThemePreferenceDefaults.snapshot.toJson()..addAll({
+        'useBackgroundImage': true,
+        'backgroundImageUri': 'preview.png',
+      }),
+    ),
+    media: ColoredBox(color: index == 0 ? Colors.orange : Colors.green),
+    child: _surfaceRows(),
   );
 }
 

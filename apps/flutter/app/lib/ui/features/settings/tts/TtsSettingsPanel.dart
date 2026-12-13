@@ -62,16 +62,26 @@ class _TtsProviderSectionState extends State<TtsProviderSection> {
   /// Loads provider data and initializes the independently updated selection.
   Future<_TtsSectionData> _loadData() async {
     final ttsManager = widget.clients.preferencesTtsConfigManager;
+    final host = await widget.clients.servicesRuntimeHostInfoService
+        .runtimeHostDescriptor();
     final ttsConfigs = await ttsManager.getAllTtsConfigs();
     final currentTtsConfigId = await ttsManager.getCurrentTtsConfigId();
-    final ttsProviderCatalogEntries = await ttsManager
-        .getProviderCatalogEntries();
+    final catalog = await ttsManager.getProviderCatalogEntries();
+    final ttsProviderCatalogEntries = [
+      for (final entry in catalog)
+        if (host.systemTtsPlaybackHost || !_isSystemProviderType(entry.providerTypeId))
+          entry,
+    ];
     if (ttsProviderCatalogEntries.isEmpty) {
       throw StateError('TTS provider catalog is empty');
     }
     _currentTtsConfigId = currentTtsConfigId;
     return _TtsSectionData(
-      configs: ttsConfigs,
+      configs: [
+        for (final config in ttsConfigs)
+          if (host.systemTtsPlaybackHost || !_isSystemProviderType(config.providerType))
+            config,
+      ],
       providerCatalogEntries: ttsProviderCatalogEntries,
     );
   }

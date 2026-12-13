@@ -4,6 +4,7 @@ use operit_model::MessagePart::{MessagePart, MessagePartKind};
 use operit_model::MessagePartCodec::MessagePartCodec;
 use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
 use operit_model::ToolPrompt::ToolPrompt;
+use super::ProviderResponse::is_tool_history_boundary;
 
 /// Compiles provider-neutral semantic history once and maps fields into vendor requests.
 pub struct StructuredToolCallBridge;
@@ -19,41 +20,71 @@ impl StructuredToolCallBridge {
         Self::buildToolDefinitions(tools.unwrap_or(&[]))
     }
 
-    /// Splits ordered parts at role boundaries without examining or reparsing any text.
+    /// Reserves one adjacent result turn per native call batch, preserving result arrival order.
     pub fn compileHistoryForProvider(history: &[PromptTurn], native: bool) -> Vec<PromptTurn> {
-        let mut compiled = Vec::new();
-        let mut callNames = HashMap::<String, String>::new();
+        let mut compiled = Vec::with_capacity(history.len());
+        let mut pending = HashMap::<&str, (usize, String)>::new();
         for turn in history {
+            let boundary = is_tool_history_boundary(&turn.kind);
+            if boundary { pending.clear(); }
             if turn.parts.is_empty() { compiled.push(turn.clone()); continue; }
             let mut current = (!turn.content.is_empty()).then(|| {
                 let mut authored = turn.clone();
                 authored.parts.clear();
-                authored
+                compiled.push(authored);
+                compiled.len() - 1
             });
             for original in &turn.parts {
+                if original.kind == MessagePartKind::ToolCall && !original.isValidatedToolCall() { continue; }
                 let mut part = original.clone();
-                if part.kind == MessagePartKind::ToolCall && !part.isValidatedToolCall() { continue; }
-                if part.kind == MessagePartKind::ToolResult && (part.incomplete || part.toolCallId.as_ref().is_none_or(|id| id.is_empty())) { continue; }
-                if native && part.kind == MessagePartKind::ToolCall && !part.incomplete {
-                    if let Some(id) = &part.toolCallId { callNames.insert(id.clone(), Self::toolFunction(&part).0); }
-                }
-                if part.kind == MessagePartKind::ToolResult {
+                let kind = if part.kind == MessagePartKind::ToolResult {
+                    let Some(id) = original.toolCallId.as_deref().filter(|id| !id.is_empty() && !part.incomplete) else { continue; };
                     if let Some(content) = part.attributes.remove("model_content") { part.content = content; }
                     part.attributes.remove("display");
                     part.attributes.remove("result_data");
-                    if native {
-                        if let Some(name) = part.toolCallId.as_ref().and_then(|id| callNames.get(id)) { part.toolName = Some(name.clone()); }
+                    if let Some((slot, name)) = pending.remove(id) {
+                        part.toolName = Some(name);
+                        compiled[slot].parts.push(part);
+                        current = None;
+                        continue;
                     }
+                    PromptTurnKind::TOOL_RESULT
+                } else if boundary { turn.kind.clone() } else { PromptTurnKind::ASSISTANT };
+                if current.is_none_or(|index| compiled[index].kind != kind) {
+                    current = Some(compiled.len());
+                    compiled.push(PromptTurn::from_parts(kind, Vec::new()));
                 }
-                let kind = if part.kind == MessagePartKind::ToolResult { PromptTurnKind::TOOL_RESULT }
-                    else if matches!(turn.kind, PromptTurnKind::SYSTEM | PromptTurnKind::USER | PromptTurnKind::SUMMARY) { turn.kind.clone() }
-                    else { PromptTurnKind::ASSISTANT };
-                if current.as_ref().is_some_and(|current| current.kind != kind) { compiled.push(current.take().expect("current turn exists")); }
-                current.get_or_insert_with(|| PromptTurn::from_parts(kind, Vec::new())).parts.push(part);
+                let index = current.expect("current turn exists");
+                if native && part.kind == MessagePartKind::ToolCall {
+                    let slot = index + 1;
+                    if slot == compiled.len() {
+                        compiled.push(PromptTurn::from_parts(PromptTurnKind::TOOL_RESULT, Vec::new()));
+                    }
+                    let id = original.toolCallId.as_deref().expect("validated call has an ID");
+                    pending.insert(id, (slot, Self::toolFunction(&part).0));
+                }
+                compiled[index].parts.push(part);
             }
-            if let Some(current) = current { compiled.push(current); }
+        }
+        if native {
+            let mut afterResults = false;
+            compiled.retain(|turn| {
+                if turn.kind == PromptTurnKind::TOOL_RESULT && turn.parts.is_empty() { return false; }
+                if afterResults && Self::isLayoutOnly(turn) { return false; }
+                afterResults = turn.kind == PromptTurnKind::TOOL_RESULT;
+                true
+            });
         }
         compiled
+    }
+
+    /// Distinguishes layout between results from authored text, reasoning and provider metadata.
+    fn isLayoutOnly(turn: &PromptTurn) -> bool {
+        turn.kind == PromptTurnKind::ASSISTANT && turn.content.is_empty() && turn.metadata.is_empty()
+            && !turn.parts.is_empty() && turn.parts.iter().all(|part| {
+                part.kind == MessagePartKind::Markdown && part.content.trim().is_empty()
+                    && part.attributes.is_empty() && part.providerData.is_empty()
+            })
     }
 
     /// Maps canonical arguments to the provider-visible function schema, including package tools.

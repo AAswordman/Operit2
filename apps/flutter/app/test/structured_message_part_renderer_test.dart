@@ -22,6 +22,87 @@ import 'package:operit2/ui/features/chat/components/part/ToolDisplayComponents.d
 
 /// Verifies semantic message parts keep the established XML render behavior.
 void main() {
+  testWidgets('keeps streamed paragraphs in arrival order across tool rounds', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(800, 10000);
+    addTearDown(tester.view.resetPhysicalSize);
+    final source = StreamController<MarkdownStreamEvent>();
+    addTearDown(source.close);
+    await tester.pumpWidget(
+      _messagePartApp(
+        const [],
+        contentStream: source.stream,
+        nodeGrouper: const NoopMarkdownNodeGrouper(),
+      ),
+    );
+    source.add(
+      _semanticEvent(
+        'part',
+        const MessagePart(
+          partId: 'part-0',
+          sequence: 0,
+          kind: MessagePartKind.markdown,
+          content: '',
+          toolCallId: null,
+          toolName: null,
+          attributes: {},
+        ).toJson(),
+      ),
+    );
+    final expected = <String>[];
+    for (var round = 0; round < 32; round++) {
+      final id = 'round-$round';
+      final text = 'Paragraph $round';
+      expected.add(text);
+      if (round > 0) {
+        // Provider metadata starts empty; later text can continue that part.
+        source.add(
+          _semanticEvent(
+            'part',
+            MessagePart(
+              partId: id,
+              sequence: 0,
+              kind: MessagePartKind.markdown,
+              content: '',
+              toolCallId: null,
+              toolName: null,
+              attributes: const {},
+            ).toJson(),
+          ),
+        );
+      }
+      source.add(
+        _semanticEvent('text_delta', {
+          'partId': id,
+          'kind': 'markdown',
+          'text': text,
+        }),
+      );
+      source.add(
+        _semanticEvent('part', {
+          ..._activityPart(MessagePartKind.toolCall).toJson(),
+          'partId': 'call-$round',
+          'toolCallId': 'call-$round',
+        }),
+      );
+      source.add(_semanticEvent('round_committed', const {}));
+      await tester.pump();
+      await tester.pump(markdownStreamRenderInterval);
+      expect(
+        tester
+            .widgetList<StreamMarkdownRenderer>(
+              find.byType(StreamMarkdownRenderer),
+            )
+            .map((renderer) => renderer.content),
+        expected,
+        reason: 'New tool activity must not move earlier paragraphs',
+      );
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('replays producer timing after execution ends offscreen', (
     tester,
   ) async {
@@ -485,6 +566,49 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('late earlier activity keeps the live group in sequence order', (
+    tester,
+  ) async {
+    final source = StreamController<MarkdownStreamEvent>();
+    addTearDown(source.close);
+    await tester.pumpWidget(
+      _messagePartApp(
+        const [],
+        contentStream: source.stream,
+        nodeGrouper: const ThinkToolsXmlNodeGrouper(showThinkingProcess: true),
+      ),
+    );
+
+    // Some producers announce the tool before flushing the preceding think
+    // part. Arrival order must not make the active group appear completed.
+    source.add(
+      _semanticEvent('part', {
+        ..._activityPart(MessagePartKind.toolCall).toJson(),
+        'partId': 'tool',
+        'sequence': 1,
+      }),
+    );
+    await tester.pump();
+    await tester.pump(markdownStreamRenderInterval);
+    expect(find.textContaining('Executing'), findsOneWidget);
+
+    source.add(
+      _semanticEvent('part', {
+        ..._activityPart(MessagePartKind.thinking).toJson(),
+        'partId': 'thinking',
+        'sequence': 0,
+      }),
+    );
+    await tester.pump();
+    await tester.pump(markdownStreamRenderInterval);
+
+    expect(find.textContaining('Executing'), findsOneWidget);
+    expect(find.textContaining('1 thinking · 1 call'), findsOneWidget);
+    expect(find.textContaining('Completed'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
     'thinking stops its live animation when the answer starts or fails',

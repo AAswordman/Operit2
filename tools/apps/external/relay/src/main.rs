@@ -17,13 +17,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let stun_urls = std::env::var("OPERIT_RELAY_STUN_URLS").unwrap_or_default()
         .split(',').map(str::trim).filter(|url| !url.is_empty()).map(str::to_owned).collect();
     let relay = relay.withStunServers(stun_urls)?;
+    let router = match std::env::var_os("OPERIT_RELAY_ADMIN_TOKEN") {
+        Some(token) => relay.admin_router(token.to_str().ok_or("Invalid admin token")?)?,
+        None => relay.router(),
+    };
     let listener = tokio::net::TcpListener::bind(&bind).await?;
     let udp = tokio::net::UdpSocket::bind(&stun_bind).await?;
     println!("Operit relay listening on {}", listener.local_addr()?);
     println!("Operit STUN listening on {}", udp.local_addr()?);
     tokio::select! {
         result = operit_relay::stun::serve(udp) => result?,
-        result = axum::serve(listener, relay.router())
+        result = axum::serve(listener, router)
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
         })

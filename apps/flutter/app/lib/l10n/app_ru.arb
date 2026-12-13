@@ -830,21 +830,6 @@
   "settingsModelProviderSearch": "Поиск провайдеров",
   "settingsModelProviderSearchEmpty": "Подходящих провайдеров нет",
   "settingsModelProviderAlreadyAdded": "Уже добавлен",
-  "settingsModelProviderAlreadyAddedTitle": "Провайдер {provider} уже добавлен",
-  "@settingsModelProviderAlreadyAddedTitle": {
-    "placeholders": {
-      "provider": {}
-    }
-  },
-  "settingsModelProviderAddAnotherAccount": "Добавить ещё один аккаунт",
-  "settingsModelProviderAddAnotherAccountHint": "Используйте ту же конечную точку API, чтобы добавить ключ в пул ключей {provider}, или измените конечную точку, чтобы создать отдельный профиль.",
-  "@settingsModelProviderAddAnotherAccountHint": {
-    "placeholders": {
-      "provider": {}
-    }
-  },
-  "settingsModelProviderOpenExisting": "Открыть настройки провайдера",
-  "settingsModelProviderAddAccountKey": "Ключ API другого аккаунта",
   "settingsModelProviderUnavailable": "Провайдер {provider} недоступен: его ToolPkg не включён.",
   "@settingsModelProviderUnavailable": {
     "placeholders": {
@@ -2054,7 +2039,7 @@
   "settingsDataDetailedStatsModels": "Модели",
   "settingsDataDetailedStatsUnknownTokenRecords": "Записи с неизвестными токенами",
   "settingsDataDetailedStatsHeatmapTitle": "Использование тепловой карты",
-  "settingsDataDetailedStatsHeatmapSubtitle": "Ежедневная интенсивность токенов в выбранном диапазоне",
+  "settingsDataDetailedStatsHeatmapSubtitle": "Ежедневное использование за календарный год",
   "settingsDataDetailedStatsHeatmapTapHint": "Нажмите на ячейку, чтобы просмотреть детали",
   "settingsDataDetailedStatsHeatmapDayDetail": "{date} используется {tokens} токены · {requests} запросы",
   "@settingsDataDetailedStatsHeatmapDayDetail": {
@@ -3087,6 +3072,8 @@
   "peerQrMethodsHint": "Вы также можете сканировать QR-код, чтобы подключиться и присоединиться к Пространству другого устройства.",
   "toolParametersLabel": "Параметры",
   "toolResultLabel": "Результат",
+  "toolDetailsPending": "Ожидание сведений об инструменте",
+  "toolDetailsUnavailable": "Сведения об инструменте временно недоступны",
   "toolGroupThinkingCount": "{count} Размышления",
   "toolGroupCallCount": "{count, plural, one{{count} вызов} few{{count} вызова} many{{count} вызовов} other{{count} вызова}}",
   "toolGroupSearchCount": "{count} Поиск",
@@ -4394,14 +4381,6 @@
   "@settingsQuotaSummaryAlertCount": {
     "placeholders": {
       "count": {
-        "type": "int"
-      }
-    }
-  },
-  "settingsUsageHeatmapSubtitle": "Ежедневное использование в течение последних {weeks} недель",
-  "@settingsUsageHeatmapSubtitle": {
-    "placeholders": {
-      "weeks": {
         "type": "int"
       }
     }

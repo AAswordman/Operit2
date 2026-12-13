@@ -1,9 +1,10 @@
-import { ArrowRight, HardDrive, Network, Plus, Search } from 'lucide-react'
+import { HardDrive, Network, Plus, Search } from 'lucide-react'
 import { useState } from 'react'
 import type { Allocation, Manager, Workspace } from '../../../src/shared/contracts'
 import type { LiveData, Post } from '../api'
 import { RuntimeStatus } from '../components/RuntimeStatus'
 import { HostDetails, reportedAt } from './Host'
+import { duration } from './User'
 import { Empty, Field, PageTitle, Section, Status, Table, ViewAll, kernelStatus, workspaceStatus, type ModalSpec } from '../components/ui'
 
 export type Actions = { post: Post; modal: (spec: ModalSpec) => void; notify: (message: string) => void }
@@ -14,38 +15,41 @@ type AdminProps = Actions & { data: LiveData; go: (section: string) => void }
 export function Overview({ data, go, ...actions }: AdminProps) {
   const online = (node: Manager) => node.seen >= data.expired
   const pending = data.workspaces.filter(item => item.state === 'pending')
-  const active = data.workspaces.filter(item => item.execution === 'running')
-  const starting = data.workspaces.filter(item => item.execution === 'starting').length
   const onlineNodes = data.managers.filter(online)
-  const nodesOnline = onlineNodes.length
+  const offline = data.managers.filter(node => !online(node))
   const used = onlineNodes.reduce((total, node) => total + node.in_use, 0)
-  const hosts = onlineNodes.reduce((total, node) => total + (node.platform?.nodes.length ?? 0), 0)
-  const cards = [
-    { name: '运行空间', amount: active.length, detail: `${starting} 个空间正在申请资源`, page: 'workspaces' },
-    { name: '待审批', amount: pending.length, detail: '工作空间申请', page: 'workspaces/pending' },
-    { name: '在线部署目标', amount: nodesOnline, detail: `共 ${data.managers.length} 个部署目标`, page: 'nodes' },
-    { name: '申请的实例', amount: used, detail: `${hosts} 台平台节点已上报`, page: 'operations' },
-  ]
+  const active = data.workspaces.filter(item => item.state === 'active')
+  const [filter, setFilter] = useState<Workspace['execution']>()
+  const visible = active.filter(item => !filter || item.execution === filter)
+  const labels = { running: '运行中', starting: '启动中', stopping: '停止中', idle: '未启动' }
+  const counts = (Object.keys(labels) as Workspace['execution'][]).map(state => ({ state, count: active.filter(item => item.execution === state).length }))
   return <>
-    <PageTitle title="部署总览" description="查看部署平台、实例健康与待处理申请。" action={<button className="button primary" onClick={() => enroll(actions)}><Plus size={16} />注册目标</button>} />
-    <div className="metrics">{cards.map(({ name, amount, detail, page }) => <button type="button" key={name} className="metric" onClick={() => go(page)}><div className="metric-head"><span>{name}</span><ArrowRight size={15} className="metric-arrow" /></div><strong>{amount}</strong><small>{detail}</small></button>)}</div>
+    <PageTitle title="部署总览" description={`${onlineNodes.length} / ${data.managers.length} 个目标在线 · 已申请 ${used} 个实例`} action={<button className="button primary" onClick={() => enroll(actions)}><Plus size={16} />注册目标</button>} />
     <div className="overview-grid">
-      <Section title="部署平台" description="实例资源由各平台调度，平台容量和配额在原管理系统中维护。" action={<ViewAll onClick={() => go('nodes')}>查看平台</ViewAll>}>
-        <div className="capacity-summary"><div><strong>{used}</strong><span>正在申请或运行的实例</span></div></div>
-        {onlineNodes.length ? <div className="capacity-nodes">{onlineNodes.slice(0, 4).map(node => <div className="capacity-node" key={node.id}>
-          <span>{node.name}</span><span>{node.platform?.scope}</span><small>{node.in_use} 个实例</small>
-        </div>)}</div> : <Empty>连接器上线后将在这里显示部署平台。</Empty>}
-      </Section>
-      <Section title="待审批申请" description={`${pending.length} 个工作空间待处理`} action={<ViewAll onClick={() => go('workspaces/pending')} />}>
+      <div><Section title="工作空间运行情况" action={<ViewAll onClick={() => go('workspaces')}>管理空间</ViewAll>}>
+        <div className="metrics">{counts.map(({ state, count }) => <button type="button" key={state} className={`metric ${state}`} aria-pressed={filter === state} onClick={() => setFilter(filter === state ? undefined : state)}>
+          <span className="metric-head">{labels[state]}</span><strong>{count}</strong></button>)}</div>
+        {active.length > 0 && <div className="distribution"><svg width="100%" height="16" viewBox={`0 0 ${active.length} 1`} preserveAspectRatio="none" aria-hidden="true">
+          {counts.map(({ state, count }, index) => <rect key={state} className={state} x={counts.slice(0, index).reduce((total, item) => total + item.count, 0)} width={count} height={1} />)}
+        </svg></div>}
+        <div className="list-caption"><strong>{filter ? labels[filter] : '已批准的工作空间'} · {visible.length}</strong>{filter && <button className="text-button" onClick={() => setFilter(undefined)}>清除筛选</button>}</div>
+        <Table key={filter} pageSize={8} headers={['工作空间', '所属用户', '运行状态', '累计用时']} empty={filter ? '没有符合筛选条件的工作空间。' : '批准申请后，可在这里查看工作空间的运行状态。'}>{visible.map(item => <tr key={item.id}>
+          <td><a className="host-link" href={`#operations/${item.id}`}>{item.title}</a></td><td>{item.owner}</td><td><RuntimeStatus workspace={item} /></td><td>{duration(item.usageSeconds)}</td>
+        </tr>)}</Table>
+      </Section></div>
+      <div><Section title={`待审批 · ${pending.length}`} action={<ViewAll onClick={() => go('workspaces/pending')} />}>
         {pending.length ? <div className="request-list">{pending.slice(0, 4).map(item => <div className="request-row" key={item.id}>
           <div><strong>{item.title}</strong><small>{item.owner}</small></div>
           <button className="button secondary small" onClick={() => approve(data, item, actions)}>审批</button>
         </div>)}</div> : <Empty>当前没有待审批的申请。</Empty>}
       </Section>
+      <Section title="部署目标" description="实例占比仅统计在线目标" action={<ViewAll onClick={() => go('nodes')} />}>
+        {data.managers.length ? <div className="capacity-nodes">{[...offline, ...onlineNodes.sort((left, right) => right.in_use - left.in_use)].slice(0, 4).map(node => <a className="capacity-node" key={node.id} href={`#nodes/${node.id}`}>
+          <div><strong>{node.name}</strong><small>{node.platform?.scope}</small></div>
+          {online(node) ? <><progress aria-label={`${node.name} 实例占比`} value={node.in_use} max={Math.max(1, used)} /><span>{node.in_use} 个实例</span></> : <Status tone="red">离线</Status>}
+        </a>)}</div> : <Empty>注册部署目标并启动连接器后，即可查看实例分布。</Empty>}
+      </Section></div>
     </div>
-    <Section title="最近工作空间" description="按申请顺序显示最近的工作空间。" action={<ViewAll onClick={() => go('workspaces')} />}>
-      <Table headers={['名称', '所属用户', '部署节点', '审批状态', '运行状态']} empty="用户提交申请后会出现在这里。">{data.workspaces.slice(0, 5).map(item => <tr key={item.id}><td><strong>{item.title}</strong></td><td>{item.owner}</td><td>{data.allocations.filter(node => node.workspace === item.id).length} 台</td><td><Status tone={workspaceStatus[item.state][0]}>{workspaceStatus[item.state][1]}</Status></td><td>{item.state === 'active' && <RuntimeStatus workspace={item} />}</td></tr>)}</Table>
-    </Section>
   </>
 }
 

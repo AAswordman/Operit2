@@ -40,9 +40,125 @@ Future<void> _openCreation(WidgetTester tester) async {
   await tester.tap(create);
 }
 
+/// Brings a control into the inspector viewport before activating it.
+Future<void> _tapSetting(WidgetTester tester, Finder target) async {
+  await tester.ensureVisible(target);
+  await tester.pumpAndSettle();
+  await tester.tap(target);
+  await tester.pumpAndSettle();
+}
+
 /// Verifies the real named-theme selector and generated proxy calls without a platform runtime.
 void main() {
   setUp(ClientLogger.initialize);
+  testWidgets('custom colors open from a preset and default without saving', (
+    tester,
+  ) async {
+    final bridge = _ThemeBridge();
+    await _pumpEditor(tester, bridge);
+    final custom = find.text('Custom colors').first;
+    final primary = find.text('Primary color');
+    for (final preset in ['Sky', 'Default']) {
+      await _tapSetting(tester, find.text(preset).first);
+      expect(primary, findsNothing);
+      final writes = bridge.appearanceWrites.length;
+      await _tapSetting(tester, custom);
+      expect(primary, findsOneWidget);
+      await _tapSetting(tester, primary);
+      await _tapSetting(tester, find.widgetWithText(TextButton, 'Cancel').last);
+      expect(bridge.appearanceWrites, hasLength(writes));
+    }
+    expect(bridge.preferences['use_custom_colors'], isFalse);
+    await _tapSetting(tester, primary);
+    await _tapSetting(tester, find.text('HEX').first);
+    final field = find.descendant(
+      of: find.byType(Dialog).last,
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(field, '#26784C');
+    await tester.pumpAndSettle();
+    await _tapSetting(tester, find.widgetWithText(FilledButton, 'Save').last);
+    expect(bridge.appearanceWrites, hasLength(3));
+    expect(bridge.preferences['custom_primary_color'], 0xFF26784C);
+    expect(bridge.preferences['use_custom_colors'], isTrue);
+    expect(bridge.preferences['custom_secondary_color'], isNot(0xFF32B8C6));
+  });
+
+  testWidgets('inspecting an imported palette preserves all color roles', (
+    tester,
+  ) async {
+    final visual = jsonDecode(
+      await rootBundle.loadString('packages/operit_ui/assets/fixtures/theme-v1.json'),
+    ) as Map<String, dynamic>;
+    final palette = jsonEncode(visual['palette']);
+    final bridge = _ThemeBridge()..preferences['theme_palette_json'] = palette;
+    await _pumpEditor(
+      tester,
+      bridge,
+      initialSnapshot: ThemePreferenceSnapshot.fromJson({
+        ...UserPreferencesManager.defaultThemePreferenceSnapshot.toJson(),
+        'themePaletteJson': palette,
+      }),
+    );
+    await _tapSetting(tester, find.text('Custom colors').first);
+    await _tapSetting(tester, find.text('Primary color'));
+    await _tapSetting(tester, find.widgetWithText(TextButton, 'Cancel').last);
+    await _tapSetting(tester, find.text('Primary color'));
+    await _tapSetting(tester, find.widgetWithText(FilledButton, 'Save').last);
+    expect(bridge.appearanceWrites, isEmpty);
+    expect(bridge.preferences['theme_palette_json'], palette);
+  });
+
+  testWidgets('custom message colors open without pinning theme colors', (
+    tester,
+  ) async {
+    final bridge = _ThemeBridge();
+    await _pumpEditor(tester, bridge, size: const Size(1100, 1250));
+    await _tapSetting(
+      tester,
+      find.byKey(const ValueKey('appearance-editor-tab:interaction')),
+    );
+    final custom = find.text('Custom message colors').first;
+    final chip = find.text('Command user bubble');
+    await _tapSetting(tester, custom);
+    expect(chip, findsOneWidget);
+    expect(bridge.appearanceWrites, isEmpty);
+    await _tapSetting(tester, find.text('Clean blue').first);
+    expect(chip, findsNothing);
+    await _tapSetting(tester, custom);
+    expect(chip, findsOneWidget);
+    expect(bridge.appearanceWrites, hasLength(1));
+    await _tapSetting(tester, find.text('Follow theme').first);
+    expect(chip, findsNothing);
+    expect(bridge.preferences, isEmpty);
+  });
+
+  testWidgets('separate bubble fonts survive disabling until explicitly joined', (
+    tester,
+  ) async {
+    final bridge = _ThemeBridge();
+    await _pumpEditor(tester, bridge, size: const Size(1100, 1250));
+    await _tapSetting(
+      tester,
+      find.byKey(const ValueKey('appearance-editor-tab:typography')),
+    );
+    await _tapSetting(tester, find.text('Bubble Fonts').first);
+    final enabled = find.text('Enable bubble-specific font');
+    final separate = find.text('Set user and AI separately');
+    await _tapSetting(tester, enabled);
+    await _tapSetting(tester, separate);
+    expect(bridge.appearanceWrites, hasLength(1));
+    expect(find.text('Serif'), findsNWidgets(2));
+    await _tapSetting(tester, find.text('Serif').last);
+    await _tapSetting(tester, enabled);
+    await _tapSetting(tester, enabled);
+    expect(bridge.preferences['bubble_ai_system_font_name'], 'serif');
+    expect(find.text('Serif'), findsNWidgets(2));
+    await _tapSetting(tester, separate);
+    expect(find.text('Serif'), findsOneWidget);
+    expect(bridge.preferences['bubble_ai_system_font_name'], 'default');
+  });
+
   testWidgets('theme color picker syncs HSV, RGB and HEX inputs', (
     tester,
   ) async {
@@ -132,7 +248,7 @@ void main() {
         final render =
             boundary.currentContext!.findRenderObject()!
                 as RenderRepaintBoundary;
-        final image = await (render.layer! as OffsetLayer).toImage(
+        final image = await (render.debugLayer! as OffsetLayer).toImage(
           extent,
           pixelRatio: 2,
         );
@@ -466,10 +582,10 @@ void main() {
       expect(find.byType(RawImage), findsOneWidget);
       expect(
         bridge.calls
-            .where((call) => call.methodName == 'readBase64')
+            .where((call) => call.methodName == 'readBase64Chunk' && (call.args as Map)['offset'] == 0)
             .single
             .args,
-        {'path': 'theme-media/current.png'},
+        {'path': 'theme-media/current.png', 'offset': 0, 'length': 1024 * 1024},
       );
       expect(bridge.active, 'migrated');
       expect(bridge.configs.single.snapshot, current.toJson());
@@ -498,7 +614,7 @@ void main() {
       expect(
         bridge.calls.where(
           (call) => !{
-            'readBase64',
+            'readBase64Chunk',
             'list',
             'getPreferences',
             'getToolPkgContainerRuntimes',
@@ -1039,7 +1155,7 @@ void main() {
   );
 
   testWidgets(
-    'horizontal thumbnail loads the saved background without writing preferences',
+    'image library reads visible rows and opens later images only on scroll',
     (tester) async {
       final bridge = _ThemeBridge();
       bridge.assets['theme-media/forest.png'] = (await tester.runAsync(
@@ -1058,6 +1174,14 @@ void main() {
           'backgroundImageOpacity': 1.0,
         },
       );
+      for (var i = 0; i < 40; i++) {
+        final path = 'theme-media/saved-$i.png';
+        bridge.assets[path] = bridge.assets['theme-media/forest.png']!;
+        bridge.configs.add(core.CoreDataPreferencesThemeConfigManagerThemeConfig(
+          id: 'saved-$i', name: 'Saved $i', createdAt: 1, updatedAt: 1,
+          snapshot: {...bridge.configs.first.snapshot, 'backgroundImageUri': path},
+        ));
+      }
       await _mount(tester, bridge, size: const Size(390, 844));
       await tester.runAsync(() async {
         await Future<void>.delayed(const Duration(milliseconds: 100));
@@ -1065,10 +1189,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         bridge.calls
-            .where((call) => call.methodName == 'readBase64')
-            .single
+            .where((call) => call.methodName == 'readBase64Chunk' && (call.args as Map)['offset'] == 0)
+            .first
             .args,
-        {'path': 'theme-media/forest.png'},
+        {'path': 'theme-media/forest.png', 'offset': 0, 'length': 1024 * 1024},
       );
       expect(
         bridge.calls.where((call) => call.methodName == 'patchAppearance'),
@@ -1079,7 +1203,14 @@ void main() {
       );
       final edit = tester.getRect(find.byKey(const ValueKey('theme-edit:day')));
       expect(preview.overlaps(edit), isFalse);
-      expect(find.byType(RawImage), findsOneWidget);
+      expect(find.byType(RawImage), findsWidgets);
+      final reads = bridge.calls.where((call) => call.methodName == 'readBase64Chunk' && (call.args as Map)['offset'] == 0);
+      expect(reads.length, lessThan(10));
+      expect(reads.any((call) => (call.args as Map)['path'] == 'theme-media/saved-39.png'), isFalse);
+      await tester.scrollUntilVisible(find.byKey(ValueKey('theme-card:${bridge.configs.last.id}')), 500);
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+      await tester.pumpAndSettle();
+      expect(reads.any((call) => (call.args as Map)['path'] == 'theme-media/saved-39.png'), isTrue);
       expect(tester.takeException(), isNull);
     },
   );
@@ -1480,6 +1611,9 @@ Future<void> _pumpEditor(
   await tester.binding.setSurfaceSize(size);
   addTearDown(() => tester.binding.setSurfaceSize(null));
   final app = OperitTheme(
+    preferencesManager: UserPreferencesManager(
+      clients: GeneratedCoreProxyClients(bridge),
+    ),
     initialThemePreferenceSnapshot:
         initialSnapshot ?? UserPreferencesManager.defaultThemePreferenceSnapshot,
     initialThemeIsReady: false,
@@ -1533,6 +1667,8 @@ class _ThemeBridge extends OperitRuntimeBridge {
   final Map<String, Object?> preferences = {};
   final Map<String, Uint8List> assets = {};
   final List<CoreCallRequest> calls = [];
+  Iterable<CoreCallRequest> get appearanceWrites =>
+      calls.where((call) => call.methodName == 'patchAppearance');
   final Map<CoreWatchRequest, StreamController<CoreEvent>> watches = {};
   String? active = 'day';
   Object? failure;
@@ -1553,6 +1689,9 @@ class _ThemeBridge extends OperitRuntimeBridge {
         result = preferences;
       case 'patchAppearance':
         if (failure case final Object error) throw error;
+        for (final key in args['removeKeys'] as List) {
+          preferences.remove(key);
+        }
         preferences.addAll(Map<String, Object?>.from(args['values'] as Map));
         final index = configs.indexWhere((config) => config.id == active);
         final old = configs[index];
@@ -1563,13 +1702,18 @@ class _ThemeBridge extends OperitRuntimeBridge {
           updatedAt: 2,
           snapshot: {
             ...old.snapshot,
-            'themeMode': (args['values'] as Map)['theme_mode'],
+            if ((args['values'] as Map).containsKey('theme_mode'))
+              'themeMode': (args['values'] as Map)['theme_mode'],
           },
         );
         result = configs[index].toJson();
         _publish();
-      case 'readBase64':
-        result = base64Encode(assets[args['path']]!);
+      case 'readBase64Chunk':
+        final bytes = assets[args['path']]!;
+        final offset = args['offset'] as int;
+        result = base64Encode(Uint8List.sublistView(
+          bytes, offset, (offset + (args['length'] as int)).clamp(0, bytes.length),
+        ));
       case 'apply':
         if (failure case final Object error) throw error;
         active = args['id'] as String;

@@ -19,7 +19,6 @@ const DEFAULT_SYSTEM_TTS_CONFIG_ID: &str = "system_tts_default";
 
 #[derive(Clone)]
 pub struct TtsConfigManager {
-    paths: RuntimeStorePaths,
     dataStore: PreferencesDataStore,
     storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
 }
@@ -46,7 +45,6 @@ impl TtsConfigManager {
                 storage.clone(),
                 operit_store::RuntimeStorageHost::runtimeStoragePath(&paths.tts_configs_preferences_path()),
             ),
-            paths,
             storage,
         }
     }
@@ -212,6 +210,7 @@ impl TtsConfigManager {
     }
 
     #[allow(non_snake_case)]
+    /// Copies provider settings while replacing the selected model and voice.
     fn createTtsVoiceFromProvider(
         &self,
         providerConfig: TtsConfig,
@@ -222,21 +221,13 @@ impl TtsConfigManager {
     ) -> Result<TtsConfig, String> {
         self.createTtsConfig(TtsConfig {
             id: String::new(),
-            name: providerConfig.name,
-            providerType: providerConfig.providerType,
-            endpoint: providerConfig.endpoint,
-            apiKey: providerConfig.apiKey,
             model,
             voice,
             responseFormat,
             speed,
-            httpMethod: providerConfig.httpMethod,
-            requestBody: providerConfig.requestBody,
-            contentType: providerConfig.contentType,
-            headers: providerConfig.headers,
-            responsePipeline: providerConfig.responsePipeline,
             createdAt: 0,
             updatedAt: 0,
+            ..providerConfig
         })
     }
 
@@ -265,7 +256,7 @@ impl TtsConfigManager {
             .ok_or_else(|| format!("tts provider voice not found: {model}:{voice}"))
     }
 
-    /// Builds local TTS voice rows from installed model driver metadata.
+    /// Builds voice rows only for the configured local model and version.
     fn localModelTtsVoices(
         &self,
         providerConfig: &TtsConfig,
@@ -274,40 +265,25 @@ impl TtsConfigManager {
         let registry = LocalModelRegistryStore::forRuntimeStorage(self.storage.clone())
             .read()
             .map_err(|error| error.to_string())?;
-        let mut voices = Vec::new();
-        for installed in registry.installedModels.into_iter().filter(|model| {
-            model.manifest.kind == LocalModelKind::TextToSpeech
+        let installed = registry.installedModels.iter().find(|model| {
+            model.manifest.registryKey() == providerConfig.model
+                && model.manifest.kind == LocalModelKind::TextToSpeech
                 && model.manifest.supportsPlatform(&platform)
-        }) {
-            let driver = installed.manifest.driver.as_ref().ok_or_else(|| {
-                format!(
-                    "local TTS model driver is missing: {}",
-                    installed.manifest.registryKey()
-                )
-            })?;
-            let speakerCount = localTtsSpeakerCount(driver).ok_or_else(|| {
-                format!(
-                    "local TTS model driver is unsupported: {}",
-                    installed.manifest.registryKey()
-                )
-            })?;
-            for speakerId in 0..speakerCount {
-                voices.push(AvailableTtsVoice {
-                    model: installed.manifest.registryKey(),
-                    voice: speakerId.to_string(),
-                    displayName: format!("{} Speaker {speakerId}", installed.manifest.displayName),
-                    description: installed.manifest.description.clone(),
-                    responseFormat: "wav".to_string(),
-                    speed: providerConfig.speed,
-                });
-            }
-        }
-        voices.sort_by(|left, right| {
-            left.model
-                .cmp(&right.model)
-                .then(left.voice.cmp(&right.voice))
-        });
-        Ok(voices)
+        }).ok_or_else(|| format!("local TTS model is not installed or platform-compatible: {}", providerConfig.model))?;
+        let speakerCount = match installed.manifest.driver.as_ref() {
+            Some(LocalModelDriver::SherpaOnnxVits { speakerCount, .. }
+                | LocalModelDriver::SherpaOnnxMatcha { speakerCount, .. }
+                | LocalModelDriver::SherpaOnnxKitten { speakerCount, .. }) => *speakerCount,
+            _ => return Err(format!("local TTS model driver is unsupported: {}", providerConfig.model)),
+        };
+        Ok((0..speakerCount).map(|speakerId| AvailableTtsVoice {
+            model: installed.manifest.registryKey(),
+            voice: speakerId.to_string(),
+            displayName: format!("{} Speaker {speakerId}", installed.manifest.displayName),
+            description: installed.manifest.description.clone(),
+            responseFormat: "wav".to_string(),
+            speed: providerConfig.speed,
+        }).collect())
     }
 
     /// Validates one LOCAL_MODEL TTS model and speaker against installed inventory.
@@ -315,10 +291,9 @@ impl TtsConfigManager {
         if config.providerType != TtsProviderType::LOCAL_MODEL {
             return Ok(());
         }
-        let voices = self.localModelTtsVoices(config)?;
-        if voices
+        if self.localModelTtsVoices(config)?
             .iter()
-            .any(|voice| voice.model == config.model && voice.voice == config.voice)
+            .any(|voice| voice.voice == config.voice)
         {
             return Ok(());
         }
@@ -593,20 +568,6 @@ async fn availableTtsVoicesForProvider(
 }
 
 #[allow(non_snake_case)]
-async fn findAvailableTtsVoice(
-    providerConfig: &TtsConfig,
-    model: &str,
-    voice: &str,
-) -> Result<AvailableTtsVoice, String> {
-    let model = model.trim();
-    let voice = voice.trim();
-    availableTtsVoicesForProvider(providerConfig).await?
-        .into_iter()
-        .find(|entry| entry.model == model && entry.voice == voice)
-        .ok_or_else(|| format!("available tts voice not found: {model}/{voice}"))
-}
-
-#[allow(non_snake_case)]
 fn defaultSystemTtsConfig(now: i64) -> TtsConfig {
     TtsConfig {
         id: DEFAULT_SYSTEM_TTS_CONFIG_ID.to_string(),
@@ -795,16 +756,6 @@ fn catalogPipeline(
     }
 }
 
-/// Returns the local TTS speaker count declared by a supported driver.
-fn localTtsSpeakerCount(driver: &LocalModelDriver) -> Option<i32> {
-    match driver {
-        LocalModelDriver::SherpaOnnxVits { speakerCount, .. } => Some(*speakerCount),
-        LocalModelDriver::SherpaOnnxMatcha { speakerCount, .. } => Some(*speakerCount),
-        LocalModelDriver::SherpaOnnxKitten { speakerCount, .. } => Some(*speakerCount),
-        _ => None,
-    }
-}
-
 #[allow(non_snake_case)]
 fn templateUsesModel(endpoint: &str, requestBody: &str, headers: &[TtsHttpHeader]) -> bool {
     templateHasPlaceholder(endpoint, "model")
@@ -951,7 +902,8 @@ mod tests {
     }
 
     #[test]
-    fn full_query_uses_one_snapshot_and_preserves_record_validation() {
+    /// Checks record validation and exact local model isolation against stored inventory.
+    fn full_query_validates_records_and_local_voices_are_scoped_to_model_version() {
         let root = std::env::temp_dir().join(format!("operit-tts-query-{}", Uuid::new_v4()));
         let host = std::sync::Arc::new(operit_host_native_storage::NativeRuntimeStorageHost::new(root.join("runtime"), root.join("workspaces")));
         let store = PreferencesDataStore::newWithStorage(host.clone(), "runtime/tts.json");
@@ -960,7 +912,6 @@ mod tests {
             writeTtsConfig(preferences, &config("a", "first"));
         }).unwrap();
         let manager = TtsConfigManager {
-            paths: RuntimeStorePaths::default(),
             dataStore: store,
             storage: host,
         };
@@ -969,6 +920,31 @@ mod tests {
         assert_eq!(configs[1].voice, "second");
         manager.dataStore.edit(|preferences| writeTtsConfig(preferences, &TtsConfig { name: String::new(), ..config("c", "third") })).unwrap();
         assert!(manager.getAllTtsConfigs().unwrap_err().contains("name is empty"));
+        let mut manifest = operit_local_models::LocalModelCatalog::LocalModelCatalog::sherpaOnnxVitsTts();
+        let selected = manifest.registryKey();
+        let mut registry = operit_local_models::LocalModelRegistry::LocalModelRegistrySnapshot::empty();
+        for version in [manifest.version.clone(), "other-version".into()] {
+            manifest.version = version;
+            registry.upsert(operit_local_models::LocalModelRegistry::InstalledLocalModel {
+                manifest: manifest.clone(), storagePath: String::new(), installedAtMs: 0, verifiedAtMs: None,
+            });
+        }
+        manifest.id = "other-model".into();
+        manifest.driver = None;
+        registry.installedModels.push(operit_local_models::LocalModelRegistry::InstalledLocalModel {
+            manifest, storagePath: String::new(), installedAtMs: 0, verifiedAtMs: None,
+        });
+        LocalModelRegistryStore::forRuntimeStorage(manager.storage.clone()).write(&registry).unwrap();
+        let mut local = TtsConfig { providerType: TtsProviderType::LOCAL_MODEL.into(), model: selected, ..config("local", "0") };
+        let voices = manager.localModelTtsVoices(&local).unwrap();
+        assert_eq!(voices.len(), 174);
+        assert!(voices.iter().all(|voice| voice.model == local.model));
+        manager.validateLocalModelSelection(&local).unwrap();
+        local.voice = "174".into();
+        assert!(manager.validateLocalModelSelection(&local).is_err());
+        local.model = "missing@version".into();
+        assert!(manager.localModelTtsVoices(&local).is_err());
+        assert!(manager.validateLocalModelSelection(&local).is_err());
         let _ = std::fs::remove_dir_all(root);
     }
 }

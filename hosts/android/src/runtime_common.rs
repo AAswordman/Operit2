@@ -101,7 +101,9 @@ pub(crate) fn buildAndroidProotCommandWithRootfs(executable: &str, cwd: Option<&
         "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
     );
     command.arg("-0");
-    if let Some(endpoint) = crate::document_filesystem::terminalBridgeEndpoint()? {
+    if requiresAndroidDocumentBridge(cwd) {
+        let endpoint = crate::document_filesystem::terminalBridgeEndpoint()?
+            .ok_or_else(|| HostError::new("Android document terminal bridge is not active"))?;
         command.arg(format!("--operit-document-fs={endpoint}"));
     }
     // Emulate hard links for package databases on Android filesystems restricted by SELinux.
@@ -123,6 +125,38 @@ pub(crate) fn buildAndroidProotCommandWithRootfs(executable: &str, cwd: Option<&
     command.arg("-w").arg(&workingDir);
     command.arg(executable);
     Ok(command)
+}
+
+/// Enables the document extension only when the selected working directory uses that VFS backend.
+pub(crate) fn requiresAndroidDocumentBridge(path: Option<&str>) -> bool {
+    path.is_some_and(|path| {
+        let path = Path::new(path);
+        path.starts_with("/virtual/android/documents") || path.starts_with("/mnt/android/documents")
+    })
+}
+
+#[cfg(test)]
+mod document_bridge_tests {
+    use super::*;
+
+    /// Enables the bridge for exact document namespace paths, not neighboring VFS roots.
+    #[test]
+    fn document_bridge_follows_selected_directory() {
+        for path in [
+            "/virtual/android/documents/tree/project",
+            "/mnt/android/documents/tree/project",
+        ] {
+            assert!(requiresAndroidDocumentBridge(Some(path)));
+        }
+        for path in [
+            None,
+            Some("/operitapp/workspaces/project"),
+            Some("/virtual/android/documents-old/project"),
+            Some("/virtual/linux/home/project"),
+        ] {
+            assert!(!requiresAndroidDocumentBridge(path));
+        }
+    }
 }
 
 #[allow(non_snake_case)]

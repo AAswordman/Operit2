@@ -996,11 +996,6 @@ impl ModelConfigManager {
             Ok(provider)
         })?;
 
-        for removedId in &removedModelIds {
-            self.connectionTestDataStore
-                .removeEntry(&Self::connectionTestKey(providerId, removedId))?;
-        }
-
         let remainingModelIds: Vec<String> = updatedProvider
             .models
             .iter()
@@ -1009,6 +1004,9 @@ impl ModelConfigManager {
         let bindingAdjustments: Vec<ModelBindingAdjustment> = if removedModelIds.is_empty() {
             Vec::new()
         } else {
+            self.removeModelConnectionTests(
+                providerId, removedModelIds.iter().map(String::as_str),
+            )?;
             let preferredChatModelId = updatedProvider
                 .models
                 .iter()
@@ -1076,12 +1074,57 @@ impl ModelConfigManager {
 
     /// Deletes one model profile from a provider.
     pub fn deleteModel(&self, providerId: &str, modelId: &str) -> Result<(), ModelConfigError> {
+        self.removeProviderModels(providerId, HashSet::from([modelId]))?;
+        Ok(())
+    }
+
+    /// Deletes the requested unbound models with one provider update.
+    pub fn deleteModels(
+        &self, providerId: &str, modelIds: Vec<String>,
+    ) -> Result<i32, ModelConfigError> {
+        if modelIds.is_empty() {
+            return Ok(0);
+        }
+        let ids: HashSet<&str> = modelIds.iter().map(String::as_str).collect();
+        let bindings = FunctionalConfigManager::forModelConfig(self.clone())
+            .functionModelBindingFlow()
+            .and_then(|flow| Ok(flow.first()?))
+            .map_err(|error| ModelConfigError::FunctionalConfig(error.to_string()))?;
+        if let Some(binding) = bindings.values().find(|binding| {
+            binding.providerId == providerId && ids.contains(binding.modelId.as_str())
+        }) {
+            return Err(ModelConfigError::FunctionalConfig(format!(
+                "model is assigned to a function: {}", binding.modelId
+            )));
+        }
+        self.removeProviderModels(providerId, ids)
+    }
+
+    /// Removes matching profiles while preserving the provider and other models.
+    fn removeProviderModels(
+        &self, providerId: &str, modelIds: HashSet<&str>,
+    ) -> Result<i32, ModelConfigError> {
+        let mut count = 0;
         self.updateProviderInternal(providerId, |mut provider| {
-            provider.models.retain(|model| model.id != modelId);
+            let before = provider.models.len();
+            provider.models.retain(|model| !modelIds.contains(model.id.as_str()));
+            count = (before - provider.models.len()) as i32;
             provider
         })?;
-        self.connectionTestDataStore
-            .removeEntry(&Self::connectionTestKey(providerId, modelId))?;
+        self.removeModelConnectionTests(providerId, modelIds)?;
+        Ok(count)
+    }
+
+    /// Clears saved connection tests for a provider's removed models in one edit.
+    fn removeModelConnectionTests<'a>(
+        &self, providerId: &str, modelIds: impl IntoIterator<Item = &'a str>,
+    ) -> Result<(), ModelConfigError> {
+        self.connectionTestDataStore.edit(|preferences| {
+            for modelId in modelIds {
+                let key = Self::connectionTestKey(providerId, modelId);
+                preferences.remove(&stringPreferencesKey(&key));
+            }
+        })?;
         Ok(())
     }
 
@@ -2277,6 +2320,7 @@ mod tests {
 
     #[test]
     fn completed_connection_tests_survive_reopen_and_follow_model_lifecycle() {
+        use operit_model::FunctionType::FunctionType;
         use operit_model::ModelConfigData::{ModelProfile, ProviderProfile};
         use operit_providers::chat::llmprovider::ModelConfigConnectionTester::{
             ModelConnectionTestItem, ModelConnectionTestReport, ModelConnectionTestType,
@@ -2400,7 +2444,21 @@ mod tests {
                 .unwrap()
                 .is_empty());
 
-            manager.deleteModel(&provider.id, "model-b").unwrap();
+            let functions = super::FunctionalConfigManager::forModelConfig(manager.clone());
+            functions.setModelForFunction(FunctionType::CHAT, provider.id.clone(), "model/a".into()).unwrap();
+            assert!(matches!(
+                manager.deleteModels(&provider.id, vec!["model/a".into(), "model-b".into()]),
+                Err(super::ModelConfigError::FunctionalConfig(_))
+            ));
+            manager.createProviderModel(&provider.id, "extra".into()).unwrap();
+            assert_eq!(manager.deleteModels(&provider.id, vec!["model-b".into(), "extra".into()]).unwrap(), 2);
+            let remaining = manager.getProviderProfile(&provider.id).unwrap().models;
+            assert_eq!(remaining.len(), 1);
+            assert_eq!(remaining[0].id, "model/a");
+            let removedKey = ModelConfigManager::connectionTestKey(&provider.id, "model-b");
+            assert!(manager.connectionTestDataStore
+                .typedEntry::<super::StoredModelConnectionTest>(&removedKey)
+                .unwrap().is_none());
             manager
                 .createProviderModel(&provider.id, "model-b".into())
                 .unwrap();

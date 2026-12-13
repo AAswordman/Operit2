@@ -89,33 +89,35 @@ void main() {
     await tester.pump();
     expect(tester.takeException(), isNull);
   });
-  testWidgets('waits for layout before scrolling the thinking preview', (
-    tester,
-  ) async {
-    final source = 'planning more work ' * 100;
-    await tester.pumpWidget(_surface(source, deferLayout: true));
-    final controller = tester
-        .widget<SingleChildScrollView>(
-          find.byType(SingleChildScrollView, skipOffstage: false),
-        )
-        .controller!;
-    expect(controller.hasClients, isTrue);
-    expect(controller.position.hasContentDimensions, isFalse);
-    expect(tester.takeException(), isNull);
+  testWidgets(
+    'scrolls the thinking preview when deferred layout becomes visible',
+    (tester) async {
+      final source = 'planning more work ' * 100;
+      await tester.pumpWidget(_surface(source, deferLayout: true));
+      // The header needs its available width before it can build the preview.
+      expect(
+        find.byType(SingleChildScrollView, skipOffstage: false),
+        findsNothing,
+      );
+      expect(tester.takeException(), isNull);
 
-    // No new text arrives when the previously deferred subtree is laid out.
-    await tester.pumpWidget(_surface(source));
-    await tester.pump(); // Retry after the scroll metrics become available.
-    await tester.pump(); // Start the scroll animation's ticker.
-    await tester.pump(const Duration(milliseconds: 200));
-    expect(controller.position.maxScrollExtent, greaterThan(0));
-    expect(
-      controller.offset,
-      closeTo(controller.position.maxScrollExtent, 0.01),
-    );
-    await tester.pumpWidget(const SizedBox.shrink());
-    expect(tester.takeException(), isNull);
-  });
+      // No new text arrives when the previously deferred subtree is laid out.
+      await tester.pumpWidget(_surface(source));
+      final controller = tester
+          .widget<SingleChildScrollView>(find.byType(SingleChildScrollView))
+          .controller!;
+      await tester.pump(); // Retry after the scroll metrics become available.
+      await tester.pump(); // Start the scroll animation's ticker.
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(controller.position.maxScrollExtent, greaterThan(0));
+      expect(
+        controller.offset,
+        closeTo(controller.position.maxScrollExtent, 0.01),
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   for (final (sourceLength, addition) in [
     (990, 'bcdefghijklm'),

@@ -7,7 +7,7 @@ This directory prepares the Android phone runtime binaries:
 - talloc 2.4.3 for PRoot
 - Bash 5.3 source archive
 - Android NDK r29-beta4 for WSL builds
-- Alpine v3.23 minirootfs with bash, python3, Node.js 24, npm, uv, pnpm, and ca-certificates
+- Alpine 3.23.8 minirootfs with bash, python3, Node.js 24, npm, uv, pnpm, and ca-certificates
 
 Build instructions are in [BUILDING.md](BUILDING.md).
 
@@ -29,15 +29,10 @@ PRoot edits live in:
 tools/runtime/android/sources/termux-proot-operit
 ```
 
-`build_android_tools_wsl.sh` keeps
-`patches/termux-proot-operit-android.patch` and that editable source tree in
-sync before compiling. When the patch exists and the editable source tree has
-not been created, the script creates the editable tree from clean Termux PRoot
-and applies the patch. When both exist, the script regenerates the patch from
-the editable tree. If the patch does not exist yet, the script creates the
-editable tree from clean Termux PRoot and then writes a new patch. After the
-editable tree exists, change PRoot by editing that tree, then run the normal
-PRoot build.
+Normal builds apply `patches/termux-proot-operit-android.patch` to a fresh
+copy of upstream PRoot. Use the explicit sync command in [BUILDING.md](BUILDING.md)
+to export local edits before building. Gradle and the APK release check reject
+PRoot binaries missing the Host's `--operit-document-fs` option.
 
 Intermediate build files are written under Fedora WSL:
 

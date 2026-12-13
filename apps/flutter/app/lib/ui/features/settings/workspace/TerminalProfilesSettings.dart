@@ -54,6 +54,9 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings> {
   /// Disables conflicting profile and storage edits while a mutation is pending.
   bool get _busy => _saving || _storageBusy;
 
+  /// Disables storage controls while a refresh or mutation is pending.
+  bool get _storageControlsBusy => _busy || _storageLoading;
+
   /// Loads the saved profiles and host-registered editing capabilities together.
   @override
   void initState() {
@@ -638,7 +641,7 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings> {
       action: _SatinRefreshIconButton(
         tooltip: l10n.settingsWorkspaceRefresh,
         label: l10n.settingsWorkspaceRefresh,
-        enabled: !_busy && !_storageLoading,
+        enabled: !_storageControlsBusy,
         onPressed: _loadStorage,
       ),
       children: [
@@ -666,17 +669,18 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings> {
                 _installedRow(l10n, storage, instance),
               if (storage.instances.isEmpty)
                 ListTile(title: Text(l10n.terminalDistributionStorageEmpty)),
-              ListTile(
-                leading: const Icon(Icons.downloading_outlined),
-                title: Text(l10n.terminalDistributionDownloadCache),
-                subtitle: Text('${_formatMiB(storage.cacheBytes)} MiB'),
-                trailing: TextButton(
-                  style: SettingsControlStyles.sectionTextButton(),
-                  onPressed: _busy || _storageLoading || storage.cacheBytes == 0
-                      ? null
-                      : _clearCache,
-                  child: Text(l10n.terminalDistributionClearCache),
-                ),
+              _distributionSettingsRow(
+                icon: Icons.downloading_outlined,
+                title: l10n.terminalDistributionDownloadCache,
+                subtitle: '${_formatMiB(storage.cacheBytes)} MiB',
+                actions: [
+                  _distributionTextAction(
+                    l10n.terminalDistributionClearCache,
+                    _storageControlsBusy || storage.cacheBytes == 0
+                        ? null
+                        : _clearCache,
+                  ),
+                ],
               ),
             ],
           ),
@@ -705,72 +709,46 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings> {
         : profiles
               .map((profile) => TerminalLabels.profileName(l10n, profile))
               .join(', ');
-    return Padding(
+    return _distributionSettingsRow(
       key: ValueKey('terminal-instance-${instance.instanceId}'),
-      padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(
-                Icons.terminal_rounded,
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(name, style: theme.textTheme.titleSmall),
-                    Text(
-                      '${_formatMiB(instance.sizeBytes)} MiB',
-                      style: theme.textTheme.bodySmall,
-                    ),
-                  ],
-                ),
-              ),
-              IconButton(
-                style: SettingsControlStyles.entityIconButton(),
-                tooltip: storage.canOpenDirectory
-                    ? l10n.terminalDistributionOpenDirectory
-                    : l10n.workspaceFileCopy,
-                onPressed: _busy || _storageLoading
-                    ? null
-                    : () async {
-                        if (storage.canOpenDirectory) {
-                          await _openInstance(instance);
-                        } else {
-                          await Clipboard.setData(
-                            ClipboardData(text: instance.rootfsPath),
-                          );
-                        }
-                      },
-                icon: Icon(
-                  storage.canOpenDirectory
-                      ? Icons.folder_open_outlined
-                      : Icons.copy_outlined,
-                ),
-              ),
-              IconButton(
-                style: SettingsControlStyles.entityIconButton(),
-                tooltip: l10n.terminalDistributionUninstall,
-                onPressed: _busy || _storageLoading || _settings == null
-                    ? null
-                    : () => _uninstall(instance),
-                icon: const Icon(Icons.delete_outline),
-              ),
-            ],
+      title: name,
+      subtitle: '${_formatMiB(instance.sizeBytes)} MiB',
+      actions: [
+        IconButton(
+          style: SettingsControlStyles.entityIconButton(),
+          tooltip: storage.canOpenDirectory
+              ? l10n.terminalDistributionOpenDirectory
+              : l10n.workspaceFileCopy,
+          onPressed: _storageControlsBusy
+              ? null
+              : storage.canOpenDirectory
+              ? () => _openInstance(instance)
+              : () =>
+                    Clipboard.setData(ClipboardData(text: instance.rootfsPath)),
+          icon: Icon(
+            storage.canOpenDirectory
+                ? Icons.folder_open_outlined
+                : Icons.copy_outlined,
           ),
-          const SizedBox(height: 6),
-          SelectableText(
-            instance.rootfsPath,
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
+        ),
+        IconButton(
+          style: SettingsControlStyles.entityIconButton(),
+          tooltip: l10n.terminalDistributionUninstall,
+          onPressed: _storageControlsBusy || _settings == null
+              ? null
+              : () => _uninstall(instance),
+          icon: const Icon(Icons.delete_outline),
+        ),
+      ],
+      details: [
+        const SizedBox(height: 6),
+        SelectableText(
+          instance.rootfsPath,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 
@@ -811,120 +789,139 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings> {
         ? null
         : _installState(l10n, job.state);
     final instanceName = _installNames[id] ?? job?.name;
-    return Padding(
+    return _distributionSettingsRow(
       key: ValueKey('terminal-distribution-$id'),
+      title: distribution.name,
+      subtitle: _distributionDetails(distribution),
+      actions: [
+        if (starting || active)
+          TextButton(
+            style: SettingsControlStyles.sectionTextButton(),
+            onPressed: active && !starting && !cancelling
+                ? () => _cancelInstall(job)
+                : null,
+            child: Text(l10n.cancel),
+          )
+        else if (canRetry && instanceName != null)
+          FilledButton.tonal(
+            style: SettingsControlStyles.sectionFilledButton(),
+            onPressed: _busy ? null : () => _startInstall(id, instanceName),
+            child: Text(l10n.retry),
+          )
+        else
+          _distributionTextAction(
+            job?.state == 'completed'
+                ? l10n.terminalDistributionInstallAnother
+                : l10n.terminalDistributionDownload,
+            _busy ? null : () => _download(distribution),
+          ),
+      ],
+      details: [
+        if (starting || active) ...[
+          const SizedBox(height: 10),
+          LinearProgressIndicator(
+            value: fraction,
+            semanticsLabel: status,
+            borderRadius: BorderRadius.circular(4),
+          ),
+        ],
+        if (status != null) ...[
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 10,
+            runSpacing: 2,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                status,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: error == null
+                      ? theme.colorScheme.onSurfaceVariant
+                      : theme.colorScheme.error,
+                ),
+              ),
+              if (fraction != null)
+                Text(
+                  '${(fraction * 100).floor()}% · ${_formatMiB(job!.downloadedBytes)} / ${_formatMiB(job.totalBytes)} MiB',
+                  style: theme.textTheme.bodySmall,
+                ),
+            ],
+          ),
+        ],
+        if (error != null) ...[
+          const SizedBox(height: 4),
+          TextButton(
+            style: SettingsControlStyles.sectionTextButton(),
+            onPressed: () => showDialog<void>(
+              context: context,
+              builder: (context) => AlertDialog(
+                title: Text(l10n.terminalInstallFailed),
+                scrollable: true,
+                content: SelectableText(error),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: Text(l10n.close),
+                  ),
+                ],
+              ),
+            ),
+            child: Text(l10n.terminalInstallErrorDetails),
+          ),
+        ],
+      ],
+    );
+  }
+
+  /// Aligns long distribution actions at the row's trailing edge.
+  Widget _distributionTextAction(String label, VoidCallback? onPressed) =>
+      Expanded(
+        flex: 2,
+        child: Align(
+          alignment: AlignmentDirectional.centerEnd,
+          child: TextButton(
+            style: SettingsControlStyles.sectionTextButton(),
+            onPressed: onPressed,
+            child: Text(label, textAlign: TextAlign.center),
+          ),
+        ),
+      );
+
+  /// Shares typography, icon alignment, and insets across distribution settings rows.
+  Widget _distributionSettingsRow({
+    Key? key,
+    IconData icon = Icons.terminal_rounded,
+    required String title,
+    required String subtitle,
+    required List<Widget> actions,
+    List<Widget> details = const [],
+  }) {
+    final theme = Theme.of(context);
+    return Padding(
+      key: key,
       padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Icon(
-                Icons.terminal_rounded,
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
+              Icon(icon, color: theme.colorScheme.onSurfaceVariant),
               const SizedBox(width: 12),
               Expanded(
                 flex: 3,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(distribution.name, style: theme.textTheme.titleSmall),
-                    Text(
-                      _distributionDetails(distribution),
-                      style: theme.textTheme.bodySmall,
-                    ),
+                    Text(title, style: theme.textTheme.titleSmall),
+                    Text(subtitle, style: theme.textTheme.bodySmall),
                   ],
                 ),
               ),
               const SizedBox(width: 8),
-              if (starting || active)
-                TextButton(
-                  style: SettingsControlStyles.sectionTextButton(),
-                  onPressed: active && !starting && !cancelling
-                      ? () => _cancelInstall(job)
-                      : null,
-                  child: Text(l10n.cancel),
-                )
-              else if (canRetry && instanceName != null)
-                FilledButton.tonal(
-                  style: SettingsControlStyles.sectionFilledButton(),
-                  onPressed: _busy
-                      ? null
-                      : () => _startInstall(id, instanceName),
-                  child: Text(l10n.retry),
-                )
-              else
-                Expanded(
-                  flex: 2,
-                  child: Align(
-                    alignment: AlignmentDirectional.centerEnd,
-                    child: TextButton(
-                      style: SettingsControlStyles.sectionTextButton(),
-                      onPressed: _busy ? null : () => _download(distribution),
-                      child: Text(
-                        job?.state == 'completed'
-                            ? l10n.terminalDistributionInstallAnother
-                            : l10n.terminalDistributionDownload,
-                        textAlign: TextAlign.center,
-                      ),
-                    ),
-                  ),
-                ),
+              ...actions,
             ],
           ),
-          if (starting || active) ...[
-            const SizedBox(height: 10),
-            LinearProgressIndicator(
-              value: fraction,
-              semanticsLabel: status,
-              borderRadius: BorderRadius.circular(4),
-            ),
-          ],
-          if (status != null) ...[
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 10,
-              runSpacing: 2,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Text(
-                  status,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: error == null
-                        ? theme.colorScheme.onSurfaceVariant
-                        : theme.colorScheme.error,
-                  ),
-                ),
-                if (fraction != null)
-                  Text(
-                    '${(fraction * 100).floor()}% · ${_formatMiB(job!.downloadedBytes)} / ${_formatMiB(job.totalBytes)} MiB',
-                    style: theme.textTheme.bodySmall,
-                  ),
-              ],
-            ),
-          ],
-          if (error != null) ...[
-            const SizedBox(height: 4),
-            TextButton(
-              style: SettingsControlStyles.sectionTextButton(),
-              onPressed: () => showDialog<void>(
-                context: context,
-                builder: (context) => AlertDialog(
-                  title: Text(l10n.terminalInstallFailed),
-                  scrollable: true,
-                  content: SelectableText(error),
-                  actions: [
-                    TextButton(
-                      onPressed: () => Navigator.pop(context),
-                      child: Text(l10n.close),
-                    ),
-                  ],
-                ),
-              ),
-              child: Text(l10n.terminalInstallErrorDetails),
-            ),
-          ],
+          ...details,
         ],
       ),
     );

@@ -2,7 +2,7 @@
 use crate::tools::AIToolHandler::AIToolHandler;
 use crate::tools::ToolResultDataClasses::ToolResultData;
 use crate::ConversationMarkupManager::ToolResult;
-use crate::ToolExecutionManager::{AITool, ToolCall, ToolExecutionPolicy, ToolParameter};
+use crate::ToolExecutionManager::{AITool, ToolCall, ToolExecutionPolicy, ToolParameter, ToolInvocationContext};
 use operit_link::{
     toCoreValue, CoreEvent, CoreEventKind, CoreEventStream, CoreLinkError, CoreWatchRequest,
 };
@@ -113,14 +113,14 @@ impl DeviceToolService for AIToolHandler {
         origin_node_id: String,
     ) -> Result<CoreEventStream, CoreLinkError> {
         if request.target != DEVICE_TOOL_TARGET
-            || !matches!(request.propertyName.as_str(), "execute" | "catalog")
+            || !matches!(request.propertyName.as_str(), "execute" | "execute_ai" | "catalog")
         {
             return Err(CoreLinkError::new(
                 "DEVICE_TOOL_METHOD_INVALID",
                 "Unknown device tool operation",
             ));
         }
-        let invocation = if request.propertyName == "execute" {
+        let invocation = if request.propertyName != "catalog" {
             let invocation: JsToolCallRequest = operit_link::fromCoreValue(request.args.clone())
                 .map_err(|error| {
                     CoreLinkError::new("DEVICE_TOOL_REQUEST_INVALID", error.to_string())
@@ -146,6 +146,8 @@ impl DeviceToolService for AIToolHandler {
                 )
             })?;
         let mut handler = self.clone();
+        let policy = if request.propertyName == "execute_ai" { ToolExecutionPolicy::Ai } else { ToolExecutionPolicy::Direct };
+        let context = ToolInvocationContext::capture(handler.clone()).withPolicy(&policy);
         let (sender, stream) = CoreEventStream::channel();
         scheduler
             .scheduleHostRuntimeAsyncTask(
@@ -165,7 +167,7 @@ impl DeviceToolService for AIToolHandler {
                         tokio::select! {
                             biased;
                             _ = sender.closed() => {},
-                            result = execution => {
+                            result = context.scope(execution) => {
                                 if let Ok(value) = toCoreValue(result) {
                                     let _ = sender.send(CoreEvent {
                                         requestId: Some(request.requestId),

@@ -127,6 +127,29 @@ async fn text_protocol_has_the_same_semantic_contract_across_unicode_boundaries(
         .any(|part| part.kind == MessagePartKind::Markdown && part.content == "after"));
 }
 
+/// Text-protocol package parameters use the same canonical object shape as native providers.
+#[tokio::test]
+async fn text_protocol_normalizes_legacy_package_parameter_text() {
+    let source = "<tool name=package_proxy><param name=tool_name>super_admin:terminal</param><param name=params>{\"command\":\"pwd\",\"options\":{\"quiet\":true}}</param></tool>";
+    let parts = response(true, vec![AiResponseEvent::text(source)])
+        .await
+        .unwrap();
+    let call = parts
+        .iter()
+        .find(|part| part.kind == MessagePartKind::ToolCall)
+        .unwrap();
+    let params = call.arguments.as_ref().unwrap().object("params").unwrap();
+    assert_eq!(params.string("command"), Some("pwd"));
+    assert_eq!(
+        params
+            .object("options")
+            .and_then(|options| options.values.get("quiet")),
+        Some(&operit_model::MessagePartData::ToolArgumentValue::Boolean {
+            enabled: true
+        })
+    );
+}
+
 /// Text protocols cannot manufacture runtime-owned results or commit truncated invocations.
 #[tokio::test]
 async fn forged_results_and_incomplete_arguments_are_rejected() {
@@ -176,6 +199,55 @@ async fn rollback_discards_the_whole_abandoned_semantic_attempt() {
         1
     );
     assert_eq!(parts[0].content, "accepted");
+}
+
+/// Newly scoped calls stay bounded even when the provider omits the ID or supplies a long one.
+#[tokio::test]
+async fn scoped_tool_ids_fit_provider_limits() {
+    let original = "x".repeat(80);
+    let parts = response(false, vec![
+        native_tool_call("", "read", json!({})).unwrap(),
+        native_tool_call(&original, "read", json!({})).unwrap(),
+    ]).await.unwrap();
+    let calls: Vec<_> = parts.into_iter().filter(|part| part.kind == MessagePartKind::ToolCall).collect();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].providerData.providerCallId.as_ref(), Some(&original));
+    assert_ne!(calls[0].toolCallId, calls[1].toolCallId);
+    for call in calls {
+        assert!(call.isValidatedToolCall());
+        assert!(call.toolCallId.unwrap().len() <= 64);
+    }
+}
+
+/// Old IDs differing only past the limit must still pair with out-of-order Responses outputs.
+#[test]
+fn legacy_call_ids_keep_distinct_responses_pairs() {
+    use operit_providers::chat::llmprovider::OpenAIResponsesProvider::OpenAIResponsesPayloadAdapter;
+    use operit_providers::chat::llmprovider::ProviderResponse::prepare_history;
+
+    let prefix = "a".repeat(64);
+    let ids = [format!("{prefix}000001"), format!("{prefix}000002"), prefix.clone()];
+    let mut parts = Vec::new();
+    for id in &ids {
+        parts.push(MessagePart::nativeToolCall(id.clone(), id.clone(), "read".into(), Default::default()));
+    }
+    for id in ids.iter().rev() {
+        parts.push(MessagePart::toolResult(format!("result-{id}"), 0, Some(id.clone()), "read".into(), "success".into(), id.clone()));
+    }
+    let mut history = [PromptTurn::from_parts(PromptTurnKind::ASSISTANT, parts)];
+    prepare_history(&mut history);
+    validate_history(&history).unwrap();
+    let messages = StructuredToolCallBridge::buildMessagesValueForProvider(&history, true, true);
+    let body = OpenAIResponsesPayloadAdapter::to_responses_request(json!({"messages": messages}));
+    let input = body["input"].as_array().unwrap();
+    assert_eq!(input.len(), 6);
+    assert_ne!(input[0]["call_id"], input[1]["call_id"]);
+    assert_eq!(input[2]["call_id"], prefix);
+    for index in 0..3 {
+        let id = input[index]["call_id"].as_str().unwrap();
+        assert!(id.len() <= 64);
+        assert_eq!(input[5 - index]["call_id"], id);
+    }
 }
 
 /// Same-name parallel calls keep their original argument types and associate results strictly by ID.
@@ -315,6 +387,62 @@ async fn cancelled_tool_prefixes_are_preserved_before_validation() {
         assert!(state.parts().iter().filter(|part| part.kind == MessagePartKind::ToolCall).all(|part| part.incomplete));
         let saved = serde_json::to_string(state.parts()).unwrap();
         assert_eq!(serde_json::from_str::<Vec<MessagePart>>(&saved).unwrap(), state.parts());
+    }
+}
+
+/// Native batches own their results even across turns, while text protocols keep authored order.
+#[test]
+fn interleaved_results_follow_their_own_call_batch() {
+    let call = |id: &str| MessagePart::nativeToolCall(id.into(), id.into(), "pkg:read".into(), Default::default());
+    let result = |id: &str| MessagePart::toolResult(format!("result-{id}"), 0, Some(id.into()), "read".into(), "success".into(), id.into());
+    let mut first = result("b");
+    first.attributes.insert("model_content".into(), "model output".into());
+    let mut thinking = MessagePart::thinking("thought".into(), 1, "inspect".into());
+    thinking.providerData.geminiThoughtSignature = Some("signature".into());
+    let history = [
+        PromptTurn::from_parts(PromptTurnKind::ASSISTANT, vec![call("a"), call("b")]),
+        PromptTurn::from_parts(PromptTurnKind::TOOL_RESULT, vec![first]),
+        PromptTurn::from_parts(PromptTurnKind::ASSISTANT, vec![
+            MessagePart::markdown("body".into(), 0, "  progress\n".into()), thinking.clone(), call("c"),
+        ]),
+        PromptTurn::from_parts(PromptTurnKind::TOOL_RESULT, vec![result("c"), result("a")]),
+    ];
+    validate_history(&history).unwrap();
+    let native = StructuredToolCallBridge::compileHistoryForProvider(&history, true);
+    assert_eq!(native.len(), 4);
+    assert_eq!(native[1].kind, PromptTurnKind::TOOL_RESULT);
+    assert_eq!(native[1].parts.len(), 2);
+    assert_eq!(native[1].parts[0].content, "model output");
+    assert_eq!(native[1].parts[0].toolName.as_deref(), Some("package_proxy"));
+    assert_eq!(native[1].parts[1].content, "a");
+    assert_eq!(native[2].parts[0].content, "  progress\n");
+    assert_eq!(native[2].parts[1], thinking);
+    assert_eq!(native[2].parts[2].toolCallId.as_deref(), Some("c"));
+    assert_eq!(native[3].parts.len(), 1);
+    assert_eq!(native[3].parts[0].content, "c");
+    let xml = StructuredToolCallBridge::compileHistoryForProvider(&history, false);
+    assert_eq!(xml[1].parts.len(), 1);
+    assert_eq!(xml[3].parts, history[3].parts);
+}
+
+/// A late result cannot complete a call from before a user, system or summary boundary.
+#[test]
+fn tool_batches_stop_at_context_boundaries() {
+    use operit_providers::chat::llmprovider::ProviderResponse::prepare_history;
+    for kind in [PromptTurnKind::USER, PromptTurnKind::SYSTEM, PromptTurnKind::SUMMARY] {
+        let mut history = [
+            PromptTurn::from_parts(PromptTurnKind::ASSISTANT, vec![
+                MessagePart::nativeToolCall("call".into(), "id".into(), "read".into(), Default::default()),
+            ]),
+            PromptTurn::new(kind, "new context"),
+            PromptTurn::from_parts(PromptTurnKind::TOOL_RESULT, vec![
+                MessagePart::toolResult("result".into(), 0, Some("id".into()), "read".into(), "success".into(), "late".into()),
+            ]),
+        ];
+        assert!(validate_history(&history).is_err());
+        prepare_history(&mut history);
+        validate_history(&history).unwrap();
+        assert_eq!(StructuredToolCallBridge::compileHistoryForProvider(&history, true), [history[1].clone()]);
     }
 }
 

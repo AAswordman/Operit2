@@ -43,6 +43,28 @@ fn signed_function_call_response_round_trips_into_continuation() {
     }
 }
 
+/// Parallel responses stay together before signed thinking and prose from the next assistant turn.
+#[test]
+fn parallel_responses_precede_interleaved_assistant_parts() {
+    let mut thought = MessagePart::thinking("thought".into(), 3, "inspect".into());
+    thought.providerData.geminiThoughtSignature = Some("signature".into());
+    let history = [PromptTurn::from_parts(PromptTurnKind::ASSISTANT, vec![
+        MessagePart::toolCall("first".into(), 0, "a".into(), "read".into(), Default::default()),
+        MessagePart::toolCall("second".into(), 1, "b".into(), "read".into(), Default::default()),
+        MessagePart::toolResult("rb".into(), 2, Some("b".into()), "read".into(), "success".into(), "two".into()),
+        thought,
+        MessagePart::markdown("body".into(), 4, "  progress\n".into()),
+        MessagePart::toolResult("ra".into(), 5, Some("a".into()), "read".into(), "success".into(), "one".into()),
+    ])];
+    let (contents, _, _) = test_provider().build_contents_and_count_tokens(&history, None, true).unwrap();
+    assert_eq!(contents.len(), 3);
+    assert_eq!(contents[1]["parts"][0]["functionResponse"]["id"], "b");
+    assert_eq!(contents[1]["parts"][1]["functionResponse"]["id"], "a");
+    assert_eq!(contents[2]["parts"][0]["thoughtSignature"], "signature");
+    assert_eq!(contents[2]["parts"][0]["text"], "inspect");
+    assert_eq!(contents[2]["parts"][1]["text"], "  progress\n");
+}
+
 /// Negotiates SSE while deferring credential encoding to the shared HTTP transport.
 #[test]
 fn streaming_request_negotiates_sse_and_encodes_query_authentication() {

@@ -494,7 +494,7 @@ class _MessageVoiceBridge extends OperitRuntimeBridge {
       case 'getTtsConfig':
         value = _config(args['id'] as String, providerType).toJson();
       case 'runtimeHostDescriptor':
-        value = _hostDescriptor().toJson();
+        value = testSpeechHost().toJson();
       case 'speakWithConfig':
         await speechGate;
         value = _speechStatus().toJson();
@@ -572,8 +572,8 @@ core.TtsHostPlaybackResult _speechStatus() => const core.TtsHostPlaybackResult(
 );
 
 /// Supplies the real capability model without introducing a platform-specific production branch.
-core.RuntimeHostDescriptor _hostDescriptor() =>
-    const core.RuntimeHostDescriptor(
+core.RuntimeHostDescriptor testSpeechHost({bool systemSpeech = true}) =>
+    core.RuntimeHostDescriptor(
       id: 'test-host',
       displayName: 'Test host',
       platform: core.HostPlatform.other,
@@ -595,7 +595,7 @@ core.RuntimeHostDescriptor _hostDescriptor() =>
       audioPlaybackHost: true,
       ttsSynthesisHost: true,
       ttsPlaybackHost: true,
-      systemTtsPlaybackHost: true,
+      systemTtsPlaybackHost: systemSpeech,
       managedRuntimeHost: false,
       runtimeStorageHost: true,
       runtimeSqliteHost: false,

@@ -92,16 +92,19 @@ binding is `0.0.0.0:37197`. The executable also accepts `OPERIT_RELAY_STUN_BIND`
 devices use the entered rendezvous hostname and port for UDP STUN. The executable consumes these environment
 variables; the Windows launcher and systemd service load their environment files.
 
-`GET /healthz` returns `ok`. The versioned WebSocket endpoint is
-`/operit/relay/v3`.
+`GET /healthz` returns `ok`. The versioned WebSocket endpoint is `/operit/relay/v3`.
+
+### Standalone web console
+
+1. Generate an independent 32-byte random key as 64 lowercase hex digits (`openssl rand -hex 32`). Do **not** reuse or distribute the device token.
+2. Set `OPERIT_RELAY_ADMIN_TOKEN` in `/etc/operit-relay.env`, Windows `relay.env`, or the foreground process environment. Restart the relay. Without this setting the console is disabled. Do not combine it with enterprise `OPERIT_RELAY_GRANTS`.
+3. Open `http://127.0.0.1:37197/admin` locally or `https://relay.example.com/admin` through a trusted proxy. Restrict `/admin` and `/admin/*` to operators, forward the Authorization header, and keep it out of logs. Never expose the plaintext upstream to the Internet.
+
+The binary embeds the console; no Node.js, external assets, or enterprise panel are needed. It displays aggregate counts only. Pause rejects new registrations and dials, not discovery, outstanding tickets or established pipes. Resume manually or restart to reopen admission. The key stays in page memory until logout or reload.
 
 ### Server access and user-selected discovery groups
 
-The deployment has **one server access token**, configured with
-`OPERIT_RELAY_TOKEN`. Give this credential to users permitted to use the service.
-It authorizes registration, discovery, dialing and accepting connection tickets.
-The service does not preconfigure user groups. `OPERIT_RELAY_TOKENS` is retired;
-remove that setting when updating an older multi-token deployment.
+Give authorized users **one server access token**, `OPERIT_RELAY_TOKEN`, for registration, discovery, dialing and accepting tickets. It does not grant administration. Remove the retired `OPERIT_RELAY_TOKENS` setting when upgrading.
 
 Each device has three fields in **Connection settings → Relay**:
 
@@ -110,26 +113,11 @@ Each device has three fields in **Connection settings → Relay**:
 - Discovery group token: any user-chosen nonempty value, up to 256 UTF-8 bytes.
   Enter exactly the same value on devices that should discover each other.
 
-For example, two devices can use `home` or `家里` as their discovery group without
-asking the operator to register it or restart the service. A different value is
-an independent device and ticket namespace. Short values are allowed; anyone
-with server access who chooses the same value joins the same discovery group.
-This is discovery isolation, while device pairing and Space permissions provide
-access to business operations.
+Anyone with server access who chooses the same discovery value (even `home` or `家里`) joins that group without operator configuration or a restart. This grants neither device pairing nor Space permissions.
 
-The client sends a domain-separated SHA-256 group identifier instead of the
-original discovery text. An address or QR contains neither token. Both devices
-must already have the same server access and discovery group settings before
-pairing through this relay. The saved access credential is not returned by the
-settings API; leaving its field blank preserves it for the same server. The
-editable discovery token is restored when reopening settings.
+Clients send a domain-separated SHA-256 group ID. Addresses and QRs contain neither token. The settings API restores the editable group value but never returns the server credential; a blank access field preserves it for the same server.
 
-Groups are created by live receiver registration and removed after their last
-receiver leaves. Queries do not allocate groups. At most 256 groups can be live
-at once; there is no server-maintained token list. Device IDs, receiver ownership
-and one-use tickets are independent across groups. Knowing a foreign receiver
-address or ticket does not allow access from a different group. Group namespaces
-share process socket and bandwidth budgets.
+Registration creates a group until its last receiver leaves; queries allocate none. Up to 256 live groups share process socket and bandwidth budgets. Device IDs, receiver ownership, addresses and one-use tickets are isolated per group.
 
 ### WSS with a domain
 
@@ -163,76 +151,23 @@ IPv6-capable hostname; firewall and operating-system dual-stack rules still appl
 
 ## Pair devices
 
-1. On each device, open **Connection settings → Relay** and save the same relay
-   address, server access token and a user-chosen discovery group token once. This setting is shared by discovery and transport;
-   pairing and QR screens never ask for it again.
-2. Open **Add device**. Online devices using that relay and the same discovery group token appear alongside
-   LAN devices. Select the target device; its normal pairing-code prompt opens.
-3. Enter the code displayed on that device and connect. The existing Space join
-   approval applies after ordinary code pairing.
+Save the same three settings on both devices, then choose either method:
 
-Alternatively, select **Show connection QR** on the receiving device and scan it
-on the other device. Confirm the target Space to pair and submit the existing
-QR-authorized join request without typing a pairing code. QR simplifies pairing
-and Space approval; it adds no relay settings form. Administrator permissions
-still determine whether the join can be approved automatically.
+- **Add device** lists online group members alongside LAN devices. Select the target, enter its displayed code and request Space approval.
+- **Show connection QR** on the receiver, scan on the other device and confirm the target Space without a code. Administrator permissions determine automatic approval. Invitations expire in five minutes, are consumed on success and are replaced on refresh.
 
-QR invitations expire after five minutes and are consumed after successful
-pairing. Refreshing the QR replaces the previous invitation. Once paired,
-devices use saved device credentials and their relay coordinate; another scan or
-code is unnecessary. Clearing the saved relay address disables discovery and
-reception through that relay. If both devices move to the same new server, server access token and
-discovery group token, background discovery can repair the saved peer coordinate after verifying
-the existing device credentials; another pairing is unnecessary.
-
-The server access token permits using the service. The discovery group token
-selects which devices can discover and connect to one another. Neither token
-creates a device pairing or grants Space membership.
+Clearing the saved relay address disables discovery and reception. Switching both devices to the same new relay and group does not require pairing again: discovery can repair the route after verifying saved credentials.
 
 ## Automatic connection selection
 
-QR and ordinary device-list pairing use the same connection path. On native desktop,
-Android, iOS, OpenHarmony and browser Hosts, both endpoints advertise ICE support
-when installed. The service then forwards a bounded offer/answer exchange.
-ICE tests local IPv4/IPv6 candidates and STUN-reflexive candidates with simultaneous
-connectivity checks. A successful reliable, ordered SCTP/DTLS DataChannel carries
-the existing encrypted Link directly between devices. The service remains the
-rendezvous point but does not carry that connection's business data.
+Upgrade service and clients together to v3 and configure a discovery group. Every control request requires both server authorization and an explicit group. Direct v2 QR behavior is unchanged.
 
-When gathering or direct connectivity cannot succeed within the bounded setup
-window, both devices acknowledge use of the existing WebSocket relay. A device
-without an ICE Host also uses this path. This includes networks that block UDP
-or NAT/firewall combinations that prevent direct reachability. No extra scan,
-code entry, registration key or user choice is required. The relay must remain
-reachable over TCP for this guarantee to be useful.
+Both pairing methods negotiate the same paths on desktop, Android, iOS, OpenHarmony and browser Hosts:
 
-The selected path stays fixed for that authenticated connection. If it fails,
-the existing Core connection lifecycle establishes a new authenticated connection
-using the paired node ID and current discovered or saved coordinates, and performs
-path selection again for relay coordinates. In-flight
-calls are not replayed and active streams are not migrated between carriers.
-The rendezvous transport name remains `relay` in saved credentials even when its
-active data path is direct; `PeerConnection::usesRelay()` and `PeerPath` logs
-report the actual carrier. An existing direct v2 QR retains its original behavior.
+- With ICE on both ends, the service forwards bounded offers and answers. Devices test local IPv4/IPv6 and STUN candidates concurrently. A reliable ordered SCTP/DTLS DataChannel carries the encrypted Link directly; the relay only handles rendezvous.
+- Without ICE or when direct setup fails (including blocked UDP or restrictive NAT), v3 peers use the WebSocket relay without extra pairing steps. Keep TCP reachable. The service does not install router mappings or predict symmetric NAT ports. Actual direct connection rates depend on the network.
 
-LAN and relay discovery identify the same device by its node ID. A healthy local
-connection remains in use when that device also appears through the relay. When
-the connection breaks after leaving the LAN, background discovery and the existing
-saved-credential handshake can reconnect through the relay without opening Add
-device or entering another code. A newly discovered local address can repair a
-saved relay route in the same way. Core saves the new address and transport only
-after authentication; the device pairing and Space membership remain unchanged.
-The worker queries configured remote discovery every 15 seconds, checks disconnected
-peers on its 3-second tick, and uses bounded connection attempts. Network failure
-detection and connection setup add latency; this is reconnection, not uninterrupted
-stream migration.
-
-Update the service and devices together for protocol v3. Every control request
-requires server authorization and an explicit discovery group. Clients from v1/v2
-must be upgraded and their user-selected discovery token configured. Relay-only
-and ICE-capable v3 clients interoperate. This implementation
-does not predict symmetric NAT port allocations, install router mappings, or
-claim a measured direct connection rate across Internet providers.
+`PeerConnection::usesRelay()` and `PeerPath` logs identify the active carrier; the saved rendezvous transport stays `relay`. Healthy connections keep their path. After a failure, LAN and relay discovery match the paired node ID and Core renegotiates the connection, saving new coordinates only after authentication. Space membership stays unchanged. Remote discovery runs every 15 seconds and disconnected peers are checked every 3 seconds. Detection and setup take time; active streams are not migrated or calls replayed.
 
 ## Operational boundaries
 

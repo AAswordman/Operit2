@@ -771,20 +771,17 @@ class _UsageStatisticsDetailScreenState
         _UsageStatisticsEmptyState(
           icon: Icons.filter_alt_off_outlined,
           title: l10n.settingsDataDetailedStatsNoDataInRange,
-        )
-      else ...<Widget>[
-        BentoStaggeredEntrance(
-          delay: const Duration(milliseconds: 165),
-          child: _UsageHeatmapCard(
-            title: l10n.settingsDataDetailedStatsHeatmapTitle,
-            subtitle: l10n.settingsDataDetailedStatsHeatmapTapHint,
-            emptyLabel: l10n.settingsDataDetailedStatsNoDataInRange,
-            dayPoints: viewData.dayPoints,
-            primaryCurrency: viewData.primaryCurrency,
-            now: viewData.computedAt,
-            availableWidth: availableWidth,
-          ),
         ),
+      BentoStaggeredEntrance(
+        key: const ValueKey('usage-heatmap-section'),
+        delay: const Duration(milliseconds: 165),
+        child: _UsageHeatmapCard(
+          years: viewData.heatmapYears,
+          today: viewData.today,
+          availableWidth: availableWidth,
+        ),
+      ),
+      if (viewData.filteredRecords.isNotEmpty) ...<Widget>[
         const SizedBox(height: _dashboardSectionSpacing),
         BentoStaggeredEntrance(
           delay: const Duration(milliseconds: 200),
@@ -875,9 +872,9 @@ class _UsageStatisticsViewData {
   const _UsageStatisticsViewData({
     required this.filteredRecords,
     required this.timelineRecords,
-    required this.dayPoints,
+    required this.heatmapYears,
     required this.topModels,
-    required this.computedAt,
+    required this.today,
     required this.requestCount,
     required this.completedCount,
     required this.issueCount,
@@ -899,9 +896,9 @@ class _UsageStatisticsViewData {
 
   final List<core_proxy.UsageRequestRecord> filteredRecords;
   final List<UsageTimelineRecord> timelineRecords;
-  final List<_DayUsagePoint> dayPoints;
+  final Map<int, Map<DateTime, _DayUsageAccumulator>> heatmapYears;
   final List<_ModelUsageSummary> topModels;
-  final DateTime computedAt;
+  final DateTime today;
   final int requestCount;
   final int completedCount;
   final int issueCount;
@@ -940,6 +937,7 @@ class _UsageStatisticsViewData {
         .join(' · ');
   }
 
+  /// Aggregates calendar days and applies the report date range to its KPIs.
   factory _UsageStatisticsViewData.compute({
     required List<core_proxy.UsageRequestRecord> records,
     required UsagePricingIndex pricing,
@@ -950,10 +948,14 @@ class _UsageStatisticsViewData {
   }) {
     final startMs = dateRange?.start.millisecondsSinceEpoch;
     final endMs = dateRange?.end.millisecondsSinceEpoch;
+    final today = DateTime.utc(now.year, now.month, now.day);
 
     final filtered = <core_proxy.UsageRequestRecord>[];
     final timelineRecords = <UsageTimelineRecord>[];
-    final days = <DateTime, _DayUsageAccumulator>{};
+    final activeDays = <DateTime>{};
+    final heatmapYears = <int, Map<DateTime, _DayUsageAccumulator>>{
+      today.year: {},
+    };
     final chats = <String>{};
     final costByCurrency = <String, double>{};
     final waitSamples = <int>[];
@@ -977,21 +979,29 @@ class _UsageStatisticsViewData {
             (selectedNodeId == localDeviceId && nodeId.isEmpty);
         if (!matchesSelected) continue;
       }
-      if (startMs != null && record.createdAtMs < startMs) continue;
-      if (endMs != null && record.createdAtMs > endMs) continue;
-
-      filtered.add(record);
-      final modelBucketKey = '${record.provider}::${record.modelName}';
-      modelBuckets.putIfAbsent(modelBucketKey, () => []).add(record);
-
       final occurredAt = DateTime.fromMillisecondsSinceEpoch(
         record.createdAtMs,
       );
-      final dayKey = DateTime(
+      final dayKey = DateTime.utc(
         occurredAt.year,
         occurredAt.month,
         occurredAt.day,
       );
+      final resolvedCost = pricing.costForRecord(record);
+      if (!dayKey.isAfter(today)) {
+        heatmapYears
+            .putIfAbsent(dayKey.year, () => {})
+            .putIfAbsent(dayKey, _DayUsageAccumulator.new)
+            .add(record, resolvedCost);
+      }
+      if (startMs != null && record.createdAtMs < startMs) continue;
+      if (endMs != null && record.createdAtMs > endMs) continue;
+
+      filtered.add(record);
+      activeDays.add(dayKey);
+      final modelBucketKey = '${record.provider}::${record.modelName}';
+      modelBuckets.putIfAbsent(modelBucketKey, () => []).add(record);
+
       if (record.chatId != null && record.chatId!.trim().isNotEmpty) {
         chats.add(record.chatId!.trim());
       }
@@ -1013,7 +1023,6 @@ class _UsageStatisticsViewData {
       }
 
       final snapCurrency = record.currency.trim().toUpperCase();
-      final resolvedCost = pricing.costForRecord(record);
       if (resolvedCost != null) {
         pricedRequestCount++;
         costByCurrency.update(
@@ -1022,15 +1031,6 @@ class _UsageStatisticsViewData {
           ifAbsent: () => resolvedCost.cost,
         );
       }
-      days
-          .putIfAbsent(dayKey, _DayUsageAccumulator.new)
-          .add(
-            input: record.inputTokens,
-            output: record.outputTokens,
-            currency: resolvedCost?.currency,
-            cost: resolvedCost?.cost,
-          );
-
       timelineRecords.add(
         UsageTimelineRecord(
           occurredAt: occurredAt,
@@ -1052,22 +1052,6 @@ class _UsageStatisticsViewData {
         ),
       );
     }
-
-    final dayPoints =
-        days.entries
-            .map(
-              (entry) => _DayUsagePoint(
-                date: entry.key,
-                inputTokens: entry.value.inputTokens,
-                outputTokens: entry.value.outputTokens,
-                requestCount: entry.value.requestCount,
-                costByCurrency: Map<String, double>.unmodifiable(
-                  entry.value.costByCurrency,
-                ),
-              ),
-            )
-            .toList()
-          ..sort((a, b) => a.date.compareTo(b.date));
 
     final topModels = <_ModelUsageSummary>[];
     for (final bucket in modelBuckets.values) {
@@ -1093,9 +1077,9 @@ class _UsageStatisticsViewData {
     return _UsageStatisticsViewData(
       filteredRecords: filtered,
       timelineRecords: timelineRecords,
-      dayPoints: dayPoints,
+      heatmapYears: heatmapYears,
       topModels: topModels.take(4).toList(),
-      computedAt: now,
+      today: today,
       requestCount: filtered.length,
       completedCount: completedCount,
       issueCount: issueCount,
@@ -1110,7 +1094,7 @@ class _UsageStatisticsViewData {
       medianTtftMs: medianLatencyMs(waitSamples),
       costByCurrency: costByCurrency,
       primaryCurrency: sortedCurrencies.firstOrNull,
-      activeDays: days.length,
+      activeDays: activeDays.length,
       uniqueChats: chats.length,
       allRecordCount: records.length,
     );
@@ -1118,47 +1102,24 @@ class _UsageStatisticsViewData {
 }
 
 class _DayUsageAccumulator {
-  int inputTokens = 0;
-  int outputTokens = 0;
+  int totalTokens = 0;
   int requestCount = 0;
   final Map<String, double> costByCurrency = <String, double>{};
 
-  void add({
-    required int input,
-    required int output,
-    String? currency,
-    double? cost,
-  }) {
-    inputTokens += input;
-    outputTokens += output;
+  /// Accumulates one request and its resolved cost for the calendar day.
+  void add(core_proxy.UsageRequestRecord record, UsageRecordCost? cost) {
+    totalTokens += record.inputTokens + record.outputTokens;
     requestCount++;
-    if (currency != null && cost != null && cost > 0) {
+    if (cost != null && cost.cost > 0) {
       costByCurrency.update(
-        currency,
-        (prev) => prev + cost,
-        ifAbsent: () => cost,
+        cost.currency,
+        (prev) => prev + cost.cost,
+        ifAbsent: () => cost.cost,
       );
     }
   }
-}
 
-class _DayUsagePoint {
-  const _DayUsagePoint({
-    required this.date,
-    required this.inputTokens,
-    required this.outputTokens,
-    required this.requestCount,
-    required this.costByCurrency,
-  });
-
-  final DateTime date;
-  final int inputTokens;
-  final int outputTokens;
-  final int requestCount;
-  final Map<String, double> costByCurrency;
-
-  int get totalTokens => inputTokens + outputTokens;
-
+  /// Resolves the day's cost using the chart's currency preference.
   ({double cost, String? currency}) resolveCost(String? preferredCurrency) {
     if (costByCurrency.isEmpty) return (cost: 0.0, currency: preferredCurrency);
     if (preferredCurrency != null &&
@@ -1943,52 +1904,32 @@ class _ModelCompositionBentoCard extends StatelessWidget {
 }
 
 class _UsageHeatmapCard extends StatefulWidget {
+  /// Displays one calendar year of daily usage at a time.
   const _UsageHeatmapCard({
-    required this.title,
-    required this.subtitle,
-    required this.emptyLabel,
-    required this.dayPoints,
-    required this.primaryCurrency,
-    required this.now,
+    required this.years,
+    required this.today,
     required this.availableWidth,
   });
 
-  final String title;
-  final String subtitle;
-  final String emptyLabel;
-  final List<_DayUsagePoint> dayPoints;
-  final String? primaryCurrency;
-  final DateTime now;
+  final Map<int, Map<DateTime, _DayUsageAccumulator>> years;
+  final DateTime today;
   final double availableWidth;
 
+  /// Creates the state for the chart's year, metric and focused day.
   @override
   State<_UsageHeatmapCard> createState() => _UsageHeatmapCardState();
 }
 
 class _UsageHeatmapCardState extends State<_UsageHeatmapCard> {
-  static const int _weeksCount = 53;
   static const double _weekdayAxisWidth = 30.0;
   static const double _monthHeaderHeight = 18.0;
+  static const double _gapRatio = 0.23;
   static const List<double> _levelAlphas = <double>[0.28, 0.48, 0.72, 0.96];
 
   _HeatmapMetric _metric = _HeatmapMetric.tokens;
-  _HeatmapDay? _selectedDay;
-  _HeatmapDay? _hoveredDay;
-
-  @override
-  void didUpdateWidget(covariant _UsageHeatmapCard oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    final selected = _selectedDay;
-    if (selected != null) {
-      final hasMatch = widget.dayPoints.any((p) => p.date == selected.date);
-      if (!hasMatch) _selectedDay = null;
-    }
-    final hovered = _hoveredDay;
-    if (hovered != null) {
-      final hasMatch = widget.dayPoints.any((p) => p.date == hovered.date);
-      if (!hasMatch) _hoveredDay = null;
-    }
-  }
+  int? _year;
+  DateTime? _selectedDate;
+  DateTime? _hoveredDate;
 
   Color _accentFor(ColorScheme colors) => switch (_metric) {
     _HeatmapMetric.tokens => colors.primary,
@@ -1996,9 +1937,9 @@ class _UsageHeatmapCardState extends State<_UsageHeatmapCard> {
     _HeatmapMetric.cost => const Color(0xFFF59E0B),
   };
 
-  String _detailLabel(AppLocalizations l10n) {
-    final day = _hoveredDay ?? _selectedDay;
-    if (day == null) return widget.subtitle;
+  /// Formats the daily totals for the focused cell.
+  String _detailLabel(AppLocalizations l10n, _HeatmapDay? day) {
+    if (day == null) return l10n.settingsDataDetailedStatsHeatmapTapHint;
     final parts = <String>[
       _shortDate(day.date),
       '${_formatCompactInt(day.totalTokens)} tok',
@@ -2010,6 +1951,7 @@ class _UsageHeatmapCardState extends State<_UsageHeatmapCard> {
     return parts.join(' · ');
   }
 
+  /// Builds the year picker, metric switcher and calendar grid.
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
@@ -2017,22 +1959,26 @@ class _UsageHeatmapCardState extends State<_UsageHeatmapCard> {
     final l10n = context.l10n;
     final accent = _accentFor(colorScheme);
 
-    final days = _buildHeatmapDays(
-      widget.dayPoints,
-      primaryCurrency: widget.primaryCurrency,
-      now: widget.now,
-      targetWeeks: _weeksCount,
-    );
-    final weeks = math.max(1, (days.length / 7).ceil());
+    final year = _year ?? widget.today.year;
+    final years = {...widget.years.keys, year}.toList()..sort((a, b) => b - a);
+    final start = DateTime.utc(year);
+    final end = year == widget.today.year
+        ? widget.today
+        : DateTime.utc(year, 12, 31);
+    final days = _buildHeatmapDays(widget.years[year], start: start, end: end);
+    final weeks = (days.length / 7).ceil();
+    final detailDay = days
+        .where((day) => day.date == (_hoveredDate ?? _selectedDate))
+        .firstOrNull;
 
     final gridAvailableWidth = math.max(
       120.0,
       widget.availableWidth - 34 - _weekdayAxisWidth - 6,
     );
-    final rawPitch = gridAvailableWidth / weeks;
-    final fitsContainer = rawPitch >= 14.5;
-    final cellSize = fitsContainer ? (rawPitch * 0.77).clamp(11.5, 16.0) : 12.0;
-    final cellGap = fitsContainer ? (rawPitch - cellSize).clamp(3.0, 4.4) : 3.5;
+    final pitch = math.min(28.0, gridAvailableWidth / (weeks - _gapRatio));
+    final fitsContainer = pitch >= 15.5;
+    final cellSize = fitsContainer ? pitch * (1 - _gapRatio) : 12.0;
+    final cellGap = fitsContainer ? pitch * _gapRatio : 3.5;
 
     final gridWidth = weeks * (cellSize + cellGap) - cellGap;
     final gridHeight = 7 * (cellSize + cellGap) - cellGap;
@@ -2075,6 +2021,30 @@ class _UsageHeatmapCardState extends State<_UsageHeatmapCard> {
         ),
       ],
     );
+    final formatYear = MaterialLocalizations.of(context).formatYear;
+    final yearPicker = PopupMenuButton<int>(
+      key: const ValueKey('usage-heatmap-year'),
+      initialValue: year,
+      position: PopupMenuPosition.under,
+      tooltip: l10n.settingsDataDetailedStatsHeatmapSubtitle,
+      onSelected: (year) => setState(() {
+        _year = year;
+        _selectedDate = null;
+        _hoveredDate = null;
+      }),
+      itemBuilder: (context) => [
+        for (final option in years)
+          PopupMenuItem(
+            value: option,
+            child: Text(formatYear(DateTime(option))),
+          ),
+      ],
+      child: BentoInteractivePill(
+        icon: Icons.calendar_today_outlined,
+        trailingIcon: Icons.expand_more,
+        label: formatYear(start),
+      ),
+    );
 
     final gridInteractive = MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -2086,13 +2056,13 @@ class _UsageHeatmapCardState extends State<_UsageHeatmapCard> {
           cellGap: cellGap,
           topOffset: _monthHeaderHeight,
         );
-        if (hovered?.date != _hoveredDay?.date) {
-          setState(() => _hoveredDay = hovered);
+        if (hovered?.date != _hoveredDate) {
+          setState(() => _hoveredDate = hovered?.date);
         }
       },
       onExit: (_) {
-        if (_hoveredDay != null) {
-          setState(() => _hoveredDay = null);
+        if (_hoveredDate != null) {
+          setState(() => _hoveredDate = null);
         }
       },
       child: GestureDetector(
@@ -2104,19 +2074,15 @@ class _UsageHeatmapCardState extends State<_UsageHeatmapCard> {
             cellGap: cellGap,
             topOffset: _monthHeaderHeight,
           );
-          setState(() {
-            if (tapped != null && _selectedDay?.date == tapped.date) {
-              _selectedDay = null;
-            } else {
-              _selectedDay = tapped;
-            }
-          });
+          final date = tapped?.date;
+          setState(() => _selectedDate = _selectedDate == date ? null : date);
         },
         child: SizedBox(
           width: gridWidth,
           height: canvasHeight,
           child: RepaintBoundary(
             child: CustomPaint(
+              key: const ValueKey('usage-heatmap-calendar'),
               painter: _UsageHeatmapPainter(
                 days: days,
                 weeks: weeks,
@@ -2128,8 +2094,8 @@ class _UsageHeatmapCardState extends State<_UsageHeatmapCard> {
                 metric: _metric,
                 maxValue: maxValue,
                 levelAlphas: _levelAlphas,
-                selectedDay: _selectedDay,
-                hoveredDay: _hoveredDay,
+                selectedDate: _selectedDate,
+                hoveredDate: _hoveredDate,
                 axisStyle: axisStyle,
                 textDirection: Directionality.of(context),
                 l10n: l10n,
@@ -2140,74 +2106,75 @@ class _UsageHeatmapCardState extends State<_UsageHeatmapCard> {
       ),
     );
 
-    final compactHeader = widget.availableWidth < 540;
+    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    final compactHeader =
+        widget.availableWidth < 540 * math.max(1.0, textScale);
 
     return _UsageStatisticsSectionCard(
-      title: widget.title,
-      subtitle: widget.dayPoints.isEmpty
-          ? widget.emptyLabel
-          : l10n.settingsUsageHeatmapSubtitle(weeks),
-      trailing: compactHeader ? null : metricSwitcher,
-      accent: accent,
-      child: widget.dayPoints.isEmpty
-          ? Padding(
-              padding: const EdgeInsets.all(16),
-              child: Center(child: Text(widget.emptyLabel)),
-            )
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                if (compactHeader) ...[
-                  Align(alignment: Alignment.centerLeft, child: metricSwitcher),
-                  const SizedBox(height: 12),
-                ],
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    SizedBox(
-                      width: _weekdayAxisWidth,
-                      height: canvasHeight,
-                      child: CustomPaint(
-                        painter: _WeekdayAxisPainter(
-                          cellSize: cellSize,
-                          cellGap: cellGap,
-                          topOffset: _monthHeaderHeight,
-                          style: axisStyle,
-                          textDirection: Directionality.of(context),
-                          labels: <int, String>{
-                            0: l10n.settingsUsageWeekdayMon,
-                            2: l10n.settingsUsageWeekdayWed,
-                            4: l10n.settingsUsageWeekdayFri,
-                            6: l10n.settingsUsageWeekdaySun,
-                          },
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: fitsContainer
-                          ? Align(
-                              alignment: Alignment.centerLeft,
-                              child: gridInteractive,
-                            )
-                          : SingleChildScrollView(
-                              scrollDirection: Axis.horizontal,
-                              reverse: true,
-                              child: gridInteractive,
-                            ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                _UsageHeatmapLegend(
-                  detailLabel: _detailLabel(l10n),
-                  lowLabel: l10n.settingsDataDetailedStatsHeatmapLow,
-                  highLabel: l10n.settingsDataDetailedStatsHeatmapHigh,
-                  accentColor: accent,
-                  levelAlphas: _levelAlphas,
-                ),
-              ],
+      title: l10n.settingsDataDetailedStatsHeatmapTitle,
+      subtitle: l10n.settingsDataDetailedStatsHeatmapSubtitle,
+      trailing: compactHeader
+          ? yearPicker
+          : Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [metricSwitcher, const SizedBox(width: 8), yearPicker],
             ),
+      accent: accent,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          if (compactHeader) ...[
+            Align(alignment: Alignment.centerLeft, child: metricSwitcher),
+            const SizedBox(height: 12),
+          ],
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(
+                width: _weekdayAxisWidth,
+                height: canvasHeight,
+                child: CustomPaint(
+                  painter: _WeekdayAxisPainter(
+                    cellSize: cellSize,
+                    cellGap: cellGap,
+                    topOffset: _monthHeaderHeight,
+                    style: axisStyle,
+                    textDirection: Directionality.of(context),
+                    labels: <int, String>{
+                      0: l10n.settingsUsageWeekdayMon,
+                      2: l10n.settingsUsageWeekdayWed,
+                      4: l10n.settingsUsageWeekdayFri,
+                      6: l10n.settingsUsageWeekdaySun,
+                    },
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: fitsContainer
+                    ? Align(
+                        alignment: Alignment.centerLeft,
+                        child: gridInteractive,
+                      )
+                    : SingleChildScrollView(
+                        key: ValueKey(year),
+                        scrollDirection: Axis.horizontal,
+                        reverse: true,
+                        child: gridInteractive,
+                      ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          _UsageHeatmapLegend(
+            detailLabel: _detailLabel(l10n, detailDay),
+            lowLabel: l10n.settingsDataDetailedStatsHeatmapLow,
+            highLabel: l10n.settingsDataDetailedStatsHeatmapHigh,
+            accentColor: accent,
+            levelAlphas: _levelAlphas,
+          ),
+        ],
+      ),
     );
   }
 }
@@ -2329,8 +2296,8 @@ class _UsageHeatmapPainter extends CustomPainter {
     required this.metric,
     required this.maxValue,
     required this.levelAlphas,
-    required this.selectedDay,
-    required this.hoveredDay,
+    required this.selectedDate,
+    required this.hoveredDate,
     required this.axisStyle,
     required this.textDirection,
     required this.l10n,
@@ -2346,8 +2313,8 @@ class _UsageHeatmapPainter extends CustomPainter {
   final _HeatmapMetric metric;
   final double maxValue;
   final List<double> levelAlphas;
-  final _HeatmapDay? selectedDay;
-  final _HeatmapDay? hoveredDay;
+  final DateTime? selectedDate;
+  final DateTime? hoveredDate;
   final TextStyle axisStyle;
   final TextDirection textDirection;
   final AppLocalizations l10n;
@@ -2367,14 +2334,10 @@ class _UsageHeatmapPainter extends CustomPainter {
       if (startIdx >= days.length) break;
       final endIdx = math.min(days.length - 1, startIdx + 6);
       DateTime? labelDate;
-      if (col == 0 && days[startIdx].date.day <= 10) {
-        labelDate = days[startIdx].date;
-      } else {
-        for (var idx = startIdx; idx <= endIdx; idx++) {
-          if (days[idx].date.day == 1) {
-            labelDate = days[idx].date;
-            break;
-          }
+      for (var idx = startIdx; idx <= endIdx; idx++) {
+        if (days[idx].isActive && days[idx].date.day == 1) {
+          labelDate = days[idx].date;
+          break;
         }
       }
       if (labelDate == null) continue;
@@ -2428,9 +2391,9 @@ class _UsageHeatmapPainter extends CustomPainter {
       }
       final rrect = RRect.fromRectAndRadius(rect, const Radius.circular(3));
       canvas.drawRRect(rrect, fill);
-      if (selectedDay != null && selectedDay!.date == day.date) {
+      if (selectedDate == day.date) {
         canvas.drawRRect(rrect, selectedBorder);
-      } else if (hoveredDay != null && hoveredDay!.date == day.date) {
+      } else if (hoveredDate == day.date) {
         canvas.drawRRect(rrect, hoverBorder);
       }
     }
@@ -2444,46 +2407,38 @@ class _UsageHeatmapPainter extends CustomPainter {
         oldDelegate.accentColor != accentColor ||
         oldDelegate.metric != metric ||
         oldDelegate.maxValue != maxValue ||
-        oldDelegate.selectedDay != selectedDay ||
-        oldDelegate.hoveredDay != hoveredDay ||
+        oldDelegate.selectedDate != selectedDate ||
+        oldDelegate.hoveredDate != hoveredDate ||
         oldDelegate.l10n.localeName != l10n.localeName;
   }
 }
 
+/// Aligns local calendar dates to a Monday-first grid using UTC date arithmetic.
 List<_HeatmapDay> _buildHeatmapDays(
-  List<_DayUsagePoint> points, {
-  required String? primaryCurrency,
-  required DateTime now,
-  int targetWeeks = 53,
+  Map<DateTime, _DayUsageAccumulator>? points, {
+  required DateTime start,
+  required DateTime end,
 }) {
-  if (points.isEmpty) return const <_HeatmapDay>[];
-  final pointsByDay = <DateTime, _DayUsagePoint>{
-    for (final p in points) p.date: p,
-  };
-  final today = DateTime(now.year, now.month, now.day);
-  final latest = points.last.date;
-  final endDay = latest.isAfter(today) ? latest : today;
-  final weeksCount = math.max(12, targetWeeks);
-  final currentWeekMonday = endDay.subtract(
-    Duration(days: endDay.weekday - DateTime.monday),
+  final currencies = <String>{
+    if (points != null)
+      for (final point in points.values) ...point.costByCurrency.keys,
+  }.toList()..sort();
+  final gridStart = start.subtract(
+    Duration(days: start.weekday - DateTime.monday),
   );
-  final gridStart = currentWeekMonday.subtract(
-    Duration(days: (weeksCount - 1) * 7),
-  );
-  final cellCount = weeksCount * 7;
+  final cellCount = end.difference(gridStart).inDays + 1;
 
   return List<_HeatmapDay>.generate(cellCount, (index) {
     final day = gridStart.add(Duration(days: index));
-    final active = !day.isAfter(endDay);
-    final point = pointsByDay[day];
-    final resolved = point?.resolveCost(primaryCurrency);
+    final point = points?[day];
+    final resolved = point?.resolveCost(currencies.firstOrNull);
     return _HeatmapDay(
       date: day,
       totalTokens: point?.totalTokens ?? 0,
       requestCount: point?.requestCount ?? 0,
       cost: resolved?.cost ?? 0.0,
       currency: resolved?.currency,
-      isActive: active,
+      isActive: !day.isBefore(start),
     );
   });
 }

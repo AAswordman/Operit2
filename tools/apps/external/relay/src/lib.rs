@@ -1,22 +1,13 @@
 //! Standalone bounded relay. No CoreNode, Space, device credentials or business dispatch.
+mod admin;
 pub mod stun;
 use axum::{
-    extract::{
-        ws::{Message, WebSocket, WebSocketUpgrade},
-        State,
-    },
-    response::Response as HttpResponse,
-    routing::get,
-    Router,
+    extract::{ws::{Message, WebSocket, WebSocketUpgrade}, State},
+    response::{IntoResponse, Response as HttpResponse}, routing::get, Router,
 };
 use operit_relay_protocol::{self as wire, Request, Response};
-use std::{
-    collections::BTreeMap,
-    path::PathBuf,
-    sync::{Arc, Mutex},
-    time::{Duration, Instant},
-};
-use tokio::sync::{mpsc, oneshot, watch, OwnedSemaphorePermit, Semaphore};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::{Duration, Instant}};
+use tokio::sync::{mpsc, oneshot, Mutex, OwnedSemaphorePermit, Semaphore};
 
 const MAX_RECEIVERS: usize = wire::MAX_DEVICES;
 const MAX_PENDING: usize = 256;
@@ -25,9 +16,8 @@ const MAX_GROUPS: usize = 256;
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
 
 struct Receiver {
-    epoch: String,
     incoming: mpsc::Sender<String>,
-    stop: watch::Sender<bool>,
+    _lease: oneshot::Sender<()>,
     identity: Option<wire::DeviceIdentity>,
 }
 struct Accepted {
@@ -42,6 +32,7 @@ struct Pending {
 #[derive(Default)]
 struct Registry {
     groups: BTreeMap<String, Group>,
+    paused: bool,
 }
 
 #[derive(Default)]
@@ -137,44 +128,25 @@ impl Relay {
     /// Dispatches one prelude and reports typed failures without logging capabilities.
     async fn serve(&self, mut socket: WebSocket, permit: OwnedSemaphorePermit) {
         let request = read_request(&mut socket).await;
+        let ice = matches!(&request, Ok(Request::DialIce { .. } | Request::AcceptIce { .. }));
         let result = match request {
-            Ok(Request::Listen {
-                version,
-                token,
-                group,
-                receiver,
-                identity,
-            }) if version == wire::VERSION => self.listen(&mut socket, token, group, receiver, identity).await,
-            Ok(Request::Discover { version, token, group }) if version == wire::VERSION => {
-                self.discover(&mut socket, token, group).await
-            }
-            Ok(Request::Dial { version, token, group, endpoint }) if version == wire::VERSION => {
-                self.dial(&mut socket, token, group, endpoint, false).await
-            }
-            Ok(Request::DialIce { version, token, group, endpoint }) if version == wire::VERSION => {
-                self.dial(&mut socket, token, group, endpoint, true).await
-            }
-            Ok(request @ (Request::Accept { .. } | Request::AcceptIce { .. })) => {
-                let ice = matches!(&request, Request::AcceptIce { .. });
-                let (version, token, group, ticket) = match request {
-                    Request::Accept { version, token, group, ticket } | Request::AcceptIce { version, token, group, ticket } => (version, token, group, ticket),
-                    _ => unreachable!(),
-                };
+            Ok(Request::Listen { version: wire::VERSION, token, group, receiver, identity }) =>
+                self.listen(&mut socket, token, group, receiver, identity).await,
+            Ok(Request::Discover { version: wire::VERSION, token, group }) => self.discover(&mut socket, token, group).await,
+            Ok(Request::Dial { version: wire::VERSION, token, group, endpoint } |
+               Request::DialIce { version: wire::VERSION, token, group, endpoint }) => self.dial(&mut socket, token, group, endpoint, ice).await,
+            Ok(Request::Accept { version, token, group, ticket } | Request::AcceptIce { version, token, group, ticket }) => {
                 if version != wire::VERSION { return; }
-                let pending = self.authorize(&token, &group).and_then(|_| {
-                    self.registry.lock().unwrap().groups.get_mut(&group)
-                        .and_then(|group| group.pending.remove(&ticket)).ok_or("TICKET_EXPIRED")
-                });
-                match pending {
-                    Ok(pending) => {
-                        let _ = pending.accepted.send(Accepted {
-                            socket,
-                            _permit: permit,
-                            ice,
-                        });
+                if let Err(code) = self.authorize(&token, &group) {
+                    Err(code)
+                } else {
+                    let pending = self.registry.lock().await.groups.get_mut(&group)
+                        .and_then(|group| group.pending.remove(&ticket));
+                    if let Some(pending) = pending {
+                        let _ = pending.accepted.send(Accepted { socket, _permit: permit, ice });
                         return;
                     }
-                    Err(code) => Err(code),
+                    Err("TICKET_EXPIRED")
                 }
             }
             _ => Err("INVALID_REQUEST"),
@@ -186,14 +158,8 @@ impl Relay {
     }
 
     /// Registers one receiver for the exact lifetime of its outbound control socket.
-    async fn listen(
-        &self,
-        socket: &mut WebSocket,
-        token: String,
-        group: String,
-        receiver: String,
-        identity: Option<wire::DeviceIdentity>,
-    ) -> Result<(), &'static str> {
+    async fn listen(&self, socket: &mut WebSocket, token: String, group: String, receiver: String,
+                    identity: Option<wire::DeviceIdentity>) -> Result<(), &'static str> {
         self.authorize(&token, &group)?;
         if !wire::valid_id(&receiver) {
             return Err("REGISTRATION_DENIED");
@@ -202,31 +168,19 @@ impl Relay {
             return Err("INVALID_DEVICE");
         }
         let endpoint = wire::digest("receiver", &receiver);
-        let epoch = uuid::Uuid::new_v4().to_string();
         let (sender, mut incoming) = mpsc::channel(16);
-        let (stop, mut stopped) = watch::channel(false);
+        let (lease, mut stopped) = oneshot::channel();
         {
-            let mut all = self.registry.lock().unwrap();
+            let mut all = self.registry.lock().await;
+            if all.paused { return Err("RELAY_PAUSED"); }
             if !all.groups.contains_key(&group) && all.groups.len() >= MAX_GROUPS {
                 return Err("RELAY_FULL");
             }
             let registry = all.groups.entry(group.clone()).or_default();
-            if !registry.receivers.contains_key(&endpoint)
-                && registry.receivers.len() >= MAX_RECEIVERS
-            {
+            if !registry.receivers.contains_key(&endpoint) && registry.receivers.len() >= MAX_RECEIVERS {
                 return Err("RELAY_FULL");
             }
-            if let Some(previous) = registry.receivers.insert(
-                endpoint.clone(),
-                Receiver {
-                    epoch: epoch.clone(),
-                    incoming: sender,
-                    stop,
-                    identity,
-                },
-            ) {
-                previous.stop.send_replace(true);
-            }
+            registry.receivers.insert(endpoint.clone(), Receiver { incoming: sender, _lease: lease, identity });
         }
         let result = async {
             send(socket, &Response::Listening).await?;
@@ -234,7 +188,7 @@ impl Relay {
             let mut last_seen = Instant::now();
             loop {
                 tokio::select! {
-                    _ = stopped.changed() => return Ok(()),
+                    _ = &mut stopped => return Ok(()),
                     _ = self.revoked(&token, &group) => return Err("REGISTRATION_DENIED"),
                     ticket = incoming.recv() => match ticket {
                         Some(ticket) => send(socket, &Response::Incoming { ticket }).await?,
@@ -253,17 +207,11 @@ impl Relay {
                 }
             }
         }.await;
-        let mut all = self.registry.lock().unwrap();
+        let mut all = self.registry.lock().await;
         let Some(registry) = all.groups.get_mut(&group) else { return result; };
-        if registry
-            .receivers
-            .get(&endpoint)
-            .is_some_and(|entry| entry.epoch == epoch)
-        {
+        if !incoming.is_closed() {
             registry.receivers.remove(&endpoint);
-            registry
-                .pending
-                .retain(|_, pending| pending.endpoint != endpoint);
+            registry.pending.retain(|_, pending| pending.endpoint != endpoint);
         }
         if registry.receivers.is_empty() && registry.pending.is_empty() {
             all.groups.remove(&group);
@@ -280,30 +228,21 @@ impl Relay {
         let ticket = uuid::Uuid::new_v4().simple().to_string();
         let (accepted, waiting) = oneshot::channel();
         {
-            let mut all = self.registry.lock().unwrap();
+            let mut all = self.registry.lock().await;
+            if all.paused { return Err("RELAY_PAUSED"); }
             let registry = all.groups.get_mut(&group).ok_or("RECEIVER_OFFLINE")?;
             if registry.pending.len() >= MAX_PENDING {
                 return Err("RELAY_FULL");
             }
-            let receiver = registry
-                .receivers
-                .get(&endpoint)
-                .ok_or("RECEIVER_OFFLINE")?;
-            receiver
-                .incoming
-                .try_send(ticket.clone())
-                .map_err(|_| "RECEIVER_BUSY")?;
-            registry
-                .pending
-                .insert(ticket.clone(), Pending { endpoint, accepted });
+            let receiver = registry.receivers.get(&endpoint).ok_or("RECEIVER_OFFLINE")?;
+            receiver.incoming.try_send(ticket.clone()).map_err(|_| "RECEIVER_BUSY")?;
+            registry.pending.insert(ticket.clone(), Pending { endpoint, accepted });
         }
         let accepted = tokio::time::timeout(IO_TIMEOUT, waiting).await;
-        if let Some(registry) = self.registry.lock().unwrap().groups.get_mut(&group) {
+        if let Some(registry) = self.registry.lock().await.groups.get_mut(&group) {
             registry.pending.remove(&ticket);
         }
-        let mut peer = accepted
-            .map_err(|_| "CONNECT_TIMEOUT")?
-            .map_err(|_| "RECEIVER_OFFLINE")?;
+        let mut peer = accepted.map_err(|_| "CONNECT_TIMEOUT")?.map_err(|_| "RECEIVER_OFFLINE")?;
         // Once either endpoint sees Ready, this is an opaque stream. Never inject a control error.
         self.authorize(&token, &group)?;
         let ready = if ice && peer.ice && matches!(self.access.as_ref(), RelayAccess::Deployment(_)) {
@@ -311,9 +250,7 @@ impl Relay {
         } else {
             Response::Ready
         };
-        if send(&mut peer.socket, &ready).await.is_ok()
-            && send(socket, &ready).await.is_ok()
-        {
+        if send(&mut peer.socket, &ready).await.is_ok() && send(socket, &ready).await.is_ok() {
             tokio::select! {
                 _ = bridge(socket, &mut peer.socket) => {},
                 _ = self.revoked(&token, &group) => {},
@@ -326,7 +263,7 @@ impl Relay {
     /// Streams a bounded live directory to token holders without exposing receiver secrets.
     async fn discover(&self, socket: &mut WebSocket, token: String, group: String) -> Result<(), &'static str> {
         self.authorize(&token, &group)?;
-        let devices: Vec<_> = self.registry.lock().unwrap().groups.get(&group).into_iter()
+        let devices: Vec<_> = self.registry.lock().await.groups.get(&group).into_iter()
             .flat_map(|group| group.receivers.iter())
             .filter_map(|(endpoint, receiver)| receiver.identity.as_ref().map(|identity| wire::DiscoveredDevice {
                 identity: identity.clone(), endpoint: endpoint.clone(),
@@ -348,8 +285,6 @@ async fn upgrade(State(relay): State<Relay>, upgrade: WebSocketUpgrade) -> HttpR
             relay.serve(socket, permit).await;
         })
 }
-
-use axum::response::IntoResponse;
 
 /// Reads a bounded length-prefixed prelude before accepting arbitrary data frames.
 async fn read_request(socket: &mut WebSocket) -> Result<Request, &'static str> {

@@ -187,16 +187,8 @@ fn prepare_environment(
         .ok_or("Missing rootfs checksum")?;
     let marker = host.join("rootfs.sha256");
     if marker.exists() {
-        if fs::read_to_string(&marker)
-            .map_err(|e| e.to_string())?
-            .trim()
-            != expected
-            || !rootfs.is_dir()
-        {
-            return Err(
-                "Installed rootfs does not match this module; preserving the existing environment"
-                    .into(),
-            );
+        if !rootfs.is_dir() {
+            return Err("Installed rootfs is missing; inspect it before installing".into());
         }
     } else {
         if rootfs.exists() {

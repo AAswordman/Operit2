@@ -22,24 +22,22 @@ const ACCEPTS_SQL: &str = "SELECT createdAt,origin,sequence FROM sync_sql_versio
 pub(super) fn prepare(store: &SqliteStore) -> Result<(), SqliteStoreError> {
     store.transaction(|tx| {
         tx.execute("CREATE INDEX IF NOT EXISTS sync_sql_operations_entity_state ON sync_sql_operations(originDeviceId,domain,entityType,entityId,sequence) WHERE semantics='entity_state'", vec![])?;
-        if tx.queryOne("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_sql_versions'", vec![])?.is_some() {
-            tx.execute("CREATE INDEX IF NOT EXISTS sync_sql_versions_chat ON sync_sql_versions(chatId,kind,timestamp,variantIndex)", vec![])?;
-            return Ok(());
-        }
-        tx.execute("CREATE TABLE sync_sql_versions (kind TEXT NOT NULL,chatId TEXT NOT NULL,timestamp INTEGER NOT NULL,variantIndex INTEGER NOT NULL,createdAt INTEGER NOT NULL,origin TEXT NOT NULL,sequence INTEGER NOT NULL,PRIMARY KEY(kind,chatId,timestamp,variantIndex))", vec![])?;
+        let existing = tx.queryOne("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_sql_versions'", vec![])?.is_some();
+        tx.execute("CREATE TABLE IF NOT EXISTS sync_sql_versions (kind TEXT NOT NULL,chatId TEXT NOT NULL,timestamp INTEGER NOT NULL,variantIndex INTEGER NOT NULL,createdAt INTEGER NOT NULL,origin TEXT NOT NULL,sequence INTEGER NOT NULL,PRIMARY KEY(kind,chatId,timestamp,variantIndex))", vec![])?;
+        tx.execute("CREATE INDEX IF NOT EXISTS sync_sql_versions_chat ON sync_sql_versions(chatId,kind,timestamp,variantIndex)", vec![])?;
+        if existing { return Ok(()); }
         // One-time import of the scope clocks retained by the previous SQL journal.
         for row in tx.queryRows("SELECT * FROM sync_sql_operations ORDER BY createdAt,originDeviceId,sequence", vec![])? {
             let operation = mapOperationMetadata(&row)?;
             let payload = readPayload(&mut |sql, params| tx.queryRows(sql, params), &operation.opId)?;
             observe_payload(tx, &operation, &payload)?;
         }
-        // Conflict checks constrain chatId while the primary key begins with kind.
-        tx.execute("CREATE INDEX IF NOT EXISTS sync_sql_versions_chat ON sync_sql_versions(chatId,kind,timestamp,variantIndex)", vec![])?;
         Ok(())
     })
 }
 
-fn save(tx: &mut SqliteTransaction<'_>, operation: &SyncOperation, kind: &str, chat: &str, timestamp: Option<i64>, index: Option<i32>) -> Result<(), SqliteStoreError> {
+/// Records one revision clock after the corresponding rows have been accepted.
+pub(super) fn save(tx: &mut SqliteTransaction<'_>, operation: &SyncOperation, kind: &str, chat: &str, timestamp: Option<i64>, index: Option<i32>) -> Result<(), SqliteStoreError> {
     tx.execute("INSERT INTO sync_sql_versions VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(kind,chatId,timestamp,variantIndex) DO UPDATE SET createdAt=excluded.createdAt,origin=excluded.origin,sequence=excluded.sequence WHERE (excluded.origin=sync_sql_versions.origin AND excluded.sequence>sync_sql_versions.sequence) OR (excluded.origin!=sync_sql_versions.origin AND (excluded.createdAt,excluded.origin,excluded.sequence) > (sync_sql_versions.createdAt,sync_sql_versions.origin,sync_sql_versions.sequence))",
         sqliteParams![kind, chat, timestamp.unwrap_or(-1), index.unwrap_or(-1), operation.createdAt, operation.originDeviceId, operation.sequence])?;
     Ok(())

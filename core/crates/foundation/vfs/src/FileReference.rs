@@ -237,7 +237,11 @@ impl FileTarget for FileReference {
 
     /// Exposes native paths only to platform operations that require native interoperation.
     fn nativePath(&self) -> HostResult<String> {
-        FileSource::nativePath(self)
+        self.filesystem
+            .resolveWritePath(self.path.as_str())
+            .map_err(HostError::new)?
+            .nativePath()
+            .map_err(HostError::new)
     }
 }
 
@@ -413,9 +417,11 @@ mod tests {
             grepCode(request: GrepCodeRequest) -> GrepCodeResult;
             zipFiles(source: &str, target: &str) -> ();
             unzipFiles(source: &str, target: &str) -> ();
-            openFile(path: &str) -> ();
-            shareFile(path: &str, title: &str) -> ();
         }
+        /// Rejects file presentation outside the resource capability test.
+        async fn openFile(&self, _: &str) -> HostResult<()> { unreachable!() }
+        /// Rejects sharing outside the resource capability test.
+        async fn shareFile(&self, _: &str, _: &str) -> HostResult<()> { unreachable!() }
     }
 
     /// Resource-backed reads must work without requiring a native location.

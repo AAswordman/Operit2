@@ -50,8 +50,8 @@ const List<_OperitMaintainer> _operitMaintainers = <_OperitMaintainer>[
   _OperitMaintainer(login: 'AAswordman', core: true, ring: 0, angleDeg: 180),
   _OperitMaintainer(login: 'h4rm00n', core: true, ring: 0, angleDeg: 0),
   _OperitMaintainer(login: 'luojiaping', core: true, ring: 0, angleDeg: 138),
-  _OperitMaintainer(login: 'yizhen47', core: true, ring: 0, angleDeg: -42),
-  _OperitMaintainer(login: 'AvaEthan', core: true, ring: 0, angleDeg: 222),
+  _OperitMaintainer(login: 'yizhen47', core: true, ring: 0, angleDeg: 222),
+  _OperitMaintainer(login: 'AvaEthan', core: true, ring: 0, angleDeg: -42),
   _OperitMaintainer(login: 'XYXinghe', core: true, ring: 0, angleDeg: 42),
 
   // Outer semicircular flanks (contributors)

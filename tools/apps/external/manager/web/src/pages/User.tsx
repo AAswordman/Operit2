@@ -16,7 +16,7 @@ async function reveal(item: Workspace, rotate: boolean, { post, modal }: Actions
 }
 
 // Format sampled kernel uptime for the account and each workspace.
-function duration(seconds: number) {
+export function duration(seconds: number) {
   if (seconds < 60) return `${seconds} 秒`
   const minutes = Math.floor(seconds / 60)
   return minutes < 60 ? `${minutes} 分钟` : `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分钟`

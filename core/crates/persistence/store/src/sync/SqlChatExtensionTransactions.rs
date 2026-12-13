@@ -10,14 +10,7 @@ use serde_json::Value;
 /// Returns exact row statements for one host-validated extension target.
 pub(crate) fn extensionStatements(
     target: &PluginExtensionTarget,
-) -> Result<
-    (
-        &'static str,
-        &'static str,
-        Vec<operit_host_api::SqliteValue>,
-    ),
-    SqliteStoreError,
-> {
+) -> Result<(&'static str, &'static str, Vec<SqliteValue>), SqliteStoreError> {
     target.validate().map_err(SqliteStoreError::Message)?;
     Ok(match target {
         PluginExtensionTarget::Chat { chatId } => (
@@ -75,7 +68,7 @@ pub(super) fn payloadInTransaction(
 fn recordInTransaction(
     transaction: &mut SqliteTransaction<'_>,
     origin: &str,
-    payload: &ChatSyncPayload,
+    payload: ChatSyncPayload,
     createdAt: i64,
 ) -> Result<(), SqliteStoreError> {
     let origin = localOrigin(transaction, origin)?;
@@ -90,8 +83,7 @@ fn recordInTransaction(
         entityId: chatId.clone(),
         operation: "upsert".to_string(),
         semantics: SyncOperationSemantics::Transaction,
-        payload: serde_json::to_value(payload)
-            .map_err(|error| SqliteStoreError::Message(error.to_string()))?,
+        payload: serde_json::Value::Null,
         createdAt,
         schemaVersion: CHAT_SYNC_OPERATION_SCHEMA_VERSION,
     };
@@ -167,14 +159,16 @@ impl SqlChatSyncStore {
                         "Plugin extension update did not affect exactly one record".to_string(),
                     ));
                 }
-                let timestamp = match target {
-                    PluginExtensionTarget::Chat { .. } => None,
-                    PluginExtensionTarget::Message {
-                        messageTimestamp, ..
-                    } => Some(*messageTimestamp),
+                let payload = match target {
+                    PluginExtensionTarget::Chat { chatId } => ChatSyncPayload {
+                        chatRows: transaction.queryRows("SELECT * FROM chats WHERE id=?1", sqliteParams![chatId])?
+                            .iter().map(mapChatEntity).collect::<Result<_, _>>()?,
+                        ..Default::default()
+                    },
+                    PluginExtensionTarget::Message { chatId, messageTimestamp, .. } =>
+                        payloadInTransaction(transaction, chatId, Some(*messageTimestamp))?,
                 };
-                let payload = payloadInTransaction(transaction, target.chatId(), timestamp)?;
-                recordInTransaction(transaction, &self.originDeviceId, &payload, createdAt)?;
+                recordInTransaction(transaction, &self.originDeviceId, payload, createdAt)?;
                 Ok(true)
             })
         })?;
@@ -222,7 +216,7 @@ impl SqlChatSyncStore {
                 }
             }
             let payload = payloadInTransaction(transaction, &draft.id, None)?;
-            recordInTransaction(transaction, &self.originDeviceId, &payload, createdAt)
+            recordInTransaction(transaction, &self.originDeviceId, payload, createdAt)
         })?;
         self.store.notifyInvalidated()?;
         publishSyncMutation();
@@ -306,7 +300,7 @@ impl SqlChatSyncStore {
                 messageTimestamp: None,
                 variantIndex: None,
             });
-            recordInTransaction(transaction, &self.originDeviceId, &payload, createdAt)
+            recordInTransaction(transaction, &self.originDeviceId, payload, createdAt)
         })?;
         self.store.notifyInvalidated()?;
         publishSyncMutation();

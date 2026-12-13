@@ -431,33 +431,27 @@ class _WideAiBubbleLayout extends StatelessWidget {
                 wideLayout: true,
               );
               if (imageMarkdown != null) {
-                return Align(
-                  alignment: Alignment.centerLeft,
-                  child: _AiImageOnlyBubble(
-                    imageMarkdown: imageMarkdown!,
-                    textColor: textColor,
-                    enablePreview: enableImagePreview,
-                    maxWidth: maxBubbleWidth,
-                  ),
+                return _AiImageOnlyBubble(
+                  imageMarkdown: imageMarkdown!,
+                  textColor: textColor,
+                  enablePreview: enableImagePreview,
+                  maxWidth: maxBubbleWidth,
                 );
               }
-              return Align(
-                alignment: Alignment.centerLeft,
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxWidth: maxBubbleWidth,
-                    minHeight: 44,
-                  ),
-                  child: _AiBubbleBody(
-                    backgroundColor: backgroundColor,
-                    bubbleShape: bubbleShape,
-                    imageStyle: imageStyle,
+              return ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: maxBubbleWidth,
+                  minHeight: 44,
+                ),
+                child: _AiBubbleBody(
+                  backgroundColor: backgroundColor,
+                  bubbleShape: bubbleShape,
+                  imageStyle: imageStyle,
 
-                    surfaceStyle: surfaceStyle,
-                    contentPadding: contentPadding,
-                    forceExpandedWidth: forceExpandedWidth,
-                    messageBody: messageBody,
-                  ),
+                  surfaceStyle: surfaceStyle,
+                  contentPadding: contentPadding,
+                  forceExpandedWidth: forceExpandedWidth,
+                  messageBody: messageBody,
                 ),
               );
             },

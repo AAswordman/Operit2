@@ -154,10 +154,12 @@ List<_TtsProviderGroup> _ttsProviderGroups(
   return groups;
 }
 
+/// Keeps local provider groups scoped to one exact model version.
 String _ttsProviderGroupKey(
   core_proxy.CoreOperitModelTtsConfigTtsConfig config,
 ) {
-  return '${config.providerType}\u001F${config.endpoint}\u001F${config.name}';
+  final model = _isLocalModelProviderType(config.providerType) ? config.model.trim() : '';
+  return '${config.providerType}\u001F${config.endpoint}\u001F${config.name}\u001F$model';
 }
 
 int _compareTtsConfig(

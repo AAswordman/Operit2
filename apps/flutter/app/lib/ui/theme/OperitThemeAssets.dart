@@ -40,20 +40,46 @@ class ThemeAssetStore implements ThemeMediaAssetResolver {
 
   final ThemeFontRegistry _fontRegistry;
 
-  /// Reads bounded VFS frames without materializing a complete video in Dart.
+  /// Reads bounded VFS frames without a whole-file Base64 allocation.
   @override
   Stream<Uint8List> readStream(String reference) async* {
+    final requestStack = StackTrace.current;
+    var kind = ThemeAssetFailureKind.read;
     var offset = 0;
-    while (true) {
-      final encoded = await _runtimeStorage.readBase64Chunk(path: reference, offset: offset, length: _chunkBytes);
-      if (encoded == null) throw StateError('Theme asset is missing: $reference');
-      final bytes = base64Decode(encoded);
-      if (bytes.isEmpty) break;
-      if (bytes.length > _chunkBytes) throw StateError('Theme asset chunk exceeds its byte budget');
-      yield bytes;
-      offset += bytes.length;
+    try {
+      while (true) {
+        final encoded = await _runtimeStorage.readBase64Chunk(
+          path: reference,
+          offset: offset,
+          length: _chunkBytes,
+        );
+        if (encoded == null) {
+          kind = ThemeAssetFailureKind.missing;
+          throw StateError('Theme asset is missing: $reference');
+        }
+        final bytes = base64Decode(encoded);
+        if (bytes.isEmpty) break;
+        if (bytes.length > _chunkBytes) {
+          throw StateError('Theme asset chunk exceeds its byte budget');
+        }
+        offset += bytes.length;
+        yield bytes;
+      }
+      if (offset == 0) {
+        kind = ThemeAssetFailureKind.empty;
+        throw StateError('Theme asset is empty: $reference');
+      }
+    } catch (error, stack) {
+      throw ThemeAssetFailure.capture(
+        reference: reference,
+        stage: ThemeAssetStage.read,
+        kind: kind,
+        cause: error,
+        originalStackTrace: stack,
+        requestStackTrace: requestStack,
+        byteLength: offset,
+      );
     }
-    if (offset == 0) throw StateError('Theme asset is empty: $reference');
   }
 
   /// Prepares fonts before persisting a path that appearance will activate.
@@ -82,16 +108,8 @@ class ThemeAssetStore implements ThemeMediaAssetResolver {
   }
 
   /// Reads saved fonts in bounded frames, including fonts imported before this version.
-  Future<Uint8List> readFontBytes(String storagePath) async {
-    final content = BytesBuilder(copy: false);
-    await for (final bytes in readStream(storagePath)) {
-      if (content.length + bytes.length > themePrivateFontMaxBytes) {
-        throw StateError('Theme font byte budget exceeded: $storagePath');
-      }
-      content.add(bytes);
-    }
-    return content.takeBytes();
-  }
+  Future<Uint8List> readFontBytes(String storagePath) =>
+      readBytes(storagePath, maxBytes: themePrivateFontMaxBytes);
 
   static const int _chunkBytes = 1024 * 1024;
 
@@ -175,34 +193,15 @@ class ThemeAssetStore implements ThemeMediaAssetResolver {
 
   /// Reads imported theme asset bytes from runtime storage.
   @override
-  Future<Uint8List> readBytes(String storagePath) async {
-    final requestStack = StackTrace.current;
-    var kind = ThemeAssetFailureKind.read;
-    int? byteLength;
-    try {
-      final base64Content = await _runtimeStorage.readBase64(path: storagePath);
-      if (base64Content == null) {
-        kind = ThemeAssetFailureKind.missing;
-        throw StateError('theme asset is missing: $storagePath');
+  Future<Uint8List> readBytes(String storagePath, {int? maxBytes}) async {
+    final content = BytesBuilder(copy: false);
+    await for (final bytes in readStream(storagePath)) {
+      if (maxBytes != null && content.length + bytes.length > maxBytes) {
+        throw StateError('Theme asset byte budget exceeded: $storagePath');
       }
-      final bytes = base64Decode(base64Content);
-      byteLength = bytes.length;
-      if (bytes.isEmpty) {
-        kind = ThemeAssetFailureKind.empty;
-        throw StateError('theme asset is empty: $storagePath');
-      }
-      return bytes;
-    } catch (error, stack) {
-      throw ThemeAssetFailure.capture(
-        reference: storagePath,
-        stage: ThemeAssetStage.read,
-        kind: kind,
-        cause: error,
-        originalStackTrace: stack,
-        requestStackTrace: requestStack,
-        byteLength: byteLength,
-      );
+      content.add(bytes);
     }
+    return content.takeBytes();
   }
 }
 

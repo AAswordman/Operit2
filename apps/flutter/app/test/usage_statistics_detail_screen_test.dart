@@ -97,7 +97,7 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('Usage heatmap'), findsOneWidget);
-      expect(find.text('Daily usage over the last 53 weeks'), findsOneWidget);
+      expect(find.text('Daily usage by calendar year'), findsOneWidget);
       expect(find.text('Tap a cell to view details'), findsOneWidget);
       expect(
         find.byKey(const ValueKey('usage-heatmap-metric-tokens')),
@@ -133,6 +133,62 @@ void main() {
       expect(find.text('Function model ranking'), findsNothing);
       expect(tester.takeException(), isNull);
     }
+  });
+
+  testWidgets('calendar year usage survives an empty overview range', (
+    tester,
+  ) async {
+    final leapDay = DateTime(2024, 2, 29, 12);
+    await _pumpDashboard(
+      tester,
+      size: const Size(1440, 1000),
+      bridge: _UsageStatisticsBridge(
+        includeDefaultRecords: false,
+        extraRecords: [
+          {
+            ..._UsageStatisticsBridge._records.first,
+            'createdAtMs': leapDay.millisecondsSinceEpoch,
+          },
+        ],
+      ),
+    );
+    expect(find.text('No data in this range'), findsOneWidget);
+    expect(find.text('${DateTime.now().year}'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('usage-heatmap-year')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('2024'));
+    await tester.pumpAndSettle();
+
+    final calendar = find.byKey(const ValueKey('usage-heatmap-calendar'));
+    final card = find.ancestor(
+      of: calendar,
+      matching: find.byType(BentoSurfaceCard),
+    );
+    expect(
+      tester.getTopRight(calendar).dx,
+      closeTo(tester.getTopRight(card).dx - 17, 0.1),
+    );
+    final dynamic painter = tester.widget<CustomPaint>(calendar).painter;
+    expect(painter.days.length, 366);
+    final double pitch = painter.cellSize + painter.cellGap;
+    final double center = painter.cellSize / 2;
+    await tester.tapAt(
+      tester.getTopLeft(calendar) +
+          Offset(
+            8 * pitch + center,
+            painter.monthHeaderHeight + 3 * pitch + center,
+          ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('2024-02-29 · 207K tok'), findsOneWidget);
+    expect(find.text('Last 24 hours'), findsOneWidget);
+
+    await _openDateRangeDialog(tester);
+    await tester.tap(find.text('All'));
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('2024-02-29 · 207K tok'), findsOneWidget);
+    expect(find.textContaining('1 / 1'), findsOneWidget);
   });
 
   testWidgets(
@@ -879,11 +935,13 @@ class _UsageStatisticsBridge extends OperitRuntimeBridge {
     this.anthropicCurrency = 'USD',
     this.failPricing = false,
     this.extraRecords = const [],
+    this.includeDefaultRecords = true,
     this.cachePriceMultiplier = 1,
   });
   final String anthropicCurrency;
   final bool failPricing;
   final List<Map<String, Object?>> extraRecords;
+  final bool includeDefaultRecords;
   final double cachePriceMultiplier;
   int resetCount = 0;
   int probeCount = 0;
@@ -1237,7 +1295,9 @@ class _UsageStatisticsBridge extends OperitRuntimeBridge {
     switch (request.methodName) {
       case 'getAllRequestRecords':
         return encodeCoreLink({
-          'Ok': resetCount == 0 ? [..._records, ...extraRecords] : <Object?>[],
+          'Ok': resetCount == 0
+              ? [if (includeDefaultRecords) ..._records, ...extraRecords]
+              : <Object?>[],
         });
       case 'resetTokenStatistics':
         resetCount++;

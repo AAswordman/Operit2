@@ -3,7 +3,8 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show SelectedContent;
+import 'package:flutter/rendering.dart'
+    show SelectedContent, SelectionEdgeUpdateEvent, SelectionResult;
 
 import '../interactions/ChainedScrollController.dart';
 
@@ -115,6 +116,16 @@ class _CodeSelectionDelegate extends StaticSelectionContainerDelegate {
 
   List<String> lines;
   final rows = <int, StaticSelectionContainerDelegate>{};
+
+  /// Flutter's static delegate assumes an edge update always has a child.
+  /// Streaming code can temporarily remove every virtualized row while a
+  /// selection drag is active, so ignore the scheduled edge replay until a
+  /// selectable row is present again.
+  @override
+  SelectionResult handleSelectionEdgeUpdate(SelectionEdgeUpdateEvent event) =>
+      selectables.isEmpty
+      ? SelectionResult.none
+      : super.handleSelectionEdgeUpdate(event);
 
   /// Copies source separators rather than concatenating paragraph fragments.
   @override

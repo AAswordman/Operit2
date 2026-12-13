@@ -37,6 +37,10 @@
       "name": "permission_pasteboard_reason",
       "value": "Used to read text and images pasted into the chat input."
     },
+    {
+      "name": "permission_file_access_persist_reason",
+      "value": "Keeps access to folders selected in the system file picker."
+    },
     { "name": "clipboard_paste_image_prompt", "value": "Tap Paste to attach clipboard images." },
     { "name": "clipboard_paste_cancel", "value": "Cancel" }
   ]

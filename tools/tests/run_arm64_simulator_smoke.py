@@ -63,7 +63,27 @@ def main():
                                   capture_output=True, text=True, timeout=15)
         if rejected.returncode != 3 or (work / 'escaped').exists():
             raise SystemExit('Unsafe root archive was not rejected: ' + rejected.stderr)
-        print('Root installer rejected path traversal; shell persistence verified across processes.')
+        runtime = work / 'runtime'
+        root = runtime / 'rootfs-arm64'
+        prepare = ['xcrun', 'simctl', 'spawn', simulator, executable, 'prepare', runtime]
+        probe = root / 'user-file'
+        probe.write_text('keep')
+        busybox = root / 'bin/busybox'
+        busybox.chmod(0o644)
+        run([*prepare, archive, workspace], timeout=180)
+        assert busybox.stat().st_mode & 0o100 and probe.read_text() == 'keep'
+        busybox.write_bytes(b'broken')
+        failed = subprocess.run([*prepare, bad, workspace], timeout=15)
+        assert failed.returncode == 3 and probe.read_text() == 'keep' and not (work / 'escaped').exists()
+        run([*prepare, archive, workspace], timeout=180)
+        assert not probe.exists()
+        assert not any(runtime.glob('rootfs-arm64.backup-*'))
+        assert not any(runtime.glob('.rootfs-arm64.import-*'))
+        (root / 'sbin/apk').unlink()
+        run([*prepare, archive, workspace], timeout=180)
+        assert (root / 'sbin/apk').is_file()
+        assert not any(runtime.glob('.rootfs-arm64.import-*'))
+        print('Root installer recovery, archive rejection and shell persistence passed.')
 
 
 if __name__ == '__main__':

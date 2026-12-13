@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Operit 中继管理</title>
+<link rel="icon" href="/admin/logo.png">
+<link rel="stylesheet" href="/admin/console.css">
+<script defer src="/admin/console.js"></script>
+<div class="auth" id="login">
+  <header class="auth-header"><div class="brand"><img src="/admin/logo.png" alt=""><div><strong>Operit</strong><span>独立中继</span></div></div></header>
+  <main class="auth-main"><div class="auth-card">
+    <h1>登录中继管理</h1><p>请使用独立的管理密钥，而非设备接入令牌。</p>
+    <form autocomplete="off"><label class="field-control"><span>管理密钥</span><input id="key" type="password" required maxlength="64" autocomplete="off"></label>
+      <button class="button primary" id="submit">登录</button></form>
+  </div></main>
+</div>
+<div id="dashboard" hidden>
+  <header class="global-bar"><div class="brand"><img src="/admin/logo.png" alt=""><div><strong>Operit</strong><span>独立中继</span></div></div>
+    <div class="global-account"><span class="last-updated" id="updated"></span><button class="button secondary small" id="refresh">刷新</button><button class="button quiet small" id="logout">退出</button></div>
+  </header>
+  <main>
+    <div class="page-title"><div><h1>中继总览</h1><p id="origin"></p></div><span class="status" id="state" role="status"></span></div>
+    <div class="metrics">
+      <div class="metric"><span class="metric-head">在线接收端</span><strong id="receivers"></strong></div>
+      <div class="metric"><span class="metric-head">活跃发现组</span><strong id="groups"></strong><small id="groupLimit"></small><progress aria-label="发现组占用"></progress></div>
+      <div class="metric"><span class="metric-head">WebSocket 连接</span><strong id="sockets"></strong><small id="socketLimit"></small><progress aria-label="连接占用"></progress></div>
+      <div class="metric"><span class="metric-head">等待接听</span><strong id="pending"></strong></div>
+    </div>
+    <section class="surface"><div class="surface-header"><div><h2>接入控制</h2><p>暂停后不再接受新注册和拨号。已建立的连接和已发出的接听请求不受影响。重启后恢复接入。</p></div>
+      <button id="toggle" class="button secondary"></button></div></section>
+  </main>
+</div>
+<div id="error" class="toast" role="alert" hidden></div>
+</html>

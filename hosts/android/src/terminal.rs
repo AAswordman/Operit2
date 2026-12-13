@@ -1094,6 +1094,7 @@ fn scheduleAndroidPtyReader(
         }
         let closed = commandOutput.clone();
         let outputClosed = output.clone();
+        let failedScreenOutput = screenOutput.clone();
         let reader = operit_host_native_common::scheduleNativeFdReader("android-pty-reader", descriptor,
             move |data| {
                 processAndroidPtyTerminalQueries(&writer, &cursorState, data)?;
@@ -1106,7 +1107,8 @@ fn scheduleAndroidPtyReader(
             },
             move |error| {
                 outputClosed.close();
-                closed.fail(HostError::new(format!("Android PTY reached EOF or stopped: {}", error.message)));
+                let output = failedScreenOutput.lock().unwrap_or_else(|error| error.into_inner());
+                closed.fail(androidPtyReaderError(HostError::new(error.message), &output));
             },
         )?;
         Ok(Box::new(move || {
@@ -1144,6 +1146,21 @@ fn processAndroidPtyTerminalQueries(
 
 /// Uses the session-owned event buffer for command output.
 fn clearAndroidPtyCommandOutput(output: &AndroidPtyCommandOutput) -> HostResult<()> { output.clear() }
+
+/// Preserves the PTY's final diagnostic text when the child exits before its shell starts.
+fn androidPtyReaderError(error: HostError, output: &VecDeque<u8>) -> HostError {
+    let start = output.len().saturating_sub(8192);
+    let recentOutput = renderTerminalText(&String::from_utf8_lossy(
+        &output.iter().skip(start).copied().collect::<Vec<_>>(),
+    ));
+    let detail = recentOutput.trim();
+    let message = if detail.is_empty() {
+        format!("Android PTY reached EOF or stopped: {}", error.message)
+    } else {
+        format!("Android PTY reached EOF or stopped: {}\nTerminal output:\n{detail}", error.message)
+    };
+    HostError::new(message)
+}
 
 
 /// Preserves startup diagnostics in the error returned to terminal callers and tools.
@@ -1722,7 +1739,9 @@ fn buildAndroidSystemShellProcess(
         ]
     };
     let mut startDirectory = workDir.clone();
-    if let Some(endpoint) = crate::document_filesystem::terminalBridgeEndpoint()? {
+    if crate::runtime_common::requiresAndroidDocumentBridge(Some(workingDir)) {
+        let endpoint = crate::document_filesystem::terminalBridgeEndpoint()?
+            .ok_or_else(|| HostError::new("Android document terminal bridge is not active"))?;
         let proot = requiredAndroidRuntimePath("OPERIT_ANDROID_PROOT")?;
         let loader = requiredAndroidRuntimePath("OPERIT_ANDROID_LOADER")?;
         environment.extend([format!("PROOT_LOADER={}", loader.to_string_lossy()),
@@ -2534,6 +2553,17 @@ pub fn androidPrivilegedPtyOperation(request: &str) -> HostResult<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Appends child diagnostics to the transport error reported by the PTY reader.
+    #[test]
+    fn pty_reader_error_preserves_startup_stderr() {
+        let error = androidPtyReaderError(
+            HostError::new("I/O error (os error 5)"),
+            &"proot error: unknown option '--operit-document-fs'\n".bytes().collect(),
+        );
+        assert!(error.message.contains("I/O error (os error 5)"));
+        assert!(error.message.contains("proot error: unknown option '--operit-document-fs'"));
+    }
 
     /// Failed command completion removes the hidden executor mapping.
     #[test]

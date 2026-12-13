@@ -802,21 +802,6 @@
   "settingsModelProviderSearch": "搜索供应商",
   "settingsModelProviderSearchEmpty": "没有匹配的供应商",
   "settingsModelProviderAlreadyAdded": "已添加",
-  "settingsModelProviderAlreadyAddedTitle": "{provider} 已添加",
-  "@settingsModelProviderAlreadyAddedTitle": {
-    "placeholders": {
-      "provider": {}
-    }
-  },
-  "settingsModelProviderAddAnotherAccount": "添加另一个账号",
-  "settingsModelProviderAddAnotherAccountHint": "使用相同 API 地址可将新 Key 加入「{provider}」的密钥池。修改地址会创建独立的供应商配置。",
-  "@settingsModelProviderAddAnotherAccountHint": {
-    "placeholders": {
-      "provider": {}
-    }
-  },
-  "settingsModelProviderOpenExisting": "打开已有配置",
-  "settingsModelProviderAddAccountKey": "另一个账号的 API Key",
   "settingsModelProviderUnavailable": "供应商类型 {provider} 不可用，因为对应的 ToolPkg 未启用。",
   "@settingsModelProviderUnavailable": {
     "placeholders": {
@@ -1941,7 +1926,7 @@
   "settingsDataDetailedStatsModels": "模型数",
   "settingsDataDetailedStatsUnknownTokenRecords": "含未知 Token 的记录",
   "settingsDataDetailedStatsHeatmapTitle": "使用热力图",
-  "settingsDataDetailedStatsHeatmapSubtitle": "所选时间范围内每日 Token 消耗强度",
+  "settingsDataDetailedStatsHeatmapSubtitle": "按自然年统计每日用量",
   "settingsDataDetailedStatsHeatmapTapHint": "点击方格查看详细数据",
   "settingsDataDetailedStatsHeatmapDayDetail": "{date} 使用了 {tokens} Token · {requests} 次请求",
   "@settingsDataDetailedStatsHeatmapDayDetail": {
@@ -2977,6 +2962,8 @@
   "peerQrMethodsHint": "也可以扫码连接并加入对方空间。",
   "toolParametersLabel": "参数",
   "toolResultLabel": "执行结果",
+  "toolDetailsPending": "正在等待工具详情",
+  "toolDetailsUnavailable": "工具详情暂不可用",
   "toolGroupThinkingCount": "{count} 次思考",
   "toolGroupCallCount": "{count} 次调用",
   "toolGroupSearchCount": "{count} 次搜索",
@@ -3821,7 +3808,6 @@
   "settingsQuotaSummaryTotalRemaining": "已探测总余额",
   "settingsQuotaSummaryProviders": "{ready} 项正常 · 共 {total} 个供应商",
   "settingsQuotaSummaryAlertCount": "{count} 项预警",
-  "settingsUsageHeatmapSubtitle": "最近 {weeks} 周的每日用量",
   "settingsUsageHeatmapMetricTokens": "Token",
   "settingsUsageHeatmapMetricRequests": "请求",
   "settingsUsageHeatmapMetricCost": "费用",

@@ -43,7 +43,7 @@ $relayValues = @{}
 foreach ($relayLine in [System.IO.File]::ReadAllLines((Resolve-Path -LiteralPath $Config).Path)) {
     if ([string]::IsNullOrWhiteSpace($relayLine)) { continue }
     $relayParts = $relayLine.Split('=', 2)
-    if ($relayParts.Count -ne 2 -or $relayParts[0] -notin @('OPERIT_RELAY_BIND', 'OPERIT_RELAY_TOKEN', 'OPERIT_RELAY_STUN_BIND', 'OPERIT_RELAY_STUN_URLS')) {
+    if ($relayParts.Count -ne 2 -or $relayParts[0] -notin @('OPERIT_RELAY_BIND', 'OPERIT_RELAY_TOKEN', 'OPERIT_RELAY_ADMIN_TOKEN', 'OPERIT_RELAY_STUN_BIND', 'OPERIT_RELAY_STUN_URLS')) {
         throw 'Invalid relay.env entry; expected a documented OPERIT_RELAY setting.'
     }
     if ($relayValues.ContainsKey($relayParts[0])) { throw 'Duplicate relay.env entry.' }
@@ -55,7 +55,7 @@ if (-not $relayValues.ContainsKey('OPERIT_RELAY_BIND') -or -not $relayValues.Con
 $relayPrevious = @{}
 try {
     # Use the file-owned server credential without inheriting retired token-list settings.
-    foreach ($relayName in @('OPERIT_RELAY_TOKEN', 'OPERIT_RELAY_TOKENS')) {
+    foreach ($relayName in @('OPERIT_RELAY_TOKEN', 'OPERIT_RELAY_TOKENS', 'OPERIT_RELAY_ADMIN_TOKEN')) {
         $relayPrevious[$relayName] = [Environment]::GetEnvironmentVariable($relayName, 'Process')
         [Environment]::SetEnvironmentVariable($relayName, $null, 'Process')
     }
@@ -66,6 +66,7 @@ try {
         [Environment]::SetEnvironmentVariable($relayName, $relayValues[$relayName], 'Process')
     }
     Write-Host "Relay registration settings: $Config"
+    if ($relayValues.ContainsKey('OPERIT_RELAY_ADMIN_TOKEN')) { Write-Host 'Web console: /admin (use HTTPS or localhost)' }
     Write-Host 'Keep this window running. Press Ctrl+C to stop.'
     & $relayBinary
     if ($LASTEXITCODE -ne 0) { throw "Relay exited with code $LASTEXITCODE" }

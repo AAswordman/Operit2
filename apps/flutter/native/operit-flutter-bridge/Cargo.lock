@@ -3516,7 +3516,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "operit-cli"
-version = "2.0.0-preview.51"
+version = "2.0.0-preview.52"
 dependencies = [
  "agent-client-protocol",
  "arboard",
@@ -4400,7 +4400,7 @@ dependencies = [
 
 [[package]]
 name = "operit-runtime"
-version = "2.0.0-preview.51"
+version = "2.0.0-preview.52"
 dependencies = [
  "aes",
  "arc-swap",

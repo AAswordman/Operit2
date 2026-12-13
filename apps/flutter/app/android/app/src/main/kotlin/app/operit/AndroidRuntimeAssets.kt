@@ -8,7 +8,6 @@ import android.system.Os
 import android.system.OsConstants
 import android.util.Log
 import java.io.File
-import java.io.IOException
 import java.util.UUID
 
 data class AndroidRuntimePaths(
@@ -66,18 +65,12 @@ object AndroidRuntimeAssets {
         createExecutableLink(nativeProot, proot)
         createExecutableLink(nativeLoader, loader)
 
-        val packagedSha = readAssetText(
-            context,
-            "$runtimeAssetsDirectory/$abi/rootfs.tar.gz.bin.sha256",
-        ).trim().substringBefore(' ')
-
         val installedShaFile = File(runtimeDir, "rootfs.installed.sha256")
-        val installedSha = when {
-            installedShaFile.isFile -> installedShaFile.readText().trim()
-            else -> ""
-        }
-
-        if (!rootfsDir.isDirectory || installedSha != packagedSha) {
+        if (!rootfsDir.isDirectory) {
+            val packagedSha = readAssetText(
+                context,
+                "$runtimeAssetsDirectory/$abi/rootfs.tar.gz.bin.sha256",
+            ).trim().substringBefore(' ')
             Log.i(TAG, "runtime rootfs install start")
             copyAsset(context, "$runtimeAssetsDirectory/$abi/rootfs.tar.gz.bin", rootfsArchive)
             Log.i(TAG, "runtime rootfs copy done elapsedMs=" + (System.currentTimeMillis() - startedAtMillis))
@@ -172,45 +165,18 @@ object AndroidRuntimeAssets {
         File(rootfsDir, absolutePath.trimStart('/')).mkdirs()
     }
 
-    /** Replaces the bundled tree, moving an inaccessible old tree aside when necessary. */
+    /** Publishes a fresh environment without replacing any existing guest files. */
     internal fun installRootfs(busybox: File, archive: File, rootfs: File, installedShaFile: File) {
-        check(!installedShaFile.exists() || installedShaFile.delete()) {
-            "Could not clear the Android runtime installation marker at $installedShaFile"
+        check(lstatIfPresent(rootfs.absolutePath) == null && !installedShaFile.exists()) {
+            "Android runtime installation already exists; inspect it before installing: $rootfs"
         }
-        try {
-            removeRootfsEntry(rootfs)
-        } catch (cleanupError: IOException) {
-            val retired = File(rootfs.parentFile, "rootfs-retired-${UUID.randomUUID()}")
-            try {
-                Os.rename(rootfs.absolutePath, retired.absolutePath)
-            } catch (renameError: ErrnoException) {
-                renameError.addSuppressed(cleanupError)
-                throw IllegalStateException(
-                    "Could not replace the previous Android runtime at $rootfs. " +
-                        "Manually delete this directory with a file manager that can access it (root may be required), " +
-                        "then restart Operit.\n${cleanupError.message}\n${renameError.message}",
-                    renameError,
-                )
-            }
-            Log.w(TAG, "Moved inaccessible Android runtime to $retired", cleanupError)
+        val staging = File(rootfs.parentFile, "rootfs-installing-${UUID.randomUUID()}")
+        check(staging.mkdir()) { "Could not create the Android runtime staging directory at $staging" }
+        runBusybox(busybox, listOf("tar", "-xzf", archive.absolutePath, "-C", staging.absolutePath))
+        check(File(staging, "bin/bash").isFile) {
+            "Android runtime archive does not contain /bin/bash: $staging"
         }
-        check(rootfs.mkdir()) { "Could not create the Android runtime directory at $rootfs" }
-        runBusybox(busybox, listOf("tar", "-xzf", archive.absolutePath, "-C", rootfs.absolutePath))
-    }
-
-    /** Removes a stale runtime entry without traversing symbolic links. */
-    private fun removeRootfsEntry(entry: File) {
-        val path = entry.absolutePath
-        try {
-            val stat = lstatIfPresent(path) ?: return
-            if (OsConstants.S_ISDIR(stat.st_mode)) {
-                val children = entry.listFiles() ?: throw IOException("Could not list Android runtime directory $path")
-                children.forEach(::removeRootfsEntry)
-            }
-            Os.remove(path)
-        } catch (error: ErrnoException) {
-            throw IOException("Could not remove Android runtime entry $path", error)
-        }
+        Os.rename(staging.absolutePath, rootfs.absolutePath)
     }
 
     /** Returns metadata for an existing entry or link, including a dangling link. */

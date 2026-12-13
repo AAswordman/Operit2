@@ -36,14 +36,6 @@ export async function onCodingPrompt(event: ToolPkg.SystemPromptComposeHookEvent
     return content === "" ? null : { systemPrompt: content + "\n\n" + payload.systemPrompt };
 }
 
-/** Adds a stable time attachment before the host persists the user message. */
-export function onCodingInput(event: ToolPkg.PromptInputHookEvent): string | null {
-    const { stage, chatId, processedInput } = event.eventPayload;
-    if (stage !== "before_process" || !chatId || !processedInput?.trim() || processedInput.includes('<attachment id="coding_time"')) return null;
-    const content = "Current time " + new Date().toISOString();
-    return `${processedInput}\n\n<attachment id="coding_time" filename="Time" type="text/plain" size="${content.length}">${content}</attachment>`;
-}
-
 /** Records the memory destination without changing the persisted model input. */
 export async function onCodingBinding(event: ToolPkg.PromptFinalizeHookEvent): Promise<ToolPkg.PromptHookObjectResult | null> {
     const payload = event.eventPayload;

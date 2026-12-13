@@ -5,16 +5,13 @@ const double themeTabletBreakpoint = 600;
 /// Shared message geometry for the transcript and the Studio sample.
 const double themeBubbleAvatarSize = 32;
 const double themeBubbleAvatarGap = 8;
-const double themeBubbleNormalWidthFactor = 0.75;
+const double themeBubbleNormalWidthFactor = 0.85;
 
 /// Resolves a bubble's limit after its row has reserved any avatar column.
-///
-/// Even in wide chat layout, bubbles stay capped at 75% of the available lane
-/// width so long messages do not stretch into full-width command-style blocks.
 double resolveThemeBubbleMaxWidth(
   double availableWidth, {
   required bool wideLayout,
 }) {
   final width = availableWidth.clamp(0.0, double.infinity).toDouble();
-  return width * themeBubbleNormalWidthFactor;
+  return wideLayout ? width : width * themeBubbleNormalWidthFactor;
 }

@@ -62,7 +62,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('regenerates an idle chat before refreshing', (tester) async {
+  testWidgets('regenerates without reloading the live preview', (tester) async {
     final actions = <String>[];
     await _openMenu(
       tester,
@@ -74,7 +74,7 @@ void main() {
     );
     await tester.tap(find.text('重新生成'));
     await tester.pumpAndSettle();
-    expect(actions, ['regenerate:123', 'refresh']);
+    expect(actions, ['regenerate:123']);
     expect(tester.takeException(), isNull);
   });
 

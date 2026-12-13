@@ -17,7 +17,7 @@ import MethodCall from '@ohos/flutter_ohos/src/main/ets/plugin/common/MethodCall
 import { AbilityPluginBinding } from '@ohos/flutter_ohos/src/main/ets/embedding/engine/plugins/ability/AbilityPluginBinding';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { filePicker, pickerFileSuffixes } from './FIleSelectorUtil'
-import { pickSandboxDirectory } from './OhosDirectoryPicker';
+import { pickAuthorizedDirectory } from './OhosDirectoryPicker';
 
 const TAG = "FileSelectorApiImpl";
 const MIME_TYPE = "*/*";
@@ -27,14 +27,15 @@ export class FileSelectorApiImpl {
   private saveChannel: MethodChannel | null = null;
   private inputChannel: MethodChannel | null = null;
   private directoryChannel: BasicMessageChannel<ESObject> | null = null;
-  private cancelDirectory: (() => void) | null = null;
   private inputs: Map<string, DocumentInput> = new Map<string, DocumentInput>();
   private nextInputId: number = 0;
   private inputOperations: Promise<void> = Promise.resolve();
   private detached: boolean = false;
+  private folderGrantsReady: Promise<void>;
 
-  constructor(binding: AbilityPluginBinding) {
+  constructor(binding: AbilityPluginBinding, folderGrantsReady: Promise<void>) {
     this.binding = binding;
+    this.folderGrantsReady = folderGrantsReady;
   }
 
   /// Selects one file while preserving cancellation and native failure separately.
@@ -80,31 +81,19 @@ export class FileSelectorApiImpl {
     }
   }
 
-  /// Opens the sandbox directory browser and reports the real writable POSIX path.
-  getDirectoryPath(initialDirectory: string | null, result: Result<string | null>): void {
-    if (this.cancelDirectory !== null) {
-      result.error(new Error('A directory picker is already open'));
-      return;
-    }
-    const complete = (path: string | null): void => {
-      this.cancelDirectory = null;
-      result.success(path);
-    };
+  /// Opens the system directory picker and reports its authorized native path.
+  async getDirectoryPath(initialDirectory: string | null, result: Result<string | null>): Promise<void> {
     try {
-      this.cancelDirectory = pickSandboxDirectory(this.binding.getAbility().context, initialDirectory, complete,
-        (error: Error): void => {
-          this.cancelDirectory = null;
-          result.error(error);
-        });
+      await this.folderGrantsReady;
+      const path = await pickAuthorizedDirectory(this.binding.getAbility().context);
+      result.success(path);
     } catch (error) {
-      this.cancelDirectory = null;
       result.error(error as Error);
     }
   }
 
   /// Releases both channels and every input descriptor when registration is detached.
   closeChannels(): void {
-    this.cancelDirectory?.();
     this.directoryChannel?.setMessageHandler(null);
     this.directoryChannel = null;
     this.saveChannel?.setMethodCallHandler(null);
@@ -343,11 +332,7 @@ export class FileSelectorApiImpl {
             (path: string | null): void => { reply.reply([path]); },
             (error: Error): void => { reply.reply(wrapPickerError(error)); }
           );
-          try {
-            api.getDirectoryPath(args[0] as string | null, callback);
-          } catch (error) {
-            callback.error(error as Error);
-          }
+          api.getDirectoryPath(args[0] as string | null, callback);
         }
       });
     }

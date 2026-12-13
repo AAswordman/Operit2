@@ -1037,7 +1037,7 @@ impl AIToolHandler {
         request: &ToolCall,
         policy: ToolExecutionPolicy,
     ) -> Result<Vec<ToolResult>, String> {
-        let context = ToolInvocationContext::capture(self.clone());
+        let context = ToolInvocationContext::capture(self.clone()).withPolicy(&policy);
         if matches!(policy, ToolExecutionPolicy::Ai) {
             if let Ok(target) = request.resolveTarget() {
                 if target.name.split_once(':').is_some() {
@@ -1514,7 +1514,9 @@ impl JsExecutionHost for AIToolHandler {
         }
         // Device selection changes transport only, never the direct SDK admission policy.
         if request.device.is_some() {
-            return self.runtimeSupport().executeDeviceTool(request);
+            let context = ToolInvocationContext::capture(self.clone());
+            let support = self.runtimeSupport();
+            return Box::pin(async move { context.scope(async { support.executeDeviceTool(request).await }).await });
         }
         if let Err(error) = self.admitTlsProfile(request.parameters.get("tls_profile")) {
             return Box::pin(async move {
@@ -2901,6 +2903,63 @@ mod tests {
         AITool { name: name.into(), parameters: parameters.iter().map(|(name, value)| ToolParameter {
             name: (*name).into(), value: (*value).into(),
         }).collect() }
+    }
+
+    /// Restricts AI file mutations across scheduling while allowing independent user calls.
+    #[tokio::test]
+    async fn file_protection_applies_only_to_ai_origin() {
+        use crate::tools::defaultTool::standard::StandardFileSystemTools::{FileSystemToolExecutor, FileSystemToolOperation};
+        operit_host_api::HostManager::setDefaultHostJavaScriptRuntimeHost(Arc::new(
+            operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new(),
+        ));
+        PipelineFixture::configure_package_scheduler();
+        let fixture = TransferFixture::new();
+        let files = &fixture.files;
+        let storage = Arc::new(operit_host_native_storage::NativeRuntimeStorageHost::new(
+            fixture.root.join("runtime"), fixture.root.join("workspaces"),
+        ));
+        let mut handler = AIToolHandler::new(HostManager {
+            runtimeStorageHost: Some(storage),
+            hostRuntimeTaskSchedulerHost: Some(operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost()),
+            ..Default::default()
+        }, ToolRuntimeDependencies::new(Arc::new(UnusedRuntimeSupport { package_assets: None }),
+            Arc::new(operit_js_bridge::javascript::JsExecutionProvider::HostJsExecutionProvider::new())));
+        handler.registerBuiltinTool(BuiltinToolName::WriteFile, RegisteredToolExecutor::Asynchronous(Box::new(FileSystemToolExecutor {
+            tools: fixture.tools.clone(), operation: FileSystemToolOperation::WriteFile,
+        })), ToolRegistrationVisibility::PUBLIC);
+        let path = operit_vfs::VfsPath::runtimeDataPath(
+            operit_util::RuntimeStorageLayout::RUNTIME_SYNC_LOCAL_DEVICE_ID_PATH,
+        ).unwrap();
+        files.writeFile(&path, "original", false).unwrap();
+        let request = ToolCall::from(&transfer_call("write_file", &[("path", &path), ("content", "updated")]));
+        let nested = ToolInvocationContext::capture(handler.clone()).withPolicy(&ToolExecutionPolicy::Ai);
+        let denied = nested.clone().scope(handler.executeToolInvocation(&request, ToolExecutionPolicy::Direct)).await.unwrap();
+        assert!(!denied[0].success, "AI origin must retain protection without permission preflight");
+        assert_eq!(files.readFile(&path).unwrap(), "original");
+        let captured = nested.scope(async { handler.capture_tool_invocation_host() }).await;
+        let denied = captured.execute_tool_call(JsToolCallRequest {
+            tool_type: "default".into(), tool_name: request.name.clone(),
+            parameters: request.parameters.clone(), device: None,
+        }).await;
+        assert!(!denied.success, "Nested plugin calls must retain AI origin");
+        assert_eq!(files.readFile(&path).unwrap(), "original");
+        drop(captured);
+        for (method, allowed) in [("execute_ai", false), ("execute", true)] {
+            let mut stream = crate::tools::DeviceTools::DeviceToolService::open(&handler, CoreWatchRequest {
+                requestId: operit_link::CoreRequestId(method.into()),
+                target: crate::tools::DeviceTools::DEVICE_TOOL_TARGET.into(), propertyName: method.into(),
+                args: operit_link::toCoreValue(JsToolCallRequest { tool_type: "default".into(),
+                    tool_name: request.name.clone(), parameters: request.parameters.clone(), device: None }).unwrap(),
+            }, "peer".into()).unwrap();
+            let reply: JsToolCallResult = operit_link::fromCoreValue(stream.recv().await.unwrap().value).unwrap();
+            assert_eq!(reply.success, allowed, "{method}: {:?}", reply.error);
+            assert_eq!(files.readFile(&path).unwrap(), if allowed { "updated" } else { "original" });
+        }
+        let allowed = handler.executeToolInvocation(&request, ToolExecutionPolicy::Direct).await.unwrap();
+        assert!(allowed[0].success, "{:?}", allowed[0].error);
+        assert_eq!(files.readFile(&path).unwrap(), "updated");
+        files.writeFile(&path, "application", false).unwrap();
+        assert_eq!(files.readFile(&path).unwrap(), "application");
     }
 
     /// Routes both HEIF extensions through model image registration and host OCR.
