@@ -16,17 +16,34 @@ pub(super) fn request_url(
     let segments: Vec<_> = url
         .path_segments()
         .ok_or_else(|| "Google model-list endpoint must have URL path segments".to_string())?
+        .filter(|segment| !segment.is_empty())
         .collect();
-    let path = match segments.as_slice() {
-        [] | [""] => operation.path.clone(),
-        [version @ ("v1" | "v1beta")]
-        | [version @ ("v1" | "v1beta"), ""]
-        | [version @ ("v1" | "v1beta"), "models", ..] => format!("/{version}/models"),
-        _ => {
-            return Err(format!(
-                "unsupported Google model-list endpoint path: {}",
-                url.path()
-            ))
+    // Match the version anywhere so gateway prefixes (e.g. /relay/v1beta) are preserved,
+    // mirroring the OpenAI-compatible `models_path()` semantics. Rebuild as
+    // "<prefix>/<version>/models" instead of discarding the configured prefix.
+    // The version may be followed by `models` (and optional trailing resource segments).
+    let is_version = |segment: &str| segment == "v1" || segment == "v1beta";
+    let path = if segments.is_empty() {
+        operation.path.clone()
+    } else {
+        let version_index = segments.iter().enumerate().find(|(index, segment)| {
+            is_version(segment)
+                && segments
+                    .get(index + 1)
+                    .map_or(true, |next| *next == "models")
+        });
+        match version_index {
+            Some((index, _)) => {
+                let mut parts = segments[..index + 1].to_vec();
+                parts.push("models");
+                format!("/{}", parts.join("/"))
+            }
+            None => {
+                return Err(format!(
+                    "unsupported Google model-list endpoint path: {}",
+                    url.path()
+                ));
+            }
         }
     };
     url.set_path(&path);

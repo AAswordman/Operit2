@@ -47,6 +47,8 @@ export interface CharacterRepository {
   restoreConversationGroups(groups: ConversationGroupRecord[]): Promise<void>;
   /** Lists full character records in this operation's snapshot. */
   listCharacters(): Promise<Card[]>;
+  /** Assigns sequential manual display positions to the exact supplied card identities. */
+  reorderCharacters(ids: string[]): Promise<Card[]>;
   /** Requires the exact existing character identity. */
   getCharacter(id: string): Promise<Card>;
   /** Allocates a plugin identity and writes all supplied character fields. */

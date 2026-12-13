@@ -1,6 +1,7 @@
 import type { ComposeDslContext, ComposeLazyItems, ComposeNode } from "../../../../types/v201/compose-dsl";
 import { reconcileSidebarCatalog, parseCurrentSidebar, preparedSidebar, sidebarCatalogKey, type CurrentSidebar, type SidebarCatalog, type ConversationSidebarGroup, type ConversationSidebarScope } from "./ui-sidebar";
 import { callMainDomain, encodeSelection } from "./ui-contributions";
+import { parseChatSelection } from "./chat-bindings";
 import { createChatInput } from "./chat-lifecycle";
 import { nativeSidebarItems } from "./ui-sidebar-native-layout";
 import { deleteConversationGroupMembers, type SidebarDeletionProgress } from "./sidebar-group-delete";
@@ -322,6 +323,26 @@ export function renderSidebarScreen(ctx: ComposeDslContext): ComposeNode {
     } catch (failure) { update({ error: String(failure) }); throw failure; }
     finally { update({ busy: false }); }
   }
+  /** Reorders role-card sections by their persisted selections, leaving groups in their member-driven order. */
+  async function dropSection(sourceSectionId: string, targetSectionId: string): Promise<void> {
+    await run(async () => {
+      const data = visibleCatalog();
+      if (data === null || data.view !== "characters") throw new Error("The role directory is not available for reordering");
+      const source = parseChatSelection(sourceSectionId), target = parseChatSelection(targetSectionId);
+      if (source.kind !== "card" || target.kind !== "card") throw new Error("Only role-card sections can be reordered");
+      const ids = data.sections.filter(section => section.kind === "card").map(section => {
+        const selection = parseChatSelection(section.id);
+        if (selection.kind !== "card") throw new Error("A role-card section has an invalid selection");
+        return selection.id;
+      });
+      const from = ids.indexOf(source.id), to = ids.indexOf(target.id);
+      if (from < 0 || to < 0) throw new Error("The reordered role card is no longer in the directory");
+      if (from === to) return;
+      ids.splice(to, 0, ids.splice(from, 1)[0]!);
+      await callMainDomain("character.reorder", { ids });
+      await refresh();
+    });
+  }
   function visibleCatalog(): SidebarCatalog | null {
     const data = latest.current.data;
     return data === null || data.view !== current.current.input.view ? null
@@ -379,7 +400,7 @@ export function renderSidebarScreen(ctx: ComposeDslContext): ComposeNode {
   let items: ComposeLazyItems | null = null;
   if (data !== null) {
     const actions = { activate, toggleSection, toggleGroup, menu, longPress,
-      rename: renameChat, confirmSwipeDelete, drop };
+      rename: renameChat, confirmSwipeDelete, drop, dropSection };
     // Retained row callbacks read the actions from the latest render.
     const layoutActions = ctx.useRef("native-sidebar-layout-actions", actions);
     Object.assign(layoutActions.current, actions);

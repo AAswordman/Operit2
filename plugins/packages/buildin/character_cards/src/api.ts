@@ -144,6 +144,7 @@ export interface CharacterRecord {
   ttsConfigId: string | null; themeConfigId: string | null; memoryBindingMode: string; sharedMemoryId: string | null;
   sharedMemoryMounts: { sharedMemoryId: string; readable: boolean; writable: boolean }[];
   toolAccessConfig: { enabled: boolean; allowedBuiltinTools: string[]; allowedPackages: string[]; allowedSkills: string[]; allowedMcpServers: string[] };
+  sortOrder: number;
   createdAt: number; updatedAt: number;
 }
 /** Defines the complete stored group record. */
@@ -277,6 +278,7 @@ export interface DomainOperations {
   "chat.configuration.binding.delete": { input: { chatId: string }; output: { chatId: string; deleted: boolean } };
   snapshot: { input: EmptyParams; output: SnapshotRecord };
   "character.list": { input: EmptyParams; output: CharacterRecord[] };
+  "character.reorder": { input: { ids: string[] }; output: CharacterRecord[] };
   "character.get": { input: IdParams; output: CharacterRecord };
   "character.create": { input: { values: CharacterCreate }; output: CharacterRecord };
   "character.update": { input: { id: string; changes: CharacterChanges }; output: CharacterRecord };
@@ -383,6 +385,8 @@ export const characterCards = {
   characters: {
     /** Lists complete characters. */
     list: (): Promise<CharacterRecord[]> => call("character.list", {}),
+    /** Persists a new manual display order for all characters. */
+    reorder: (payload: DomainInput<"character.reorder">): Promise<CharacterRecord[]> => call("character.reorder", payload),
     /** Reads a character. */
     get: (payload: IdParams): Promise<CharacterRecord> => call("character.get", payload),
     /** Creates a character. */
