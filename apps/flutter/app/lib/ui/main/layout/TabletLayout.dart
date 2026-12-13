@@ -19,6 +19,7 @@ import '../components/NavigationDrawerAppearance.dart';
 import '../navigation/AppNavigationModels.dart';
 import '../screens/ScreenRouteRegistry.dart';
 import 'NavigationLayoutMetrics.dart';
+import 'NavigationSidebarState.dart';
 
 class TabletLayout extends StatefulWidget {
   const TabletLayout({
@@ -30,7 +31,7 @@ class TabletLayout extends StatefulWidget {
     required this.selectedRouteId,
     required this.drawerConversationState,
     required this.isTabletSidebarExpanded,
-    this.tabletSidebarWidth = navigationSidebarDefaultWidth,
+    required this.sidebarState,
     required this.collapsedTabletSidebarWidth,
     required this.onNavigationEntrySelected,
     required this.onConversationActivated,
@@ -46,8 +47,8 @@ class TabletLayout extends StatefulWidget {
   final ValueListenable<DrawerConversationState> drawerConversationState;
   final bool isTabletSidebarExpanded;
 
-  /// Initial width before the user resizes the expanded conversation list.
-  final double tabletSidebarWidth;
+  /// Keeps the chosen width alive when the host replaces this layout.
+  final NavigationSidebarState sidebarState;
   final double collapsedTabletSidebarWidth;
   final ValueChanged<NavigationEntrySpec> onNavigationEntrySelected;
   final VoidCallback onConversationActivated;
@@ -70,7 +71,6 @@ class _TabletLayoutState extends State<TabletLayout> {
   late bool _isSidebarContentExpanded;
   Timer? _contentSwitchTimer;
   Timer? _widthSwitchTimer;
-  double? _preferredSidebarWidth;
   bool _resizing = false;
 
   @override
@@ -197,13 +197,12 @@ class _TabletLayoutState extends State<TabletLayout> {
                   ),
                 );
                 final hasRoom = maximumWidth >= navigationSidebarMinWidth;
-                final sidebarWidth =
-                    (_preferredSidebarWidth ?? widget.tabletSidebarWidth)
-                        .clamp(
-                          navigationSidebarMinWidth,
-                          math.max(navigationSidebarMinWidth, maximumWidth),
-                        )
-                        .toDouble();
+                final sidebarWidth = widget.sidebarState.width
+                    .clamp(
+                      navigationSidebarMinWidth,
+                      math.max(navigationSidebarMinWidth, maximumWidth),
+                    )
+                    .toDouble();
                 final showConversationPanel =
                     isChatRoute && _isSidebarWidthExpanded && hasRoom;
                 final targetWidth = showConversationPanel ? sidebarWidth : 0.0;
@@ -254,14 +253,14 @@ class _TabletLayoutState extends State<TabletLayout> {
                               resizing: _resizing,
                               onDragStart: (_) {
                                 setState(() {
-                                  _preferredSidebarWidth = visibleWidth;
+                                  widget.sidebarState.width = visibleWidth;
                                   _resizing = true;
                                 });
                               },
                               onDragUpdate: (details) {
                                 setState(() {
-                                  _preferredSidebarWidth =
-                                      (_preferredSidebarWidth! +
+                                  widget.sidebarState.width =
+                                      (widget.sidebarState.width +
                                               details.delta.dx)
                                           .clamp(
                                             navigationSidebarMinWidth,

@@ -27,6 +27,7 @@ import 'package:operit2/ui/main/components/CollapsedDrawerContent.dart';
 import 'package:operit2/ui/main/components/DrawerContent.dart';
 import 'package:operit2/ui/main/components/DrawerConversationState.dart';
 import 'package:operit2/ui/main/layout/TabletLayout.dart';
+import 'package:operit2/ui/main/layout/NavigationSidebarState.dart';
 import 'package:operit2/ui/main/components/NavigationDrawerAppearance.dart';
 import 'package:operit2/ui/main/navigation/AppNavigationModels.dart';
 import 'package:operit2/ui/main/screens/ScreenRouteRegistry.dart';
@@ -2818,7 +2819,7 @@ Widget _tabletSidebar(
               ScreenRouteRegistry.routeIdOf(ScreenRouteRegistry.aiChat),
           drawerConversationState: conversations,
           isTabletSidebarExpanded: expanded.value,
-          tabletSidebarWidth: 280,
+          sidebarState: NavigationSidebarState(),
           collapsedTabletSidebarWidth: 56,
           onExpandSidebar: () => expanded.value = true,
           onCollapseSidebar: () => expanded.value = false,

@@ -24,6 +24,7 @@ import '../components/AppContent.dart';
 import '../components/DrawerConversationState.dart';
 import '../components/SidebarChatCreation.dart';
 import '../layout/NavigationLayoutMetrics.dart';
+import '../layout/NavigationSidebarState.dart';
 import '../layout/PhoneLayout.dart';
 import '../MainLayoutController.dart';
 import '../TopBarController.dart';
@@ -90,6 +91,8 @@ class _OperitMainScreenState extends State<OperitMainScreen> {
   StreamSubscription<List<String>>? _drawerActiveStreamingChatIdsSubscription;
   late final ValueNotifier<bool> _drawerOpenState;
   bool _isTabletSidebarExpanded = true;
+  final NavigationSidebarState _navigationSidebarState =
+      NavigationSidebarState();
   bool _isNavigatingBack = false;
   bool _requestedInitialToolPkgNavigationRefresh = false;
   StreamSubscription<void>? _toolPkgCatalogChangeSubscription;
@@ -827,6 +830,7 @@ class _OperitMainScreenState extends State<OperitMainScreen> {
                   child: Scaffold(
                     body: useTabletLayout
                         ? TabletLayout(
+                            sidebarState: _navigationSidebarState,
                             content: content,
                             navigationEntries:
                                 _navigationModel.navigationEntries,
