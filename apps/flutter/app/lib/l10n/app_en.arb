@@ -1893,6 +1893,8 @@
   "settingsAppearanceBubbleImageCrop": "Crop",
   "settingsAppearanceBubbleImageRepeat": "Repeat region",
   "settingsAppearanceBubbleImageScale": "Image scale",
+  "settingsAppearanceBubbleContentPaddingLeft": "Left content padding",
+  "settingsAppearanceBubbleContentPaddingRight": "Right content padding",
   "settingsAppearanceBubbleImageCropLeft": "Crop left",
   "settingsAppearanceBubbleImageCropTop": "Crop top",
   "settingsAppearanceBubbleImageCropRight": "Crop right",

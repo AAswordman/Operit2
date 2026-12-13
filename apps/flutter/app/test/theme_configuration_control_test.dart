@@ -1055,6 +1055,12 @@ void main() {
       expect(previewFinder, findsOneWidget);
       final previewState = tester.state(previewFinder);
       final previewTopLeft = tester.getTopLeft(previewFinder);
+      final transcript = find.descendant(
+        of: previewFinder,
+        matching: find.byType(SingleChildScrollView),
+      ).first;
+      // Keep enough space for message content beside the real composer chrome.
+      expect(tester.getSize(transcript).height, greaterThanOrEqualTo(140));
       await tester.drag(_settingsList('theme'), const Offset(0, -800));
       await tester.pumpAndSettle();
       expect(previewFinder, findsOneWidget);

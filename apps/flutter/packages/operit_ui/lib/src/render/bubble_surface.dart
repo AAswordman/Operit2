@@ -367,6 +367,7 @@ class _BubbleImagePainter extends CustomPainter {
     );
   }
 
+  /// Fits the unscaled caps once so the user's zoom remains visible on large assets.
   _BubbleDstSliceLayout _computeDstSliceLayout(
     _BubbleSliceLayout layout,
     int dstWidth,
@@ -374,46 +375,40 @@ class _BubbleImagePainter extends CustomPainter {
     double imageScale,
   ) {
     final uniformScale = imageScale.clamp(0.2, 3.0);
-    var leftDstWidth = math.max(
-      0,
-      (layout.leftCapWidth * uniformScale).round(),
+    final capScale = math.min(
+      1.0,
+      math.min(
+        dstWidth / math.max(1, layout.srcWidth),
+        dstHeight / math.max(1, layout.srcHeight),
+      ),
     );
-    var rightDstWidth = math.max(
+    final capFraction =
+        capScale *
+        math.max(
+          (layout.leftCapWidth + layout.rightCapWidth) / dstWidth,
+          (layout.topCapHeight + layout.bottomCapHeight) / dstHeight,
+        );
+    // Reserve the center continuously so further zoom keeps moving the caps.
+    final effectiveScale =
+        capScale *
+        uniformScale /
+        (1 + capFraction * math.max(0.0, uniformScale - 1));
+    final leftDstWidth = math.max(
       0,
-      (layout.rightCapWidth * uniformScale).round(),
+      (layout.leftCapWidth * effectiveScale).round(),
     );
-    var topDstHeight = math.max(
+    final rightDstWidth = math.max(
       0,
-      (layout.topCapHeight * uniformScale).round(),
+      (layout.rightCapWidth * effectiveScale).round(),
     );
-    var bottomDstHeight = math.max(
+    final topDstHeight = math.max(
       0,
-      (layout.bottomCapHeight * uniformScale).round(),
+      (layout.topCapHeight * effectiveScale).round(),
     );
-
-    if (leftDstWidth + rightDstWidth >= dstWidth) {
-      final target = math.max(0, dstWidth - 1);
-      final total = math.max(1, leftDstWidth + rightDstWidth);
-      final ratio = target / total;
-      leftDstWidth = math.max(0, (leftDstWidth * ratio).round());
-      rightDstWidth = math.max(0, (rightDstWidth * ratio).round());
-      final overflow = leftDstWidth + rightDstWidth - target;
-      if (overflow > 0) {
-        rightDstWidth = math.max(0, rightDstWidth - overflow);
-      }
-    }
-
-    if (topDstHeight + bottomDstHeight >= dstHeight) {
-      final target = math.max(0, dstHeight - 1);
-      final total = math.max(1, topDstHeight + bottomDstHeight);
-      final ratio = target / total;
-      topDstHeight = math.max(0, (topDstHeight * ratio).round());
-      bottomDstHeight = math.max(0, (bottomDstHeight * ratio).round());
-      final overflow = topDstHeight + bottomDstHeight - target;
-      if (overflow > 0) {
-        bottomDstHeight = math.max(0, bottomDstHeight - overflow);
-      }
-    }
+    final bottomDstHeight = math.max(
+      0,
+      (layout.bottomCapHeight * effectiveScale).round(),
+    );
 
     final centerDstStartX = leftDstWidth;
     final centerDstEndX = math.max(centerDstStartX, dstWidth - rightDstWidth);
@@ -432,8 +427,8 @@ class _BubbleImagePainter extends CustomPainter {
       centerDstEndX: centerDstEndX,
       centerDstStartY: centerDstStartY,
       centerDstEndY: centerDstEndY,
-      scaleX: uniformScale,
-      scaleY: uniformScale,
+      scaleX: effectiveScale,
+      scaleY: effectiveScale,
     );
   }
 

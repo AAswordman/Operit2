@@ -1879,6 +1879,8 @@
   "settingsAppearanceBubbleImageCrop": "Recadrer",
   "settingsAppearanceBubbleImageRepeat": "Zone de répétition",
   "settingsAppearanceBubbleImageScale": "Échelle de l'image",
+  "settingsAppearanceBubbleContentPaddingLeft": "Marge intérieure gauche",
+  "settingsAppearanceBubbleContentPaddingRight": "Marge intérieure droite",
   "settingsAppearanceBubbleImageCropLeft": "Recadrage gauche",
   "settingsAppearanceBubbleImageCropTop": "Recadrage haut",
   "settingsAppearanceBubbleImageCropRight": "Recadrage droite",

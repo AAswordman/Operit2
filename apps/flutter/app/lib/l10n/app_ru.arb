@@ -1886,6 +1886,8 @@
   "settingsAppearanceBubbleImageCrop": "сбор урожая",
   "settingsAppearanceBubbleImageRepeat": "Повторяющаяся область",
   "settingsAppearanceBubbleImageScale": "Шкала изображений",
+  "settingsAppearanceBubbleContentPaddingLeft": "Внутренний отступ слева",
+  "settingsAppearanceBubbleContentPaddingRight": "Внутренний отступ справа",
   "settingsAppearanceBubbleImageCropLeft": "Сброс оставили",
   "settingsAppearanceBubbleImageCropTop": "Верхний капот",
   "settingsAppearanceBubbleImageCropRight": "Посадка справа",

@@ -1773,6 +1773,8 @@
   "settingsAppearanceBubbleImageCrop": "裁切",
   "settingsAppearanceBubbleImageRepeat": "重复区域",
   "settingsAppearanceBubbleImageScale": "图片缩放",
+  "settingsAppearanceBubbleContentPaddingLeft": "左内边距",
+  "settingsAppearanceBubbleContentPaddingRight": "右内边距",
   "settingsAppearanceBubbleImageCropLeft": "左侧裁切",
   "settingsAppearanceBubbleImageCropTop": "顶部裁切",
   "settingsAppearanceBubbleImageCropRight": "右侧裁切",
