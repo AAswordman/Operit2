@@ -34,8 +34,11 @@ android {
     if (embedded) {
         val main = requireNotNull(mainAndroid)
         signingConfigs.getByName("debug").initWith(requireNotNull(main.buildTypes.getByName("debug").signingConfig))
-        signingConfigs.create("operitRelease").initWith(requireNotNull(main.buildTypes.getByName("release").signingConfig))
-        buildTypes.getByName("release").signingConfig = signingConfigs.getByName("operitRelease")
+        // Follow the main app's release signing only when it actually has a keystore.
+        main.buildTypes.getByName("release").signingConfig?.let { signing ->
+            signingConfigs.create("operitRelease").initWith(signing)
+            buildTypes.getByName("release").signingConfig = signingConfigs.getByName("operitRelease")
+        }
     } else if (providers.gradleProperty("operitSigningProperties").isPresent) {
         val signing = Properties().apply {
             file(providers.gradleProperty("operitSigningProperties").get()).inputStream().use { load(it) }

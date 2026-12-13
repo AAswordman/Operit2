@@ -224,10 +224,9 @@ android {
         }
 
         release {
-            // Fall back to the debug key when no release keystore is configured, so a
-            // build without signing secrets still produces installable artifacts.
+            // Leave the release unsigned when no release keystore is configured, so
+            // builds without signing secrets still produce artifacts.
             signingConfig = signingConfigs.getByName("release").takeIf { it.storeFile != null }
-                ?: signingConfigs.getByName("debug")
             proguardFiles("proguard-rules.pro")
             if (operitExternalRuntime) {
                 proguardFiles(operitModuleAndroid.file("proguard-rules.pro"))

@@ -492,7 +492,7 @@ Linux Release Build       Linux App and/or CLI
 Android Flutter Build     signed Android APKs
 ```
 
-Android Flutter Build requires these repository secrets before it can run:
+For signed updates, configure all four repository secrets for Android Flutter Build.
 
 ```text
 ANDROID_RELEASE_KEYSTORE_BASE64
@@ -503,6 +503,9 @@ ANDROID_RELEASE_KEY_PASSWORD
 
 `ANDROID_RELEASE_KEYSTORE_BASE64` is the Base64 encoding of the Android release
 keystore. The workflow writes the signing material only inside its runner.
+With all four secrets unset, the runner creates a one-time test key for the app,
+accessibility companion and module. A build signed this way cannot update an
+installation signed with a different key. Partial configuration fails the build.
 
 OpenHarmony has no GitHub Actions workflow yet. Its SDK and command-line tools
 are not currently distributed from a reproducible URL available to this

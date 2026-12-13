@@ -126,6 +126,42 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Prepare Android signing key
+        shell: python
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
+        run: |
+          import base64, os, secrets, subprocess, sys
+          sys.path.insert(0, "tools/build_scripts")
+          from common import RELEASE_DIR, write_properties
+
+          key = RELEASE_DIR / "secrets" / "operit2-release.keystore"
+          key.parent.mkdir(parents=True, exist_ok=True)
+          encoded = os.environ.get("KEYSTORE_BASE64")
+          signing = {name: os.environ.get(name, "") for name in (
+              "RELEASE_STORE_PASSWORD", "RELEASE_KEY_ALIAS", "RELEASE_KEY_PASSWORD"
+          )}
+          if encoded and all(signing.values()):
+              key.write_bytes(base64.b64decode(encoded))
+          elif encoded or any(signing.values()):
+              sys.exit("Incomplete Android signing configuration. Set all four ANDROID_RELEASE_* secrets.")
+          else:
+              print("::warning::Using a one-time Android test key. This APK cannot update builds signed with another key.")
+              password = secrets.token_hex(24)
+              print(f"::add-mask::{password}", flush=True)
+              signing.update(RELEASE_STORE_PASSWORD=password, RELEASE_KEY_ALIAS="operit-ci", RELEASE_KEY_PASSWORD=password)
+              subprocess.run([
+                  "keytool", "-genkeypair", "-keystore", str(key), "-storetype", "PKCS12",
+                  "-alias", signing["RELEASE_KEY_ALIAS"], "-keyalg", "RSA", "-keysize", "2048",
+                  "-validity", "10000", "-dname", "CN=Operit2 CI Test",
+                  "-storepass:env", "RELEASE_STORE_PASSWORD", "-keypass:env", "RELEASE_KEY_PASSWORD",
+              ], env={**os.environ, **signing}, check=True)
+          signing["RELEASE_STORE_FILE"] = key.name
+          write_properties(key.parent / "android-signing.properties", signing)
+
       - name: Install FVM
         shell: pwsh
         run: |
@@ -186,11 +222,7 @@ jobs:
           if ($version.Count -ne 1) {
             throw "apps/flutter/app/pubspec.yaml must contain exactly one release version line"
           }
-          python tools/build_scripts/build_flutter_android.py --build-name $version[0].Groups[1].Value --build-number $version[0].Groups[2].Value --enforce-lockfile --skip-signing
-
-      - name: Build and package Android module
-        shell: pwsh
-        run: python tools/build_scripts/build_android_module_release.py --enforce-lockfile --skip-signing
+          python tools/build_scripts/build_flutter_android.py --build-name $version[0].Groups[1].Value --build-number $version[0].Groups[2].Value --enforce-lockfile
 
       - name: Upload Android artifacts
         uses: actions/upload-artifact@v4
@@ -199,6 +231,10 @@ jobs:
           path: tools/release/dist/operit2-app-android-arm64-v8a-*.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: Build and package Android module
+        shell: pwsh
+        run: python tools/build_scripts/build_android_module_release.py --enforce-lockfile
 
       - name: Upload Android module artifact
         uses: actions/upload-artifact@v4
