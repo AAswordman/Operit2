@@ -95,3 +95,45 @@ fn native_history_does_not_parse_literal_xml() {
     let body = test_provider().create_request_body(&send_request(vec![PromptTurn::new(PromptTurnKind::ASSISTANT, text)])).unwrap();
     assert_eq!(body["messages"][0]["content"][0]["text"], text);
 }
+
+/// Distinct calls of the same tool must still match when results arrive in reverse order.
+#[test]
+fn native_history_preserves_distinct_tool_ids() {
+    use operit_model::MessagePart::MessagePart;
+    use operit_model::MessagePartData::ToolCallArguments;
+
+    let ids = ["toolu__A", "toolu_A", "_toolu-A_"];
+    let mut parts = Vec::new();
+    for (i, id) in ids.iter().enumerate() {
+        parts.push(MessagePart::nativeToolCall(
+            format!("call-{i}"),
+            (*id).into(),
+            "lookup".into(),
+            ToolCallArguments::from_provider(json!({"index": i})).unwrap(),
+        ));
+    }
+    for (i, id) in ids.iter().rev().enumerate() {
+        parts.push(MessagePart::toolResult(
+            format!("result-{i}"),
+            parts.len() as i32,
+            Some((*id).into()),
+            "lookup".into(),
+            "success".into(),
+            format!("result for {id}"),
+        ));
+    }
+    let request = send_request(vec![PromptTurn::from_parts(
+        PromptTurnKind::ASSISTANT,
+        parts,
+    )]);
+    let body = test_provider().create_request_body(&request).unwrap();
+    let calls = &body["messages"][0]["content"];
+    let results = &body["messages"][1]["content"];
+    for (i, id) in ids.iter().enumerate() {
+        assert_eq!(calls[i]["id"], *id);
+        assert_eq!(calls[i]["input"]["index"], i);
+        let result = &results[ids.len() - 1 - i];
+        assert_eq!(result["tool_use_id"], *id);
+        assert_eq!(result["content"][0]["text"], format!("result for {id}"));
+    }
+}
