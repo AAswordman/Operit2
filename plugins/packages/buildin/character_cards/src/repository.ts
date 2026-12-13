@@ -3,6 +3,7 @@ import type { CharacterRepository } from "./canonical";
 import type { ActivePrompt, BackupImportResult, Card, CharacterDirectories, CharacterState, ConversationGroupRecord, Group, MemorySpace, ModelSummary, Store, Tag, TagValues, ToolCatalog, TtsConfig, UserDocument, UserDocumentWrite } from "./model";
 import { assertBoolean, assertConversationGroups, assertGroup, assertString, assertTag, assertTagValues, requireId, requireName } from "./validation";
 import { clone } from "./storage/records";
+import { compareCardsByOrder } from "./drafts";
 import { createMemorySpace, normalizeMemoryRecallSettings } from "./storage/state";
 import { DatabaseMemoryRepository } from "./storage/memory-repository";
 import type { CharacterMemoryDatabase } from "./storage/memory";
@@ -73,8 +74,22 @@ export class RepositorySession extends DatabaseMemoryRepository implements Chara
     if (this.directories === null) throw new Error("External model, TTS and full tool-source directory readers have not been connected");
     return this.directories;
   }
-  /** Lists complete stored characters. */
-  async listCharacters(): Promise<Card[]> { return copy(this.state.cards); }
+  /** Lists complete stored characters in their persisted manual display order. */
+  async listCharacters(): Promise<Card[]> { return copy([...this.state.cards].sort(compareCardsByOrder)); }
+  /** Assigns sequential manual positions to the exact full set of stored card identities. */
+  async reorderCharacters(ids: string[]): Promise<Card[]> {
+    if (!Array.isArray(ids) || ids.some(id => typeof id !== "string")) throw new Error("Character order must be a list of identities");
+    const existing = this.state.cards;
+    if (ids.length !== existing.length || new Set(ids).size !== existing.length) throw new Error("Character order must list every stored card exactly once");
+    const known = new Set(existing.map(card => card.id));
+    for (const id of ids) if (!known.has(id)) throw new Error("Character order references an unknown card: " + id);
+    const now = Date.now();
+    for (const [position, id] of ids.entries()) {
+      const card = existing.find(value => value.id === id)!;
+      if (card.sortOrder !== position) { card.sortOrder = position; card.updatedAt = now; }
+    }
+    return this.listCharacters();
+  }
   /** Reads one complete stored character. */
   async getCharacter(id: string): Promise<Card> { return copy(get(this.state.cards, id, "character")); }
   /** Initializes a missing library only after the user's explicit request. */
