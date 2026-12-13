@@ -494,6 +494,10 @@ impl ModelsDevCatalog {
         }
         let index = bare.find(':').filter(|index| *index > 0)?;
         self.facts.get(&bare[..index])
+            // A colon can also be a gateway/vendor prefix (`cn:glm-5`), where the model
+            // id follows the colon. Try that spelling too, keeping the before-colon tag
+            // (`glm-5:free`) lookup first so existing tag semantics win.
+            .or_else(|| self.facts.get(&bare[index + 1..]))
     }
 
     /// The known model a relay renamed to this bare id, and the window the rename names:
@@ -957,6 +961,11 @@ mod tests {
         assert!(catalog.facts(&[], "claude-glm-5").is_some());
         assert!(catalog.facts(&[], "nyro-gpt-5").is_some());
         assert!(catalog.facts(&[], "glm-5:free").is_some());
+        // A gateway/vendor prefix before the colon (`cn:glm-5`) resolves by the model id
+        // after the colon, while existing before-colon tag lookups keep priority.
+        let colon = catalog.facts(&[], "cn:glm-5").expect("colon vendor prefix");
+        assert_eq!(colon.catalogModelId, "glm-5");
+        assert_eq!(colon.contextTokens, Some(204_800));
         assert!(catalog.facts(&[], "glm-5 (WB)").is_some());
         let spelt = catalog
             .facts(&[], "kimi-k3-1-pro-261024")
