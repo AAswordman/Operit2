@@ -23,6 +23,8 @@ export interface Card {
   sharedMemoryId: string | null;
   sharedMemoryMounts: SharedMemoryMount[];
   toolAccessConfig: ToolAccessConfig;
+  /** Explicit manual display position; lower values render first. Persisted so role order survives storage key sorting. */
+  sortOrder: number;
   createdAt: number;
   updatedAt: number;
 }

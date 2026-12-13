@@ -1,5 +1,14 @@
 import type { Card, Group, TagValues } from "./model";
 
+/**
+ * Orders cards by their persisted manual position, then creation time and identity as
+ * stable fallbacks. Cards written before sortOrder existed all default to 0, so legacy
+ * installations keep a deterministic creation order instead of an arbitrary storage order.
+ */
+export function compareCardsByOrder(left: Card, right: Card): number {
+  return left.sortOrder - right.sortOrder || left.createdAt - right.createdAt || left.id.localeCompare(right.id);
+}
+
 /** Initializes an explicit new-character form using the canonical schema's creation values. */
 export function createCharacterDraft(): Card {
   return {
@@ -8,7 +17,7 @@ export function createCharacterDraft(): Card {
     advancedCustomPrompt: "", marks: "", chatModelBindingMode: "FOLLOW_GLOBAL", chatModelId: null, chatProviderId: null,
     ttsConfigId: null, themeConfigId: null, memoryBindingMode: "CHARACTER", sharedMemoryId: null, sharedMemoryMounts: [],
     toolAccessConfig: { enabled: false, allowedBuiltinTools: [], allowedPackages: [], allowedSkills: [], allowedMcpServers: [] },
-    createdAt: 0, updatedAt: 0,
+    sortOrder: 0, createdAt: 0, updatedAt: 0,
   };
 }
 
@@ -42,6 +51,8 @@ export function readCharacter(value: unknown, id = ""): Card {
     const timestamp = typeof source[field] === "string" ? Number(source[field]) : source[field];
     card[field] = typeof timestamp === "number" && Number.isSafeInteger(timestamp) && timestamp >= 0 ? timestamp : 0;
   }
+  const order = typeof source.sortOrder === "string" ? Number(source.sortOrder) : source.sortOrder;
+  card.sortOrder = typeof order === "number" && Number.isSafeInteger(order) && order >= 0 ? order : 0;
   const policy = card.toolAccessConfig;
   card.toolAccessConfig = { ...defaults.toolAccessConfig };
   card.toolAccessConfig.enabled = policy.enabled === true;
