@@ -191,7 +191,7 @@ the referenced source files and CI workflows when changing a build dependency.
 | Dart SDK | `^3.10.8` | `apps/flutter/app/pubspec.yaml`; supplied by the pinned Flutter SDK |
 | Rust toolchain | 1.95.0 | `RUST_TOOLCHAIN_VERSION` in `.github/workflows/`; rustup |
 | Node.js | 24 | `actions/setup-node` in the CI workflows |
-| Java | Temurin 17 | `actions/setup-java` in `.github/workflows/android-flutter-build.yml` |
+| Java | Temurin 21 | `actions/setup-java` in `.github/workflows/android-flutter-build.yml` |
 | Gradle | 8.14 | `apps/flutter/app/android/gradle/wrapper/gradle-wrapper.properties` |
 | Workflow package manager | pnpm 12.23.0 | `plugins/packages/buildin/workflow/package.json` |
 

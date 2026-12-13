@@ -124,7 +124,7 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
 
       - name: Prepare Android signing key
         shell: python
@@ -171,7 +171,11 @@ jobs:
       - name: Install project Flutter SDK
         working-directory: apps/flutter/app
         shell: pwsh
-        run: fvm install --skip-pub-get
+        run: |
+          fvm install --skip-pub-get
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # embeddedShizuku compiles Java 21 sources. Use the JDK selected by setup-java.
+          & .\.fvm\flutter_sdk\bin\flutter.bat config --jdk-dir "$env:JAVA_HOME"
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@master
