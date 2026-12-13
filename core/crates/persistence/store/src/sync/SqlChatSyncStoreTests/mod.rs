@@ -146,9 +146,9 @@ fn canonical_payload_matches_persisted_outbox_for_shuffled_rows_and_local_ids() 
     }
     let operation = upsertOperation(1,"unused");
     database.store().transaction(|tx| {
-        insertOperation(tx,&operation,&payload)?;
+        insertOperation(tx,&operation,payload.clone())?;
         let stored = readPayload(&mut |sql,params|tx.queryRows(sql,params),&operation.opId)?;
-        assert_eq!(payload.clone().canonical(),stored);
+        assert_eq!(payload.canonical(),stored);
         let row = tx.queryOne("SELECT fingerprint FROM _operit_compacted WHERE id=?1",sqliteParams![operation.opId])?.unwrap();
         assert_eq!(row.get::<_,String>(0)?,crate::Transaction::operation_digest(&operation.with_payload(serde_json::to_value(stored).unwrap())).unwrap());
         Ok(())
@@ -212,6 +212,112 @@ fn upsertOperation(sequence: i64, content: &str) -> SyncOperation {
         createdAt: sequence,
         schemaVersion: CHAT_SYNC_OPERATION_SCHEMA_VERSION,
     }
+}
+
+/// Produces the incident-sized input without allocating its body in the test process.
+#[test]
+#[ignore = "writes a 208 MiB blob and two SQL copies"]
+fn incident_sized_chat_stream_and_replay() {
+    use crate::RuntimeFileSyncStore::RuntimeFileSyncStore;
+    struct Parts;
+    impl Serialize for Parts {
+        /// Emits canonical, ordered rows one at a time.
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            use serde::ser::SerializeSeq;
+            let mut rows = serializer.serialize_seq(Some(78361))?;
+            let mut part = messagePart("chat-remote", 0, &"x".repeat(2340));
+            for index in 0..78361 {
+                part.messageTimestamp = 1 + index * 1273 / 78361;
+                part.sequence = index as i32;
+                part.partId = format!("part-{index}");
+                rows.serialize_element(&crate::Transaction::CanonicalValue(&serde_json::to_value(&part).unwrap()))?;
+            }
+            rows.end()
+        }
+    }
+    #[derive(Serialize)]
+    struct Body {
+        chatRows: serde_json::Value, deletions: Vec<ChatSyncDeletion>, messageRows: serde_json::Value,
+        partRows: Parts, variantRows: Vec<MessageVariantEntity>,
+    }
+    let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let (paths, database, store) = openTestStore("incident-stream");
+    let files = RuntimeFileSyncStore::new(crate::RuntimeStorageHost::defaultRuntimeStorageHost(), crate::RuntimeStorageHost::runtimeStoragePath(&paths.sync_dir()));
+    let mut wire = upsertOperation(1, "");
+    wire.entityId = "chat-remote".into();
+    wire.entityType = "chat".into();
+    wire.semantics = SyncOperationSemantics::Transaction;
+    let mut chats = serde_json::json!([chat("chat-remote")]);
+    let mut messages = serde_json::to_value((1..=1273).map(|time| message("chat-remote", time, "")).collect::<Vec<_>>()).unwrap();
+    chats.sort_all_objects();
+    messages.sort_all_objects();
+    let reference = files.storeJsonBlob(&wire.with_payload(Body {
+        chatRows: chats, deletions: vec![], variantRows: vec![], partRows: Parts,
+        messageRows: messages,
+    })).unwrap();
+    eprintln!("chat blob bytes={}", reference.size);
+    wire.payload = serde_json::json!({"transactionBlob": reference});
+    let incoming = SqlChatSyncStore::hydrateTransaction(&files, wire).unwrap();
+    store.applyOperation(&incoming).unwrap();
+    eprintln!("committed");
+    for _ in 0..50 { store.applyOperation(&incoming).unwrap(); }
+    let planned = store.planOperationsSince(&SyncClock::empty(), &[], 10).unwrap().remove(0);
+    assert_eq!((planned.read)().unwrap(), incoming);
+    assert_eq!(sqlOperationCount(&database), 1);
+    assert_eq!(database.store().queryScalar::<i64>("SELECT COUNT(*) FROM message_parts", vec![]).unwrap(), 78361);
+    assert_eq!(database.store().queryScalar::<i64>("SELECT COUNT(*) FROM messages", vec![]).unwrap(), 1273);
+}
+
+/// A full chat travels through the journal as a reference, including retries.
+#[test]
+fn memory_regression_chat_blob_is_bounded_and_atomic() {
+    use crate::RuntimeFileSyncStore::RuntimeFileSyncStore;
+    let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let (paths, database, store) = openTestStore("chat-stream");
+    let host = crate::RuntimeStorageHost::defaultRuntimeStorageHost();
+    let files = RuntimeFileSyncStore::new(host.clone(), crate::RuntimeStorageHost::runtimeStoragePath(&paths.sync_dir()));
+    let mut original = upsertOperation(1, "");
+    original.entityType = "chat".into();
+    original.entityId = "chat-remote".into();
+    original.semantics = SyncOperationSemantics::Transaction;
+    let mut rows = Vec::new();
+    for index in 0..193 {
+        let mut part = messagePart("chat-remote", 2000, &"文".repeat(1024));
+        part.sequence = index;
+        part.partId = format!("part-{index}");
+        rows.push(part);
+    }
+    original.payload["partRows"] = serde_json::to_value(rows).unwrap();
+    let wire = files.prepareTransactionForTransport(original.clone()).unwrap();
+    assert_eq!(files.hydrateTransaction(wire.clone()).unwrap(), original);
+    let incoming = SqlChatSyncStore::hydrateTransaction(&files, wire.clone()).unwrap();
+    assert!(serde_json::to_vec(&incoming).unwrap().len() < 1024);
+    let mut forged = incoming.clone();
+    forged.createdAt += 1;
+    assert!(store.applyOperation(&forged).is_err());
+    let reference = RuntimeFileSyncStore::requiredBlob(&wire).unwrap().unwrap();
+    let bytes = files.readBlob(&reference).unwrap();
+    let path = files.blobStoragePath(&reference).unwrap();
+    host.writeBytes(&path, &bytes[..bytes.len()-2]).unwrap();
+    assert!(store.applyOperation(&incoming).is_err());
+    assert_eq!(sqlOperationCount(&database), 0);
+    assert_eq!(database.store().queryScalar::<i64>("SELECT COUNT(*) FROM sync_sql_message_part_rows", vec![]).unwrap(), 0);
+    files.writeBlob(&reference, &bytes).unwrap();
+    store.applyOperation(&incoming).unwrap();
+    store.applyOperation(&incoming).unwrap();
+    assert_eq!(store.operationsSince(&SyncClock::empty(), &[], 10).unwrap(), vec![original]);
+    let planned = store.planOperationsSince(&SyncClock::empty(), &[], 10).unwrap().remove(0);
+    assert_eq!((planned.read)().unwrap(), incoming);
+    assert_eq!(database.store().queryScalar::<i64>("SELECT COUNT(*) FROM message_parts", vec![]).unwrap(), 193);
+    assert!(store.applyOperation(&forged).is_err());
+    let mut large = upsertOperation(2, &"x".repeat(9 * 1024 * 1024));
+    large.entityType = "chat".into();
+    large.entityId = "chat-remote".into();
+    large.semantics = SyncOperationSemantics::Transaction;
+    large.payload["chatRows"][0]["title"] = serde_json::Value::String("t".repeat(17 * 1024 * 1024));
+    let wire = files.prepareTransactionForTransport(large).unwrap();
+    store.applyOperation(&wire).unwrap();
+    assert_eq!(database.messagePartDao().getPartsForMessage("chat-remote", 2000, 0).unwrap()[0].content.len(), 9 * 1024 * 1024);
 }
 
 /// A chat operation larger than the Link ceiling remains atomic and idempotent through blob transport.
@@ -1186,131 +1292,38 @@ fn stress_stream_snapshots_export_single_final_operation() {
 
 #[test]
 fn stress_many_messages_roundtrip_with_stream_compaction() {
-    let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|error|error.into_inner());
-    let (_sourcePaths, sourceDatabase, sourceSyncStore) = openTestStore("stress-roundtrip-source");
-    let chatId = "chat-stress-roundtrip";
-    let messageCount = 60;
-    let updateRounds = 30;
-    let mut messageIds = Vec::new();
-
-    sourceDatabase.chatDao().insertChat(chat(chatId)).unwrap();
-    for messageIndex in 0..messageCount {
-        let timestamp = 20_000 + messageIndex as i64;
-        let messageId = sourceDatabase
-            .messageDao()
-            .insertMessage(message(chatId, timestamp, ""))
-            .unwrap();
-        updateMessagePart(&sourceDatabase, chatId, timestamp, String::new());
-        messageIds.push((timestamp, messageId));
-    }
-
-    for round in 1..=updateRounds {
-        if round % 50 == 0 {
-            eprintln!("sql sync ultra stress: recording round {round}/{updateRounds}");
-        }
-        for (messageIndex, (timestamp, messageId)) in messageIds.iter().enumerate() {
-            updateMessagePart(
-                &sourceDatabase,
-                chatId,
-                *timestamp,
-                format!("message-{messageIndex}-round-{round}"),
-            );
-            sourceSyncStore
-                .recordMessageSnapshot(chatId, *timestamp)
-                .unwrap();
-        }
-    }
-
-    assert_eq!(sqlOperationCount(&sourceDatabase), messageCount as i64);
-    let operations = sourceSyncStore
-        .operationsSince(
-            &SyncClock::empty(),
-            &[CHAT_SYNC_DOMAIN.to_string()],
-            messageCount + 10,
-        )
-        .unwrap();
-    assert_eq!(operations.len(), messageCount);
-    assert!(operations
-        .iter()
-        .all(|operation| operation.operation == "upsert"));
-    AppDatabase::closeDatabase();
-
-    let (_targetPaths, targetDatabase, targetSyncStore) = openTestStore("stress-roundtrip-target");
-    for operation in &operations {
-        targetSyncStore.applyOperation(operation).unwrap();
-    }
-
-    for messageIndex in 0..messageCount {
-        let timestamp = 20_000 + messageIndex as i64;
-        let message = targetDatabase
-            .messageDao()
-            .getMessageByTimestamp(chatId, timestamp)
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            targetDatabase
-                .messagePartDao()
-                .getPartsForMessage(chatId, timestamp, 0)
-                .unwrap()[0]
-                .content,
-            format!("message-{messageIndex}-round-{updateRounds}")
-        );
-    }
-    assert_eq!(
-        targetSyncStore
-            .localClock()
-            .unwrap()
-            .sequenceFor(&operations[0].originDeviceId),
-        (messageCount * updateRounds) as i64
-    );
-    AppDatabase::closeDatabase();
+    stressRoundTrip(60, 30);
 }
 
 #[test]
 #[ignore]
 fn stress_ultra_many_messages_roundtrip_with_stream_compaction() {
+    stressRoundTrip(600, 300);
+}
+
+/// Checks identical compaction and replay invariants at both stress scales.
+fn stressRoundTrip(messageCount: usize, updateRounds: usize) {
     let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|error|error.into_inner());
     let (_sourcePaths, sourceDatabase, sourceSyncStore) = openTestStore("stress-ultra-source");
     let chatId = "chat-stress-ultra";
-    let messageCount = 600;
-    let updateRounds = 300;
-    let mut messageIds = Vec::new();
-
     sourceDatabase.chatDao().insertChat(chat(chatId)).unwrap();
-    for messageIndex in 0..messageCount {
-        let timestamp = 30_000 + messageIndex as i64;
-        let messageId = sourceDatabase
-            .messageDao()
-            .insertMessage(message(chatId, timestamp, ""))
-            .unwrap();
+    let timestamps = 30_000..30_000 + messageCount as i64;
+    for timestamp in timestamps.clone() {
+        sourceDatabase.messageDao().insertMessage(message(chatId, timestamp, "")).unwrap();
         updateMessagePart(&sourceDatabase, chatId, timestamp, String::new());
-        messageIds.push((timestamp, messageId));
     }
 
     for round in 1..=updateRounds {
-        for (messageIndex, (timestamp, messageId)) in messageIds.iter().enumerate() {
-            updateMessagePart(
-                &sourceDatabase,
-                chatId,
-                *timestamp,
-                format!("message-{messageIndex}-round-{round}"),
-            );
-            sourceSyncStore
-                .recordMessageSnapshot(chatId, *timestamp)
-                .unwrap();
+        for (messageIndex, timestamp) in timestamps.clone().enumerate() {
+            updateMessagePart(&sourceDatabase, chatId, timestamp, format!("message-{messageIndex}-round-{round}"));
+            sourceSyncStore.recordMessageSnapshot(chatId, timestamp).unwrap();
         }
     }
 
     let rawSnapshotCount = messageCount * updateRounds;
     let operationRows = sqlOperationCount(&sourceDatabase);
     let messageRows = sqlMessageRowCount(&sourceDatabase);
-    let operations = sourceSyncStore
-        .operationsSince(
-            &SyncClock::empty(),
-            &[CHAT_SYNC_DOMAIN.to_string()],
-            messageCount + 10,
-        )
-        .unwrap();
+    let operations = sourceSyncStore.operationsSince(&SyncClock::empty(), &[CHAT_SYNC_DOMAIN.into()], messageCount + 10).unwrap();
     let exportedPayloadBytes = operations
         .iter()
         .map(|operation| serde_json::to_vec(&operation.payload).unwrap().len())
@@ -1333,29 +1346,13 @@ fn stress_ultra_many_messages_roundtrip_with_stream_compaction() {
         targetSyncStore.applyOperation(operation).unwrap();
     }
 
-    for messageIndex in 0..messageCount {
-        let timestamp = 30_000 + messageIndex as i64;
-        let message = targetDatabase
-            .messageDao()
-            .getMessageByTimestamp(chatId, timestamp)
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            targetDatabase
-                .messagePartDao()
-                .getPartsForMessage(chatId, timestamp, 0)
-                .unwrap()[0]
-                .content,
-            format!("message-{messageIndex}-round-{updateRounds}")
-        );
+    for (messageIndex, timestamp) in timestamps.enumerate() {
+        assert!(targetDatabase.messageDao().getMessageByTimestamp(chatId, timestamp).unwrap().is_some());
+        let parts = targetDatabase.messagePartDao().getPartsForMessage(chatId, timestamp, 0).unwrap();
+        assert_eq!(parts[0].content, format!("message-{messageIndex}-round-{updateRounds}"));
     }
-    assert_eq!(
-        targetSyncStore
-            .localClock()
-            .unwrap()
-            .sequenceFor(&operations[0].originDeviceId),
-        (messageCount * updateRounds) as i64
-    );
+    let clock = targetSyncStore.localClock().unwrap();
+    assert_eq!(clock.sequenceFor(&operations[0].originDeviceId), rawSnapshotCount as i64);
     AppDatabase::closeDatabase();
 }
 

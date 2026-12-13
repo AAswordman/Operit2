@@ -701,14 +701,15 @@ impl ChatHistoryManager {
         Ok(())
     }
 
-    /// Saves chat metadata and records a chat snapshot for sync.
+    /// Draft creation and individual edits already journal their own message bodies.
     pub fn saveChatHistory(&self, history: ChatHistory) -> ChatHistoryManagerResult<()> {
         let chatId = history.id.clone();
         let isNewChat = self.chatDao.getChatById(&chatId)?.is_none();
         self.saveChatHistoryInternal(history)?;
-        self.recordChatSnapshot(&chatId)?;
         if isNewChat {
             self.createBinding(&chatId)?;
+        } else {
+            self.recordChatMetadata(&chatId)?;
         }
         Ok(())
     }
@@ -2022,11 +2023,6 @@ impl ChatHistoryManager {
 
     fn recordChatMetadata(&self, chatId: &str) -> ChatHistoryManagerResult<()> {
         self.syncStore.recordChatMetadata(chatId)?;
-        Ok(())
-    }
-
-    fn recordChatSnapshot(&self, chatId: &str) -> ChatHistoryManagerResult<()> {
-        self.syncStore.recordChatSnapshot(chatId)?;
         Ok(())
     }
 

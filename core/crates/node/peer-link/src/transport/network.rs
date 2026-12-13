@@ -6,7 +6,6 @@ use operit_host_api::{HostManager::HostManager, HostResult, HttpServer::*, TcpCo
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex as StdMutex, Weak},
-    time::Duration,
 };
 use tokio::sync::{mpsc, watch, Mutex, Semaphore};
 
@@ -126,14 +125,8 @@ pub(super) async fn serve(
     incoming: mpsc::Receiver<Arc<dyn PeerConnection>>,
     makeHandler: impl FnOnce(&str) -> Handler + Send,
 ) -> Result<Arc<dyn PeerListener>, String> {
-    let provider = host
-        .httpServerHost
-        .as_ref()
-        .ok_or("HTTP server Host is not installed")?;
-    let scheduler = host
-        .hostRuntimeTaskSchedulerHost
-        .as_ref()
-        .ok_or("Host task scheduler is not installed")?;
+    let provider = host.httpServerHost.as_ref().ok_or("HTTP server Host is not installed")?;
+    let scheduler = host.hostRuntimeTaskSchedulerHost.as_ref().ok_or("Host task scheduler is not installed")?;
     let shared = canShare(host);
     let tcpKey = if shared {
         Arc::as_ptr(host.tcpHost.as_ref().unwrap()) as *const () as usize
@@ -155,44 +148,17 @@ pub(super) async fn serve(
             let handlers: Handlers = Arc::new(StdMutex::new(BTreeMap::new()));
             let handler = dispatch(handlers.clone());
             let (boundAddress, serving): (_, ServerFuture<Result<(), String>>) = if shared {
-                let listener = host
-                    .tcpHost
-                    .as_ref()
-                    .unwrap()
-                    .bind(address)
-                    .await
-                    .map_err(|e| e.to_string())?;
+                let listener = host.tcpHost.as_ref().unwrap().bind(address).await.map_err(|e| e.to_string())?;
                 let bound = listener.local_address().map_err(|e| e.to_string())?;
-                let http = provider.clone();
-                let tasks = scheduler.clone();
-                let handlers = handlers.clone();
-                let stopped = stopped.clone();
-                (
-                    bound,
-                    Box::pin(async move {
-                        serveShared(listener, http, tasks, handlers, handler, stopped).await
-                    }),
-                )
+                let serve = serveShared(listener, provider.clone(), scheduler.clone(), handlers.clone(), handler, stopped);
+                (bound, Box::pin(serve))
             } else {
                 let listener = provider.bind(address).await.map_err(|e| e.to_string())?;
-                let bound = listener
-                    .localAddress()
-                    .map_err(|e| e.to_string())?
-                    .to_string();
-                (
-                    bound,
-                    Box::pin(async move {
-                        listener
-                            .serve(
-                                handler,
-                                Box::pin(async move {
-                                    let _ = stopped.wait_for(|stopped| *stopped).await;
-                                }),
-                            )
-                            .await
-                            .map_err(|e| e.to_string())
-                    }),
-                )
+                let bound = listener.localAddress().map_err(|e| e.to_string())?.to_string();
+                let shutdown = Box::pin(async move { let _ = stopped.wait_for(|stop| *stop).await; });
+                (bound, Box::pin(async move {
+                    listener.serve(handler, shutdown).await.map_err(|e| e.to_string())
+                }))
             };
             // Install before scheduling: the first accepted connection sees its carrier.
             handlers
@@ -289,12 +255,14 @@ async fn serveShared(
             stopped.clone(),
         );
         let accepted = connection.clone();
+        let clock = scheduler.clone();
         if scheduler.scheduleHostRuntimeAsyncTask("peer-network-connection", Box::new(move || Box::pin(async move {
             let _permit = permit;
             let classification = tokio::select! {
                 biased;
                 _ = stop.wait_for(|stop| *stop) => None,
-                result = tokio::time::timeout(Duration::from_secs(5), classify(accepted.clone())) => result.ok().and_then(Result::ok),
+                _ = clock.waitForHostRuntimeDelay(5000) => None,
+                result = classify(accepted.clone()) => result.ok(),
             };
             let Some((isHttp, stream)) = classification else { accepted.close().await; return; };
             if isHttp {
@@ -303,7 +271,17 @@ async fn serveShared(
                     handlers.contains_key(&PeerTransport::Http) || handlers.contains_key(&PeerTransport::WebSocket)
                 };
                 if !enabled { accepted.close().await; return; }
-                let _ = http.serveConnection(stream, handler, Box::pin(async move {
+                let (started, mut firstRequest) = watch::channel(false);
+                let dispatch: HttpServerHandler = Arc::new(move |request| {
+                    started.send_replace(true);
+                    handler(request)
+                });
+                let _ = http.serveConnection(stream, dispatch, Box::pin(async move {
+                    tokio::select! {
+                        _ = stop.wait_for(|stop| *stop) => return,
+                        _ = clock.waitForHostRuntimeDelay(5000) => return,
+                        Ok(()) = firstRequest.changed() => {}
+                    }
                     let _ = stop.wait_for(|stop| *stop).await;
                 })).await;
                 accepted.close().await;

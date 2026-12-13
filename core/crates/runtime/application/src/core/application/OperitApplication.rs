@@ -1201,14 +1201,14 @@ impl OperitApplication {
         let operations: Vec<SyncOperation> = serde_json::from_value(operations).map_err(|e|e.to_string())?;
         let received = operations.len();
         let files = self.runtimeFileSyncStore()?;
-        let mut errors = Vec::new();
-        let mut failedOperationIds = Vec::new();
+        let (mut errors, mut failedOperationIds) = (Vec::new(), Vec::new());
         let operations = operations.into_iter().filter_map(|op| {
             let id = op.opId.clone();
-            match files.hydrateTransaction(op).and_then(|op| match op.domain.as_str() {
-                CHAT_SYNC_DOMAIN => self.chatMessageSync.restore(op),
-                _ => Ok(op),
-            }) {
+            let restored = match op.domain.as_str() {
+                CHAT_SYNC_DOMAIN => SqlChatSyncStore::hydrateTransaction(&files, op).and_then(|op| self.chatMessageSync.restore(op)),
+                _ => files.hydrateTransaction(op),
+            };
+            match restored {
                 Ok(op) => Some(op),
                 Err(error) => { failedOperationIds.push(id); errors.push(error); None },
             }
@@ -1222,8 +1222,7 @@ impl OperitApplication {
         }
         journal.observeOperations(pending.iter().filter(|op| op.domain == "preferences")).map_err(|e|e.to_string())?;
         files.prepareSyncedOperations(&pending)?;
-        // Observe Binding clocks once per received/retry batch. Application and pending
-        // completion remain per owner; a received original is not an applied record.
+        // Observe once per batch before individual owners confirm application.
         if pending.iter().any(|operation| operation.domain == BINDING_SYNC_DOMAIN) {
             self.runtimeBindingStore()?.prepareSyncedOperations(&pending)?;
         }
