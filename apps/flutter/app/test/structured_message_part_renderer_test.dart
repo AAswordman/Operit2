@@ -567,6 +567,49 @@ void main() {
     });
   }
 
+  testWidgets('late earlier activity keeps the live group in sequence order', (
+    tester,
+  ) async {
+    final source = StreamController<MarkdownStreamEvent>();
+    addTearDown(source.close);
+    await tester.pumpWidget(
+      _messagePartApp(
+        const [],
+        contentStream: source.stream,
+        nodeGrouper: const ThinkToolsXmlNodeGrouper(showThinkingProcess: true),
+      ),
+    );
+
+    // Some producers announce the tool before flushing the preceding think
+    // part. Arrival order must not make the active group appear completed.
+    source.add(
+      _semanticEvent('part', {
+        ..._activityPart(MessagePartKind.toolCall).toJson(),
+        'partId': 'tool',
+        'sequence': 1,
+      }),
+    );
+    await tester.pump();
+    await tester.pump(markdownStreamRenderInterval);
+    expect(find.textContaining('Executing'), findsOneWidget);
+
+    source.add(
+      _semanticEvent('part', {
+        ..._activityPart(MessagePartKind.thinking).toJson(),
+        'partId': 'thinking',
+        'sequence': 0,
+      }),
+    );
+    await tester.pump();
+    await tester.pump(markdownStreamRenderInterval);
+
+    expect(find.textContaining('Executing'), findsOneWidget);
+    expect(find.textContaining('1 thinking · 1 call'), findsOneWidget);
+    expect(find.textContaining('Completed'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'thinking stops its live animation when the answer starts or fails',
     (tester) async {

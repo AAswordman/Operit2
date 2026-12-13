@@ -498,7 +498,15 @@ class _StreamingStructuredMessageRendererState
     _presentations.clear();
     final nodes = <MarkdownNodeStable>[];
     // Canonical snapshots and stream events already preserve message order.
-    final ordered = _parts;
+    // A late part can arrive after a higher sequence and split one activity
+    // group. Sequence values are reliable when unique; live placeholders may
+    // temporarily reuse a sequence, in which case event arrival is canonical.
+    final sequenceNumbers = _parts.map((part) => part.sequence).toSet();
+    final hasUniqueSequences = sequenceNumbers.length == _parts.length;
+    final ordered = hasUniqueSequences
+        ? (List.of(_parts)
+            ..sort((left, right) => left.sequence.compareTo(right.sequence)))
+        : _parts;
     final lastContent = ordered.lastIndexWhere(
       (part) =>
           part.content.trim().isNotEmpty ||
