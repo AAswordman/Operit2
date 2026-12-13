@@ -6,6 +6,8 @@ endif()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 if(OHOS)
+    # In-process inference does not use llama-server subprocess tools on OHOS.
+    set(LLAMA_SUBPROCESS OFF CACHE BOOL "" FORCE)
     # Expose musl's CPU affinity declarations used by the native inference engines.
     add_compile_definitions(_GNU_SOURCE)
     # Match the __n1 namespace exported by the OHOS SDK's libc++ archives.
@@ -63,6 +65,14 @@ if(OHOS)
         "#if defined(__ANDROID__) || defined(__OHOS__)\n    err = sched_setaffinity("
         operit_llama_cpu "${operit_llama_cpu}")
     file(CONFIGURE OUTPUT "${operit_llama_cpu_source}" CONTENT "${operit_llama_cpu}" @ONLY)
+    # The common x86 CPU detector also pins and restores the current thread.
+    set(operit_llama_common_source "${llama_SOURCE_DIR}/common/common.cpp")
+    file(READ "${operit_llama_common_source}" operit_llama_common)
+    string(REPLACE "pthread_setaffinity_np(pthread_self()," "sched_setaffinity(0,"
+        operit_llama_common "${operit_llama_common}")
+    string(REPLACE "pthread_getaffinity_np(pthread_self()," "sched_getaffinity(0,"
+        operit_llama_common "${operit_llama_common}")
+    file(CONFIGURE OUTPUT "${operit_llama_common_source}" CONTENT "${operit_llama_common}" @ONLY)
 endif()
 endif()
 if(OPERIT_ENABLE_MNN)
