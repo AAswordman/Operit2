@@ -472,6 +472,54 @@ void main() {
     },
   );
 
+  testWidgets('context summary polling waits until compaction finishes', (
+    tester,
+  ) async {
+    final bridge = _DeviceStatsBridge('local');
+    final processingState = ValueNotifier<InputProcessingState>(
+      InputProcessingState.summarizing(message: 'chat_compressing_history'),
+    );
+    addTearDown(processingState.dispose);
+
+    await tester.pumpWidget(_app(bridge, processingState: processingState));
+    await tester.pump();
+    expect(bridge.summaryCalls, 0);
+
+    processingState.value = InputProcessingState.idle();
+    await tester.pump();
+    await tester.pump();
+    expect(bridge.summaryCalls, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a summary poll already in flight stays quiet during compaction', (
+    tester,
+  ) async {
+    final gate = Completer<void>();
+    final bridge = _DeviceStatsBridge('local')..summaryGate = gate;
+    final processingState = ValueNotifier<InputProcessingState>(
+      InputProcessingState.idle(),
+    );
+    addTearDown(processingState.dispose);
+
+    await tester.pumpWidget(_app(bridge, processingState: processingState));
+    await tester.pump();
+    expect(bridge.summaryCalls, 1);
+    processingState.value = InputProcessingState.summarizing(
+      message: 'chat_compressing_history',
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 1));
+    await tester.tap(find.byType(TopBarDynamicCapsule));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pump();
+
+    expect(find.text('无法加载上下文信息'), findsNothing);
+    gate.complete();
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets(
     'top bar capsule keeps its bounds across short and long statuses on phones',
     (tester) async {

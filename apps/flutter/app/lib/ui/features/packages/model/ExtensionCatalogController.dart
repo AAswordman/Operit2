@@ -16,6 +16,15 @@ import '../utils/MCPCommandRunner.dart';
 /// Location for quick installs; the detail page lets users pick another one.
 const String defaultExtensionInstallScope = 'device';
 
+class PackageSelectionError implements Exception {
+  const PackageSelectionError(this.message);
+  final String message;
+
+  /// Presents the localized selection error without a technical prefix.
+  @override
+  String toString() => message;
+}
+
 /// Owns the local extension catalog and every mutation the extension UI performs.
 ///
 /// One instance serves each Core connection, so the list, device and detail
@@ -459,22 +468,29 @@ class ExtensionCatalogController extends ChangeNotifier {
     });
   }
 
+  static const packageExtensions = <String>['toolpkg', 'js'];
+
   /// Imports a package file, keeping ToolPkg ownership selected by Core.
   Future<void> importPackageFile(
     String path, {
     required String scope,
     required bool requireToolPkg,
-  }) {
-    return _mutate('import:$path', () async {
+  }) async {
+    final name = path.split(RegExp(r'[\\/]')).last;
+    final extensions = requireToolPkg ? const ['toolpkg'] : packageExtensions;
+    final lowerName = name.toLowerCase();
+    if (!extensions.any((extension) => lowerName.endsWith('.$extension'))) {
+      final l10n = AppLocalizationContext.current;
+      throw PackageSelectionError(
+        requireToolPkg
+            ? l10n.uiExtensionCatalogControllerImportPackageFile(name)
+            : l10n.extensionsDropRejected(name),
+      );
+    }
+    await _mutate('import:$path', () async {
       final result = await clients.application
           .packageManager()
           .addPackageFileFromExternalStorageResult(filePath: path);
-      if (requireToolPkg && !result.packageFormat.contains('toolpkg')) {
-        throw StateError(
-          AppLocalizationContext.current
-              .uiExtensionCatalogControllerImportPackageFile((path).toString()),
-        );
-      }
       if (result.packageFormat != 'toolpkg') {
         await clients.application.setExtensionScope(
           kind: 'package',

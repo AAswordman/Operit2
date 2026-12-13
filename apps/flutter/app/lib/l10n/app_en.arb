@@ -3930,11 +3930,11 @@
   "extensionsSearchMarket": "Search the market and official extensions",
   "extensionsTab": "Extensions",
   "extensionsDrop": "Drop to import extensions",
-  "extensionsDropTypes": "Supports .toolpkg, .js, .ts, and .hjson",
+  "extensionsDropTypes": "Supports .toolpkg and .js files",
   "extensionsImportPlugin": "Import plugin",
   "extensionsSelectToolPkg": "Choose a .toolpkg file",
   "extensionsImportScript": "Import script package",
-  "extensionsScriptTypes": ".js, .ts, .hjson, or .toolpkg",
+  "extensionsScriptTypes": ".js or .toolpkg",
   "extensionsAddSkill": "Add skill",
   "extensionsSkillSources": "GitHub repository, ZIP, or manual entry",
   "extensionsAddMcp": "Add MCP server",
@@ -3952,7 +3952,7 @@
       }
     }
   },
-  "extensionsDropRejected": "Cannot import these files directly: {files}. Use Add extension to import skills or MCP servers.",
+  "extensionsDropRejected": "Cannot import “{files}”. Choose a .toolpkg or .js file.",
   "@extensionsDropRejected": {
     "placeholders": {
       "files": {
@@ -6081,7 +6081,7 @@
       }
     }
   },
-  "uiExtensionCatalogControllerImportPackageFile": "所选文件不是 ToolPkg：{path}",
+  "uiExtensionCatalogControllerImportPackageFile": "Cannot import “{path}”. Choose a plugin file ending in .toolpkg.",
   "@uiExtensionCatalogControllerImportPackageFile": {
     "description": "UI copy in ui/features/packages/model/ExtensionCatalogController.dart",
     "placeholders": {

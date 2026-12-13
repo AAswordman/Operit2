@@ -3913,11 +3913,11 @@
   "extensionsSearchMarket": "Поиск на рынке и официальные расширения",
   "extensionsTab": "Расширения",
   "extensionsDrop": "Откажитесь от расширения импорта",
-  "extensionsDropTypes": "Поддерживает .toolpkg, .js, .ts и .hjson",
+  "extensionsDropTypes": "Поддерживаются файлы .toolpkg и .js",
   "extensionsImportPlugin": "Импортный плагин",
   "extensionsSelectToolPkg": "Выберите файл .toolpkg",
   "extensionsImportScript": "Импорт скриптового пакета",
-  "extensionsScriptTypes": ".js, .ts, .hjson или .toolpkg",
+  "extensionsScriptTypes": ".js или .toolpkg",
   "extensionsAddSkill": "Добавить мастерство",
   "extensionsSkillSources": "GitHub репозиторий, ZIP или ручной ввод",
   "extensionsAddMcp": "Добавить MCP сервер",
@@ -3935,7 +3935,7 @@
       }
     }
   },
-  "extensionsDropRejected": "Невозможно импортировать эти файлы напрямую: {files}. Используйте расширение Add для импорта навыков или MCP серверов.",
+  "extensionsDropRejected": "Не удалось импортировать «{files}». Выберите файл .toolpkg или .js.",
   "@extensionsDropRejected": {
     "placeholders": {
       "files": {
@@ -5242,7 +5242,7 @@
   "uiExtensionCatalogControllerRemove": "Не удалось удалить расширение: {id}",
   "uiExtensionCatalogControllerRemove2": "Не удалось удалить навык: {id}",
   "uiExtensionCatalogControllerUpdate": "Для «{displayName}» нет источника обновлений.",
-  "uiExtensionCatalogControllerImportPackageFile": "Выбранный файл не является ToolPkg: {path}",
+  "uiExtensionCatalogControllerImportPackageFile": "Не удалось импортировать «{path}». Выберите файл плагина с расширением .toolpkg.",
   "uiToolPkgDependencyGraphLabel": "Доступно",
   "uiToolPkgDependencyGraphLabel2": "Несовместимая версия",
   "uiToolPkgDependencyGraphLabel3": "Нет зависимостей",

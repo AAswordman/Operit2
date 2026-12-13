@@ -276,7 +276,7 @@ class _ChatContextStatsTopBarButtonState
 
   /// Bounds each poll and keeps the last snapshot alongside any refresh error.
   Future<void> _loadSummary() async {
-    if (_pollingSummary) return;
+    if (_pollingSummary || _compacting || _processingState.tag == 'Summarizing') return;
     setState(() => _pollingSummary = true);
     final epoch = _requestEpoch;
     try {
@@ -291,11 +291,6 @@ class _ChatContextStatsTopBarButtonState
       });
     } catch (error, stackTrace) {
       if (!mounted || epoch != _requestEpoch) return;
-      // During compaction the Core is busy generating the summary, so the window
-      // estimate is expected to be temporarily unavailable (or to exceed our
-      // timeout). Treat it as a transient state instead of a load failure: keep the
-      // last good snapshot and do not surface "context info unavailable". The
-      // Completed/Idle processing-state callback reloads it once summarization ends.
       final summarizing = _compacting || _processingState.tag == 'Summarizing';
       if (!summarizing && !_loadFailed) {
         ClientLogger.e(
@@ -307,7 +302,7 @@ class _ChatContextStatsTopBarButtonState
       }
       // Keep the last snapshot; the panel displays the refresh error alongside it.
       setState(() {
-        _loading = false;
+        _loading = summarizing && _summary == null;
         if (!summarizing) _loadFailed = true;
       });
     } finally {

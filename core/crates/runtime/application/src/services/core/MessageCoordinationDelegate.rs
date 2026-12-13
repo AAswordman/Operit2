@@ -201,9 +201,23 @@ impl MessageCoordinationDelegate {
         chatModelIdOverride: Option<String>,
     ) -> Result<(i64, Option<ContextWindowBreakdown>), String> {
         let history = chatHistoryDelegate.getRuntimeChatHistory(chatId.to_string());
+        let options = SendMessageOptions {
+            chatId: Some(chatId.to_string()),
+            executionParticipantId: participantId.clone(),
+            promptFunctionType: promptFunctionType.clone(),
+            chatProviderIdOverride: chatProviderIdOverride.clone(),
+            chatModelIdOverride: chatModelIdOverride.clone(),
+            ..SendMessageOptions::new()
+        };
+        let request = service.chatConfigurationRequestForOptions(&options)
+            .map_err(|error| error.to_string())?;
+        let configurations = ChatConfigurationApi::ready(&service.tool_handler)
+            .await
+            .resolveContextParticipants(request)
+            .await?;
         Self::calculateStableWindowForHistoryFromDelegates(
             chatHistoryDelegate, service, chatId, participantId, promptFunctionType,
-            chatProviderIdOverride, chatModelIdOverride, history,
+            chatProviderIdOverride, chatModelIdOverride, history, configurations,
         ).await
     }
 
@@ -217,6 +231,7 @@ impl MessageCoordinationDelegate {
         chatProviderIdOverride: Option<String>,
         chatModelIdOverride: Option<String>,
         history: Vec<ChatMessage>,
+        configurations: Vec<ChatConfigurationResult>,
     ) -> Result<(i64, Option<ContextWindowBreakdown>), String> {
         let currentChat = chatHistoryDelegate
             .chatHistoriesFlow()
@@ -232,13 +247,6 @@ impl MessageCoordinationDelegate {
             chatModelIdOverride: chatModelIdOverride.clone(),
             ..SendMessageOptions::new()
         };
-        let request = service
-            .chatConfigurationRequestForOptions(&runtimeOptions)
-            .map_err(|error| error.to_string())?;
-        let configurations = ChatConfigurationApi::ready(&service.tool_handler)
-            .await
-            .resolveContextParticipants(request)
-            .await?;
         let mut windows = Vec::with_capacity(configurations.len());
         for configuration in configurations {
             let runtime = service
@@ -295,7 +303,7 @@ impl MessageCoordinationDelegate {
         Ok(windowSize)
     }
 
-    /// Recalculates and persists the stable context window and category breakdown for a chat.
+    /// Recalculates the stable context window without changing processing state on failure.
     pub async fn refreshStableContextWindow(
         &mut self,
         service: &mut EnhancedAIService,
@@ -304,26 +312,6 @@ impl MessageCoordinationDelegate {
         promptFunctionType: Option<PromptFunctionType>,
         chatProviderIdOverride: Option<String>,
         chatModelIdOverride: Option<String>,
-    ) -> Option<i64> {
-        self.refreshStableContextWindowWithFailureReporting(
-            service, chatId, participantId, promptFunctionType,
-            chatProviderIdOverride, chatModelIdOverride, true,
-        ).await
-    }
-
-    /// Recalculates the context window. When `publishFailure` is false, a failed
-    /// recalculation is only logged and never overwrites the chat's processing state.
-    /// Used after a summary has already been persisted so a secondary estimation
-    /// failure cannot surface as a failed summary or strand the chat in an Error state.
-    async fn refreshStableContextWindowWithFailureReporting(
-        &mut self,
-        service: &mut EnhancedAIService,
-        chatId: Option<String>,
-        participantId: Option<String>,
-        promptFunctionType: Option<PromptFunctionType>,
-        chatProviderIdOverride: Option<String>,
-        chatModelIdOverride: Option<String>,
-        publishFailure: bool,
     ) -> Option<i64> {
         let targetChatId = chatId.or_else(|| self.chatHistoryDelegate.currentChatIdFlow.value())?;
         let effectivePromptFunctionType =
@@ -350,49 +338,42 @@ impl MessageCoordinationDelegate {
                     "stable_window.recalculate.error",
                     &[("chatId", targetChatId.clone()), ("error", error.clone())],
                 );
-                if publishFailure {
-                    self.messageProcessingDelegate
-                        .setInputProcessingStateForChat(
-                            targetChatId.clone(),
-                            InputProcessingState::Error { message: error },
-                        );
-                }
                 return None;
             }
         };
-        let chat = match self
-            .chatHistoryDelegate
-            .chatHistoryManager
-            .updateChatContextWindow(targetChatId.clone(), newWindowSize)
+        self.persistStableContextWindow(service, &targetChatId, newWindowSize, breakdown)
+    }
+
+    /// Persists a completed estimate and updates its live accounting projections.
+    fn persistStableContextWindow(
+        &mut self,
+        service: &mut EnhancedAIService,
+        chatId: &str,
+        windowSize: i64,
+        breakdown: Option<ContextWindowBreakdown>,
+    ) -> Option<i64> {
+        let chat = match self.chatHistoryDelegate.chatHistoryManager
+            .updateChatContextWindow(chatId.to_string(), windowSize)
         {
             Ok(chat) => chat,
             Err(error) => {
                 ChainLogger::error(
                     SEND_CHAIN,
                     "stable_window.context_window_update.error",
-                    &[("chatId", targetChatId.clone()), ("error", error.to_string())],
+                    &[("chatId", chatId.to_string()), ("error", error.to_string())],
                 );
-                if publishFailure {
-                    self.messageProcessingDelegate
-                        .setInputProcessingStateForChat(
-                            targetChatId,
-                            InputProcessingState::Error {
-                                message: error.to_string(),
-                            },
-                        );
-                }
                 return None;
             }
         };
-        service.publishRequestWindowEstimateWithBreakdown(newWindowSize, breakdown);
+        service.publishRequestWindowEstimateWithBreakdown(windowSize, breakdown);
         self.tokenStatisticsDelegate.setTokenCountsWithBreakdown(
-            Some(targetChatId.clone()),
+            Some(chatId.to_string()),
             chat.inputTokens,
             chat.outputTokens,
-            newWindowSize,
+            windowSize,
             breakdown,
         );
-        Some(newWindowSize)
+        Some(windowSize)
     }
 
     /// Public entry point for sending a user message from the active chat UI.
@@ -1158,6 +1139,7 @@ impl MessageCoordinationDelegate {
                 request.chatProviderIdOverride.clone(),
                 request.chatModelIdOverride.clone(),
                 messages.clone(),
+                vec![request.configuration.clone()],
             ).await?;
             if !AIMessageManager::shouldGenerateSummary(
                 window, trigger.max_tokens, trigger.token_usage_threshold, true,
@@ -1205,22 +1187,17 @@ impl MessageCoordinationDelegate {
         )?.is_none() {
             return Ok(());
         }
-        // The summary is already persisted. Recalculating the context window is a
-        // best-effort follow-up (another LLM call): a failure here must not turn a
-        // successfully generated summary into a reported failure, nor overwrite the
-        // chat state with Error (which would leave the UI stuck at an error ending
-        // until the chat is reloaded). Log it and let finishSummaryTask complete the
-        // turn normally.
-        self.refreshStableContextWindowWithFailureReporting(
-            enhancedAiService,
-            Some(request.chatId),
-            request.participantId,
-            Some(request.promptFunctionType),
-            request.chatProviderIdOverride,
-            request.chatModelIdOverride,
-            false,
-        )
-        .await;
+        if let Ok((windowSize, breakdown)) = Self::calculateStableWindowForHistoryFromDelegates(
+            &self.chatHistoryDelegate, enhancedAiService, &request.chatId,
+            request.participantId, request.promptFunctionType,
+            request.chatProviderIdOverride, request.chatModelIdOverride,
+            self.chatHistoryDelegate.getRuntimeChatHistory(request.chatId.clone()),
+            vec![request.configuration],
+        ).await {
+            let _ = self.persistStableContextWindow(
+                enhancedAiService, &request.chatId, windowSize, breakdown,
+            );
+        }
         Ok(())
     }
 
@@ -1459,9 +1436,9 @@ mod summary_lifecycle_tests;
 mod automatic_summary_tests {
     use super::*;
 
-    /// Keeps a completed reply successful when its optional summary provider fails.
+    /// Leaves chat state unchanged when optional summary work fails.
     #[test]
-    fn post_reply_summary_failure_is_a_warning_and_keeps_completed_state() {
+    fn summary_failures_preserve_chat_state() {
         std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(|| {
             tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
                 use crate::core::application::OperitApplication::OperitApplication;
@@ -1503,67 +1480,20 @@ mod automatic_summary_tests {
                 let state = &states["chat"];
                 assert!(!state.isProcessing());
                 assert!(matches!(state.inputProcessingState, InputProcessingState::Completed));
-            });
-        }).unwrap().join().unwrap();
-    }
 
-    /// Once a summary is persisted, a failed context-window recalculation must not
-    /// overwrite the chat's processing state with Error. Otherwise the finishing
-    /// summary task cannot clear Summarizing and the UI stays stuck at an error
-    /// ending even though the summary was generated successfully.
-    #[test]
-    fn quiet_context_recalculation_after_summary_keeps_summarizing_state() {
-        std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(|| {
-            tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
-                use crate::core::application::OperitApplication::OperitApplication;
-                use crate::core::chat::ChatRuntimeSlot::ChatRuntimeSlot;
-                use crate::services::core::MessageProcessingDelegate::ChatExecutionState;
-                use operit_host_api::HostManager::HostManager;
-                let root = std::env::temp_dir().join(format!("operit-quiet-recalc-{}", uuid::Uuid::new_v4()));
-                let storage = Arc::new(operit_host_native_storage::NativeRuntimeStorageHost::new(
-                    root.join("runtime"), root.join("workspaces"),
-                ));
-                let mut host = HostManager::withFileSystemHost(Arc::new(operit_host_native_filesystem::PosixFileSystemHost::new()))
-                    .withRuntimeStorageHost(storage.clone());
-                host.runtimeSqliteHost = Some(storage);
-                host.hostJavaScriptRuntimeHost = Some(Arc::new(operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new()));
-                host.hostRuntimeTaskSchedulerHost = Some(Arc::new(operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new()));
-                let app = OperitApplication::newWithContext(host);
-                let mut service = EnhancedAIService::new(app.toolHandler.clone(), app.providerRuntimeContext.clone());
-                let mut holder = app.chatRuntimeHolder.lock().await;
-                let core = holder.getCore(ChatRuntimeSlot::MAIN);
-                let mut processing = core.messageProcessingDelegate.clone_for_core();
-                // "missing-chat" is absent from the histories flow, so window estimation
-                // fails locally with "Chat not found" without any provider/network call.
-                processing.setChatExecutionStateForTest("missing-chat".into(), ChatExecutionState {
+                coordinator.messageProcessingDelegate.setChatExecutionStateForTest("chat".into(), ChatExecutionState {
                     taskTitle: None, currentRound: 1, isLoading: true,
                     inputProcessingState: InputProcessingState::Summarizing {
                         message: "chat_compressing_history".to_string(),
                     },
                 });
-                let mut coordinator = MessageCoordinationDelegate::forBackgroundWork(
-                    core.chatHistoryDelegate.clone_for_core(), processing,
-                );
-                drop(holder);
-                let missing = "missing-chat".to_string();
-                // Quiet mode (used after a persisted summary): failure is logged only.
-                let quiet = coordinator.refreshStableContextWindowWithFailureReporting(
-                    &mut service, Some(missing.clone()), None,
-                    Some(PromptFunctionType::CHAT), None, None, false,
-                ).await;
-                assert!(quiet.is_none());
+                assert!(coordinator.refreshStableContextWindow(
+                    &mut service, Some("chat".into()), None,
+                    Some(PromptFunctionType::CHAT), None, None,
+                ).await.is_none());
                 let states = coordinator.messageProcessingDelegate.executionStateByChatIdFlow().value();
-                assert!(matches!(states["missing-chat"].inputProcessingState,
+                assert!(matches!(states["chat"].inputProcessingState,
                     InputProcessingState::Summarizing { .. }));
-                // Reporting mode (other call sites) still surfaces Error as before.
-                let reported = coordinator.refreshStableContextWindowWithFailureReporting(
-                    &mut service, Some(missing.clone()), None,
-                    Some(PromptFunctionType::CHAT), None, None, true,
-                ).await;
-                assert!(reported.is_none());
-                let states = coordinator.messageProcessingDelegate.executionStateByChatIdFlow().value();
-                assert!(matches!(states["missing-chat"].inputProcessingState,
-                    InputProcessingState::Error { .. }));
             });
         }).unwrap().join().unwrap();
     }
