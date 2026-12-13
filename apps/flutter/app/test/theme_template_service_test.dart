@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data' show BytesBuilder;
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
@@ -113,10 +114,7 @@ void main() {
         isEmpty,
         reason: 'Preview must not import user assets',
       );
-      expect(
-        bridge.calls.any((call) => call.methodName == 'writeBase64'),
-        isFalse,
-      );
+      expect(bridge.writes, isEmpty);
       preview.dispose();
       final snapshot = await service.createSnapshot(source);
       expect(
@@ -139,8 +137,8 @@ void main() {
         'getToolPkgContainerRuntimes',
         'previewToolPkgTheme',
         'themeAssetsDirPath',
-        'writeBase64',
       });
+      expect(bridge.writes, unorderedEquals(bridge.files.keys));
       bridge.installed = false;
       expect(await service.listTemplates(), isEmpty);
       expect(bridge.files[snapshot.backgroundImageUri], image);
@@ -154,6 +152,7 @@ class _TemplateBridge extends OperitRuntimeBridge {
   bool installed = true;
   core.ThemePreviewReceipt? payload;
   final calls = <CoreCallRequest>[];
+  final writes = <String>[];
   final files = <String, Uint8List>{};
 
   /// Returns a valid registered package fixture with a template contribution.
@@ -224,7 +223,6 @@ class _TemplateBridge extends OperitRuntimeBridge {
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
     calls.add(request);
-    final args = request.args as Map;
     final Object? result;
     switch (request.methodName) {
       case 'getToolPkgContainerRuntimes':
@@ -234,11 +232,6 @@ class _TemplateBridge extends OperitRuntimeBridge {
         result = payload!.toJson();
       case 'themeAssetsDirPath':
         result = 'runtime/data/user_assets/theme';
-      case 'writeBase64':
-        files[args['path'] as String] = base64Decode(
-          args['base64Content'] as String,
-        );
-        result = null;
       default:
         throw StateError(
           'Unexpected template operation: ${request.methodName}',
@@ -257,8 +250,32 @@ class _TemplateBridge extends OperitRuntimeBridge {
   Future<CoreEvent> watchSnapshot(CoreWatchRequest request) =>
       throw UnimplementedError();
 
-  /// Rejects push operations outside the template creation contract.
+  /// Records only the streamed asset writes used by template creation.
   @override
-  Future<CorePushSink> push(CorePushRequest request) =>
-      throw UnimplementedError();
+  Future<CorePushSink> push(CorePushRequest request) async {
+    expect(request.methodName, 'writeBytesStream');
+    final args = request.args as Map;
+    final path = args['path'] as String;
+    writes.add(path);
+    return _TemplateAssetSink((bytes) {
+      expect(bytes.length, args['expectedByteLength']);
+      files[path] = bytes;
+    });
+  }
+}
+
+class _TemplateAssetSink extends CorePushSink {
+  /// Publishes the asset only after the stream closes.
+  _TemplateAssetSink(this.publish);
+
+  final void Function(Uint8List) publish;
+  final _bytes = BytesBuilder();
+
+  /// Collects the binary frames in submission order.
+  @override
+  Future<void> add(Object? args) async => _bytes.add(args as Uint8List);
+
+  /// Completes one template resource.
+  @override
+  Future<void> close() async => publish(_bytes.takeBytes());
 }

@@ -505,13 +505,42 @@ impl MessageExecutionContext {
 
 /// Retains the exact tools of the latest actual request. History already lives
 /// in the execution context, so completing the estimate needs no copied prefix.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct PreparedRequestWindow {
     historyLength: usize,
     availableTools: Vec<ToolPrompt>,
+    historyCounts: ContextWindowBreakdown,
+    schemaTokens: i64,
 }
 
 impl PreparedRequestWindow {
+    /// Each execution owns one append-only history after the final prompt hooks.
+    fn advance(&mut self, history: &[PromptTurn], tools: Vec<ToolPrompt>) {
+        if self.availableTools.is_empty() != tools.is_empty() {
+            self.historyLength = 0;
+            self.historyCounts = ContextWindowBreakdown::default();
+        }
+        if self.availableTools != tools {
+            self.schemaTokens = schema_tokens(&tools);
+            self.availableTools = tools;
+        }
+        self.appendHistory(history);
+    }
+
+    /// Counts only turns appended since the previous provider request.
+    fn appendHistory(&mut self, history: &[PromptTurn]) {
+        count_history(&mut self.historyCounts, &history[self.historyLength..], !self.availableTools.is_empty());
+        self.historyLength = history.len();
+    }
+
+    /// Includes the current tool declarations exactly once.
+    fn breakdown(&self, size: i64) -> Option<ContextWindowBreakdown> {
+        let mut counts = self.historyCounts;
+        counts.toolTokens += self.schemaTokens;
+        (size > 0 && counts != ContextWindowBreakdown::default()).then_some(counts)
+    }
+
+    /// Appends the final pending response only when it has not been committed.
     fn completeHistory(&self, history: &mut Vec<PromptTurn>, pendingResponse: impl FnOnce() -> Vec<MessagePart>) {
         // Normal completion has appended this round already. Empty/pure-thinking
         // completion can return earlier; include that response at most once.
@@ -2121,14 +2150,12 @@ impl EnhancedAIService {
             .conversationHistory
             .extend(requestHistory.clone());
         lifecycle.push(SendMessageLifecycleStage::EstimatePreparedRequestWindow);
-        let requestWindowSize = self
-            .estimatePreparedRequestWindow(
-                serviceForFunction.clone(),
-                &requestHistory,
-                &availableTools,
-                true,
-            )
-            .await?;
+        let requestWindowSize = serviceForFunction.lock().await
+            .calculate_input_tokens(&requestHistory, &availableTools).await?;
+        let mut window = PreparedRequestWindow::default();
+        window.advance(&requestHistory, availableTools);
+        self.publishRequestWindowEstimateWithBreakdown(requestWindowSize, window.breakdown(requestWindowSize));
+        let availableTools = &window.availableTools;
         if !self.isExecutionContextActive(&execContext) {
             self.unregisterExecutionContext(&execContext);
             return Ok(());
@@ -2216,10 +2243,7 @@ impl EnhancedAIService {
                 return Err(error);
             }
         };
-        execContext.preparedRequest = Some(PreparedRequestWindow {
-            historyLength: requestHistory.len(),
-            availableTools,
-        });
+        execContext.preparedRequest = Some(window);
         lifecycle.push(SendMessageLifecycleStage::StartAssistantResponseRound);
         self.startAssistantResponseRound(&mut execContext);
         if !isSubTask { self.shared_state().responseRound = execContext.roundManager.roundIndex; }
@@ -2363,20 +2387,18 @@ impl EnhancedAIService {
             return Ok(());
         }
 
-        let preparedRequest = execContext.preparedRequest.take()
+        let mut preparedRequest = execContext.preparedRequest.take()
             .expect("completed execution must retain its last prepared request");
         preparedRequest.completeHistory(
             &mut execContext.conversationHistory,
             || execContext.roundManager.parts(),
         );
         let contextWindowStart = runtimeSupport.messageTimingNow();
-        let completedContextWindow = match self.estimatePreparedRequestWindowWithBreakdown(
-            runtime.aiService.clone(),
-            &execContext.conversationHistory,
-            &preparedRequest.availableTools,
-            false,
+        preparedRequest.appendHistory(&execContext.conversationHistory);
+        let completedContextWindow = match runtime.aiService.lock().await.calculate_input_tokens(
+            &execContext.conversationHistory, &preparedRequest.availableTools,
         ).await {
-            Ok((windowSize, breakdown)) => Some((windowSize, breakdown)),
+            Ok(windowSize) => Some((windowSize, preparedRequest.breakdown(windowSize))),
             Err(error) => {
                 AppLogger::w(TAG, &format!("Completed request window estimate failed: {error}"));
                 None
@@ -2513,7 +2535,6 @@ impl EnhancedAIService {
         context.conversationHistory.push(PromptTurn::from_parts(
             if results.is_empty() { PromptTurnKind::USER } else { PromptTurnKind::TOOL_RESULT }, toolResultParts,
         ));
-        let currentChatHistory = context.conversationHistory.clone();
 
         AppLogger::v_with_level(
             TAG,
@@ -2521,7 +2542,7 @@ impl EnhancedAIService {
                 "chat.tool_result.history_ready executionId={} round={} historyTurns={} messageBytes={}",
                 context.executionId,
                 context.roundManager.roundIndex,
-                currentChatHistory.len(),
+                context.conversationHistory.len(),
                 toolResultMessageLen
             ),
             operit_util::AppLogger::VERBOSE_LEVEL_2,
@@ -2577,24 +2598,23 @@ impl EnhancedAIService {
             context.workspacePath.clone(), context.workspaceFolders.clone(), runtime,
         ).await?;
 
-        let currentTokens = self
-            .estimatePreparedRequestWindow(
-                runtime.aiService.clone(),
-                &currentChatHistory,
-                &availableTools,
-                true,
-            )
-            .await?;
+        let currentChatHistory = &context.conversationHistory;
+        let currentTokens = runtime.aiService.lock().await
+            .calculate_input_tokens(currentChatHistory, &availableTools).await?;
         if !self.isExecutionContextActive(context) {
             return Ok(false);
         }
+        let window = context.preparedRequest.as_mut().expect("tool round requires a prepared request");
+        window.advance(currentChatHistory, availableTools);
+        self.publishRequestWindowEstimateWithBreakdown(currentTokens, window.breakdown(currentTokens));
+        let availableTools = &context.preparedRequest.as_ref().expect("prepared tool round").availableTools;
 
         if maxTokens > 0 {
             let usageRatio = currentTokens as f64 / maxTokens as f64;
             if usageRatio >= tokenUsageThreshold {
                 if !isSubTask && !runtime.textOnly {
                     self.recordConversationContext(
-                        chatId.as_deref(), runtime, &currentChatHistory, &availableTools, enableThinking,
+                        chatId.as_deref(), runtime, currentChatHistory, availableTools, enableThinking,
                     );
                 }
                 AppLogger::w(
@@ -2663,7 +2683,7 @@ impl EnhancedAIService {
             );
             service
                 .send_message(SendMessageRequest {
-                    chat_history: currentChatHistory,
+                    chat_history: currentChatHistory.clone(),
                     model_parameters: modelParameters,
                     thinking: RequestThinking::for_model(
                         &runtime.modelConfig.thinking,
@@ -2691,11 +2711,6 @@ impl EnhancedAIService {
                 return Err(error);
             }
         };
-
-        context.preparedRequest = Some(PreparedRequestWindow {
-            historyLength: context.conversationHistory.len(),
-            availableTools,
-        });
 
         if !self.isExecutionContextActive(context) {
             tokenRequest.markStatus(UsageRequestStatus::CANCELLED);
@@ -3898,7 +3913,7 @@ mod completed_request_window_tests {
             turn(PromptTurnKind::ASSISTANT, "completed reply"),
         ];
         let prefix = history.as_ptr();
-        let request = PreparedRequestWindow { historyLength: 2, availableTools: Vec::new() };
+        let request = PreparedRequestWindow { historyLength: 2, ..Default::default() };
         request.completeHistory(&mut history, || panic!("already recorded response must not be copied"));
         assert_eq!(history.as_ptr(), prefix);
         assert_eq!(history.len(), 3);
@@ -3909,7 +3924,7 @@ mod completed_request_window_tests {
     #[test]
     fn pure_thinking_completion_is_included_once_when_normal_history_append_was_skipped() {
         let mut history = vec![turn(PromptTurnKind::USER, "question")];
-        let request = PreparedRequestWindow { historyLength: 1, availableTools: Vec::new() };
+        let request = PreparedRequestWindow { historyLength: 1, ..Default::default() };
         request.completeHistory(&mut history, || vec![operit_model::MessagePart::MessagePart::thinking("thinking".into(), 0, "thinking only".into())]);
         request.completeHistory(&mut history, || panic!("response must be included only once"));
         assert_eq!(history.len(), 2);
@@ -3919,7 +3934,7 @@ mod completed_request_window_tests {
     #[test]
     fn empty_completion_does_not_create_a_synthetic_assistant_turn() {
         let mut history = vec![turn(PromptTurnKind::USER, "question")];
-        let request = PreparedRequestWindow { historyLength: 1, availableTools: Vec::new() };
+        let request = PreparedRequestWindow { historyLength: 1, ..Default::default() };
         request.completeHistory(&mut history, Vec::new);
         assert_eq!(history.len(), 1);
     }
@@ -3931,7 +3946,7 @@ mod completed_request_window_tests {
             turn(PromptTurnKind::ASSISTANT, "tool invocation"),
             turn(PromptTurnKind::TOOL_RESULT, "tool result"),
         ];
-        let request = PreparedRequestWindow { historyLength: 3, availableTools: Vec::new() };
+        let request = PreparedRequestWindow { historyLength: 3, ..Default::default() };
         request.completeHistory(&mut history, || vec![operit_model::MessagePart::MessagePart::markdown("reply".into(), 0, "reply after tool result".into())]);
         request.completeHistory(&mut history, || panic!("last round must not be duplicated"));
         assert_eq!(history.len(), 4);
@@ -4522,60 +4537,67 @@ pub fn calculate_context_window_breakdown(
     if total_window_size <= 0 {
         return None;
     }
-    let mut raw_system = 0i64;
-    let mut raw_tools = if available_tools.is_empty() {
-        0
-    } else {
-        let tools_json = StructuredToolCallBridge::buildToolsArray(Some(available_tools)).to_string();
-        ChatUtils::estimate_token_count(&tools_json)
-    };
-    let mut raw_files = 0i64;
-    let mut raw_tool_results = 0i64;
-    let mut raw_conversation = 0i64;
+    let mut counts = ContextWindowBreakdown::default();
+    counts.toolTokens = schema_tokens(available_tools);
+    count_history(&mut counts, prepared_history, !available_tools.is_empty());
+    (counts != ContextWindowBreakdown::default()).then_some(counts)
+}
 
+/// Estimates the declarations shared by all turns in a request.
+fn schema_tokens(tools: &[ToolPrompt]) -> i64 {
+    StructuredToolCallBridge::buildToolsJson(Some(tools)).as_deref().map_or(0, ChatUtils::estimate_token_count)
+}
+
+/// Accumulates semantic payloads without rebuilding a provider request.
+fn count_history(counts: &mut ContextWindowBreakdown, prepared_history: &[PromptTurn], native: bool) {
     for turn in prepared_history {
+        let mut text = std::borrow::Cow::Borrowed(&turn.content);
+        for part in &turn.parts {
+            match part.kind {
+                MessagePartKind::ToolCall if !part.isValidatedToolCall() => continue,
+                MessagePartKind::ToolCall => {
+                    let call = if native {
+                        StructuredToolCallBridge::toolCall(part).to_string()
+                    } else {
+                        MessagePartCodec::assistantMarkup(std::slice::from_ref(part))
+                    };
+                    counts.toolTokens += ChatUtils::estimate_token_count(&call);
+                }
+                MessagePartKind::ToolResult => {
+                    if part.incomplete || part.toolCallId.as_deref().is_none_or(str::is_empty) { continue; }
+                    let payload = part.attributes.get("model_content").unwrap_or(&part.content);
+                    counts.toolResultTokens += ChatUtils::estimate_token_count(payload);
+                }
+                MessagePartKind::Markdown | MessagePartKind::Status => text.to_mut().push_str(&part.content),
+                MessagePartKind::Thinking => continue,
+            }
+        }
+        if text.is_empty() { continue; }
         match turn.kind {
             PromptTurnKind::SYSTEM => {
-                raw_system += ChatUtils::estimate_token_count(&turn.content);
+                counts.systemPromptTokens += ChatUtils::estimate_token_count(&text);
             }
             PromptTurnKind::TOOL_CALL => {
-                raw_tools += ChatUtils::estimate_token_count(&turn.content);
+                counts.toolTokens += ChatUtils::estimate_token_count(&text);
             }
             PromptTurnKind::TOOL_RESULT => {
-                raw_tool_results += ChatUtils::estimate_token_count(&turn.content);
+                counts.toolResultTokens += ChatUtils::estimate_token_count(&text);
             }
             PromptTurnKind::ASSISTANT | PromptTurnKind::SUMMARY => {
-                raw_conversation += ChatUtils::estimate_token_count(&turn.content);
+                counts.conversationTokens += ChatUtils::estimate_token_count(&text);
             }
             PromptTurnKind::USER => {
                 let (file_tokens, text_tokens) =
-                    estimate_user_turn_file_and_text_tokens(&turn.content);
-                raw_files += file_tokens;
-                raw_conversation += text_tokens;
+                    estimate_user_turn_file_and_text_tokens(&text);
+                counts.fileTokens += file_tokens;
+                counts.conversationTokens += text_tokens;
             }
         }
     }
 
-    let raw = [
-        raw_system,
-        raw_tools,
-        raw_files,
-        raw_tool_results,
-        raw_conversation,
-    ];
-    if raw.iter().all(|&value| value <= 0) {
-        return None;
-    }
-    let allocated = distribute_tokens_proportionally(raw, total_window_size);
-    Some(ContextWindowBreakdown {
-        systemPromptTokens: allocated[0],
-        toolTokens: allocated[1],
-        fileTokens: allocated[2],
-        toolResultTokens: allocated[3],
-        conversationTokens: allocated[4],
-    })
 }
 
+/// Separates attachment markup from authored user text.
 fn estimate_user_turn_file_and_text_tokens(content: &str) -> (i64, i64) {
     let mut ranges = ChatMarkupRegex::attachment_ranges(content);
     ranges.extend(ChatMarkupRegex::workspace_attachment_ranges(content));
@@ -4621,50 +4643,15 @@ fn estimate_user_turn_file_and_text_tokens(content: &str) -> (i64, i64) {
     (file_tokens, text_tokens)
 }
 
-fn distribute_tokens_proportionally<const N: usize>(raw: [i64; N], total: i64) -> [i64; N] {
-    let clean = raw.map(|value| value.max(0));
-    let raw_sum: i128 = clean.iter().map(|&value| i128::from(value)).sum();
-    if raw_sum <= 0 || total <= 0 {
-        return [0; N];
-    }
-    let total_i128 = i128::from(total);
-    let mut allocated = [0i64; N];
-    let mut remainders = [(-1i128, 0usize); N];
-    let mut assigned = 0i128;
-    for (index, &value) in clean.iter().enumerate() {
-        if value == 0 {
-            remainders[index] = (-1, index);
-            continue;
-        }
-        let numerator = i128::from(value) * total_i128;
-        let base = numerator / raw_sum;
-        allocated[index] = base as i64;
-        assigned += base;
-        remainders[index] = (numerator % raw_sum, index);
-    }
-    let mut leftover = (total_i128 - assigned) as usize;
-    remainders.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
-    for (remainder, index) in remainders {
-        if leftover == 0 {
-            break;
-        }
-        if remainder < 0 {
-            continue;
-        }
-        allocated[index] += 1;
-        leftover -= 1;
-    }
-    allocated
-}
-
 #[cfg(test)]
 mod context_window_breakdown_tests {
-    use super::calculate_context_window_breakdown;
+    use super::{calculate_context_window_breakdown, ChatUtils, MessagePart, PreparedRequestWindow};
     use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
     use operit_model::ToolPrompt::ToolPrompt;
 
+    /// Provider overhead must not change any category estimate.
     #[test]
-    fn splits_all_five_categories_and_conserves_total_tokens() {
+    fn splits_all_five_categories_independently_of_window_size() {
         let history = vec![
             PromptTurn::new(
                 PromptTurnKind::SYSTEM,
@@ -4698,16 +4685,65 @@ mod context_window_breakdown_tests {
         assert!(breakdown.fileTokens > 0);
         assert!(breakdown.toolResultTokens > 0);
         assert!(breakdown.conversationTokens > 0);
-        assert_eq!(
-            breakdown.systemPromptTokens
-                + breakdown.toolTokens
-                + breakdown.fileTokens
-                + breakdown.toolResultTokens
-                + breakdown.conversationTokens,
-            1200
-        );
+        assert_eq!(breakdown.systemPromptTokens, ChatUtils::estimate_token_count(&history[0].content));
+        assert_eq!(Some(breakdown), calculate_context_window_breakdown(&history, &tools, 80_000));
     }
 
+    /// Large semantic history must not inflate the original system instructions.
+    #[test]
+    fn structured_history_counts_visible_payloads_once() {
+        let mut result = MessagePart::toolResult("result".into(), 2, Some("id".into()),
+            "read_file".into(), "success".into(), "display only".into());
+        result.attributes.insert("model_content".into(), "data".repeat(30_000));
+        let history = [
+            PromptTurn::new(PromptTurnKind::SYSTEM, "rule"),
+            PromptTurn::from_parts(PromptTurnKind::USER, vec![MessagePart::markdown(
+                "user".into(), 0, "test <attachment id=\"a\" filename=\"cfg.json\" type=\"application/json\">{}</attachment>".into())]),
+            PromptTurn::from_parts(PromptTurnKind::ASSISTANT, vec![
+                MessagePart::markdown("reply".into(), 0, "text".repeat(40_000)),
+                MessagePart::toolCall("call".into(), 1, "id".into(), "read_file".into(),
+                    std::collections::BTreeMap::from([("path".into(), "path".repeat(500))])),
+                result,
+            ]),
+        ];
+        for tools in [vec![], vec![ToolPrompt::new("read_file".into(), "Read".into())]] {
+            let counts = calculate_context_window_breakdown(&history, &tools, 80_000).unwrap();
+            assert_eq!(counts.systemPromptTokens, 1);
+            assert_eq!(counts.conversationTokens, 40_001);
+            assert_eq!(counts.toolResultTokens, 30_000);
+            assert!(counts.toolTokens >= 500);
+            assert!(counts.fileTokens > 0);
+        }
+    }
+
+    /// Appended history and changing tool schemas must match independent full estimates.
+    #[test]
+    fn incremental_counts_match_full_history_across_tool_rounds() {
+        let history = [
+            PromptTurn::new(PromptTurnKind::SYSTEM, "instructions"),
+            PromptTurn::from_parts(PromptTurnKind::ASSISTANT, vec![MessagePart::toolCall(
+                "call".into(), 0, "id".into(), "read_file".into(), Default::default(),
+            )]),
+            PromptTurn::from_parts(PromptTurnKind::TOOL_RESULT, vec![MessagePart::toolResult(
+                "result".into(), 0, Some("id".into()), "read_file".into(), "success".into(), "data".repeat(1000),
+            )]),
+            PromptTurn::new(PromptTurnKind::ASSISTANT, "finished"),
+        ];
+        let tools = vec![ToolPrompt::new("read_file".into(), "Read".into())];
+        let changed = vec![ToolPrompt::new("read_file".into(), "Read a long file".into())];
+        let mut window = PreparedRequestWindow::default();
+        for (length, declarations) in [(1, tools.clone()), (3, tools.clone()), (3, changed), (3, vec![]), (3, tools)] {
+            let prefix = &history[..length];
+            let expected = calculate_context_window_breakdown(prefix, &declarations, 5000);
+            window.advance(prefix, declarations);
+            assert_eq!(window.breakdown(5000), expected);
+        }
+        window.appendHistory(&history);
+        window.appendHistory(&history);
+        assert_eq!(window.breakdown(5000), calculate_context_window_breakdown(&history, &window.availableTools, 5000));
+    }
+
+    /// Empty input must not create synthetic category counts.
     #[test]
     fn zero_window_or_empty_categories_return_none_without_inventing_buckets() {
         let history = vec![PromptTurn::new(PromptTurnKind::USER, "Hello world")];
@@ -4719,6 +4755,6 @@ mod context_window_breakdown_tests {
         assert_eq!(text_only.toolTokens, 0);
         assert_eq!(text_only.fileTokens, 0);
         assert_eq!(text_only.toolResultTokens, 0);
-        assert_eq!(text_only.conversationTokens, 50);
+        assert_eq!(text_only.conversationTokens, 3);
     }
 }

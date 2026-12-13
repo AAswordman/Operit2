@@ -24,13 +24,9 @@ The editable Operit PRoot source tree is:
 tools/runtime/android/sources/termux-proot-operit
 ```
 
-`build_android_tools_wsl.sh` keeps the editable tree and patch synchronized.
-When the patch exists and the editable tree has not been created, the script
-creates the editable tree from clean Termux PRoot and applies the patch. When
-both exist, the script regenerates the patch from the editable tree. If the
-patch does not exist yet, the script creates the editable tree from clean Termux
-PRoot and then writes a new patch. The PRoot build then copies the editable
-tree into the WSL build directory and compiles that copy.
+`build_android_tools_wsl.sh` applies the tracked patch with Git to a fresh
+copy of upstream PRoot for each ABI. Normal builds leave the editable tree
+and the patch untouched. Rebuild PRoot after pulling changes to the patch.
 
 ## Exact Source Pins
 
@@ -69,13 +65,15 @@ wsl -d FedoraLinux-43 -- bash -lc 'cd /mnt/d/Code/prog/assistance2 && ./tools/ru
 
 ## PRoot-Only Build
 
-Run this after editing `tools/runtime/android/sources/termux-proot-operit`:
+Run this to rebuild the JNI executables from the tracked patch:
 
 ```powershell
 wsl -d FedoraLinux-43 -- bash -lc 'cd /mnt/d/Code/prog/assistance2 && ANDROID_NDK_HOME="$HOME/.cache/operit-android-runtime/android-ndk-r29-beta4" OPERIT_ANDROID_RUNTIME_COMPONENTS="proot" ./tools/runtime/android/build_android_tools_wsl.sh'
 ```
 
-To synchronize the editable tree and patch without compiling:
+For local PRoot development, the sync-only command creates a missing editable
+tree from the patch (requires `patch`). When the tree exists, this command
+overwrites the tracked patch with local edits. Check the tree is current first.
 
 ```powershell
 wsl -d FedoraLinux-43 -- bash -lc 'cd /mnt/d/Code/prog/assistance2 && ANDROID_NDK_HOME="$HOME/.cache/operit-android-runtime/android-ndk-r29-beta4" OPERIT_ANDROID_RUNTIME_COMPONENTS="proot" OPERIT_ANDROID_RUNTIME_SYNC_ONLY=1 ./tools/runtime/android/build_android_tools_wsl.sh'
@@ -117,7 +115,7 @@ Edit PRoot under:
 tools/runtime/android/sources/termux-proot-operit
 ```
 
-Then run the PRoot build command above. The build script regenerates:
+Then run the sync-only command, review the following diff and run the PRoot build:
 
 ```text
 tools/runtime/android/patches/termux-proot-operit-android.patch

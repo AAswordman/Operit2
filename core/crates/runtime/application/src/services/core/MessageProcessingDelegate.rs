@@ -265,7 +265,7 @@ async fn collectCoreResponseStream(
                     match event {
                         AiResponseEvent::Text { kind, text } => publish(AiResponseEvent::TextDelta { partId: part.partId.clone(), kind, text }),
                         AiResponseEvent::TextDelta { .. } => publish(event),
-                        AiResponseEvent::Part(part) => publish(AiResponseEvent::Part(displayed.unwrap_or(part))),
+                        AiResponseEvent::Part(_) => publish(AiResponseEvent::Part(displayed.unwrap_or_else(|| part.clone()))),
                         _ => unreachable!("text or part event"),
                     }
                 }
@@ -3381,6 +3381,51 @@ mod tests {
             assert_eq!(resets, 1, "incremental output must never reset the whole message");
             assert_eq!(completed, 1);
         }
+    }
+
+    /// Publishes global positions rather than provider-local positions across tool rounds.
+    #[tokio::test]
+    async fn response_stream_publishes_canonical_part_sequences() {
+        use operit_link::{CoreEventStream, CoreRequestId, CoreWatchRequest};
+        let producer = super::SharedAiResponseStream::new();
+        let mut expected = AiResponseState::default();
+        for round in 0..3 {
+            let mut pending = MessagePart::nativeToolCall(
+                format!("call-{round}"), format!("id-{round}"), "read_file".into(),
+                Default::default(),
+            );
+            pending.incomplete = true;
+            let mut completed = pending.clone();
+            completed.incomplete = false;
+            for event in [
+                AiResponseEvent::text(format!("Paragraph {round}")),
+                AiResponseEvent::Part(pending),
+                AiResponseEvent::Part(completed),
+                AiResponseEvent::RoundCommitted,
+                AiResponseEvent::Part(MessagePart::toolResult(
+                    format!("result-{round}"), 0, Some(format!("id-{round}")),
+                    "read_file".into(), "success".into(), "done".into(),
+                )),
+            ] {
+                expected.apply(&event).unwrap();
+                producer.emit(event);
+            }
+        }
+        producer.close();
+        let request = CoreWatchRequest { requestId: CoreRequestId("ordering".into()), target: "$core.stream.open".into(), propertyName: "openCoreStream".into(), args: operit_link::CoreValue::emptyMap() };
+        let (sender, mut receiver) = CoreEventStream::channel();
+        super::collectCoreResponseStream(producer, "ordering".into(), request, sender, None, Arc::new(Default::default())).await;
+        let mut received = AiResponseState::default();
+        while let Some(event) = receiver.recv().await {
+            if let Some(event) = semantic_event(&event) {
+                received.apply(&event).unwrap();
+                if let AiResponseEvent::Part(part) = event {
+                    let canonical = received.parts().iter().find(|entry| entry.partId == part.partId).unwrap();
+                    assert_eq!(part, *canonical, "UI transport must publish the reduced part");
+                }
+            }
+        }
+        assert_eq!(received.parts(), expected.parts());
     }
 
     /// Keeps partial tool arguments out of the Markdown parser and its retained text buffers.

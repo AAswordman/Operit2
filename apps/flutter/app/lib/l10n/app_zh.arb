@@ -2962,6 +2962,8 @@
   "peerQrMethodsHint": "也可以扫码连接并加入对方空间。",
   "toolParametersLabel": "参数",
   "toolResultLabel": "执行结果",
+  "toolDetailsPending": "正在等待工具详情",
+  "toolDetailsUnavailable": "工具详情暂不可用",
   "toolGroupThinkingCount": "{count} 次思考",
   "toolGroupCallCount": "{count} 次调用",
   "toolGroupSearchCount": "{count} 次搜索",

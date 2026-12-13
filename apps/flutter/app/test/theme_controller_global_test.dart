@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -27,6 +26,26 @@ void main() {
       saveStartupThemeMode: (_) async {},
     );
   }
+
+  test('slider previews preserve the configured code font', () {
+    final bridge = _SharedThemeBridge();
+    final theme = controller(bridge);
+    addTearDown(theme.dispose);
+    addTearDown(bridge.close);
+    final initial = theme.themePreferenceSnapshot.toJson()
+      ..['codeFontType'] = UserPreferencesManager.FONT_TYPE_DEVICE
+      ..['codeFontSystemName'] = 'Test Mono'
+      ..['codeFontPath'] = 'runtime/data/user_assets/theme/mono.ttf';
+    theme.setInitialThemePreferenceSnapshot(
+      ThemePreferenceSnapshot.fromJson(initial),
+    );
+    theme.previewThemeSettings(fontScale: 1.2);
+    expect(theme.themePreferenceSnapshot.toJson(), {
+      ...initial,
+      'fontScale': 1.2,
+    });
+    expect(bridge.calls, isEmpty);
+  });
 
   test(
     'watch payloads update appearance without reads or unrelated rebuilds',
@@ -318,13 +337,12 @@ class _SharedThemeBridge extends OperitRuntimeBridge {
     final args = request.args as Map;
     switch (request.methodName) {
       case 'getPreferences':
-        return encodeCoreLink(<Object?>[
-          0,
-          <String, Object?>{
+        return encodeCoreLink({
+          'Ok': <String, Object?>{
             for (final key in (args['keys'] as List).cast<String>())
               if (preferences.containsKey(key)) key: preferences[key],
           },
-        ]);
+        });
       case 'useCustomAppearance':
         final snapshot = Map<String, Object?>.from(args['snapshot'] as Map);
         preferences.clear();
@@ -338,8 +356,9 @@ class _SharedThemeBridge extends OperitRuntimeBridge {
         }
         preferences.addAll(patch);
         final watch = _watchRequests['preferencesFlow'];
-        if (watch != null)
+        if (watch != null) {
           _events.add(_event(watch, Map<String, Object?>.of(preferences)));
+        }
         return encodeCoreLink({'Ok': null});
       default:
         throw UnsupportedError(

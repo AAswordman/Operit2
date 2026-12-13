@@ -12,7 +12,7 @@ runtime storage
 SQLite storage
 PTY sessions
 managed Python/Node/uv/pnpm runtimes through QEMU-vroot Alpine
-offline Tesseract OCR and Poppler PDF rasterization
+offline Tesseract OCR using compact fast models and Poppler PDF rasterization
 Flutter-owned browser interactions
 Sherpa ONNX local inference
 ArkTS AVPlayer generated TTS playback controls

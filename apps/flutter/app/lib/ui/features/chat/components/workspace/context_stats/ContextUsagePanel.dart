@@ -178,26 +178,11 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
     );
   }
 
-  Widget _buildSegmentedView(
-    ThemeData theme,
+  /// Keeps unclassified provider overhead separate from the measured categories.
+  List<ContextSegmentEntry> _contextSegments(
     ColorScheme colors,
     core_proxy.ChatInputMenuSummary summary,
   ) {
-    final budget = resolveContextBudget(summary);
-    final limit = budget.effectiveLimit;
-    final used = summary.currentWindowSize;
-    final hasLimit = budget.hasLimit;
-    final usageRatio = hasLimit ? (used / limit).clamp(0.0, 1.0) : 0.0;
-    final remaining = hasLimit ? math.max(0, limit - used) : 0;
-
-    final accent = usageRatio >= 0.9
-        ? colors.error
-        : usageRatio >= 0.8
-        ? (colors.brightness == Brightness.dark
-              ? Colors.amber.shade300
-              : Colors.orange.shade800)
-        : colors.primary;
-
     final colorsPalette = _ContextBreakdownPalette.fromBrightness(
       colors.brightness,
     );
@@ -234,14 +219,51 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
           tokens: breakdown.conversationTokens,
           color: colorsPalette.conversation,
         ),
-      ] else
-        ContextSegmentEntry(
-          id: 'window',
-          label: context.l10n.uiContextUsagePanelLabel4,
-          tokens: used,
-          color: accent,
-        ),
+      ],
     ];
+    segments.removeWhere((segment) => segment.tokens <= 0);
+    final other = summary.currentWindowSize -
+        segments.fold<int>(0, (sum, segment) => sum + segment.tokens);
+    if (breakdown != null && other > 0) {
+      segments.add(ContextSegmentEntry(
+        id: 'other',
+        label: context.l10n.messageSenderOther,
+        tokens: other,
+        color: colors.onSurfaceVariant,
+      ));
+    }
+    return segments;
+  }
+
+  /// Builds the window bar and its category legend.
+  Widget _buildSegmentedView(
+    ThemeData theme,
+    ColorScheme colors,
+    core_proxy.ChatInputMenuSummary summary,
+  ) {
+    final budget = resolveContextBudget(summary);
+    final limit = budget.effectiveLimit;
+    final used = summary.currentWindowSize;
+    final hasLimit = budget.hasLimit;
+    final usageRatio = hasLimit ? (used / limit).clamp(0.0, 1.0) : 0.0;
+    final remaining = hasLimit ? math.max(0, limit - used) : 0;
+
+    final accent = usageRatio >= 0.9
+        ? colors.error
+        : usageRatio >= 0.8
+        ? (colors.brightness == Brightness.dark
+              ? Colors.amber.shade300
+              : Colors.orange.shade800)
+        : colors.primary;
+    final breakdown = summary.breakdown;
+    final segments = breakdown != null
+        ? _contextSegments(colors, summary)
+        : [ContextSegmentEntry(
+            id: 'window',
+            label: context.l10n.uiContextUsagePanelLabel4,
+            tokens: used,
+            color: accent,
+          )];
 
     final legendItems =
         <({String id, String label, String value, Color color})>[
@@ -255,13 +277,6 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
                   value: formatCompactTokenCount(seg.tokens),
                   color: seg.color,
                 ),
-            if (used > 0 && segments.every((seg) => seg.tokens <= 0))
-              (
-                id: 'window',
-                label: '窗口',
-                value: formatCompactTokenCount(used),
-                color: accent,
-              ),
           ] else ...<({String id, String label, String value, Color color})>[
             (
               id: 'window',
@@ -526,42 +541,7 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
               : Colors.orange.shade800)
         : colors.primary;
 
-    final breakdown = summary.breakdown;
-    final palette = _ContextBreakdownPalette.fromBrightness(colors.brightness);
-    final breakdownItems = <({String label, int tokens, Color color})>[
-      if (breakdown != null) ...<({String label, int tokens, Color color})>[
-        if (breakdown.systemPromptTokens > 0)
-          (
-            label: '系统提示词',
-            tokens: breakdown.systemPromptTokens,
-            color: palette.systemPrompt,
-          ),
-        if (breakdown.toolTokens > 0)
-          (
-            label: context.l10n.toolApprovalToolLabel,
-            tokens: breakdown.toolTokens,
-            color: palette.tools,
-          ),
-        if (breakdown.fileTokens > 0)
-          (
-            label: context.l10n.attachmentFile,
-            tokens: breakdown.fileTokens,
-            color: palette.files,
-          ),
-        if (breakdown.toolResultTokens > 0)
-          (
-            label: '工具结果',
-            tokens: breakdown.toolResultTokens,
-            color: palette.toolResults,
-          ),
-        if (breakdown.conversationTokens > 0)
-          (
-            label: '会话内容',
-            tokens: breakdown.conversationTokens,
-            color: palette.conversation,
-          ),
-      ],
-    ];
+    final breakdownItems = _contextSegments(colors, summary);
 
     return Container(
       padding: const EdgeInsets.all(8),

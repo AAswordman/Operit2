@@ -3072,6 +3072,8 @@
   "peerQrMethodsHint": "Вы также можете сканировать QR-код, чтобы подключиться и присоединиться к Пространству другого устройства.",
   "toolParametersLabel": "Параметры",
   "toolResultLabel": "Результат",
+  "toolDetailsPending": "Ожидание сведений об инструменте",
+  "toolDetailsUnavailable": "Сведения об инструменте временно недоступны",
   "toolGroupThinkingCount": "{count} Размышления",
   "toolGroupCallCount": "{count, plural, one{{count} вызов} few{{count} вызова} many{{count} вызовов} other{{count} вызова}}",
   "toolGroupSearchCount": "{count} Поиск",

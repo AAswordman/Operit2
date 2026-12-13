@@ -52,6 +52,8 @@ enum Mode {
     Latex {
         paren: bool,
         escape: bool,
+        raw: String,
+        previous: Option<char>,
     },
     Label {
         raw: String,
@@ -134,6 +136,8 @@ impl MarkdownInlineStream {
                     self.mode = Mode::Latex {
                         paren: true,
                         escape: false,
+                        raw: r"\(".to_string(),
+                        previous: None,
                     };
                 } else if ch.is_ascii_punctuation() {
                     Self::text(out, InlineKind::Text, ch);
@@ -180,26 +184,51 @@ impl MarkdownInlineStream {
                     self.mode = Mode::Code { ticks, pending: 0 };
                 }
             }
-            Mode::Latex { paren, escape } => {
+            Mode::Latex {
+                paren,
+                escape,
+                mut raw,
+                previous,
+            } => {
                 if paren && escape && ch == ')' {
+                    raw.push(')');
+                    out.push(InlineToken::Text(InlineKind::Latex, raw));
                     return;
                 }
-                if !paren && ch == '$' {
+                if !paren && raw == "$" && ch == '$' {
+                    Self::literal(out, "$$");
                     return;
                 }
+                if !paren && raw == "$" && ch.is_whitespace() {
+                    raw.push(ch);
+                    Self::literal(out, &raw);
+                    return;
+                }
+                if !paren && !escape && ch == '$' && previous.is_some_and(|ch| !ch.is_whitespace())
+                {
+                    raw.push(ch);
+                    out.push(InlineToken::Text(InlineKind::Latex, raw));
+                    return;
+                }
+                if ch == '\n' || ch == '\r' {
+                    raw.push(ch);
+                    Self::literal(out, &raw);
+                    return;
+                }
+                raw.push(ch);
                 if escape {
-                    Self::text(out, InlineKind::Latex, '\\');
-                }
-                if paren && ch == '\\' {
-                    self.mode = Mode::Latex {
-                        paren,
-                        escape: true,
-                    };
-                } else {
-                    Self::text(out, InlineKind::Latex, ch);
                     self.mode = Mode::Latex {
                         paren,
                         escape: false,
+                        raw,
+                        previous: Some(ch),
+                    };
+                } else {
+                    self.mode = Mode::Latex {
+                        paren,
+                        escape: ch == '\\',
+                        raw,
+                        previous: Some(ch),
                     };
                 }
             }
@@ -319,6 +348,8 @@ impl MarkdownInlineStream {
                 self.mode = Mode::Latex {
                     paren: false,
                     escape: false,
+                    raw: "$".to_string(),
+                    previous: None,
                 }
             }
             '[' if self.depth == 0 => {
@@ -447,8 +478,7 @@ impl MarkdownInlineStream {
                     }
                 }
             }
-            Mode::Latex { escape: true, .. } => Self::text(&mut out, InlineKind::Latex, '\\'),
-            Mode::Latex { .. } => {}
+            Mode::Latex { raw, .. } => Self::literal(&mut out, &raw),
             Mode::Label { raw, .. } => {
                 Self::literal(&mut out, "[");
                 Self::literal(&mut out, &raw);
@@ -570,5 +600,38 @@ mod tests {
             assert!(matches!(parser.mode, Mode::Text));
             assert!(parser.styles.is_empty());
         }
+    }
+
+    /// Keeps unmatched dollar delimiters and their following text literal.
+    #[test]
+    fn unmatched_dollar_is_emitted_as_plain_text() {
+        use super::super::NativeMarkdownSplitter::NativeMarkdownSplitter as Parser;
+
+        for source in ["Personal Go $10 is cheaper", "Price $10, another $20"] {
+            let nodes = Parser::native_markdown_split_by_inline(source);
+            assert_eq!(
+                nodes
+                    .iter()
+                    .map(|node| node.content.as_str())
+                    .collect::<String>(),
+                source
+            );
+            assert!(nodes
+                .iter()
+                .all(|node| node.r#type == InlineKind::Text.processor_type()));
+        }
+    }
+
+    /// Preserves source delimiters on complete inline math for display on errors.
+    #[test]
+    fn complete_dollar_math_keeps_its_delimiters() {
+        use super::super::NativeMarkdownSplitter::NativeMarkdownSplitter as Parser;
+
+        let nodes = Parser::native_markdown_split_by_inline("value $x^2$ end");
+        let math = nodes
+            .iter()
+            .find(|node| node.r#type == InlineKind::Latex.processor_type())
+            .unwrap();
+        assert_eq!(math.content, "$x^2$");
     }
 }

@@ -39,6 +39,7 @@ class OperitTheme extends StatefulWidget {
     required this.child,
     required this.initialThemePreferenceSnapshot,
     this.initialThemeMode,
+    this.preferencesManager = const UserPreferencesManager(),
     required this.initialThemeIsReady,
     this.hostInteractionHostsEnabled = true,
     this.unconfiguredChildEnabled = false,
@@ -47,6 +48,7 @@ class OperitTheme extends StatefulWidget {
   final Widget child;
   final ThemePreferenceSnapshot initialThemePreferenceSnapshot;
   final ThemeMode? initialThemeMode;
+  final UserPreferencesManager preferencesManager;
   final bool initialThemeIsReady;
   final bool hostInteractionHostsEnabled;
   final bool unconfiguredChildEnabled;
@@ -87,6 +89,7 @@ class _OperitThemeState extends State<OperitTheme> {
   StreamSubscription<AppLanguage>? _appLanguageSubscription;
   StreamSubscription<bool>? _chatScrollNavigatorOnLeftSubscription;
   late final OperitThemeController _controller = OperitThemeController(
+    preferencesManager: widget.preferencesManager,
     onChanged: () {
       if (mounted) {
         _syncAssetContext();
@@ -149,8 +152,9 @@ class _OperitThemeState extends State<OperitTheme> {
   void _syncAssetContext() {
     final snapshot = _controller.themePreferenceSnapshot;
     if (_assetSnapshot != null &&
-        mapEquals(_assetSnapshot!.toJson(), snapshot.toJson()))
+        mapEquals(_assetSnapshot!.toJson(), snapshot.toJson())) {
       return;
+    }
     _assetSnapshot = snapshot;
     _assetDiagnostics.updateContext(
       themeRevision: ++_assetRevision,
@@ -181,7 +185,8 @@ class _OperitThemeState extends State<OperitTheme> {
         _runtimeStartupError = null;
         _runtimeStartFuture = null;
         _preserveUnconfiguredChild = widget.unconfiguredChildEnabled;
-        _runtimeStartupMessage = context.l10n.onboardingPreparingRuntime;
+        _runtimeStartupMessage =
+            AppLocalizationContext.current.onboardingPreparingRuntime;
       });
       return;
     }
@@ -433,13 +438,15 @@ class _OperitThemeState extends State<OperitTheme> {
                         onRetry: _controller.reloadTheme,
                         onReset: _controller.restoreDefaultAppearance,
                       )
-                    : RuntimeBootstrapScreen(
-                        message: runtimeReady
-                            ? context.l10n.uiOperitThemeMessage
-                            : !runtimeConfigured
-                            ? context.l10n.uiOperitThemeMessage2
-                            : _runtimeStartupMessage,
-                        errorText: _runtimeStartupError?.toString(),
+                    : Builder(
+                        builder: (context) => RuntimeBootstrapScreen(
+                          message: runtimeReady
+                              ? context.l10n.uiOperitThemeMessage
+                              : !runtimeConfigured
+                              ? context.l10n.uiOperitThemeMessage2
+                              : _runtimeStartupMessage,
+                          errorText: _runtimeStartupError?.toString(),
+                        ),
                       ),
               ),
           ],
@@ -1489,6 +1496,9 @@ ThemePreferenceSnapshot _themePreferenceSnapshotWith(
     systemFontName: snapshot.systemFontName,
     customFontPath: snapshot.customFontPath,
     fontScale: fontScale ?? snapshot.fontScale,
+    codeFontType: snapshot.codeFontType,
+    codeFontSystemName: snapshot.codeFontSystemName,
+    codeFontPath: snapshot.codeFontPath,
     bubbleUserUseCustomFont: snapshot.bubbleUserUseCustomFont,
     bubbleUserFontType: snapshot.bubbleUserFontType,
     bubbleUserSystemFontName: snapshot.bubbleUserSystemFontName,

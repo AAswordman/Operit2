@@ -449,7 +449,8 @@ build_proot() {
 
     rm -rf "$out_dir" "$work_src"
     mkdir -p "$out_dir" "$work_src"
-    cp -a "$proot_operit_src/." "$work_src"
+    cp -a "$proot_src/." "$work_src"
+    git -C "$work_src" apply --no-index "$proot_patch"
     awk '
         /^LOADER_LDFLAGS\$1 \+= -static -nostdlib / {
             sub(/-Ttext=\$\(LOADER_ADDRESS\$1\)/, "--image-base=$(LOADER_ADDRESS$1)")
@@ -582,11 +583,9 @@ require_path "$bash_src"
 
 mkdir -p "$asset_dir" "$jni_libs_dir"
 
-if has_component proot; then
+if has_component proot && [ "${OPERIT_ANDROID_RUNTIME_SYNC_ONLY:-}" = "1" ]; then
     sync_proot_operit_source
-    if [ "${OPERIT_ANDROID_RUNTIME_SYNC_ONLY:-}" = "1" ]; then
-        exit 0
-    fi
+    exit 0
 fi
 
 for abi in "${abis[@]}"; do

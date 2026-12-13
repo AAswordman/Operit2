@@ -17,8 +17,24 @@ import 'package:operit2/ui/features/settings/components/SettingsSatinControls.da
 import 'package:operit2/ui/features/settings/tts/TtsSettingsPanel.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 
+import 'tts_message_playback_test.dart' show testSpeechHost;
+
 /// Verifies global voice selection preserves the existing provider widget tree.
 void main() {
+  testWidgets('unsupported system voices stay saved but hidden', (tester) async {
+    final bridge = _TtsSettingsBridge()..systemSpeech = false;
+    await _pumpSection(tester, bridge);
+    await tester.tap(find.text('TTS 供应商'));
+    await tester.pumpAndSettle();
+    expect(find.text('SiliconFlow'), findsOneWidget);
+    expect(find.text('系统 TTS'), findsNothing);
+    await tester.tap(find.byTooltip('添加 TTS 供应商'));
+    await tester.pumpAndSettle();
+    expect(find.text('HTTP TTS'), findsOneWidget);
+    expect(find.text('系统 TTS'), findsNothing);
+    expect(bridge.currentConfigId, 'system');
+  });
+
   testWidgets('local TTS groups isolate model IDs and versions', (tester) async {
     final bridge = _TtsSettingsBridge();
     for (final model in ['one@v1', 'one@v2', 'two@v1', 'one@v1']) {
@@ -299,6 +315,7 @@ core.CoreOperitModelTtsConfigTtsConfig _config({
 
 /// Implements only independent TTS configuration calls and rejects domain lookups.
 class _TtsSettingsBridge extends OperitRuntimeBridge {
+  bool systemSpeech = true;
   final List<CoreCallRequest> calls = <CoreCallRequest>[];
   final List<core.CoreOperitModelTtsConfigTtsConfig> configs =
       <core.CoreOperitModelTtsConfigTtsConfig>[
@@ -329,6 +346,8 @@ class _TtsSettingsBridge extends OperitRuntimeBridge {
     calls.add(request);
     final Object? result;
     switch (request.methodName) {
+      case 'runtimeHostDescriptor':
+        result = testSpeechHost(systemSpeech: systemSpeech).toJson();
       case 'getTtsConfig':
         final id = (request.args as Map)['id'] as String;
         result = configs.singleWhere((config) => config.id == id).toJson();

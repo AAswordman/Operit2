@@ -3,52 +3,41 @@ set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_dir="$(cd "$script_dir/../../.." && pwd)"
-archive="$repo_dir/apps/flutter/app/ohos/entry/src/main/resources/rawfile/ohos-vroot/alpine-minirootfs-3.23.6-aarch64.tar.gz"
+archive="$repo_dir/tools/runtime/linux/build/rootfs-aarch64.tar.gz"
 
 if [[ "$EUID" -ne 0 ]]; then
     echo "Run the ARM64 rootfs integration checks as root with qemu-user installed." >&2
     exit 1
 fi
 
-root="$(mktemp -d /tmp/operit-ohos-rootfs-test.XXXXXXXX)"
+root="$(mktemp -d /var/tmp/operit-ohos-rootfs-test.XXXXXXXX)"
 
 ## Removes only this invocation's generated test root.
 cleanup() {
     local target
     target="$(realpath "$root")"
     case "$target" in
-        /tmp/operit-ohos-rootfs-test.*) rm -rf -- "$target" ;;
+        /var/tmp/operit-ohos-rootfs-test.*) rm -rf -- "$target" ;;
         *) echo "Unexpected test root: $target" >&2; exit 1 ;;
     esac
 }
 trap cleanup EXIT
 
-## Installs the exact bundled packages without accessing network repositories.
-install_packages() {
-    local packages
-    mapfile -t packages < "$root/etc/operit/packages.list"
-    chroot "$root" /sbin/apk --no-network --allow-untrusted --no-scripts \
-        --repositories-file /etc/operit/repositories --repository /etc/operit/packages \
-        add --upgrade "${packages[@]}"
-    chroot "$root" /bin/busybox --install -s
-}
-
+sha256sum --check "$archive.sha256"
 tar -xzf "$archive" -C "$root"
-install_packages
 chroot "$root" /usr/bin/python3 --version
 chroot "$root" /usr/bin/node --version
 chroot "$root" /usr/bin/uv --version
 chroot "$root" /usr/bin/pnpm --version
-chroot "$root" /usr/bin/tesseract --list-langs
+languages="$(chroot "$root" /usr/bin/tesseract --list-langs 2>&1)"
+for language in eng chi_sim chi_tra jpn kor; do
+    printf '%s\n' "$languages" | grep -Fxq "$language"
+done
 chroot "$root" /usr/bin/pdftoppm -v
-
-# An update must retain both user files and user package database entries.
-chroot "$root" /sbin/apk --no-network --repositories-file /etc/operit/repositories \
-    add --force-non-repository --virtual operit-user-test
-printf 'user-terminal-data\n' > "$root/root/user-data.txt"
-install_packages
-chroot "$root" /sbin/apk info --installed operit-user-test
-test "$(cat "$root/root/user-data.txt")" = user-terminal-data
+for locale in zh-cn zh-tw ja ko; do
+    font="$(chroot "$root" /usr/bin/fc-match -f '%{file}\n' "sans:lang=$locale")"
+    [[ "$font" == /usr/share/fonts/operit/NotoSansCJK-Regular.ttc ]]
+done
 
 # Exercise the actual guest PDF script against a two-page document and OCR its result.
 python3 - "$repo_dir" "$root" <<'PY'
@@ -90,5 +79,5 @@ png = (root / 'tmp/rendered/page-0.png').read_bytes()
 assert struct.unpack('>II', png[16:24]) == (1224, 1584)
 assert 'SECOND PAGE OPERIT 2026' in (root / 'tmp/result.txt').read_text()
 assert (root / 'etc/ssl/cert.pem').read_bytes()
-print('ARM64 offline installation, package preservation, runtimes, PDF order/scale, and OCR passed.')
+print('ARM64 Linux rootfs runtimes, PDF order/scale, and OCR passed.')
 PY

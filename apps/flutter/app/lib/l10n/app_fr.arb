@@ -3068,6 +3068,8 @@
   "peerQrMethodsHint": "Vous pouvez aussi scanner un code QR pour vous connecter et rejoindre l’espace de l’autre appareil.",
   "toolParametersLabel": "Paramètres",
   "toolResultLabel": "Résultat",
+  "toolDetailsPending": "En attente des détails de l’outil",
+  "toolDetailsUnavailable": "Détails de l’outil temporairement indisponibles",
   "toolGroupThinkingCount": "{count} réflexion",
   "toolGroupCallCount": "{count, plural, one{{count} appel} other{{count} appels}}",
   "toolGroupSearchCount": "{count} recherche",

@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <stdio.h>
 #include <string>
+#include <system_error>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -207,7 +208,7 @@ class FD {
 
 [[noreturn]] void SystemFail(const std::string &operation) {
   int saved = errno;
-  Fail(operation + ": " + strerror(saved));
+  throw std::system_error(saved, std::generic_category(), operation);
 }
 
 void Sync(int fd) {
@@ -429,7 +430,7 @@ FD OpenFile(int root, const std::string &path) {
   return file;
 }
 
-void VerifyELF(int root, const std::string &path) {
+void VerifyELF(int root, const std::string &path, bool repairMode) {
   FD file = OpenFile(root, path);
   std::array<uint8_t, 64> header = {};
   size_t count = 0;
@@ -442,13 +443,17 @@ void VerifyELF(int root, const std::string &path) {
   if (fstat(file.get(), &info) != 0) SystemFail("Stat ARM64 executable");
   const uint8_t elf[] = {0x7f, 'E', 'L', 'F', 2, 1, 1};
   if (count != header.size() || memcmp(header.data(), elf, sizeof(elf)) != 0 ||
-      header[18] != 183 || header[19] != 0 || (info.st_mode & 0111) == 0)
-    Fail("Rootfs must contain an executable AArch64 ELF64 " + path);
+      header[18] != 183 || header[19] != 0)
+    Fail("Invalid AArch64 ELF64 header: " + path);
+  if ((info.st_mode & 0111) != 0) return;
+  if (!repairMode) Fail("Rootfs archive lacks execute permission: " + path);
+  if (fchmod(file.get(), (info.st_mode & 0777) | S_IXUSR) != 0)
+    SystemFail("Restore execute permission for " + path);
 }
 
-void VerifyRoot(int root) {
-  VerifyELF(root, "bin/busybox");
-  VerifyELF(root, "sbin/apk");
+void VerifyRoot(int root, bool repairMode) {
+  VerifyELF(root, "bin/busybox", repairMode);
+  VerifyELF(root, "sbin/apk", repairMode);
   // Keep the real package manager, its repositories, and its installed database.
   for (const auto &path : {"etc/apk/repositories", "lib/apk/db/installed"}) {
     FD file = OpenFile(root, path);
@@ -639,21 +644,39 @@ mode_t Extract(int root, const char *archive) {
     if (directory.get() < 0 || fchmod(directory.get(), entry.second) != 0) SystemFail("Set rootfs directory mode");
     Sync(directory.get());
   }
-  VerifyRoot(root);
+  VerifyRoot(root, false);
   if ((directories[""] & 0500) != 0500) Fail("Rootfs root mode must allow owner read and search");
   return directories[""];
 }
 
-bool Installed(int parent) {
+enum class RootState { Missing, Ready, Damaged };
+void VerifyInstallation(int root);
+
+/// Check managed files without treating transient storage errors as corruption.
+RootState Installed(int parent) {
   struct stat info = {};
   if (fstatat(parent, kRootName, &info, AT_SYMLINK_NOFOLLOW) != 0) {
-    if (errno == ENOENT) return false;
+    if (errno == ENOENT) return RootState::Missing;
     SystemFail("Stat ARM64 root directory");
   }
   if (!S_ISDIR(info.st_mode)) Fail("Existing ARM64 root is not a directory; retained unchanged");
   FD root(openat(parent, kRootName, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
   if (root.get() < 0) SystemFail("Open existing ARM64 root");
-  FD marker = OpenFile(root.get(), kMarker);
+  try {
+    VerifyInstallation(root.get());
+    return RootState::Ready;
+  } catch (const std::system_error &error) {
+    if (error.code().value() != ENOENT && error.code().value() != ENOTDIR &&
+        error.code().value() != ELOOP) throw;
+    return RootState::Damaged;
+  } catch (const std::runtime_error &) {
+    return RootState::Damaged;
+  }
+}
+
+/// Validate the installation marker and the required guest files.
+void VerifyInstallation(int root) {
+  FD marker = OpenFile(root, kMarker);
   struct stat metadata = {};
   if (fstat(marker.get(), &metadata) != 0) SystemFail("Stat ARM64 installation metadata");
   if (metadata.st_size <= 0 || metadata.st_size > 4096) Fail("Invalid ARM64 installation metadata; root retained");
@@ -669,8 +692,7 @@ bool Installed(int parent) {
                                             options:0 error:nullptr];
   if (![value isKindOfClass:NSDictionary.class] || ![value[@"architecture"] isEqual:@"aarch64"] ||
       ![value[@"format"] isEqual:@1]) Fail("Unrecognized ARM64 installation metadata; root retained");
-  VerifyRoot(root.get());
-  return true;
+  VerifyRoot(root, true);
 }
 
 void RemoveImport(int parent, const char *name) noexcept {
@@ -696,19 +718,17 @@ class Import {
   Import(int parent, std::string name) : parent_(parent), name_(std::move(name)) {
     if (mkdirat(parent_, name_.c_str(), 0700) != 0) SystemFail("Create private ARM64 import directory");
   }
-  ~Import() { if (!published_) RemoveImport(parent_, name_.c_str()); }
+  ~Import() { RemoveImport(parent_, name_.c_str()); }
   const char *name() const { return name_.c_str(); }
-  void publish() {
-    if (renameatx_np(parent_, name_.c_str(), parent_, kRootName, RENAME_EXCL) != 0)
-      SystemFail("Atomically publish ARM64 root without replacing existing data");
-    published_ = true;
+  void publish(bool replace) {
+    if (renameatx_np(parent_, name_.c_str(), parent_, kRootName, replace ? RENAME_SWAP : RENAME_EXCL) != 0)
+      SystemFail("Atomically publish ARM64 root");
     // Publication has succeeded; an unsupported parent fsync cannot roll it back.
     (void)fsync(parent_);
   }
  private:
   int parent_;
   std::string name_;
-  bool published_ = false;
 };
 }  // namespace
 
@@ -733,7 +753,8 @@ NSString *ORTArm64PrepareRootAtURL(NSURL *runtimeDirectory, NSURL *archive, NSSt
     int result;
     do { result = flock(lock.get(), LOCK_EX); } while (result < 0 && errno == EINTR);
     if (result != 0) SystemFail("Lock ARM64 root installation");
-    if (!Installed(directory.get())) {
+    const auto state = Installed(directory.get());
+    if (state != RootState::Ready) {
       if (!archive.isFileURL) Fail("Bundled arm64-rootfs.tar.gz is missing");
       std::string name = ".rootfs-arm64.import-";
       name += NSUUID.UUID.UUIDString.UTF8String;
@@ -748,7 +769,7 @@ NSString *ORTArm64PrepareRootAtURL(NSURL *runtimeDirectory, NSURL *archive, NSSt
       Sync(marker.get());
       if (fchmod(root.get(), rootMode) != 0) SystemFail("Set rootfs root mode");
       Sync(root.get());
-      importing.publish();
+      importing.publish(state == RootState::Damaged);
     }
     return [runtimeDirectory URLByAppendingPathComponent:@"rootfs-arm64" isDirectory:YES].path;
   } catch (const std::exception &error) {

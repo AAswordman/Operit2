@@ -94,6 +94,26 @@ class AndroidNativePagesTests(unittest.TestCase):
             self.assertNotIn("libass.so", str(caught.exception))
             self.assertNotIn("lib32.so", str(caught.exception))
 
+    def test_proot_document_option_in_merged_libraries_and_apk(self):
+        """Reject stale PRoot even for ABIs exempt from 16 KB alignment checks."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            apk = root / "app.apk"
+            for abi in ("arm64-v8a", "armeabi-v7a", "x86_64"):
+                library = root / abi / "liboperit_proot.so"
+                library.parent.mkdir()
+                for option in (b"--operit-document-fs-old\0", b"--operit-document-fs\0"):
+                    with self.subTest(abi=abi, option=option):
+                        library.write_bytes(elf_fixture(machine=62 if abi == "x86_64" else 183) + option)
+                        with zipfile.ZipFile(apk, "w", zipfile.ZIP_DEFLATED) as archive:
+                            archive.write(library, f"lib/{abi}/{library.name}")
+                        for verify, path in ((pages.verify_directory, root), (pages.verify_apk, apk)):
+                            if option.endswith(b"-old\0"):
+                                with self.assertRaisesRegex(ValueError, "liboperit_proot.so.*--operit-document-fs"):
+                                    verify(path)
+                            else:
+                                verify(path)
+
     def test_apk_compressed_and_uncompressed_libraries(self):
         """Require ZIP page alignment only for libraries loaded directly from the APK."""
         with tempfile.TemporaryDirectory() as temporary:
