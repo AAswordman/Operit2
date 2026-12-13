@@ -19,7 +19,7 @@ export async function pickAuthorizedDirectory(context: common.UIAbilityContext):
   } catch (error) {
     const pickerError = error as BusinessError;
     if (pickerError.code === 0 || pickerError.code === 13900020) return null;
-    throw pickerError;
+    throw pickerError as Error;
   }
   if (pickerResult.length === 0) return null;
   const uri = pickerResult[0];

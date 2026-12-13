@@ -27,13 +27,13 @@ export default class FileSelectorOhosPlugin implements FlutterPlugin, AbilityAwa
 
   /// Restores persisted system folder grants once for the current application storage.
   static restoreFolderGrants(context: common.UIAbilityContext): Promise<void> {
-    const existing = this.folderGrantRestores.get(context.filesDir);
+    const existing = FileSelectorOhosPlugin.folderGrantRestores.get(context.filesDir);
     if (existing !== undefined) return existing;
     const pending = restoreStoredFolderGrants(context).catch((error: Object): never => {
-      this.folderGrantRestores.delete(context.filesDir);
-      throw error;
+      FileSelectorOhosPlugin.folderGrantRestores.delete(context.filesDir);
+      throw error as Error;
     });
-    this.folderGrantRestores.set(context.filesDir, pending);
+    FileSelectorOhosPlugin.folderGrantRestores.set(context.filesDir, pending);
     return pending;
   }
 
