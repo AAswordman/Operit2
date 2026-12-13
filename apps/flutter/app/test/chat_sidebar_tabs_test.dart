@@ -2015,7 +2015,7 @@ void main() {
     );
   }
 
-  testWidgets('collapsed create delegates empty draft reuse to the core', (
+  testWidgets('collapsed create delegates empty draft replacement to the core', (
     tester,
   ) async {
     final emptyChats = [
@@ -2036,7 +2036,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byIcon(Icons.add_comment_outlined));
     await tester.pumpAndSettle();
-    // The core owns reuse and promotion for every new-chat entry point.
+    // The core owns draft deletion and fresh IDs for every new-chat entry point.
     expect(
       bridge.calls.where((call) => call.methodName == 'createNewChat'),
       hasLength(1),

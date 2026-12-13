@@ -1294,7 +1294,7 @@ impl ChatHistoryDelegate {
         });
     }
 
-    /// Reopens a plain unused draft or creates a new chat through the awaited lifecycle hooks.
+    /// Creates a fresh chat identity through the awaited lifecycle hooks.
     pub async fn createNewChat(
         &mut self,
         service: &EnhancedAIService,
@@ -1304,14 +1304,6 @@ impl ChatHistoryDelegate {
         workspaceId: Option<String>,
         input: Option<Value>,
     ) -> Result<String, String> {
-        if setAsCurrentChat && sourceChatId.is_none() && parentChatId.is_none() && input.is_none() {
-            if let Some(chatId) = self.chatHistoryManager.reuseEmptyChat(
-                self.currentChatIdFlow.value().as_deref(), workspaceId.as_deref(),
-            ).map_err(|error| error.to_string())? {
-                self.openChatRecord(chatId.clone(), self.selectionMode == ChatSelectionMode::FOLLOW_GLOBAL, false)?;
-                return Ok(chatId);
-            }
-        }
         self.createChatDraft(
             service,
             ToolPkgChatCreationKind::New,
@@ -1402,6 +1394,7 @@ impl ChatHistoryDelegate {
             .map_err(|error| error.to_string())?;
         let mut api = ChatConfigurationApi::ready(&service.tool_handler).await;
         let hooks = ToolPkgChatLifecycleHookBridge::snapshot(&service.tool_handler).await?;
+        let replacePlainDrafts = sourceChatId.is_none() && input.is_none();
         let hookDraft = ToolPkgChatCreationDraft {
             creationKind,
             chat: ToolPkgChatCreationChat {
@@ -1453,44 +1446,18 @@ impl ChatHistoryDelegate {
             })
             .transpose()?;
         let configuration = api.resolveDraft(request.clone(), ownerExtension).await?;
-        if !isBranch && setAsCurrentChat && parentChatId.is_none() {
-            if let Some(currentId) = self.currentChatIdFlow.value() {
-                if sourceChatId.as_ref() == Some(&currentId) {
-                    let current = self
-                        .chatHistoryManager
-                        .loadChatHistory(currentId.clone())
-                        .map_err(|error| error.to_string())?
-                        .ok_or_else(|| format!("Current chat does not exist: {currentId}"))?;
-                    if current.workspaceId == draft.workspaceId
-                        && matches!(current.title.trim(), "" | "New Chat")
-                        && self.chatHistoryManager.getMessageCountsForChats(&[currentId.clone()])
-                            .map_err(|error| error.to_string())?.values().all(|count| *count == 0)
-                        && crate::services::ChatModelBindingService::ChatModelBindingService::read(
-                            &self.chatHistoryManager,
-                            &currentId,
-                        )?.is_none()
-                    {
-                        let existingConfiguration = api
-                            .resolveDisplay(ChatConfigurationRequest {
-                                chatId: Some(currentId.clone()),
-                                ..request.clone()
-                            })
-                            .await?;
-                        if existingConfiguration.contextKey == configuration.contextKey {
-                            api.abortDraft(&draft.id).await?;
-                            self.chatHistoryManager.moveChatToFront(&currentId).map_err(|error| error.to_string())?;
-                            self.publishChatConfiguration(&currentId, existingConfiguration);
-                            self.openChatRecord(
-                                currentId.clone(),
-                                self.selectionMode == ChatSelectionMode::FOLLOW_GLOBAL,
-                                false,
-                            )?;
-                            return Ok(currentId);
-                        }
-                    }
-                }
-            }
-        }
+        let currentChatId = self.currentChatIdFlow.value();
+        let obsoleteDraftIds = if !isBranch && setAsCurrentChat && parentChatId.is_none()
+            && (replacePlainDrafts || sourceChatId.is_some() && sourceChatId == currentChatId)
+        {
+            self.chatHistoryManager.emptyChatDraftIds(draft.workspaceId.as_deref())
+                .map_err(|error| error.to_string())?
+                .into_iter()
+                .filter(|id| replacePlainDrafts || Some(id) == sourceChatId.as_ref())
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         if isBranch {
             let source = source
                 .as_ref()
@@ -1549,6 +1516,9 @@ impl ChatHistoryDelegate {
                 self.selectionMode == ChatSelectionMode::FOLLOW_GLOBAL,
                 false,
             )?;
+        }
+        for obsoleteId in obsoleteDraftIds {
+            self.deleteChatHistory(service, obsoleteId).await?;
         }
         Ok(committed.id)
     }
