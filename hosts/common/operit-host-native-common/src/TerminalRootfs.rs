@@ -17,24 +17,6 @@ use operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost;
 
 use crate::NativeHttpHost;
 
-/// Filesystems such as Android's FUSE/sdcard mounts do not implement advisory locks and
-/// fail with `ENOSYS`/`EOPNOTSUPP` (os error 38/95). The lock is only a concurrency guard:
-/// the archive checksum and staging directory already protect correctness, so treat an
-/// unsupported lock as "no lock available" and proceed. Genuine contention (`WouldBlock`)
-/// and all other errors are still reported to the caller.
-fn try_lock_download(lock: &File) -> Result<(), std::io::Error> {
-    match fs2::FileExt::try_lock_exclusive(lock) {
-        Ok(()) => Ok(()),
-        Err(error)
-            if error.kind() == std::io::ErrorKind::Unsupported
-                || matches!(error.raw_os_error(), Some(38 | 95)) =>
-        {
-            Ok(())
-        }
-        Err(error) => Err(error),
-    }
-}
-
 const MAX_ROOTFS_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_ROOTFS_ENTRIES: usize = 500_000;
 const ROOTFS_UPSTREAM: &str = "https://github.com/termux/proot-distro/releases/download";
@@ -154,7 +136,7 @@ pub fn profileIds(root: &Path, instanceId: &str, profiles: &[TerminalProfile]) -
     Ok(ids)
 }
 
-/// Locks every advertised download before deleting retained archive bytes, preserving lock inodes.
+/// Removes retained download files without touching active installation archives.
 pub fn clearCache(root: &Path) -> HostResult<()> {
     let downloads = root.join(".downloads");
     let entries = match fs::read_dir(&downloads) {
@@ -165,18 +147,8 @@ pub fn clearCache(root: &Path) -> HostResult<()> {
     if !fs::symlink_metadata(&downloads)?.is_dir() {
         return Err(HostError::new("Terminal download cache must be a real directory"));
     }
-    let mut locks = Vec::new();
-    for distribution in distributions() {
-        let lock = File::options().write(true).create(true).truncate(false)
-            .open(downloads.join(format!("{}.lock", distribution.id)))?;
-        try_lock_download(&lock).map_err(|_| {
-            HostError::new("A terminal distribution is being installed; wait before clearing its cache")
-        })?;
-        locks.push(lock);
-    }
     for entry in entries {
         let entry = entry?;
-        if entry.path().extension().is_some_and(|extension| extension == "lock") { continue; }
         if entry.file_type()?.is_file() || entry.file_type()?.is_symlink() {
             fs::remove_file(entry.path())?;
         }
@@ -300,30 +272,11 @@ pub fn install(
     fs::create_dir(&staging)?;
     let result = (|| {
         checkCancelled(&control)?;
-        let downloads = root.join(".downloads");
-        fs::create_dir_all(&downloads)?;
-        let lock = File::options().write(true).create(true).truncate(false)
-            .open(downloads.join(format!("{}.lock", distribution.id)))?;
-        try_lock_download(&lock).map_err(|error| HostError::new(format!(
-            "Cannot lock terminal distribution download: {error}"
-        )))?;
-        let archivePath = downloads.join(format!("{}-{}.tar.xz", distribution.id, distribution.sha256));
+        let archivePath = staging.join(format!("{}-{}.tar.xz", distribution.id, distribution.sha256));
         let archiveTarget = archivePath.to_string_lossy().into_owned();
-        let partialPath = operit_host_api::httpDownloadPartialTargetPath(&archiveTarget);
-        let retainedBytes = match Path::new(&partialPath).metadata() {
-            Ok(metadata) => metadata.len(),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
-            Err(error) => return Err(error.into()),
-        };
         let downloadProgress = progress.clone();
-        let complete = archivePath.metadata().is_ok_and(|metadata| metadata.len() == distribution.downloadBytes)
-            || retainedBytes == distribution.downloadBytes;
-        let url = if complete {
-            distribution.url.clone()
-        } else {
-            report(&progress, "connecting", retainedBytes, distribution.downloadBytes);
-            fastestSource(&distribution, control.clone())?
-        };
+        report(&progress, "connecting", 0, distribution.downloadBytes);
+        let url = fastestSource(&distribution, control.clone())?;
         NativeHttpHost::new().downloadFiles(
             HttpDownloadRequest {
                 downloadId: instanceId.into(),
@@ -686,52 +639,21 @@ mod tests {
         assert!(directory.path().join("custom").is_dir());
     }
 
-    /// Genuine lock contention is still reported, but filesystems that do not implement
-    /// advisory locks (ENOSYS/EOPNOTSUPP) are tolerated so installs can proceed.
+    /// Cache cleanup must not remove a private archive used by an active installation.
     #[test]
-    fn download_lock_tolerates_unsupported_filesystems_but_not_contention() {
-        // Unsupported lock errors are safe to skip.
-        for code in [38, 95] {
-            let error = std::io::Error::from_raw_os_error(code);
-            assert_eq!(error.raw_os_error(), Some(code));
-            // Reproduce the helper's classification directly for portable assertion.
-            let tolerated = error.kind() == std::io::ErrorKind::Unsupported
-                || matches!(error.raw_os_error(), Some(38 | 95));
-            assert!(tolerated, "os error {code} must be treated as unsupported lock");
-        }
-        // A WouldBlock error (real contention) must not be tolerated.
-        let busy = std::io::Error::from(std::io::ErrorKind::WouldBlock);
-        let tolerated = busy.kind() == std::io::ErrorKind::Unsupported
-            || matches!(busy.raw_os_error(), Some(38 | 95));
-        assert!(!tolerated, "WouldBlock must remain a lock error");
-
-        // End-to-end: an exclusive lock held on another descriptor still blocks a new attempt.
-        let file = tempfile::NamedTempFile::new().unwrap();
-        let holder = File::options().read(true).write(true).open(file.path()).unwrap();
-        fs2::FileExt::lock_exclusive(&holder).unwrap();
-        let contender = File::options().read(true).write(true).open(file.path()).unwrap();
-        assert!(try_lock_download(&contender).is_err());
-        fs2::FileExt::unlock(&holder).unwrap();
-        try_lock_download(&contender).unwrap();
-    }
-
-    /// Keeps resumable bytes untouched while an installer holds its lock, then preserves lock files on cleanup.
-    #[test]
-    fn cache_cleanup_excludes_active_installs() {
+    fn cache_cleanup_leaves_active_install_staging_untouched() {
         let directory = tempfile::tempdir().unwrap();
         let downloads = directory.path().join(".downloads");
         fs::create_dir(&downloads).unwrap();
+        let staging = directory.path().join(".rootfs_installing");
+        fs::create_dir(&staging).unwrap();
         let archive = downloads.join("ubuntu.partial");
-        fs::write(&archive, b"resume me").unwrap();
-        let lock = File::options().write(true).create(true).truncate(false)
-            .open(downloads.join("ubuntu-24_04.lock")).unwrap();
-        fs2::FileExt::try_lock_exclusive(&lock).unwrap();
-        assert!(clearCache(directory.path()).is_err());
-        assert_eq!(fs::read(&archive).unwrap(), b"resume me");
-        fs2::FileExt::unlock(&lock).unwrap();
+        let active = staging.join("ubuntu.partial");
+        fs::write(&archive, b"stale").unwrap();
+        fs::write(&active, b"active").unwrap();
         clearCache(directory.path()).unwrap();
         assert!(!archive.exists());
-        assert!(downloads.join("ubuntu-24_04.lock").is_file());
+        assert_eq!(fs::read(active).unwrap(), b"active");
     }
 
     /// Deletes read-only guest directories without following live or dangling symbolic links outside the instance.
