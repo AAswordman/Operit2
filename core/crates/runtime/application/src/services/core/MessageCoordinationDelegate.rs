@@ -1187,16 +1187,24 @@ impl MessageCoordinationDelegate {
         )?.is_none() {
             return Ok(());
         }
-        if let Ok((windowSize, breakdown)) = Self::calculateStableWindowForHistoryFromDelegates(
+        let window = Self::calculateStableWindowForHistoryFromDelegates(
             &self.chatHistoryDelegate, enhancedAiService, &request.chatId,
             request.participantId, request.promptFunctionType,
             request.chatProviderIdOverride, request.chatModelIdOverride,
             self.chatHistoryDelegate.getRuntimeChatHistory(request.chatId.clone()),
             vec![request.configuration],
-        ).await {
-            let _ = self.persistStableContextWindow(
-                enhancedAiService, &request.chatId, windowSize, breakdown,
-            );
+        ).await;
+        match window {
+            Ok((windowSize, breakdown)) => {
+                let _ = self.persistStableContextWindow(
+                    enhancedAiService, &request.chatId, windowSize, breakdown,
+                );
+            }
+            Err(error) => ChainLogger::error(
+                SEND_CHAIN,
+                "stable_window.recalculate.error",
+                &[("chatId", request.chatId), ("error", error)],
+            ),
         }
         Ok(())
     }
