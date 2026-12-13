@@ -52,22 +52,20 @@ class CollapsedDrawerContent extends StatelessWidget {
     vertical: 2,
   );
 
-  /// Inherits the selected workspace only when the native sidebar tab is active.
+  /// Inherits the selected workspace and group while the native tab is active.
   Future<void> _createConversation(BuildContext context) async {
     newChatIntroArmed.value = true;
     try {
       final clients = GeneratedCoreProxyClients(bridge);
-      final workspaceId = await sidebarNewChatWorkspaceId(
+      final location = await sidebarNewChatLocation(
         clients: clients,
         histories: histories,
         currentChatId: currentChatId,
       );
-      await clients.chatRuntimeHolderMain.createNewChat(
-        setAsCurrentChat: true,
-        sourceChatId: null,
-        parentChatId: null,
-        workspaceId: workspaceId,
-        input: null,
+      await createSidebarConversation(
+        clients: clients,
+        workspaceId: location.workspaceId,
+        groupName: location.groupName,
       );
       onConversationActivated();
     } catch (error) {

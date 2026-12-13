@@ -338,29 +338,29 @@ class _DrawerContentState extends State<DrawerContent> {
     }
   }
 
-  /// Creates in an explicit workspace or inherits the native tab's selected binding.
+  /// Creates in an explicit workspace or inherits the selected native location.
   Future<void> _createConversation({
     String? workspaceId,
     bool inheritWorkspace = false,
   }) async {
-    final chatCore = _chatCoreProxy;
     final onActivated = widget.onConversationActivated;
     newChatIntroArmed.value = true;
     if (mounted) setState(() => _errorMessage = null);
     try {
+      String? groupName;
       if (inheritWorkspace) {
-        workspaceId = await sidebarNewChatWorkspaceId(
+        final location = await sidebarNewChatLocation(
           clients: _clients,
           histories: widget.histories,
           currentChatId: widget.currentChatId,
         );
+        workspaceId = location.workspaceId;
+        groupName = location.groupName;
       }
-      await chatCore.createNewChat(
-        setAsCurrentChat: true,
-        sourceChatId: null,
-        parentChatId: null,
+      await createSidebarConversation(
+        clients: _clients,
         workspaceId: workspaceId,
-        input: null,
+        groupName: groupName,
       );
       onActivated();
     } catch (error) {
