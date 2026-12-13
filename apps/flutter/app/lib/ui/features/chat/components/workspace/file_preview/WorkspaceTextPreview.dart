@@ -9,6 +9,7 @@ import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../../common/components/RetainedPage.dart';
 import '../../../../../common/markdown/StreamMarkdownRenderer.dart';
 import '../../../../../common/markdown/MarkdownLink.dart';
+import '../../../../../common/markdown/MarkdownFileScope.dart';
 import '../../../../../common/markdown/MarkdownCodeTypeface.dart';
 import '../../../../../theme/OperitGlassSurface.dart';
 import '../WorkspaceTabModels.dart';
@@ -57,7 +58,11 @@ class _WorkspaceTextPreviewState extends State<WorkspaceTextPreview> {
       CodeEditorScrollController();
   GlobalKey<CodeEditorState> _editorKey = GlobalKey<CodeEditorState>();
   final _viewportKey = GlobalKey<CodeEditorState>();
-  bool _showMarkdown = false;
+
+  /// Reads the presentation selected by the tab's open-with menu.
+  bool get _showMarkdown =>
+      widget.tab.previewKind == WorkspaceFilePreviewKind.markdown &&
+      widget.tab.showPreview;
 
   /// Returns the draft owned by this workspace tab.
   WorkspaceTextDocument get _document => widget.tab.textDocument!;
@@ -99,7 +104,6 @@ class _WorkspaceTextPreviewState extends State<WorkspaceTextPreview> {
     _undoController = UndoHistoryController();
     _chromeState = _readChromeState();
     _document.addListener(_documentChanged);
-    _showMarkdown = false;
   }
 
   /// Releases input resources without discarding the tab's draft.
@@ -151,13 +155,6 @@ class _WorkspaceTextPreviewState extends State<WorkspaceTextPreview> {
   void _zoomTo(double scale) =>
       (_showMarkdown ? _viewportKey : _editorKey).currentState!.zoomTo(scale);
 
-  /// Switches Markdown presentation without carrying an old zoom anchor.
-  void _toggleMarkdown() {
-    setState(() {
-      _showMarkdown = !_showMarkdown;
-    });
-  }
-
   /// Keeps the preview's link handler stable while its viewport zooms.
   void _openMarkdownLink(String url) {
     final path = markdownFileLinkPath(url);
@@ -170,7 +167,7 @@ class _WorkspaceTextPreviewState extends State<WorkspaceTextPreview> {
     final base = separator < 0 ? null : file.substring(0, separator + 1);
     openMarkdownFileLink(
       url,
-      null,
+      MarkdownFileScope.maybeOf(context)?.clients,
       basePath: base,
       onOpenFile: MarkdownLinkScope.maybeOf(context)?.onOpenFile,
     );
@@ -231,8 +228,6 @@ class _WorkspaceTextPreviewState extends State<WorkspaceTextPreview> {
   /// Uses the top row for editing actions instead of gesture zoom controls.
   Widget _buildControls(BuildContext context) {
     final l10n = context.l10n;
-    final isMarkdown =
-        widget.tab.previewKind == WorkspaceFilePreviewKind.markdown;
     return TextFieldTapRegion(
       groupId: _editorTapGroup,
       child: ValueListenableBuilder<UndoHistoryValue>(
@@ -250,14 +245,6 @@ class _WorkspaceTextPreviewState extends State<WorkspaceTextPreview> {
               icon: Icons.redo,
             ),
             const Spacer(),
-            if (isMarkdown)
-              _buildToolbarButton(
-                tooltip: _showMarkdown ? l10n.edit : l10n.markdownPreview,
-                onPressed: _toggleMarkdown,
-                icon: _showMarkdown
-                    ? Icons.edit_outlined
-                    : Icons.visibility_outlined,
-              ),
             if (_document.isSaving)
               const SizedBox.square(
                 dimension: 40,

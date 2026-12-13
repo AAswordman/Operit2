@@ -11,6 +11,7 @@ import 'package:operit2/ui/common/contributions/EmbeddedPluginSurfaceCatalog.dar
 import 'package:operit2/ui/common/contributions/PluginWorkspacePresentation.dart';
 import 'package:operit2/ui/features/chat/components/workspace/WorkspaceSession.dart';
 import 'package:operit2/ui/features/chat/components/workspace/WorkspaceTabModels.dart';
+import 'package:operit2/ui/features/chat/components/workspace/WorkspaceFileOpener.dart';
 import 'package:operit2/ui/main/navigation/ToolPkgCatalogChangeBus.dart';
 
 /// Supplies real Link-encoded registration responses with controlled revocation.
@@ -243,6 +244,48 @@ void main() {
         'chatId': 'chat-a',
       });
       expect(bridge.ownersRead, 3);
+      final openers = WorkspaceFileOpener.forFile('Report.DOCX', matches);
+      expect(openers.first.kind, WorkspaceFilePreviewKind.word);
+      expect(openers.skip(1).map((opener) => opener.plugin), matches);
+      final sourceOpeners = WorkspaceFileOpener.forFile('index.php', matches);
+      expect(sourceOpeners.map((opener) => opener.plugin), [...matches, null]);
+      expect(sourceOpeners.last.kind, WorkspaceFilePreviewKind.text);
+      expect(
+        sourceOpeners.first.weight,
+        greaterThan(sourceOpeners.last.weight),
+      );
+      final htmlOpeners = WorkspaceFileOpener.forFile('index.html', matches);
+      expect(htmlOpeners.first.kind, WorkspaceFilePreviewKind.html);
+      expect(
+        htmlOpeners.skip(1).take(matches.length).map((opener) => opener.plugin),
+        matches,
+      );
+      expect(htmlOpeners.last.kind, WorkspaceFilePreviewKind.text);
+      final svgOpeners = WorkspaceFileOpener.forFile('icon.svg', matches);
+      expect(svgOpeners.first.kind, WorkspaceFilePreviewKind.image);
+      expect(svgOpeners.last.kind, WorkspaceFilePreviewKind.text);
+      final sourceSession = WorkspaceSession();
+      await sourceSession.openFile(
+        path: '/files/index.php',
+        relativePath: 'index.php',
+        readText: (_) async => throw StateError('Unexpected text read'),
+        resolveOpeners: () async => matches,
+      );
+      expect(sourceSession.tabs.last.pluginPresentation, same(matches.first));
+      sourceSession.dispose();
+      final session = WorkspaceSession();
+      await session.openFile(
+        path: '/files/Report.DOCX',
+        relativePath: 'folder/Report.DOCX',
+        readText: (_) async => throw StateError('Unexpected text read'),
+        resolveOpeners: () async => matches,
+      );
+      final tab = session.tabs.last;
+      expect(tab.fileOpener!.kind, WorkspaceFilePreviewKind.word);
+      final pluginTab = tab.withFileOpener(openers[1], null);
+      expect(pluginTab.pluginPresentation, same(matches.first));
+      expect(pluginTab.fileOpener!.identity, matches.first.identity);
+      session.dispose();
     },
   );
 

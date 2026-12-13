@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 project(operit_local_llm LANGUAGES C CXX)
 if(MSVC)
-    add_compile_options(/utf-8)
+    add_compile_options(/utf-8 /FS)
 endif()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)

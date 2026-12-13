@@ -199,6 +199,7 @@
   "workspaceDockDropTarget": "Déposer dans l'espace de travail",
   "workspaceOpenWith": "Ouvrir avec",
   "workspaceBuiltInPreview": "Aperçu intégré",
+  "workspaceTextEditor": "Éditeur de texte",
   "workspacePluginUnsavedChanges": "Enregistrez d'abord dans l'éditeur ou ignorez les modifications non enregistrées.",
   "workspaceCloseTabsToRight": "Fermer à droite",
   "workspaceCloseAllTabs": "Tout fermer",

@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/features/chat/components/workspace/WorkspaceTabModels.dart';
+import 'package:operit2/ui/features/chat/components/workspace/WorkspaceFileOpener.dart';
 import 'package:operit2/ui/features/chat/components/workspace/WorkspaceTabStrip.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 
@@ -57,6 +58,67 @@ Future<void> _rightClick(WidgetTester tester, String title) async {
 }
 
 void main() {
+  for (final width in [390.0, 1024.0]) {
+    testWidgets(
+      'file applications open in an anchored compact menu at $width',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = Size(width, 600);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        addTearDown(tester.view.resetPhysicalSize);
+        final openers = WorkspaceFileOpener.builtInsForPath('index.html');
+        WorkspaceFileOpener? selected;
+        await tester.pumpWidget(
+          _app(
+            WorkspaceTabStrip(
+              tabs: const [
+                WorkspaceTab(
+                  kind: WorkspaceTabKind.filePreview,
+                  title: 'index.html',
+                  icon: Icons.description,
+                  filePath: 'index.html',
+                  previewKind: WorkspaceFilePreviewKind.html,
+                ),
+              ],
+              selectedIndex: 0,
+              onSelected: (_) {},
+              onClosed: (_) {},
+              onCloseTabs: (_) async {},
+              onOpenWith: (tab, position) async {
+                selected = await WorkspaceFileOpener.showMenu(
+                  tester.element(find.byType(WorkspaceTabStrip)),
+                  openers: openers,
+                  selectedIdentity: openers.first.identity,
+                  position: position,
+                );
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final button = find.byTooltip('打开方式');
+        final trigger = tester.getRect(button);
+        expect(trigger.size, const Size.square(18));
+        await tester.tap(button);
+        await tester.pumpAndSettle();
+        expect(find.byType(SimpleDialog), findsNothing);
+        expect(find.text('文本编辑器'), findsOneWidget);
+        expect(find.text('网页预览'), findsOneWidget);
+        expect(find.byIcon(Icons.check), findsOneWidget);
+        final item = tester.getRect(
+          find.byType(PopupMenuItem<WorkspaceFileOpener>).first,
+        );
+        expect(item.width, lessThanOrEqualTo(220));
+        expect(item.height, 32);
+        expect(item.top, greaterThanOrEqualTo(trigger.bottom));
+        await tester.tap(find.text('网页预览'));
+        await tester.pumpAndSettle();
+        expect(selected?.kind, WorkspaceFilePreviewKind.html);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
   testWidgets('compact docked plugin tab can return to the sidebar', (
     tester,
   ) async {
@@ -111,7 +173,7 @@ void main() {
                 onSelected: (index) => selected = index,
                 onClosed: (_) => fail('Open with must not close the tab'),
                 onCloseTabs: (_) async {},
-                onOpenWith: (tab) async => chosen = tab,
+                onOpenWith: (tab, position) async => chosen = tab,
               ),
               Expanded(
                 child: DragTarget<WorkspaceTabDragPayload>(

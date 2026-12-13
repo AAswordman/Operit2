@@ -206,6 +206,7 @@
   "workspaceDockDropTarget": "Перетащите в рабочую область",
   "workspaceOpenWith": "Открыть с помощью",
   "workspaceBuiltInPreview": "Встроенный предпросмотр",
+  "workspaceTextEditor": "Текстовый редактор",
   "workspacePluginUnsavedChanges": "Сначала сохраните в редакторе или отбросьте несохраненные изменения.",
   "workspaceCloseTabsToRight": "Закрыть вкладки справа",
   "workspaceCloseAllTabs": "Закрыть все вкладки",

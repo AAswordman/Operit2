@@ -206,6 +206,7 @@
   "workspaceDockDropTarget": "Drop into workspace",
   "workspaceOpenWith": "Open with",
   "workspaceBuiltInPreview": "Built-in preview",
+  "workspaceTextEditor": "Text editor",
   "workspacePluginUnsavedChanges": "Save in the editor first, or discard the unsaved changes.",
   "workspaceCloseTabsToRight": "Close to the Right",
   "workspaceCloseAllTabs": "Close All",

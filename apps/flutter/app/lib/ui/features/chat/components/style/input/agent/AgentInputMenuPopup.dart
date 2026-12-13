@@ -2245,14 +2245,15 @@ class _PermissionModeSelectorState extends State<_PermissionModeSelector>
                 },
                 child: _MenuSvgIcon(mode.svgIcon, size: 12, color: color),
               ),
-              const SizedBox(width: 3.5),
-              Expanded(
+              const SizedBox(width: 3),
+              Flexible(
+                fit: FlexFit.loose,
                 child: Text(
                   mode.label,
                   maxLines: 1,
                   softWrap: false,
-                  overflow: TextOverflow.clip,
-                  textAlign: TextAlign.center,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.start,
                   style: textTheme.bodySmall!.copyWith(
                     fontSize: 11.5,
                     color: color,

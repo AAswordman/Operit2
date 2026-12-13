@@ -109,6 +109,7 @@ impl OpenCodeRouting {
         }
         if model_id.starts_with("gpt-")
             || model_id.starts_with("grok-")
+            || model_id.starts_with("muse-ember-")
             || model_id.starts_with("muse-spark-")
         {
             return Ok(ApiProviderType::OPENAI_RESPONSES_GENERIC);

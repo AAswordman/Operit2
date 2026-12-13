@@ -6,15 +6,21 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
+import 'package:operit2/core/link/CoreLinkCodec.dart';
+import 'package:operit2/core/link/CoreLinkProtocol.dart';
+import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/common/markdown/StreamMarkdownRenderer.dart';
 import 'package:operit2/ui/common/markdown/MarkdownLink.dart';
+import 'package:operit2/ui/common/markdown/MarkdownFileScope.dart';
 import 'package:operit2/ui/common/markdown/MarkdownLatexBlock.dart';
 import 'package:operit2/ui/features/chat/components/workspace/WorkspaceFilePreviewContent.dart';
 import 'package:operit2/ui/features/chat/components/workspace/WorkspaceTabModels.dart';
+import 'package:operit2/ui/features/chat/components/workspace/WorkspaceFileOpener.dart';
 import 'package:operit2/ui/features/chat/components/workspace/WorkspaceTabStrip.dart';
 import 'package:operit2/ui/features/chat/components/workspace/file_preview/WorkspaceFilePreviewActionBar.dart';
 import 'package:operit2/ui/features/chat/components/workspace/file_preview/WorkspaceTextCloseDialog.dart';
@@ -62,25 +68,121 @@ WorkspaceTab _textTab(
 Widget _content(
   WorkspaceTab tab,
   Future<void> Function(String, Uint8List) write,
-) => WorkspaceFilePreviewContent(
-  tab: tab,
-  onReadWorkspaceFileBytes: (_) async =>
-      throw StateError('Unexpected byte read'),
-  onWriteWorkspaceFileBytes: write,
-  onOpenWorkspaceFile: (_) async =>
-      throw StateError('Unexpected external open'),
-  onOpenBrowser: ({url, localFilePath, workspaceHtmlPath}) =>
-      throw StateError('Unexpected browser open'),
-  splitMarkdownContent: (_) async => [],
+) => _FilePresentationHarness(
+  builder: (showPreview) => WorkspaceFilePreviewContent(
+    tab: tab.withFileOpener(
+      WorkspaceFileOpener.builtIn(
+        showPreview ? tab.previewKind! : WorkspaceFilePreviewKind.text,
+      ),
+      tab.textDocument,
+    ),
+    onReadWorkspaceFileBytes: (_) async =>
+        throw StateError('Unexpected byte read'),
+    onWriteWorkspaceFileBytes: write,
+    onOpenWorkspaceFile: (_) async =>
+        throw StateError('Unexpected external open'),
+    onOpenBrowser: ({url, localFilePath, workspaceHtmlPath}) =>
+        throw StateError('Unexpected browser open'),
+    splitMarkdownContent: (_) async => [],
+  ),
+);
+
+/// Models the parent tab updating the presentation chosen from its menu.
+class _FilePresentationHarness extends StatefulWidget {
+  /// Keeps the same child element mounted while the selected opener changes.
+  const _FilePresentationHarness({required this.builder});
+
+  final Widget Function(bool showPreview) builder;
+
+  /// Creates the parent-owned selection state.
+  @override
+  State<_FilePresentationHarness> createState() =>
+      _FilePresentationHarnessState();
+}
+
+class _FilePresentationHarnessState extends State<_FilePresentationHarness> {
+  bool showPreview = false;
+
+  /// Applies an open-with selection without changing the draft.
+  void select(bool value) => setState(() => showPreview = value);
+
+  /// Rebuilds the file view with the selected presentation.
+  @override
+  Widget build(BuildContext context) => widget.builder(showPreview);
+}
+
+/// Updates the tab presentation through the same parent contract as the menu.
+Future<void> _selectPresentation(WidgetTester tester, bool showPreview) async {
+  tester
+      .state<_FilePresentationHarnessState>(
+        find.byType(_FilePresentationHarness),
+      )
+      .select(showPreview);
+  await tester.pump();
+}
+
+/// Mounts the text renderer with externally selected edit and preview modes.
+Widget _textPreview({
+  required WorkspaceTab tab,
+  required Future<void> Function(String, Uint8List) onWriteWorkspaceFileBytes,
+  required void Function({
+    String? url,
+    String? localFilePath,
+    String? workspaceHtmlPath,
+  })
+  onOpenBrowser,
+  required MarkdownContentSplitter splitMarkdownContent,
+}) => _FilePresentationHarness(
+  builder: (showPreview) => WorkspaceTextPreview(
+    tab: tab.withFileOpener(
+      WorkspaceFileOpener.builtIn(
+        showPreview ? tab.previewKind! : WorkspaceFilePreviewKind.text,
+      ),
+      tab.textDocument,
+    ),
+    onWriteWorkspaceFileBytes: onWriteWorkspaceFileBytes,
+    onOpenBrowser: onOpenBrowser,
+    splitMarkdownContent: splitMarkdownContent,
+  ),
 );
 
 /// Covers workspace editing, persistence, zoom, and the tab gesture contract.
 void main() {
+  testWidgets('SVG and CSV can explicitly open in the text editor', (
+    tester,
+  ) async {
+    for (final (path, kind) in [
+      ('icon.svg', WorkspaceFilePreviewKind.image),
+      ('data.csv', WorkspaceFilePreviewKind.spreadsheet),
+    ]) {
+      final document = WorkspaceTextDocument('source');
+      await tester.pumpWidget(
+        _app(
+          _content(
+            _textTab(document, path: path, kind: kind),
+            (_, _) async {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<CodeEditorInput>(find.byType(CodeEditorInput))
+            .controller
+            .text,
+        'source',
+      );
+      expect(tester.takeException(), isNull);
+    }
+  });
+
   testWidgets(
     'workspace file paths select grammars without replacing the draft',
     (tester) async {
       final document = WorkspaceTextDocument('final value = "中文";');
       const files = <String, CodeSyntaxLanguage>{
+        'index.php': CodeSyntaxLanguage.php,
+        'index.html': CodeSyntaxLanguage.html,
         'main.dart': CodeSyntaxLanguage.dart,
         'main.rs': CodeSyntaxLanguage.rust,
         'app.yaml': CodeSyntaxLanguage.yaml,
@@ -123,9 +225,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     final scroll = tester
-        .widget<CodeEditorInput>(
-          find.byType(CodeEditorInput),
-        )
+        .widget<CodeEditorInput>(find.byType(CodeEditorInput))
         .scrollController;
     scroll.jumpTo(12000);
     await tester.pump();
@@ -209,9 +309,7 @@ void main() {
       find.byType(CodeEditorLineNumbers),
     );
     final scroll = tester
-        .widget<CodeEditorInput>(
-          find.byType(CodeEditorInput),
-        )
+        .widget<CodeEditorInput>(find.byType(CodeEditorInput))
         .scrollController;
     final layouts = gutter.debugLabelLayouts;
     expect(layouts, greaterThan(0));
@@ -392,11 +490,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await _enterText(
-      tester,
-      find.byType(CodeEditorInput),
-      'keyboard draft',
-    );
+    await _enterText(tester, find.byType(CodeEditorInput), 'keyboard draft');
     await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
     await tester.sendKeyEvent(LogicalKeyboardKey.keyS);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
@@ -452,7 +546,6 @@ void main() {
           Icons.undo,
           Icons.redo,
           Icons.save_outlined,
-          Icons.visibility_outlined,
         ]) {
           final button = find.widgetWithIcon(IconButton, icon);
           expect(tester.getSize(button), const Size.square(40));
@@ -462,6 +555,7 @@ void main() {
             MaterialTapTargetSize.shrinkWrap,
           );
         }
+        expect(find.byIcon(Icons.visibility_outlined), findsNothing);
         final open = find.byKey(const ValueKey('workspace-insert-{'));
         final close = find.byKey(const ValueKey('workspace-insert-}'));
         final row = find.byKey(const ValueKey('workspace-quick-input'));
@@ -547,9 +641,7 @@ void main() {
     expect(document.text, 'draft');
     expect(
       tester
-          .state<CodeEditorInputState>(
-            find.byType(CodeEditorInput),
-          )
+          .state<CodeEditorInputState>(find.byType(CodeEditorInput))
           .widget
           .focusNode
           .hasFocus,
@@ -563,11 +655,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(document.text, 'initial');
     expect(document.isDirty, isTrue);
-    await _enterText(
-      tester,
-      find.byType(CodeEditorInput),
-      'different edit',
-    );
+    await _enterText(tester, find.byType(CodeEditorInput), 'different edit');
     await tester.pump(const Duration(milliseconds: 600));
     await tester.pump();
     expect(
@@ -644,9 +732,7 @@ void main() {
       expect(document.text, '{');
       expect(
         tester
-            .state<CodeEditorInputState>(
-              find.byType(CodeEditorInput),
-            )
+            .state<CodeEditorInputState>(find.byType(CodeEditorInput))
             .widget
             .focusNode
             .hasFocus,
@@ -682,14 +768,10 @@ void main() {
       ),
     );
     await tester.pump(const Duration(milliseconds: 600));
-    await _enterText(
-      tester,
-      find.byType(CodeEditorInput),
-      '# edited',
-    );
+    await _enterText(tester, find.byType(CodeEditorInput), '# edited');
     await tester.pump(const Duration(milliseconds: 600));
     await tester.pump();
-    await tester.tap(find.byTooltip('Markdown 预览'));
+    await _selectPresentation(tester, true);
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('workspace-quick-input')), findsNothing);
     final dormantEditor = tester.state<CodeEditorInputState>(
@@ -709,7 +791,7 @@ void main() {
           .onPressed,
       isNull,
     );
-    await tester.tap(find.byTooltip('编辑'));
+    await _selectPresentation(tester, false);
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('workspace-quick-input')), findsOneWidget);
     expect(
@@ -761,11 +843,7 @@ void main() {
     final second = WorkspaceTextDocument('second');
     await tester.pumpWidget(_app(_content(_textTab(first), (_, _) async {})));
     await tester.pump(const Duration(milliseconds: 600));
-    await _enterText(
-      tester,
-      find.byType(CodeEditorInput),
-      'first draft',
-    );
+    await _enterText(tester, find.byType(CodeEditorInput), 'first draft');
     await tester.pump(const Duration(milliseconds: 600));
     await tester.pump();
     await tester.pumpWidget(_app(_content(_textTab(second), (_, _) async {})));
@@ -777,11 +855,7 @@ void main() {
           .onPressed,
       isNull,
     );
-    await _enterText(
-      tester,
-      find.byType(CodeEditorInput),
-      'second draft',
-    );
+    await _enterText(tester, find.byType(CodeEditorInput), 'second draft');
     await tester.pump(const Duration(milliseconds: 600));
     await tester.pump();
     await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
@@ -808,11 +882,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await _enterText(
-      tester,
-      find.byType(CodeEditorInput),
-      'keep this draft',
-    );
+    await _enterText(tester, find.byType(CodeEditorInput), 'keep this draft');
     await tester.pump();
     await tester.tap(find.byTooltip('保存'));
     await tester.pumpAndSettle();
@@ -821,9 +891,7 @@ void main() {
     expect(document.isDirty, isTrue);
     expect(
       tester
-          .widget<CodeEditorInput>(
-            find.byType(CodeEditorInput),
-          )
+          .widget<CodeEditorInput>(find.byType(CodeEditorInput))
           .controller
           .text,
       'keep this draft',
@@ -884,9 +952,7 @@ void main() {
         _app(_content(_textTab(document), (_, _) async {})),
       );
       await tester.pumpAndSettle();
-      final position = tester.getCenter(
-        find.byType(CodeEditorInput),
-      );
+      final position = tester.getCenter(find.byType(CodeEditorInput));
       tester.binding.handlePointerEvent(
         PointerPanZoomStartEvent(pointer: 5, position: position),
       );
@@ -927,16 +993,12 @@ void main() {
       );
       await tester.pumpAndSettle();
       final scroll = tester
-          .widget<CodeEditorInput>(
-            find.byType(CodeEditorInput),
-          )
+          .widget<CodeEditorInput>(find.byType(CodeEditorInput))
           .scrollController;
       scroll.jumpTo(900);
       await tester.pump();
       render = tester
-          .state<CodeEditorInputState>(
-            find.byType(CodeEditorInput),
-          )
+          .state<CodeEditorInputState>(find.byType(CodeEditorInput))
           .renderEditable;
       final focal =
           tester.getTopLeft(find.byType(CodeEditorInput)) +
@@ -1010,16 +1072,12 @@ void main() {
         await _showKeyboard(tester, find.byType(CodeEditorInput));
         await tester.pumpAndSettle();
         scroll = tester
-            .widget<CodeEditorInput>(
-              find.byType(CodeEditorInput),
-            )
+            .widget<CodeEditorInput>(find.byType(CodeEditorInput))
             .scrollController;
         scroll.jumpTo(1600);
         await tester.pump();
         render = tester
-            .state<CodeEditorInputState>(
-              find.byType(CodeEditorInput),
-            )
+            .state<CodeEditorInputState>(find.byType(CodeEditorInput))
             .renderEditable;
         final gutter = tester.renderObject<RenderCodeEditorLineNumbers>(
           find.byType(CodeEditorLineNumbers),
@@ -1154,9 +1212,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       final scroll = tester
-          .widget<CodeEditorInput>(
-            find.byType(CodeEditorInput),
-          )
+          .widget<CodeEditorInput>(find.byType(CodeEditorInput))
           .scrollController;
       scroll.jumpTo(650);
       await tester.pump();
@@ -1218,9 +1274,7 @@ void main() {
         scroll.jumpTo(1800);
         await tester.pump();
         final render = tester
-            .state<CodeEditorInputState>(
-              find.byType(CodeEditorInput),
-            )
+            .state<CodeEditorInputState>(find.byType(CodeEditorInput))
             .renderEditable;
         final focal =
             tester.getTopLeft(find.byType(CodeEditorInput)) +
@@ -1291,16 +1345,12 @@ void main() {
     );
     await tester.pumpAndSettle();
     final scroll = tester
-        .widget<CodeEditorInput>(
-          find.byType(CodeEditorInput),
-        )
+        .widget<CodeEditorInput>(find.byType(CodeEditorInput))
         .scrollController;
     scroll.jumpTo(650);
     await tester.pump();
     final render = tester
-        .state<CodeEditorInputState>(
-          find.byType(CodeEditorInput),
-        )
+        .state<CodeEditorInputState>(find.byType(CodeEditorInput))
         .renderEditable;
     final focal =
         tester.getTopLeft(find.byType(CodeEditorInput)) +
@@ -1350,10 +1400,7 @@ void main() {
           .first,
     );
     final before = scrollable.position.pixels;
-    await tester.drag(
-      find.byType(CodeEditorInput),
-      const Offset(0, -180),
-    );
+    await tester.drag(find.byType(CodeEditorInput), const Offset(0, -180));
     await tester.pumpAndSettle();
     expect(scrollable.position.pixels, greaterThan(before));
     expect(document.scale, 1);
@@ -1446,11 +1493,7 @@ void main() {
     final tab = _textTab(document);
     await tester.pumpWidget(_app(_content(tab, (_, _) async {})));
     await tester.pumpAndSettle();
-    await _enterText(
-      tester,
-      find.byType(CodeEditorInput),
-      'persistent draft',
-    );
+    await _enterText(tester, find.byType(CodeEditorInput), 'persistent draft');
     await _pinchZoom(tester, 1.1);
     await tester.pumpWidget(_app(const SizedBox.shrink()));
     await tester.pumpAndSettle();
@@ -1458,9 +1501,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       tester
-          .widget<CodeEditorInput>(
-            find.byType(CodeEditorInput),
-          )
+          .widget<CodeEditorInput>(find.byType(CodeEditorInput))
           .controller
           .text,
       'persistent draft',
@@ -1489,17 +1530,15 @@ void main() {
         find.byType(CodeEditorInput),
         '# Edited heading',
       );
-      await tester.tap(find.byTooltip('Markdown 预览'));
+      await _selectPresentation(tester, true);
       await tester.pumpAndSettle();
       expect(find.byType(StreamMarkdownRenderer), findsOneWidget);
       expect(find.byIcon(Icons.open_in_browser), findsNothing);
-      await tester.tap(find.byTooltip('编辑'));
+      await _selectPresentation(tester, false);
       await tester.pumpAndSettle();
       expect(
         tester
-            .widget<CodeEditorInput>(
-              find.byType(CodeEditorInput),
-            )
+            .widget<CodeEditorInput>(find.byType(CodeEditorInput))
             .controller
             .text,
         '# Edited heading',
@@ -1520,19 +1559,24 @@ void main() {
           onOpenFile: (path) async {
             opened.add(path);
           },
-          child: WorkspaceTextPreview(
-            tab: _textTab(document, kind: WorkspaceFilePreviewKind.markdown),
-            onWriteWorkspaceFileBytes: (_, _) async {},
-            onOpenBrowser: ({url, localFilePath, workspaceHtmlPath}) {
-              browser.add(url);
-            },
-            splitMarkdownContent: (_) async => [],
+          child: MarkdownFileScope(
+            basePath: '/workspace/.operit/',
+            nodeId: null,
+            clients: GeneratedCoreProxyClients(_FileAddressBridge()),
+            child: _textPreview(
+              tab: _textTab(document, kind: WorkspaceFilePreviewKind.markdown),
+              onWriteWorkspaceFileBytes: (_, _) async {},
+              onOpenBrowser: ({url, localFilePath, workspaceHtmlPath}) {
+                browser.add(url);
+              },
+              splitMarkdownContent: (_) async => [],
+            ),
           ),
         ),
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Markdown 预览'));
+    await _selectPresentation(tester, true);
     await tester.pumpAndSettle();
     final preview = tester.widget<StreamMarkdownRenderer>(
       find.byType(StreamMarkdownRenderer),
@@ -1575,7 +1619,7 @@ void main() {
     );
     await tester.pumpWidget(
       _app(
-        WorkspaceTextPreview(
+        _textPreview(
           tab: _textTab(document, kind: WorkspaceFilePreviewKind.markdown),
           onWriteWorkspaceFileBytes: (_, _) async {},
           onOpenBrowser: ({url, localFilePath, workspaceHtmlPath}) {},
@@ -1612,7 +1656,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Markdown 预览'));
+    await _selectPresentation(tester, true);
     await tester.pumpAndSettle();
     final preview = tester.widget<StreamMarkdownRenderer>(
       find.byType(StreamMarkdownRenderer),
@@ -1690,7 +1734,7 @@ void main() {
         )..updateScale(scale);
         await tester.pumpWidget(
           _app(
-            WorkspaceTextPreview(
+            _textPreview(
               tab: _textTab(document, kind: WorkspaceFilePreviewKind.markdown),
               onWriteWorkspaceFileBytes: (_, _) async {},
               onOpenBrowser: ({url, localFilePath, workspaceHtmlPath}) {},
@@ -1721,7 +1765,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.byTooltip('Markdown 预览'));
+        await _selectPresentation(tester, true);
         await tester.pumpAndSettle();
         final preview = find.byType(StreamMarkdownRenderer);
         final scroll = tester
@@ -1821,7 +1865,7 @@ void main() {
           onPaint: () {
             if (sampling) painted.add(contentBox.localToGlobal(scenePoint));
           },
-          child: WorkspaceTextPreview(
+          child: _textPreview(
             tab: _textTab(document, kind: WorkspaceFilePreviewKind.markdown),
             onWriteWorkspaceFileBytes: (_, _) async {},
             onOpenBrowser: ({url, localFilePath, workspaceHtmlPath}) =>
@@ -1845,7 +1889,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Markdown 预览'));
+    await _selectPresentation(tester, true);
     await tester.pumpAndSettle();
     final scrollView = tester.widget<ListView>(
       find.descendant(
@@ -1911,7 +1955,7 @@ void main() {
       (contentBox.localToGlobal(scenePoint) - releasePoint).distance,
       lessThan(0.01),
     );
-    await tester.tap(find.byTooltip('编辑'));
+    await _selectPresentation(tester, false);
     await tester.pumpAndSettle();
     expect(
       tester
@@ -1954,16 +1998,12 @@ void main() {
       );
       await tester.pumpAndSettle();
       scroll = tester
-          .widget<CodeEditorInput>(
-            find.byType(CodeEditorInput),
-          )
+          .widget<CodeEditorInput>(find.byType(CodeEditorInput))
           .scrollController;
       scroll.jumpTo(800);
       await tester.pump();
       render = tester
-          .state<CodeEditorInputState>(
-            find.byType(CodeEditorInput),
-          )
+          .state<CodeEditorInputState>(find.byType(CodeEditorInput))
           .renderEditable;
       final viewport = tester.getRect(find.byType(CodeEditorInput));
       final focal = viewport.topLeft + const Offset(160, 250);
@@ -2055,16 +2095,12 @@ void main() {
     );
     await tester.pumpAndSettle();
     scroll = tester
-        .widget<CodeEditorInput>(
-          find.byType(CodeEditorInput),
-        )
+        .widget<CodeEditorInput>(find.byType(CodeEditorInput))
         .scrollController;
     scroll.jumpTo(800);
     await tester.pump();
     render = tester
-        .state<CodeEditorInputState>(
-          find.byType(CodeEditorInput),
-        )
+        .state<CodeEditorInputState>(find.byType(CodeEditorInput))
         .renderEditable;
     final focal =
         tester.getTopLeft(find.byType(CodeEditorInput)) +
@@ -2124,14 +2160,10 @@ void main() {
         find.byType(CodeEditorLineNumbers),
       );
       final render = tester
-          .state<CodeEditorInputState>(
-            find.byType(CodeEditorInput),
-          )
+          .state<CodeEditorInputState>(find.byType(CodeEditorInput))
           .renderEditable;
       final scroll = tester
-          .widget<CodeEditorInput>(
-            find.byType(CodeEditorInput),
-          )
+          .widget<CodeEditorInput>(find.byType(CodeEditorInput))
           .scrollController;
       final starts = <int>[
         0,
@@ -2180,11 +2212,7 @@ void main() {
       await _pinchZoom(tester, 1 / 1.1);
       await tester.pumpAndSettle();
       checkLabels();
-      await _enterText(
-        tester,
-        find.byType(CodeEditorInput),
-        'one\n\nthree\n',
-      );
+      await _enterText(tester, find.byType(CodeEditorInput), 'one\n\nthree\n');
       await tester.pumpAndSettle();
       expect(gutter.lineCount, 4);
       expect(gutter.visibleLines().map((line) => line.number), [1, 2, 3, 4]);
@@ -2210,23 +2238,17 @@ void main() {
         );
         await tester.pumpAndSettle();
         final render = tester
-            .state<CodeEditorInputState>(
-              find.byType(CodeEditorInput),
-            )
+            .state<CodeEditorInputState>(find.byType(CodeEditorInput))
             .renderEditable;
         final scroll = tester
-            .widget<CodeEditorInput>(
-              find.byType(CodeEditorInput),
-            )
+            .widget<CodeEditorInput>(find.byType(CodeEditorInput))
             .scrollController;
         final left = _textInsetAfterGutter(tester, render);
         var pointer = 90;
         for (final bottom in <bool>[false, true]) {
           scroll.jumpTo(bottom ? scroll.position.maxScrollExtent : 0);
           await tester.pump();
-          final focal = tester.getCenter(
-            find.byType(CodeEditorZoomTransform),
-          );
+          final focal = tester.getCenter(find.byType(CodeEditorZoomTransform));
           final startScale = document.scale;
           tester.binding.handlePointerEvent(
             PointerPanZoomStartEvent(pointer: pointer, position: focal),
@@ -2477,6 +2499,22 @@ void main() {
   });
 }
 
+/// Resolves Markdown file addresses through the same Core contract as production.
+class _FileAddressBridge extends OperitRuntimeBridge {
+  /// Returns the resolved path for the relative link exercised by the preview.
+  @override
+  Future<Uint8List> callBytes(CoreCallRequest request) async {
+    expect(request.methodName, 'resolveFileAddress');
+    expect((request.args as Map)['directory'], '/workspace/.operit/');
+    return encodeCoreLink({'Ok': '/workspace/中文 报告.txt'});
+  }
+
+  /// Rejects unrelated Core operations in this isolated link fixture.
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw StateError('Unexpected Core call: ${invocation.memberName}');
+}
+
 /// Samples text geometry during paint rather than after post-frame callbacks.
 class _PaintProbe extends SingleChildRenderObjectWidget {
   /// Creates a paint observer around the actual editor.
@@ -2515,13 +2553,9 @@ class _RenderPaintProbe extends RenderProxyBox {
 
 /// Measures the displayed font size through the same transform used for input.
 double _visualFontSize(WidgetTester tester) {
-  final field = tester.widget<CodeEditorInput>(
-    find.byType(CodeEditorInput),
-  );
+  final field = tester.widget<CodeEditorInput>(find.byType(CodeEditorInput));
   final render = tester
-      .state<CodeEditorInputState>(
-        find.byType(CodeEditorInput),
-      )
+      .state<CodeEditorInputState>(find.byType(CodeEditorInput))
       .renderEditable;
   return field.style.fontSize! *
       render.getTransformTo(null).getMaxScaleOnAxis();

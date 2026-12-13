@@ -18,6 +18,12 @@ else()
     message(STATUS "Removed MNN Linux -D__STRICT_ANSI__ flag")
 endif()
 
+# The parent build enables /utf-8, which also configures the execution charset.
+# MNN's source-only setting conflicts with that option under MSVC.
+file(READ "CMakeLists.txt" mnnListsContent)
+string(REPLACE "/source-charset:utf-8" "/utf-8" mnnListsContent "${mnnListsContent}")
+file(WRITE "CMakeLists.txt" "${mnnListsContent}")
+
 # Include the standard declarations used by MNN's DFlash implementation.
 set(dflashSource "transformers/llm/engine/src/speculative_decoding/dflash.cpp")
 file(READ "${dflashSource}" dflashContent)
@@ -45,9 +51,11 @@ file(WRITE "${tokenizerHeader}" "${tokenizerHeaderContent}")
 endif()
 set(llmSource "transformers/llm/engine/src/llm.cpp")
 file(READ "${llmSource}" llmSourceContent)
+string(REPLACE "nlohmann::json" "ujson::json"
+    llmSourceContent "${llmSourceContent}")
 if(NOT llmSourceContent MATCHES "Llm::chat_template_config\\(\\)")
 string(REPLACE "std::string Llm::dump_config() {"
-    "// Returns the loaded tokenizer's effective native chat template.\nstd::string Llm::chat_template_config() const {\n    return nlohmann::json{{\"chat_template\", mTokenizer->chat_template()}, {\"bos\", mTokenizer->chat_template_bos()}, {\"eos\", mTokenizer->chat_template_eos()}}.dump();\n}\n\nstd::string Llm::dump_config() {"
+    "// Returns the loaded tokenizer's effective native chat template.\nstd::string Llm::chat_template_config() const {\n    return ujson::json{{\"chat_template\", mTokenizer->chat_template()}, {\"bos\", mTokenizer->chat_template_bos()}, {\"eos\", mTokenizer->chat_template_eos()}}.dump();\n}\n\nstd::string Llm::dump_config() {"
     llmSourceContent "${llmSourceContent}")
-file(WRITE "${llmSource}" "${llmSourceContent}")
 endif()
+file(WRITE "${llmSource}" "${llmSourceContent}")
