@@ -55,6 +55,41 @@ class DebianBuildTests(unittest.TestCase):
             self.assertFalse((workspace / "source.txt").exists())
             self.assertEqual((workspace / "generated.wasm").read_bytes(), b"container-owned")
 
+    def test_tracked_path_replaces_stale_workspace_tree(self):
+        """An upstream file-to-symlink reshape must not be embedded into, or collide with, the leftover workspace directory."""
+        with tempfile.TemporaryDirectory() as temporary:
+            checkout, workspace = Path(temporary) / "checkout", Path(temporary) / "workspace"
+            (checkout / "tools" / "linux" / "arm64").mkdir(parents=True)
+            (checkout / "tools" / "linux" / "arm64" / "build.sh").write_text("#!/bin/sh\n")
+            (checkout / "tools" / "ios" / "arm64").mkdir(parents=True)
+            (checkout / "tools" / "ios" / "arm64" / "build.sh").write_text("#!/bin/sh\n")
+            subprocess.run(["git", "-C", str(checkout), "init", "--quiet"], check=True)
+            subprocess.run(["git", "-C", str(checkout), "add", "."], check=True)
+            driver.sync_workspace(checkout, workspace)
+            # Reshape the tracked directory into a symlink (git rm refuses before
+            # the first commit), then leave the workspace in the corrupted shapes a
+            # crashed sync produced before this fix: first an empty leftover
+            # directory, later one holding a stray same-named link that the
+            # workspace index never lists, so cleanup cannot remove it.
+            (checkout / "tools" / "ios" / "arm64" / "build.sh").unlink()
+            (checkout / "tools" / "ios" / "arm64").rmdir()
+            (checkout / "tools" / "ios" / "arm64").symlink_to("../linux/arm64")
+            subprocess.run(["git", "-C", str(checkout), "add", "--all", "tools/ios"], check=True)
+            driver.sync_workspace(checkout, workspace)
+            link = workspace / "tools" / "ios" / "arm64"
+            self.assertTrue(link.is_symlink())
+            # Re-corrupt the workspace into the exact shape a crashed sync left
+            # behind before this fix: a real directory holding a stray same-named
+            # link that the workspace index never lists.
+            link.unlink()
+            link.mkdir()
+            (link / "arm64").symlink_to("../linux/arm64")
+            driver.sync_workspace(checkout, workspace)
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(link.readlink(), Path("../linux/arm64"))
+            self.assertEqual((link / "build.sh").read_text(), "#!/bin/sh\n")
+            self.assertEqual(driver.git_files(workspace), driver.git_files(checkout))
+
 
 if __name__ == "__main__":
     unittest.main()
