@@ -89,6 +89,76 @@ impl TerminalProfileSettings {
         }
         Ok(())
     }
+
+    /// Resolves a requested profile id, falling back to the configured default when the
+    /// id is stale (e.g. a profile id cached in an older chat message that has since been
+    /// removed). A missing `requestedId` always selects the default. The default itself
+    /// must exist, otherwise this reports an error rather than launching an arbitrary host.
+    pub fn resolveProfile(&self, requestedId: Option<&str>) -> HostResult<&TerminalProfile> {
+        let id = requestedId.unwrap_or(&self.defaultProfileId);
+        self.profiles
+            .iter()
+            .find(|profile| profile.id == id)
+            .or_else(|| {
+                if requestedId.is_some() {
+                    self.profiles
+                        .iter()
+                        .find(|profile| profile.id == self.defaultProfileId)
+                } else {
+                    None
+                }
+            })
+            .ok_or_else(|| HostError::new(format!("Terminal profile is not registered: {id}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings() -> TerminalProfileSettings {
+        let profile = |id: &str| TerminalProfile {
+            id: id.into(),
+            name: id.into(),
+            nameKey: None,
+            terminal: "native".into(),
+            terminalType: "zsh".into(),
+            options: BTreeMap::new(),
+        };
+        TerminalProfileSettings {
+            schemaVersion: 1,
+            revision: 0,
+            defaultProfileId: "default".into(),
+            profiles: vec![profile("default"), profile("other")],
+        }
+    }
+
+    #[test]
+    fn resolve_profile_uses_requested_or_default() {
+        let settings = settings();
+        assert_eq!(settings.resolveProfile(None).unwrap().id, "default");
+        assert_eq!(settings.resolveProfile(Some("other")).unwrap().id, "other");
+    }
+
+    #[test]
+    fn resolve_profile_falls_back_to_default_for_stale_id() {
+        let settings = settings();
+        // A stale id cached in an old chat message no longer exists; the default must win.
+        assert_eq!(
+            settings.resolveProfile(Some("rootfs_deleted_old_profile")).unwrap().id,
+            "default"
+        );
+    }
+
+    #[test]
+    fn resolve_profile_reports_missing_default() {
+        let mut settings = settings();
+        settings.defaultProfileId = "deleted-default".into();
+        assert!(settings.resolveProfile(None).is_err());
+        // Even a stale request cannot fall back when the default is also missing.
+        assert!(settings.resolveProfile(Some("other")).is_ok());
+        assert!(settings.resolveProfile(Some("stale")).is_err());
+    }
 }
 
 /// Parses an argument array without interpreting shell quoting or shell commands.

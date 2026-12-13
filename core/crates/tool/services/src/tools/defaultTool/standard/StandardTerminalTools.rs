@@ -62,10 +62,10 @@ impl StandardTerminalTools {
             (entry.terminal, kind.to_string(), name.to_string())
         } else {
             let settings = host.terminalProfileSettings()?;
-            let id = requestedProfile.unwrap_or(&settings.defaultProfileId);
-            let profile = settings.profiles.into_iter().find(|profile| profile.id == id)
-                .ok_or_else(|| HostError::new(format!("Terminal profile is not registered: {id}")))?;
-            (format!("profile:{}", profile.id), profile.terminalType, format!("{name}_profile_{}", profile.id))
+            // A stale profile id cached in an older chat message must fall back to the
+            // configured default instead of failing the whole terminal call (#623).
+            let profile = settings.resolveProfile(requestedProfile)?;
+            (format!("profile:{}", profile.id), profile.terminalType.clone(), format!("{name}_profile_{}", profile.id))
         };
         let workingDir = self.fileDirectory()?.map(|path| self.resolveFileDirectory(host, &terminal, &terminalType, &path)).transpose()?;
         host.openTerminalSession(&operit_host_api::TerminalSessionRequest { sessionName, terminal, terminalType, workingDir, command })
@@ -97,16 +97,9 @@ impl StandardTerminalTools {
         }
         let profile = if requestedType.is_none() {
             let settings = host.terminalProfileSettings()?;
-            let id = requestedProfile.unwrap_or(&settings.defaultProfileId);
-            Some(
-                settings
-                    .profiles
-                    .into_iter()
-                    .find(|profile| profile.id == id)
-                    .ok_or_else(|| {
-                        HostError::new(format!("Terminal profile is not registered: {id}"))
-                    })?,
-            )
+            // Fall back to the default for a stale id so cached chat history cannot
+            // make terminal sessions permanently unavailable (#623).
+            Some(settings.resolveProfile(requestedProfile)?.clone())
         } else {
             None
         };
