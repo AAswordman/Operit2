@@ -4198,7 +4198,7 @@
   "settingsUsageDeviceScopeAll": "All Space devices",
   "settingsUsageDeviceScopeLocal": "This device",
   "settingsUsageExportJson": "Copy JSON report",
-  "settingsUsageExportCsv": "Copy CSV table",
+  "settingsUsageExportCsv": "Export CSV table",
   "settingsUsageExportCopied": "Report copied to clipboard",
   "settingsUsageResetScopeTitle": "Reset usage statistics",
   "settingsUsageResetLocalOnly": "This device only",

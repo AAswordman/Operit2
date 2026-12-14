@@ -4166,7 +4166,7 @@
   "settingsUsageDeviceScopeAll": "Все космические устройства",
   "settingsUsageDeviceScopeLocal": "Это устройство",
   "settingsUsageExportJson": "Копировать JSON отчет",
-  "settingsUsageExportCsv": "Скопировать таблицу CSV",
+  "settingsUsageExportCsv": "Экспортировать таблицу CSV",
   "settingsUsageExportCopied": "Отчет скопирован в буфер обмена",
   "settingsUsageResetScopeTitle": "Статистика использования Reset",
   "settingsUsageResetLocalOnly": "Это устройство только",

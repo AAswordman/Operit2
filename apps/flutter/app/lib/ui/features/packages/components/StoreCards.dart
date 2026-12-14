@@ -41,17 +41,23 @@ class StoreMarketGetButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final state = installState.stateFor(entry);
-    final update = state == MarketLocalInstallState.updateAvailable;
-    final installed = state == MarketLocalInstallState.installed;
-    return StoreGetButton(
-      label: update
-          ? context.l10n.settingsModelCatalogRetry
-          : context.l10n.uiStoreCardsLabel,
-      busy: installState.isInstalling(entry.id),
-      done: installed,
-      prominent: prominent || update,
-      onPressed: installed ? null : () => _install(context),
+    return ListenableBuilder(
+      listenable: installState.listenableFor(entry),
+      builder: (context, _) {
+        final state = installState.stateFor(entry);
+        final update = state == MarketLocalInstallState.updateAvailable;
+        final installed = state == MarketLocalInstallState.installed;
+        return StoreGetButton(
+          label: update
+              ? context.l10n.settingsModelCatalogRetry
+              : context.l10n.uiStoreCardsLabel,
+          busy: installState.isInstalling(entry.id),
+          done: installed,
+          compact: true,
+          prominent: prominent || update,
+          onPressed: installed ? null : () => _install(context),
+        );
+      },
     );
   }
 }
@@ -257,9 +263,13 @@ class StoreMarketCard extends StatelessWidget {
                 ),
               ),
             ),
-            Row(
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              runAlignment: WrapAlignment.end,
+              spacing: 8,
+              runSpacing: 4,
               children: <Widget>[
-                Expanded(child: _MarketStats(entry: entry)),
+                _MarketStats(entry: entry),
                 StoreMarketGetButton(entry: entry, installState: installState),
               ],
             ),
@@ -353,7 +363,7 @@ class StoreAppRow extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 12),
-              action,
+              Flexible(fit: FlexFit.loose, child: action),
             ],
           ),
         ),
@@ -518,10 +528,13 @@ class StoreFeaturedBanner extends StatelessWidget {
                               ],
                             ),
                           ),
-                          StoreMarketGetButton(
-                            entry: entry,
-                            installState: installState,
-                            prominent: true,
+                          Flexible(
+                            fit: FlexFit.loose,
+                            child: StoreMarketGetButton(
+                              entry: entry,
+                              installState: installState,
+                              prominent: true,
+                            ),
                           ),
                         ],
                       ),

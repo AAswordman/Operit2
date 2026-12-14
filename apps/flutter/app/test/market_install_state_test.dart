@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
 import 'package:operit2/core/link/CoreLinkCodec.dart';
 import 'package:operit2/core/link/CoreLinkProtocol.dart';
@@ -25,7 +26,10 @@ import 'package:operit2/ui/main/navigation/AppNavigationModels.dart';
 import 'package:operit2/ui/main/screens/OperitScreens.dart';
 import 'package:operit2/ui/features/packages/screens/StoreBrowseScreen.dart';
 import 'package:operit2/ui/features/packages/components/StoreDetailKit.dart';
+import 'package:operit2/ui/features/packages/components/StoreVisuals.dart';
 import 'package:operit2/ui/features/packages/market/MarketStatsSupport.dart';
+import 'package:operit2/ui/main/navigation/ToolPkgCatalogChangeBus.dart';
+import 'package:operit2/ui/common/components/AnimatedLazyIndexedStack.dart';
 
 /// Verifies market installation state, market search and the entry detail.
 void main() {
@@ -545,6 +549,82 @@ void main() {
     await refresh;
     expect(store.stateFor(entry), MarketLocalInstallState.installed);
   });
+
+  testWidgets(
+    'local plugin changes update market buttons without reloading market pages',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 980);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final bridge = _MarketBridge();
+      final clients = GeneratedCoreProxyClients(bridge);
+      final selectedTab = ValueNotifier<int>(0);
+      addTearDown(selectedTab.dispose);
+      await tester.pumpWidget(
+        _testApp(
+          ListenableBuilder(
+            listenable: selectedTab,
+            builder: (context, _) => AnimatedLazyIndexedStack(
+              index: selectedTab.value,
+              itemCount: 2,
+              itemBuilder: (context, index) => index == 0
+                  ? Scaffold(
+                      body: MarketPane(
+                        controller: ExtensionCatalogController.of(clients),
+                        query: 'plugin',
+                      ),
+                    )
+                  : const Scaffold(body: Text('本地插件')),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      var button = tester.widget<StoreGetButton>(find.byType(StoreGetButton));
+      expect(button.done, isFalse);
+      final marketRequests = List<int>.of(bridge.listPages);
+
+      selectedTab.value = 1;
+      await tester.pumpAndSettle();
+      expect(find.text('本地插件'), findsOneWidget);
+      bridge.versions['entry'] = 'v1';
+      ToolPkgCatalogChangeBus.notifyCatalogChanged(reloadPluginCode: false);
+      await tester.pumpAndSettle();
+      selectedTab.value = 0;
+      await tester.pumpAndSettle();
+      button = tester.widget<StoreGetButton>(find.byType(StoreGetButton));
+      expect(
+        button.label,
+        MarketLocalInstallState.updateAvailable.actionLabel(entry),
+      );
+      expect(button.done, isFalse);
+      expect(bridge.listPages, marketRequests);
+
+      selectedTab.value = 1;
+      await tester.pumpAndSettle();
+      bridge.versions['entry'] = 'v2';
+      ToolPkgCatalogChangeBus.notifyCatalogChanged(reloadPluginCode: false);
+      await tester.pumpAndSettle();
+      selectedTab.value = 0;
+      await tester.pumpAndSettle();
+      button = tester.widget<StoreGetButton>(find.byType(StoreGetButton));
+      expect(button.done, isTrue);
+      expect(bridge.listPages, marketRequests);
+
+      selectedTab.value = 1;
+      await tester.pumpAndSettle();
+      bridge.versions.clear();
+      ToolPkgCatalogChangeBus.notifyCatalogChanged(reloadPluginCode: false);
+      await tester.pumpAndSettle();
+      selectedTab.value = 0;
+      await tester.pumpAndSettle();
+      button = tester.widget<StoreGetButton>(find.byType(StoreGetButton));
+      expect(button.done, isFalse);
+      expect(button.label, AppLocalizationContext.current.uiStoreCardsLabel);
+      expect(bridge.listPages, marketRequests);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('market search matches entries across every listing page', (
     tester,

@@ -294,6 +294,7 @@ class StoreGetButton extends StatelessWidget {
     this.busy = false,
     this.done = false,
     this.doneLabel,
+    this.compact = false,
     this.prominent = false,
     this.large = false,
   });
@@ -304,6 +305,7 @@ class StoreGetButton extends StatelessWidget {
   final bool busy;
   final bool done;
   final String? doneLabel;
+  final bool compact;
   final bool prominent;
   final bool large;
 
@@ -332,7 +334,20 @@ class StoreGetButton extends StatelessWidget {
         children: <Widget>[
           Icon(Icons.check_rounded, size: glyphSize, color: foreground),
           const SizedBox(width: 6),
-          Text((doneLabel ?? context.l10n.localModelsFilterInstalled)),
+          if (compact)
+            Flexible(
+              child: Tooltip(
+                message: doneLabel ?? context.l10n.localModelsFilterInstalled,
+                child: Text(
+                  doneLabel ?? context.l10n.localModelsFilterInstalled,
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            )
+          else
+            Text((doneLabel ?? context.l10n.localModelsFilterInstalled)),
         ],
       );
     } else {
@@ -344,7 +359,20 @@ class StoreGetButton extends StatelessWidget {
             Icon(icon, size: glyphSize, color: foreground),
             const SizedBox(width: 6),
           ],
-          Text(label),
+          if (compact)
+            Flexible(
+              child: Tooltip(
+                message: label,
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            )
+          else
+            Text(label),
         ],
       );
     }

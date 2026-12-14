@@ -1,11 +1,12 @@
-import 'package:operit2/core/logging/ClientLogger.dart';
 import 'dart:typed_data';
 
+import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:operit2/core/logging/ClientLogger.dart';
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
 import 'package:operit2/core/link/CoreLinkCodec.dart';
 import 'package:operit2/core/link/CoreLinkProtocol.dart';
@@ -49,6 +50,44 @@ void main() {
       greaterThan(tester.getBottomLeft(tokens).dy),
     );
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('exports CSV through the shared file save service', (
+    tester,
+  ) async {
+    final originalSelector = FileSelectorPlatform.instance;
+    addTearDown(() => FileSelectorPlatform.instance = originalSelector);
+    final selector = _UsageExportFileSelector();
+    FileSelectorPlatform.instance = selector;
+
+    await _pumpDashboard(
+      tester,
+      bridge: _UsageStatisticsBridge(),
+      size: const Size(390, 844),
+    );
+    await tester.tap(find.byKey(const ValueKey('usage-export-menu')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Export CSV table'));
+    await tester.pumpAndSettle();
+
+    expect(selector.calls, 1);
+    expect(selector.name, 'token-usage-report.csv');
+    expect(selector.mimeType, 'text/csv');
+    expect(selector.extensions, ['csv']);
+    expect(selector.content, contains('id,createdAtMs,provider,providerId'));
+    expect(
+      selector.content,
+      contains(
+        ',"OpenAI","p-openai","gpt-5","CHAT","CHAT_RESPONSE","COMPLETED",true,165000,45000',
+      ),
+    );
+    expect(
+      find.text('Saved to /exports/token-usage-report.csv'),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
   });
 
   testWidgets(
@@ -927,6 +966,30 @@ class _ReportShellState extends State<_ReportShell> {
         ),
       ),
     );
+  }
+}
+
+/// Captures the selected CSV file and the save-dialog contract used by the report.
+class _UsageExportFileSelector extends FileSelectorPlatform {
+  int calls = 0;
+  String? name;
+  String? mimeType;
+  List<String>? extensions;
+  String? content;
+
+  /// Reads the in-memory export and returns a deterministic save destination.
+  @override
+  Future<FileSaveLocation?> saveFile({
+    required XFile file,
+    List<XTypeGroup>? acceptedTypeGroups,
+    SaveDialogOptions options = const SaveDialogOptions(),
+  }) async {
+    calls++;
+    name = options.suggestedName;
+    mimeType = file.mimeType;
+    extensions = acceptedTypeGroups?.single.extensions;
+    content = await file.readAsString();
+    return FileSaveLocation('/exports/token-usage-report.csv');
   }
 }
 

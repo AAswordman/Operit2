@@ -2,12 +2,15 @@
 
 import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
+import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
+import '../../../../core/host/FileSaveService.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import 'package:operit2/l10n/AppLocalization.dart';
@@ -309,6 +312,7 @@ class _UsageStatisticsDetailScreenState
     });
   }
 
+  /// Exports CSV through the shared save service and copies JSON to the clipboard.
   Future<void> _exportUsageData(
     List<core_proxy.UsageRequestRecord> records,
     UsagePricingIndex pricing, {
@@ -379,6 +383,22 @@ class _UsageStatisticsDetailScreenState
       }).toList();
       content = const JsonEncoder.withIndent('  ').convert(payload);
     }
+    if (asCsv) {
+      final savedPath = await FileSaveService.saveBytes(
+        bytes: Uint8List.fromList(utf8.encode(content)),
+        name: 'token-usage-report.csv',
+        mimeType: 'text/csv',
+        acceptedTypeGroups: const <XTypeGroup>[
+          XTypeGroup(label: 'CSV', extensions: <String>['csv']),
+        ],
+      );
+      if (savedPath == null || savedPath.trim().isEmpty || !mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(l10n.savedTo(savedPath))));
+      return;
+    }
+
     await Clipboard.setData(ClipboardData(text: content));
     if (!mounted) return;
     ScaffoldMessenger.of(

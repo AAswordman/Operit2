@@ -66,6 +66,8 @@ class _MarketPaneState extends State<MarketPane> {
   /// Official candidates in first-seen order, so installed ones keep their slot.
   final List<core_proxy.ExtensionCatalogCandidate> _official =
       <core_proxy.ExtensionCatalogCandidate>[];
+  final Map<String, ({bool installed, bool busy})> _officialPresentation =
+      <String, ({bool installed, bool busy})>{};
 
   ExtensionCatalogController get _controller => widget.controller;
   GeneratedCoreProxyClients get _clients => widget.controller.clients;
@@ -76,10 +78,8 @@ class _MarketPaneState extends State<MarketPane> {
   void initState() {
     super.initState();
     _installState = MarketInstallStateStore.of(_clients);
-    _installState.addListener(_onChanged);
-    _controller.addListener(_onChanged);
+    _controller.addListener(_onCatalogChanged);
     _account.addListener(_onChanged);
-    unawaited(_installState.refresh());
     unawaited(_account.ensureLoaded());
     unawaited(_loadHome());
     if (widget.query.trim().isNotEmpty) {
@@ -99,8 +99,7 @@ class _MarketPaneState extends State<MarketPane> {
 
   @override
   void dispose() {
-    _installState.removeListener(_onChanged);
-    _controller.removeListener(_onChanged);
+    _controller.removeListener(_onCatalogChanged);
     _account.removeListener(_onChanged);
     super.dispose();
   }
@@ -109,6 +108,25 @@ class _MarketPaneState extends State<MarketPane> {
     if (mounted) {
       setState(() {});
     }
+  }
+
+  /// Rebuilds the market pane only when an official extension row changes.
+  void _onCatalogChanged() {
+    final previousCount = _official.length;
+    _syncOfficial();
+    var changed = previousCount != _official.length;
+    for (final candidate in _official) {
+      final key = ExtensionCatalogController.candidateKey(candidate);
+      final presentation = (
+        installed:
+            _controller.findCandidate(candidate.kind, candidate.id) == null &&
+            _controller.findEntry(candidate.kind, candidate.id) != null,
+        busy: _controller.isBusy(key),
+      );
+      if (_officialPresentation[key] != presentation) changed = true;
+      _officialPresentation[key] = presentation;
+    }
+    if (changed && mounted) setState(() {});
   }
 
   Future<void> _loadHome() async {
@@ -208,6 +226,13 @@ class _MarketPaneState extends State<MarketPane> {
       );
       if (!known) {
         _official.add(candidate);
+        final key = ExtensionCatalogController.candidateKey(candidate);
+        _officialPresentation[key] = (
+          installed:
+              _controller.findCandidate(candidate.kind, candidate.id) == null &&
+              _controller.findEntry(candidate.kind, candidate.id) != null,
+          busy: _controller.isBusy(key),
+        );
       }
     }
   }

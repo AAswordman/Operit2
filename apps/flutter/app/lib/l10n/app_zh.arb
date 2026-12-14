@@ -3699,7 +3699,7 @@
   "settingsUsageDeviceScopeAll": "全部 Space 设备",
   "settingsUsageDeviceScopeLocal": "仅本机",
   "settingsUsageExportJson": "复制 JSON 报告",
-  "settingsUsageExportCsv": "复制 CSV 表格",
+  "settingsUsageExportCsv": "导出 CSV 表格",
   "settingsUsageExportCopied": "统计报告已复制到剪贴板",
   "settingsUsageResetScopeTitle": "重置使用统计",
   "settingsUsageResetLocalOnly": "仅清空本机产生记录",

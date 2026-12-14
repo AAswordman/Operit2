@@ -3805,7 +3805,7 @@
   "settingsUsageDeviceScopeAll": "Tous les appareils",
   "settingsUsageDeviceScopeLocal": "Cet appareil",
   "settingsUsageExportJson": "Copier le rapport JSON",
-  "settingsUsageExportCsv": "Copier le tableau CSV",
+  "settingsUsageExportCsv": "Exporter le tableau CSV",
   "settingsUsageExportCopied": "Rapport copié dans le presse-papiers",
   "settingsUsageResetScopeTitle": "Réinitialiser les statistiques",
   "settingsUsageResetLocalOnly": "Cet appareil uniquement",

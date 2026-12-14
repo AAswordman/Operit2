@@ -80,21 +80,14 @@ class _MarketEntryDetailScreenState extends State<MarketEntryDetailScreen> {
   void initState() {
     super.initState();
     _installState = MarketInstallStateStore.of(widget.clients);
-    _installState.addListener(_onInstallStateChanged);
-    unawaited(_installState.refresh());
     _reactions = _entry?.reactions ?? const <core_proxy.MarketReactionCount>[];
     unawaited(_loadEntry());
     unawaited(_loadCommunity());
     unawaited(_loadCurrentGithubLogin());
   }
 
-  void _onInstallStateChanged() {
-    if (mounted) setState(() {});
-  }
-
   @override
   void dispose() {
-    _installState.removeListener(_onInstallStateChanged);
     _commentController.dispose();
     super.dispose();
   }
@@ -467,13 +460,10 @@ class _MarketEntryDetailScreenState extends State<MarketEntryDetailScreen> {
   Widget _buildEntry(core_proxy.MarketEntrySummary entry) {
     final colorScheme = Theme.of(context).colorScheme;
     final kind = StoreKind.of(entry.type);
-    final localState = _installState.stateFor(entry);
-    final installed = localState == MarketLocalInstallState.installed;
     final latest = entry.latestVersion;
     final latestVersion = latest?.version.trim() ?? '';
     final changelog = latest?.changelog?.trim() ?? '';
     final publisher = marketEntryPublisher(entry);
-    final badgeLabel = localState.badgeLabel;
     final category = entry.categoryId?.trim() ?? '';
     final participants = <_Participant>[
       if (entry.author != null && entry.author!.login.trim().isNotEmpty)
@@ -514,22 +504,35 @@ class _MarketEntryDetailScreenState extends State<MarketEntryDetailScreen> {
               foreground: colorScheme.onTertiaryContainer,
             ),
           if (category.isNotEmpty) StoreBadge(label: category),
-          if (badgeLabel != null)
-            StoreBadge(
-              label: badgeLabel,
-              color: colorScheme.primaryContainer,
-              foreground: colorScheme.onPrimaryContainer,
-            ),
+          ListenableBuilder(
+            listenable: _installState.listenableFor(entry),
+            builder: (context, _) {
+              final badgeLabel = _installState.stateFor(entry).badgeLabel;
+              if (badgeLabel == null) return const SizedBox.shrink();
+              return StoreBadge(
+                label: badgeLabel,
+                color: colorScheme.primaryContainer,
+                foreground: colorScheme.onPrimaryContainer,
+              );
+            },
+          ),
         ],
         actions: <Widget>[
-          StoreGetButton(
-            label: localState.actionLabel(entry),
-            icon: localState.actionIcon,
-            prominent: true,
-            large: true,
-            busy: _installing,
-            done: installed,
-            onPressed: installed ? null : () => _install(entry),
+          ListenableBuilder(
+            listenable: _installState.listenableFor(entry),
+            builder: (context, _) {
+              final localState = _installState.stateFor(entry);
+              final installed = localState == MarketLocalInstallState.installed;
+              return StoreGetButton(
+                label: localState.actionLabel(entry),
+                icon: localState.actionIcon,
+                prominent: true,
+                large: true,
+                busy: _installing,
+                done: installed,
+                onPressed: installed ? null : () => _install(entry),
+              );
+            },
           ),
           if (_hasVersionChoice(entry))
             OutlinedButton.icon(
