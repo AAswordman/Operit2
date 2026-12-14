@@ -1,6 +1,7 @@
 """Expose changed DEFLATE entries while preserving every original signed APK byte."""
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 import struct
@@ -10,6 +11,18 @@ import zlib
 MAGIC = b"O2APK1\0\0"
 BUFFER = 1024 * 1024
 LIMIT = 16 * 1024 ** 3
+
+
+# Check actual raw DEFLATE bytes, since API-compatible encoders can produce different signed APKs.
+def verify_encoder() -> None:
+    encoder = zlib.compressobj(6, zlib.DEFLATED, -15)
+    stream = encoder.compress(b"Operit2 APK DEFLATE compatibility\n" * 4096) + encoder.flush()
+    if hashlib.sha256(stream).hexdigest() != "82758bb7d99837bd3b59db40810764f7f4559f7443e1928852f92071e50db342":
+        raise RuntimeError(
+            f"Incompatible APK patch encoder: Python zlib {zlib.ZLIB_RUNTIME_VERSION} does not "
+            "match Android's standard zlib level 6. Run 'uv venv --managed-python --python "
+            "3.12.11 tools/release/.venv' and use that environment's Python (docs/incremental-updates.md)."
+        )
 
 
 # Copies exactly one bounded range without retaining a complete APK in memory.
@@ -64,6 +77,7 @@ def entry_recipe(archive: zipfile.ZipFile, source, entry: zipfile.ZipInfo) -> di
 # Expands only changed large entries; unchanged compressed streams remain in the signed shell.
 def recipes(base: Path, target: Path) -> tuple[bytes, bytes]:
     with zipfile.ZipFile(base) as old, zipfile.ZipFile(target) as new:
+        verify_encoder()
         old_entries = {entry.filename: entry for entry in old.infolist()}
         new_entries = {entry.filename: entry for entry in new.infolist()}
         if len(old_entries) != len(old.infolist()) or len(new_entries) != len(new.infolist()):
@@ -124,6 +138,7 @@ def decode(source: Path, destination: Path, metadata: bytes) -> None:
 
 # Restores raw DEFLATE streams, local headers, alignment, central directory and signature bytes.
 def encode(source: Path, destination: Path) -> None:
+    verify_encoder()
     with source.open("rb") as image, destination.open("xb+") as output:
         if image.read(8) != MAGIC:
             raise ValueError("Invalid expanded APK header")
@@ -156,3 +171,8 @@ def encode(source: Path, destination: Path) -> None:
             output.write(compressor.flush())
             if output.tell() != entry["offset"] + entry["compressed"]:
                 raise ValueError("APK encoder does not reproduce target layout")
+
+
+if __name__ == "__main__":
+    verify_encoder()
+    print(f"APK raw DEFLATE level 6 verified: zlib {zlib.ZLIB_RUNTIME_VERSION}")

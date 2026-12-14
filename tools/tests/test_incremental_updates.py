@@ -21,6 +21,20 @@ import release_artifacts
 
 
 class IncrementalUpdateTests(unittest.TestCase):
+    # A different encoder must be diagnosed even if it can round-trip its own ZIP files.
+    def test_apk_rejects_incompatible_encoder_before_matching(self):
+        base, target = self.root / "old.apk", self.root / "new.apk"
+        for path in (base, target):
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("classes.dex", self.data)
+        with patch.object(delta.apk.zlib, "compressobj") as encoder, patch.object(delta, "build_binary") as match:
+            encoder.return_value.compress.return_value = b"different raw stream"
+            encoder.return_value.flush.return_value = b""
+            with self.assertRaisesRegex(RuntimeError, "Incompatible APK patch encoder"):
+                delta.build(base, target, self.patch)
+            match.assert_not_called()
+            self.assertFalse(self.patch.exists())
+
     # APK changes must be matched as raw payloads and restore the original compressed/signature bytes.
     def test_apk_payload_delta_reconstructs_exact_signed_container(self):
         base, target = self.root / "old.apk", self.root / "new.apk"

@@ -192,11 +192,18 @@ Android 更新直接共享这份 APK，不再复制到通用打开文件缓存�
 
 ## 本地制作和发布
 
-以下命令从源码仓库根目录运行；Windows 使用项目 `.venv`。
+以下命令从源码仓库根目录运行。APK 增量制作和还原使用独立的 `tools/release/.venv`。
+Android 客户端按标准 zlib 的 level 6 重建签名覆盖的原始 DEFLATE 字节。即使 Python
+版本相同，链接 zlib-ng 的解释器也可能生成不同的字节，导致多个版本都在 `classes.dex`
+处失败。先检查发布环境，无需重签或重打 APK。自检通过后仍须逐条比对实际压缩流并验证整包。
 发布操作使用 `gh` 当前登录状态，不自动读取旧的 `github.env`。
 
 ```powershell
 gh auth login
+
+# 首次创建独立发布环境。每次制作 APK 补丁前用固定样本核对编码结果。
+uv venv --managed-python --python 3.12.11 tools/release/.venv
+.\tools\release\.venv\Scripts\python.exe tools/release/updates/apk.py
 
 # 使用既有平台构建工具生成 tools/release/dist 中的完整包。
 # 例如 Windows（本次机制实现不执行此构建）：
@@ -206,13 +213,13 @@ gh auth login
 .\.venv\Scripts\python.exe tools/release/updates/archive.py
 
 # 首版没有 base，生成空补丁清单；后续自动使用本地历史并保留本次完整包。
-.\.venv\Scripts\python.exe tools/release/updates/prepare.py
+.\tools\release\.venv\Scripts\python.exe tools/release/updates/prepare.py
 
 # 已经私下发过的历史包，也可以现在补入历史（使用当时的准确文件及原始文件名）。
 .\.venv\Scripts\python.exe tools/release/updates/archive.py --dist D:/private/preview34 --version 2.0.0-preview.34
 
 # 后续发布可显式提供多个旧版本完整包目录。
-.\.venv\Scripts\python.exe tools/release/updates/prepare.py --base tools/release/work/old-release --base tools/release/work/old-preview
+.\tools\release\.venv\Scripts\python.exe tools/release/updates/prepare.py --base tools/release/work/old-release --base tools/release/work/old-preview
 
 # 完成补丁文件、摘要及 gh 权限检查，不上传。
 .\.venv\Scripts\python.exe tools/release/gh_publish.py --patch-only --check-only
@@ -248,8 +255,8 @@ gh auth login
 也可独立验证协议：
 
 ```powershell
-.\.venv\Scripts\python.exe tools/release/updates/patch.py build old.apk new.apk delta.patch.gz
-.\.venv\Scripts\python.exe tools/release/updates/patch.py apply old.apk delta.patch.gz rebuilt.apk
+.\tools\release\.venv\Scripts\python.exe tools/release/updates/patch.py build old.apk new.apk delta.patch.gz
+.\tools\release\.venv\Scripts\python.exe tools/release/updates/patch.py apply old.apk delta.patch.gz rebuilt.apk
 ```
 
 ## GitHub Actions
@@ -267,7 +274,7 @@ gh workflow run "macOS Flutter Build" -f products=all
 构建成功后，在相同源码 commit 的 checkout 中收集和发布：
 
 ```powershell
-.\.venv\Scripts\python.exe tools/release/incremental.py publish --run-id <windows-run> --run-id <android-run> --run-id <macos-run> --draft
+.\tools\release\.venv\Scripts\python.exe tools/release/incremental.py publish --run-id <windows-run> --run-id <android-run> --run-id <macos-run> --draft
 ```
 
 该入口核对所有 run 已成功且 `headSha` 等于本地 HEAD，要求空 dist，然后收集当前版本
