@@ -509,13 +509,13 @@ fn join_non_empty_lines(lines: Vec<String>) -> String {
 fn hostPromptHeader(host_environment: &HostEnvironmentDescriptor, use_english: bool) -> String {
     if use_english {
         format!(
-            "Current file host: {} (`{}`). File-tool relative paths use the current file directory `.`: the primary workspace when bound, otherwise the conversation family's persistent output area. Read supplied relative attachment paths directly; do not scan root/home directories or run a global search to rediscover them. Prefix a path with `nodeName:` to address another device.",
+            "Current file host: {} (`{}`). Use paths relative to `.` or a `nodeName:` prefix for another device.",
             host_environment.displayName,
             host_environment.id
         )
     } else {
         format!(
-            "当前文件 Host：{}（`{}`）。文件工具的相对路径以当前文件目录 `.` 为基准：绑定工作区时是主文件夹，否则是这组父子对话固定的产出区域。直接读取附件提供的相对路径，不要翻根目录、主目录或全盘搜索来重新定位附件。使用 `nodeName:` 前缀访问其他设备。",
+            "当前文件 Host：{}（`{}`）。路径相对 `.`，跨设备使用 `nodeName:` 前缀。",
             host_environment.displayName,
             host_environment.id
         )
@@ -559,9 +559,9 @@ fn hostPathParameterDescription(
     use_english: bool,
 ) -> String {
     if use_english {
-        "Path relative to the current file directory `.` (workspace or persistent conversation output), e.g. `.operit/attachments/id/file.pdf` or `report.md`. Use an absolute VFS path only for another location.".to_string()
+        "Relative path from `.` or an absolute VFS path.".to_string()
     } else {
-        "相对于当前文件目录 `.` 的路径（工作区或固定对话产出目录），例如 `.operit/attachments/id/file.pdf` 或 `report.md`；访问其他位置时才使用 VFS 绝对路径。".to_string()
+        "相对 `.` 的路径或 VFS 绝对路径。".to_string()
     }
 }
 

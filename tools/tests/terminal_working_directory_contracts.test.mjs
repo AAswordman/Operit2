@@ -165,5 +165,6 @@ test('application VFS aliases resolve before the terminal receives its working d
   const create = section(runtime, 'fn start_terminal_pty(', 'pub fn terminalPtyOutput(');
   assert.match(create, /\.startPtySession\([\s\S]*?&resolvedWorkingDir,/);
   const launcher = source('hosts/android/src/runtime_common.rs');
-  assert.doesNotMatch(launcher, /operitapp/);
+  assert.doesNotMatch(section(launcher, 'fn buildAndroidProotCommandWithRootfs(', '#[cfg(test)]'), /operitapp/);
+  assert.doesNotMatch(section(launcher, 'fn androidProotWorkingDir(', 'fn bindSamePath('), /operitapp/);
 });

@@ -155,28 +155,28 @@ function fixture({ platform = 'android', defaultType = 'bash', implementations =
 
 
 /** Exercises the shared profile tools independently of platform-specific names. */
-test('one execution entry point shares tools with platform-selected path advice', () => {
+test('all platforms use the selected profile mapping without static path guesses', () => {
   const metadata = JSON.parse(source('plugins/packages/buildin/super_admin/src/tools.ts').match(/\/\* METADATA\s*([\s\S]*?)\*\//)[1]);
-  assert.equal(metadata.tools.find(tool => tool.name === 'usage_advice').advice, true);
+  const advice = metadata.tools.find(tool => tool.name === 'usage_advice');
+  assert.equal(advice.advice, true);
   assert.deepEqual(metadata.states.map(state => state.id), ['windows', 'linux', 'macos', 'android', 'ios', 'ohos', 'web']);
   for (const state of metadata.states) {
     assert.equal(state.condition, `platform.${state.id}`);
     assert.equal(state.inheritTools, true);
-    assert.equal(state.tools.length, 1);
-    const advice = state.tools[0];
-    assert.equal(advice.name, 'platform_paths');
-    assert.equal(advice.advice, true);
-    assert.deepEqual(advice.parameters, []);
-    const platformPaths = [...advice.description.en.matchAll(/\/virtual\/([a-z]+)\//g)].map(match => match[1]);
-    assert.ok(platformPaths.every(platform => platform === state.id));
+    const paths = state.tools.find(tool => tool.name === 'platform_paths');
+    assert.equal(paths.advice, true);
+    assert.match(paths.description.zh, /^当前为 /);
+    assert.match(paths.description.en, /^Current platform: /);
   }
+  for (const text of Object.values(advice.description)) assert.match(text, /profileId/);
   assert.ok(metadata.tools.some(tool => tool.name === 'terminal'));
   assert.ok(metadata.tools.some(tool => tool.name === 'list_terminals'));
   assert.ok(metadata.tools.some(tool => tool.name === 'close'));
   assert.ok(!metadata.tools.some(tool => tool.name === 'terminal_wait'));
   assert.equal(fixture().tools.terminal_wait, undefined);
   assert.match(metadata.tools.find(tool => tool.name === 'terminal').description.en, /package_wait/);
-  assert.deepEqual(metadata.tools.find(tool => tool.name === 'terminal').parameters.map(parameter => parameter.name), ['command', 'profileId']);
+  assert.deepEqual(metadata.tools.find(tool => tool.name === 'terminal').parameters.map(parameter => parameter.name), ['command', 'cwd', 'profileId']);
+  assert.deepEqual(metadata.tools.find(tool => tool.name === 'terminal_open').parameters.map(parameter => parameter.name), ['cwd', 'profileId']);
   for (const name of ['powershell', 'bash', 'zsh', 'shell']) assert.ok(!metadata.tools.some(tool => tool.name === name));
 });
 
@@ -204,11 +204,24 @@ function managedFixture(options = {}) {
   };
   f.context.Tools.System.terminal.open = async function(request) {
     if (request.terminalType !== undefined) return originalOpen.call(this, request);
+    f.calls.push({operation:'interactiveDirectory', cwd:request.cwd});
     const profile = f.terminalInfo.profiles.find(value => value.id === request.profileId);
     return originalOpen.call(this, {...request, sessionName:`${request.sessionName}_profile_${profile.id}`, terminalType:profile.terminalType});
   };
   return f;
 }
+
+/** Both launch modes pass the folder separately from the unmodified command. */
+test('relative workspace cwd reaches streaming and interactive launches', async () => {
+  const f = managedFixture();
+  const cwd = '../../../virtual/android/documents/id/项目 A';
+  await f.tools.terminal({cwd, command:'ls .'});
+  const request = f.calls.find(call => call.operation === 'observe').observation;
+  assert.equal(request.cwd, cwd);
+  assert.equal(request.command, 'ls .');
+  await f.tools.terminal_open({cwd});
+  assert.equal(f.calls.find(call => call.operation === 'interactiveDirectory').cwd, cwd);
+});
 
 /** Models a persistent interactive shell that exited before the plugin's next idle probe. */
 async function exitedInteractive(f, profileId) {

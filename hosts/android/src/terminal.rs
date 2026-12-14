@@ -264,7 +264,26 @@ impl AndroidTerminalHost {
     }
 }
 
+struct PeerBridge(String);
+impl Drop for PeerBridge {
+    /// Releases the session socket independently of the local SAF listener.
+    fn drop(&mut self) {
+        let _ = crate::document_filesystem::call(serde_json::json!({"operation":"unmountPeer", "path":self.0}));
+    }
+}
+
 impl TerminalHost for AndroidTerminalHost {
+    /// Gives each PRoot-backed process a private socket and revocable peer capability.
+    fn mountRemoteDirectory(&self, terminal: &str, directory: Arc<dyn operit_host_api::TerminalDirectory>) -> HostResult<operit_host_api::TerminalDirectoryMount> {
+        if !matches!(terminal, PROOT_TERMINAL | ANDROID_SYSTEM_TERMINAL) {
+            return Err(HostError::new(format!("Terminal {terminal} does not support remote workspace mounts")));
+        }
+        let mut mount = operit_host_native_common::TerminalDirectory::mount(directory)?;
+        crate::document_filesystem::call(serde_json::json!({"operation":"mountPeer", "path":mount.path}))?;
+        mount.lease = Box::new((PeerBridge(mount.path.clone()), mount.lease));
+        Ok(mount)
+    }
+
     /// Launches a fresh Android PTY with its complete command supplied as an argument.
     fn openTerminalSession(&self, request: &operit_host_api::TerminalSessionRequest) -> HostResult<TerminalSessionInfo> {
         let name = nonBlank(&request.sessionName, "session_name")?;
@@ -410,6 +429,34 @@ impl TerminalHost for AndroidTerminalHost {
         mountAndroidWorkingDirectory(vfsPath, path, &crate::document_filesystem::call)
     }
 
+    /// Secondary folders must be reachable without enabling a startup-only document bridge.
+    fn resolveWorkspaceDirectory(
+        &self, terminal: &str, terminalType: &str, directory: &str, primary: bool,
+        resolve: &dyn Fn(&str) -> HostResult<String>,
+    ) -> HostResult<String> {
+        let shared = |path: &str| {
+            let locator = resolve(path)?;
+            if primary && matches!(terminal, PROOT_TERMINAL | ANDROID_SYSTEM_TERMINAL) {
+                return self.mountWorkingDirectory(path, &locator);
+            }
+            if operit_host_api::FileSystemResource::FileSystemResource::parse(&locator)?.is_none() {
+                return Ok(locator);
+            }
+            let value = crate::document_filesystem::call(serde_json::json!({
+                "operation": "resolveTerminalDirectory", "path": locator,
+            }))?;
+            serde_json::from_value::<String>(value).map_err(|error| HostError::new(error.to_string()))
+        };
+        if terminal == TERMUX_TERMINAL {
+            let path = shared(directory)?;
+            if Path::new(&path).starts_with(requiredAndroidRuntimePath("OPERIT_ANDROID_INTERNAL_ROOT")?) {
+                return Err(HostError::new("Termux cannot access app-private directories"));
+            }
+            return Ok(path);
+        }
+        self.resolveWorkingDirectory(terminal, terminalType, directory, &shared)
+    }
+
     /// Resolves proot guest paths separately from Android system-shell host paths.
     fn resolveWorkingDirectory(
         &self,
@@ -442,11 +489,10 @@ impl TerminalHost for AndroidTerminalHost {
                 let directory = resolveHostDirectory(workingDir)?;
                 let transport = crate::terminal_privilege::privileges()?.select()?;
                 let internalRoot = requiredAndroidRuntimePath("OPERIT_ANDROID_INTERNAL_ROOT")?;
-                Ok(androidSystemShellWorkingDirectory(
-                    &transport,
-                    &directory,
-                    &internalRoot,
-                ))
+                if androidSystemShellWorkingDirectory(&transport, &directory, &internalRoot) != directory {
+                    return Err(HostError::new("Shizuku cannot access app-private directories"));
+                }
+                Ok(directory)
             }
             value => Err(HostError::new(format!(
                 "Unsupported Android terminal type: {value}"
@@ -1739,9 +1785,7 @@ fn buildAndroidSystemShellProcess(
         ]
     };
     let mut startDirectory = workDir.clone();
-    if crate::runtime_common::requiresAndroidDocumentBridge(Some(workingDir)) {
-        let endpoint = crate::document_filesystem::terminalBridgeEndpoint()?
-            .ok_or_else(|| HostError::new("Android document terminal bridge is not active"))?;
+    if let Some(endpoint) = crate::runtime_common::documentEndpoint(Some(workingDir))? {
         let proot = requiredAndroidRuntimePath("OPERIT_ANDROID_PROOT")?;
         let loader = requiredAndroidRuntimePath("OPERIT_ANDROID_LOADER")?;
         environment.extend([format!("PROOT_LOADER={}", loader.to_string_lossy()),

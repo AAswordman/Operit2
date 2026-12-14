@@ -21,22 +21,47 @@ use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use uuid::Uuid;
 
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
-const PTY_OUTPUT_LIMIT: usize = 16 * 1024 * 1024;
 const PTY_PROMPT_MARKER_PREFIX: &[u8] = b"\x1b]133;OperitPrompt=";
 const PTY_PROMPT_MARKER_END: u8 = 7;
-const PLATFORM: &str = "posix";
 const TERMINAL: &str = "native";
 const PRIMARY_TERMINAL_TYPE: &str = "bash";
 
+/// Supplies platform-specific shell metadata and filesystem support to the shared PTY.
+pub trait PtyPlatform: Clone + Send + Sync + 'static {
+    const NAME: &'static str;
+    const DESCRIPTION: &'static str;
+    const LABEL: &'static str;
+    const OUTPUT_LIMIT: usize;
+    const CUSTOM_PROFILES: bool = false;
+
+    /// Attaches a directory in this shell's namespace before spawning the process.
+    fn mount(_: Arc<dyn operit_host_api::TerminalDirectory>) -> HostResult<operit_host_api::TerminalDirectoryMount> {
+        Err(HostError::new("Remote mounts are unavailable in this terminal"))
+    }
+}
+
 #[derive(Clone)]
-pub struct NativePtyTerminalHost {
+pub struct Posix;
+impl PtyPlatform for Posix {
+    const NAME: &'static str = "posix";
+    const DESCRIPTION: &'static str = "POSIX bash terminal";
+    const LABEL: &'static str = "terminalBuiltinPosix";
+    const OUTPUT_LIMIT: usize = 16 * 1024 * 1024;
+}
+
+pub type NativePtyTerminalHost = PtyHost<Posix>;
+
+#[derive(Clone)]
+pub struct PtyHost<P: PtyPlatform> {
+    platform: std::marker::PhantomData<P>,
     state: Arc<Mutex<TerminalState>>,
     commandSpec: Arc<PtyCommandSpec>,
 }
 
 #[derive(Clone)]
 struct PtyCommandSpec {
-    openPty: Arc<dyn Fn(PtySize) -> HostResult<portable_pty::PtyPair> + Send + Sync>,
+    outputLimit: usize,
+    openPty: Arc<dyn Fn(PtySize, &[String]) -> HostResult<portable_pty::PtyPair> + Send + Sync>,
     program: String,
     controllingTty: bool,
     args: Vec<String>,
@@ -86,20 +111,22 @@ enum PtySessionWorkingDirectoryEnvironment {
     Name(String),
 }
 
-impl Default for NativePtyTerminalHost {
+impl<P: PtyPlatform> Default for PtyHost<P> {
     /// Creates the shared POSIX host configured for its native bash terminal.
     fn default() -> Self {
         Self {
-            state: Arc::new(Mutex::new(TerminalState::default())),
-            commandSpec: Arc::new(PtyCommandSpec::nativeBash()),
+            platform: std::marker::PhantomData,
+            state: Arc::default(),
+            commandSpec: Arc::new(PtyCommandSpec::nativeBash::<P>()),
         }
     }
 }
 
 impl PtyCommandSpec {
     /// Builds the default interactive bash command configuration.
-    fn nativeBash() -> Self {
+    fn nativeBash<P: PtyPlatform>() -> Self {
         Self {
+            outputLimit: P::OUTPUT_LIMIT,
             openPty: Arc::new(openNativePty),
             program: if cfg!(target_os = "macos") {
                 "/bin/bash"
@@ -114,8 +141,8 @@ impl PtyCommandSpec {
                 "-i".to_string(),
             ],
             terminalType: PRIMARY_TERMINAL_TYPE.to_string(),
-            description: "POSIX bash terminal".to_string(),
-            nameKey: Some("terminalBuiltinPosix".into()),
+            description: P::DESCRIPTION.into(),
+            nameKey: Some(P::LABEL.into()),
             commandProtocol: PtyCommandProtocol::BashPromptCommand,
             processWorkingDirectory: PtyProcessWorkingDirectory::Session,
             initialWorkingDirectory: PtyInitialWorkingDirectory::ProcessCurrent,
@@ -125,8 +152,9 @@ impl PtyCommandSpec {
     }
 
     /// Builds the privileged system POSIX sh command configuration.
-    fn systemShell() -> Self {
+    fn systemShell<P: PtyPlatform>() -> Self {
         Self {
+            outputLimit: P::OUTPUT_LIMIT,
             openPty: Arc::new(openNativePty),
             program: "/bin/sh".to_string(),
             controllingTty: !cfg!(target_os = "macos"),
@@ -143,7 +171,7 @@ impl PtyCommandSpec {
     }
 
     /// Builds an explicitly configured POSIX shell command specification.
-    fn customShell(command: NativePtyShellCommand) -> HostResult<Self> {
+    fn customShell<P: PtyPlatform>(command: NativePtyShellCommand) -> HostResult<Self> {
         let program = nonBlank(&command.program, "program")?;
         let description = nonBlank(&command.description, "description")?;
         let processWorkingDirectory = nonBlank(
@@ -164,6 +192,7 @@ impl PtyCommandSpec {
             )));
         }
         Ok(Self {
+            outputLimit: P::OUTPUT_LIMIT,
             openPty: Arc::new(openNativePty),
             program,
             controllingTty: !cfg!(target_os = "macos"),
@@ -259,9 +288,9 @@ impl PtySession {
     }
 }
 
-impl NativePtyTerminalHost {
+impl<P: PtyPlatform> PtyHost<P> {
     /// Uses an explicit host PTY implementation while retaining the shared shell protocol.
-    pub fn withPtyFactory(mut self, factory: impl Fn(PtySize) -> HostResult<portable_pty::PtyPair> + Send + Sync + 'static) -> Self {
+    pub fn withPtyFactory(mut self, factory: impl Fn(PtySize, &[String]) -> HostResult<portable_pty::PtyPair> + Send + Sync + 'static) -> Self {
         Arc::make_mut(&mut self.commandSpec).openPty = Arc::new(factory);
         self
     }
@@ -276,7 +305,7 @@ impl NativePtyTerminalHost {
         let mut arguments = operit_host_api::TerminalProfiles::profileArguments(profile)?;
         arguments.extend(spec.args);
         spec.args = arguments;
-        Ok(Self { state: Arc::default(), commandSpec: Arc::new(spec) })
+        Ok(Self { platform: std::marker::PhantomData, state: Arc::default(), commandSpec: Arc::new(spec) })
     }
     /// Creates the shared POSIX host configured for its native bash terminal.
     pub fn new() -> Self {
@@ -286,16 +315,18 @@ impl NativePtyTerminalHost {
     /// Creates a host that starts the actual system /bin/sh process in a PTY.
     pub fn systemShell() -> Self {
         Self {
-            state: Arc::new(Mutex::new(TerminalState::default())),
-            commandSpec: Arc::new(PtyCommandSpec::systemShell()),
+            platform: std::marker::PhantomData,
+            state: Arc::default(),
+            commandSpec: Arc::new(PtyCommandSpec::systemShell::<P>()),
         }
     }
 
     /// Creates a host that starts one explicitly configured POSIX shell process in a PTY.
     pub fn customShell(command: NativePtyShellCommand) -> HostResult<Self> {
         Ok(Self {
-            state: Arc::new(Mutex::new(TerminalState::default())),
-            commandSpec: Arc::new(PtyCommandSpec::customShell(command)?),
+            platform: std::marker::PhantomData,
+            state: Arc::default(),
+            commandSpec: Arc::new(PtyCommandSpec::customShell::<P>(command)?),
         })
     }
 
@@ -317,7 +348,7 @@ impl NativePtyTerminalHost {
             return Err(HostError::new(format!("Login shell is unavailable: {program}")));
         }
         let home = nonBlank(home, "home_directory")?;
-        let mut spec = PtyCommandSpec::nativeBash();
+        let mut spec = PtyCommandSpec::nativeBash::<P>();
         spec.program = program.to_string();
         spec.controllingTty = true;
         spec.args = vec!["-l".to_string(), "-i".to_string()];
@@ -327,7 +358,8 @@ impl NativePtyTerminalHost {
         spec.initialWorkingDirectory = PtyInitialWorkingDirectory::Fixed(home);
         spec.environment = vec![("SHELL".to_string(), program.to_string())];
         Ok(Self {
-            state: Arc::new(Mutex::new(TerminalState::default())),
+            platform: std::marker::PhantomData,
+            state: Arc::default(),
             commandSpec: Arc::new(spec),
         })
     }
@@ -366,17 +398,40 @@ impl NativePtyTerminalHost {
     }
 }
 
-impl TerminalHost for NativePtyTerminalHost {
+impl<P: PtyPlatform> TerminalHost for PtyHost<P> {
+    /// Opens a per-session filesystem in the Linux shell's native namespace.
+    fn mountRemoteDirectory(&self, _: &str, directory: Arc<dyn operit_host_api::TerminalDirectory>) -> HostResult<operit_host_api::TerminalDirectoryMount> {
+        P::mount(directory)
+    }
+
+    /// Exposes the Linux bash launch options on the shared POSIX adapter.
+    fn terminalProfileSupport(&self) -> HostResult<Vec<operit_host_api::TerminalProfileSupport>> {
+        Ok(vec![operit_host_api::TerminalProfileSupport {
+            terminal: TERMINAL.into(), terminalType: self.commandSpec.terminalType.clone(),
+            fields: if P::CUSTOM_PROFILES { vec!["executable".into(), "arguments".into()] } else { Vec::new() },
+            fieldChoices: None,
+        }])
+    }
+
+    /// Retains the PTY protocol and mount support for configured Linux shells.
+    fn configuredTerminal(&self, profile: &operit_host_api::TerminalProfile) -> HostResult<Arc<dyn TerminalHost>> {
+        if !P::CUSTOM_PROFILES { return Err(HostError::new("Custom profiles are unavailable in this terminal")); }
+        requireNativeTerminal(&profile.terminal)?;
+        self.normalizeTerminalType(&profile.terminalType)?;
+        Ok(Arc::new(self.withProfile(profile)?))
+    }
+
     /// Starts a fresh process in a PTY; completion is its operating-system exit status.
     fn openTerminalSession(&self, request: &operit_host_api::TerminalSessionRequest) -> HostResult<TerminalSessionInfo> {
         requireNativeTerminal(&request.terminal)?;
         let kind = self.normalizeTerminalType(&request.terminalType)?;
         let directory = match &request.workingDir { Some(path) => path.clone(), None => self.initialWorkingDirectory()? };
-        let session = createPtySessionForProcess(request.sessionName.clone(), kind.clone(), directory, 24, 80,
-            &self.commandSpec, request.command.as_deref(), false)?;
+        let name = nonBlank(&request.sessionName, "session_name")?;
+        let session = createPtySessionForProcess(name.clone(), kind.clone(), directory, 24, 80,
+            &self.commandSpec, request.command.as_deref(), false, &request.workspaceDirectories)?;
         let id = nextSessionId();
         self.lockState()?.ptySessions.insert(id.clone(), session);
-        Ok(TerminalSessionInfo { sessionId: id, sessionName: request.sessionName.clone(), platform: PLATFORM.into(),
+        Ok(TerminalSessionInfo { sessionId: id, sessionName: name, platform: P::NAME.into(),
             terminal: TERMINAL.into(), terminalType: kind, isNewSession: true })
     }
 
@@ -395,7 +450,7 @@ impl TerminalHost for NativePtyTerminalHost {
 
     fn terminalInfo(&self) -> HostResult<TerminalInfo> {
         Ok(TerminalInfo {
-            platform: PLATFORM.to_string(),
+            platform: P::NAME.to_string(),
             terminal: TERMINAL.to_string(),
             terminalType: self.commandSpec.terminalType.clone(),
             types: vec![TerminalTypeInfo {
@@ -513,7 +568,7 @@ impl TerminalHost for NativePtyTerminalHost {
             entries.push(TerminalSessionListEntry {
                 sessionId: sessionId.clone(),
                 sessionName: session.sessionName.clone(),
-                platform: PLATFORM.to_string(),
+                platform: P::NAME.to_string(),
                 terminal: TERMINAL.to_string(),
                 terminalType: session.terminalType.clone(),
                 sessionKind: "pty".to_string(),
@@ -545,7 +600,7 @@ impl TerminalHost for NativePtyTerminalHost {
                     return Ok(TerminalSessionInfo {
                         sessionId,
                         sessionName: normalizedSessionName,
-                        platform: PLATFORM.to_string(),
+                        platform: P::NAME.to_string(),
                         terminal: TERMINAL.to_string(),
                         terminalType: normalizedTerminalType,
                         isNewSession: false,
@@ -571,7 +626,7 @@ impl TerminalHost for NativePtyTerminalHost {
         Ok(TerminalSessionInfo {
             sessionId,
             sessionName: normalizedSessionName,
-            platform: PLATFORM.to_string(),
+            platform: P::NAME.to_string(),
             terminal: TERMINAL.to_string(),
             terminalType: normalizedTerminalType,
             isNewSession: true,
@@ -628,7 +683,7 @@ impl TerminalHost for NativePtyTerminalHost {
             output: output.output,
             exitCode: output.exitCode,
             executorKey: normalizedExecutorKey,
-            platform: PLATFORM.to_string(),
+            platform: P::NAME.to_string(),
             terminal: TERMINAL.to_string(),
             terminalType: normalizedTerminalType,
             timedOut: output.timedOut,
@@ -703,7 +758,7 @@ impl TerminalHost for NativePtyTerminalHost {
             .unwrap_or(0);
         Ok(TerminalScreenOutput {
             sessionId: normalizedSessionId,
-            platform: PLATFORM.to_string(),
+            platform: P::NAME.to_string(),
             terminal: TERMINAL.to_string(),
             terminalType,
             rows,
@@ -714,7 +769,7 @@ impl TerminalHost for NativePtyTerminalHost {
     }
 }
 
-impl NativePtyTerminalHost {
+impl<P: PtyPlatform> PtyHost<P> {
     #[allow(non_snake_case)]
     fn lockState(&self) -> HostResult<std::sync::MutexGuard<'_, TerminalState>> {
         self.state
@@ -724,8 +779,8 @@ impl NativePtyTerminalHost {
 }
 
 #[allow(non_snake_case)]
-fn hiddenPtySessionId(
-    host: &NativePtyTerminalHost,
+fn hiddenPtySessionId<P: PtyPlatform>(
+    host: &PtyHost<P>,
     executorKey: &str,
     executorLabel: &str,
     terminalType: &str,
@@ -783,8 +838,8 @@ fn liveHiddenPtySessionId(state: &mut TerminalState, executorKey: &str) -> HostR
 }
 
 /// Owns command parsing independently of the executor thread awaiting terminal events.
-struct CooperativeCommand {
-    host: NativePtyTerminalHost,
+struct CooperativeCommand<P: PtyPlatform> {
+    host: PtyHost<P>,
     sessionId: String,
     command: String,
     terminalType: String,
@@ -797,14 +852,14 @@ struct CooperativeCommand {
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
 }
 
-impl NativePtyTerminalHost {
+impl<P: PtyPlatform> PtyHost<P> {
     /// Submits one command and reserves its session before asynchronous observation begins.
     fn beginCommand(
         &self,
         sessionId: &str,
         command: &str,
         timeoutMs: u64,
-    ) -> HostResult<CooperativeCommand> {
+    ) -> HostResult<CooperativeCommand<P>> {
         let normalizedSessionId = nonBlank(sessionId, "session_id")?;
         let normalizedCommand = nonBlank(command, "command")?;
         let (terminalType, commandOutput, commandProtocol, commandEcho, writer) = {
@@ -857,7 +912,7 @@ impl NativePtyTerminalHost {
     }
 }
 
-impl operit_host_api::TerminalCommand::TerminalCommandExecution for CooperativeCommand {
+impl<P: PtyPlatform> operit_host_api::TerminalCommand::TerminalCommandExecution for CooperativeCommand<P> {
     /// Registers a wakeup and parses available protocol records without waiting.
     fn pollOutput(
         &mut self,
@@ -870,9 +925,9 @@ impl operit_host_api::TerminalCommand::TerminalCommandExecution for CooperativeC
         if self.collected.len() > previousLength {
             onOutput(&self.collected[previousLength..])?;
         }
-        if self.timeoutMs == 0 && self.collected.len() > PTY_OUTPUT_LIMIT {
+        if self.timeoutMs == 0 && self.collected.len() > P::OUTPUT_LIMIT {
             self.collected
-                .drain(..self.collected.len() - PTY_OUTPUT_LIMIT);
+                .drain(..self.collected.len() - P::OUTPUT_LIMIT);
         }
         let (exitCode, timedOut) =
             if let Some(marker) = findLastPtyPromptMarker(&self.collected)? {
@@ -894,7 +949,7 @@ impl operit_host_api::TerminalCommand::TerminalCommandExecution for CooperativeC
             ),
             exitCode,
             sessionId: self.sessionId.clone(),
-            platform: PLATFORM.to_string(),
+            platform: P::NAME.to_string(),
             terminal: TERMINAL.to_string(),
             terminalType: self.terminalType.clone(),
             timedOut,
@@ -979,20 +1034,20 @@ fn createPtySession(
     cols: u16,
     commandSpec: &PtyCommandSpec,
 ) -> HostResult<PtySession> {
-    createPtySessionForProcess(sessionName, terminalType, workingDir, rows, cols, commandSpec, None, true)
+    createPtySessionForProcess(sessionName, terminalType, workingDir, rows, cols, commandSpec, None, true, &[])
 }
 
 /// Opens the operating system PTY selected by the native terminal host.
-fn openNativePty(size: PtySize) -> HostResult<portable_pty::PtyPair> {
+fn openNativePty(size: PtySize, _: &[String]) -> HostResult<portable_pty::PtyPair> {
     native_pty_system().openpty(size).map_err(|error| HostError::new(format!("PTY open failed: {error}")))
 }
 
 /// Builds either an uninstrumented interactive shell or a complete command process.
 fn createPtySessionForProcess(
     sessionName: String, terminalType: String, workingDir: String, rows: u16, cols: u16,
-    commandSpec: &PtyCommandSpec, script: Option<&str>, managedPrompt: bool,
+    commandSpec: &PtyCommandSpec, script: Option<&str>, managedPrompt: bool, directories: &[String],
 ) -> HostResult<PtySession> {
-    let pair = (commandSpec.openPty)(ptySize(rows, cols))?;
+    let pair = (commandSpec.openPty)(ptySize(rows, cols), directories)?;
     let mut command = posixPtyCommand(&workingDir, commandSpec);
     if !managedPrompt {
         command.env_remove("PROMPT_COMMAND");
@@ -1025,8 +1080,9 @@ fn createPtySessionForProcess(
         writer: writer.clone(),
         readerTask: None,
     };
-    let output = Arc::new(TerminalPtyOutputBuffer::new(PTY_OUTPUT_LIMIT));
-    let commandOutput: PtyCommandOutput = Arc::new(operit_host_api::TerminalCommand::TerminalCommandBuffer::new(PTY_OUTPUT_LIMIT));
+    let outputLimit = commandSpec.outputLimit;
+    let output = Arc::new(TerminalPtyOutputBuffer::new(outputLimit));
+    let commandOutput: PtyCommandOutput = Arc::new(operit_host_api::TerminalCommand::TerminalCommandBuffer::new(outputLimit));
     let screenOutput = Arc::new(Mutex::new(VecDeque::new()));
     let cursorState: PtyCursorState = Arc::new(Mutex::new(PtyCursor { row: 1, col: 1 }));
     let outputForThread = output.clone();
@@ -1044,7 +1100,7 @@ fn createPtySessionForProcess(
                 let commandChunk = stripPtyDeviceStatusReports(chunk);
                 let visibleChunk = stripPtyPromptMarkers(&commandChunk);
                 outputForThread.append(&visibleChunk);
-                appendPtyOutput(&screenOutputForThread, &visibleChunk, PTY_OUTPUT_LIMIT);
+                appendPtyOutput(&screenOutputForThread, &visibleChunk, outputLimit);
                 if managedPrompt { appendPtyCommandOutput(&commandOutputForThread, &commandChunk); }
                 Ok(())
             }, move |error| { outputClosed.close(); closed.fail(error); },
@@ -1066,7 +1122,7 @@ fn createPtySessionForProcess(
                         let commandChunk = stripPtyDeviceStatusReports(chunk);
                         let visibleChunk = stripPtyPromptMarkers(&commandChunk);
                         outputForThread.append(&visibleChunk);
-                        appendPtyOutput(&screenOutputForThread, &visibleChunk, PTY_OUTPUT_LIMIT);
+                        appendPtyOutput(&screenOutputForThread, &visibleChunk, outputLimit);
                         if managedPrompt { appendPtyCommandOutput(&commandOutputForThread, &commandChunk); }
                     },
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,

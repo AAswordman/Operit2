@@ -659,6 +659,76 @@ void main() {
     },
   );
 
+  for (final showThinking in [true, false]) {
+    testWidgets(
+      'closing embedded thinking keeps the answer streaming (show=$showThinking)',
+      (tester) async {
+        final source = StreamController<MarkdownStreamEvent>();
+        addTearDown(source.close);
+        const part = MessagePart(
+          partId: 'answer',
+          sequence: 0,
+          kind: MessagePartKind.markdown,
+          content: '<think>plan</think>\n\nVisible answer',
+          toolCallId: null,
+          toolName: null,
+          attributes: {},
+        );
+        final grouper = ThinkToolsXmlNodeGrouper(
+          showThinkingProcess: showThinking,
+        );
+        await tester.pumpWidget(
+          _messagePartApp(
+            const [],
+            contentStream: source.stream,
+            showThinkingProcess: showThinking,
+            nodeGrouper: grouper,
+          ),
+        );
+        source.add(_semanticEvent('part', part.toJson()));
+        for (final event in await splitMarkdownEventFixture(part.content)) {
+          source.add(
+            MarkdownStreamEvent.fromJson({
+              ...event.toJson(),
+              'chatId': part.partId,
+            }),
+          );
+          if (event.eventType == 'markdownBlockEnd' &&
+              event.xml?.tagName == 'think') {
+            source.add(
+              MarkdownStreamEvent.fromJson({
+                'chatId': part.partId,
+                'type': 'completed',
+                'parentBlockId': event.blockId,
+              }),
+            );
+          }
+        }
+        await tester.pump();
+        await tester.pump(markdownStreamRenderInterval);
+        await tester.pumpAndSettle();
+        final answer = find.textContaining(
+          'Visible answer',
+          findRichText: true,
+        );
+        expect(answer, findsOneWidget);
+        expect(
+          find.byIcon(Icons.psychology_outlined),
+          showThinking ? findsOneWidget : findsNothing,
+        );
+        await tester.pumpWidget(
+          _messagePartApp(
+            const [part],
+            showThinkingProcess: showThinking,
+            nodeGrouper: grouper,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(answer, findsOneWidget);
+      },
+    );
+  }
+
   testWidgets(
     'embedded XML still obeys hidden-thinking and expansion preferences',
     (tester) async {

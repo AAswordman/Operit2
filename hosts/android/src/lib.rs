@@ -76,6 +76,7 @@ pub use system_operation::AndroidSystemOperationHost;
 pub use terminal::AndroidTerminalHost;
 pub use terminal_storage::androidTerminalStorageOperation;
 pub use terminal_termux::TermuxLauncher;
+pub use operit_host_native_common::TerminalDirectory;
 pub use tts_playback::{AndroidTtsPlaybackCommand, AndroidTtsPlaybackHost};
 pub use tts_synthesis::AndroidTtsSynthesisHost;
 pub use web_visit::AndroidWebVisitHost;

@@ -27,6 +27,10 @@ extern "C" int ort_arm64_bind(ort_arm64_vm *vm, const char *source, const char *
         return -1;
     return vm->machine.bind(source, target, flags);
 }
+/// Installs one host-authorized directory in this guest only.
+extern "C" int ort_arm64_mount_peer(ort_arm64_vm *vm, const char *root, ort_peer_reader reader) {
+    return vm ? vm->machine.mount_peer(root, reader) : -1;
+}
 extern "C" int ort_arm64_load(ort_arm64_vm *vm, const char *path, const char *const *argv,
                               const char *const *envp) {
     if (!vm)

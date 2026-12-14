@@ -116,6 +116,54 @@ int Machine::bind(const char *source, const char *target, uint32_t flags) {
     }
     return -1;
 }
+/// Uses the same virtual inode and open-file lifecycle as the other guest filesystems.
+static VirtualNode::Ptr peer_node(std::string root, std::string path, int64_t size, ort_peer_reader read) {
+    using Entries = std::map<std::string, int64_t>;
+    auto node = std::make_shared<VirtualNode>(size < 0 ? VirtualNode::Kind::Directory : VirtualNode::Kind::File,
+                                              root + "/" + path, size < 0 ? 0555 : 0444);
+    if (size >= 0) {
+        auto metadata = node->stat();
+        metadata.st_size = size;
+        node->stream_stat = [metadata] { return metadata; };
+        node->contents = [=] {
+            std::string bytes;
+            if (!read(root.c_str(), path.c_str(), 0, &bytes, [](void *out, const uint8_t *p, size_t n, int64_t) {
+                static_cast<std::string *>(out)->assign(reinterpret_cast<const char *>(p), n);
+            })) guest_error(5);
+            return bytes;
+        };
+        return node;
+    }
+    auto list = [=] {
+        Entries entries;
+        if (!read(root.c_str(), path.c_str(), 1, &entries, [](void *out, const uint8_t *p, size_t n, int64_t length) {
+            static_cast<Entries *>(out)->emplace(std::string(reinterpret_cast<const char *>(p), n), length);
+        })) guest_error(5);
+        return entries;
+    };
+    node->names = [list] {
+        std::vector<std::string> names;
+        for (const auto &entry : list()) names.push_back(entry.first);
+        return names;
+    };
+    node->lookup = [=](const std::string &name) -> VirtualNode::Ptr {
+        auto entries = list();
+        auto entry = entries.find(name);
+        if (entry == entries.end()) return {};
+        return peer_node(root, path.empty() ? name : path + "/" + name, entry->second, read);
+    };
+    return node;
+}
+
+/// Binds the callback before the loader builds the guest process tree.
+int Machine::mount_peer(const char *root, ort_peer_reader reader) {
+    try {
+        if (load_attempted_ || !root || !reader) guest_error(22);
+        processes_.at(1)->image.filesystem->mount_virtual(root, peer_node(root, "", -1, reader));
+        return 0;
+    } catch (...) { error = "Peer directory mount failed"; return -1; }
+}
+
 int Machine::load(const char *path, const char *const *argv, const char *const *envp) {
     try {
         if (load_attempted_)

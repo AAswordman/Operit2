@@ -229,6 +229,8 @@ pub struct TerminalExecRequest {
 #[serde(deny_unknown_fields)]
 pub struct TerminalOpenRequest {
     pub sessionName: String,
+    /// Initial directory relative to the current file directory.
+    pub cwd: Option<String>,
     pub profileId: Option<String>,
     pub terminalType: Option<TerminalType>,
 }
@@ -238,6 +240,8 @@ pub struct TerminalOpenRequest {
 #[serde(deny_unknown_fields)]
 pub struct TerminalRunRequest {
     pub sessionName: String,
+    /// Initial directory relative to the current file directory.
+    pub cwd: Option<String>,
     /// Exact saved profile; omission together with terminalType uses the configured default.
     pub profileId: Option<String>,
     /// Legacy explicit interpreter selection. Cannot be combined with profileId.
@@ -252,6 +256,8 @@ pub struct TerminalRunRequest {
 #[serde(deny_unknown_fields)]
 pub struct TerminalRunStreamRequest {
     pub sessionName: String,
+    /// Initial directory relative to the current file directory.
+    pub cwd: Option<String>,
     pub profileId: Option<String>,
     pub terminalType: Option<TerminalType>,
     pub command: String,

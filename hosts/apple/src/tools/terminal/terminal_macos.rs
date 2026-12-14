@@ -90,6 +90,14 @@ impl AppleTerminalHost {
 }
 
 impl TerminalHost for AppleTerminalHost {
+    /// Routes VM and native mounts to their respective namespaces.
+    fn mountRemoteDirectory(&self, terminal: &str, directory: Arc<dyn operit_host_api::TerminalDirectory>) -> HostResult<operit_host_api::TerminalDirectoryMount> {
+        #[cfg(all(feature = "arm64-runtime", target_arch = "aarch64"))]
+        if terminal == "arm64" { return self.arm64.mountRemoteDirectory(terminal, directory); }
+        if self.sandboxed { return Err(HostError::new("Sandboxed macOS shells cannot mount remote directories")); }
+        operit_host_native_common::TerminalDirectory::desktop(directory)
+    }
+
     /// Preserves macOS backend selection while launching a process-owned PTY.
     fn openTerminalSession(&self, request: &operit_host_api::TerminalSessionRequest) -> HostResult<TerminalSessionInfo> {
         #[cfg(all(feature = "arm64-runtime", target_arch = "aarch64"))]
@@ -129,6 +137,18 @@ impl TerminalHost for AppleTerminalHost {
         host.hosts = BTreeMap::from([(profile.terminalType.clone(), native)]);
         host.primary = profile.terminalType.clone();
         Ok(std::sync::Arc::new(host))
+    }
+
+    /// Shares process-owned workspace bindings with the ARM64 backend.
+    fn resolveWorkspaceDirectory(
+        &self, terminal: &str, kind: &str, directory: &str, primary: bool,
+        resolve: &dyn Fn(&str) -> HostResult<String>,
+    ) -> HostResult<String> {
+        #[cfg(all(feature = "arm64-runtime", target_arch = "aarch64"))]
+        if terminal == "arm64" {
+            return self.arm64.resolveWorkspaceDirectory(terminal, kind, directory, primary, resolve);
+        }
+        self.hostForType(terminal, kind)?.resolveWorkspaceDirectory(TERMINAL, kind, directory, primary, resolve)
     }
 
     /// Resolves macOS working directories through the shared native PTY host.

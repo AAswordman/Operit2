@@ -28,6 +28,10 @@ operit-util = { path = "../../../core/crates/foundation/util" }
 tokio = { version = "1", features = ["io-util", "net"] }
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_Globalization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Pipes", "Win32_System_Threading", "Win32_System_Registry", "Win32_System_SystemInformation"] }
 
+[target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
+operit-host-native-storage = { path = "../../common/operit-host-native-storage" }
+operit-host-native-terminal = { path = "../../common/operit-host-native-terminal" }
+
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
 

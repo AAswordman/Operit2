@@ -5,6 +5,58 @@ use operit_host_api::{HostRuntimeTaskSchedulerHost, TerminalHost, TerminalSessio
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
+/// Exercises the real shell and kernel mount with a deterministic remote filesystem.
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+#[test]
+#[ignore = "requires rclone, FUSE and python3"]
+fn peer_mount_lives_only_for_the_session() {
+    use operit_host_api::{FileEntry, HostOperationFuture, TerminalDirectory, ProfileTerminalHost::ProfileTerminalHost};
+    struct Peer;
+    impl TerminalDirectory for Peer {
+        /// Lists a nested directory with URL-sensitive names.
+        fn list(&self, path: &str) -> HostOperationFuture<'static, Vec<FileEntry>> {
+            let (name, isDirectory) = match path {
+                "" => ("项目 A", true),
+                "项目 A" => ("#data%.bin", false),
+                _ => panic!("unexpected directory: {path}"),
+            };
+            Box::pin(async move { Ok(vec![FileEntry {
+                name: name.into(), isDirectory, size: 4, permissions: String::new(), lastModified: String::new(),
+            }]) })
+        }
+        /// Returns binary bytes only for the expected relative path.
+        fn read(&self, path: &str) -> HostOperationFuture<'static, Vec<u8>> {
+            assert_eq!(path, "项目 A/#data%.bin");
+            Box::pin(async { Ok(vec![0, 255, 1, 2]) })
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let storage = operit_host_native_storage::NativeRuntimeStorageHost::new(tmp.path().join("runtime"), tmp.path().join("workspaces"));
+    let host = Arc::new(ProfileTerminalHost::new(host(), Arc::new(storage)));
+    let script = r#"pwd
+python3 - <<'PY'
+import os
+assert os.listdir('.') == ['项目 A']
+with open('./项目 A/#data%.bin', 'rb') as f:
+    f.seek(1)
+    assert f.read() == bytes([255, 1, 2])
+try: open('write', 'wb')
+except OSError: pass
+else: raise AssertionError('writable mount')
+PY"#;
+    let id = host.openTerminalSession(&TerminalSessionRequest {
+        sessionName: "peer".into(), terminal: "native".into(), terminalType: "bash".into(),
+        workingDir: None, workspaceDirectories: vec![], remoteDirectory: Some(Arc::new(Peer)), command: Some(script.into()),
+    }).unwrap().sessionId;
+    let (code, output) = observe(host.clone(), id.clone()).recv_timeout(Duration::from_secs(15)).unwrap();
+    let stdout = String::from_utf8(output).unwrap();
+    assert_eq!(code.unwrap(), 0, "{stdout}");
+    let path = std::path::Path::new(stdout.lines().next().unwrap());
+    assert!(path.is_dir());
+    host.closeSession(&id).unwrap();
+    assert!(!path.exists());
+}
+
 /// Selects the production terminal adapter used by this fixture's host.
 fn host() -> Arc<dyn TerminalHost> {
     #[cfg(windows)]
@@ -18,7 +70,7 @@ fn open(host: &dyn TerminalHost, kind: &str, script: Option<&str>) -> String {
     host.openTerminalSession(&TerminalSessionRequest {
         sessionName: uuid::Uuid::new_v4().to_string(), terminal: "native".into(),
         terminalType: kind.into(), workingDir: Some(std::env::temp_dir().to_string_lossy().into_owned()),
-        command: script.map(str::to_string),
+        workspaceDirectories: Vec::new(), remoteDirectory: None, command: script.map(str::to_string),
     }).unwrap().sessionId
 }
 

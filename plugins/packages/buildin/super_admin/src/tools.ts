@@ -1,14 +1,13 @@
 import { manageSessions } from "./sessions";
 import { TerminalProgress } from "./progress";
 
-type SuperAdminParams = Record<string, unknown>;
-
-type TerminalParams = SuperAdminParams & {
+type TerminalParams = {
     command?: string;
     profileId?: string;
+    cwd?: string;
 };
 
-type TerminalSessionParams = SuperAdminParams & {
+type TerminalSessionParams = {
     sessionId: string;
 };
 
@@ -24,7 +23,7 @@ type PersistedTerminalOutput = {
 
 /* METADATA
 {
-    "api_version": "2.0.0",
+    "api_version": "2.0.1",
     "name": "super_admin",
     "display_name": {
         "zh": "超级管理员",
@@ -112,8 +111,8 @@ type PersistedTerminalOutput = {
         {
             "name": "usage_advice", "advice": true, "parameters": [],
             "description": {
-                "zh": "路径约定：文件工具使用 VFS 地址。/operitapp/workspaces/<id>/ 是应用管理的项目目录，/operitapp/outputs/<id>/ 是这组父子对话的固定产出目录；绑定的项目也可能在 /virtual/... 下。终端启动时 Host 已将当前文件目录映射到所选配置中，`.` 就是已绑定的主工作区，未绑定时为固定产出目录；进入失败会终止执行。操作项目文件、附件和产出时直接使用已提供的相对路径，无需先搜索根目录或主目录。/operitapp 和 /virtual 是应用文件地址，不是 Shell 的同名挂载点；跨挂载路径需要 Host 解析，不要把 VFS 绝对路径直接放进终端命令。",
-                "en": "Paths: file tools use VFS addresses. /operitapp/workspaces/<id>/ holds app-managed projects; /operitapp/outputs/<id>/ is this conversation family's persistent output directory. Bound projects may also reside under /virtual/.... At terminal startup the Host maps the current file directory into the selected profile: `.` is the bound primary workspace, or the persistent output directory when unbound. A failed directory change stops execution. Use supplied relative paths for project files, attachments and outputs without scanning root or home. /operitapp and /virtual are application file addresses, not same-named shell mounts. Cross-mount paths require Host resolution; do not place VFS absolute paths directly into terminal commands."
+                "zh": "用 profileId 选终端。cwd 只选启动目录，命令和脚本按进程当前目录解析相对路径。",
+                "en": "Select a terminal with profileId. cwd selects the initial directory. Commands and scripts resolve paths from the process's current directory."
             }
         },
         {
@@ -142,19 +141,20 @@ type PersistedTerminalOutput = {
                 "targetParameter": "command"
             },
             "description": {
-                "zh": "在当前文件目录启动一次性命令，启动时传入完整脚本。包调用返回 running 时，用 execution_id 调用 package_wait 领取后续输出和最终结果。命令结束并收集完输出后，工具自动关闭会话，输出和最终结果仍可读取。运行期间可用启动事件的 sessionId 读屏、输入或提前终止。每次调用的环境独立，需要保留变量和目录等状态时用 terminal_open。",
-                "en": "Run the full script as a one-shot command in the current file directory. When the package call returns running, use its execution_id with package_wait to collect later output and the final result. The tool closes its session automatically after the command exits and output is collected. Output and the final result remain readable. While the command is running, its start-event sessionId supports screen reads, input and early termination. Use terminal_open to preserve shell state across commands."
+                "zh": "一次性执行脚本，结束后自动关闭。返回 running 时用 execution_id 调用 package_wait。运行中可用 sessionId 读屏、输入或终止。需要保留状态用 terminal_open。",
+                "en": "Run a script once and close on completion. If running, pass execution_id to package_wait. Use sessionId for screen, input or close while running. Use terminal_open to preserve state."
             },
             "parameters": [
                 {
                     "name": "command",
                     "description": {
-                        "zh": "与所选终端语法匹配的命令",
-                        "en": "Command matching the selected terminal syntax."
+                        "zh": "按终端语法执行，脚本内用 ./文件名，不要拼接 cwd 参数。",
+                        "en": "Use the selected shell syntax. Use ./filename in scripts, never prepend the cwd argument."
                     },
                     "type": "string",
                     "required": true
                 },
+                { "name": "cwd", "type": "string", "required": false, "description": { "zh": "工作区相对路径或节点://目录，默认 .。启动后该目录就是 .。", "en": "Workspace-relative path or node://folder (default .). The process starts there as ." } },
                 {
                     "name": "profileId",
                     "description": {
@@ -176,10 +176,11 @@ type PersistedTerminalOutput = {
                 "icon": "terminal"
             },
             "description": {
-                "zh": "打开持久交互 Shell，工作目录为当前文件目录。使用 input 发送原始文本、Enter 或 Ctrl+C，get_screen 读取屏幕。变量、cd 和前台程序在该会话中持续保留。交互输入不判定单条命令退出码。交互终端存活期间不自动清理；使用完须 close。",
-                "en": "Open a persistent interactive shell in the current file directory. Use input for literal text, Enter or Ctrl+C and get_screen for the screen. Variables, directory changes and foreground programs persist. Typed commands have no managed exit receipt. Live interactive sessions require explicit close."
+                "zh": "打开持久 Shell，保留变量、cd 和前台程序。用 input 输入，get_screen 读屏，无单条命令退出码，用完须 close。",
+                "en": "Open a persistent shell retaining variables, cd and foreground jobs. Use input and get_screen. No per-command exit status. Call close when done."
             },
             "parameters": [
+                { "name": "cwd", "type": "string", "required": false, "description": { "zh": "工作区相对路径或节点://目录，默认 .。进入后 . 随 cd 改变。", "en": "Workspace-relative path or node://folder (default .). In this shell, . follows cd." } },
                 {
                     "name": "profileId",
                     "description": {
@@ -332,6 +333,17 @@ const superAdmin = (function () {
         };
     }
 
+    /** Resolves the same advertised profile for commands and interactive sessions. */
+    async function selectProfile(requested?: string) {
+        const info = await Tools.System.terminal.info();
+        const profileId = requested ?? info.defaultProfileId;
+        const profile = info.profiles.find(entry => entry.id === profileId);
+        if (!profile) throw new Error(`Terminal profile is not registered: ${profileId}`);
+        if (!profile.available) throw new Error(`Terminal profile is unavailable: ${profileId}`);
+        const sessionName = getDefaultTerminalSessionName(profileId);
+        return { profileId, sessionName, sessionFamily: `${sessionName}_profile_${profileId}` };
+    }
+
     /** Streams one command through completion while the package runtime owns foreground waiting. */
     async function terminal(params: TerminalParams) {
         let acquiredFamily: string | undefined;
@@ -346,19 +358,14 @@ const superAdmin = (function () {
                 throw new Error("命令不能为空");
             }
             const command = params.command;
-            const terminalInfo = await Tools.System.terminal.info();
-            const profileId = params.profileId ?? terminalInfo.defaultProfileId;
-            const profile = terminalInfo.profiles.find(entry => entry.id === profileId);
-            if (!profile) throw new Error(`Terminal profile is not registered: ${profileId}`);
-            if (!profile.available) throw new Error(`Terminal profile is unavailable: ${profileId}`);
-            const sessionName = getDefaultTerminalSessionName(profileId);
-            const sessionFamily = `${sessionName}_profile_${profileId}`;
+            const { profileId, sessionName, sessionFamily } = await selectProfile(params.profileId);
             await manageSessions({ action: "acquire_family", sessionName: sessionFamily });
             acquiredFamily = sessionFamily;
             console.log(`执行终端命令: ${command}`);
             for await (const event of Tools.System.terminal.runStream({
                 sessionName,
                 profileId,
+                cwd: params.cwd,
                 command,
             })) {
                 if (event.type === "completed") {
@@ -475,14 +482,10 @@ const superAdmin = (function () {
         }
     }
     /** Opens a persistent interactive shell; its process remains available until explicit close. */
-    async function terminal_open(params: SuperAdminParams & { profileId?: string }) {
-        const info = await Tools.System.terminal.info();
-        const profileId = params.profileId ?? info.defaultProfileId;
-        const profile = info.profiles.find(entry => entry.id === profileId);
-        if (!profile?.available) throw new Error(`Terminal profile is unavailable: ${profileId}`);
-        const sessionName = getDefaultTerminalSessionName(profileId);
-        const session = await Tools.System.terminal.open({ sessionName, profileId });
-        await manageSessions({ action: "track", sessionId: session.sessionId, sessionName: `${sessionName}_profile_${profileId}` });
+    async function terminal_open(params: Pick<TerminalParams, "profileId" | "cwd">) {
+        const { profileId, sessionName, sessionFamily } = await selectProfile(params.profileId);
+        const session = await Tools.System.terminal.open({ sessionName, profileId, cwd: params.cwd });
+        await manageSessions({ action: "track", sessionId: session.sessionId, sessionName: sessionFamily });
         await manageSessions({ action: "release_session", sessionId: session.sessionId });
         return { ...session, context_preserved: true, mode: "interactive",
             message: "交互终端已打开。input 发送文本或按键，get_screen 读屏；用 close 显式关闭。交互输入不提供单条命令退出码。" };

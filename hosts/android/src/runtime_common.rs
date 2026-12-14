@@ -81,7 +81,8 @@ pub(crate) fn buildAndroidProotCommandWithRootfs(executable: &str, cwd: Option<&
     ensureRootfsAbsolutePath(&rootfsDir, &runtimeRoot)?;
     ensureRootfsAbsolutePath(&rootfsDir, &workspaceRoot)?;
     ensureRootfsAbsolutePath(&rootfsDir, Path::new("/data/local/tmp"))?;
-    ensureRootfsAbsolutePath(&rootfsDir, &workingDir)?;
+    let endpoint = documentEndpoint(cwd)?;
+    if endpoint.is_none() { ensureRootfsAbsolutePath(rootfsDir, &workingDir)?; }
     for mount in mounts {
         ensureRootfsAbsolutePath(rootfsDir, Path::new(&mount.target))?;
     }
@@ -101,9 +102,7 @@ pub(crate) fn buildAndroidProotCommandWithRootfs(executable: &str, cwd: Option<&
         "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
     );
     command.arg("-0");
-    if requiresAndroidDocumentBridge(cwd) {
-        let endpoint = crate::document_filesystem::terminalBridgeEndpoint()?
-            .ok_or_else(|| HostError::new("Android document terminal bridge is not active"))?;
+    if let Some(endpoint) = endpoint {
         command.arg(format!("--operit-document-fs={endpoint}"));
     }
     // Emulate hard links for package databases on Android filesystems restricted by SELinux.
@@ -125,6 +124,17 @@ pub(crate) fn buildAndroidProotCommandWithRootfs(executable: &str, cwd: Option<&
     command.arg("-w").arg(&workingDir);
     command.arg(executable);
     Ok(command)
+}
+
+/// Selects only the endpoint belonging to this process's directory.
+pub(crate) fn documentEndpoint(cwd: Option<&str>) -> HostResult<Option<String>> {
+    if let Some(root) = cwd.filter(|path| path.starts_with("/mnt/operit/")) {
+        operit_host_native_common::TerminalDirectory::directory(root)?;
+        return Ok(Some(format!("operit-peer-{}", root.rsplit('/').next().unwrap())));
+    }
+    if !requiresAndroidDocumentBridge(cwd) { return Ok(None); }
+    crate::document_filesystem::terminalBridgeEndpoint()?.map(Some)
+        .ok_or_else(|| HostError::new("Android document terminal bridge is not active"))
 }
 
 /// Enables the document extension only when the selected working directory uses that VFS backend.

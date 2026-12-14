@@ -3794,7 +3794,7 @@ dependencies = [
  "operit-host-local-inference",
  "operit-host-native-common",
  "operit-host-native-plugin-sdk-ipc",
- "portable-pty",
+ "operit-host-native-terminal",
  "regex",
  "reqwest",
  "serde",

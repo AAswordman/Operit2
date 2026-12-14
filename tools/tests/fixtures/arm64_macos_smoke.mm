@@ -146,16 +146,18 @@ int main(int argc, const char **argv) {
       Check([@"host-original" writeToFile:hostFile atomically:YES encoding:NSUTF8StringEncoding error:nil], @"Write workspace source");
       Call(@"terminalWorkspaceMount", @{ @"hostDirectory": workspace, @"mountPoint": workspace });
       Execute(session, @"printf ORIGINAL_ALIVE", @"ORIGINAL_ALIVE");
+      NSString *secondWorkspace = [TestSupport.path stringByAppendingPathComponent:@"second-workspace"];
+      Check([NSFileManager.defaultManager createDirectoryAtPath:secondWorkspace withIntermediateDirectories:YES attributes:nil error:nil], @"Create second workspace");
       NSDictionary *workspaceLaunch = Call(@"terminalStart", @{ @"sessionName": @"workspace-smoke", @"terminalType": @"shell",
-          @"workingDir": workspace, @"rows": @24, @"cols": @80 });
+          @"workingDir": workspace, @"workspaceDirectories": @[workspace, secondWorkspace], @"rows": @24, @"cols": @80 });
       NSString *workspaceSession = workspaceLaunch[@"sessionId"];
       Execute(workspaceSession, @"pwd; cat host.txt; printf guest-written > guest.txt", @"host-original");
       Check([[NSString stringWithContentsOfFile:[workspace stringByAppendingPathComponent:@"guest.txt"] encoding:NSUTF8StringEncoding error:nil]
              isEqualToString:@"guest-written"], @"Guest changes did not reach the original host workspace");
       Check([@"host-updated-live" writeToFile:hostFile atomically:YES encoding:NSUTF8StringEncoding error:nil], @"Update host file");
       Execute(workspaceSession, @"cat host.txt", @"host-updated-live");
-      NSString *secondWorkspace = [TestSupport.path stringByAppendingPathComponent:@"second-workspace"];
-      Check([NSFileManager.defaultManager createDirectoryAtPath:secondWorkspace withIntermediateDirectories:YES attributes:nil error:nil], @"Create second workspace");
+      Execute(workspaceSession, @"cat host.txt > ../second-workspace/copy && cat ../second-workspace/copy", @"host-updated-live");
+      Check([NSFileManager.defaultManager fileExistsAtPath:[secondWorkspace stringByAppendingPathComponent:@"copy"]], @"Missing second host binding");
       Call(@"terminalWorkspaceMount", @{ @"hostDirectory": secondWorkspace, @"mountPoint": secondWorkspace });
       NSDictionary *secondLaunch = Call(@"terminalCreateOrGet", @{ @"sessionName": @"workspace-smoke", @"terminalType": @"shell" });
       Check(![secondLaunch[@"sessionId"] isEqualToString:workspaceSession], @"Reused VM has an obsolete workspace namespace");

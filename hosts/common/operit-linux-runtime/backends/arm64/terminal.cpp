@@ -13,6 +13,12 @@
 #include <unistd.h>
 #include <vector>
 
+static std::atomic<ort_peer_reader> peer_reader{nullptr};
+/// Registers the process's Core filesystem adapter without sharing a mount between VMs.
+extern "C" __attribute__((visibility("default"))) void ort_linux_terminal_peer_reader(ort_peer_reader reader) {
+    peer_reader.store(reader);
+}
+
 struct ort_linux_terminal {
     std::atomic<unsigned> references{2}, cols, rows;
     std::atomic<int> status{0}, code{0}, signal{0};
@@ -70,6 +76,7 @@ static void run(ort_linux_terminal *terminal) {
             mount_parents(terminal->root, terminal->guests[index]);
             if (ort_arm64_bind(vm.get(), terminal->hosts[index].c_str(), terminal->guests[index].c_str(), 0)) throw EIO;
         }
+        if (terminal->cwd.rfind("/mnt/operit/", 0) == 0 && ort_arm64_mount_peer(vm.get(), terminal->cwd.c_str(), peer_reader.load())) throw EIO;
         auto argv = pointers(terminal->arguments), env = pointers(terminal->environment);
         if (ort_arm64_load(vm.get(), argv[0], argv.data(), env.data()) ||
             ort_arm64_terminal_open(vm.get(), terminal->cols.load(), terminal->rows.load())) throw ENOEXEC;

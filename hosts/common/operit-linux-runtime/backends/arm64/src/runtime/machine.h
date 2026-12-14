@@ -81,6 +81,7 @@ class Machine final : public ProcessController {
     explicit Machine(const ort_arm64_config &config);
     ~Machine() override;
     int bind(const char *source, const char *target, uint32_t flags);
+    int mount_peer(const char *root, ort_peer_reader reader);
     int load(const char *path, const char *const *argv, const char *const *envp);
     ort_arm64_result run(uint64_t budget);
     int terminal_open(uint32_t columns, uint32_t rows);

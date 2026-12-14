@@ -23,6 +23,17 @@ pub(crate) struct LinuxTerminalApi {
 }
 
 impl LinuxTerminalApi {
+    /// Requires an engine that actually exports virtual directory support.
+    pub(crate) fn enablePeerMounts(&self) -> HostResult<()> {
+        use operit_host_native_common::TerminalDirectory::{operit_terminal_peer_read, PeerReader};
+        unsafe {
+            let register = self._library.get::<extern "C" fn(PeerReader)>(b"ort_linux_terminal_peer_reader\0")
+                .map_err(|_| HostError::new("This OpenHarmony interpreter does not support remote workspace mounts"))?;
+            register(operit_terminal_peer_read);
+        }
+        Ok(())
+    }
+
     /// Resolves the architecture-selected runtime from the application's native libraries.
     pub(crate) fn load() -> HostResult<Arc<Self>> {
         unsafe {
@@ -118,7 +129,10 @@ impl SlavePty for Slave {
     /// Copies shell arguments and starts the architecture-selected interpreter asynchronously.
     fn spawn_command(&self, command: CommandBuilder) -> anyhow::Result<Box<dyn Child + Send + Sync>> {
         let root = CString::new(self.0.root.as_os_str().as_bytes())?;
-        let working_directory = command.get_cwd().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Linux cwd is required"))?;
+        // The launcher itself starts at /, but the interpreter must mount the requested guest cwd first.
+        let working_directory = command.iter_extra_env_as_str()
+            .find_map(|(key, value)| (key == super::terminal::VROOT_HOST_WORKING_DIRECTORY_ENV).then_some(value))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Linux cwd is required"))?;
         let mut host_paths = self.0.hosts.clone();
         if let Ok(host_path) = Path::new(working_directory).strip_prefix(super::terminal::VROOT_HOST_MOUNT_ROOT) {
             let host_path = Path::new("/").join(host_path);

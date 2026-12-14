@@ -89,19 +89,10 @@ in `tools/tests/test_terminal_process_relays.py`.
 
 ## Prompt environment
 
-The plugin injects the current Core platform, workspace/output VFS roots and
-public terminal profile information into the existing system prompt during chat
-composition, shared by sends and token estimates. It never adds a SYSTEM turn.
-It reads the Host terminal catalog directly on each preparation;
-the model does not need a discovery tool call just to learn its default shell.
-The section names the executing Core's operating system and default profile in
-plain text, including the profile's display name, ID, implementation, shell and
-availability. Other profiles are listed separately. Shell details come from the
-selected default profile, which can differ from the Host's built-in terminal.
-Executable paths, command scripts and unrelated device identifiers are excluded.
-
-Package `usage_advice` explains workspace/output directories, relative paths and
-the VFS/terminal boundary. Conditional `states` select only the current platform's
-`platform_paths` advice when the package is loaded. Each state inherits the shared
-tools; instructions for other platforms are excluded. Profile-specific working
-directory conversion remains owned by the Host.
+The prompt names the default shell. `list_terminals` returns other profiles.
+`terminal` and `terminal_open` accept the same relative `cwd` as file tools.
+The Host resolves it at launch. Commands run relative to that directory.
+Omitting `cwd` starts in the primary folder or the conversation output area.
+Keep the node prefix for remote folders. A supported shell starts in a read-only
+mount and can read `./file` directly. Use file tools for writes. Desktop mounts
+require rclone and FUSE, macFUSE or WinFsp. Closing the session releases the mount.

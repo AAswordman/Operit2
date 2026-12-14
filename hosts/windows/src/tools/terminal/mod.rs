@@ -106,6 +106,15 @@ impl WindowsTerminalHost {
 }
 
 impl TerminalHost for WindowsTerminalHost {
+    /// Translates the mounted directory through the selected distribution for WSL profiles.
+    fn mountRemoteDirectory(&self, _: &str, directory: Arc<dyn operit_host_api::TerminalDirectory>) -> HostResult<operit_host_api::TerminalDirectoryMount> {
+        let mut mount = operit_host_native_common::TerminalDirectory::desktop(directory)?;
+        if let Some(profile) = self.profile.as_ref().filter(|profile| profile.options.contains_key("wslDistribution")) {
+            mount.path = wslDirectory(profile, &mount.path)?;
+        }
+        Ok(mount)
+    }
+
     /// Starts a complete command directly through ConPTY without typing into a line editor.
     fn openTerminalSession(&self, request: &operit_host_api::TerminalSessionRequest) -> HostResult<TerminalSessionInfo> {
         requireNativeTerminal(&request.terminal)?;
@@ -1668,6 +1677,7 @@ mod tests {
         }).unwrap();
         let session = host.openTerminalSession(&operit_host_api::TerminalSessionRequest {
             sessionName: "pty-events-final-output".into(),
+            workspaceDirectories: Vec::new(), remoteDirectory: None,
             terminal: TERMINAL.into(),
             terminalType: "powershell".into(),
             workingDir: Some(std::env::current_dir().unwrap().display().to_string()),

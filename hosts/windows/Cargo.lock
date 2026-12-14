@@ -2104,6 +2104,7 @@ dependencies = [
  "base64",
  "bytes",
  "chrono",
+ "futures-channel",
  "http",
  "http-body-util",
  "js-sys",
@@ -2142,6 +2143,7 @@ dependencies = [
  "serial2",
  "tar",
  "tokio",
+ "uuid",
  "windows-sys 0.61.2",
  "zip",
 ]

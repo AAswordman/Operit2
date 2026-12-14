@@ -39,6 +39,57 @@ data class DocumentMetadata(
     val deletable: Boolean = true,
 )
 
+/** Exposes one peer capability through the same descriptor protocol as SAF. */
+internal class PeerDocuments(private val storage: android.os.storage.StorageManager) : DocumentTreeAccess {
+    private val listings = mutableMapOf<String, List<DocumentMetadata>>()
+    companion object {
+        @JvmStatic private external fun fetch(root: String, path: String, list: Boolean): ByteArray
+        private val worker by lazy { android.os.Handler(android.os.HandlerThread("operit-peer-files").apply { start() }.looper) }
+    }
+    override fun hasReadGrant(tree: String) = true
+    override fun hasWriteGrant(tree: String) = false
+    override fun rootId(tree: String) = ""
+    override fun create(tree: String, parentId: String, name: String, directory: Boolean): String = throw SecurityException()
+    override fun delete(tree: String, documentId: String): Boolean = throw SecurityException()
+    override fun output(tree: String, documentId: String, append: Boolean): OutputStream = throw SecurityException()
+    override fun input(tree: String, documentId: String) = fetch(tree, documentId, false).inputStream()
+
+    /** Resolves each listing against its pinned root on the owning Core. */
+    override fun children(tree: String, parentId: String): List<DocumentMetadata> = listings.getOrPut(parentId) {
+        val entries = org.json.JSONArray(fetch(tree, parentId, true).decodeToString())
+        List(entries.length()) { index ->
+            val entry = entries.getJSONObject(index)
+            val name = entry.getString("name")
+            val path = if (parentId.isEmpty()) name else "$parentId/$name"
+            DocumentMetadata(path, name, entry.getBoolean("isDirectory"), entry.getLong("size"), "", false, false)
+        }
+    }
+
+    /** Rechecks metadata on lookup so another device's changes are visible. */
+    override fun describe(tree: String, documentId: String): DocumentMetadata {
+        if (documentId.isEmpty()) return DocumentMetadata("", "", true, 0, "", false, false)
+        return children(tree, documentId.substringBeforeLast('/', "")).firstOrNull { it.id == documentId }
+            ?: throw FileNotFoundException(documentId)
+    }
+
+    /** Keeps a seekable file image only for the lifetime of the open descriptor. */
+    override fun descriptor(tree: String, documentId: String, mode: String): ParcelFileDescriptor {
+        require(mode == "r")
+        val bytes = fetch(tree, documentId, false)
+        val callback = object : android.os.ProxyFileDescriptorCallback() {
+            override fun onGetSize() = bytes.size.toLong()
+            override fun onRead(offset: Long, size: Int, data: ByteArray): Int {
+                if (offset >= bytes.size) return 0
+                val count = minOf(size, bytes.size - offset.toInt())
+                bytes.copyInto(data, 0, offset.toInt(), offset.toInt() + count)
+                return count
+            }
+            override fun onRelease() = Unit
+        }
+        return storage.openProxyFileDescriptor(ParcelFileDescriptor.MODE_READ_ONLY, callback, worker)
+    }
+}
+
 /** Each URI is constructed using the original authorized tree, never a raw file path. */
 class ContentResolverDocumentTreeAccess(context: Context) : DocumentTreeAccess {
     private val resolverContext = context.applicationContext

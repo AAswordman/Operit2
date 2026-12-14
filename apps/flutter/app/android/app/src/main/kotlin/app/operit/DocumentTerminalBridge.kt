@@ -16,15 +16,18 @@ import org.json.JSONObject
 /** Serves live SAF capabilities to PRoot; file bytes and provider paths are never mirrored. */
 internal class DocumentTerminalBridge(
     private val operation: (Int, Int, String, String) -> Reply,
+    private val peerRoot: String? = null,
 ) : AutoCloseable {
     data class Reply(val bytes: ByteArray = byteArrayOf(), val descriptor: ParcelFileDescriptor? = null)
-    val endpoint = "operit-documents-${UUID.randomUUID()}"
+    val endpoint = if (peerRoot == null) "operit-documents-${UUID.randomUUID()}" else "operit-peer-${peerRoot.substringAfterLast('/')}"
     private val mounts = ConcurrentHashMap<String, String>()
     private val peerUids = ConcurrentHashMap.newKeySet<Int>()
     private val server = LocalServerSocket(endpoint)
     @Volatile private var closed = false
 
     init {
+        if (peerRoot != null) mounts[peerRoot] = "operit-resource:" + JSONObject()
+            .put("backend", "android_documents").put("root", peerRoot).put("path", "")
         Thread({
             while (!closed) {
                 val socket = try { server.accept() } catch (error: java.io.IOException) {

@@ -128,6 +128,14 @@ impl operit_host_api::TerminalHost for RuntimeSessionPublishingTerminalHost {
         self.inner.mountWorkingDirectory(vfsPath, path)
     }
 
+    /// Preserves the selected backend's workspace bindings.
+    fn resolveWorkspaceDirectory(
+        &self, terminal: &str, terminalType: &str, directory: &str, primary: bool,
+        resolve: &dyn Fn(&str) -> operit_host_api::HostResult<String>,
+    ) -> operit_host_api::HostResult<String> {
+        self.inner.resolveWorkspaceDirectory(terminal, terminalType, directory, primary, resolve)
+    }
+
     /// Preserves the wrapped terminal's ownership of its working-directory namespace.
     fn resolveWorkingDirectory(
         &self,

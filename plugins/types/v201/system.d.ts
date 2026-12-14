@@ -734,6 +734,10 @@ export interface TerminalExecRequest {
  */
 export interface TerminalOpenRequest {
   sessionName: string;
+  /**
+   * Initial directory relative to the current file directory.
+   */
+  cwd?: string;
   profileId?: string;
   terminalType?: TerminalType;
 }
@@ -743,6 +747,10 @@ export interface TerminalOpenRequest {
  */
 export interface TerminalRunRequest {
   sessionName: string;
+  /**
+   * Initial directory relative to the current file directory.
+   */
+  cwd?: string;
   /**
    * Exact saved profile; omission together with terminalType uses the configured default.
    */
@@ -763,6 +771,10 @@ export interface TerminalRunRequest {
  */
 export interface TerminalRunStreamRequest {
   sessionName: string;
+  /**
+   * Initial directory relative to the current file directory.
+   */
+  cwd?: string;
   profileId?: string;
   terminalType?: TerminalType;
   command: string;

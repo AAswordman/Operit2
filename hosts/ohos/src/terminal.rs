@@ -24,7 +24,7 @@ const VROOT_ROOTFS_DIRECTORY: &str = "rootfs";
 const VROOT_ROOTFS_ARCHIVE: &str = "rootfs.tar.gz";
 const VROOT_ROOTFS_SHA256: &str = "rootfs.tar.gz.sha256";
 const VROOT_INSTALL_MARKER: &str = ".operit-rootfs.sha256";
-const VROOT_HOST_WORKING_DIRECTORY_ENV: &str = "OPERIT_OHOS_HOST_WORKING_DIR";
+pub(crate) const VROOT_HOST_WORKING_DIRECTORY_ENV: &str = "OPERIT_OHOS_HOST_WORKING_DIR";
 pub(crate) const VROOT_HOST_MOUNT_ROOT: &str = "/mnt/host-root";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -210,6 +210,13 @@ impl OhosTerminalHost {
 }
 
 impl TerminalHost for OhosTerminalHost {
+    /// Only the embedded interpreter can route file operations through Core.
+    fn mountRemoteDirectory(&self, terminal: &str, directory: Arc<dyn operit_host_api::TerminalDirectory>) -> HostResult<operit_host_api::TerminalDirectoryMount> {
+        if terminal != QEMU_VROOT_TERMINAL { return Err(HostError::new("Remote mounts require an embedded Linux terminal")); }
+        self.vrootRuntime.api.enablePeerMounts()?;
+        operit_host_native_common::TerminalDirectory::mount(directory)
+    }
+
     /// Launches raw PTY processes on the exact native or QEMU backend.
     fn openTerminalSession(&self, request: &operit_host_api::TerminalSessionRequest) -> HostResult<TerminalSessionInfo> {
         let backend = self.backendForTerminal(&request.terminal, &request.terminalType)?;
@@ -591,7 +598,13 @@ fn createVrootShell(runtime: &OhosVrootRuntime) -> HostResult<NativePtyTerminalH
             ("NODE_OPTIONS".into(), "--jitless".into()),
             ("OPERIT_LINUX_RESOLVER".into(), format!("{VROOT_HOST_MOUNT_ROOT}{}/resolv.conf", runtime.assetDirectory().display()))],
         sessionWorkingDirectoryEnvironment: VROOT_HOST_WORKING_DIRECTORY_ENV.into(),
-    }).map(|host| host.withPtyFactory(move |size| api.open(&root, &mounts, size)))
+    }).map(|host| host.withPtyFactory(move |size, directories| {
+        let mut paths = mounts.clone();
+        for directory in directories.iter().map(std::path::PathBuf::from) {
+            if !paths.iter().any(|root| directory.starts_with(root)) { paths.push(directory); }
+        }
+        api.open(&root, &paths, size)
+    }))
 }
 
 /// Returns the public implementation name for one OpenHarmony terminal backend.

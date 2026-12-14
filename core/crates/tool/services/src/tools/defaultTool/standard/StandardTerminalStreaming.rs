@@ -26,11 +26,12 @@ const DEFAULT_WAIT_MS: u64 = 20_000;
 #[derive(serde::Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 enum Operation {
-    Session { sessionName: String, terminalType: Option<String>, profileId: Option<String> },
+    Session { sessionName: String, terminalType: Option<String>, profileId: Option<String>, cwd: Option<String> },
     Run {
         sessionName: String,
         terminalType: Option<String>,
         profileId: Option<String>,
+        cwd: Option<String>,
         command: String,
         waitMs: u64,
     },
@@ -380,11 +381,12 @@ impl TerminalStreamExecutor {
         name: String,
         terminalType: Option<String>,
         profileId: Option<String>,
+        cwd: Option<String>,
         command: String,
         waitMs: u64,
     ) -> Result<TerminalCommandResultData, String> {
         let handle = self
-            .startNamed(owner.clone(), name, terminalType, profileId, command, waitMs, true, false)
+            .startNamed(owner.clone(), name, terminalType, profileId, cwd, command, waitMs, true, false)
             .await?;
         let observation = self.owned(&owner, &handle)?;
         self.waitManaged(&owner, &observation.sessionId, waitMs)
@@ -398,6 +400,7 @@ impl TerminalStreamExecutor {
         name: String,
         terminalType: Option<String>,
         profileId: Option<String>,
+        cwd: Option<String>,
         command: String,
         waitMs: u64,
         receiptOnly: bool,
@@ -408,7 +411,7 @@ impl TerminalStreamExecutor {
         let scheduler = self.scheduler.clone().ok_or("Runtime task scheduler host is unavailable")?;
         operit_host_api::TerminalCommand::runTerminalBlocking(scheduler, "terminal-start", move || {
             let prepare = || {
-                let session = executor.tools.openSelectedSession(&name, terminalType.as_deref(), profileId.as_deref(), Some(command.clone()))
+                let session = executor.tools.openSelectedSession(&name, terminalType.as_deref(), profileId.as_deref(), cwd.as_deref(), Some(command.clone()))
                     .map_err(|error| error.message)?;
                 let opened = executor.openExecution(owner, TerminalExecRequest { sessionId: session.sessionId.clone(), command, timeoutMs: Some(waitMs) },
                     receiptOnly, continuous, Some(session.clone()));
@@ -605,12 +608,12 @@ impl SharedToolExecutor for TerminalStreamExecutor {
             effect,
             async move {
                 let result = match arguments.observation {
-                    Operation::Session { sessionName, terminalType, profileId } => {
+                    Operation::Session { sessionName, terminalType, profileId, cwd } => {
                         let tools = self.tools.clone();
                         let context = ToolExecutionManager::currentToolInvocationContext();
                         let scheduler = self.scheduler.clone().ok_or("Runtime task scheduler host is unavailable")?;
                         let session = operit_host_api::TerminalCommand::runTerminalBlocking(scheduler, "terminal-open", move || {
-                            let open = || tools.openSelectedSession(&sessionName, terminalType.as_deref(), profileId.as_deref(), None);
+                            let open = || tools.openSelectedSession(&sessionName, terminalType.as_deref(), profileId.as_deref(), cwd.as_deref(), None);
                             match context { Some(context) => context.scopeSync(open), None => open() }
                         }).await.map_err(|error| error.message)?;
                         TerminalObservationResultData::Session { result: super::StandardTerminalTools::terminalSessionCreationResultData(&session).map_err(|error| error.message)? }
@@ -619,11 +622,12 @@ impl SharedToolExecutor for TerminalStreamExecutor {
                         sessionName,
                         terminalType,
                         profileId,
+                        cwd,
                         command,
                         waitMs,
                     } => TerminalObservationResultData::Run {
                         result: self
-                            .runManaged(owner, sessionName, terminalType, profileId, command, waitMs)
+                            .runManaged(owner, sessionName, terminalType, profileId, cwd, command, waitMs)
                             .await?,
                     },
                     Operation::Wait { sessionId, waitMs } => TerminalObservationResultData::Run {
@@ -635,7 +639,7 @@ impl SharedToolExecutor for TerminalStreamExecutor {
                     Operation::Runstream { request } => TerminalObservationResultData::Open {
                         handle: self.startNamed(owner, request.sessionName,
                             request.terminalType.map(|value| value.as_str().to_string()),
-                            request.profileId, request.command, 0, false, true).await?,
+                            request.profileId, request.cwd, request.command, 0, false, true).await?,
                     },
                     Operation::Next { handle } => TerminalObservationResultData::Next {
                         event: JsNullable::from_option(self.next(&owner, &handle).await?),
@@ -911,7 +915,7 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &second));
         let name = uuid::Uuid::new_v4().to_string();
         scheduler.holdStartup.store(true, Ordering::Release);
-        let mut opening = Box::pin(first.startNamed("owner".into(), name.clone(), Some("bash".into()), None, "printf queued".into(), 1000, true, false));
+        let mut opening = Box::pin(first.startNamed("owner".into(), name.clone(), Some("bash".into()), None, None, "printf queued".into(), 1000, true, false));
         assert!(futures_util::FutureExt::now_or_never(opening.as_mut()).is_none());
         assert!(host.listSessions().unwrap().is_empty(), "session creation ran before its blocking worker");
         let start = scheduler.jobs.lock().unwrap().pop().unwrap();
@@ -933,7 +937,7 @@ mod tests {
         let scheduler = Arc::new(QueuedScheduler::default());
         let tools = TerminalStreamExecutor::new(StandardTerminalTools::new(Some(host.clone())), Some(scheduler.clone()));
         let name = uuid::Uuid::new_v4().to_string();
-        let handle = tools.startNamed("owner".into(), name.clone(), Some("bash".into()), None,
+        let handle = tools.startNamed("owner".into(), name.clone(), Some("bash".into()), None, None,
             "printf queued".into(), 0, false, true).await.unwrap();
         let observation = tools.owned("owner", &handle).unwrap();
         assert_eq!(observation.deadline, None);
@@ -969,7 +973,7 @@ mod tests {
         let scheduler = Arc::new(QueuedScheduler::default());
         let tools = TerminalStreamExecutor::new(StandardTerminalTools::new(Some(host.clone())), Some(scheduler));
         let name = uuid::Uuid::new_v4().to_string();
-        let handle = tools.startNamed("owner".into(), name.clone(), Some("bash".into()), None, "printf queued".into(), 1000, true, false).await.unwrap();
+        let handle = tools.startNamed("owner".into(), name.clone(), Some("bash".into()), None, None, "printf queued".into(), 1000, true, false).await.unwrap();
         let session = tools.owned("owner", &handle).unwrap().sessionId.clone();
         let error = match tools.closeSession(&session, &name, true).await { Err(error) => error, Ok(_) => panic!("queued session was closed") };
         assert!(error.contains("queued or running"));
@@ -995,7 +999,7 @@ mod tests {
                 .runManaged(
                     "owner".into(),
                     name.clone(),
-                    Some("bash".into()), None,
+                    Some("bash".into()), None, None,
                     "printf first".into(),
                     20,
                 )
@@ -1005,7 +1009,7 @@ mod tests {
                 .runManaged(
                     "owner".into(),
                     name,
-                    Some("bash".into()), None,
+                    Some("bash".into()), None, None,
                     "printf second".into(),
                     0,
                 )
@@ -1066,7 +1070,7 @@ mod tests {
             .runManaged(
                 "owner".into(),
                 name.clone(),
-                Some("bash".into()), None,
+                Some("bash".into()), None, None,
                 "printf 'starting\\n'; sleep 1; printf 'finished\\n'; (exit 7)".into(),
                 20,
             )
@@ -1093,7 +1097,7 @@ mod tests {
             .runManaged(
                 "owner".into(),
                 name.clone(),
-                Some("bash".into()), None,
+                Some("bash".into()), None, None,
                 "printf independent".into(),
                 3000,
             )
@@ -1113,7 +1117,7 @@ mod tests {
             .runManaged(
                 "owner".into(),
                 name,
-                Some("bash".into()), None,
+                Some("bash".into()), None, None,
                 "printf reused".into(),
                 3000,
             )
@@ -1135,7 +1139,7 @@ mod tests {
         let mut ids = std::collections::BTreeSet::new();
         for round in 0..36 {
             let command = if round == 0 { "export OPERIT_PROCESS_STATE=kept" } else { "printf 'state:%s' \"${OPERIT_PROCESS_STATE-unset}\"" };
-            let yielded = tools.runManaged("owner".into(), name.clone(), Some("bash".into()), None, command.into(), 0).await.unwrap();
+            let yielded = tools.runManaged("owner".into(), name.clone(), Some("bash".into()), None, None, command.into(), 0).await.unwrap();
             let result = tools.waitManaged("owner", &yielded.sessionId, 8000).await.unwrap();
             assert!(!result.timedOut);
             assert_eq!(result.exitCode, 0);
@@ -1152,12 +1156,13 @@ mod tests {
         let host = Arc::new(NativePtyTerminalHost::default());
         let tools = StandardTerminalTools::new(Some(host.clone()));
         let name = uuid::Uuid::new_v4().to_string();
-        let first = tools.availableSession(&name, "bash", &Default::default()).unwrap();
+        let acquire = |reserved: &_| tools.availableSelectedSession(&name, Some("bash"), None, reserved).unwrap();
+        let first = acquire(&Default::default());
         let reserved = std::collections::BTreeSet::from([first.sessionId.clone()]);
-        let second = tools.availableSession(&name, "bash", &reserved).unwrap();
+        let second = acquire(&reserved);
         assert_ne!(first.sessionId, second.sessionId);
         let reserved = std::collections::BTreeSet::from([second.sessionId.clone()]);
-        let reused = tools.availableSession(&name, "bash", &reserved).unwrap();
+        let reused = acquire(&reserved);
         assert_eq!(reused.sessionId, first.sessionId);
         assert!(!reused.isNewSession);
         host.closeSession(&first.sessionId).unwrap();
@@ -1178,7 +1183,7 @@ mod tests {
             .runManaged(
                 "owner".into(),
                 uuid::Uuid::new_v4().to_string(),
-                Some("bash".into()), None,
+                Some("bash".into()), None, None,
                 "sleep 30".into(),
                 0,
             )

@@ -785,9 +785,14 @@ impl SystemPromptComposer for RuntimeSystemPromptComposer {
             let workspace_path_mappings = filesystem.as_ref().map(|filesystem| {
                 resolve_workspace_path_mappings(filesystem, primary_directory, &workspace_folders)
             }).unwrap_or_default();
-            let terminal_path_mappings = resolve_terminal_path_mappings(
-                context.terminalHost.as_deref(), filesystem.as_ref(), primary_directory, &workspace_folders,
-            )?;
+            let mut mount_names = HashMap::new();
+            if let Some(storage) = &context.runtimeStorageHost {
+                if workspace_folders.iter().any(|path| operit_vfs::VfsPath::workspaceFolderSharing(path).is_none()) {
+                    for mount in operit_vfs::MountRegistry::MountRegistry::withStorage(storage.clone()).list()? {
+                        mount_names.insert(mount.vfsPath(), mount.name);
+                    }
+                }
+            }
             let package_manager = self.tool_handler.getOrCreatePackageManager();
             let (enabled_packages, mcp_servers) = {
                 let package_manager_guard = package_manager
@@ -841,7 +846,7 @@ impl SystemPromptComposer for RuntimeSystemPromptComposer {
                     output_path,
                     workspace_folders,
                     workspace_path_mappings,
-                    terminal_path_mappings,
+                    mount_names,
                     use_english,
                     permission_mode: self.permissionMode.clone(),
                     has_image_recognition: request.has_image_recognition,
@@ -3814,51 +3819,7 @@ fn workspace_prompt_directories<'a>(primary: Option<&'a str>, folders: &'a [Stri
     directories
 }
 
-/// Resolves the primary root and every mounted folder without searching for directories.
-/// Uses the exact same Host resolver as terminal execution. Prompt composition
-/// has no platform policy and never turns a physical root into a guest path.
-fn resolve_terminal_path_mappings(
-    host: Option<&dyn operit_host_api::TerminalHost>,
-    filesystem: Option<&VisualFileSystem>,
-    primary: Option<&str>,
-    folders: &[String],
-) -> Result<Vec<crate::chat::config::SystemPromptConfig::TerminalPathMapping>, String> {
-    use crate::chat::config::SystemPromptConfig::{TerminalPathMapping, TerminalPathResolution};
-    let Some(host) = host else { return Ok(Vec::new()); };
-    let settings = host.terminalProfileSettings().map_err(|error| error.message)?;
-    let directories = workspace_prompt_directories(primary, folders);
-    let resolve_host = |path: &str| {
-        filesystem.ok_or_else(|| operit_host_api::HostError::new("File path mapping is unavailable"))?
-            .terminalDirectory(host, path)
-            .map_err(operit_host_api::HostError::new)
-    };
-    let mut mappings = Vec::new();
-    for profile in settings.profiles {
-        for path in &directories {
-            let file_path = match (operit_vfs::VfsPath::splitNodePath(path), primary) {
-                (Some(_), _) | (None, None) => (*path).to_string(),
-                (None, Some(base)) => operit_vfs::VfsPath::relativeFileToolPath(base, path)?,
-            };
-            let resolution = match operit_vfs::VfsPath::splitNodePath(path) {
-                Some((owner, _)) => TerminalPathResolution::RemoteNode(owner.to_string()),
-                None => match host.resolveWorkingDirectory(&format!("profile:{}", profile.id), &profile.terminalType, path, &resolve_host) {
-                    Ok(path) => TerminalPathResolution::Resolved(path),
-                    Err(error) => TerminalPathResolution::Unavailable(error.to_string()),
-                },
-            };
-            mappings.push(TerminalPathMapping {
-                profile_id: profile.id.clone(),
-                profile_name: profile.name.clone(),
-                terminal_type: profile.terminalType.clone(),
-                vfs_path: (*path).into(),
-                file_path,
-                resolution,
-            });
-        }
-    }
-    Ok(mappings)
-}
-
+/// Exposes portable workspace roots to prompt hooks.
 fn resolve_workspace_path_mappings(
     filesystem: &VisualFileSystem,
     workspace_path: Option<&str>,
@@ -4101,7 +4062,7 @@ mod workspace_path_tests {
     /// Keeps the file-tool folder contract in the Rust prompt and leaves terminal mappings to its plugin.
     #[tokio::test(flavor = "current_thread")]
     async fn qualified_local_folders_share_the_primary_prompt_namespace() {
-        use crate::chat::config::SystemPromptConfig::{SystemPromptConfig, SystemPromptOptions, TerminalPathMapping, TerminalPathResolution};
+        use crate::chat::config::SystemPromptConfig::{SystemPromptConfig, SystemPromptOptions};
         use operit_host_api::FileSource;
         let root = std::env::temp_dir().join("Operit qualified workspace paths");
         let files = VisualFileSystem::builtinOnly(

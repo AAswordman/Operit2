@@ -16,9 +16,8 @@ import java.util.UUID
 import org.json.JSONObject
 
 /** Supplies opaque IDs and actual Android descriptors without publishing a native directory mapping. */
-private class SmokeDocuments(private val backing: File) : DocumentTreeAccess {
+private class SmokeDocuments(private val backing: File, val tree: String = "content://opaque.test/tree/capability") : DocumentTreeAccess {
     data class Item(val name: String, val directory: Boolean, val parent: String?, val file: File)
-    val tree = "content://opaque.test/tree/capability"
     val items = linkedMapOf("opaque:root" to Item("Root", true, null, backing))
     var readable = true
     var writable = true
@@ -99,8 +98,33 @@ object DocumentBridgeSmoke {
         val documents = SmokeDocuments(temporary)
         val filesystem = AndroidDocumentFileSystem(documents)
         val mount = "/virtual/android/documents/test"
-        val resource = "operit-resource:" + JSONObject().put("backend", "android_documents").put("root", documents.tree).put("path", "")
+        val locator = JSONObject().put("backend", "android_documents").put("root", documents.tree).put("path", "")
+        val resource = "operit-resource:$locator"
         try {
+            val lookup = JSONObject().put("operation", "resolveTerminalDirectory").put("path", resource)
+            check(!JSONObject(filesystem.execute(lookup.toString())).getBoolean("ok"))
+            val tree = "content://com.android.externalstorage.documents/tree/primary%3ADownload"
+            val storage = object : DocumentTreeAccess by documents {
+                /** Simulates a persisted system tree grant. */
+                override fun hasReadGrant(tree: String) = documents.readable
+                /** Supplies the provider's volume-relative ID for the real shared directory. */
+                override fun describe(tree: String, documentId: String) = documents.describe(tree, documentId).copy(id = "primary:Download")
+            }
+            AndroidDocumentFileSystem(storage).use { shared ->
+                lookup.put("path", "operit-resource:" + locator.put("root", tree))
+                val result = JSONObject(shared.execute(lookup.toString()))
+                val path = result.getString("value")
+                check(path == "/sdcard/Download") { result.toString() }
+                val shell = listOf("/system/bin/sh", "-c", "cd \"\$1\" && ls >/dev/null", "sh", path)
+                check(ProcessBuilder(shell).start().waitFor() == 0)
+                if (arguments.isNotEmpty()) {
+                    val proot = ProcessBuilder(listOf(arguments[0], "-r", "/", "-w", temporary.path, "-b", "/sdcard") + shell)
+                    proot.environment()["PROOT_LOADER"] = arguments[1]
+                    proot.environment()["PROOT_TMP_DIR"] = temporary.path
+                    check(proot.start().waitFor() == 0)
+                }
+                println("ANDROID_SHARED_DIRECTORY_PASSED")
+            }
             val registered = JSONObject(filesystem.execute(JSONObject().put("operation", "mountTerminalDirectory")
                 .put("path", resource).put("mountPoint", mount).toString()))
             check(registered.getBoolean("ok")) { registered.toString() }
@@ -120,6 +144,24 @@ object DocumentBridgeSmoke {
                 val text = process.inputStream.bufferedReader().readText()
                 check(process.waitFor() == 0 && text.contains("ANDROID_PROOT_DOCUMENT_PASSED")) { text }
                 print(text)
+                val peer = "/mnt/operit/${UUID.randomUUID().toString().replace("-", "")}"
+                val remote = SmokeDocuments(temporary, peer)
+                val id = remote.create(peer, remote.rootId(peer), "远程.txt", false)
+                remote.items.getValue(id).file.writeText("peer-data")
+                remote.writable = false
+                DocumentTerminalBridge(AndroidDocumentFileSystem(remote)::terminalOperation, peer).use { bridge ->
+                    val reader = ProcessBuilder(arguments[0], "--operit-document-fs=${bridge.endpoint}", "-r", "/", "-w", peer,
+                        "--kill-on-exit", "/system/bin/sh", "-c",
+                        "[ \"\u0024PWD\" = '$peer' ] && ls . && cat ./远程.txt && ! touch ./blocked")
+                        .redirectErrorStream(true).apply {
+                            environment()["PROOT_LOADER"] = arguments[1]
+                            environment()["PROOT_TMP_DIR"] = temporary.path
+                        }.start()
+                    val result = reader.inputStream.bufferedReader().readText()
+                    check(reader.waitFor() == 0 && result.contains("远程.txt") && result.contains("peer-data")) { result }
+                    check(call(bridge.endpoint, 1, mount).status != 0)
+                }
+                println("ANDROID_PROOT_PEER_MOUNT_PASSED")
             }
             check(call(endpoint, 1, mount).status == 0)
             check(call(endpoint, 4, "$mount/项目 with spaces").status == 0)

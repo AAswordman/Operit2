@@ -11,6 +11,25 @@ use std::sync::Arc;
 #[path = "AndroidJniTaskScheduler.rs"]
 mod task_scheduler;
 
+/// Reads a directory or file from the exact capability held by the terminal session.
+#[no_mangle]
+pub extern "system" fn Java_app_operit_PeerDocuments_fetch(
+    mut env: JNIEnv, _class: JClass, root: JString, path: JString, list: jni::sys::jboolean,
+) -> jni::sys::jbyteArray {
+    use operit_host_android_native::TerminalDirectory::{directory, fileOperation};
+    let result = (|| -> Result<_, Box<dyn std::error::Error>> {
+        let mount = directory(&String::from(env.get_string(&root)?))?;
+        let path = String::from(env.get_string(&path)?);
+        let bytes = if list != 0 { serde_json::to_vec(&fileOperation(mount.list(&path))?)? }
+            else { fileOperation(mount.read(&path))? };
+        Ok(env.byte_array_from_slice(&bytes)?.into_raw())
+    })();
+    result.unwrap_or_else(|error| {
+        let _ = env.throw_new("java/io/IOException", error.to_string());
+        std::ptr::null_mut()
+    })
+}
+
 /// Enters the mounted guest and replaces the bootstrap with an app-owned shell.
 #[no_mangle]
 pub unsafe extern "system" fn Java_app_operit_AndroidChrootProcess_enter(

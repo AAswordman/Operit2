@@ -17,6 +17,7 @@ struct ProfileState {
     settings: Option<TerminalProfileSettings>,
     hosts: BTreeMap<TerminalProfile, Arc<dyn TerminalHost>>,
     sessions: BTreeMap<String, Arc<dyn TerminalHost>>,
+    mounts: BTreeMap<String, TerminalDirectoryMount>,
     names: BTreeMap<String, (String, String)>,
 }
 
@@ -202,6 +203,15 @@ impl ProfileTerminalHost {
         Ok(())
     }
 
+    /// Releases native mounts after unlocking the registry, including driver teardown.
+    fn forget(mut state: std::sync::MutexGuard<'_, ProfileState>, id: &str) {
+        state.sessions.remove(id);
+        state.names.remove(id);
+        let mount = state.mounts.remove(id);
+        drop(state);
+        drop(mount);
+    }
+
     /// Looks up a retained owner and reports unknown session IDs explicitly.
     fn session(&self, id: &str) -> HostResult<Arc<dyn TerminalHost>> {
         self.state()?
@@ -237,16 +247,24 @@ impl ProfileTerminalHost {
 impl TerminalHost for ProfileTerminalHost {
     /// Resolves the immutable launch profile and remembers the actual process owner.
     fn openTerminalSession(&self, request: &TerminalSessionRequest) -> HostResult<TerminalSessionInfo> {
-        let _lifecycle = self.lifecycle()?;
         let profile = self.profile(&request.terminal, &request.terminalType)?;
         let host = self.host(&profile)?;
         let prefix = format!("profile_{}:", profile.id);
         let mut selected = request.clone();
-        selected.terminal = profile.terminal;
         selected.sessionName = format!("{prefix}{}", request.sessionName);
+        let mount = selected.remoteDirectory.take()
+            .map(|directory| host.mountRemoteDirectory(&profile.terminal, directory)).transpose()?;
+        if let Some(mount) = &mount { selected.workingDir = Some(mount.path.clone()); }
+        let _lifecycle = self.lifecycle()?;
+        if profile != self.profile(&request.terminal, &request.terminalType)? {
+            return Err(HostError::new("Terminal profile changed; select it again"));
+        }
+        selected.terminal = profile.terminal;
         let mut result = host.openTerminalSession(&selected)?;
-        self.remember(&result.sessionId, host)?;
-        self.state()?.names.insert(result.sessionId.clone(), (request.sessionName.clone(), prefix));
+        let mut state = self.state()?;
+        state.sessions.insert(result.sessionId.clone(), host);
+        if let Some(mount) = mount { state.mounts.insert(result.sessionId.clone(), mount); }
+        state.names.insert(result.sessionId.clone(), (request.sessionName.clone(), prefix));
         result.sessionName = request.sessionName.clone();
         Ok(result)
     }
@@ -471,6 +489,14 @@ impl TerminalHost for ProfileTerminalHost {
     fn mountWorkingDirectory(&self, vfsPath: &str, path: &str) -> HostResult<String> {
         self.base.mountWorkingDirectory(vfsPath, path)
     }
+    /// Resolves folders in the configured session's namespace.
+    fn resolveWorkspaceDirectory(
+        &self, terminal: &str, kind: &str, directory: &str, primary: bool,
+        resolve: &dyn Fn(&str) -> HostResult<String>,
+    ) -> HostResult<String> {
+        let profile = self.profile(terminal, kind)?;
+        self.host(&profile)?.resolveWorkspaceDirectory(&profile.terminal, kind, directory, primary, resolve)
+    }
     /// Dispatches the directory through the same immutable profile used to launch the PTY.
     fn resolveWorkingDirectory(
         &self,
@@ -565,8 +591,7 @@ impl TerminalHost for ProfileTerminalHost {
             return Ok(());
         };
         host.closePtySession(id)?;
-        state.sessions.remove(id);
-        state.names.remove(id);
+        Self::forget(state, id);
         Ok(())
     }
     /// Serializes host snapshots with release so stale lists cannot restore closed routing.
@@ -692,8 +717,7 @@ impl TerminalHost for ProfileTerminalHost {
             .get(id)
             .ok_or_else(|| HostError::new(format!("Terminal session is not registered: {id}")))?;
         let result = host.closeSession(id)?;
-        state.sessions.remove(id);
-        state.names.remove(id);
+        Self::forget(state, id);
         Ok(result)
     }
     /// Preserves the original host's atomic idle-session ownership check.
@@ -708,8 +732,7 @@ impl TerminalHost for ProfileTerminalHost {
             .get(id)
             .ok_or_else(|| HostError::new(format!("Terminal session is not registered: {id}")))?;
         let result = host.closeSessionIfIdle(id, &actual)?;
-        state.sessions.remove(id);
-        state.names.remove(id);
+        Self::forget(state, id);
         Ok(result)
     }
     /// Reads screen state from the original environment after profile changes.

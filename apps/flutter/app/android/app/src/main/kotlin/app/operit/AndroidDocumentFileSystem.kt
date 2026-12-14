@@ -1,6 +1,9 @@
 package app.operit
 
 import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.os.storage.StorageManager
 import android.util.Base64
 import android.os.ParcelFileDescriptor
 import android.system.ErrnoException
@@ -26,6 +29,7 @@ class AndroidDocumentFileSystem(
     private val fileOpener: ((File?, String?, String?) -> Unit)? = null,
     private val terminalDirectoryOpener: ((String) -> Unit)? = null,
     private val terminalPeerUid: ((String) -> Int)? = null,
+    private val storageManager: StorageManager? = null,
 ) : AutoCloseable {
     constructor(context: Context) : this(
         ContentResolverDocumentTreeAccess(context), AndroidFileOpener(context)::share, AndroidFileOpener(context)::open,
@@ -34,10 +38,12 @@ class AndroidDocumentFileSystem(
             require(packageName == "com.termux") { "Unsupported external terminal owner" }
             context.packageManager.getApplicationInfo(packageName, 0).uid
         },
+        context.getSystemService(StorageManager::class.java),
     )
     private val prefix = "operit-resource:"
     private class Missing(message: String) : FileNotFoundException(message)
     private var terminalBridge = lazy { DocumentTerminalBridge(::terminalOperation) }
+    private val peers = java.util.concurrent.ConcurrentHashMap<String, DocumentTerminalBridge>()
 
     private companion object {
         // Document providers may auto-rename when two callers create the same name.
@@ -52,7 +58,7 @@ class AndroidDocumentFileSystem(
     }
 
     /** Dispatches terminal metadata and mutations through the same grant-scoped nodes as file tools. */
-    private fun terminalOperation(opcode: Int, flags: Int, path: String, target: String): DocumentTerminalBridge.Reply {
+    internal fun terminalOperation(opcode: Int, flags: Int, path: String, target: String): DocumentTerminalBridge.Reply {
         val source = node(path)
         val output = ByteArrayOutputStream()
         val data = DataOutputStream(output)
@@ -113,6 +119,8 @@ class AndroidDocumentFileSystem(
 
     /** Releases the bridge listener together with the owning runtime. */
     override fun close() {
+        peers.values.forEach { it.close() }
+        peers.clear()
         if (terminalBridge.isInitialized()) terminalBridge.value.close()
         terminalBridge = lazy { DocumentTerminalBridge(::terminalOperation) }
     }
@@ -127,6 +135,17 @@ class AndroidDocumentFileSystem(
                 JSONObject.NULL
             }
             "terminalBridge" -> terminalBridge.value.configuration()
+            "mountPeer" -> {
+                require(Build.VERSION.SDK_INT >= 26) { "Remote terminal mounts require Android 8 or newer" }
+                val root = request.getString("path")
+                val storage = checkNotNull(storageManager)
+                peers[root] = DocumentTerminalBridge({ opcode, flags, path, target ->
+                    // Share a listing only within one syscall, including all its child stat calls.
+                    AndroidDocumentFileSystem(PeerDocuments(storage)).terminalOperation(opcode, flags, path, target)
+                }, root)
+                JSONObject.NULL
+            }
+            "unmountPeer" -> { peers.remove(request.getString("path"))?.close(); JSONObject.NULL }
             "authorizeTerminalPeer" -> {
                 val owner = terminalPeerUid ?: throw UnsupportedOperationException("External terminal owner lookup is unavailable")
                 terminalBridge.value.authorizePeer(owner(request.getString("package")))
@@ -136,6 +155,7 @@ class AndroidDocumentFileSystem(
                 require(node(request.getString("path")).stat().getBoolean("isDirectory")) { "Terminal mount must be a directory" }
                 terminalBridge.value.mount(request.getString("path"), request.getString("mountPoint"))
             }
+            "resolveTerminalDirectory" -> terminalSharedDirectory(node(request.getString("path")))
             "listFiles" -> JSONArray(node(request.getString("path")).children().map { it.entry() })
             "readFileBytes", "readFileWithLimit" -> {
                 val maximum = request.optLong("maxBytes", -1)
@@ -238,6 +258,32 @@ class AndroidDocumentFileSystem(
         JSONObject().put("ok", false).put("error", "${error.javaClass.simpleName}: $message").toString()
     }
 
+    /** Resolves only the system external-storage provider's volume-relative document IDs. */
+    private fun terminalSharedDirectory(source: Node): String {
+        val tree = requireNotNull(source.tree)
+        val uri = Uri.parse(tree)
+        require(uri.scheme == "content" && uri.authority == "com.android.externalstorage.documents") {
+            "Document provider has no shared-storage path"
+        }
+        val document = documents.describe(tree, source.documentId())
+        require(document.directory) { "Terminal target must be a directory" }
+        val parts = document.id.split(':', limit = 2)
+        require(parts.size == 2) { "Invalid storage document ID" }
+        val (volume, relative) = parts
+        val root = when {
+            volume == "primary" -> File("/sdcard")
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> requireNotNull(
+                storageManager?.storageVolumes?.singleOrNull { it.uuid.equals(volume, ignoreCase = true) }?.directory
+            ) { "Shared storage volume is unavailable" }
+            else -> throw UnsupportedOperationException("Secondary storage requires Android 11")
+        }
+        val directory = relativeParts(relative).fold(root) { parent, name -> File(parent, name) }
+        require(directory.isDirectory && directory.canRead() && directory.canExecute()) {
+            "Shared directory is not directly accessible"
+        }
+        return directory.path
+    }
+
     private fun relativeParts(path: String): List<String> {
         require(!path.startsWith('/') && !path.contains('\\') && !path.contains('\u0000')) { "Invalid relative resource path" }
         if (path.isEmpty()) return emptyList()
@@ -265,7 +311,7 @@ class AndroidDocumentFileSystem(
 
     private inner class Node(val tree: String?, val relative: String, val file: File?, val knownId: String? = null) {
         /** Opens an actual provider descriptor; no file data passes through a staging directory. */
-        fun terminalOpen(flags: Int): ParcelFileDescriptor = synchronized(documentCreationLock) {
+        fun terminalOpen(flags: Int): ParcelFileDescriptor = synchronized(if (flags and TERMINAL_CREATE != 0) documentCreationLock else this) {
             require(file == null) { "Terminal document bridge requires a resource" }
             val exists = existence().getBoolean("exists")
             if (exists && flags and (TERMINAL_CREATE or TERMINAL_EXCLUSIVE) == (TERMINAL_CREATE or TERMINAL_EXCLUSIVE))

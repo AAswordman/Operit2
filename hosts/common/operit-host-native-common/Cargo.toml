@@ -21,7 +21,7 @@ storage = ["dep:operit-host-native-storage"]
 terminal = ["dep:operit-host-native-terminal"]
 tcp = ["dep:async-trait", "dep:tokio", "dep:operit-host-native-ice"]
 serial = ["dep:async-trait", "dep:tokio", "dep:serial2", "dep:libc", "dep:windows-sys"]
-gateway-client = ["daemon", "dep:async-trait", "dep:tokio", "dep:serde", "dep:serde_json", "dep:operit-link", "dep:operit-util", "dep:futures-util", "dep:sha2", "dep:uuid", "dep:windows-sys", "dep:libc"]
+gateway-client = ["daemon", "dep:async-trait", "dep:tokio", "dep:serde", "dep:serde_json", "dep:operit-link", "dep:operit-util", "dep:futures-util", "dep:sha2", "dep:windows-sys", "dep:libc"]
 
 [dependencies]
 fs2 = { version = "0.4", optional = true }
@@ -31,7 +31,6 @@ flate2 = { version = "1", optional = true }
 tar = { version = "0.4", optional = true }
 zip = { version = "2", default-features = false, features = ["deflate"], optional = true }
 bytes = "1"
-uuid = { version = "1", features = ["v4"], optional = true }
 futures-util = { version = "0.3", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
@@ -48,6 +47,7 @@ serial2 = { version = "0.2.37", features = ["unix"], optional = true }
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", optional = true }
 [target.'cfg(not(any(target_os = "espidf", target_arch = "wasm32")))'.dependencies]
+uuid = { version = "1", features = ["v4"] }
 operit-host-native-scheduler = { path = "../operit-host-native-scheduler", default-features = false }
 operit-host-native-ice = { path = "../operit-host-native-ice", optional = true }
 async-trait = { version = "0.1", optional = true }

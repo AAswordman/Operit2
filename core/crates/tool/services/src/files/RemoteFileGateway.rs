@@ -13,6 +13,8 @@ use operit_plugin_sdk::javascript::{
     JsToolCallResult, JsToolCallResultData,
 };
 use serde_json::Value;
+use operit_host_api::{FileEntry, HostError, HostOperationFuture, TerminalDirectory};
+use operit_vfs::VfsPath;
 
 use crate::ConversationMarkupManager::ToolResult;
 use crate::ToolExecutionManager::AITool;
@@ -63,6 +65,71 @@ impl RemoteFileGateway for ToolRuntimeFileGateway {
 #[allow(non_snake_case)]
 pub fn toolRuntimeFileGateway(support: Arc<dyn ToolRuntimeSupport>) -> Arc<dyn RemoteFileGateway> {
     Arc::new(ToolRuntimeFileGateway(support))
+}
+
+/// Pins the node ID and root at launch, independent of later chat or alias changes.
+pub(crate) struct PeerDirectory {
+    pub gateway: Arc<dyn RemoteFileGateway>,
+    pub node: String,
+    pub root: String,
+}
+
+impl PeerDirectory {
+    /// Dispatches only the file operation selected by the host adapter.
+    fn call(&self, name: &str, relative: &str) -> HostOperationFuture<'static, ToolResultData> {
+        let path = VfsPath::normalizeRelativePath(relative).and_then(|path| {
+            if path != relative || path.contains('\0') { return Err("Invalid mounted path".into()); }
+            VfsPath::joinVfsPath(&self.root, &path)
+        });
+        let gateway = self.gateway.clone();
+        let node = self.node.clone();
+        let name = name.to_owned();
+        Box::pin(async move {
+            let path = path.map_err(HostError::new)?;
+            let state = gateway.routeState().map_err(HostError::new)?;
+            if node == state.currentNodeId || !state.nodes.iter().any(|peer| peer.nodeId == node && peer.reachable && peer.canExecute) {
+                return Err(HostError::new(format!("Remote directory is no longer available on {node}")));
+            }
+            let call = AITool { name, parameters: vec![crate::ToolExecutionManager::ToolParameter {
+                name: "path".into(), value: path.clone(),
+            }] };
+            let request = buildRemoteFileToolRequest(&call, &node).map_err(HostError::new)?;
+            let reply = gateway.dispatchRemoteTool(request).await;
+            let result = remoteReplyToToolResult(&call, reply, &path, &node);
+            match result.error { Some(error) => Err(HostError::new(error)), None => Ok(result.result) }
+        })
+    }
+}
+
+impl TerminalDirectory for PeerDirectory {
+    /// Uses peer metadata without dereferencing paths supplied by the peer.
+    fn list(&self, path: &str) -> HostOperationFuture<'static, Vec<FileEntry>> {
+        let request = self.call("list_files", path);
+        Box::pin(async move {
+            let ToolResultData::DirectoryListingData(list) = request.await? else {
+                return Err(HostError::new("Invalid remote directory listing"));
+            };
+            list.entries.into_iter().map(|entry| {
+                if entry.name.is_empty() || entry.name.contains(['/', '\\', '\0']) || matches!(entry.name.as_str(), "." | "..") {
+                    return Err(HostError::new("Invalid remote file name"));
+                }
+                Ok(FileEntry { name: entry.name, isDirectory: entry.isDirectory, size: entry.size,
+                    permissions: entry.permissions, lastModified: entry.lastModified })
+            }).collect()
+        })
+    }
+
+    /// Preserves arbitrary binary content across device-tool transport.
+    fn read(&self, path: &str) -> HostOperationFuture<'static, Vec<u8>> {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let request = self.call("read_file_binary", path);
+        Box::pin(async move {
+            let ToolResultData::BinaryFileContentData(file) = request.await? else {
+                return Err(HostError::new("Invalid remote file response"));
+            };
+            STANDARD.decode(file.contentBase64).map_err(|error| HostError::new(error.to_string()))
+        })
+    }
 }
 
 /// Builds a device-tool request that runs the same tool on the target node.
@@ -186,6 +253,53 @@ mod tests {
                 serde_json::from_str(&data.toJson()).expect("reply serialization failed"),
             ),
             error: None,
+        }
+    }
+
+    /// Exercises the real device-tool request and response formats at the mounted directory boundary.
+    #[tokio::test]
+    async fn mounted_files_use_the_pinned_node_and_relative_names() {
+        use crate::tools::ToolResultDataClasses::{DirectoryListingData, FileEntry as Entry};
+        struct Gateway;
+        impl RemoteFileGateway for Gateway {
+            /// Supplies the peer identity used by both operations.
+            fn routeState(&self) -> Result<RuntimeCoreNodeRouteState, String> {
+                Ok(RuntimeCoreNodeRouteState {
+                    currentNodeId: "local".into(),
+                    nodes: vec![crate::runtime_support::RuntimeCoreNodeStatus {
+                        nodeId: "peer".into(), displayName: "phone".into(), userName: String::new(),
+                        platform: "android".into(), model: String::new(), reachable: true, canExecute: true,
+                        relayHops: None, relayPath: None,
+                    }],
+                })
+            }
+            /// Requires an unqualified path on the selected peer and returns typed file results.
+            fn dispatchRemoteTool(&self, request: JsToolCallRequest) -> JsExecutionCompletion<JsToolCallResult> {
+                assert_eq!(request.device.unwrap().node_id, "peer");
+                let path = request.parameters["path"].as_str().unwrap().to_owned();
+                Box::pin(async move {
+                    replyValue(match request.tool_name.as_str() {
+                        "list_files" => {
+                            assert_eq!(path, "/virtual/linux/demo");
+                            ToolResultData::DirectoryListingData(DirectoryListingData { path, entries: vec![Entry {
+                                name: "文件.bin".into(), isDirectory: false, size: 2,
+                                permissions: "r-".into(), lastModified: String::new(),
+                            }] })
+                        }
+                        "read_file_binary" => {
+                            assert_eq!(path, "/virtual/linux/demo/文件.bin");
+                            ToolResultData::BinaryFileContentData(BinaryFileContentData { path, size: 2, contentBase64: "AP8=".into() })
+                        }
+                        name => panic!("unexpected tool {name}"),
+                    })
+                })
+            }
+        }
+        let mount = PeerDirectory { gateway: Arc::new(Gateway), node: "peer".into(), root: "/virtual/linux/demo".into() };
+        let files = mount.list("").await.unwrap();
+        assert_eq!(mount.read(&files[0].name).await.unwrap(), [0, 255]);
+        for path in ["../file", "/file", "a\\file", "a//file"] {
+            assert!(mount.read(path).await.is_err());
         }
     }
 

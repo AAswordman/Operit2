@@ -1847,13 +1847,29 @@ pub struct TerminalSessionInfo {
     pub isNewSession: bool,
 }
 
+/// File operations scoped to one selected peer directory. Only relative names cross the host boundary.
+pub trait TerminalDirectory: Send + Sync {
+    /// Lists live children on the owning node.
+    fn list(&self, path: &str) -> HostOperationFuture<'static, Vec<FileEntry>>;
+    /// Reads one file from the owning node.
+    fn read(&self, path: &str) -> HostOperationFuture<'static, Vec<u8>>;
+}
+
+/// Keeps a guest mount alive until its owning session closes.
+pub struct TerminalDirectoryMount {
+    pub path: String,
+    pub lease: Box<dyn Send + Sync>,
+}
+
 /// Opens either an interactive shell or one command process, with its directory set before execution.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct TerminalSessionRequest {
     pub sessionName: String,
     pub terminal: String,
     pub terminalType: String,
     pub workingDir: Option<String>,
+    pub workspaceDirectories: Vec<String>,
+    pub remoteDirectory: Option<Arc<dyn TerminalDirectory>>,
     /// None opens an interactive shell; Some starts a fresh command whose process exit is final.
     pub command: Option<String>,
 }
@@ -1962,6 +1978,10 @@ pub trait TerminalHost: Send + Sync {
     fn openTerminalSession(&self, _request: &TerminalSessionRequest) -> HostResult<TerminalSessionInfo> {
         Err(HostError::new("This terminal host does not implement process-owned sessions"))
     }
+    /// Attaches a peer directory in the selected interpreter's namespace before launch.
+    fn mountRemoteDirectory(&self, terminal: &str, _directory: Arc<dyn TerminalDirectory>) -> HostResult<TerminalDirectoryMount> {
+        Err(HostError::new(format!("Terminal {terminal} does not support remote workspace mounts")))
+    }
     /// Lists archives executable by this host; an empty catalog means installation is unsupported.
     fn terminalDistributions(&self) -> HostResult<Vec<TerminalDistribution>> {
         Ok(Vec::new())
@@ -2029,6 +2049,15 @@ pub trait TerminalHost: Send + Sync {
             ));
         }
         Ok(path.to_string())
+    }
+    /// Maps a workspace for a new process without changing other sessions' bindings.
+    fn resolveWorkspaceDirectory(
+        &self, terminal: &str, terminalType: &str, directory: &str, _primary: bool,
+        resolveLocator: &dyn Fn(&str) -> HostResult<String>,
+    ) -> HostResult<String> {
+        self.resolveWorkingDirectory(terminal, terminalType, directory, &|path| {
+            self.mountWorkingDirectory(path, &resolveLocator(path)?)
+        })
     }
     /// Resolves a working directory in the exact selected terminal filesystem.
     fn resolveWorkingDirectory(

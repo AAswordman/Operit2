@@ -2634,6 +2634,7 @@ dependencies = [
  "operit-host-native-scheduler",
  "operit-host-native-storage",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

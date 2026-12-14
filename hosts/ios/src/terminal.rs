@@ -270,6 +270,15 @@ impl IosTerminalHost {
 }
 
 impl TerminalHost for IosTerminalHost {
+    /// Registers a VM-local filesystem without creating directories in the app sandbox.
+    fn mountRemoteDirectory(&self, terminal: &str, directory: Arc<dyn operit_host_api::TerminalDirectory>) -> HostResult<operit_host_api::TerminalDirectoryMount> {
+        if terminal != ARM64_TERMINAL { return Err(HostError::new("Remote mounts require the ARM64 terminal")); }
+        use operit_host_native_common::TerminalDirectory::{operit_terminal_peer_read, PeerReader};
+        unsafe extern "C" { fn operit_apple_terminal_peer_reader(reader: PeerReader); }
+        unsafe { operit_apple_terminal_peer_reader(operit_terminal_peer_read); }
+        operit_host_native_common::TerminalDirectory::mount(directory)
+    }
+
     /// Launches a fresh guest or system shell whose process owns its exit status.
     fn openTerminalSession(&self, request: &operit_host_api::TerminalSessionRequest) -> HostResult<TerminalSessionInfo> {
         let backend = self.requestedBackend(&request.terminal, &request.terminalType)?;
@@ -281,6 +290,7 @@ impl TerminalHost for IosTerminalHost {
             },
             IosTerminalBackend::Arm64 => {
                 let response = callArm64Terminal("terminalStart", json!({ "sessionName": request.sessionName,
+                    "workspaceDirectories": request.workspaceDirectories,
                     "terminalType": SHELL_TERMINAL_TYPE, "workingDir": request.workingDir.as_deref().unwrap_or("/root"),
                     "rows": 24, "cols": 80, "processOwned": true, "shellCommand": request.command }))?;
                 self.requireArm64Configuration(&response)?;
@@ -290,6 +300,18 @@ impl TerminalHost for IosTerminalHost {
         };
         self.recordSession(&session.sessionId, backend)?;
         Ok(session)
+    }
+
+    /// Resolves process-owned directories without modifying the manual terminal configuration.
+    fn resolveWorkspaceDirectory(
+        &self, terminal: &str, kind: &str, directory: &str, _primary: bool,
+        resolve: &dyn Fn(&str) -> HostResult<String>,
+    ) -> HostResult<String> {
+        let native = |path: &str| self.mountWorkingDirectory(path, &resolve(path)?);
+        match self.requestedBackend(terminal, kind)? {
+            IosTerminalBackend::Arm64 => operit_host_api::TerminalWorkingDirectory::resolveLinuxGuestDirectory(directory, &native),
+            IosTerminalBackend::SystemShell => native(directory),
+        }
     }
 
     /// Resolves ARM64 guest paths without requiring a Linux mount on the iOS host.

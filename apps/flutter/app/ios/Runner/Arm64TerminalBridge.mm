@@ -4,6 +4,12 @@
 #import "OperitFlutterBridge.h"
 
 #include <operit/arm64_runtime.h>
+#include <atomic>
+static std::atomic<ort_peer_reader> ORTPeerReader{nullptr};
+/// Registers the Rust reader before any guest attempts to use a peer directory.
+extern "C" void operit_apple_terminal_peer_reader(ort_peer_reader reader) {
+  ORTPeerReader.store(reader);
+}
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -960,70 +966,40 @@ static BOOL ORTPrepareRoot(NSString **error) {
   ORTArm64RootConfiguration *configuration = ORTBuildConfiguration(defaults, error);
   return configuration && ORTInstallConfiguration(configuration, NO, error);
 }
-static BOOL ORTMount(NSDictionary *request, NSString **error) {
-  BOOL closeExisting = ORTBoolean(request, @"closeExistingSessions", NO, error);
-  if (*error) return NO;
-  ORTArm64Binding *binding = ORTBinding(request, error);
-  if (!binding || !ORTPrepareRoot(error)) return NO;
-  NSString *relative = nil;
-  BOOL readOnly = NO;
-  ORTArm64DirectoryAccess *backing = ORTBackingDirectory(ORTConfiguration, ORTConfiguration.mounts,
-                                                        binding.mountPoint, &relative, &readOnly);
-  NSString *existingPath = relative.length ? [backing.path stringByAppendingPathComponent:relative] : backing.path;
-  if (readOnly == binding.readOnly && [existingPath isEqualToString:binding.directory.path]) {
-    if (!ORTCheckDirectories(ORTConfiguration, error)) return NO;
-    // An identical effective binding is already visible to all existing VMs.
-    return YES;
-  }
-  for (ORTArm64Binding *existing in ORTConfiguration.mounts)
-    if ([existing.mountPoint isEqualToString:binding.mountPoint]) {
-      *error = @"ARM64 mount point already has a different binding; replace it with arm64RuntimeConfigure";
-      return NO;
-    }
-  if (ORTConfiguration.mounts.count >= 130) { *error = @"ARM64 directory binding limit exceeded"; return NO; }
-  ORTArm64RootConfiguration *configuration = [ORTArm64RootConfiguration new];
-  configuration.root = ORTConfiguration.root;
-  configuration.source = ORTConfiguration.source;
-  configuration.bindAppSandbox = ORTConfiguration.bindAppSandbox;
-  configuration.identifier = NSUUID.UUID.UUIDString;
-  configuration.mounts = ORTSortedBindings([ORTConfiguration.mounts arrayByAddingObject:binding]);
-  return ORTInstallConfiguration(configuration, closeExisting, error);
-}
-// Workspace mounts belong to future sessions. Existing VMs retain their own
-// immutable configuration and sandbox grants until they close.
-static BOOL ORTPrepareWorkspaceMount(NSDictionary *request, NSString **error) {
-  ORTArm64Binding *binding = ORTBinding(request, error);
-  if (!binding || !ORTPrepareRoot(error)) return NO;
-  binding.workspace = YES;
-  binding.automatic = YES;
+/// Builds an immutable set of bindings without changing the configuration of running VMs.
+static ORTArm64RootConfiguration *ORTWithBindings(NSArray<NSDictionary *> *requests, BOOL workspace, NSString **error) {
+  if (!ORTPrepareRoot(error)) return nil;
   NSMutableArray<ORTArm64Binding *> *mounts = [NSMutableArray array];
   for (ORTArm64Binding *existing in ORTConfiguration.mounts)
-    if (!existing.workspace) [mounts addObject:existing];
-  NSString *relative = nil;
-  BOOL readOnly = NO;
-  ORTArm64DirectoryAccess *backing = ORTBackingDirectory(ORTConfiguration, mounts,
-                                                        binding.mountPoint, &relative, &readOnly);
-  NSString *effective = relative.length ? [backing.path stringByAppendingPathComponent:relative] : backing.path;
-  if (readOnly || ![effective isEqualToString:binding.directory.path]) {
+    if (!workspace || !existing.workspace) [mounts addObject:existing];
+  for (NSDictionary *request in requests) {
+    ORTArm64Binding *binding = ORTBinding(request, error);
+    if (!binding) return nil;
+    binding.workspace = binding.automatic = workspace;
+    NSString *relative = nil;
+    BOOL readOnly = NO;
+    ORTArm64DirectoryAccess *backing = ORTBackingDirectory(ORTConfiguration, mounts, binding.mountPoint, &relative, &readOnly);
+    NSString *effective = relative.length ? [backing.path stringByAppendingPathComponent:relative] : backing.path;
+    if (readOnly == binding.readOnly && [effective isEqualToString:binding.directory.path]) continue;
     for (ORTArm64Binding *existing in mounts)
       if ([existing.mountPoint isEqualToString:binding.mountPoint]) {
-        *error = @"ARM64 workspace conflicts with an existing directory binding";
-        return NO;
+        *error = @"ARM64 mount point already has a different binding";
+        return nil;
       }
+    if (mounts.count >= 130) { *error = @"ARM64 directory binding limit exceeded"; return nil; }
     [mounts addObject:binding];
   }
   ORTArm64RootConfiguration *configuration = [ORTArm64RootConfiguration new];
   configuration.root = ORTConfiguration.root;
   configuration.source = ORTConfiguration.source;
   configuration.bindAppSandbox = ORTConfiguration.bindAppSandbox;
-  configuration.identifier = ORTConfiguration.identifier;
+  configuration.identifier = workspace ? ORTConfiguration.identifier : NSUUID.UUID.UUIDString;
   configuration.mounts = ORTSortedBindings(mounts);
-  if (ORTSameConfiguration(configuration, ORTConfiguration)) return ORTCheckDirectories(configuration, error);
-  if (!ORTValidateConfiguration(configuration, error)) return NO;
-  ORTConfiguration = configuration;
-  return YES;
+  if (ORTSameConfiguration(configuration, ORTConfiguration)) return ORTCheckDirectories(configuration, error) ? ORTConfiguration : nil;
+  if (workspace && !ORTValidateConfiguration(configuration, error)) return nil;
+  return configuration;
 }
-static ORTArm64TerminalSession *ORTStart(NSString *name, NSString *cwd, uint32_t rows, uint32_t cols, BOOL processOwned, NSString *shellCommand, NSString **error) {
+static ORTArm64TerminalSession *ORTStart(NSString *name, NSString *cwd, uint32_t rows, uint32_t cols, BOOL processOwned, NSString *shellCommand, NSArray *directories, NSString **error) {
   if (![cwd hasPrefix:@"/"]) { *error = @"ARM64 working directory must be absolute"; return nil; }
   if (!ORTPrepareRoot(error)) return nil;
   ORTArm64TerminalSession *session = [ORTArm64TerminalSession new];
@@ -1032,13 +1008,20 @@ static ORTArm64TerminalSession *ORTStart(NSString *name, NSString *cwd, uint32_t
   session.workingDir = cwd;
   session.rows = rows;
   session.cols = cols;
-  session.configuration = ORTConfiguration;
-  session.configurationId = ORTConfiguration.identifier;
-  session.rootPath = ORTConfiguration.root.path;
+  NSMutableArray *bindings = [NSMutableArray array];
+  for (NSString *path in directories) [bindings addObject:@{ @"hostDirectory": path, @"mountPoint": path }];
+  session.configuration = directories ? ORTWithBindings(bindings, YES, error) : ORTConfiguration;
+  if (!session.configuration) return nil;
+  session.configurationId = session.configuration.identifier;
+  session.rootPath = session.configuration.root.path;
   dispatch_sync(session.queue, ^{
     NSString *failure = nil;
     session.vm = ORTCreateVM(session.configuration, &failure);
     if (!session.vm) { [session fail:failure]; return; }
+    if ([cwd hasPrefix:@"/mnt/operit/"] && ort_arm64_mount_peer(session.vm, cwd.UTF8String, ORTPeerReader.load())) {
+      [session fail:@"ARM64 remote workspace mount failed"];
+      return;
+    }
     NSString *directory = [@"OPERIT_WORKING_DIR=" stringByAppendingString:cwd];
     // The private record tracks cwd; the visible prompt expands it again after
     // each command so manual terminals show directory changes immediately.
@@ -1228,12 +1211,16 @@ static NSDictionary *ORTHandle(NSString *command, NSDictionary *request, void *c
     });
     return ORTResult(state);
   }
-  if ([command isEqualToString:@"terminalWorkspaceMount"]) {
-    dispatch_sync(ORTRegistryQueue, ^{ ORTPrepareWorkspaceMount(request, &error); });
-    return error ? ORTError(error) : ORTResult(@{});
-  }
-  if ([command isEqualToString:@"managedRuntimeMount"]) {
-    dispatch_sync(ORTRegistryQueue, ^{ ORTMount(request, &error); });
+  BOOL workspace = [command isEqualToString:@"terminalWorkspaceMount"];
+  if (workspace || [command isEqualToString:@"managedRuntimeMount"]) {
+    dispatch_sync(ORTRegistryQueue, ^{
+      BOOL close = !workspace && ORTBoolean(request, @"closeExistingSessions", NO, &error);
+      if (error) return;
+      ORTArm64RootConfiguration *next = ORTWithBindings(@[request], workspace, &error);
+      if (!next || next == ORTConfiguration) return;
+      if (workspace) ORTConfiguration = next;
+      else ORTInstallConfiguration(next, close, &error);
+    });
     return error ? ORTError(error) : ORTResult(@{});
   }
   if ([command isEqualToString:@"terminalStart"] || [command isEqualToString:@"terminalCreateOrGet"]) {
@@ -1264,7 +1251,7 @@ static NSDictionary *ORTHandle(NSString *command, NSDictionary *request, void *c
       id shellCommand = request[@"shellCommand"];
       if (shellCommand == NSNull.null) shellCommand = nil;
       if (shellCommand && ![shellCommand isKindOfClass:NSString.class]) { error = @"ARM64 command must be a string"; return; }
-      if (!session) session = ORTStart(name, cwd, rows, cols, processOwned, shellCommand, &error);
+      if (!session) session = ORTStart(name, cwd, rows, cols, processOwned, shellCommand, request[@"workspaceDirectories"], &error);
     });
     return session ? ORTResult(@{ @"sessionId": session.sessionId, @"sessionName": name,
                                  @"terminalType": @"shell", @"isNewSession": @(isNew),

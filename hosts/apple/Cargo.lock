@@ -1508,6 +1508,7 @@ dependencies = [
  "base64",
  "bytes",
  "chrono",
+ "futures-channel",
  "http",
  "http-body-util",
  "js-sys",
@@ -1529,6 +1530,7 @@ dependencies = [
  "operit-host-native-scheduler",
  "operit-host-native-storage",
  "operit-host-native-terminal",
+ "uuid",
 ]
 
 [[package]]

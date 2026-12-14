@@ -63,6 +63,10 @@ ort_arm64_vm *ort_arm64_create(const ort_arm64_config *config);
  * flags: ORT_ARM64_BIND_READ_ONLY or 0. Returns 0 or -1 with last_error. */
 #define ORT_ARM64_BIND_READ_ONLY 1u
 int ort_arm64_bind(ort_arm64_vm *vm, const char *host_directory, const char *guest_path, uint32_t flags);
+/* List emits names with sizes (-1 for directories). Read emits file bytes. */
+typedef void (*ort_peer_emit)(void *, const uint8_t *, size_t, int64_t);
+typedef int (*ort_peer_reader)(const char *, const char *, int, void *, ort_peer_emit);
+int ort_arm64_mount_peer(ort_arm64_vm *vm, const char *root, ort_peer_reader reader);
 /* Load once, from a guest absolute path inside root_directory. argv must have
  * argv[0]. Both vectors are NULL terminated. Returns 0, or -1 with last_error. */
 int ort_arm64_load(ort_arm64_vm *vm, const char *executable, const char *const *argv,

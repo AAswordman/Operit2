@@ -9,6 +9,9 @@ pub mod TerminalRootfs;
 pub mod DartPort;
 pub mod SharedBuffer;
 
+#[cfg(not(any(target_os = "espidf", target_arch = "wasm32")))]
+pub mod TerminalDirectory;
+
 #[cfg(feature = "daemon")]
 pub mod DaemonHost;
 #[cfg(feature = "gateway-client")]
