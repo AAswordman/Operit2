@@ -308,6 +308,10 @@ void main() {
         capabilities: capabilities,
         context: core.ModelContextSpec(maxContextTokens: 272_000),
         pricing: pricing,
+        inheritedPricing: null,
+        hasPricingOverride: false,
+        providerPriceRate: null,
+        providerBillingMode: null,
         thinking: core.ModelThinkingSpec(
           supported: false,
           toggle: false,

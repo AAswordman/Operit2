@@ -184,6 +184,9 @@ class _ClaudeSettingsBridge extends OperitRuntimeBridge {
     customHeaders: '{}',
     requestLimitPerMinute: 0,
     maxConcurrentRequests: 1,
+    billingMode: null,
+    priceRate: null,
+    rateWindows: const [],
     models: [model],
   );
 
@@ -202,6 +205,10 @@ class _ClaudeSettingsBridge extends OperitRuntimeBridge {
     customHeaders: '{}',
     requestLimitPerMinute: 0,
     maxConcurrentRequests: 1,
+    billingMode: null,
+    priceRate: null,
+    rateWindows: const [],
+    pricingFromOverride: false,
     pricing: null,
     context: contextSpec,
     capabilities: capabilities,
@@ -225,6 +232,13 @@ class _ClaudeSettingsBridge extends OperitRuntimeBridge {
     switch (request.methodName) {
       case 'getModelBindingForFunction':
         result = binding.toJson();
+      case 'getQuotaCenterState':
+        result = const core.ProviderQuotaCenterState(
+          snapshots: [],
+          budgets: [],
+          probeConfigs: [],
+          checkins: [],
+        ).toJson();
       case 'getProviderProfiles':
         result = [provider.toJson()];
       case 'getAllModelSummaries':
@@ -239,6 +253,10 @@ class _ClaudeSettingsBridge extends OperitRuntimeBridge {
             capabilities: capabilities,
             context: contextSpec,
             pricing: null,
+            inheritedPricing: null,
+            hasPricingOverride: false,
+            providerPriceRate: null,
+            providerBillingMode: null,
             thinking: const core.ModelThinkingSpec(
               supported: false,
               toggle: false,

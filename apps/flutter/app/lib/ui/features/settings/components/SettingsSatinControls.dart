@@ -1,7 +1,7 @@
 // ignore_for_file: file_names
 
 import 'dart:math' as math;
-import 'dart:ui' show lerpDouble;
+import 'dart:ui' show ImageFilter, lerpDouble;
 
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
@@ -1476,5 +1476,451 @@ class _SatinAiGlyphPainter extends CustomPainter {
     return oldDelegate.kind != kind ||
         oldDelegate.progress != progress ||
         oldDelegate.accent != accent;
+  }
+}
+
+/// Shows a bespoke Satin Glass modal dialog with frosted backdrop blur and
+/// silky levitation physics instead of native Material [AlertDialog] popups.
+Future<T?> showSatinModalDialog<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+  bool barrierDismissible = true,
+  bool useRootNavigator = true,
+}) {
+  final capturedThemes = InheritedTheme.capture(
+    from: context,
+    to: Navigator.of(context, rootNavigator: useRootNavigator).context,
+  );
+  final barrierLabel = MaterialLocalizations.of(
+    context,
+  ).modalBarrierDismissLabel;
+  return showGeneralDialog<T>(
+    context: context,
+    barrierDismissible: barrierDismissible,
+    barrierLabel: barrierLabel,
+    barrierColor: Colors.transparent,
+    useRootNavigator: useRootNavigator,
+    transitionDuration: const Duration(milliseconds: 260),
+    pageBuilder: (dialogContext, animation, secondaryAnimation) {
+      return capturedThemes.wrap(Builder(builder: builder));
+    },
+    transitionBuilder: (dialogContext, animation, secondaryAnimation, child) {
+      final isReversing = animation.status == AnimationStatus.reverse;
+      final curve = isReversing
+          ? const Cubic(0.4, 0.0, 1.0, 1.0)
+          : const Cubic(0.16, 1.0, 0.3, 1.0);
+      final t = curve.transform(animation.value).clamp(0.0, 1.0);
+      final opacity = isReversing
+          ? animation.value.clamp(0.0, 1.0)
+          : const Interval(0.0, 0.72, curve: Curves.easeOut).transform(
+              animation.value,
+            );
+      final isDark = Theme.of(dialogContext).brightness == Brightness.dark;
+      final blurSigma = (8.0 * t).clamp(0.0, 8.0);
+      final viewInsets = MediaQuery.viewInsetsOf(dialogContext);
+
+      return Stack(
+        fit: StackFit.expand,
+        children: <Widget>[
+          if (t > 0.01)
+            IgnorePointer(
+              child: BackdropFilter(
+                filter: ImageFilter.blur(
+                  sigmaX: blurSigma,
+                  sigmaY: blurSigma,
+                ),
+                child: ColoredBox(
+                  color: Colors.black.withValues(
+                    alpha: (isDark ? 0.56 : 0.32) * t,
+                  ),
+                ),
+              ),
+            ),
+          AnimatedPadding(
+            duration: const Duration(milliseconds: 160),
+            curve: Curves.easeOutCubic,
+            padding: EdgeInsets.only(bottom: viewInsets.bottom),
+            child: Center(
+              child: Transform.translate(
+                offset: Offset(0, 14 * (1.0 - t)),
+                child: Transform.scale(
+                  scale: 0.94 + 0.06 * t,
+                  alignment: Alignment.center,
+                  child: Opacity(opacity: opacity, child: child),
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    },
+  );
+}
+
+/// Custom Satin Glass modal surface supporting smooth dimension morphing,
+/// specular rim highlights, and unified header/body/footer rhythm.
+class SatinModalShell extends StatelessWidget {
+  const SatinModalShell({
+    super.key,
+    required this.width,
+    this.height,
+    this.maxHeight,
+    required this.child,
+    this.margin = const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
+    this.borderRadius = 20,
+    this.animateDimensions = true,
+  });
+
+  final double width;
+  final double? height;
+  final double? maxHeight;
+  final Widget child;
+  final EdgeInsetsGeometry margin;
+  final double borderRadius;
+  final bool animateDimensions;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final radius = BorderRadius.circular(borderRadius);
+    final surfaceBase = Color.alphaBlend(
+      scheme.primary.withValues(alpha: isDark ? 0.04 : 0.02),
+      isDark ? scheme.surfaceContainerLow : scheme.surface,
+    );
+    final borderColor = isDark
+        ? Colors.white.withValues(alpha: 0.11)
+        : scheme.outlineVariant.withValues(alpha: 0.50);
+
+    final Widget surfaceChild = OperitGlassSurface(
+      layer: OperitGlassSurfaceLayer.panel,
+      color: surfaceBase.withValues(alpha: isDark ? 0.92 : 0.96),
+      borderRadius: radius,
+      border: Border.all(color: borderColor, width: 1.0),
+      material: true,
+      child: Stack(
+        children: <Widget>[
+          Positioned(
+            left: -36,
+            top: -48,
+            width: 240,
+            height: 150,
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: RadialGradient(
+                    colors: <Color>[
+                      scheme.primary.withValues(alpha: isDark ? 0.11 : 0.07),
+                      scheme.primary.withValues(alpha: 0),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          child,
+        ],
+      ),
+    );
+
+    final boxConstraints = maxHeight != null
+        ? BoxConstraints(maxHeight: maxHeight!)
+        : null;
+    final boxDecoration = BoxDecoration(
+      borderRadius: radius,
+      boxShadow: <BoxShadow>[
+        BoxShadow(
+          color: Colors.black.withValues(alpha: isDark ? 0.50 : 0.16),
+          blurRadius: 36,
+          spreadRadius: -4,
+          offset: const Offset(0, 18),
+        ),
+        BoxShadow(
+          color: scheme.primary.withValues(alpha: isDark ? 0.08 : 0.05),
+          blurRadius: 20,
+          spreadRadius: -6,
+          offset: const Offset(0, 4),
+        ),
+      ],
+    );
+
+    return SafeArea(
+      minimum: margin is EdgeInsets ? margin as EdgeInsets : EdgeInsets.zero,
+      child: Padding(
+        padding: margin is EdgeInsets ? EdgeInsets.zero : margin,
+        child: Material(
+          type: MaterialType.transparency,
+          child: animateDimensions
+              ? AnimatedContainer(
+                  duration: const Duration(milliseconds: 300),
+                  curve: const Cubic(0.22, 1.0, 0.36, 1.0),
+                  width: width,
+                  height: height,
+                  constraints: boxConstraints,
+                  decoration: boxDecoration,
+                  child: surfaceChild,
+                )
+              : Container(
+                  width: width,
+                  height: height,
+                  constraints: boxConstraints,
+                  decoration: boxDecoration,
+                  child: surfaceChild,
+                ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Circular 30px interactive icon capsule used inside Satin modal headers.
+class SatinModalIconButton extends StatefulWidget {
+  const SatinModalIconButton({
+    super.key,
+    required this.icon,
+    required this.onPressed,
+    this.tooltip,
+    this.size = 30,
+    this.iconSize = 16,
+  });
+
+  final IconData icon;
+  final VoidCallback? onPressed;
+  final String? tooltip;
+  final double size;
+  final double iconSize;
+
+  @override
+  State<SatinModalIconButton> createState() => _SatinModalIconButtonState();
+}
+
+class _SatinModalIconButtonState extends State<SatinModalIconButton> {
+  bool _hovered = false;
+  bool _pressed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final enabled = widget.onPressed != null;
+
+    Widget button = MouseRegion(
+      cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+      onEnter: (_) {
+        if (!_hovered) setState(() => _hovered = true);
+      },
+      onExit: (_) {
+        if (_hovered || _pressed) {
+          setState(() {
+            _hovered = false;
+            _pressed = false;
+          });
+        }
+      },
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapDown: enabled ? (_) => setState(() => _pressed = true) : null,
+        onTapUp: enabled ? (_) => setState(() => _pressed = false) : null,
+        onTapCancel: () {
+          if (_pressed) setState(() => _pressed = false);
+        },
+        onTap: widget.onPressed,
+        child: AnimatedScale(
+          scale: _pressed ? 0.90 : (_hovered && enabled ? 1.04 : 1.0),
+          duration: Duration(milliseconds: _pressed ? 80 : 150),
+          curve: Curves.easeOutCubic,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            curve: Curves.easeOutCubic,
+            width: widget.size,
+            height: widget.size,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: _hovered && enabled
+                  ? scheme.onSurface.withValues(alpha: isDark ? 0.10 : 0.08)
+                  : scheme.onSurface.withValues(alpha: isDark ? 0.045 : 0.04),
+              border: Border.all(
+                color: _hovered && enabled
+                    ? scheme.outlineVariant.withValues(alpha: 0.45)
+                    : scheme.outlineVariant.withValues(alpha: 0.18),
+                width: 0.85,
+              ),
+            ),
+            alignment: Alignment.center,
+            child: Icon(
+              widget.icon,
+              size: widget.iconSize,
+              color: enabled
+                  ? (_hovered ? scheme.onSurface : scheme.onSurfaceVariant)
+                  : scheme.onSurface.withValues(alpha: 0.34),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    if (widget.tooltip != null) {
+      button = Tooltip(message: widget.tooltip!, child: button);
+    }
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      label: widget.tooltip,
+      child: button,
+    );
+  }
+}
+
+/// Tactile pill/rounded action button for Satin modal footers and toolbars.
+class SatinModalActionButton extends StatefulWidget {
+  const SatinModalActionButton({
+    super.key,
+    required this.label,
+    required this.onPressed,
+    this.icon,
+    this.primary = false,
+    this.tonal = false,
+    this.destructive = false,
+  });
+
+  final String label;
+  final VoidCallback? onPressed;
+  final IconData? icon;
+  final bool primary;
+  final bool tonal;
+  final bool destructive;
+
+  @override
+  State<SatinModalActionButton> createState() => _SatinModalActionButtonState();
+}
+
+class _SatinModalActionButtonState extends State<SatinModalActionButton> {
+  bool _hovered = false;
+  bool _pressed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final enabled = widget.onPressed != null;
+
+    final Color bg;
+    final Color fg;
+    final Color border;
+    if (!enabled) {
+      bg = scheme.onSurface.withValues(alpha: isDark ? 0.05 : 0.04);
+      fg = scheme.onSurface.withValues(alpha: 0.38);
+      border = scheme.outlineVariant.withValues(alpha: 0.16);
+    } else if (widget.primary) {
+      bg = _hovered
+          ? Color.alphaBlend(
+              Colors.white.withValues(alpha: isDark ? 0.10 : 0.08),
+              scheme.primary,
+            )
+          : scheme.primary;
+      fg = scheme.onPrimary;
+      border = scheme.primary.withValues(alpha: 0.85);
+    } else if (widget.tonal) {
+      bg = scheme.primary.withValues(
+        alpha: _hovered ? (isDark ? 0.24 : 0.16) : (isDark ? 0.16 : 0.11),
+      );
+      fg = isDark ? scheme.onSurface : scheme.primary;
+      border = scheme.primary.withValues(alpha: _hovered ? 0.55 : 0.34);
+    } else if (widget.destructive) {
+      bg = scheme.error.withValues(
+        alpha: _hovered ? (isDark ? 0.18 : 0.13) : (isDark ? 0.11 : 0.07),
+      );
+      fg = scheme.error;
+      border = scheme.error.withValues(alpha: _hovered ? 0.52 : 0.32);
+    } else {
+      bg = scheme.onSurface.withValues(
+        alpha: _hovered ? (isDark ? 0.10 : 0.08) : (isDark ? 0.055 : 0.045),
+      );
+      fg = _hovered ? scheme.onSurface : scheme.onSurfaceVariant;
+      border = scheme.outlineVariant.withValues(alpha: _hovered ? 0.45 : 0.26);
+    }
+
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      label: widget.label,
+      child: MouseRegion(
+        cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+        onEnter: (_) {
+          if (!_hovered) setState(() => _hovered = true);
+        },
+        onExit: (_) {
+          if (_hovered || _pressed) {
+            setState(() {
+              _hovered = false;
+              _pressed = false;
+            });
+          }
+        },
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapDown: enabled ? (_) => setState(() => _pressed = true) : null,
+          onTapUp: enabled ? (_) => setState(() => _pressed = false) : null,
+          onTapCancel: () {
+            if (_pressed) setState(() => _pressed = false);
+          },
+          onTap: widget.onPressed,
+          child: AnimatedScale(
+            scale: _pressed ? 0.96 : (_hovered && enabled ? 1.015 : 1.0),
+            duration: Duration(milliseconds: _pressed ? 80 : 150),
+            curve: Curves.easeOutCubic,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 160),
+              curve: Curves.easeOutCubic,
+              height: 34,
+              padding: EdgeInsets.symmetric(
+                horizontal: widget.icon != null ? 12 : 15,
+              ),
+              decoration: BoxDecoration(
+                color: bg,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: border, width: 0.9),
+                boxShadow: widget.primary && enabled
+                    ? <BoxShadow>[
+                        BoxShadow(
+                          color: scheme.primary.withValues(
+                            alpha: _hovered ? 0.30 : 0.18,
+                          ),
+                          blurRadius: _hovered ? 12 : 8,
+                          offset: const Offset(0, 2),
+                        ),
+                      ]
+                    : const <BoxShadow>[],
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: <Widget>[
+                  if (widget.icon != null) ...<Widget>[
+                    Icon(widget.icon, size: 15, color: fg),
+                    const SizedBox(width: 6),
+                  ],
+                  Flexible(
+                    child: Text(
+                      widget.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: fg,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: 0.1,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }

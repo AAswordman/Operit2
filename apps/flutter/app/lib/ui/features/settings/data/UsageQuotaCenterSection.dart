@@ -7,6 +7,7 @@ import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core;
 import 'package:operit2/l10n/AppLocalization.dart';
+import '../model/ProviderBalanceBanner.dart';
 import '../model/ProviderLogo.dart';
 import 'UsageBentoComponents.dart';
 import 'UsageFormatters.dart';
@@ -242,6 +243,12 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
         two(shifted.day);
   }
 
+  bool _isBalanceQueryDisabled(
+    core.ProviderQuotaSnapshot snapshot,
+    core.ProviderQuotaProbeConfig? config,
+  ) =>
+      config?.protocol == core.ProviderBalanceProtocol.unsupported;
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
@@ -261,8 +268,23 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
         .where((state) => state.supportsCheckin)
         .length;
 
+    final activeSnapshots = snapshots.where((snapshot) {
+      final isDisabled = _isBalanceQueryDisabled(
+        snapshot,
+        configsByProvider[snapshot.providerId],
+      );
+      return !isDisabled;
+    }).toList();
+
     final filtered = snapshots.where((snapshot) {
       final hasBudget = budgetsByProvider.containsKey(snapshot.providerId);
+      final isDisabled = _isBalanceQueryDisabled(
+        snapshot,
+        configsByProvider[snapshot.providerId],
+      );
+      if (isDisabled) {
+        return _filter == QuotaCategoryFilter.budgets && hasBudget;
+      }
       return switch (_filter) {
         QuotaCategoryFilter.all => true,
         QuotaCategoryFilter.balance =>
@@ -286,7 +308,7 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
             l10n,
             colors,
             text,
-            snapshots,
+            activeSnapshots,
             budgetsByProvider,
             checkinTargets,
           ),
@@ -1472,7 +1494,18 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
                     ),
                     items: [
                       for (final item in core.ProviderBalanceProtocol.values)
-                        DropdownMenuItem(value: item, child: Text(item.value)),
+                        DropdownMenuItem(
+                          value: item,
+                          child: Text(
+                            providerBalanceProtocolLabel(
+                              l10n,
+                              item,
+                              isGeneric: isRelayCompatibleProviderType(
+                                snapshot.providerTypeId,
+                              ),
+                            ),
+                          ),
+                        ),
                     ],
                     onChanged: (v) {
                       if (v != null) setDialogState(() => protocol = v);
@@ -1561,7 +1594,11 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
                 preferredProbeNodeId: preferredNodeId,
               ),
             );
-        await _probeOne(snapshot.providerId, targetNodeId: preferredNodeId);
+        if (protocol == core.ProviderBalanceProtocol.unsupported) {
+          await widget.onStateUpdated();
+        } else {
+          await _probeOne(snapshot.providerId, targetNodeId: preferredNodeId);
+        }
       }
     } finally {
       pathCtrl.dispose();

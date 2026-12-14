@@ -11,6 +11,7 @@ import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart' as core;
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
+import 'package:operit2/ui/features/settings/components/SettingsSatinControls.dart';
 import 'package:operit2/ui/features/settings/model/ModelSettingsPanel.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 
@@ -151,7 +152,7 @@ void main() {
       await tester.tap(find.byTooltip(l10n.settingsModelEditProvider));
       await tester.pumpAndSettle();
 
-      final dialog = find.byType(AlertDialog);
+      final dialog = find.byType(SatinModalShell).last;
       expect(dialog, findsOneWidget);
       await tester.tap(
         find.descendant(of: dialog, matching: find.text(l10n.settingsAdvanced)),
@@ -200,6 +201,7 @@ void main() {
         matching: find.byTooltip(l10n.settingsModelPoolTest),
       );
       await tester.ensureVisible(testButton);
+      await tester.pumpAndSettle();
       await tester.tap(testButton);
       await tester.pump();
       expect(bridge.keyTestCalls, 0);
@@ -208,7 +210,10 @@ void main() {
       // A valid draft reaches Core with integer fields and can also be saved.
       await tester.enterText(limitField, '12');
       await tester.enterText(concurrentField, '3');
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pumpAndSettle();
       await tester.ensureVisible(testButton);
+      await tester.pumpAndSettle();
       await tester.tap(testButton);
       await tester.pumpAndSettle();
       expect(bridge.keyTestCalls, 1);
@@ -315,6 +320,11 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
         usageCount: 0,
         lastUsed: 0,
         errorCount: 0,
+        priceRate: null,
+        maxConcurrentRequests: null,
+        spendCap: null,
+        protocolFilter: null,
+        modelFilters: const <String>[],
       ),
     ],
     currentKeyIndex: 0,
@@ -322,6 +332,9 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
     customHeaders: '{}',
     requestLimitPerMinute: 0,
     maxConcurrentRequests: 1,
+    billingMode: null,
+    priceRate: null,
+    rateWindows: const [],
     models: [model],
   );
 
@@ -340,6 +353,10 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
     customHeaders: '{}',
     requestLimitPerMinute: 0,
     maxConcurrentRequests: 1,
+    billingMode: null,
+    priceRate: null,
+    rateWindows: const [],
+    pricingFromOverride: false,
     pricing: null,
     context: contextSpec,
     capabilities: capabilities,
@@ -391,6 +408,13 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
             .toJson();
       case 'getModelBindingForFunction':
         result = binding.toJson();
+      case 'getQuotaCenterState':
+        result = const core.ProviderQuotaCenterState(
+          snapshots: [],
+          budgets: [],
+          probeConfigs: [],
+          checkins: [],
+        ).toJson();
       case 'getProviderProfiles':
         result = [provider.toJson()];
       case 'getAllModelSummaries':
@@ -405,6 +429,10 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
             capabilities: capabilities,
             context: contextSpec,
             pricing: null,
+            inheritedPricing: null,
+            hasPricingOverride: false,
+            providerPriceRate: null,
+            providerBillingMode: null,
             thinking: const core.ModelThinkingSpec(
               supported: false,
               toggle: false,
