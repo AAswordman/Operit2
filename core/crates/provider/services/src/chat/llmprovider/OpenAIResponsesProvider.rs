@@ -118,7 +118,7 @@ impl OpenAIResponsesProvider {
 
     fn apply_usage_counts(&self, usage: &UsageCounts) {
         if let Ok(mut state) = self.state.lock() {
-            state.inputTokenCount = usage.actualInputTokens;
+            state.inputTokenCount = usage.totalInputTokens;
             state.cachedInputTokenCount = usage.cachedInputTokens;
             state.outputTokenCount = usage.outputTokens;
         }
@@ -191,7 +191,7 @@ impl OpenAIResponsesProvider {
             .expect("OpenAIResponsesProvider state mutex poisoned");
         if state.activeParentGeneration == generation {
             state.reportedUsage = state.activeParent.as_ref().and_then(AIService::reported_token_usage);
-            state.inputTokenCount = usage.actualInputTokens;
+            state.inputTokenCount = usage.totalInputTokens;
             state.cachedInputTokenCount = usage.cachedInputTokens;
             state.outputTokenCount = usage.outputTokens;
             if let Some((cw, r)) = state.activeParent.as_ref().map(|parent| {
@@ -1155,11 +1155,12 @@ impl AIService for OpenAIResponsesProvider {
                     if let Some(error) = parentStream.terminal_failure() {
                         producerTerminalFailure.set(error);
                     }
+                    let totalInputTokens = parent.input_token_count();
+                    let cachedInputTokens = parent.cached_input_token_count();
                     provider.finishActiveParent(activeParentGeneration, &UsageCounts {
-                        totalInputTokens: parent.input_token_count()
-                            + parent.cached_input_token_count(),
-                        actualInputTokens: parent.input_token_count(),
-                        cachedInputTokens: parent.cached_input_token_count(),
+                        totalInputTokens,
+                        actualInputTokens: (totalInputTokens - cachedInputTokens).max(0),
+                        cachedInputTokens,
                         outputTokens: parent.output_token_count(),
                     });
                 })

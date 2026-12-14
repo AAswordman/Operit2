@@ -31,6 +31,37 @@ fn paused_responses_reads_active_parent_usage() {
     assert_eq!((provider.input_token_count(), provider.cached_input_token_count(), provider.output_token_count()), (240, 40, 25));
 }
 
+/// Reports total input tokens (including cached input) consistently across non-streaming and finished streaming paths.
+#[test]
+fn responses_usage_reports_total_input_tokens_including_cache() {
+    use super::OpenAIResponsesProvider;
+    use crate::chat::llmprovider::AIService::AIService;
+    use crate::chat::llmprovider::ProviderMediaTestSupport::test_runtime_context;
+
+    let provider = OpenAIResponsesProvider::new(
+        "https://fixture.invalid/responses".into(), String::new().into(), "test".into(),
+        "OPENAI_RESPONSES".into(), Vec::new(), false, false, false, Vec::new(), true,
+        test_runtime_context(),
+    );
+    let usage = OpenAIResponsesPayloadAdapter::parse_usage_counts(Some(&json!({
+        "input_tokens": 500,
+        "input_tokens_details": { "cached_tokens": 400 },
+        "output_tokens": 25
+    }))).unwrap();
+    provider.apply_usage_counts(&usage);
+    assert_eq!(
+        (provider.input_token_count(), provider.cached_input_token_count(), provider.output_token_count()),
+        (500, 400, 25)
+    );
+    let parent = provider.parentProvider();
+    let generation = provider.setActiveParent(parent);
+    provider.finishActiveParent(generation, &usage);
+    assert_eq!(
+        (provider.input_token_count(), provider.cached_input_token_count(), provider.output_token_count()),
+        (500, 400, 25)
+    );
+}
+
 /// Renders search queries, citations, and replay metadata together.
 #[test]
 fn renders_responses_web_search_output() {
