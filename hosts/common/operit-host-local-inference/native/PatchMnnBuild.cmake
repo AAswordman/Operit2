@@ -18,10 +18,18 @@ else()
     message(STATUS "Removed MNN Linux -D__STRICT_ANSI__ flag")
 endif()
 
-# The parent build enables /utf-8, which also configures the execution charset.
-# MNN's source-only setting conflicts with that option under MSVC.
+# The parent build enables /utf-8. MNN repeats the same option by assigning it
+# to both C and C++ flags, which CMake expands into incompatible
+# /source-charset:utf-8 and /utf-8 arguments under MSVC.
 file(READ "CMakeLists.txt" mnnListsContent)
-string(REPLACE "/source-charset:utf-8" "/utf-8" mnnListsContent "${mnnListsContent}")
+string(REPLACE
+    "set(CMAKE_C_FLAGS \"${CMAKE_CXX_FLAGS} /utf-8\")"
+    ""
+    mnnListsContent "${mnnListsContent}")
+string(REPLACE
+    "set(CMAKE_CXX_FLAGS \"${CMAKE_CXX_FLAGS} /utf-8\")"
+    ""
+    mnnListsContent "${mnnListsContent}")
 file(WRITE "CMakeLists.txt" "${mnnListsContent}")
 
 # Include the standard declarations used by MNN's DFlash implementation.
