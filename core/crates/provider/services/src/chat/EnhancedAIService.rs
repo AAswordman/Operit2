@@ -4203,6 +4203,10 @@ mod model_identity_tests {
             thinkingLevel: None,
             summary: Default::default(),
             localRuntime: Default::default(),
+            billingMode: None,
+            priceRate: None,
+            rateWindows: Vec::new(),
+            pricingFromOverride: false,
         }
     }
 

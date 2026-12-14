@@ -102,6 +102,8 @@ pub enum ModelConfigError {
     LocalGateway(String),
     #[error("invalid thinking level: {0}")]
     InvalidThinkingLevel(String),
+    #[error("invalid billing config: {0}")]
+    InvalidBillingConfig(String),
     #[error("API key pool error: {0}")]
     ApiKeyPool(String),
     #[error("functional config error: {0}")]
@@ -295,8 +297,25 @@ impl ModelConfigManager {
                 continue;
             }
             let resolver = ModelSpecResolver::new(&provider)?;
+            let activeKeyPriceRate = if provider.useMultipleApiKeys {
+                usize::try_from(provider.currentKeyIndex)
+                    .ok()
+                    .and_then(|index| provider.apiKeyPool.get(index))
+                    .and_then(|entry| entry.priceRate)
+            } else {
+                None
+            };
             for model in &provider.models {
                 let resolved = resolver.resolve(model);
+                let effectivePricing = operit_model::ProviderQuota::resolve_effective_model_pricing(
+                    resolved.pricing.as_ref(),
+                    resolved.pricingFromOverride,
+                    provider.priceRate,
+                    activeKeyPriceRate,
+                    &provider.rateWindows,
+                    &model.id,
+                    None,
+                );
                 summaries.push(ProviderModelSummary {
                     providerId: provider.id.clone(),
                     providerName: provider.name.clone(),
@@ -305,9 +324,13 @@ impl ModelConfigManager {
                     modelId: model.id.clone(),
                     capabilities: resolved.capabilities,
                     context: resolved.context,
-                    pricing: resolved.pricing,
+                    pricing: effectivePricing,
                     thinking: resolved.thinking.spec,
                     listedName: model.listed.as_ref().and_then(|listed| listed.name.clone()),
+                    inheritedPricing: resolved.inheritedPricing,
+                    hasPricingOverride: resolved.pricingFromOverride,
+                    providerPriceRate: provider.priceRate,
+                    providerBillingMode: provider.billingMode,
                 });
             }
         }
@@ -379,7 +402,16 @@ impl ModelConfigManager {
     pub fn createProviderProfile(&self, mut provider: ProviderProfile) -> Result<ProviderProfile, ModelConfigError> {
         self.normalizeProviderProfile(&mut provider)?;
         provider.id = self.createProviderId();
-        provider.currentKeyIndex = 0;
+        let validIndex = usize::try_from(provider.currentKeyIndex)
+            .ok()
+            .filter(|&index| index < provider.apiKeyPool.len())
+            .unwrap_or(0);
+        provider.currentKeyIndex = validIndex as i32;
+        if provider.useMultipleApiKeys {
+            if let Some(entry) = provider.apiKeyPool.get(validIndex) {
+                provider.apiKey = entry.key.trim().to_string();
+            }
+        }
         provider.models.clear();
 
         // A Local Gateway binding is a second durable store, so do not create it from inside
@@ -443,6 +475,24 @@ impl ModelConfigManager {
             }
         }
         provider.keyRotationMode = "STICKY_FAILOVER".to_string();
+        if let Some(rate) = provider.priceRate {
+            if !rate.is_finite() || rate < 0.0 || rate > 1000.0 {
+                return Err(ModelConfigError::InvalidBillingConfig(
+                    "provider priceRate must be between 0 and 1000".to_string(),
+                ));
+            }
+        }
+        operit_model::ProviderQuota::validate_rate_windows(&provider.rateWindows)
+            .map_err(ModelConfigError::InvalidBillingConfig)?;
+        for entry in &provider.apiKeyPool {
+            if let Some(rate) = entry.priceRate {
+                if !rate.is_finite() || rate <= 0.0 || rate > 1000.0 {
+                    return Err(ModelConfigError::InvalidBillingConfig(
+                        "API key priceRate must be greater than 0 and up to 1000".to_string(),
+                    ));
+                }
+            }
+        }
         Ok(())
     }
 
@@ -552,6 +602,48 @@ impl ModelConfigManager {
         let mut state = self.keyPoolState.lock().expect("key health mutex poisoned");
         for entry in &provider.apiKeyPool { state.clear(providerId, &entry.key); }
         Ok(())
+    }
+
+    /// Promotes one pooled API key to the primary active slot and clears any cooldowns on it.
+    pub fn setPreferredProviderApiKey(
+        &self,
+        providerId: &str,
+        keyId: &str,
+    ) -> Result<ProviderProfile, ModelConfigError> {
+        let mut updated: Option<ProviderProfile> = None;
+        self.editProviderProfiles(|preferences| {
+            self.assertProviderExistsInPreferences(preferences, providerId)?;
+            let mut provider = self.readProviderFromPreferences(preferences, providerId)?;
+            let Some(position) = provider
+                .apiKeyPool
+                .iter()
+                .position(|entry| entry.id == keyId)
+            else {
+                return Err(ModelConfigError::ApiKeyPool(
+                    "API key entry not found".to_string(),
+                ));
+            };
+            if provider.apiKeyPool[position].key.trim().is_empty() {
+                return Err(ModelConfigError::ApiKeyPool("API key is empty".to_string()));
+            }
+            provider.apiKeyPool[position].isEnabled = true;
+            if provider.apiKeyPool[position].availabilityStatus
+                == operit_model::ApiKeyInfo::ApiKeyAvailabilityStatus::UNAVAILABLE
+            {
+                provider.apiKeyPool[position].availabilityStatus =
+                    operit_model::ApiKeyInfo::ApiKeyAvailabilityStatus::UNTESTED;
+            }
+            provider.currentKeyIndex = position as i32;
+            provider.apiKey = provider.apiKeyPool[position].key.trim().to_string();
+            self.keyPoolState
+                .lock()
+                .expect("key health mutex poisoned")
+                .clear(providerId, &provider.apiKey);
+            Self::writeProvider(preferences, &provider)?;
+            updated = Some(provider);
+            Ok(((), Vec::new()))
+        })?;
+        Ok(updated.expect("preferred provider updated"))
     }
 
     /// Replaces the default provider profile and preserves its id.
@@ -1239,6 +1331,18 @@ impl ModelConfigManager {
         self.updateModelProfile(providerId, model)
     }
 
+    /// Sets custom pricing for one model or clears it back to catalog/`models.dev` defaults.
+    pub fn updatePricingForModel(
+        &self,
+        providerId: &str,
+        modelId: &str,
+        pricing: Option<operit_model::ModelConfigData::ModelPricing>,
+    ) -> Result<ModelProfile, ModelConfigError> {
+        let mut model = self.getModelProfile(providerId, modelId)?;
+        model.pricingOverride = pricing;
+        self.updateModelProfile(providerId, model)
+    }
+
     /// Reports when this device last downloaded the model catalog and whether the last
     /// download failed.
     pub fn getModelCatalogStatus(&self) -> Result<ModelCatalogStatus, ModelConfigError> {
@@ -1641,6 +1745,7 @@ impl ModelConfigManager {
         self.validateDynamicProfile(provider)?;
         let resolved = ModelSpecResolver::new(provider)?.resolve(model);
         let pricing = resolved.pricing;
+        let pricingFromOverride = resolved.pricingFromOverride;
         let context = resolved.context;
         let capabilities = resolved.capabilities;
         let builtinTools = model.builtinToolsOverride.clone().unwrap_or_default();
@@ -1676,6 +1781,10 @@ impl ModelConfigManager {
             thinkingLevel,
             summary: model.summary.clone(),
             localRuntime: model.localRuntime.clone(),
+            billingMode: provider.billingMode,
+            priceRate: provider.priceRate,
+            rateWindows: provider.rateWindows.clone(),
+            pricingFromOverride,
         })
     }
 

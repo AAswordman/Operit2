@@ -254,6 +254,10 @@ fn factory_forwards_one_hour_setting_for_official_and_generic_claude() {
             thinkingLevel: None,
             summary: Default::default(),
             localRuntime: Default::default(),
+            billingMode: None,
+            priceRate: None,
+            rateWindows: Vec::new(),
+            pricingFromOverride: false,
         };
         let spec = AIServiceFactory::create_service(ProviderCreateRequest {
             config,

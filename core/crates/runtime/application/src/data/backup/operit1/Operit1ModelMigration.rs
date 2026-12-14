@@ -483,6 +483,11 @@ impl Operit1ApiKeyInfo {
             usageCount: self.usageCount,
             lastUsed: self.lastUsed,
             errorCount: self.errorCount,
+            priceRate: None,
+            maxConcurrentRequests: None,
+            spendCap: None,
+            protocolFilter: None,
+            modelFilters: Vec::new(),
         }
     }
 }

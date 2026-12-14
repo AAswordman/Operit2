@@ -766,6 +766,30 @@ pub struct ModelCatalogStatus {
     pub lastError: Option<String>,
 }
 
+/// Declares how a provider is billed (`AUTO` reads the catalog/endpoint defaults).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ProviderBillingMode {
+    #[default]
+    AUTO,
+    PLAN,
+    PAYG,
+}
+
+/// Time-of-day multiplier rule (e.g., peak 2x or off-peak discount).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[allow(non_snake_case)]
+pub struct ProviderRateWindow {
+    /// Weekdays 0 (Sunday) through 6 (Saturday); empty applies every day.
+    #[serde(default)]
+    pub days: Vec<i32>,
+    pub start: String,
+    pub end: String,
+    pub rate: f64,
+    /// Optional model IDs this window limits to; empty applies to all models.
+    #[serde(default)]
+    pub models: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[allow(non_snake_case)]
 pub struct ProviderProfile {
@@ -786,6 +810,12 @@ pub struct ProviderProfile {
     pub requestLimitPerMinute: i32,
     pub maxConcurrentRequests: i32,
     pub models: Vec<ModelProfile>,
+    #[serde(default)]
+    pub billingMode: Option<ProviderBillingMode>,
+    #[serde(default)]
+    pub priceRate: Option<f64>,
+    #[serde(default)]
+    pub rateWindows: Vec<ProviderRateWindow>,
 }
 
 impl ProviderProfile {
@@ -807,6 +837,9 @@ impl ProviderProfile {
             requestLimitPerMinute: 0,
             maxConcurrentRequests: 0,
             models: Vec::new(),
+            billingMode: None,
+            priceRate: None,
+            rateWindows: Vec::new(),
         }
     }
 }
@@ -841,6 +874,14 @@ pub struct ResolvedModelConfig {
     pub thinkingLevel: Option<ThinkingLevel>,
     pub summary: ModelSummarySettings,
     pub localRuntime: LocalModelRuntimeSettings,
+    #[serde(default)]
+    pub billingMode: Option<ProviderBillingMode>,
+    #[serde(default)]
+    pub priceRate: Option<f64>,
+    #[serde(default)]
+    pub rateWindows: Vec<ProviderRateWindow>,
+    #[serde(default)]
+    pub pricingFromOverride: bool,
 }
 
 impl ResolvedModelConfig {
@@ -866,6 +907,14 @@ pub struct ProviderModelSummary {
     /// what the UI shows in place of the formatted `modelId`.
     #[serde(default)]
     pub listedName: Option<String>,
+    #[serde(default)]
+    pub inheritedPricing: Option<ModelPricing>,
+    #[serde(default)]
+    pub hasPricingOverride: bool,
+    #[serde(default)]
+    pub providerPriceRate: Option<f64>,
+    #[serde(default)]
+    pub providerBillingMode: Option<ProviderBillingMode>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

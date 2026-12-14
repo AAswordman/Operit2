@@ -7,7 +7,8 @@ pub enum ApiKeyAvailabilityStatus {
     UNAVAILABLE,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[allow(non_snake_case)]
 pub struct ApiKeyInfo {
     pub id: String,
     pub key: String,
@@ -17,6 +18,16 @@ pub struct ApiKeyInfo {
     pub usageCount: i64,
     pub lastUsed: i64,
     pub errorCount: i64,
+    #[serde(default)]
+    pub priceRate: Option<f64>,
+    #[serde(default)]
+    pub maxConcurrentRequests: Option<i32>,
+    #[serde(default)]
+    pub spendCap: Option<f64>,
+    #[serde(default)]
+    pub protocolFilter: Option<String>,
+    #[serde(default)]
+    pub modelFilters: Vec<String>,
 }
 
 impl ApiKeyInfo {
@@ -31,6 +42,11 @@ impl ApiKeyInfo {
             usageCount: 0,
             lastUsed: 0,
             errorCount: 0,
+            priceRate: None,
+            maxConcurrentRequests: None,
+            spendCap: None,
+            protocolFilter: None,
+            modelFilters: Vec::new(),
         }
     }
 }
