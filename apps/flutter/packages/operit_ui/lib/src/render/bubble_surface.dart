@@ -330,10 +330,12 @@ class _BubbleImagePainter extends CustomPainter {
     final croppedWidth = math.max(1, srcRight - srcLeft);
     final croppedHeight = math.max(1, srcBottom - srcTop);
 
-    final repeatXStart = config.repeatXStartRatio.clamp(0.05, 0.9);
-    final repeatXEnd = config.repeatXEndRatio.clamp(repeatXStart + 0.01, 0.95);
-    final repeatYStart = config.repeatYStartRatio.clamp(0.05, 0.9);
-    final repeatYEnd = config.repeatYEndRatio.clamp(repeatYStart + 0.01, 0.95);
+    // Preserve the exact slice ratios, including Android .9.png markers near
+    // the image edge. Pixel bounds below keep a non-empty center and caps.
+    final repeatXStart = config.repeatXStartRatio.clamp(0.0, 1.0);
+    final repeatXEnd = config.repeatXEndRatio.clamp(repeatXStart, 1.0);
+    final repeatYStart = config.repeatYStartRatio.clamp(0.0, 1.0);
+    final repeatYEnd = config.repeatYEndRatio.clamp(repeatYStart, 1.0);
     final repeatStartXPx = croppedWidth < 3
         ? 0
         : (croppedWidth * repeatXStart).round().clamp(1, croppedWidth - 2);

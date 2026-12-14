@@ -10,6 +10,95 @@ import 'package:operit2/ui/features/settings/appearance/BubbleImageAdjustEditor.
 
 /// Checks live draft rendering, compact controls, and the source nine-slice grid.
 void main() {
+  testWidgets('editor preserves valid slice markers near image edges', (
+    tester,
+  ) async {
+    final sourceImage = _sourceImage();
+    addTearDown(sourceImage.dispose);
+    await tester.pumpWidget(
+      _editor(
+        sourceImage,
+        initialStyle: const BubbleImageStyle(
+          imagePath: 'source.png',
+          renderMode:
+              ThemePreferenceDefaults.BUBBLE_IMAGE_RENDER_MODE_NINE_PATCH,
+          repeatXStartRatio: 0.01,
+          repeatXEndRatio: 0.99,
+          repeatYStartRatio: 0.02,
+          repeatYEndRatio: 0.98,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('九宫格'));
+    await tester.pumpAndSettle();
+
+    final sliders = tester.widgetList<Slider>(find.byType(Slider)).toList();
+    expect(sliders, hasLength(4));
+    expect(sliders[0].value, closeTo(0.01, 0.0001));
+    expect(sliders[1].value, closeTo(0.99, 0.0001));
+    expect(sliders[2].value, closeTo(0.02, 0.0001));
+    expect(sliders[3].value, closeTo(0.98, 0.0001));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('nine-patch keeps slice markers near the source edges', (
+    tester,
+  ) async {
+    final sourceImage = _columnCoordinateImage();
+    addTearDown(sourceImage.dispose);
+    const captureKey = ValueKey('edge-slice-capture');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ThemeAssetScope(
+          resolver: _ImageResolver(sourceImage),
+          child: Center(
+            child: RepaintBoundary(
+              key: captureKey,
+              child: SizedBox(
+                width: 200,
+                height: 100,
+                child: BubbleSurface(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.zero,
+                  imageStyle: const BubbleImageStyle(
+                    imagePath: 'source.png',
+                    renderMode: ThemePreferenceDefaults
+                        .BUBBLE_IMAGE_RENDER_MODE_NINE_PATCH,
+                    repeatXStartRatio: 0.01,
+                    repeatXEndRatio: 0.99,
+                    repeatYStartRatio: 0.35,
+                    repeatYEndRatio: 0.65,
+                  ),
+                  child: const SizedBox.expand(),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final boundary = tester.renderObject<RenderRepaintBoundary>(
+      find.byKey(captureKey),
+    );
+    final pixels = (await tester.runAsync(() async {
+      final capture = await boundary.toImage(pixelRatio: 1);
+      final data = await capture.toByteData(format: ui.ImageByteFormat.rawRgba);
+      capture.dispose();
+      return data;
+    }))!;
+
+    int redAt(int x) => pixels.getUint8((50 * 200 + x) * 4);
+    // The center slice begins at source pixel 1 and ends at pixel 99. These
+    // samples therefore come from source columns 2 and 97 respectively. The
+    // former 5%-95% clamp incorrectly classified them as fixed edge pixels.
+    expect(redAt(3), 2);
+    expect(redAt(195), 97);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   for (final renderMode in [
     ThemePreferenceDefaults.BUBBLE_IMAGE_RENDER_MODE_TILED_NINE_SLICE,
     ThemePreferenceDefaults.BUBBLE_IMAGE_RENDER_MODE_NINE_PATCH,
@@ -253,6 +342,7 @@ void main() {
 Widget _editor(
   ui.Image image, {
   ValueChanged<BubbleImageStyle>? onChanged,
+  BubbleImageStyle? initialStyle,
   double textScale = 1,
 }) {
   return MaterialApp(
@@ -270,7 +360,8 @@ Widget _editor(
       body: ThemeAssetScope(
         resolver: _ImageResolver(image),
         child: BubbleImageAdjustEditor(
-          initialStyle: const BubbleImageStyle(imagePath: 'source.png'),
+          initialStyle:
+              initialStyle ?? const BubbleImageStyle(imagePath: 'source.png'),
           onChanged: onChanged ?? (_) {},
           initialContentPadding: const EdgeInsets.all(12),
           onContentPaddingChanged: (_) {},
@@ -293,6 +384,22 @@ Widget _editor(
 ui.Image _sourceImage() {
   final recorder = ui.PictureRecorder();
   Canvas(recorder).drawColor(Colors.white, BlendMode.src);
+  final picture = recorder.endRecording();
+  final image = picture.toImageSync(100, 100);
+  picture.dispose();
+  return image;
+}
+
+/// Encodes each source column in its red channel to expose slice coordinates.
+ui.Image _columnCoordinateImage() {
+  final recorder = ui.PictureRecorder();
+  final canvas = Canvas(recorder);
+  for (var x = 0; x < 100; x++) {
+    canvas.drawRect(
+      Rect.fromLTWH(x.toDouble(), 0, 1, 100),
+      Paint()..color = Color.fromARGB(255, x, 0, 0),
+    );
+  }
   final picture = recorder.endRecording();
   final image = picture.toImageSync(100, 100);
   picture.dispose();

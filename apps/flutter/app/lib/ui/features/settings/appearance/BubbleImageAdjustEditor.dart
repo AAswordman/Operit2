@@ -6,6 +6,8 @@ import 'package:operit2/l10n/AppLocalization.dart';
 import '../../chat/components/style/bubble/BubbleSurface.dart';
 import '../components/SettingsControlStyles.dart';
 
+const _minimumSliceGap = 0.0001;
+
 /// Shows the zoomable original and live bubble preview while editing.
 class BubbleImageAdjustEditor extends StatefulWidget {
   /// Creates an editor with a pinned side-by-side comparison.
@@ -249,17 +251,20 @@ class _BubbleImageAdjustEditorState extends State<BubbleImageAdjustEditor> {
                   _style.repeatXStartRatio,
                   (value) => _change(
                     repeatStart: value,
-                    repeatEnd: _style.repeatXEndRatio.clamp(value + 0.01, 0.95),
+                    repeatEnd: _style.repeatXEndRatio.clamp(
+                      value + _minimumSliceGap,
+                      1.0,
+                    ),
                   ),
-                  min: 0.05,
-                  max: 0.9,
+                  min: 0,
+                  max: 1 - _minimumSliceGap,
                 ),
                 _slider(
                   l10n.settingsAppearanceBubbleImageRepeatEnd,
                   _style.repeatXEndRatio,
                   (value) => _change(repeatEnd: value),
-                  min: _style.repeatXStartRatio + 0.01,
-                  max: 0.95,
+                  min: _style.repeatXStartRatio + _minimumSliceGap,
+                  max: 1,
                 ),
                 _slider(
                   l10n.settingsAppearanceBubbleImageRepeatYStart,
@@ -267,19 +272,19 @@ class _BubbleImageAdjustEditorState extends State<BubbleImageAdjustEditor> {
                   (value) => _change(
                     repeatYStart: value,
                     repeatYEnd: _style.repeatYEndRatio.clamp(
-                      value + 0.01,
-                      0.95,
+                      value + _minimumSliceGap,
+                      1.0,
                     ),
                   ),
-                  min: 0.05,
-                  max: 0.9,
+                  min: 0,
+                  max: 1 - _minimumSliceGap,
                 ),
                 _slider(
                   l10n.settingsAppearanceBubbleImageRepeatYEnd,
                   _style.repeatYEndRatio,
                   (value) => _change(repeatYEnd: value),
-                  min: _style.repeatYStartRatio + 0.01,
-                  max: 0.95,
+                  min: _style.repeatYStartRatio + _minimumSliceGap,
+                  max: 1,
                 ),
               ], hint: l10n.settingsAppearanceBubbleImageGridHint),
               ListView(

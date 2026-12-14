@@ -82,40 +82,73 @@ class _ComposePager extends StatefulWidget {
 
 class _ComposePagerState extends State<_ComposePager> {
   late PageController _controller;
+  late int _currentPage;
+  Object? _pageAnimation;
+
+  /// Starts the pager at the page selected by the plugin.
   @override
   void initState() {
     super.initState();
-    _controller = PageController(initialPage: widget.currentPage);
+    _currentPage = widget.currentPage;
+    _controller = PageController(initialPage: _currentPage);
   }
 
+  /// Animates new selections without feeding intermediate pages back as targets.
   @override
   void didUpdateWidget(covariant _ComposePager oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.currentPage != oldWidget.currentPage) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted &&
-            _controller.hasClients &&
-            (_controller.page! - widget.currentPage).abs() > 0.01) {
-          _controller.animateToPage(
-            widget.currentPage,
-            duration: const Duration(milliseconds: 300),
-            curve: Curves.ease,
-          );
-        }
+    if (widget.currentPage != oldWidget.currentPage &&
+        (widget.currentPage != _currentPage || _pageAnimation != null)) {
+      final target = widget.currentPage;
+      final animation = Object();
+      _pageAnimation = animation;
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted || _pageAnimation != animation) return;
+        await _controller.animateToPage(
+          target,
+          duration: const Duration(milliseconds: 300),
+          curve: Curves.ease,
+        );
+        if (!mounted || _pageAnimation != animation) return;
+        _pageAnimation = null;
+        widget.onPageChanged(_currentPage);
       });
     }
   }
 
+  /// Reports page changes only when a tab animation does not own the target.
+  void _onPageChanged(int page) {
+    _currentPage = page;
+    if (_pageAnimation == null) widget.onPageChanged(page);
+  }
+
+  /// Returns page selection to the user when a drag interrupts an animation.
+  bool _onScrollStart(ScrollStartNotification notification) {
+    if (notification.depth == 0 && notification.dragDetails != null) {
+      _pageAnimation = null;
+      if (_currentPage != widget.currentPage) {
+        widget.onPageChanged(_currentPage);
+      }
+    }
+    return false;
+  }
+
+  /// Releases the page controller when its DSL node leaves the tree.
   @override
   void dispose() {
     _controller.dispose();
     super.dispose();
   }
 
+  /// Keeps page and gesture notifications on the shared Flutter rendering path.
   @override
-  Widget build(BuildContext context) => PageView(
-    controller: _controller,
-    onPageChanged: widget.onPageChanged,
-    children: widget.children,
-  );
+  Widget build(BuildContext context) =>
+      NotificationListener<ScrollStartNotification>(
+        onNotification: _onScrollStart,
+        child: PageView(
+          controller: _controller,
+          onPageChanged: _onPageChanged,
+          children: widget.children,
+        ),
+      );
 }
