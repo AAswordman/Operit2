@@ -216,6 +216,9 @@ class _EnhancedTableBlockState extends State<EnhancedTableBlock> {
                           thickness: 8,
                           radius: const Radius.circular(4),
                           scrollbarOrientation: ScrollbarOrientation.bottom,
+                          // The table owns its bottom padding; never inherit
+                          // MediaQuery.padding.bottom from the ambient view.
+                          padding: EdgeInsets.zero,
                           child: MarkdownSelectionArea(
                             child: SingleChildScrollView(
                               controller: _scrollController,
