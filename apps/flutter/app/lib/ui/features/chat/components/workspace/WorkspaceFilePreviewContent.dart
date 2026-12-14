@@ -1,8 +1,10 @@
 // ignore_for_file: file_names
 
 import 'dart:typed_data';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import '../../../../common/components/RetainedPage.dart';
 import '../../../packages/screens/ComposeDslImageSource.dart';
 import '../../../../common/markdown/StreamMarkdownRenderer.dart';
 
@@ -14,6 +16,7 @@ import 'file_preview/WorkspaceMediaPreviewWidgets.dart';
 import 'file_preview/WorkspaceOpenOnlyPreview.dart';
 import 'file_preview/WorkspaceTextPreview.dart';
 import 'html_preview/WorkspaceHtmlPreviewWidget.dart';
+import 'html_preview/WorkspaceHtmlPreviewServer.dart';
 import 'WorkspaceTabModels.dart';
 
 class WorkspaceFilePreviewContent extends StatelessWidget {
@@ -26,6 +29,7 @@ class WorkspaceFilePreviewContent extends StatelessWidget {
     required this.onOpenWorkspaceFile,
     required this.onOpenBrowser,
     required this.splitMarkdownContent,
+    this.htmlPreviewServer,
   });
 
   final WorkspaceTab tab;
@@ -41,11 +45,42 @@ class WorkspaceFilePreviewContent extends StatelessWidget {
   onOpenBrowser;
   final MarkdownContentSplitter splitMarkdownContent;
 
+  /// Keeps HTML routing tests independent of the shared preview server port.
+  @visibleForTesting
+  final WorkspaceHtmlPreviewServer? htmlPreviewServer;
+
   /// Routes editable text formats to the editor and other formats to previews.
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final kind = tab.previewKind ?? WorkspaceFilePreviewKind.binary;
+    final kind =
+        tab.fileOpener?.kind ??
+        tab.previewKind ??
+        WorkspaceFilePreviewKind.binary;
+    if (tab.previewKind == WorkspaceFilePreviewKind.html) {
+      return IndexedStack(
+        index: tab.showPreview ? 1 : 0,
+        children: [
+          RetainedPage(
+            active: !tab.showPreview,
+            child: WorkspaceTextPreview(
+              tab: tab,
+              onWriteWorkspaceFileBytes: onWriteWorkspaceFileBytes,
+              onOpenBrowser: onOpenBrowser,
+              splitMarkdownContent: splitMarkdownContent,
+            ),
+          ),
+          if (tab.showPreview)
+            _WorkspaceHtmlPreview(
+              tab: tab,
+              previewServer: htmlPreviewServer,
+              onReadWorkspaceFileBytes: onReadWorkspaceFileBytes,
+            )
+          else
+            const SizedBox.shrink(),
+        ],
+      );
+    }
     switch (kind) {
       case WorkspaceFilePreviewKind.text:
       case WorkspaceFilePreviewKind.markdown:
@@ -58,6 +93,7 @@ class WorkspaceFilePreviewContent extends StatelessWidget {
       case WorkspaceFilePreviewKind.html:
         return _WorkspaceHtmlPreview(
           tab: tab,
+          previewServer: htmlPreviewServer,
           onReadWorkspaceFileBytes: onReadWorkspaceFileBytes,
         );
       case WorkspaceFilePreviewKind.image:
@@ -251,14 +287,18 @@ class _WorkspaceBytesPreviewState extends State<_WorkspaceBytesPreview> {
 }
 
 class _WorkspaceHtmlPreview extends StatelessWidget {
+  /// Renders the selected HTML draft through the workspace preview server.
   const _WorkspaceHtmlPreview({
     required this.tab,
     required this.onReadWorkspaceFileBytes,
+    this.previewServer,
   });
 
   final WorkspaceTab tab;
   final Future<Uint8List> Function(String path) onReadWorkspaceFileBytes;
+  final WorkspaceHtmlPreviewServer? previewServer;
 
+  /// Serves the current draft together with its workspace-relative resources.
   @override
   Widget build(BuildContext context) {
     final filePath = tab.filePath;
@@ -267,10 +307,17 @@ class _WorkspaceHtmlPreview extends StatelessWidget {
     }
     return WorkspaceHtmlPreviewWidget(
       relativePath: filePath,
-      onReadWorkspaceFileBytes: (path) => onReadWorkspaceFileBytes(
+      previewServer: previewServer,
+      onReadWorkspaceFileBytes: (path) async {
         // The HTTP preview server returns URL paths without a leading slash.
-        filePath.startsWith('/') && !path.startsWith('/') ? '/$path' : path,
-      ),
+        final resolvedPath = filePath.startsWith('/') && !path.startsWith('/')
+            ? '/$path'
+            : path;
+        if (resolvedPath == filePath) {
+          return Uint8List.fromList(utf8.encode(tab.textDocument!.text));
+        }
+        return onReadWorkspaceFileBytes(resolvedPath);
+      },
     );
   }
 }

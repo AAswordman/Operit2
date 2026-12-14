@@ -99,6 +99,23 @@ fn google_model_list_preserves_configured_origin_and_version() {
             "https://example.com/v1beta/models?key=old&alt=sse#fragment",
             "https://example.com/v1beta/models",
         ),
+        // Gateway path prefixes must be preserved, not rejected or overwritten.
+        (
+            "https://example.com/relay/v1beta",
+            "https://example.com/relay/v1beta/models",
+        ),
+        (
+            "https://example.com/api/gemini/v1/models",
+            "https://example.com/api/gemini/v1/models",
+        ),
+        (
+            "https://example.com/gateway//tenant%2Fone/v1beta/models/test:generateContent?key=old#part",
+            "https://example.com/gateway//tenant%2Fone/v1beta/models",
+        ),
+        (
+            "https://example.com/v1/models/gateway/v1beta/",
+            "https://example.com/v1/models/gateway/v1beta/models",
+        ),
     ] {
         provider.endpoint = endpoint.to_string();
         assert_eq!(

@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use operit_host_api::HostEnvironmentDescriptor;
+use operit_tools::tools::ToolPermissionSystem::AiPermissionMode;
 /// Describes a workspace by its portable public identity only.
 #[derive(Clone, Debug)]
 pub struct WorkspacePathMapping {
@@ -150,7 +151,7 @@ pub struct SystemPromptOptions {
     pub terminal_path_mappings: Vec<TerminalPathMapping>,
     pub saf_bookmark_names: Vec<String>,
     pub use_english: bool,
-    pub enable_tools: bool,
+    pub permission_mode: AiPermissionMode,
     pub has_image_recognition: bool,
     pub chat_model_has_direct_image: bool,
     pub has_audio_recognition: bool,
@@ -181,7 +182,7 @@ impl Default for SystemPromptOptions {
             terminal_path_mappings: Vec::new(),
             saf_bookmark_names: Vec::new(),
             use_english: false,
-            enable_tools: true,
+            permission_mode: AiPermissionMode::WorkspaceWrite,
             has_image_recognition: false,
             chat_model_has_direct_image: false,
             has_audio_recognition: false,
@@ -223,7 +224,8 @@ impl SystemPromptConfig {
         prompt_hooks: &PromptHookRegistry,
         options: SystemPromptOptions,
     ) -> Result<String, String> {
-        let package_system_visible = options.enable_tools
+        let tools_enabled = options.permission_mode != AiPermissionMode::Disabled;
+        let package_system_visible = tools_enabled
             && options
                 .tool_visibility
                 .get("use_package")
@@ -278,16 +280,16 @@ impl SystemPromptConfig {
         let mut prompt = template_to_use
             .replace(
                 "ACTIVE_PACKAGES_SECTION",
-                if options.enable_tools {
+                if tools_enabled {
                     &packages_section
                 } else {
                     ""
                 },
             )
-            .replace("WORKSPACE_GUIDELINES_SECTION", &workspace_guidelines);
+            .replace("WORKSPACE_GUIDELINES_SECTION", if tools_enabled { &workspace_guidelines } else { "" });
 
         let available_tools =
-            if options.use_tool_call_api {
+            if !tools_enabled || options.use_tool_call_api {
                 String::new()
             } else if options.use_english {
                 SystemToolPrompts::generateToolsPromptEnForHost(
@@ -323,7 +325,7 @@ impl SystemPromptConfig {
                 .await?
             };
 
-        if options.enable_tools {
+        if tools_enabled {
             if options.use_tool_call_api {
                 let package_guidelines = if options.use_english {
                     PACKAGE_SYSTEM_GUIDELINES_TOOL_CALL_EN
@@ -375,7 +377,7 @@ impl SystemPromptConfig {
                 .replace("AVAILABLE_TOOLS_SECTION", "")
                 .replace(&workspace_guidelines, "");
         }
-        if options.enable_tools {
+        if tools_enabled {
             prompt.push_str("\n\n");
             prompt.push_str(getAttachmentGuidelines(options.use_english));
             prompt.push_str("\n\n");
@@ -391,74 +393,38 @@ impl SystemPromptConfig {
         prompt_hooks: std::sync::Arc<PromptHookRegistry>,
         options: SystemPromptWithCustomOptions,
     ) -> Result<String, String> {
+        let tools_enabled = options.base.permission_mode != AiPermissionMode::Disabled;
         let mut metadata = HashMap::from([
-            (
-                "workspacePath".to_string(),
-                json!(options.base.workspace_path),
-            ),
-            ("outputPath".to_string(), json!(options.base.output_path)),
-            (
-                "workspaceFolders".to_string(),
-                json!(options.base.workspace_folders),
-            ),
-            (
-                "workspacePathMappings".to_string(),
-                json!(options
-                    .base
-                    .workspace_path_mappings
-                    .iter()
-                    .map(|mapping| json!({
-                        "vfsPath": mapping.vfsPath,
-                    }))
-                    .collect::<Vec<_>>()),
-            ),
-            (
-                "hostEnvironment".to_string(),
-                json!(options.base.host_environment.id.clone()),
-            ),
-            (
-                "safBookmarkNames".to_string(),
-                json!(options.base.saf_bookmark_names),
-            ),
-            (
-                "customIntroPrompt".to_string(),
-                json!(options.custom_intro_prompt),
-            ),
-            ("enableTools".to_string(), json!(options.base.enable_tools)),
-            (
-                "hasImageRecognition".to_string(),
-                json!(options.base.has_image_recognition),
-            ),
-            (
-                "chatModelHasDirectImage".to_string(),
-                json!(options.base.chat_model_has_direct_image),
-            ),
-            (
-                "hasAudioRecognition".to_string(),
-                json!(options.base.has_audio_recognition),
-            ),
-            (
-                "hasVideoRecognition".to_string(),
-                json!(options.base.has_video_recognition),
-            ),
-            (
-                "chatModelHasDirectAudio".to_string(),
-                json!(options.base.chat_model_has_direct_audio),
-            ),
-            (
-                "chatModelHasDirectVideo".to_string(),
-                json!(options.base.chat_model_has_direct_video),
-            ),
-            (
-                "useToolCallApi".to_string(),
-                json!(options.base.use_tool_call_api),
-            ),
-            (
-                "toolVisibility".to_string(),
-                json!(options.base.tool_visibility),
-            ),
+            ("customIntroPrompt".to_string(), json!(options.custom_intro_prompt)),
+            ("hasImageRecognition".to_string(), json!(options.base.has_image_recognition)),
+            ("chatModelHasDirectImage".to_string(), json!(options.base.chat_model_has_direct_image)),
+            ("hasAudioRecognition".to_string(), json!(options.base.has_audio_recognition)),
+            ("hasVideoRecognition".to_string(), json!(options.base.has_video_recognition)),
+            ("chatModelHasDirectAudio".to_string(), json!(options.base.chat_model_has_direct_audio)),
+            ("chatModelHasDirectVideo".to_string(), json!(options.base.chat_model_has_direct_video)),
         ]);
+        if tools_enabled {
+            metadata.extend(HashMap::from([
+                ("workspacePath".to_string(), json!(options.base.workspace_path)),
+                ("outputPath".to_string(), json!(options.base.output_path)),
+                ("workspaceFolders".to_string(), json!(options.base.workspace_folders)),
+                ("workspacePathMappings".to_string(), json!(options.base.workspace_path_mappings.iter().map(|mapping| json!({
+                    "vfsPath": mapping.vfsPath,
+                })).collect::<Vec<_>>())),
+                ("hostEnvironment".to_string(), json!(options.base.host_environment.id)),
+                ("safBookmarkNames".to_string(), json!(options.base.saf_bookmark_names)),
+                ("useToolCallApi".to_string(), json!(options.base.use_tool_call_api)),
+                ("toolVisibility".to_string(), json!(options.base.tool_visibility)),
+            ]));
+        }
         metadata.extend(options.base.hook_metadata.clone());
+        if !tools_enabled {
+            metadata.retain(|key, _| !matches!(key.as_str(),
+                "workspacePath" | "outputPath" | "workspaceFolders" | "workspacePathMappings"
+                    | "tools" | "availableTools" | "available_tools" | "useToolCallApi"
+                    | "toolVisibility" | "safBookmarkNames" | "toolsEnabled"
+            ));
+        }
 
         let before_context = prompt_hooks
             .dispatchSystemPromptComposeHooks(PromptHookContext {
@@ -690,6 +656,7 @@ fn collapse_blank_lines(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{PackageInfo, SystemPromptConfig, SystemPromptOptions};
+    use operit_tools::tools::ToolPermissionSystem::AiPermissionMode;
 
     /// Fresh empty registry per call: these tests assert built-in composition, not hook interplay.
     fn empty_registry() -> crate::chat::hooks::PromptHookRegistry::PromptHookRegistry {
@@ -926,11 +893,20 @@ mod tests {
     /// Omits terminal paths when tools are disabled or no workspace is bound.
     #[tokio::test(flavor = "current_thread")]
     async fn workspacePromptOmitsPathsWhenToolsAreDisabledOrWorkspaceIsUnbound() {
-        let mut options = workspacePromptOptions(true);
-        options.enable_tools = false;
-        assert!(!SystemPromptConfig::getSystemPrompt(&empty_registry(), options)
-            .await.expect("Tool-prompt policies must succeed in this test")
-            .contains("/Users/test/My Projects"));
+        for use_english in [false, true] {
+            for use_tool_call_api in [false, true] {
+                let mut options = workspacePromptOptions(use_english);
+                options.use_tool_call_api = use_tool_call_api;
+                options.permission_mode = AiPermissionMode::Disabled;
+                let prompt = SystemPromptConfig::getSystemPrompt(&empty_registry(), options)
+                    .await.expect("Tool-prompt policies must succeed in this test");
+                assert!(!prompt.contains("/Users/test/My Projects"));
+                assert!(!prompt.contains("/operitapp/workspaces/"));
+                assert!(!prompt.contains("<tool name="));
+                assert!(!prompt.contains("use_package"));
+                assert!(!prompt.contains(if use_english { "WORKSPACE:" } else { "工作区：" }));
+            }
+        }
         for path in [None, Some(" ".into())] {
             let mut options = workspacePromptOptions(true);
             options.workspace_path = path;

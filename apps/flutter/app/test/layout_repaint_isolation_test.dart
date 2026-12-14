@@ -9,6 +9,7 @@ import 'package:operit2/ui/main/components/DrawerContent.dart';
 import 'package:operit2/ui/main/components/DrawerConversationState.dart';
 import 'package:operit2/ui/main/layout/PhoneLayout.dart';
 import 'package:operit2/ui/main/layout/TabletLayout.dart';
+import 'package:operit2/ui/main/layout/NavigationSidebarState.dart';
 import 'package:operit2/ui/main/screens/ScreenRouteRegistry.dart';
 import 'package:operit2/l10n/generated/app_localizations_en.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
@@ -86,7 +87,7 @@ void main() {
                         selectedRouteId: 'ai_chat',
                         drawerConversationState: conversations,
                         isTabletSidebarExpanded: layout == 'tablet',
-                        tabletSidebarWidth: 300,
+                        sidebarState: NavigationSidebarState(width: 300),
                         collapsedTabletSidebarWidth: 72,
                         onNavigationEntrySelected: (_) {},
                         onConversationActivated: () {},

@@ -1,6 +1,7 @@
 import 'support/native_sidebar_bridge.dart';
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/gestures.dart';
@@ -8,6 +9,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/logging/ClientLogger.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
+import 'package:operit2/l10n/generated/app_localizations.dart';
+import 'package:operit2/ui/common/code_editor/CodeEditorInput.dart';
+import 'package:operit2/ui/features/chat/components/workspace/WorkspaceFilePreviewContent.dart';
+import 'package:operit2/ui/features/chat/components/workspace/WorkspaceFileOpener.dart';
+import 'package:operit2/ui/features/chat/components/workspace/WorkspaceTabModels.dart';
+import 'package:operit2/ui/features/chat/components/workspace/file_preview/WorkspaceTextDocument.dart';
 import 'package:operit2/ui/common/components/AdaptiveSidePanel.dart';
 import 'package:operit2/ui/features/chat/components/workspace/html_preview/WorkspaceHtmlPreviewServer.dart';
 import 'package:operit2/ui/features/chat/components/workspace/html_preview/WorkspaceHtmlPreviewWidget.dart';
@@ -21,6 +28,118 @@ Future<Uint8List> _readFile(String path) async => Uint8List(0);
 
 void main() {
   setUp(ClientLogger.initialize);
+
+  testWidgets(
+    'HTML preview reads its draft and returns to the same editor history',
+    (tester) async {
+      final originalPlatform = WebViewPlatform.instance;
+      WebViewPlatform.instance = _PreviewPlatform();
+      if (originalPlatform != null) {
+        addTearDown(() => WebViewPlatform.instance = originalPlatform);
+      }
+      final document = WorkspaceTextDocument('<h1>original</h1>');
+      var tab = WorkspaceTab(
+        kind: WorkspaceTabKind.filePreview,
+        title: 'index.html',
+        icon: Icons.description,
+        filePath: '/site/index.html',
+        previewKind: WorkspaceFilePreviewKind.html,
+        fileOpener: const WorkspaceFileOpener.builtIn(
+          WorkspaceFilePreviewKind.html,
+        ),
+        textDocument: document,
+      );
+      late StateSetter update;
+      final resources = <String>[];
+      await tester.pumpWidget(
+        OperitTheme(
+          initialThemePreferenceSnapshot:
+              UserPreferencesManager.defaultThemePreferenceSnapshot,
+          initialThemeIsReady: false,
+          unconfiguredChildEnabled: true,
+          hostInteractionHostsEnabled: false,
+          child: MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: StatefulBuilder(
+                builder: (context, setState) {
+                  update = setState;
+                  return WorkspaceFilePreviewContent(
+                    tab: tab,
+                    htmlPreviewServer: _PreviewServer(),
+                    onReadWorkspaceFileBytes: (path) async {
+                      resources.add(path);
+                      return Uint8List.fromList([1, 2]);
+                    },
+                    onWriteWorkspaceFileBytes: (_, _) async {},
+                    onOpenWorkspaceFile: (_) async =>
+                        throw StateError('External open'),
+                    onOpenBrowser: ({url, localFilePath, workspaceHtmlPath}) {},
+                    splitMarkdownContent: (_) async => [],
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(WorkspaceHtmlPreviewWidget), findsOneWidget);
+      expect(find.byType(CodeEditorInput), findsNothing);
+      update(
+        () => tab = tab.withFileOpener(
+          const WorkspaceFileOpener.builtIn(WorkspaceFilePreviewKind.text),
+          document,
+        ),
+      );
+      await tester.pumpAndSettle();
+      final input = tester.state<CodeEditorInputState>(
+        find.byType(CodeEditorInput),
+      );
+      final controller = tester
+          .widget<CodeEditorInput>(find.byType(CodeEditorInput))
+          .controller;
+      input.requestKeyboard();
+      await tester.pump(const Duration(milliseconds: 600));
+      tester.testTextInput.enterText('<h1>draft</h1>');
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump();
+      update(
+        () => tab = tab.withFileOpener(
+          const WorkspaceFileOpener.builtIn(WorkspaceFilePreviewKind.html),
+          document,
+        ),
+      );
+      await tester.pumpAndSettle();
+      final preview = tester.widget<WorkspaceHtmlPreviewWidget>(
+        find.byType(WorkspaceHtmlPreviewWidget),
+      );
+      expect(
+        utf8.decode(await preview.onReadWorkspaceFileBytes('site/index.html')),
+        '<h1>draft</h1>',
+      );
+      expect(await preview.onReadWorkspaceFileBytes('site/style.css'), [1, 2]);
+      expect(resources, ['/site/style.css']);
+      update(
+        () => tab = tab.withFileOpener(
+          const WorkspaceFileOpener.builtIn(WorkspaceFilePreviewKind.text),
+          document,
+        ),
+      );
+      await tester.pumpAndSettle();
+      final editor = tester.widget<CodeEditorInput>(
+        find.byType(CodeEditorInput),
+      );
+      expect(editor.controller, same(controller));
+      expect(editor.controller.text, '<h1>draft</h1>');
+      editor.undoController.undo();
+      await tester.pumpAndSettle();
+      expect(document.text, '<h1>original</h1>');
+      expect(tester.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
 
   for (final target in [TargetPlatform.android, TargetPlatform.iOS]) {
     for (final animate in [false, true]) {
@@ -158,7 +277,7 @@ void main() {
 }
 
 class _PreviewPlatform extends WebViewPlatform {
-  final controller = _PreviewController();
+  late _PreviewController controller;
   late _PreviewDelegate delegate;
   int widgetCreations = 0;
   int widgetBuilds = 0;
@@ -166,7 +285,7 @@ class _PreviewPlatform extends WebViewPlatform {
   @override
   PlatformWebViewController createPlatformWebViewController(
     PlatformWebViewControllerCreationParams params,
-  ) => controller;
+  ) => controller = _PreviewController();
 
   @override
   PlatformNavigationDelegate createPlatformNavigationDelegate(

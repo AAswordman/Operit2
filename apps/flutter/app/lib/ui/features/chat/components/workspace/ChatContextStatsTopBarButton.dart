@@ -276,7 +276,7 @@ class _ChatContextStatsTopBarButtonState
 
   /// Bounds each poll and keeps the last snapshot alongside any refresh error.
   Future<void> _loadSummary() async {
-    if (_pollingSummary) return;
+    if (_pollingSummary || _compacting || _processingState.tag == 'Summarizing') return;
     setState(() => _pollingSummary = true);
     final epoch = _requestEpoch;
     try {
@@ -291,7 +291,8 @@ class _ChatContextStatsTopBarButtonState
       });
     } catch (error, stackTrace) {
       if (!mounted || epoch != _requestEpoch) return;
-      if (!_loadFailed) {
+      final summarizing = _compacting || _processingState.tag == 'Summarizing';
+      if (!summarizing && !_loadFailed) {
         ClientLogger.e(
           'Failed to load chat context summary chatId=${widget.currentChatId}',
           tag: 'ChatContextStats',
@@ -301,8 +302,8 @@ class _ChatContextStatsTopBarButtonState
       }
       // Keep the last snapshot; the panel displays the refresh error alongside it.
       setState(() {
-        _loading = false;
-        _loadFailed = true;
+        _loading = summarizing && _summary == null;
+        if (!summarizing) _loadFailed = true;
       });
     } finally {
       if (epoch == _requestEpoch) _pollingSummary = false;

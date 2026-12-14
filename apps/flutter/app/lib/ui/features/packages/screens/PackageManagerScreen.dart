@@ -36,12 +36,7 @@ import 'ExtensionsPane.dart';
 import 'MarketPane.dart';
 
 /// Package files that can be imported by dropping them on the page.
-const Set<String> _importableExtensions = <String>{
-  'toolpkg',
-  'js',
-  'ts',
-  'hjson',
-};
+const _importableExtensions = ExtensionCatalogController.packageExtensions;
 
 class PackageManagerScreen extends StatefulWidget {
   const PackageManagerScreen({
@@ -441,7 +436,7 @@ class _PackageManagerScreenState extends State<PackageManagerScreen>
         await _importFile(
           const XTypeGroup(
             label: 'Operit package',
-            extensions: <String>['toolpkg', 'hjson', 'js', 'ts'],
+            extensions: _importableExtensions,
           ),
           requireToolPkg: false,
         );

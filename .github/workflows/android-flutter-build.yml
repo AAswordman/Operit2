@@ -7,22 +7,6 @@ permissions:
   contents: read
 
 jobs:
-  verify-codex:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      RUSTFLAGS: -Awarnings
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.95.0
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: core -> target
-      - name: Test Codex model discovery
-        run: cargo test --locked --manifest-path core/Cargo.toml -p operit-providers --test codex_model_catalog
-
   build-android-runtime:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -82,7 +66,7 @@ jobs:
           retention-days: 1
 
   build-android:
-    needs: [build-android-runtime, verify-codex]
+    needs: build-android-runtime
     runs-on: windows-2025
     timeout-minutes: 180
     env:
@@ -110,57 +94,11 @@ jobs:
         with:
           node-version: 24
 
-      - name: Install Emscripten
-        uses: mymindstorm/setup-emsdk@v14
-        with:
-          version: 4.0.10
-          actions-cache-folder: emsdk-cache
-
-      - name: Install plugin build tools
-        shell: pwsh
-        run: npm install --prefix .ci-tools/typescript --no-audit --no-fund typescript@5.9.3
-
       - name: Install Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "21"
-
-      - name: Prepare Android signing key
-        shell: python
-        env:
-          KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
-          RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_STORE_PASSWORD }}
-          RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
-          RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
-        run: |
-          import base64, os, secrets, subprocess, sys
-          sys.path.insert(0, "tools/build_scripts")
-          from common import RELEASE_DIR, write_properties
-
-          key = RELEASE_DIR / "secrets" / "operit2-release.keystore"
-          key.parent.mkdir(parents=True, exist_ok=True)
-          encoded = os.environ.get("KEYSTORE_BASE64")
-          signing = {name: os.environ.get(name, "") for name in (
-              "RELEASE_STORE_PASSWORD", "RELEASE_KEY_ALIAS", "RELEASE_KEY_PASSWORD"
-          )}
-          if encoded and all(signing.values()):
-              key.write_bytes(base64.b64decode(encoded))
-          elif encoded or any(signing.values()):
-              sys.exit("Incomplete Android signing configuration. Set all four ANDROID_RELEASE_* secrets.")
-          else:
-              print("::warning::Using a one-time Android test key. This APK cannot update builds signed with another key.")
-              password = secrets.token_hex(24)
-              print(f"::add-mask::{password}", flush=True)
-              signing.update(RELEASE_STORE_PASSWORD=password, RELEASE_KEY_ALIAS="operit-ci", RELEASE_KEY_PASSWORD=password)
-              subprocess.run([
-                  "keytool", "-genkeypair", "-keystore", str(key), "-storetype", "PKCS12",
-                  "-alias", signing["RELEASE_KEY_ALIAS"], "-keyalg", "RSA", "-keysize", "2048",
-                  "-validity", "10000", "-dname", "CN=Operit2 CI Test",
-                  "-storepass:env", "RELEASE_STORE_PASSWORD", "-keypass:env", "RELEASE_KEY_PASSWORD",
-              ], env={**os.environ, **signing}, check=True)
-          signing["RELEASE_STORE_FILE"] = key.name
-          write_properties(key.parent / "android-signing.properties", signing)
+          java-version: "17"
 
       - name: Install FVM
         shell: pwsh
@@ -171,11 +109,7 @@ jobs:
       - name: Install project Flutter SDK
         working-directory: apps/flutter/app
         shell: pwsh
-        run: |
-          fvm install --skip-pub-get
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # embeddedShizuku compiles Java 21 sources. Use the JDK selected by setup-java.
-          & .\.fvm\flutter_sdk\bin\flutter.bat config --jdk-dir "$env:JAVA_HOME"
+        run: fvm install --skip-pub-get
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@master
@@ -199,19 +133,34 @@ jobs:
             throw "Android bindgen libclang was not prepared at $libclang"
           }
 
-      - name: Install Android SDK CMake
+      - name: Restore Android signing material
         shell: pwsh
+        env:
+          ANDROID_RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+          ANDROID_RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_STORE_PASSWORD }}
+          ANDROID_RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
+          ANDROID_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
         run: |
-          $sdk = $env:ANDROID_HOME
-          $sdkmanager = (Get-Command sdkmanager -ErrorAction SilentlyContinue).Source
-          if (-not $sdkmanager) {
-            $sdkmanager = Join-Path $sdk "cmdline-tools/latest/bin/sdkmanager.bat"
+          $required = @(
+            "ANDROID_RELEASE_KEYSTORE_BASE64",
+            "ANDROID_RELEASE_STORE_PASSWORD",
+            "ANDROID_RELEASE_KEY_ALIAS",
+            "ANDROID_RELEASE_KEY_PASSWORD"
+          )
+          $missing = $required | Where-Object { [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($_)) }
+          if ($missing.Count -gt 0) {
+            throw "Missing required GitHub Actions secrets: $($missing -join ', ')"
           }
-          "y`ny`ny`ny`ny`ny`ny`ny`n" | & $sdkmanager --sdk_root=$sdk --install "cmake;3.22.1"
-          $cmake = Join-Path $sdk "cmake/3.22.1/bin/cmake.exe"
-          if (-not (Test-Path -LiteralPath $cmake)) {
-            throw "Android SDK CMake was not installed at $cmake"
-          }
+          $secretsDir = "tools/release/secrets"
+          New-Item -ItemType Directory -Force -Path $secretsDir | Out-Null
+          $keystore = Join-Path $secretsDir "operit2-release.keystore"
+          [System.IO.File]::WriteAllBytes($keystore, [System.Convert]::FromBase64String($env:ANDROID_RELEASE_KEYSTORE_BASE64))
+          @"
+          RELEASE_STORE_FILE=operit2-release.keystore
+          RELEASE_STORE_PASSWORD=$env:ANDROID_RELEASE_STORE_PASSWORD
+          RELEASE_KEY_ALIAS=$env:ANDROID_RELEASE_KEY_ALIAS
+          RELEASE_KEY_PASSWORD=$env:ANDROID_RELEASE_KEY_PASSWORD
+          "@ | Set-Content -Path (Join-Path $secretsDir "android-signing.properties") -Encoding utf8
 
       - name: Cache source-built Android V8
         uses: actions/cache@v4
@@ -228,6 +177,10 @@ jobs:
           }
           python tools/build_scripts/build_flutter_android.py --build-name $version[0].Groups[1].Value --build-number $version[0].Groups[2].Value --enforce-lockfile
 
+      - name: Build and package Android module
+        shell: pwsh
+        run: python tools/build_scripts/build_android_module_release.py --enforce-lockfile
+
       - name: Upload Android artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -235,10 +188,6 @@ jobs:
           path: tools/release/dist/operit2-app-android-arm64-v8a-*.apk
           if-no-files-found: error
           retention-days: 14
-
-      - name: Build and package Android module
-        shell: pwsh
-        run: python tools/build_scripts/build_android_module_release.py --enforce-lockfile
 
       - name: Upload Android module artifact
         uses: actions/upload-artifact@v4

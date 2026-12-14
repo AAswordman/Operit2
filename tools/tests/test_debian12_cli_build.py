@@ -55,6 +55,27 @@ class DebianBuildTests(unittest.TestCase):
             self.assertFalse((workspace / "source.txt").exists())
             self.assertEqual((workspace / "generated.wasm").read_bytes(), b"container-owned")
 
+    def test_tracked_symlink_replaces_stale_workspace_directory(self):
+        """A tracked symlink replaces an old directory even when it contains a colliding entry."""
+        with tempfile.TemporaryDirectory() as temporary:
+            checkout, workspace = Path(temporary) / "checkout", Path(temporary) / "workspace"
+            old = checkout / "tools" / "ios" / "arm64"
+            old.mkdir(parents=True)
+            (old / "build.sh").write_text("#!/bin/sh\n")
+            subprocess.run(["git", "-C", str(checkout), "init", "--quiet"], check=True)
+            subprocess.run(["git", "-C", str(checkout), "add", "."], check=True)
+            driver.sync_workspace(checkout, workspace)
+            (old / "build.sh").unlink()
+            old.rmdir()
+            old.symlink_to("../linux/arm64", target_is_directory=True)
+            subprocess.run(["git", "-C", str(checkout), "add", "--all"], check=True)
+            stale = workspace / "tools" / "ios" / "arm64"
+            (stale / "build.sh").unlink()
+            (stale / "arm64").symlink_to("../linux/arm64", target_is_directory=True)
+            driver.sync_workspace(checkout, workspace)
+            self.assertTrue(stale.is_symlink())
+            self.assertEqual(stale.readlink(), Path("../linux/arm64"))
+
 
 if __name__ == "__main__":
     unittest.main()

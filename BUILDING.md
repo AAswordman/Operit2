@@ -191,7 +191,7 @@ the referenced source files and CI workflows when changing a build dependency.
 | Dart SDK | `^3.10.8` | `apps/flutter/app/pubspec.yaml`; supplied by the pinned Flutter SDK |
 | Rust toolchain | 1.95.0 | `RUST_TOOLCHAIN_VERSION` in `.github/workflows/`; rustup |
 | Node.js | 24 | `actions/setup-node` in the CI workflows |
-| Java | Temurin 21 | `actions/setup-java` in `.github/workflows/android-flutter-build.yml` |
+| Java | Temurin 17 | `actions/setup-java` in `.github/workflows/android-flutter-build.yml` |
 | Gradle | 8.14 | `apps/flutter/app/android/gradle/wrapper/gradle-wrapper.properties` |
 | Workflow package manager | pnpm 12.23.0 | `plugins/packages/buildin/workflow/package.json` |
 
@@ -492,7 +492,7 @@ Linux Release Build       Linux App and/or CLI
 Android Flutter Build     signed Android APKs
 ```
 
-For signed updates, configure all four repository secrets for Android Flutter Build.
+Android Flutter Build requires these repository secrets before it can run:
 
 ```text
 ANDROID_RELEASE_KEYSTORE_BASE64
@@ -503,9 +503,6 @@ ANDROID_RELEASE_KEY_PASSWORD
 
 `ANDROID_RELEASE_KEYSTORE_BASE64` is the Base64 encoding of the Android release
 keystore. The workflow writes the signing material only inside its runner.
-With all four secrets unset, the runner creates a one-time test key for the app,
-accessibility companion and module. A build signed this way cannot update an
-installation signed with a different key. Partial configuration fails the build.
 
 OpenHarmony has no GitHub Actions workflow yet. Its SDK and command-line tools
 are not currently distributed from a reproducible URL available to this

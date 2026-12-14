@@ -3,6 +3,7 @@ import type { CharacterRepository } from "./canonical";
 import type { ActivePrompt, BackupImportResult, Card, CharacterDirectories, CharacterState, ConversationGroupRecord, Group, MemorySpace, ModelSummary, Store, Tag, TagValues, ToolCatalog, TtsConfig, UserDocument, UserDocumentWrite } from "./model";
 import { assertBoolean, assertConversationGroups, assertGroup, assertString, assertTag, assertTagValues, requireId, requireName } from "./validation";
 import { clone } from "./storage/records";
+import { compareCardsByOrder } from "./drafts";
 import { createMemorySpace, normalizeMemoryRecallSettings } from "./storage/state";
 import { DatabaseMemoryRepository } from "./storage/memory-repository";
 import type { CharacterMemoryDatabase } from "./storage/memory";
@@ -73,8 +74,21 @@ export class RepositorySession extends DatabaseMemoryRepository implements Chara
     if (this.directories === null) throw new Error("External model, TTS and full tool-source directory readers have not been connected");
     return this.directories;
   }
-  /** Lists complete stored characters. */
-  async listCharacters(): Promise<Card[]> { return copy(this.state.cards); }
+  /** Lists complete stored characters in their persisted manual display order. */
+  async listCharacters(): Promise<Card[]> { return copy([...this.state.cards].sort(compareCardsByOrder)); }
+  /** Assigns sequential manual positions to the exact full set of stored card identities. */
+  async reorderCharacters(ids: string[]): Promise<Card[]> {
+    if (!Array.isArray(ids) || ids.some(id => typeof id !== "string")) throw new Error("Character order must be a list of identities");
+    const cards = new Map(this.state.cards.map(card => [card.id, card]));
+    if (ids.length !== cards.size || new Set(ids).size !== cards.size || ids.some(id => !cards.has(id)))
+      throw new Error("Character order must list every stored card exactly once");
+    const now = Date.now();
+    for (const [position, id] of ids.entries()) {
+      const card = cards.get(id)!;
+      if (card.sortOrder !== position) { card.sortOrder = position; card.updatedAt = now; }
+    }
+    return this.listCharacters();
+  }
   /** Reads one complete stored character. */
   async getCharacter(id: string): Promise<Card> { return copy(get(this.state.cards, id, "character")); }
   /** Initializes a missing library only after the user's explicit request. */
@@ -91,14 +105,15 @@ export class RepositorySession extends DatabaseMemoryRepository implements Chara
   /** Creates all character fields and its genuine initialized memory space. */
   async createCharacter(card: Card): Promise<Card> {
     const name = requireName(card.name, "character name"); uniqueName(this.state.cards, name, "");
-    const now = Date.now(), saved = { ...copy(card), id: uuid(), name, createdAt: now, updatedAt: now };
+    const now = Date.now(), sortOrder = this.state.cards.reduce((next, card) => Math.max(next, card.sortOrder + 1), 0);
+    const saved = { ...copy(card), id: uuid(), name, sortOrder, createdAt: now, updatedAt: now };
     this.state.cards.push(saved); this.addSpace("character:" + saved.id); return copy(saved);
   }
   /** Writes the full editable character while preserving its stable creation identity. */
   async updateCharacter(card: Card): Promise<Card> {
     const original = get(this.state.cards, card.id, "character"), name = requireName(card.name, "character name");
     uniqueName(this.state.cards, name, card.id);
-    const saved = { ...copy(card), name, createdAt: original.createdAt, updatedAt: Date.now() };
+    const saved = { ...copy(card), name, sortOrder: original.sortOrder, createdAt: original.createdAt, updatedAt: Date.now() };
     Object.assign(original, saved); return copy(original);
   }
   /** Removes a non-active character and all of its owned records. */

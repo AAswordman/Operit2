@@ -120,8 +120,8 @@ impl SlavePty for Slave {
         let root = CString::new(self.0.root.as_os_str().as_bytes())?;
         let working_directory = command.get_cwd().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Linux cwd is required"))?;
         let mut host_paths = self.0.hosts.clone();
-        if let Some(host_path) = working_directory.strip_prefix("/mnt/host-root") {
-            let host_path = PathBuf::from(host_path);
+        if let Ok(host_path) = Path::new(working_directory).strip_prefix(super::terminal::VROOT_HOST_MOUNT_ROOT) {
+            let host_path = Path::new("/").join(host_path);
             if !host_path.is_absolute() || !host_path.is_dir() {
                 return Err(io::Error::new(io::ErrorKind::NotFound, "Linux terminal working directory is not an accessible host directory").into());
             }

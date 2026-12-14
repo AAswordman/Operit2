@@ -224,9 +224,7 @@ android {
         }
 
         release {
-            // Leave the release unsigned when no release keystore is configured, so
-            // builds without signing secrets still produce artifacts.
-            signingConfig = signingConfigs.getByName("release").takeIf { it.storeFile != null }
+            signingConfig = signingConfigs.getByName("release")
             proguardFiles("proguard-rules.pro")
             if (operitExternalRuntime) {
                 proguardFiles(operitModuleAndroid.file("proguard-rules.pro"))

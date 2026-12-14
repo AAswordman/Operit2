@@ -1389,7 +1389,7 @@ impl OperitTui {
     /// lost gateway. Replaces the previous raw multi-line status dumps that
     /// used to push the input layout around.
     /// Tool approval level picker, mirroring the Flutter tool settings
-    /// panel: three modes with their descriptions, current mode marked.
+    /// panel: four modes with their descriptions, current mode marked.
     fn render_approval_settings_modal(&mut self, frame: &mut Frame) {
         let text = self.text();
         let popup = centered_rect(64, 30, frame.area());
@@ -1399,9 +1399,10 @@ impl OperitTui {
         frame.render_widget(block, popup);
 
         let modes = [
-            (text.approval_mode_read_only(), 0usize),
-            (text.approval_mode_workspace_write(), 1),
-            (text.approval_mode_full(), 2),
+            (text.approval_mode_disabled(), 0usize),
+            (text.approval_mode_read_only(), 1),
+            (text.approval_mode_workspace_write(), 2),
+            (text.approval_mode_full(), 3),
         ];
         let mut lines: Vec<Line> = Vec::new();
         for (description, index) in modes {

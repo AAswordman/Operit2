@@ -131,19 +131,23 @@ class _ChatAppearancePreviewState extends State<ChatAppearancePreview> {
         ),
       ],
     );
+    final transcriptPadding = EdgeInsets.symmetric(
+      horizontal: snapshot.chatContentHorizontalPadding,
+      vertical: 16,
+    );
     final scrollableTranscript = widget.fillHeight
         ? Expanded(
             child: _wrapHotspot(
               widget.onTapBackground,
               SingleChildScrollView(
-                padding: const EdgeInsets.all(16),
+                padding: transcriptPadding,
                 child: messages,
               ),
             ),
           )
         : _wrapHotspot(
             widget.onTapBackground,
-            Padding(padding: const EdgeInsets.all(16), child: messages),
+            Padding(padding: transcriptPadding, child: messages),
           );
     return ClipRRect(
       borderRadius: BorderRadius.circular(widget.fillHeight ? 0 : 14),
@@ -163,7 +167,11 @@ class _ChatAppearancePreviewState extends State<ChatAppearancePreview> {
               scrollableTranscript,
               if (widget.showInputPreview)
                 ConstrainedBox(
-                  constraints: BoxConstraints(maxHeight: constraints.maxHeight),
+                  constraints: BoxConstraints(
+                    maxHeight: widget.fillHeight
+                        ? constraints.maxHeight * 0.4
+                        : constraints.maxHeight,
+                  ),
                   child: SingleChildScrollView(
                     primary: false,
                     child: _wrapHotspot(

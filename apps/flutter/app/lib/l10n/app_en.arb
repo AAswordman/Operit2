@@ -206,6 +206,7 @@
   "workspaceDockDropTarget": "Drop into workspace",
   "workspaceOpenWith": "Open with",
   "workspaceBuiltInPreview": "Built-in preview",
+  "workspaceTextEditor": "Text editor",
   "workspacePluginUnsavedChanges": "Save in the editor first, or discard the unsaved changes.",
   "workspaceCloseTabsToRight": "Close to the Right",
   "workspaceCloseAllTabs": "Close All",
@@ -1893,6 +1894,8 @@
   "settingsAppearanceBubbleImageCrop": "Crop",
   "settingsAppearanceBubbleImageRepeat": "Repeat region",
   "settingsAppearanceBubbleImageScale": "Image scale",
+  "settingsAppearanceBubbleContentPaddingLeft": "Left content padding",
+  "settingsAppearanceBubbleContentPaddingRight": "Right content padding",
   "settingsAppearanceBubbleImageCropLeft": "Crop left",
   "settingsAppearanceBubbleImageCropTop": "Crop top",
   "settingsAppearanceBubbleImageCropRight": "Crop right",
@@ -3928,11 +3931,11 @@
   "extensionsSearchMarket": "Search the market and official extensions",
   "extensionsTab": "Extensions",
   "extensionsDrop": "Drop to import extensions",
-  "extensionsDropTypes": "Supports .toolpkg, .js, .ts, and .hjson",
+  "extensionsDropTypes": "Supports .toolpkg and .js files",
   "extensionsImportPlugin": "Import plugin",
   "extensionsSelectToolPkg": "Choose a .toolpkg file",
   "extensionsImportScript": "Import script package",
-  "extensionsScriptTypes": ".js, .ts, .hjson, or .toolpkg",
+  "extensionsScriptTypes": ".js or .toolpkg",
   "extensionsAddSkill": "Add skill",
   "extensionsSkillSources": "GitHub repository, ZIP, or manual entry",
   "extensionsAddMcp": "Add MCP server",
@@ -3950,7 +3953,7 @@
       }
     }
   },
-  "extensionsDropRejected": "Cannot import these files directly: {files}. Use Add extension to import skills or MCP servers.",
+  "extensionsDropRejected": "Cannot import “{files}”. Choose a .toolpkg or .js file.",
   "@extensionsDropRejected": {
     "placeholders": {
       "files": {
@@ -4145,6 +4148,11 @@
   "settingsToolsReadOnly": "Read only",
   "settingsToolsReadWrite": "Read and write",
   "settingsToolsFullAccess": "Full access",
+  "settingsToolsDisabled": "Disabled",
+  "settingsToolsReadOnlyCompact": "Read",
+  "settingsToolsReadWriteCompact": "Write",
+  "settingsToolsFullAccessCompact": "Full",
+  "settingsToolsDisabledCompact": "Off",
   "settingsToolsSandboxed": "Sandboxed (macOS App Sandbox enabled)",
   "settingsToolsUnsandboxed": "Not sandboxed (macOS App Sandbox disabled)",
   "settingsToolsIsolation": "Application isolation",
@@ -4168,6 +4176,7 @@
   "settingsToolsReadOnlyDescription": "The AI can read the current workspace and cannot run tools that write to it.",
   "settingsToolsReadWriteDescription": "The AI can read and write to the current workspace. The in-app sandbox stays enabled.",
   "settingsToolsFullAccessDescription": "The AI can read and write to the current workspace. This mode disables the in-app sandbox.",
+  "settingsToolsDisabledDescription": "The AI cannot use tools, and workspace details are omitted from prompts.",
   "settingsToolsAuthorizationFailed": "Authorization failed: {error}",
   "@settingsToolsAuthorizationFailed": {
     "placeholders": {
@@ -6073,7 +6082,7 @@
       }
     }
   },
-  "uiExtensionCatalogControllerImportPackageFile": "所选文件不是 ToolPkg：{path}",
+  "uiExtensionCatalogControllerImportPackageFile": "Cannot import “{path}”. Choose a plugin file ending in .toolpkg.",
   "@uiExtensionCatalogControllerImportPackageFile": {
     "description": "UI copy in ui/features/packages/model/ExtensionCatalogController.dart",
     "placeholders": {

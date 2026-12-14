@@ -445,7 +445,7 @@ class _AppearanceThemeEditorState extends State<_AppearanceThemeEditor>
         _mobilePreviewExpanded ?? (constraints.maxHeight >= 440);
     final Widget pinnedPreviewArea;
     if (previewExpanded) {
-      final previewHeight = (constraints.maxHeight * 0.42).clamp(0.0, 360.0);
+      final previewHeight = (constraints.maxHeight * 0.52).clamp(0.0, 460.0);
       pinnedPreviewArea = ConstrainedBox(
         constraints: BoxConstraints(maxHeight: previewHeight),
         child: _MobileLivePreviewPanel(
@@ -3868,6 +3868,16 @@ Future<void> _showBubbleImageAdjustDialog(
 }) async {
   final l10n = context.l10n;
   final colorScheme = Theme.of(context).colorScheme;
+  var contentPadding = EdgeInsets.fromLTRB(
+    isUser
+        ? snapshot.bubbleUserContentPaddingLeft
+        : snapshot.bubbleAiContentPaddingLeft,
+    12,
+    isUser
+        ? snapshot.bubbleUserContentPaddingRight
+        : snapshot.bubbleAiContentPaddingRight,
+    12,
+  );
   var draft = BubbleImageStyle(
     imagePath: (isUser
         ? snapshot.bubbleUserImageUri
@@ -3949,7 +3959,9 @@ Future<void> _showBubbleImageAdjustDialog(
           child: BubbleImageAdjustEditor(
             initialStyle: draft,
             onChanged: (value) => draft = value,
-            previewBuilder: (context, style) => BubbleSurface(
+            initialContentPadding: contentPadding,
+            onContentPaddingChanged: (value) => contentPadding = value,
+            previewBuilder: (context, style, padding) => BubbleSurface(
               color: previewColor,
               borderRadius: BorderRadius.circular(
                 (isUser
@@ -3960,16 +3972,7 @@ Future<void> _showBubbleImageAdjustDialog(
               ),
               imageStyle: style,
               child: Padding(
-                padding: EdgeInsets.fromLTRB(
-                  isUser
-                      ? snapshot.bubbleUserContentPaddingLeft
-                      : snapshot.bubbleAiContentPaddingLeft,
-                  12,
-                  isUser
-                      ? snapshot.bubbleUserContentPaddingRight
-                      : snapshot.bubbleAiContentPaddingRight,
-                  12,
-                ),
+                padding: padding,
                 child: Text(
                   l10n.settingsAppearanceBubbleImagePreviewText,
                   style: Theme.of(
@@ -4004,6 +4007,8 @@ Future<void> _showBubbleImageAdjustDialog(
       bubbleUserImageRepeatYStart: result.repeatYStartRatio,
       bubbleUserImageRepeatYEnd: result.repeatYEndRatio,
       bubbleUserImageScale: result.imageScale,
+      bubbleUserContentPaddingLeft: contentPadding.left,
+      bubbleUserContentPaddingRight: contentPadding.right,
     );
   } else {
     await themeController.saveThemeSettings(
@@ -4016,6 +4021,8 @@ Future<void> _showBubbleImageAdjustDialog(
       bubbleAiImageRepeatYStart: result.repeatYStartRatio,
       bubbleAiImageRepeatYEnd: result.repeatYEndRatio,
       bubbleAiImageScale: result.imageScale,
+      bubbleAiContentPaddingLeft: contentPadding.left,
+      bubbleAiContentPaddingRight: contentPadding.right,
     );
   }
 }

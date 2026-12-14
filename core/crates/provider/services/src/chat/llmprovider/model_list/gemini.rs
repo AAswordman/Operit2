@@ -13,21 +13,18 @@ pub(super) fn request_url(
     operation: &ProviderOperationSpec,
 ) -> Result<String, String> {
     let mut url = url::Url::parse(&provider.endpoint).map_err(|error| error.to_string())?;
-    let segments: Vec<_> = url
-        .path_segments()
-        .ok_or_else(|| "Google model-list endpoint must have URL path segments".to_string())?
-        .collect();
-    let path = match segments.as_slice() {
-        [] | [""] => operation.path.clone(),
-        [version @ ("v1" | "v1beta")]
-        | [version @ ("v1" | "v1beta"), ""]
-        | [version @ ("v1" | "v1beta"), "models", ..] => format!("/{version}/models"),
-        _ => {
-            return Err(format!(
-                "unsupported Google model-list endpoint path: {}",
-                url.path()
-            ))
-        }
+    let path = url.path().trim_end_matches('/');
+    let segments: Vec<_> = path.split('/').collect();
+    let path = if path.is_empty() {
+        operation.path.clone()
+    } else {
+        let index = segments.iter().enumerate().rfind(|(index, segment)| {
+            matches!(**segment, "v1" | "v1beta")
+                && (index + 1 == segments.len() || segments[index + 1] == "models")
+        }).map(|(index, _)| index).ok_or_else(|| format!(
+            "unsupported Google model-list endpoint path: {}", url.path()
+        ))?;
+        format!("{}/models", segments[..=index].join("/"))
     };
     url.set_path(&path);
     url.set_query(None);

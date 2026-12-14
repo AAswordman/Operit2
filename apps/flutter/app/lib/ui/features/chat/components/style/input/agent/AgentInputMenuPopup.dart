@@ -31,6 +31,8 @@ const String _kSvgShieldCheck =
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>';
 const String _kSvgEye =
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg>';
+const String _kSvgBan =
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/></svg>';
 const String _kSvgFilePen =
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 22H18a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v9.5"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M13.378 15.626a1 1 0 1 0-3.004-3.004l-5.01 5.012a2 2 0 0 0-.506.854l-.837 2.87a.5.5 0 0 0 .62.62l2.87-.837a2 2 0 0 0 .854-.506z"/></svg>';
 const String _kSvgZap =
@@ -2090,6 +2092,7 @@ class _AgentInputMenuData {
 
   _ToolPermissionMode get toolPermissionMode {
     return switch (permissionMode) {
+      core_proxy.AiPermissionMode.disabled => _ToolPermissionMode.disabled,
       core_proxy.AiPermissionMode.readOnly => _ToolPermissionMode.readOnly,
       core_proxy.AiPermissionMode.workspaceWrite =>
         _ToolPermissionMode.workspaceWrite,
@@ -2099,6 +2102,7 @@ class _AgentInputMenuData {
 }
 
 enum _ToolPermissionMode {
+  disabled(_kSvgBan, core_proxy.AiPermissionMode.disabled),
   readOnly(_kSvgEye, core_proxy.AiPermissionMode.readOnly),
   workspaceWrite(_kSvgFilePen, core_proxy.AiPermissionMode.workspaceWrite),
   full(_kSvgZap, core_proxy.AiPermissionMode.full);
@@ -2107,13 +2111,16 @@ enum _ToolPermissionMode {
 
   /// Resolves permission copy independently of the stable permission value.
   String get label => switch (this) {
-    readOnly => AppLocalizationContext.current.settingsToolsReadOnly,
-    workspaceWrite => AppLocalizationContext.current.settingsToolsReadWrite,
-    full => AppLocalizationContext.current.uiAgentInputMenuPopupLabel2,
+    disabled => AppLocalizationContext.current.settingsToolsDisabledCompact,
+    readOnly => AppLocalizationContext.current.settingsToolsReadOnlyCompact,
+    workspaceWrite =>
+      AppLocalizationContext.current.settingsToolsReadWriteCompact,
+    full => AppLocalizationContext.current.settingsToolsFullAccessCompact,
   };
 
   /// Explains the selected permission scope in the current application language.
   String get hint => switch (this) {
+    disabled => AppLocalizationContext.current.settingsToolsDisabledDescription,
     readOnly => AppLocalizationContext.current.uiAgentInputMenuPopupHint,
     workspaceWrite => AppLocalizationContext.current.uiAgentInputMenuPopupHint2,
     full => AppLocalizationContext.current.uiAgentInputMenuPopupHint3,
@@ -2223,29 +2230,39 @@ class _PermissionModeSelectorState extends State<_PermissionModeSelector>
           colorScheme.primary,
           activeProgress,
         )!;
-        return Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            AnimatedBuilder(
-              animation: _pulseController,
-              builder: (context, child) {
-                final scale = isSelected
-                    ? _iconPulseSequence.evaluate(_pulseController)
-                    : 1.0;
-                return Transform.scale(scale: scale, child: child);
-              },
-              child: _MenuSvgIcon(mode.svgIcon, size: 12, color: color),
-            ),
-            const SizedBox(width: 3.5),
-            Text(
-              mode.label,
-              style: textTheme.bodySmall!.copyWith(
-                fontSize: 11.5,
-                color: color,
-                fontWeight: OperitFontWeight.bold,
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 2),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              AnimatedBuilder(
+                animation: _pulseController,
+                builder: (context, child) {
+                  final scale = isSelected
+                      ? _iconPulseSequence.evaluate(_pulseController)
+                      : 1.0;
+                  return Transform.scale(scale: scale, child: child);
+                },
+                child: _MenuSvgIcon(mode.svgIcon, size: 12, color: color),
               ),
-            ),
-          ],
+              const SizedBox(width: 3),
+              Flexible(
+                fit: FlexFit.loose,
+                child: Text(
+                  mode.label,
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.start,
+                  style: textTheme.bodySmall!.copyWith(
+                    fontSize: 11.5,
+                    color: color,
+                    fontWeight: OperitFontWeight.bold,
+                  ),
+                ),
+              ),
+            ],
+          ),
         );
       },
     );

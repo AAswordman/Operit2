@@ -1135,6 +1135,14 @@ impl AIToolHandler {
             operit_util::AppLogger::VERBOSE_LEVEL_3,
         );
         let execution = async {
+            if isAiInvocation
+                && self.getToolPermissionSystem().getAiPermissionMode().map_err(|error| error.to_string())?
+                    == AiPermissionMode::Disabled
+            {
+                return Ok(vec![Self::failedInvocation(
+                    tool(), "AI tools are disabled.".to_string(),
+                )]);
+            }
             // Reading admitted executions must not queue behind the package hooks being observed.
             if isAiInvocation && request.name != "package_wait" {
                 let interception = self.checkToolInterception(tool()).await?;

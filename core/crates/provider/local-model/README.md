@@ -188,7 +188,21 @@ inference Binding; changing the inference device requires an explicit selection.
 The target resolves its own exact installed files. An unavailable remote owner
 returns an error rather than silently choosing local weights.
 
-The current bridge returns a complete text result, including input/output token
+Local chat uses the model's native tool protocol when its **Tool call** capability
+is enabled. The provider sends structured tool definitions, assistant calls and
+identified tool results to the inference Host. GGUF models use llama.cpp's Jinja
+chat session and grammar-aware sampling; MNN models use their effective tokenizer
+template with the same template-aware response parser. The Host returns a decoded
+assistant `message` alongside the raw `text` and token counts. Core consumes its
+content, reasoning and typed function calls without parsing application XML.
+
+Disabling **Tool call** explicitly selects the existing Operit XML compatibility
+protocol. Models whose template cannot represent native tools report that error;
+the runtime does not switch protocols automatically. A model's own native syntax
+can contain tags such as Qwen's `<tool_call>`; the model template and parser own
+those tags, independently of Operit's `<tool><param>` compatibility format.
+
+The current bridge returns a complete result, including input/output token
 counts. It does not yet stream individual tokens or cancel native generation.
 GPU backends, multimodal inputs, and split GGUF files are not supported.
 

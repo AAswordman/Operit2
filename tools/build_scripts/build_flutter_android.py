@@ -150,13 +150,9 @@ def verify_android_release_signatures(apk_path: Path, expected_signer: str) -> N
             )
             if result.returncode:
                 raise RuntimeError(f"Invalid Android APK signature in {apk.name}: {result.stderr.strip()}")
-            # Build Tools 37 labels a single signer by scheme (e.g. "V3.0 Signer:").
             certificates = re.findall(
-                r"^(?:Signer #\d+|V\d+(?:\.\d+)? Signer(?: #\d+)?:) certificate SHA-256 digest: ([a-f0-9]{64})$",
-                result.stdout, re.M,
+                r"^Signer #\d+ certificate SHA-256 digest: ([a-f0-9]{64})$", result.stdout, re.M,
             )
-            if not certificates:
-                raise RuntimeError(f"No signer certificate SHA-256 digest found in apksigner output for {apk.name}")
             if certificates != [expected_signer]:
                 raise RuntimeError(f"Android APK signing certificate does not match the configured release key: {apk.name}")
 

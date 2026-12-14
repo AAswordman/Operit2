@@ -100,86 +100,102 @@ void main() {
     );
   }
 
-  testWidgets('permission selection stays visible while its refresh is pending', (
-    tester,
-  ) async {
-    final bridge = _SettingsBridge(requirementAction);
-    final refresh = Completer<void>();
-    await pumpSettings(tester, bridge: bridge);
-    bridge.beforePermissionRead = () => refresh.future;
+  testWidgets(
+    'permission selection stays visible while its refresh is pending',
+    (tester) async {
+      final bridge = _SettingsBridge(requirementAction);
+      final refresh = Completer<void>();
+      await pumpSettings(tester, bridge: bridge);
+      bridge.beforePermissionRead = () => refresh.future;
 
-    await tester.tap(find.byIcon(Icons.verified_user_outlined));
-    for (var frame = 0; frame < 4; frame++) {
-      await tester.pump(const Duration(milliseconds: 20));
+      await tester.tap(find.byIcon(Icons.verified_user_outlined));
+      for (var frame = 0; frame < 4; frame++) {
+        await tester.pump(const Duration(milliseconds: 20));
+        expectMode(tester, Icons.verified_user_outlined);
+      }
+      refresh.complete();
+      await tester.pumpAndSettle();
       expectMode(tester, Icons.verified_user_outlined);
-    }
-    refresh.complete();
-    await tester.pumpAndSettle();
-    expectMode(tester, Icons.verified_user_outlined);
-    expect(tester.takeException(), isNull);
-  });
+      expect(tester.takeException(), isNull);
+    },
+  );
 
-  testWidgets('an earlier save acknowledgement cannot replace the latest choice', (
-    tester,
-  ) async {
+  testWidgets('disabled mode is selectable and persisted', (tester) async {
     final bridge = _SettingsBridge(requirementAction);
-    final firstSave = Completer<void>();
-    final lastSave = Completer<void>();
-    final refresh = Completer<void>();
     await pumpSettings(tester, bridge: bridge);
-    bridge.beforePermissionRead = () => refresh.future;
-    bridge.afterPermissionSave = (mode) =>
-        mode == 'Full' ? firstSave.future : lastSave.future;
 
-    await tester.tap(find.byIcon(Icons.verified_user_outlined));
-    await tester.pump();
-    await tester.tap(find.byIcon(Icons.edit_note_rounded));
-    await tester.pump();
-    firstSave.complete();
-    await tester.pump(const Duration(milliseconds: 20));
-    expectMode(tester, Icons.edit_note_rounded);
-    lastSave.complete();
-    await tester.pump(const Duration(milliseconds: 20));
-    expectMode(tester, Icons.edit_note_rounded);
-    refresh.complete();
+    await tester.tap(find.byIcon(Icons.block_outlined));
     await tester.pumpAndSettle();
-    expectMode(tester, Icons.edit_note_rounded);
-    expect(bridge.permissionMode, 'WorkspaceWrite');
+
+    expectMode(tester, Icons.block_outlined);
+    expect(bridge.permissionMode, 'Disabled');
+    expect(find.text('AI 不能使用工具，提示词中也不会包含工作区信息。'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('stale lifecycle reads are ignored and later external changes refresh', (
-    tester,
-  ) async {
-    final bridge = _SettingsBridge(requirementAction);
-    final oldRead = Completer<void>();
-    final newRead = Completer<void>();
-    var reads = 0;
-    await pumpSettings(tester, bridge: bridge);
-    bridge.beforePermissionRead = () =>
-        ++reads == 1 ? oldRead.future : newRead.future;
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await tester.pump();
-    expect(reads, 1);
+  testWidgets(
+    'an earlier save acknowledgement cannot replace the latest choice',
+    (tester) async {
+      final bridge = _SettingsBridge(requirementAction);
+      final firstSave = Completer<void>();
+      final lastSave = Completer<void>();
+      final refresh = Completer<void>();
+      await pumpSettings(tester, bridge: bridge);
+      bridge.beforePermissionRead = () => refresh.future;
+      bridge.afterPermissionSave = (mode) =>
+          mode == 'Full' ? firstSave.future : lastSave.future;
 
-    await tester.tap(find.byIcon(Icons.verified_user_outlined));
-    await tester.pump();
-    expect(reads, 2);
-    newRead.complete();
-    await tester.pumpAndSettle();
-    oldRead.complete();
-    await tester.pumpAndSettle();
-    expectMode(tester, Icons.verified_user_outlined);
+      await tester.tap(find.byIcon(Icons.verified_user_outlined));
+      await tester.pump();
+      await tester.tap(find.byIcon(Icons.edit_note_rounded));
+      await tester.pump();
+      firstSave.complete();
+      await tester.pump(const Duration(milliseconds: 20));
+      expectMode(tester, Icons.edit_note_rounded);
+      lastSave.complete();
+      await tester.pump(const Duration(milliseconds: 20));
+      expectMode(tester, Icons.edit_note_rounded);
+      refresh.complete();
+      await tester.pumpAndSettle();
+      expectMode(tester, Icons.edit_note_rounded);
+      expect(bridge.permissionMode, 'WorkspaceWrite');
+      expect(tester.takeException(), isNull);
+    },
+  );
 
-    bridge.beforePermissionRead = null;
-    bridge.permissionMode = 'WorkspaceWrite';
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await tester.pumpAndSettle();
-    expectMode(tester, Icons.edit_note_rounded);
-    expect(tester.takeException(), isNull);
-  });
+  testWidgets(
+    'stale lifecycle reads are ignored and later external changes refresh',
+    (tester) async {
+      final bridge = _SettingsBridge(requirementAction);
+      final oldRead = Completer<void>();
+      final newRead = Completer<void>();
+      var reads = 0;
+      await pumpSettings(tester, bridge: bridge);
+      bridge.beforePermissionRead = () =>
+          ++reads == 1 ? oldRead.future : newRead.future;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      expect(reads, 1);
+
+      await tester.tap(find.byIcon(Icons.verified_user_outlined));
+      await tester.pump();
+      expect(reads, 2);
+      newRead.complete();
+      await tester.pumpAndSettle();
+      oldRead.complete();
+      await tester.pumpAndSettle();
+      expectMode(tester, Icons.verified_user_outlined);
+
+      bridge.beforePermissionRead = null;
+      bridge.permissionMode = 'WorkspaceWrite';
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expectMode(tester, Icons.edit_note_rounded);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('the latest permission choice is saved after leaving the page', (
     tester,
@@ -262,29 +278,30 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('pending authorization disables repeated requests across refreshes', (
-    tester) async {
-    pendingRequest = Completer<void>();
-    await pumpSettings(tester);
-    final button = find.widgetWithText(FilledButton, '去授权');
-    await tester.tap(button);
-    await tester.pump();
-    expect(requests, hasLength(1));
-    expect(tester.widget<FilledButton>(button).onPressed, isNull);
+  testWidgets(
+    'pending authorization disables repeated requests across refreshes',
+    (tester) async {
+      pendingRequest = Completer<void>();
+      await pumpSettings(tester);
+      final button = find.widgetWithText(FilledButton, '去授权');
+      await tester.tap(button);
+      await tester.pump();
+      expect(requests, hasLength(1));
+      expect(tester.widget<FilledButton>(button).onPressed, isNull);
 
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await tester.pumpAndSettle();
-    expect(tester.widget<FilledButton>(button).onPressed, isNull);
-    expect(requests, hasLength(1));
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(tester.widget<FilledButton>(button).onPressed, isNull);
+      expect(requests, hasLength(1));
 
-    pendingRequest!.complete();
-    await tester.pumpAndSettle();
-    expect(find.widgetWithText(FilledButton, '已授权'), findsOneWidget);
-    expect(requests, hasLength(1));
-    expect(tester.takeException(), isNull);
-    await tester.pumpWidget(const SizedBox.shrink());
-  },
+      pendingRequest!.complete();
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(FilledButton, '已授权'), findsOneWidget);
+      expect(requests, hasLength(1));
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
   );
 
   for (final state in ['Missing', 'Satisfied', 'Unavailable']) {

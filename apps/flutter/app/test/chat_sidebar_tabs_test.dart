@@ -27,6 +27,7 @@ import 'package:operit2/ui/main/components/CollapsedDrawerContent.dart';
 import 'package:operit2/ui/main/components/DrawerContent.dart';
 import 'package:operit2/ui/main/components/DrawerConversationState.dart';
 import 'package:operit2/ui/main/layout/TabletLayout.dart';
+import 'package:operit2/ui/main/layout/NavigationSidebarState.dart';
 import 'package:operit2/ui/main/components/NavigationDrawerAppearance.dart';
 import 'package:operit2/ui/main/navigation/AppNavigationModels.dart';
 import 'package:operit2/ui/main/screens/ScreenRouteRegistry.dart';
@@ -1935,9 +1936,17 @@ void main() {
   }
 
   for (final expanded in <bool>[true, false]) {
-    for (final source in <String?>['chat-a', 'chat-b', 'missing-chat', null]) {
+    for (final source in <String?>[
+      'chat-a',
+      'chat-b',
+      'ungrouped',
+      'child',
+      'cross-workspace-child',
+      'missing-chat',
+      null,
+    ]) {
       testWidgets(
-        '${expanded ? 'expanded' : 'collapsed'} native create inherits only the selected workspace for $source',
+        '${expanded ? 'expanded' : 'collapsed'} native create inherits the selected workspace and visible group for $source',
         (tester) async {
           final bridge = _registry();
           var activations = 0;
@@ -1950,6 +1959,17 @@ void main() {
                 _chat('other-chat', workspaceId: 'workspace-other'),
                 _chat('chat-a'),
                 _chat('chat-b', workspaceId: null),
+                _chat('ungrouped', group: null),
+                _chat(
+                  'child',
+                  parentChatId: 'chat-a',
+                  group: 'stale-child-group',
+                ),
+                _chat(
+                  'cross-workspace-child',
+                  parentChatId: 'other-chat',
+                  group: 'local-group',
+                ),
               ],
               onActivated: () => activations++,
             ),
@@ -1964,13 +1984,51 @@ void main() {
           final request = bridge.calls.singleWhere(
             (call) => call.methodName == 'createNewChat',
           );
+          final grouped = <String>{
+            'chat-a',
+            'chat-b',
+            'child',
+            'cross-workspace-child',
+          }.contains(source);
           expect(request.args, {
-            'setAsCurrentChat': true,
+            'setAsCurrentChat': !grouped,
             'sourceChatId': null,
             'parentChatId': null,
-            'workspaceId': source == 'chat-a' ? 'workspace-a' : null,
+            'workspaceId':
+                <String>{
+                  'chat-a',
+                  'ungrouped',
+                  'child',
+                  'cross-workspace-child',
+                }.contains(source)
+                ? 'workspace-a'
+                : null,
             'input': null,
           });
+          final creationCalls = bridge.calls
+              .where(
+                (call) => <String>{
+                  'createNewChat',
+                  'updateChatGroups',
+                  'switchChat',
+                }.contains(call.methodName),
+              )
+              .toList();
+          expect(
+            creationCalls.map((call) => call.methodName),
+            grouped
+                ? ['createNewChat', 'updateChatGroups', 'switchChat']
+                : ['createNewChat'],
+          );
+          if (grouped) {
+            expect(creationCalls[1].args, {
+              'chatIds': ['new-chat-id'],
+              'groupName': source == 'cross-workspace-child'
+                  ? 'local-group'
+                  : 'legacy-native-folder',
+            });
+            expect(creationCalls[2].args, {'chatId': 'new-chat-id'});
+          }
           expect(activations, 1);
           expect(newChatIntroArmed.value, isTrue);
           expect(
@@ -2015,7 +2073,7 @@ void main() {
     );
   }
 
-  testWidgets('collapsed create delegates empty draft reuse to the core', (
+  testWidgets('collapsed create delegates empty draft replacement to the core', (
     tester,
   ) async {
     final emptyChats = [
@@ -2036,7 +2094,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byIcon(Icons.add_comment_outlined));
     await tester.pumpAndSettle();
-    // The core owns reuse and promotion for every new-chat entry point.
+    // The core owns draft deletion and fresh IDs for every new-chat entry point.
     expect(
       bridge.calls.where((call) => call.methodName == 'createNewChat'),
       hasLength(1),
@@ -2076,6 +2134,17 @@ void main() {
       expect(requests, hasLength(2));
       expect((requests[0].args as Map)['workspaceId'], isNull);
       expect((requests[1].args as Map)['workspaceId'], 'workspace-a');
+      expect((requests[0].args as Map)['setAsCurrentChat'], isTrue);
+      expect((requests[1].args as Map)['setAsCurrentChat'], isFalse);
+      expect(
+        bridge.calls
+            .singleWhere((call) => call.methodName == 'updateChatGroups')
+            .args,
+        {
+          'chatIds': ['new-chat-id'],
+          'groupName': 'legacy-native-folder',
+        },
+      );
     },
   );
 
@@ -2323,6 +2392,8 @@ core.ChatHistoryListItem _chat(
   String? title,
   String? workspaceId = 'workspace-a',
   int messageCount = 1,
+  String? group = 'legacy-native-folder',
+  String? parentChatId,
 }) => core.ChatHistoryListItem.fromJson({
   'id': id,
   'title': title ?? 'Title $id',
@@ -2333,8 +2404,8 @@ core.ChatHistoryListItem _chat(
   'workspaceName': workspaceId == null ? null : 'Workspace A',
   'locked': true,
   'pinned': true,
-  'group': 'legacy-native-folder',
-  'parentChatId': null,
+  'group': group,
+  'parentChatId': parentChatId,
   'characterCardName': 'legacy-card-not-forwarded',
   'characterGroupId': 'legacy-subject-not-forwarded',
 });
@@ -2492,6 +2563,8 @@ class _SidebarRegistryBridge extends OperitRuntimeBridge {
         if (createError case final Object error) throw error;
         value = 'new-chat-id';
       case 'updateChatOrder':
+      case 'updateChatGroups':
+      case 'switchChat':
         value = null;
       case 'acquireToolPkgExecutionEngine':
       case 'releaseToolPkgExecutionEngine':
@@ -2818,7 +2891,7 @@ Widget _tabletSidebar(
               ScreenRouteRegistry.routeIdOf(ScreenRouteRegistry.aiChat),
           drawerConversationState: conversations,
           isTabletSidebarExpanded: expanded.value,
-          tabletSidebarWidth: 280,
+          sidebarState: NavigationSidebarState(),
           collapsedTabletSidebarWidth: 56,
           onExpandSidebar: () => expanded.value = true,
           onCollapseSidebar: () => expanded.value = false,

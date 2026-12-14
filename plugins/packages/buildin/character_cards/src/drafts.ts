@@ -1,5 +1,10 @@
 import type { Card, Group, TagValues } from "./model";
 
+/** Orders cards by manual position, creation time and identity for deterministic ties. */
+export function compareCardsByOrder(left: Card, right: Card): number {
+  return left.sortOrder - right.sortOrder || left.createdAt - right.createdAt || left.id.localeCompare(right.id);
+}
+
 /** Initializes an explicit new-character form using the canonical schema's creation values. */
 export function createCharacterDraft(): Card {
   return {
@@ -8,7 +13,7 @@ export function createCharacterDraft(): Card {
     advancedCustomPrompt: "", marks: "", chatModelBindingMode: "FOLLOW_GLOBAL", chatModelId: null, chatProviderId: null,
     ttsConfigId: null, themeConfigId: null, memoryBindingMode: "CHARACTER", sharedMemoryId: null, sharedMemoryMounts: [],
     toolAccessConfig: { enabled: false, allowedBuiltinTools: [], allowedPackages: [], allowedSkills: [], allowedMcpServers: [] },
-    createdAt: 0, updatedAt: 0,
+    sortOrder: 0, createdAt: 0, updatedAt: 0,
   };
 }
 
@@ -38,7 +43,7 @@ export function readCharacter(value: unknown, id = ""): Card {
   if (card.themeConfigId?.trim() === "") card.themeConfigId = null;
   card.attachedTagIds = card.attachedTagIds.filter((tag): tag is string => typeof tag === "string");
   if (card.memoryBindingMode !== "SHARED") card.memoryBindingMode = "CHARACTER";
-  for (const field of ["createdAt", "updatedAt"] as const) {
+  for (const field of ["createdAt", "updatedAt", "sortOrder"] as const) {
     const timestamp = typeof source[field] === "string" ? Number(source[field]) : source[field];
     card[field] = typeof timestamp === "number" && Number.isSafeInteger(timestamp) && timestamp >= 0 ? timestamp : 0;
   }

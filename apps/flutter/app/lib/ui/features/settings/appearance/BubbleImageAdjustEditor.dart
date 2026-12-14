@@ -14,11 +14,16 @@ class BubbleImageAdjustEditor extends StatefulWidget {
     required this.initialStyle,
     required this.onChanged,
     required this.previewBuilder,
+    required this.initialContentPadding,
+    required this.onContentPaddingChanged,
   });
 
   final BubbleImageStyle initialStyle;
   final ValueChanged<BubbleImageStyle> onChanged;
-  final Widget Function(BuildContext, BubbleImageStyle) previewBuilder;
+  final Widget Function(BuildContext, BubbleImageStyle, EdgeInsets)
+  previewBuilder;
+  final EdgeInsets initialContentPadding;
+  final ValueChanged<EdgeInsets> onContentPaddingChanged;
 
   /// Creates the editor's draft and image zoom state.
   @override
@@ -28,6 +33,7 @@ class BubbleImageAdjustEditor extends StatefulWidget {
 
 class _BubbleImageAdjustEditorState extends State<BubbleImageAdjustEditor> {
   late BubbleImageStyle _style;
+  late EdgeInsets _contentPadding;
   final _transform = TransformationController();
 
   /// Starts from the stored image slicing parameters.
@@ -35,6 +41,15 @@ class _BubbleImageAdjustEditorState extends State<BubbleImageAdjustEditor> {
   void initState() {
     super.initState();
     _style = widget.initialStyle;
+    _contentPadding = widget.initialContentPadding;
+  }
+
+  /// Updates each text inset independently from the image slicing parameters.
+  void _changeContentPadding({double? left, double? right}) {
+    setState(() {
+      _contentPadding = _contentPadding.copyWith(left: left, right: right);
+    });
+    widget.onContentPaddingChanged(_contentPadding);
   }
 
   /// Releases the original-image viewport controller.
@@ -174,7 +189,11 @@ class _BubbleImageAdjustEditorState extends State<BubbleImageAdjustEditor> {
                 child: Center(
                   child: SingleChildScrollView(
                     padding: const EdgeInsets.all(12),
-                    child: widget.previewBuilder(context, _style),
+                    child: widget.previewBuilder(
+                      context,
+                      _style,
+                      _contentPadding,
+                    ),
                   ),
                 ),
               ),
@@ -275,6 +294,26 @@ class _BubbleImageAdjustEditorState extends State<BubbleImageAdjustEditor> {
                     divisions: 28,
                     valueText: '${_style.imageScale.toStringAsFixed(1)}x',
                     onChanged: (value) => _change(scale: value),
+                  ),
+                  SettingsSliderRow(
+                    compact: true,
+                    label: l10n.settingsAppearanceBubbleContentPaddingLeft,
+                    value: _contentPadding.left,
+                    min: 0,
+                    max: 128,
+                    divisions: 128,
+                    valueText: '${_contentPadding.left.round()} dp',
+                    onChanged: (value) => _changeContentPadding(left: value),
+                  ),
+                  SettingsSliderRow(
+                    compact: true,
+                    label: l10n.settingsAppearanceBubbleContentPaddingRight,
+                    value: _contentPadding.right,
+                    min: 0,
+                    max: 128,
+                    divisions: 128,
+                    valueText: '${_contentPadding.right.round()} dp',
+                    onChanged: (value) => _changeContentPadding(right: value),
                   ),
                 ],
               ),

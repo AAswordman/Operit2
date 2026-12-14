@@ -361,10 +361,10 @@ impl ClaudeProvider {
                         }
                         MessagePartKind::ToolCall if !part.incomplete => {
                             let (name, input) = StructuredToolCallBridge::toolFunction(part);
-                            blocks.push(json!({"type": "tool_use", "id": sanitize_tool_call_id(part.toolCallId.as_deref().ok_or_else(|| AiServiceError::RequestFailed("Tool call has no ID".into()))?), "name": name, "input": input}));
+                            blocks.push(json!({"type": "tool_use", "id": part.toolCallId.as_deref().ok_or_else(|| AiServiceError::RequestFailed("Tool call has no ID".into()))?, "name": name, "input": input}));
                         }
                         MessagePartKind::ToolResult => blocks.push(json!({
-                            "type": "tool_result", "tool_use_id": sanitize_tool_call_id(part.toolCallId.as_deref().ok_or_else(|| AiServiceError::RequestFailed("Tool result has no call ID".into()))?),
+                            "type": "tool_result", "tool_use_id": part.toolCallId.as_deref().ok_or_else(|| AiServiceError::RequestFailed("Tool result has no call ID".into()))?,
                             "content": self.build_content_array(&part.content), "is_error": part.attributes.get("status").is_some_and(|status| status != "success"),
                         })),
                         _ => {}
@@ -1227,33 +1227,6 @@ fn fit_max_tokens_to_thinking_budget(
     }
     object.insert("max_tokens".to_string(), json!(budget + DEFAULT_MAX_TOKENS));
     Ok(())
-}
-
-fn sanitize_tool_call_id(raw: &str) -> String {
-    let mut output = String::new();
-    let mut previous_underscore = false;
-    for ch in raw.chars() {
-        let next = if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
-            ch
-        } else {
-            '_'
-        };
-        if next == '_' {
-            if !previous_underscore {
-                output.push(next);
-            }
-            previous_underscore = true;
-        } else {
-            output.push(next);
-            previous_underscore = false;
-        }
-    }
-    let output = output.trim_matches('_').to_string();
-    if output.is_empty() {
-        "toolu".to_string()
-    } else {
-        output
-    }
 }
 
 #[cfg(test)]

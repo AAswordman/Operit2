@@ -564,6 +564,7 @@ void main() {
   );
 
   setUp(ClientLogger.initialize);
+
   testWidgets(
     'provider editor validates and persists accounts in the main form',
     (tester) async {
@@ -610,13 +611,17 @@ void main() {
     core.ApiProviderType.openai,
     core.ApiProviderType.openaiGeneric,
   ]) {
-    for (final endpoint in [
-      'https://example.com/v1',
-      'https://another.example/v1',
+    for (final (endpoint, language) in [
+      ('https://example.com/v1', AppLanguage.english),
+      ('https://another.example/v1', AppLanguage.chinese),
+      ('https://example.com/v1', AppLanguage.russian),
     ]) {
       testWidgets(
-        'adding ${type.value} at $endpoint creates an independent provider',
+        'adding ${type.value} at $endpoint with ${language.name} creates an independent provider',
         (tester) async {
+          final previous = UserPreferencesManager.appLanguage.value;
+          UserPreferencesManager.appLanguage.value = language;
+          addTearDown(() => UserPreferencesManager.appLanguage.value = previous);
           final bridge = _ModelSettingsBridge()..providerType = type;
           final original = bridge.provider.toJson();
           final panelKey = GlobalKey<ModelSettingsPanelState>();
@@ -1672,7 +1677,10 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
         );
         result = null;
       case 'getProviderProfiles':
-        result = [provider.toJson()];
+        result = [
+          provider.toJson(),
+          if (createdProvider case final newProfile?) newProfile.toJson(),
+        ];
       case 'getAllModelSummaries':
         result = [
           for (final item in provider.models)
@@ -1807,7 +1815,7 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
                   displayNames: {
                     'en': 'OpenAI',
                     'zh': 'OpenAI',
-                    'fr': 'OpenAI',
+                    'fr': 'OpenAI', 'ru': 'OpenAI',
                   },
                   logoAsset: 'assets/model_logos/OPENAI.svg',
                   logoColored: false,
@@ -1822,7 +1830,7 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
                   providerTypeId: 'LOCAL_GATEWAY',
                   displayName: 'Local Gateway',
                   category: 'local',
-                  displayNames: {'en': 'Local Gateway'},
+                  displayNames: {'en': 'Local Gateway', 'zh': '本地网关', 'ru': 'Локальный шлюз'},
                   logoAsset: null,
                   logoColored: false,
                   pluginPackageName: null,

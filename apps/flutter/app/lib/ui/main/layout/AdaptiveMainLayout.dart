@@ -8,6 +8,7 @@ import '../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../components/DrawerConversationState.dart';
 import '../navigation/AppNavigationModels.dart';
 import 'NavigationLayoutMetrics.dart';
+import 'NavigationSidebarState.dart';
 import 'PhoneLayout.dart';
 import 'TabletLayout.dart';
 
@@ -52,6 +53,7 @@ class _AdaptiveMainLayoutState extends State<AdaptiveMainLayout> {
   // Reparent the entire page cache in the same frame instead of disposing it
   // together with the outgoing navigation layout.
   final GlobalKey _contentKey = GlobalKey();
+  final NavigationSidebarState _sidebarState = NavigationSidebarState();
 
   @override
   Widget build(BuildContext context) {
@@ -59,6 +61,7 @@ class _AdaptiveMainLayoutState extends State<AdaptiveMainLayout> {
     final content = KeyedSubtree(key: _contentKey, child: widget.content);
     if (useTabletLayoutForWidth(width)) {
       return TabletLayout(
+        sidebarState: _sidebarState,
         bridge: widget.bridge,
         content: content,
         navigationEntries: widget.navigationEntries,

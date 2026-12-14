@@ -79,8 +79,6 @@ HTTP clients or introduce platform-specific branches.
   metadata parsing.
 - `model_list/gemini.rs`: Gemini query-key authentication, versioned model-list
   paths, and generation-model filtering.
-- `model_list/codex.rs`: versioned Codex catalog requests with the inference client's
-  identity, service-provided slugs, visibility, display names and reasoning levels.
 - `model_list/tests.rs`: request and model-parsing unit tests.
 
 Private functions use Rust `snake_case`; the existing public `ModelListFetcher`

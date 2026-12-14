@@ -8,6 +8,7 @@ import 'package:operit2/l10n/generated/app_localizations_en.dart';
 import 'package:operit2/ui/main/components/DrawerContent.dart';
 import 'package:operit2/ui/main/components/DrawerConversationState.dart';
 import 'package:operit2/ui/main/layout/NavigationLayoutMetrics.dart';
+import 'package:operit2/ui/main/layout/NavigationSidebarState.dart';
 import 'package:operit2/ui/main/layout/TabletLayout.dart';
 import 'package:operit2/ui/main/screens/ScreenRouteRegistry.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
@@ -130,6 +131,28 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('chosen width survives layout disposal during the same session', (
+    tester,
+  ) async {
+    final sidebarState = NavigationSidebarState();
+    await _pumpLayout(tester, sidebarState: sidebarState);
+    await tester.drag(find.byKey(_handleKey), const Offset(-40, 0));
+    await tester.pumpAndSettle();
+    expect(_panelWidth(tester), 240);
+    final previousLayout = tester.state(find.byType(TabletLayout));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(previousLayout.mounted, isFalse);
+    await _pumpLayout(tester, sidebarState: sidebarState);
+    expect(_panelWidth(tester), 240);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _pumpLayout(tester, sidebarState: NavigationSidebarState());
+    expect(_panelWidth(tester), navigationSidebarDefaultWidth);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('narrow windows clamp immediately without losing chosen width', (
     tester,
   ) async {
@@ -181,9 +204,11 @@ void main() {
   });
 }
 
+/// Measures the visible conversation sidebar after layout and animation.
 double _panelWidth(WidgetTester tester) =>
     tester.getSize(find.byKey(_panelKey)).width;
 
+/// Mounts a conversation layout with optional host-owned session state.
 Future<void> _pumpLayout(
   WidgetTester tester, {
   double zoom = 1,
@@ -191,12 +216,14 @@ Future<void> _pumpLayout(
   Widget content = const SizedBox.expand(),
   ValueNotifier<bool>? expanded,
   ValueNotifier<String>? selectedRoute,
+  NavigationSidebarState? sidebarState,
 }) async {
   tester.view.physicalSize = const Size(1200, 800);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
   final expansion = expanded ?? ValueNotifier(true);
+  final sessionSidebarState = sidebarState ?? NavigationSidebarState();
   if (expanded == null) addTearDown(expansion.dispose);
   final conversations = ValueNotifier(
     const DrawerConversationState(
@@ -243,6 +270,7 @@ Future<void> _pumpLayout(
               child: AnimatedBuilder(
                 animation: Listenable.merge([expansion, ?selectedRoute]),
                 builder: (context, _) => TabletLayout(
+                  sidebarState: sessionSidebarState,
                   bridge: bridge,
                   content: SizedBox(key: _contentKey, child: content),
                   navigationEntries: ScreenRouteRegistry.mainSidebarEntries(

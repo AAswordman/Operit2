@@ -68,6 +68,27 @@ test("model-only chat bindings remain in the unbound sidebar category", () => {
   assert.equal(sections.some(section => section.id === "model:chat"), false);
 });
 
+/** Role-card sections inherit the persisted directory order so a manual reorder changes the sidebar. */
+test("sidebar character sections follow the supplied card directory order", () => {
+  const projection = loadModule("src/ui-sidebar.ts"), directory = fixture().snapshot, chats = summaries();
+  const reversed = { ...directory, cards: [...directory.cards].reverse() };
+  const sections = plain(projection.characterSidebarSections(reversed, [
+    { chatId: chats[0].id, selection: "card:operit" },
+    { chatId: chats[1].id, selection: null },
+  ], chats));
+  assert.deepEqual(sections.filter(section => section.kind === "card").map(section => section.id), reversed.cards.map(card => "card:" + card.id));
+});
+
+/** Distinguishes section-reorder drag payloads from chat-id payloads at the shared category drop target. */
+test("section drag payload is recognized only for explicit section identities", () => {
+  const layout = loadModule("src/ui-sidebar-native-layout.ts");
+  assert.equal(layout.sectionDragType, "character-sidebar.section");
+  assert.equal(layout.isSectionDragData({ sectionId: "card:operit" }), true);
+  assert.equal(layout.isSectionDragData("ui-chat-one"), false);
+  assert.equal(layout.isSectionDragData({ sectionId: 3 }), false);
+  assert.equal(layout.isSectionDragData(null), false);
+});
+
 /** Keeps surviving orphan conversations reachable and rejects recursive native metadata explicitly. */
 test("conversation tree preserves sibling order and validates parent cycles", () => {
   const { SidebarChatTree } = loadModule("src/sidebar-chat-tree.ts");

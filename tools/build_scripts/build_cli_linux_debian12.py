@@ -129,6 +129,14 @@ def git_files(directory: Path) -> set[str]:
     return {os.fsdecode(name) for name in raw.split(b"\0") if name}
 
 
+def reset_workspace_entry(path: Path) -> None:
+    """Remove a stale tracked entry of any filesystem shape."""
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
+
+
 def sync_workspace(repo_root: Path, workspace: Path) -> None:
     """Copy only tracked sources while retaining caches created by the container itself."""
     names = {name for name in git_files(repo_root) if (repo_root / name).exists() or (repo_root / name).is_symlink()}
@@ -137,12 +145,12 @@ def sync_workspace(repo_root: Path, workspace: Path) -> None:
         subprocess.run(["git", "-C", str(workspace), "init", "--quiet"], check=True)
     previous = git_files(workspace)
     for name in previous - names:
-        (workspace / name).unlink(missing_ok=True)
+        reset_workspace_entry(workspace / name)
     for name in names:
         source, target = repo_root / name, workspace / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        if target.is_symlink():
-            target.unlink()
+        if source.is_symlink() or target.is_symlink() or target.is_dir():
+            reset_workspace_entry(target)
         if source.is_symlink() and not source.resolve().is_relative_to(repo_root.resolve()):
             raise RuntimeError(f"Tracked symlink leaves the source tree: {source}")
         shutil.copy2(source, target, follow_symlinks=False)

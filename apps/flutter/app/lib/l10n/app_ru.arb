@@ -206,6 +206,7 @@
   "workspaceDockDropTarget": "Перетащите в рабочую область",
   "workspaceOpenWith": "Открыть с помощью",
   "workspaceBuiltInPreview": "Встроенный предпросмотр",
+  "workspaceTextEditor": "Текстовый редактор",
   "workspacePluginUnsavedChanges": "Сначала сохраните в редакторе или отбросьте несохраненные изменения.",
   "workspaceCloseTabsToRight": "Закрыть вкладки справа",
   "workspaceCloseAllTabs": "Закрыть все вкладки",
@@ -1886,6 +1887,8 @@
   "settingsAppearanceBubbleImageCrop": "сбор урожая",
   "settingsAppearanceBubbleImageRepeat": "Повторяющаяся область",
   "settingsAppearanceBubbleImageScale": "Шкала изображений",
+  "settingsAppearanceBubbleContentPaddingLeft": "Внутренний отступ слева",
+  "settingsAppearanceBubbleContentPaddingRight": "Внутренний отступ справа",
   "settingsAppearanceBubbleImageCropLeft": "Сброс оставили",
   "settingsAppearanceBubbleImageCropTop": "Верхний капот",
   "settingsAppearanceBubbleImageCropRight": "Посадка справа",
@@ -3911,11 +3914,11 @@
   "extensionsSearchMarket": "Поиск на рынке и официальные расширения",
   "extensionsTab": "Расширения",
   "extensionsDrop": "Откажитесь от расширения импорта",
-  "extensionsDropTypes": "Поддерживает .toolpkg, .js, .ts и .hjson",
+  "extensionsDropTypes": "Поддерживаются файлы .toolpkg и .js",
   "extensionsImportPlugin": "Импортный плагин",
   "extensionsSelectToolPkg": "Выберите файл .toolpkg",
   "extensionsImportScript": "Импорт скриптового пакета",
-  "extensionsScriptTypes": ".js, .ts, .hjson или .toolpkg",
+  "extensionsScriptTypes": ".js или .toolpkg",
   "extensionsAddSkill": "Добавить мастерство",
   "extensionsSkillSources": "GitHub репозиторий, ZIP или ручной ввод",
   "extensionsAddMcp": "Добавить MCP сервер",
@@ -3933,7 +3936,7 @@
       }
     }
   },
-  "extensionsDropRejected": "Невозможно импортировать эти файлы напрямую: {files}. Используйте расширение Add для импорта навыков или MCP серверов.",
+  "extensionsDropRejected": "Не удалось импортировать «{files}». Выберите файл .toolpkg или .js.",
   "@extensionsDropRejected": {
     "placeholders": {
       "files": {
@@ -4113,6 +4116,11 @@
   "settingsToolsReadOnly": "Читать только",
   "settingsToolsReadWrite": "Читать и писать",
   "settingsToolsFullAccess": "Полный доступ",
+  "settingsToolsDisabled": "Отключено",
+  "settingsToolsReadOnlyCompact": "Чтение",
+  "settingsToolsReadWriteCompact": "Запись",
+  "settingsToolsFullAccessCompact": "Полный",
+  "settingsToolsDisabledCompact": "Нет",
   "settingsToolsSandboxed": "Sandboxed (с поддержкой MacOS App Sandbox)",
   "settingsToolsUnsandboxed": "Не песочница (отключение MacOS App Sandbox)",
   "settingsToolsIsolation": "Изоляция приложений",
@@ -4136,6 +4144,7 @@
   "settingsToolsReadOnlyDescription": "ИИ может читать текущее рабочее пространство и не может запускать инструменты, которые пишут на него.",
   "settingsToolsReadWriteDescription": "ИИ может читать и писать в текущее рабочее пространство. Песочница в приложении остается включенной.",
   "settingsToolsFullAccessDescription": "ИИ может читать и писать в текущее рабочее пространство. Этот режим отключает песочницу в приложении.",
+  "settingsToolsDisabledDescription": "ИИ не может использовать инструменты, а сведения о рабочем пространстве исключаются из запросов.",
   "settingsToolsAuthorizationFailed": "Разрешение не удалось: {error}",
   "@settingsToolsAuthorizationFailed": {
     "placeholders": {
@@ -5234,7 +5243,7 @@
   "uiExtensionCatalogControllerRemove": "Не удалось удалить расширение: {id}",
   "uiExtensionCatalogControllerRemove2": "Не удалось удалить навык: {id}",
   "uiExtensionCatalogControllerUpdate": "Для «{displayName}» нет источника обновлений.",
-  "uiExtensionCatalogControllerImportPackageFile": "Выбранный файл не является ToolPkg: {path}",
+  "uiExtensionCatalogControllerImportPackageFile": "Не удалось импортировать «{path}». Выберите файл плагина с расширением .toolpkg.",
   "uiToolPkgDependencyGraphLabel": "Доступно",
   "uiToolPkgDependencyGraphLabel2": "Несовместимая версия",
   "uiToolPkgDependencyGraphLabel3": "Нет зависимостей",

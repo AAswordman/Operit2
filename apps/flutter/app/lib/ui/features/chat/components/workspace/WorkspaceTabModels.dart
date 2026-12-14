@@ -5,6 +5,14 @@ import 'package:operit2/core/web_visit/WebVisitModels.dart';
 import '../../../../common/contributions/PluginWorkspacePresentation.dart';
 import 'file_preview/WorkspaceTextDocument.dart';
 import 'WorkspaceArtifactOwner.dart';
+import 'WorkspaceFileOpener.dart';
+
+export 'WorkspaceFileOpener.dart'
+    show
+        WorkspaceFilePreviewKind,
+        workspacePreviewKindForPath,
+        workspaceFileKindSupportsText,
+        workspacePreviewIconForKind;
 
 enum WorkspaceTabKind {
   home,
@@ -18,20 +26,6 @@ enum WorkspaceTabKind {
   plugin,
 }
 
-enum WorkspaceFilePreviewKind {
-  image,
-  audio,
-  video,
-  pdf,
-  word,
-  spreadsheet,
-  presentation,
-  html,
-  markdown,
-  text,
-  binary,
-}
-
 class WorkspaceTab {
   /// Creates a workspace tab with optional persistent text editing state.
   const WorkspaceTab({
@@ -43,6 +37,7 @@ class WorkspaceTab {
     this.absolutePath,
     this.textDocument,
     this.previewKind,
+    this.fileOpener,
     this.url,
     this.userAgent,
     this.headers,
@@ -56,10 +51,10 @@ class WorkspaceTab {
     this.pluginEntryId,
     this.pluginPackageName,
     this.pluginUiModuleId,
-    this.pluginPresentation,
+    PluginWorkspacePresentation? pluginPresentation,
     this.identityToken = '',
     this.owner,
-  });
+  }) : _pluginPresentation = pluginPresentation;
 
   final WorkspaceTabKind kind;
   final String title;
@@ -69,6 +64,7 @@ class WorkspaceTab {
   final String? absolutePath;
   final WorkspaceTextDocument? textDocument;
   final WorkspaceFilePreviewKind? previewKind;
+  final WorkspaceFileOpener? fileOpener;
   final String? url;
   final String? userAgent;
   final Map<String, String>? headers;
@@ -82,12 +78,25 @@ class WorkspaceTab {
   final String? pluginEntryId;
   final String? pluginPackageName;
   final String? pluginUiModuleId;
-  final PluginWorkspacePresentation? pluginPresentation;
+  final PluginWorkspacePresentation? _pluginPresentation;
+
+  /// Resolves file plugins through the same selected application as built-ins.
+  PluginWorkspacePresentation? get pluginPresentation =>
+      kind == WorkspaceTabKind.filePreview
+      ? fileOpener?.plugin
+      : _pluginPresentation;
+
+  /// Reports whether the selected built-in application renders markup.
+  bool get showPreview => switch (fileOpener?.kind) {
+    WorkspaceFilePreviewKind.markdown || WorkspaceFilePreviewKind.html => true,
+    _ => false,
+  };
   final String identityToken;
   final WorkspaceArtifactOwner? owner;
 
+  /// Switches file presentation while keeping the tab's identity and draft.
   WorkspaceTab withFileOpener(
-    PluginWorkspacePresentation? opener,
+    WorkspaceFileOpener? opener,
     WorkspaceTextDocument? document,
   ) => WorkspaceTab(
     kind: kind,
@@ -98,7 +107,7 @@ class WorkspaceTab {
     absolutePath: absolutePath,
     previewKind: previewKind,
     textDocument: document,
-    pluginPresentation: opener,
+    fileOpener: opener,
     identityToken: identityToken,
     owner: owner,
   );
@@ -120,6 +129,7 @@ class WorkspaceTab {
       absolutePath: absolute,
       textDocument: textDocument,
       previewKind: preview,
+      fileOpener: fileOpener,
       identityToken: identityToken,
       owner: owner,
     );
@@ -133,107 +143,4 @@ class WorkspaceTabDragPayload {
   const WorkspaceTabDragPayload({required this.tab});
 
   final WorkspaceTab tab;
-}
-
-WorkspaceFilePreviewKind workspacePreviewKindForPath(String path) {
-  final extension = path.split('.').last.toLowerCase();
-  switch (extension) {
-    case 'png':
-    case 'jpg':
-    case 'jpeg':
-    case 'gif':
-    case 'bmp':
-    case 'webp':
-    case 'heic':
-    case 'heif':
-    case 'svg':
-      return WorkspaceFilePreviewKind.image;
-    case 'mp3':
-    case 'wav':
-    case 'm4a':
-    case 'aac':
-    case 'ogg':
-    case 'opus':
-    case 'flac':
-      return WorkspaceFilePreviewKind.audio;
-    case 'mp4':
-    case 'm4v':
-    case 'mov':
-    case 'mkv':
-    case 'avi':
-    case 'webm':
-    case '3gp':
-      return WorkspaceFilePreviewKind.video;
-    case 'pdf':
-      return WorkspaceFilePreviewKind.pdf;
-    case 'docx':
-      return WorkspaceFilePreviewKind.word;
-    case 'xlsx':
-    case 'xlsm':
-    case 'csv':
-    case 'tsv':
-      return WorkspaceFilePreviewKind.spreadsheet;
-    case 'pptx':
-      return WorkspaceFilePreviewKind.presentation;
-    case 'html':
-    case 'htm':
-      return WorkspaceFilePreviewKind.html;
-    case 'md':
-    case 'markdown':
-      return WorkspaceFilePreviewKind.markdown;
-    case 'txt':
-    case 'log':
-    case 'json':
-    case 'xml':
-    case 'yaml':
-    case 'yml':
-    case 'toml':
-    case 'ini':
-    case 'dart':
-    case 'kt':
-    case 'java':
-    case 'rs':
-    case 'js':
-    case 'ts':
-    case 'tsx':
-    case 'jsx':
-    case 'css':
-    case 'scss':
-    case 'py':
-    case 'go':
-    case 'c':
-    case 'cpp':
-    case 'h':
-    case 'hpp':
-    case 'sh':
-    case 'bat':
-    case 'ps1':
-      return WorkspaceFilePreviewKind.text;
-  }
-  return WorkspaceFilePreviewKind.binary;
-}
-
-IconData workspacePreviewIconForKind(WorkspaceFilePreviewKind kind) {
-  switch (kind) {
-    case WorkspaceFilePreviewKind.image:
-      return Icons.image_outlined;
-    case WorkspaceFilePreviewKind.audio:
-      return Icons.audio_file_outlined;
-    case WorkspaceFilePreviewKind.video:
-      return Icons.video_file_outlined;
-    case WorkspaceFilePreviewKind.pdf:
-      return Icons.picture_as_pdf_outlined;
-    case WorkspaceFilePreviewKind.word:
-      return Icons.article_outlined;
-    case WorkspaceFilePreviewKind.spreadsheet:
-      return Icons.table_chart_outlined;
-    case WorkspaceFilePreviewKind.presentation:
-      return Icons.slideshow_outlined;
-    case WorkspaceFilePreviewKind.html:
-    case WorkspaceFilePreviewKind.markdown:
-    case WorkspaceFilePreviewKind.text:
-      return Icons.description_outlined;
-    case WorkspaceFilePreviewKind.binary:
-      return Icons.insert_drive_file_outlined;
-  }
 }

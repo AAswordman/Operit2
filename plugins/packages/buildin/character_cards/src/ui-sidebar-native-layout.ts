@@ -17,6 +17,17 @@ export interface SidebarLayoutActions {
   /** Requests confirmation for a conversation deletion initiated by a swipe. */
   confirmSwipeDelete(id: string): void;
   drop(chatId: string, scopeId: string, groupId: string | null, targetId?: string): Promise<void>;
+  /** Persists a new manual order after one character section is dropped onto another. */
+  dropSection(sourceSectionId: string, targetSectionId: string): Promise<void>;
+}
+
+/** Declarative drag type for reordering whole character sections, distinct from per-chat drags. */
+export const sectionDragType = 'character-sidebar.section';
+/** Marks a section-reorder payload so a shared drop target can tell it from a chat-id payload. */
+export interface SectionDragData { sectionId: string }
+/** Recognizes a role-section payload separately from conversation identities. */
+export function isSectionDragData(value: unknown): value is SectionDragData {
+  return value !== null && typeof value === 'object' && typeof (value as { sectionId?: unknown }).sectionId === 'string';
 }
 
 /** Exact dimensions from the pre-migration native drawer, not browser CSS approximations. */
@@ -158,18 +169,32 @@ function sidebarRowBuilders(ctx: ComposeDslContext, current: CurrentSidebar, sta
       : ctx.UI.Box({ width: m.categoryAvatar, height: m.categoryAvatar, contentAlignment: 'center',
         background: colors.surfaceContainerLow.copy({ alpha: 0.72 }), backgroundShape: { type: 'circle' } },
       ctx.UI.Icon({ name: section.kind === 'group' ? 'Groups' : 'AccountTree', size: 14, tint: colors.onSurfaceVariant }));
+    // Only role-card headers participate in manual reordering; role groups keep their member-driven order.
+    const reorderable = section.kind === 'card';
+    const header = ctx.UI.Row({ fillMaxWidth: true, verticalAlignment: 'center', height: 24, onClick: () => actions.toggleSection(section.id),
+      modifier: ctx.Modifier.clip({ cornerRadius: m.categoryRadius }) }, [avatar, gap(8),
+      ctx.UI.Text({ text: section.title, style: 'titleSmall', fontWeight: '700', maxLines: 1, overflow: 'ellipsis',
+        modifier: ctx.Modifier.widthIn({ max: 170 }), color: colors.onSurface }), gap(8),
+      ctx.UI.Text({ text: String(section.chats.length), style: 'labelSmall', fontWeight: '700', color: colors.onSurfaceVariant.copy({ alpha: 0.64 }) }),
+      ctx.UI.GradientRule({ weight: 1, paddingHorizontal: 10, height: 2, startColor: colors.outlineVariant.copy({ alpha: 0.62 }), endColor: colors.outlineVariant.copy({ alpha: 0 }) }),
+      ...(reorderable ? [ctx.UI.Tooltip({ message: text("reorderCharacterCard") },
+        ctx.UI.Icon({ name: 'DragIndicator', size: 16, tint: colors.onSurfaceVariant.copy({ alpha: 0.5 }) }))] : []),
+      ctx.UI.Icon({ name: sectionCollapsed ? 'KeyboardArrowDown' : 'KeyboardArrowUp', size: 18, tint: colors.onSurfaceVariant.copy({ alpha: 0.78 }) }),
+    ]);
+    const draggableHeader = reorderable ? ctx.UI.Draggable({ key: 'sidebar-section-drag-' + section.id,
+      data: { sectionId: section.id }, dragType: sectionDragType, enabled: !state.busy, longPress: true,
+      feedback: ctx.UI.Row({ width: 180, height: 30, paddingHorizontal: 10, verticalAlignment: 'center',
+        background: colors.surfaceContainerHighest, backgroundShape: { cornerRadius: 8 } },
+      ctx.UI.Text({ text: section.title, weight: 1, maxLines: 1, overflow: 'ellipsis', fontSize: 13, color: colors.onSurface })) }, header) : header;
     return ctx.UI.Column({ key: 'sidebar-section-' + section.id, fillMaxWidth: true,
       paddingStart: m.categoryStart, paddingEnd: m.categoryEnd, paddingTop: 5, paddingBottom: 5 },
-      ctx.UI.DragTarget({ key: 'sidebar-category-drop-' + section.id, acceptedTypes: [dragType(section)],
-        onDrop: (id) => actions.drop(String(id), section.id, null) },
-      ctx.UI.Row({ fillMaxWidth: true, verticalAlignment: 'center', height: 24, onClick: () => actions.toggleSection(section.id),
-        modifier: ctx.Modifier.clip({ cornerRadius: m.categoryRadius }) }, [avatar, gap(8),
-        ctx.UI.Text({ text: section.title, style: 'titleSmall', fontWeight: '700', maxLines: 1, overflow: 'ellipsis',
-          modifier: ctx.Modifier.widthIn({ max: 170 }), color: colors.onSurface }), gap(8),
-        ctx.UI.Text({ text: String(section.chats.length), style: 'labelSmall', fontWeight: '700', color: colors.onSurfaceVariant.copy({ alpha: 0.64 }) }),
-        ctx.UI.GradientRule({ weight: 1, paddingHorizontal: 10, height: 2, startColor: colors.outlineVariant.copy({ alpha: 0.62 }), endColor: colors.outlineVariant.copy({ alpha: 0 }) }),
-        ctx.UI.Icon({ name: sectionCollapsed ? 'KeyboardArrowDown' : 'KeyboardArrowUp', size: 18, tint: colors.onSurfaceVariant.copy({ alpha: 0.78 }) }),
-      ])));
+      ctx.UI.DragTarget({ key: 'sidebar-category-drop-' + section.id,
+        acceptedTypes: reorderable ? [dragType(section), sectionDragType] : [dragType(section)],
+        hoverBorderColor: colors.primary.copy({ alpha: 0.55 }), shape: { cornerRadius: m.categoryRadius },
+        onDrop: (data) => isSectionDragData(data)
+          ? actions.dropSection(data.sectionId, section.id)
+          : actions.drop(String(data), section.id, null) },
+      draggableHeader));
   }
 
   /** Uses the shared sidebar material for grouped and ungrouped conversation headers. */

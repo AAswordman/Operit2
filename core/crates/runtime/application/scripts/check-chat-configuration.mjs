@@ -62,12 +62,13 @@ verify(!/chat\.configuration\.binding|readBinding|writeBinding|deleteBinding/.te
 verify(/invokeToolPkgPublicApi/.test(support) && !/SoftwareSettings\.exec|execCore|callDependency/.test(support), "Typed native invocations must use the authenticated existing public API bridge");
 const create = section(history, "async fn createChatDraft(", "/// Opens a real history and marks");
 verify((create.match(/ChatConfigurationApi::ready\(/g) ?? []).length === 1, "Creation must retain exactly one configuration owner");
-verify(/ToolPkgChatLifecycleHookBridge::snapshot\(\)\.await\?/.test(create), "Creation must await the ready lifecycle snapshot");
+verify(/ToolPkgChatLifecycleHookBridge::snapshot\(&service\.tool_handler\)\.await\?/.test(create), "Creation must await the ready lifecycle snapshot");
 verify(create.indexOf("dispatchBeforeCreate") < create.indexOf("resolveDraft") && create.indexOf("resolveDraft") < create.indexOf("commitChatDraft"), "Creation must complete hook and draft resolve before committing any record");
 verify(create.indexOf("commitChatDraft") < create.lastIndexOf("publishChatConfiguration"), "Creation cannot publish before atomic commit");
 verify(/sourceChatId: sourceChatId\.clone\(\)/.test(create) && /sourceMessageTimestamp/.test(create), "Lifecycle must receive genuine explicit source and branch point");
 verify(!/inheritGroup|\.selection\b|contextKey\.(?:split|strip_prefix|starts_with)/.test(create), "Core must not interpret plugin inheritance markers");
-verify(/existingConfiguration\.contextKey == configuration\.contextKey/.test(create) && /current\.workspaceId == draft\.workspaceId/.test(create) && /hasUserMessage/.test(create), "Empty-chat reuse must compare provider-resolved opaque context identity and workspace");
+verify(!/reuseEmptyChat|return Ok\(currentId\)|existingConfiguration\.contextKey/.test(history), "Creation must never return an old empty conversation identity");
+verify(/emptyChatDraftIds/.test(create) && /self\.deleteChatHistory\(service, obsoleteId\)\.await\?/.test(create), "Obsolete drafts must pass through the canonical owner and synced deletion lifecycle");
 verify(/for \(initial of configuration/.test(create) || /for initial in &configuration\.initialMessages/.test(create), "Creation must persist exactly the ordered initialMessages explicitly declared by the plugin");
 verify(/if let Some\(participantId\) = &initial\.participantId/.test(create) && /opening\.pluginExtensions\.insert/.test(create) && !/storeSnapshot|messageExtension|executionData/.test(create), "Opening messages persist author identity without execution configuration");
 verify(!/profile\.openingStatement|participants\.first|configuration\.profile/.test(create), "Core must not infer opening statements or select an execution participant during draft display");

@@ -26,7 +26,7 @@ class WorkspaceTabStrip extends StatelessWidget {
   final ValueChanged<int> onSelected;
   final ValueChanged<int> onClosed;
   final Future<void> Function(List<WorkspaceTab>) onCloseTabs;
-  final Future<void> Function(WorkspaceTab)? onOpenWith;
+  final Future<void> Function(WorkspaceTab, Offset)? onOpenWith;
 
   /// Builds a horizontally scrollable strip sized for the available width.
   @override
@@ -113,12 +113,13 @@ class WorkspaceTabStrip extends StatelessWidget {
     );
   }
 
-  VoidCallback? _openWithAction(WorkspaceTab tab) {
+  /// Passes the trigger position to the compact file opener menu.
+  ValueChanged<Offset>? _openWithAction(WorkspaceTab tab) {
     final callback = onOpenWith;
     if (tab.kind != WorkspaceTabKind.filePreview || callback == null) {
       return null;
     }
-    return () => callback(tab);
+    return (position) => callback(tab, position);
   }
 
   Future<void> _showTabMenu(
@@ -165,7 +166,7 @@ class WorkspaceTabStrip extends StatelessWidget {
     );
     if (action != null && context.mounted) {
       if (action == -1) {
-        await onOpenWith?.call(tab);
+        await onOpenWith?.call(tab, position);
       } else {
         await onCloseTabs(targets[action]);
       }
@@ -254,7 +255,7 @@ class _TermuxWorkspaceTabStrip extends StatelessWidget {
   final ValueChanged<int> onSelected;
   final ValueChanged<int> onClosed;
   final String Function(WorkspaceTab tab) tabTitle;
-  final VoidCallback? Function(WorkspaceTab tab) openWithAction;
+  final ValueChanged<Offset>? Function(WorkspaceTab tab) openWithAction;
   final Widget Function(BuildContext, WorkspaceTab, Widget) wrapTab;
 
   @override
@@ -383,7 +384,7 @@ class _TermuxWorkspaceTabButton extends StatelessWidget {
   final Color secondaryTextColor;
   final VoidCallback onTap;
   final VoidCallback onClose;
-  final VoidCallback? onOpenWith;
+  final ValueChanged<Offset>? onOpenWith;
 
   @override
   Widget build(BuildContext context) {
@@ -443,8 +444,8 @@ class _TermuxWorkspaceTabButton extends StatelessWidget {
                   ],
                   if (onOpenWith != null)
                     _OpenWithButton(
-                      size: 28,
-                      iconSize: 18,
+                      size: 18,
+                      iconSize: 13,
                       color: textColor,
                       onPressed: onOpenWith!,
                     ),
@@ -473,7 +474,7 @@ class _WorkspaceTabButton extends StatelessWidget {
   final bool selected;
   final VoidCallback onTap;
   final VoidCallback? onClose;
-  final VoidCallback? onOpenWith;
+  final ValueChanged<Offset>? onOpenWith;
 
   @override
   Widget build(BuildContext context) {
@@ -544,8 +545,8 @@ class _WorkspaceTabButton extends StatelessWidget {
               ],
               if (onOpenWith != null)
                 _OpenWithButton(
-                  size: 20,
-                  iconSize: 15,
+                  size: 18,
+                  iconSize: 13,
                   color: contentColor,
                   onPressed: onOpenWith!,
                 ),
@@ -568,17 +569,26 @@ class _OpenWithButton extends StatelessWidget {
   final double size;
   final double iconSize;
   final Color color;
-  final VoidCallback onPressed;
+  final ValueChanged<Offset> onPressed;
 
+  /// Anchors the opener dropdown immediately below the compact trigger.
   @override
   Widget build(BuildContext context) => SizedBox.square(
     dimension: size,
     child: IconButton(
       padding: EdgeInsets.zero,
+      constraints: BoxConstraints.tightFor(width: size, height: size),
+      style: IconButton.styleFrom(
+        minimumSize: Size.square(size),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
       tooltip: context.l10n.workspaceOpenWith,
       iconSize: iconSize,
       icon: Icon(Icons.more_vert, color: color),
-      onPressed: onPressed,
+      onPressed: () {
+        final box = context.findRenderObject()! as RenderBox;
+        onPressed(box.localToGlobal(Offset(0, box.size.height + 4)));
+      },
     ),
   );
 }

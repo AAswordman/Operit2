@@ -2,8 +2,8 @@
 //! Works out the pricing, context, capabilities and request shape a configured model runs with.
 //!
 //! What the user set wins, field by field. A field the user did not set takes what the model
-//! catalog says of the model's id: supplemental built-in metadata when present,
-//! otherwise the models.dev catalog downloaded on this device. A field the catalog
+//! catalog says of the model's id: the fixed list of a provider without a model-list
+//! endpoint, otherwise the models.dev catalog downloaded on this device. A field the catalog
 //! does not give takes what the provider's model list said when the model was added, then the
 //! default. Installed local models are described by their local runtime alone, which takes an
 //! on/off thinking switch for every model.

@@ -324,9 +324,7 @@ environment preflight checks, contract checks, type checks, unit tests, or brows
 and runtime smoke tests. The `cargo check` commands used to generate Dart proxy
 artifacts remain required build steps.
 
-Android Flutter Build uses these four repository secrets for release signing.
-Leaving all four unset produces a build with a one-time test key. Configure all
-four with the same key across builds to support updates in place.
+Android Flutter Build requires these repository secrets:
 
 ```text
 ANDROID_RELEASE_KEYSTORE_BASE64

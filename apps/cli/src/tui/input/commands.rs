@@ -707,6 +707,12 @@ const COMMAND_SPECS: &[TuiCommandSpec] = &[
         options: &[],
     },
     TuiCommandSpec {
+        name: "approval disabled",
+        description_key: TuiTextKey::CommandApprovalDisabledDescription,
+        args: &[],
+        options: &[],
+    },
+    TuiCommandSpec {
         name: "approval allow",
         description_key: TuiTextKey::CommandApprovalAllowDescription,
         args: &[],

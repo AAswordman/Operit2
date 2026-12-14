@@ -2659,13 +2659,21 @@ fn normalizedAiProviderLocaleMap(
     localized: &BTreeMap<String, String>,
     displayName: &str,
 ) -> BTreeMap<String, String> {
-    ["en", "fr", "zh"]
+    ["en", "fr", "zh", "ru"]
         .into_iter()
         .map(|language| {
             let value = localized.get(language).map(String::as_str).unwrap_or("").trim();
             (language.to_string(), if value.is_empty() { displayName.to_string() } else { value.to_string() })
         })
         .collect()
+}
+
+/// Plugin provider names preserve Russian declarations and cover the application locale set.
+#[test]
+fn provider_names_preserve_russian() {
+    let names = normalizedAiProviderLocaleMap(&BTreeMap::from([("ru".into(), "Название".into())]), "Provider");
+    assert_eq!(names["ru"], "Название");
+    for locale in ["en", "fr", "ru", "zh"] { assert!(!names[locale].is_empty()); }
 }
 
 #[allow(non_snake_case)]

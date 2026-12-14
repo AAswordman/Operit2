@@ -11,6 +11,7 @@ import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart' as core;
 import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/main/components/DrawerConversationState.dart';
 import 'package:operit2/ui/main/layout/TabletLayout.dart';
+import 'package:operit2/ui/main/layout/NavigationSidebarState.dart';
 import 'package:operit2/ui/main/navigation/AppNavigationModels.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 import 'package:operit2/ui/window/DesktopWindowChrome.dart';
@@ -105,6 +106,7 @@ void main() {
                       child: DesktopWindowFrame(
                         snapshot: snapshot,
                         child: TabletLayout(
+                          sidebarState: NavigationSidebarState(),
                           bridge: NativeSidebarBridge(),
                           selectedRouteId: 'native.ai_chat',
                           navigationEntries: const [

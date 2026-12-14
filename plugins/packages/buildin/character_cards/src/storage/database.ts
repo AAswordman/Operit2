@@ -1,5 +1,5 @@
 import { CharacterChatStore } from "./chats";
-import { readCharacter } from "../drafts";
+import { compareCardsByOrder, readCharacter } from "../drafts";
 import type { Storage } from "../../../../../types/v201/storage";
 import type {
   CharacterDirectories,
@@ -202,11 +202,12 @@ export class DatabaseCharacterRepository implements CharacterRepositoryOwner {
   /** Reads complete prompt-tag JSON documents. */
   listTags(): Promise<Tag[]> { return this.readConsistent(() => this.readTags()); }
 
-  /** Validates complete character documents including nested configuration. */
+  /** Validates complete character documents including nested configuration, in explicit manual display order. */
   private async readCharacters(): Promise<Card[]> {
     const snapshot = await this.storage.configuration.cards.data();
     return snapshot.entries().filter(([key]) => key.startsWith(recordPrefix))
-      .map(([key, value]) => readCharacter(value, key.slice(recordPrefix.length)));
+      .map(([key, value]) => readCharacter(value, key.slice(recordPrefix.length)))
+      .sort(compareCardsByOrder);
   }
 
   /** Validates complete group documents including ordered members. */

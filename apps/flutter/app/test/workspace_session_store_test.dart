@@ -5,9 +5,131 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/ui/features/chat/components/workspace/WorkspaceSession.dart';
 import 'package:operit2/ui/features/chat/components/workspace/WorkspaceSessionStore.dart';
 import 'package:operit2/ui/features/chat/components/workspace/WorkspaceTabModels.dart';
+import 'package:operit2/ui/features/chat/components/workspace/WorkspaceFileOpener.dart';
 
 /// Covers local workspace switching, retained drafts, and asynchronous ownership.
 void main() {
+  test('source formats use the editor grammar registry', () {
+    for (final path in [
+      'index.php',
+      'template.phtml',
+      'main.swift',
+      'app.vue',
+      'script.rb',
+      'query.sql',
+      'config.jsonc',
+      '.env.local',
+      'Dockerfile',
+      'Makefile',
+      r'C:\project\INDEX.PHP',
+    ]) {
+      expect(
+        workspacePreviewKindForPath(path),
+        WorkspaceFilePreviewKind.text,
+        reason: path,
+      );
+    }
+    expect(
+      workspacePreviewKindForPath('README.mdown'),
+      WorkspaceFilePreviewKind.markdown,
+    );
+    expect(
+      workspacePreviewKindForPath('image.png'),
+      WorkspaceFilePreviewKind.image,
+    );
+    expect(
+      workspacePreviewKindForPath('archive.zip'),
+      WorkspaceFilePreviewKind.binary,
+    );
+  });
+
+  test('official renderers are explicit built-in opening methods', () {
+    expect(
+      WorkspaceFileOpener.builtInsForPath(
+        'index.html',
+      ).map((opener) => opener.kind),
+      [WorkspaceFilePreviewKind.html, WorkspaceFilePreviewKind.text],
+    );
+    expect(
+      WorkspaceFileOpener.builtInsForPath(
+        'README.md',
+      ).map((opener) => opener.kind),
+      [WorkspaceFilePreviewKind.markdown, WorkspaceFilePreviewKind.text],
+    );
+    for (final path in ['icon.svg', r'C:\project\ICON.SVG']) {
+      expect(
+        WorkspaceFileOpener.builtInsForPath(path).map((opener) => opener.kind),
+        [WorkspaceFilePreviewKind.image, WorkspaceFilePreviewKind.text],
+      );
+    }
+    for (final path in ['data.csv', 'data.tsv']) {
+      expect(
+        WorkspaceFileOpener.builtInsForPath(path).map((opener) => opener.kind),
+        [WorkspaceFilePreviewKind.spreadsheet, WorkspaceFilePreviewKind.text],
+      );
+    }
+    expect(
+      WorkspaceFileOpener.builtInsForPath(
+        'photo.png',
+      ).map((opener) => opener.kind),
+      [WorkspaceFilePreviewKind.image],
+    );
+    expect(
+      WorkspaceFileOpener.builtInsForPath('report.pdf').single.kind,
+      WorkspaceFilePreviewKind.pdf,
+    );
+    expect(WorkspaceFileOpener.builtInsForPath('archive.zip'), isEmpty);
+  });
+
+  test(
+    'format-specific openers are selected first and keep editable drafts',
+    () async {
+      final session = WorkspaceSession();
+      for (final path in ['index.php', 'index.html', 'README.md']) {
+        await session.openFile(
+          path: '/workspace/$path',
+          relativePath: path,
+          readText: (_) async => 'original',
+        );
+        final tab = session.tabs.last;
+        expect(tab.fileOpener!.kind, workspacePreviewKindForPath(path));
+        final document = tab.textDocument!;
+        document.updateText('unsaved draft');
+        final preview = tab.withFileOpener(
+          WorkspaceFileOpener.builtIn(tab.previewKind!),
+          document,
+        );
+        final editor = preview.withFileOpener(
+          const WorkspaceFileOpener.builtIn(WorkspaceFilePreviewKind.text),
+          preview.textDocument,
+        );
+        expect(editor.textDocument, same(document));
+        expect(editor.textDocument!.text, 'unsaved draft');
+        expect(editor.textDocument!.isDirty, isTrue);
+        expect(editor.showPreview, isFalse);
+      }
+      session.dispose();
+    },
+  );
+
+  test(
+    'SVG defaults to the image application without decoding it as text',
+    () async {
+      final session = WorkspaceSession();
+      await session.openFile(
+        path: '/workspace/icon.svg',
+        relativePath: 'icon.svg',
+        readText: (_) async => throw StateError('Unexpected text read'),
+      );
+      expect(
+        session.tabs.last.fileOpener!.kind,
+        WorkspaceFilePreviewKind.image,
+      );
+      expect(session.tabs.last.textDocument, isNull);
+      session.dispose();
+    },
+  );
+
   test(
     'different workspaces restore their own visibility and navigation',
     () async {

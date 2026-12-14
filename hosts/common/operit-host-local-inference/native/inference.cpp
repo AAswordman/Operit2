@@ -1,6 +1,10 @@
 #include "operit_local_llm_export.h"
+#if OPERIT_ENABLE_LLAMA || OPERIT_ENABLE_MNN
+#include "NativeChatSession.hpp"
+#endif
 #if OPERIT_ENABLE_LLAMA
 #include "llama.h"
+#include "sampling.h"
 #include "SparkChatTemplate.hpp"
 #endif
 #if OPERIT_ENABLE_MNN
@@ -24,7 +28,7 @@ namespace {
 #if OPERIT_ENABLE_LLAMA
 using Model = std::unique_ptr<llama_model, decltype(&llama_model_free)>;
 using Context = std::unique_ptr<llama_context, decltype(&llama_free)>;
-using Sampler = std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)>;
+using Sampler = std::unique_ptr<common_sampler, decltype(&common_sampler_free)>;
 #endif
 std::mutex inference_mutex;
 std::string loaded_key;
@@ -81,6 +85,8 @@ json llama_generate(const std::string &path, const json &messages, const json &b
     parameters.offload_kqv = false;
     Context context(llama_init_from_model(model, parameters), llama_free);
     if (!context) throw std::runtime_error("llama.cpp could not allocate the inference context");
+    const bool nativeTools = body.value("native_tools", false);
+    std::unique_ptr<operit::NativeChatSession> nativeChat;
     std::vector<std::string> roles, contents;
     for (const auto &message : messages) {
         roles.push_back(message.at("role").get<std::string>());
@@ -91,7 +97,10 @@ json llama_generate(const std::string &path, const json &messages, const json &b
     const char *chat_template = llama_model_chat_template(model, nullptr);
     if (!chat_template) throw std::runtime_error("GGUF model has no chat template; import an instruct/chat model");
     std::string prompt;
-    if (operit::isSparkChatTemplate(chat_template)) {
+    if (nativeTools) {
+        nativeChat = std::make_unique<operit::NativeChatSession>(model, vocab, "", body);
+        prompt = nativeChat->prompt();
+    } else if (operit::isSparkChatTemplate(chat_template)) {
         std::vector<operit::SparkChatMessage> sparkMessages;
         for (size_t i = 0; i < roles.size(); ++i) {
             const auto &message = messages[i];
@@ -122,24 +131,26 @@ json llama_generate(const std::string &path, const json &messages, const json &b
         if (llama_decode(context.get(), llama_batch_get_one(tokens.data() + offset, size))) throw std::runtime_error("llama.cpp prompt evaluation failed");
         offset += size;
     }
-    Sampler sampler(llama_sampler_chain_init(llama_sampler_chain_default_params()), llama_sampler_free);
-    const float temperature = body.value("temperature", 0.7f);
-    if (temperature <= 0) llama_sampler_chain_add(sampler.get(), llama_sampler_init_greedy());
-    else {
-        llama_sampler_chain_add(sampler.get(), llama_sampler_init_top_k(body.value("top_k", 40)));
-        llama_sampler_chain_add(sampler.get(), llama_sampler_init_top_p(body.value("top_p", 0.9f), 1));
-        llama_sampler_chain_add(sampler.get(), llama_sampler_init_temp(temperature));
-        llama_sampler_chain_add(sampler.get(), llama_sampler_init_dist(body.value("seed", LLAMA_DEFAULT_SEED)));
-    }
+    common_params_sampling sampling;
+    sampling.temp = body.value("temperature", 0.7f);
+    sampling.top_k = body.value("top_k", 40);
+    sampling.top_p = body.value("top_p", 0.9f);
+    sampling.seed = body.value("seed", LLAMA_DEFAULT_SEED);
+    sampling.samplers = {COMMON_SAMPLER_TYPE_TOP_K, COMMON_SAMPLER_TYPE_TOP_P, COMMON_SAMPLER_TYPE_TEMPERATURE};
+    if (nativeChat) nativeChat->applySampling(sampling);
+    Sampler sampler(common_sampler_init(model, sampling), common_sampler_free);
+    if (!sampler) throw std::runtime_error("llama.cpp could not initialize chat sampling");
     std::string output;
     auto stop = body.value("stop", json::array());
     if (stop.is_string()) stop = json::array({stop});
+    if (nativeChat) for (const auto &item : nativeChat->stops()) stop.push_back(item);
     for (; generated < maximum && count + generated < static_cast<int>(llama_n_ctx(context.get()));) {
-        auto token = llama_sampler_sample(sampler.get(), context.get(), -1);
+        auto token = common_sampler_sample(sampler.get(), context.get(), -1);
+        common_sampler_accept(sampler.get(), token, true);
         if (llama_vocab_is_eog(vocab, token)) break;
         std::vector<char> piece(256);
-        int size = llama_token_to_piece(vocab, token, piece.data(), piece.size(), 0, false);
-        if (size < 0) { piece.resize(-size); size = llama_token_to_piece(vocab, token, piece.data(), piece.size(), 0, false); }
+        int size = llama_token_to_piece(vocab, token, piece.data(), piece.size(), 0, nativeTools);
+        if (size < 0) { piece.resize(-size); size = llama_token_to_piece(vocab, token, piece.data(), piece.size(), 0, nativeTools); }
         if (size < 0) throw std::runtime_error("Token decoding failed");
         output.append(piece.data(), size);
         ++generated;
@@ -152,14 +163,16 @@ json llama_generate(const std::string &path, const json &messages, const json &b
         if (stopped || generated == maximum) break;
         if (llama_decode(context.get(), llama_batch_get_one(&token, 1))) throw std::runtime_error("llama.cpp token evaluation failed");
     }
-    return {{"text", output}, {"metadata", {{"engine", "llama.cpp"}, {"inputTokens", count}, {"outputTokens", generated}}}};
+    json result = {{"text", output}, {"metadata", {{"engine", "llama.cpp"}, {"inputTokens", count}, {"outputTokens", generated}}}};
+    if (nativeChat) result["message"] = nativeChat->finish(output);
+    return result;
 }
 
 #endif
 #if OPERIT_ENABLE_MNN
 // MNN's loader can report success with missing embeddings. Validate the bundle
 // before entering native loading and keep all generated caches on this device.
-std::string prepare_mnn_config(const std::string &path) {
+std::string prepare_mnn_config(const std::string &path, bool nativeTools) {
     namespace fs = std::filesystem;
     const auto root = fs::canonical(fs::path(path).parent_path());
     auto local_path = [&](const std::string &name, bool required) {
@@ -205,7 +218,7 @@ std::string prepare_mnn_config(const std::string &path) {
     else if (config.contains("embedding_file")) local_path(config.at("embedding_file").get<std::string>(), false);
     // New MNN tokenizers no longer apply the legacy per-role templates.
     // Preserve those bundles by translating their templates to Jinja once.
-    if (!config.contains("jinja") || !config["jinja"].contains("chat_template")) {
+    if (!nativeTools && (!config.contains("jinja") || !config["jinja"].contains("chat_template"))) {
         auto role_template = [&](const std::string &key, const std::string &fallback, bool prefix_only) {
             const auto text = config.value(key, fallback);
             const auto split = text.find("%s");
@@ -255,7 +268,7 @@ json mnn_generate(const std::string &path, const json &messages, const json &bod
         {"top_p", body.value("top_p", 0.9)}, {"top_k", body.value("top_k", 40)},
         {"jinja", {{"context", {{"enable_thinking", body.value("enable_thinking", false)}}}}}};
     if (!mnn_cache) {
-        mnn_cache.reset(MNN::Transformer::Llm::createLLM(prepare_mnn_config(path)));
+        mnn_cache.reset(MNN::Transformer::Llm::createLLM(prepare_mnn_config(path, body.value("native_tools", false))));
         if (!mnn_cache) throw std::runtime_error("MNN could not open the model configuration");
         json config = {{"backend_type", "cpu"}, {"thread_num", settings.value("mnnThreadCount", 4)}, {"async", false}};
         // MNN snapshots sampler options during load(), so apply them first.
@@ -264,9 +277,22 @@ json mnn_generate(const std::string &path, const json &messages, const json &bod
     }
     mnn_cache->reset();
     if (!mnn_cache->set_config(generation.dump())) throw std::runtime_error("MNN rejected generation settings");
-    MNN::Transformer::ChatMessages chat;
-    for (const auto &message : messages) chat.emplace_back(message.at("role").get<std::string>(), text_content(message));
-    const auto prompt = mnn_cache->apply_chat_template(chat);
+    std::unique_ptr<operit::NativeChatSession> nativeChat;
+    std::string prompt;
+    if (body.value("native_tools", false)) {
+        const auto jinja = json::parse(mnn_cache->chat_template_config());
+        if (jinja.at("chat_template").get_ref<const std::string &>().empty()) {
+            throw std::runtime_error("MNN model has no native chat template; select XML compatibility in the model's tool-call setting");
+        }
+        nativeChat = std::make_unique<operit::NativeChatSession>(nullptr, nullptr,
+            jinja.at("chat_template").get<std::string>(), body,
+            jinja.value("bos", ""), jinja.value("eos", ""));
+        prompt = nativeChat->prompt();
+    } else {
+        MNN::Transformer::ChatMessages chat;
+        for (const auto &message : messages) chat.emplace_back(message.at("role").get<std::string>(), text_content(message));
+        prompt = mnn_cache->apply_chat_template(chat);
+    }
     const auto tokens = mnn_cache->tokenizer_encode(prompt);
     const int limit = settings.value("llamaContextSize", 2048);
     if (tokens.empty() || tokens.size() >= static_cast<size_t>(limit))
@@ -279,12 +305,15 @@ json mnn_generate(const std::string &path, const json &messages, const json &bod
     auto output = context->generate_str;
     auto stop = body.value("stop", json::array());
     if (stop.is_string()) stop = json::array({stop});
+    if (nativeChat) for (const auto &item : nativeChat->stops()) stop.push_back(item);
     if (stop.is_array()) for (const auto &item : stop) {
         if (!item.is_string() || item.get_ref<const std::string&>().empty()) continue;
         const auto position = output.find(item.get_ref<const std::string&>());
         if (position != std::string::npos) output.resize(position);
     }
-    return {{"text", output}, {"metadata", {{"engine", "MNN"}, {"inputTokens", context->prompt_len}, {"outputTokens", context->gen_seq_len}}}};
+    json result = {{"text", output}, {"metadata", {{"engine", "MNN"}, {"inputTokens", context->prompt_len}, {"outputTokens", context->gen_seq_len}}}};
+    if (nativeChat) result["message"] = nativeChat->finish(output);
+    return result;
 }
 
 #endif
@@ -298,7 +327,7 @@ extern "C" OPERIT_LOCAL_LLM_EXPORT char *operit_local_llm_generate(const char *e
         const auto body = json::parse(request_json);
         const auto settings = json::parse(settings_json);
         std::string key = std::string(engine) + ":" + path + ":" + settings_json;
-        if (std::strcmp(engine, "mnn") == 0) key += json({{"temperature", body.value("temperature", 0.7)},
+        if (std::strcmp(engine, "mnn") == 0) key += json({{"native_tools", body.value("native_tools", false)}, {"temperature", body.value("temperature", 0.7)},
             {"top_p", body.value("top_p", 0.9)}, {"top_k", body.value("top_k", 40)}}).dump();
         if (loaded_key != key) { clear_models(); loaded_key = key; }
         if (std::strcmp(engine, "llama-cpp") == 0) {

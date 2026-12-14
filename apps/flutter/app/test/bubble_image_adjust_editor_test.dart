@@ -10,6 +10,74 @@ import 'package:operit2/ui/features/settings/appearance/BubbleImageAdjustEditor.
 
 /// Checks live draft rendering, compact controls, and the source nine-slice grid.
 void main() {
+  for (final renderMode in [
+    ThemePreferenceDefaults.BUBBLE_IMAGE_RENDER_MODE_TILED_NINE_SLICE,
+    ThemePreferenceDefaults.BUBBLE_IMAGE_RENDER_MODE_NINE_PATCH,
+  ]) {
+    testWidgets('large image zoom changes painted caps in $renderMode', (
+      tester,
+    ) async {
+      final recorder = ui.PictureRecorder();
+      final canvas = Canvas(recorder);
+      canvas.drawColor(Colors.white, BlendMode.src);
+      canvas.drawRect(
+        const Rect.fromLTWH(0, 0, 300, 1000),
+        Paint()..color = const Color(0xFFFF0000),
+      );
+      final picture = recorder.endRecording();
+      final image = picture.toImageSync(1000, 1000);
+      picture.dispose();
+      addTearDown(image.dispose);
+      final resolver = _ImageResolver(image);
+      const captureKey = ValueKey('zoom-capture');
+      for (final scale in [1.0, 1.8, 3.0]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: ThemeAssetScope(
+              resolver: resolver,
+              child: Center(
+                child: RepaintBoundary(
+                  key: captureKey,
+                  child: SizedBox(
+                    width: 200,
+                    height: 100,
+                    child: BubbleSurface(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.zero,
+                      imageStyle: BubbleImageStyle(
+                        imagePath: 'large.png',
+                        imageScale: scale,
+                        renderMode: renderMode,
+                      ),
+                      child: const SizedBox.expand(),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final boundary = tester.renderObject<RenderRepaintBoundary>(
+          find.byKey(captureKey),
+        );
+        final pixels = (await tester.runAsync(() async {
+          final capture = await boundary.toImage(pixelRatio: 1);
+          final bytes = await capture.toByteData(
+            format: ui.ImageByteFormat.rawRgba,
+          );
+          capture.dispose();
+          return bytes;
+        }))!;
+        // Increasing zoom must keep moving the cap boundary even above 1.8x.
+        expect(pixels.getUint8((10 * 200 + 32) * 4 + 1), scale == 1 ? 255 : 0);
+        expect(pixels.getUint8((10 * 200 + 36) * 4 + 1), scale == 3 ? 0 : 255);
+      }
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('phone shows the live draft beside the original across tabs', (
     tester,
   ) async {
@@ -67,12 +135,17 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('图片缩放'));
     await tester.pumpAndSettle();
-    expect(sliders, findsOneWidget);
-    await tester.tap(sliders);
+    expect(sliders, findsNWidgets(3));
+    await tester.tap(sliders.first);
     await tester.pumpAndSettle();
     expect(draft!.imageScale, isNot(1));
     expect(tester.widget<BubbleSurface>(preview).imageStyle, same(draft));
     expect(tester.getRect(preview), previewBounds);
+    final insetSlider = tester.widget<Slider>(sliders.at(1));
+    insetSlider.onChanged!(48);
+    await tester.pump();
+    final padding = tester.widget<BubbleSurface>(preview).child as Padding;
+    expect(padding.padding, const EdgeInsets.fromLTRB(48, 12, 12, 12));
     expect(
       tester
           .widget<InteractiveViewer>(find.byType(InteractiveViewer))
@@ -199,13 +272,15 @@ Widget _editor(
         child: BubbleImageAdjustEditor(
           initialStyle: const BubbleImageStyle(imagePath: 'source.png'),
           onChanged: onChanged ?? (_) {},
-          previewBuilder: (context, style) => BubbleSurface(
+          initialContentPadding: const EdgeInsets.all(12),
+          onContentPaddingChanged: (_) {},
+          previewBuilder: (context, style, padding) => BubbleSurface(
             color: Colors.white,
             borderRadius: BorderRadius.circular(12),
             imageStyle: style,
-            child: const Padding(
-              padding: EdgeInsets.all(12),
-              child: Text('preview result'),
+            child: Padding(
+              padding: padding,
+              child: const Text('preview result'),
             ),
           ),
         ),

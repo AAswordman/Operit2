@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 
 import 'WorkspaceTabModels.dart';
+import 'WorkspaceFileOpener.dart';
 import 'file_preview/WorkspaceTextDocument.dart';
 import '../../../../common/contributions/PluginWorkspacePresentation.dart';
 import '../../../../common/icons/MaterialIconNameResolver.dart';
@@ -46,7 +47,7 @@ class WorkspaceSession extends ChangeNotifier {
     required String path,
     required String relativePath,
     required Future<String> Function(String path) readText,
-    Future<PluginWorkspacePresentation?> Function()? resolveOpener,
+    Future<List<PluginWorkspacePresentation>> Function()? resolveOpeners,
   }) async {
     bool activate() {
       for (final pane in [tabs, secondaryTabs]) {
@@ -68,17 +69,15 @@ class WorkspaceSession extends ChangeNotifier {
     }
 
     if (activate()) return;
-    PluginWorkspacePresentation? opener;
-    try {
-      opener = await resolveOpener?.call();
-    } catch (error) {
-      debugPrint('Unable to discover workspace file openers: $error');
-    }
+    final plugins = resolveOpeners == null
+        ? <PluginWorkspacePresentation>[]
+        : await resolveOpeners();
     final kind = workspacePreviewKindForPath(path);
-    final document =
-        opener == null &&
-            (kind == WorkspaceFilePreviewKind.text ||
-                kind == WorkspaceFilePreviewKind.markdown)
+    final selectedOpener = WorkspaceFileOpener.forFile(
+      path,
+      plugins,
+    ).firstOrNull;
+    final document = workspaceFileKindSupportsText(selectedOpener?.kind)
         ? WorkspaceTextDocument(await readText(relativePath))
         : null;
     // A second request may have opened this file while its contents loaded.
@@ -92,7 +91,7 @@ class WorkspaceSession extends ChangeNotifier {
         absolutePath: path,
         textDocument: document,
         previewKind: kind,
-        pluginPresentation: opener,
+        fileOpener: selectedOpener,
       ),
     );
     selectedIndex = tabs.length - 1;

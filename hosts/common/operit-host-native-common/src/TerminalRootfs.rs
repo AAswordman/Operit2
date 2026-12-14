@@ -136,7 +136,7 @@ pub fn profileIds(root: &Path, instanceId: &str, profiles: &[TerminalProfile]) -
     Ok(ids)
 }
 
-/// Locks every advertised download before deleting retained archive bytes, preserving lock inodes.
+/// Removes retained download files without touching active installation archives.
 pub fn clearCache(root: &Path) -> HostResult<()> {
     let downloads = root.join(".downloads");
     let entries = match fs::read_dir(&downloads) {
@@ -147,17 +147,8 @@ pub fn clearCache(root: &Path) -> HostResult<()> {
     if !fs::symlink_metadata(&downloads)?.is_dir() {
         return Err(HostError::new("Terminal download cache must be a real directory"));
     }
-    let mut locks = Vec::new();
-    for distribution in distributions() {
-        let lock = File::options().write(true).create(true).truncate(false)
-            .open(downloads.join(format!("{}.lock", distribution.id)))?;
-        fs2::FileExt::try_lock_exclusive(&lock)
-            .map_err(|_| HostError::new("A terminal distribution is being installed; wait before clearing its cache"))?;
-        locks.push(lock);
-    }
     for entry in entries {
         let entry = entry?;
-        if entry.path().extension().is_some_and(|extension| extension == "lock") { continue; }
         if entry.file_type()?.is_file() || entry.file_type()?.is_symlink() {
             fs::remove_file(entry.path())?;
         }
@@ -281,30 +272,11 @@ pub fn install(
     fs::create_dir(&staging)?;
     let result = (|| {
         checkCancelled(&control)?;
-        let downloads = root.join(".downloads");
-        fs::create_dir_all(&downloads)?;
-        let lock = File::options().write(true).create(true).truncate(false)
-            .open(downloads.join(format!("{}.lock", distribution.id)))?;
-        fs2::FileExt::try_lock_exclusive(&lock).map_err(|error| HostError::new(format!(
-            "Cannot lock terminal distribution download: {error}"
-        )))?;
-        let archivePath = downloads.join(format!("{}-{}.tar.xz", distribution.id, distribution.sha256));
+        let archivePath = staging.join(format!("{}-{}.tar.xz", distribution.id, distribution.sha256));
         let archiveTarget = archivePath.to_string_lossy().into_owned();
-        let partialPath = operit_host_api::httpDownloadPartialTargetPath(&archiveTarget);
-        let retainedBytes = match Path::new(&partialPath).metadata() {
-            Ok(metadata) => metadata.len(),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
-            Err(error) => return Err(error.into()),
-        };
         let downloadProgress = progress.clone();
-        let complete = archivePath.metadata().is_ok_and(|metadata| metadata.len() == distribution.downloadBytes)
-            || retainedBytes == distribution.downloadBytes;
-        let url = if complete {
-            distribution.url.clone()
-        } else {
-            report(&progress, "connecting", retainedBytes, distribution.downloadBytes);
-            fastestSource(&distribution, control.clone())?
-        };
+        report(&progress, "connecting", 0, distribution.downloadBytes);
+        let url = fastestSource(&distribution, control.clone())?;
         NativeHttpHost::new().downloadFiles(
             HttpDownloadRequest {
                 downloadId: instanceId.into(),
@@ -667,23 +639,21 @@ mod tests {
         assert!(directory.path().join("custom").is_dir());
     }
 
-    /// Keeps resumable bytes untouched while an installer holds its lock, then preserves lock files on cleanup.
+    /// Cache cleanup must not remove a private archive used by an active installation.
     #[test]
-    fn cache_cleanup_excludes_active_installs() {
+    fn cache_cleanup_leaves_active_install_staging_untouched() {
         let directory = tempfile::tempdir().unwrap();
         let downloads = directory.path().join(".downloads");
         fs::create_dir(&downloads).unwrap();
+        let staging = directory.path().join(".rootfs_installing");
+        fs::create_dir(&staging).unwrap();
         let archive = downloads.join("ubuntu.partial");
-        fs::write(&archive, b"resume me").unwrap();
-        let lock = File::options().write(true).create(true).truncate(false)
-            .open(downloads.join("ubuntu-24_04.lock")).unwrap();
-        fs2::FileExt::try_lock_exclusive(&lock).unwrap();
-        assert!(clearCache(directory.path()).is_err());
-        assert_eq!(fs::read(&archive).unwrap(), b"resume me");
-        fs2::FileExt::unlock(&lock).unwrap();
+        let active = staging.join("ubuntu.partial");
+        fs::write(&archive, b"stale").unwrap();
+        fs::write(&active, b"active").unwrap();
         clearCache(directory.path()).unwrap();
         assert!(!archive.exists());
-        assert!(downloads.join("ubuntu-24_04.lock").is_file());
+        assert_eq!(fs::read(active).unwrap(), b"active");
     }
 
     /// Deletes read-only guest directories without following live or dangling symbolic links outside the instance.

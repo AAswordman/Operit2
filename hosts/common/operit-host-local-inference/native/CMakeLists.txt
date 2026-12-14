@@ -1,8 +1,13 @@
 cmake_minimum_required(VERSION 3.22)
 project(operit_local_llm LANGUAGES C CXX)
+if(MSVC)
+    add_compile_options(/utf-8 /FS)
+endif()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 if(OHOS)
+    # In-process inference does not use llama-server subprocess tools on OHOS.
+    set(LLAMA_SUBPROCESS OFF CACHE BOOL "" FORCE)
     # Expose musl's CPU affinity declarations used by the native inference engines.
     add_compile_definitions(_GNU_SOURCE)
     # Match the __n1 namespace exported by the OHOS SDK's libc++ archives.
@@ -32,13 +37,15 @@ else()
 endif()
 include(FetchContent)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
-if(OPERIT_ENABLE_LLAMA)
+if(OPERIT_ENABLE_LLAMA OR OPERIT_ENABLE_MNN)
+set(LLAMA_BUILD_COMMON ON CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_IS_DEV OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_SERVER OFF CACHE BOOL "" FORCE)
 set(LLAMA_CURL OFF CACHE BOOL "" FORCE)
+set(LLAMA_OPENSSL OFF CACHE BOOL "" FORCE)
 set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
 set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
 set(GGML_METAL OFF CACHE BOOL "" FORCE)
@@ -58,6 +65,14 @@ if(OHOS)
         "#if defined(__ANDROID__) || defined(__OHOS__)\n    err = sched_setaffinity("
         operit_llama_cpu "${operit_llama_cpu}")
     file(CONFIGURE OUTPUT "${operit_llama_cpu_source}" CONTENT "${operit_llama_cpu}" @ONLY)
+    # The common x86 CPU detector also pins and restores the current thread.
+    set(operit_llama_common_source "${llama_SOURCE_DIR}/common/common.cpp")
+    file(READ "${operit_llama_common_source}" operit_llama_common)
+    string(REPLACE "pthread_setaffinity_np(pthread_self()," "sched_setaffinity(0,"
+        operit_llama_common "${operit_llama_common}")
+    string(REPLACE "pthread_getaffinity_np(pthread_self()," "sched_getaffinity(0,"
+        operit_llama_common "${operit_llama_common}")
+    file(CONFIGURE OUTPUT "${operit_llama_common_source}" CONTENT "${operit_llama_common}" @ONLY)
 endif()
 endif()
 if(OPERIT_ENABLE_MNN)
@@ -86,6 +101,9 @@ FetchContent_Declare(mnn URL https://codeload.github.com/alibaba/MNN/zip/refs/ta
     URL_HASH SHA256=93d60848879e68be554c247afe376657630a30652a7d8ec713e9e7d1bbf69260
     PATCH_COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_LIST_DIR}/PatchMnnBuild.cmake)
 FetchContent_MakeAvailable(mnn)
+# Apply idempotently to downloaded, cached and explicitly supplied source trees.
+execute_process(COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_LIST_DIR}/PatchMnnBuild.cmake
+    WORKING_DIRECTORY ${mnn_SOURCE_DIR} COMMAND_ERROR_IS_FATAL ANY)
 endif()
 # Isolate the platform C++ runtime from V8 behind the exported C interface.
 if(WIN32 OR ANDROID OR OHOS)
@@ -121,9 +139,9 @@ target_include_directories(operit_local_llm PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_compile_definitions(operit_local_llm PRIVATE
     OPERIT_ENABLE_LLAMA=$<BOOL:${OPERIT_ENABLE_LLAMA}>
     OPERIT_ENABLE_MNN=$<BOOL:${OPERIT_ENABLE_MNN}>)
-if(OPERIT_ENABLE_LLAMA)
+if(OPERIT_ENABLE_LLAMA OR OPERIT_ENABLE_MNN)
     target_include_directories(operit_local_llm PRIVATE ${llama_SOURCE_DIR}/include ${llama_SOURCE_DIR}/vendor)
-    target_link_libraries(operit_local_llm PRIVATE llama)
+    target_link_libraries(operit_local_llm PRIVATE llama-common)
 endif()
 if(OPERIT_ENABLE_MNN)
     target_include_directories(operit_local_llm PRIVATE
@@ -131,4 +149,16 @@ if(OPERIT_ENABLE_MNN)
         ${mnn_SOURCE_DIR}/transformers/llm/engine/include
         ${mnn_SOURCE_DIR}/apps/frameworks/3rd_party/include)
     target_link_libraries(operit_local_llm PRIVATE MNN)
+endif()
+option(OPERIT_LOCAL_CHAT_TESTS "Build native chat protocol tests without model weights" OFF)
+if(OPERIT_LOCAL_CHAT_TESTS)
+    enable_testing()
+    add_executable(operit_native_chat_test tests/native_chat_session_test.cpp)
+    target_link_libraries(operit_native_chat_test PRIVATE llama-common)
+    if(WIN32)
+        target_link_libraries(operit_native_chat_test PRIVATE advapi32)
+    endif()
+    target_include_directories(operit_native_chat_test PRIVATE ${llama_SOURCE_DIR}/vendor)
+    add_test(NAME native_chat_protocol COMMAND operit_native_chat_test
+        "${llama_SOURCE_DIR}/models/templates/Qwen-Qwen3-0.6B.jinja")
 endif()

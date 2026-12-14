@@ -48,6 +48,8 @@ use operit_util::RuntimeStorageLayout::RUNTIME_ROOT_PATH_PREFIX;
 
 use super::StandardWebVisitTool::StandardWebVisitTool;
 
+const IMAGE_RECOGNITION_SYSTEM_PROMPT: &str = "You are an image reader providing observations for the main assistant. Use the user context to focus on relevant visible content, text, and spatial relationships. Return a concise, factual description in the user's language, preserve transcribed text in its original language, and mark unclear details.";
+
 /// Every file operation enters the same preparation and remote dispatch chain.
 macro_rules! route_file {
     ($service:expr, $tool:expr, $prepared:expr) => {
@@ -479,7 +481,7 @@ impl StandardFileSystemTools {
     }
 
     #[allow(non_snake_case)]
-    /// Sends an image plus the caller's intent to the configured image-recognition model.
+    /// Extracts visual evidence under a system role, using caller intent only as observation context.
     /// Returns the model result when image registration and recognition succeed.
     async fn recognizeImageWithIntent(
         &self,
@@ -496,10 +498,17 @@ impl StandardFileSystemTools {
             return None;
         }
 
-        let prompt = format!("{}\n{}", MediaLinkBuilder::image(&imageId), intent);
+        let prompt = format!(
+            "{}\n\nUser context:\n{}",
+            MediaLinkBuilder::image(&imageId),
+            intent,
+        );
         let request = RuntimeChatCallRequest {
             functionType: FunctionType::IMAGE_RECOGNITION,
-            turns: vec![PromptTurn::new(PromptTurnKind::USER, prompt)],
+            turns: vec![
+                PromptTurn::new(PromptTurnKind::SYSTEM, IMAGE_RECOGNITION_SYSTEM_PROMPT),
+                PromptTurn::new(PromptTurnKind::USER, prompt),
+            ],
             recordTokenUsage: false,
             enableThinking: false,
         };

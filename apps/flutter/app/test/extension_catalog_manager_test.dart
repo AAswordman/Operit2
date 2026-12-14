@@ -228,6 +228,35 @@ void main() {
   }
 
   group('local package import scope', () {
+    test('rejects mismatched names before installing a package', () async {
+      final bridge = _CatalogBridge();
+      final controller = ExtensionCatalogController.of(
+        GeneratedCoreProxyClients(bridge),
+      );
+      addTearDown(controller.dispose);
+      for (final (name, toolPkgOnly) in const [
+        ('plugin.toolpkg.zip', true),
+        ('script.js', true),
+        ('unnamed', false),
+        ('source.ts', false),
+        ('metadata.hjson', false),
+      ]) {
+        await expectLater(
+          controller.importPackageFile(
+            '/private/cache/$name',
+            scope: defaultExtensionInstallScope,
+            requireToolPkg: toolPkgOnly,
+          ),
+          throwsA(isA<PackageSelectionError>().having(
+            (error) => error.toString(),
+            'message',
+            allOf(contains(name), contains('.toolpkg'), isNot(contains('/private'))),
+          )),
+        );
+      }
+      expect(bridge.packageFileImports, isEmpty);
+    });
+
     for (final installedScope in <String>['device', 'space']) {
       for (final requireToolPkg in <bool>[false, true]) {
         test('same ID ToolPkg update keeps $installedScope scope '
@@ -364,10 +393,9 @@ void main() {
 
     for (final (format, extension) in <(String, String)>[
       ('javascript', 'js'),
-      ('typescript', 'ts'),
-      ('hjson', 'hjson'),
+      ('javascript', 'JS'),
     ]) {
-      test('$format import still applies the requested scope', () async {
+      test('.$extension import still applies the requested scope', () async {
         const id = 'local.script';
         final path = '/operitapp/data/downloads/source.$extension';
         final bridge = _CatalogBridge()

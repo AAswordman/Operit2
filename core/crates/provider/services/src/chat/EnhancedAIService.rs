@@ -51,6 +51,7 @@ use operit_vfs::VisualFileSystem::VisualFileSystem;
 use crate::chat::config::SystemPromptConfig::WorkspacePathMapping;
 use operit_tools::runtime_support::{CoreRouteResumeContext, ToolRuntimeSupport};
 use operit_tools::tools::AIToolHandler::AIToolHandler;
+use operit_tools::tools::ToolPermissionSystem::AiPermissionMode;
 use operit_tools::ConversationMarkupManager::{
     ConversationMarkupManager, ToolResult, ENHANCED_EMPTY_RESPONSE_WARNING,
     ENHANCED_PURE_THINKING_ONLY_WARNING,
@@ -594,6 +595,7 @@ pub struct SendMessageExecution {
 
 pub struct SendMessageRuntime {
     pub textOnly: bool,
+    pub permissionMode: AiPermissionMode,
     pub chatConfiguration: ChatConfigurationResult,
     pub promptMetadata: BTreeMap<String, String>,
     pub useEnglish: bool,
@@ -745,6 +747,7 @@ pub struct RuntimeSystemPromptComposer {
     tool_handler: AIToolHandler,
     provider_runtime_context: ProviderRuntimeContext,
     executionContext: Value,
+    permissionMode: AiPermissionMode,
 }
 
 impl SystemPromptComposer for RuntimeSystemPromptComposer {
@@ -759,7 +762,9 @@ impl SystemPromptComposer for RuntimeSystemPromptComposer {
             // Use the same host-owned roots as file tools, not a guessed storage location.
             // Resolve afresh for every request so workspace switches cannot retain stale paths.
             let context = self.tool_handler.getContext();
-            let output_path = if request.workspace_path.as_deref().filter(|p| !p.trim().is_empty()).is_none() {
+            let output_path = if self.permissionMode != AiPermissionMode::Disabled
+                && request.workspace_path.as_deref().filter(|p| !p.trim().is_empty()).is_none()
+            {
                 match (context.runtimeStorageHost.as_ref(), request.chat_id.as_deref()) {
                     (Some(storage), Some(chat)) => operit_store::ChatOutputStore::ChatOutputStore::new(storage.clone()).prepare(chat)?,
                     _ => None,
@@ -838,7 +843,7 @@ impl SystemPromptComposer for RuntimeSystemPromptComposer {
                     workspace_path_mappings,
                     terminal_path_mappings,
                     use_english,
-                    enable_tools: true,
+                    permission_mode: self.permissionMode.clone(),
                     has_image_recognition: request.has_image_recognition,
                     chat_model_has_direct_image: request.chat_model_has_direct_image,
                     has_audio_recognition: request.has_audio_recognition,
@@ -1021,19 +1026,19 @@ impl EnhancedAIService {
         chatId: Option<String>,
         participantId: Option<String>,
         workspacePath: Option<String>,
+        permissionMode: &AiPermissionMode,
         enableThinking: bool,
         stream: bool,
         isSubTask: bool,
     ) -> Result<HashMap<String, Value>, AiServiceError> {
         let context = self.tool_handler.getContext();
-        let outputPath = match (context.runtimeStorageHost.as_ref(), chatId.as_deref()) {
-            (Some(storage), Some(chat)) => operit_store::ChatOutputStore::ChatOutputStore::new(storage.clone())
+        let outputPath = match (permissionMode, context.runtimeStorageHost.as_ref(), chatId.as_deref()) {
+            (AiPermissionMode::Disabled, _, _) => None,
+            (_, Some(storage), Some(chat)) => operit_store::ChatOutputStore::ChatOutputStore::new(storage.clone())
                 .directory(chat).map_err(AiServiceError::RequestFailed)?,
             _ => None,
         };
-        Ok(HashMap::from([
-            ("outputPath".to_string(), json!(outputPath)),
-            ("workspacePath".to_string(), json!(workspacePath)),
+        let mut metadata = HashMap::from([
             ("enableThinking".to_string(), json!(enableThinking)),
             ("stream".to_string(), json!(stream)),
             ("isSubTask".to_string(), json!(isSubTask)),
@@ -1042,7 +1047,12 @@ impl EnhancedAIService {
                 "executionContext".to_string(),
                 json!({ "chatId": chatId, "participantId": participantId }),
             ),
-        ]))
+        ]);
+        if *permissionMode != AiPermissionMode::Disabled {
+            metadata.insert("outputPath".to_string(), json!(outputPath));
+            metadata.insert("workspacePath".to_string(), json!(workspacePath));
+        }
+        Ok(metadata)
     }
 
     /// Reconciles finalized input with the current user turn before counting or sending.
@@ -1092,6 +1102,11 @@ impl EnhancedAIService {
             purpose,
             prompt_hooks: self.provider_runtime_context.prompt_hooks(),
         };
+        let (workspacePath, workspaceFolders) = if runtime.permissionMode == AiPermissionMode::Disabled {
+            (None, Vec::new())
+        } else {
+            (workspacePath, workspaceFolders)
+        };
         let system_prompt_composer = RuntimeSystemPromptComposer {
             tool_handler: self.tool_handler.clone(),
             provider_runtime_context: self.provider_runtime_context.clone(),
@@ -1099,6 +1114,7 @@ impl EnhancedAIService {
                 "chatId": chatId,
                 "participantId": runtime.chatConfiguration.profile.id,
             }),
+            permissionMode: runtime.permissionMode.clone(),
         };
         let toolContext = toolRuntimeContextForConfiguration(
             &runtime.chatConfiguration, chatId.clone(), workspacePath.clone(),
@@ -1263,6 +1279,7 @@ impl EnhancedAIService {
         let mut metadata = btree_to_value_map(&runtime.promptMetadata);
         metadata.extend(self.buildPromptFinalizeMetadata(
             sendOptions.chatId, sendOptions.executionParticipantId, options.workspacePath.clone(),
+            &runtime.permissionMode,
             true, true, false,
         )?);
         let prompt_hooks = self.provider_runtime_context.prompt_hooks();
@@ -1347,6 +1364,9 @@ impl EnhancedAIService {
         _chatModelIdOverride: Option<String>,
         runtime: &SendMessageRuntime,
     ) -> Vec<ToolPrompt> {
+        if runtime.permissionMode == AiPermissionMode::Disabled {
+            return Vec::new();
+        }
         if !runtime.availableTools.is_empty() {
             return runtime.availableTools.clone();
         }
@@ -1399,7 +1419,7 @@ impl EnhancedAIService {
         workspaceFolders: Vec<String>,
         runtime: &SendMessageRuntime,
     ) -> Result<Vec<ToolPrompt>, AiServiceError> {
-        if runtime.textOnly { return Ok(Vec::new()); }
+        if runtime.textOnly || runtime.permissionMode == AiPermissionMode::Disabled { return Ok(Vec::new()); }
         let tools = self.getAvailableToolsForFunction(
             functionType.clone(), chatId.clone(), Some(promptFunctionType.clone()),
             Some(runtime.chatConfiguration.profile.id.clone()), None, None, runtime,
@@ -1503,6 +1523,7 @@ impl EnhancedAIService {
             chatId.clone(),
             Some(runtime.chatConfiguration.profile.id.clone()),
             workspacePath,
+            &runtime.permissionMode,
             false,
             false,
             false,
@@ -1780,9 +1801,13 @@ impl EnhancedAIService {
         let introPrompt = profile.introPrompt.clone();
         let aiName = profile.name.clone();
         let userPreferencesText = profile.userPreferencesText.clone();
+        let permissionMode = self.tool_handler.getToolPermissionSystem()
+            .getAiPermissionMode()
+            .map_err(|error| AiServiceError::RequestFailed(error.to_string()))?;
 
         Ok(SendMessageRuntime {
             textOnly: options.textOnly,
+            permissionMode,
             chatConfiguration: configuration,
             promptMetadata: BTreeMap::new(),
             useEnglish: false,
@@ -2076,6 +2101,7 @@ impl EnhancedAIService {
             chatId.clone(),
             participantId.clone(),
             workspacePath.clone(),
+            &runtime.permissionMode,
             enableThinking,
             stream,
             isSubTask,

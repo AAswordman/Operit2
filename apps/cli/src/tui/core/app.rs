@@ -5398,10 +5398,11 @@ impl OperitTui {
             .await
             .ok();
         self.approval_settings_selected = match &current {
-            Some(AiPermissionMode::ReadOnly) => 0,
-            Some(AiPermissionMode::WorkspaceWrite) => 1,
-            Some(AiPermissionMode::Full) => 2,
-            None => 1,
+            Some(AiPermissionMode::Disabled) => 0,
+            Some(AiPermissionMode::ReadOnly) => 1,
+            Some(AiPermissionMode::WorkspaceWrite) => 2,
+            Some(AiPermissionMode::Full) => 3,
+            None => 2,
         };
         self.approval_settings_current = current;
         self.approval_settings_open = true;
@@ -5451,7 +5452,7 @@ impl OperitTui {
                     .map_err(|error| error.to_string())?;
                 self.status_message = self.text().approval_status(mode.name(), 0);
             }
-            Some("allow") | Some("ask") | Some("forbid") => {
+            Some("disabled") | Some("allow") | Some("ask") | Some("forbid") => {
                 let level = parse_permission_level(args.first().map(String::as_str))?;
                 self.core
                     .permissions_tool_permission_system()
@@ -7990,9 +7991,9 @@ fn tui_sync_trace_enabled() -> bool {
     *ENABLED.get_or_init(|| std::env::var("OPERIT_TUI_SYNC_TRACE").as_deref() == Ok("1"))
 }
 
-/// The approval levels the picker offers, mirroring the Flutter tool
-/// settings panel ordering (read-only, workspace write, full).
-const APPROVAL_SETTINGS_MODES: [AiPermissionMode; 3] = [
+/// The approval levels the picker offers, including disabling all tools.
+const APPROVAL_SETTINGS_MODES: [AiPermissionMode; 4] = [
+    AiPermissionMode::Disabled,
     AiPermissionMode::ReadOnly,
     AiPermissionMode::WorkspaceWrite,
     AiPermissionMode::Full,
@@ -8004,10 +8005,11 @@ pub(super) fn approval_settings_mode(index: usize) -> AiPermissionMode {
 
 fn parse_permission_level(value: Option<&str>) -> Result<AiPermissionMode, String> {
     match value {
+        Some("disabled") | Some("DISABLED") => Ok(AiPermissionMode::Disabled),
         Some("allow") | Some("ALLOW") => Ok(AiPermissionMode::Full),
         Some("ask") | Some("ASK") => Ok(AiPermissionMode::WorkspaceWrite),
         Some("forbid") | Some("FORBID") => Ok(AiPermissionMode::ReadOnly),
-        _ => Err("expected allow, ask, or forbid".to_string()),
+        _ => Err("expected disabled, allow, ask, or forbid".to_string()),
     }
 }
 

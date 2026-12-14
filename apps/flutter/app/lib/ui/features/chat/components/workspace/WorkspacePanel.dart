@@ -35,6 +35,7 @@ import 'WorkspaceOverviewModels.dart';
 import 'WorkspaceOverviewContributionCatalog.dart';
 import 'WorkspaceTabContent.dart';
 import 'WorkspaceTabModels.dart';
+import 'WorkspaceFileOpener.dart';
 import 'WorkspaceArtifactOwner.dart';
 import 'WorkspaceArtifactPicker.dart';
 import 'WorkspaceDeviceSessionPicker.dart';
@@ -2362,8 +2363,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     path: entry.path,
     relativePath: entry.relativePath,
     readText: widget.onReadWorkspaceTextFile,
-    resolveOpener: () async =>
-        (await _fileOpeners(entry.path, entry.relativePath)).firstOrNull,
+    resolveOpeners: () => _fileOpeners(entry.path, entry.relativePath),
   );
 
   Future<List<PluginWorkspacePresentation>> _fileOpeners(
@@ -2377,58 +2377,43 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     chatId: widget.currentChatId,
   );
 
-  Future<void> _chooseFileOpener(WorkspaceTab tab) async {
+  /// Offers built-in editing, previews, and plugin openers beside the trigger.
+  Future<void> _chooseFileOpener(WorkspaceTab tab, [Offset? position]) async {
     final path = tab.filePath;
     if (path == null) return;
     final chatId = widget.currentChatId;
-    final l10n = context.l10n;
     try {
-      final openers = await _fileOpeners(tab.absolutePath ?? path, path);
+      final openers = WorkspaceFileOpener.forFile(
+        path,
+        await _fileOpeners(tab.absolutePath ?? path, path),
+      );
       if (!mounted ||
           !_containsWorkspaceTab(tab) ||
-          chatId != widget.currentChatId)
+          chatId != widget.currentChatId) {
         return;
-      final current = tab.pluginPresentation?.identity;
-      final selected = await showDialog<int>(
-        context: context,
-        builder: (context) => SimpleDialog(
-          title: Text(l10n.workspaceOpenWith),
-          children: [
-            for (final (index, opener) in <PluginWorkspacePresentation?>[
-              null,
-              ...openers,
-            ].indexed)
-              SimpleDialogOption(
-                onPressed: () => Navigator.pop(context, index),
-                child: Row(
-                  children: [
-                    Icon(
-                      current == opener?.identity
-                          ? Icons.radio_button_checked
-                          : Icons.radio_button_unchecked,
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Text(
-                        opener?.title ?? l10n.workspaceBuiltInPreview,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-          ],
-        ),
+      }
+      if (openers.isEmpty) return;
+      final current = tab.fileOpener?.identity;
+      final anchor = context.findRenderObject()! as RenderBox;
+      final selected = await WorkspaceFileOpener.showMenu(
+        context,
+        openers: openers,
+        selectedIdentity: current,
+        position:
+            position ?? anchor.localToGlobal(Offset(anchor.size.width, 38)),
       );
       if (!mounted ||
           selected == null ||
           chatId != widget.currentChatId ||
-          !_containsWorkspaceTab(tab))
+          !_containsWorkspaceTab(tab)) {
         return;
-      final opener = selected == 0 ? null : openers[selected - 1];
-      if (opener?.identity == current) return;
+      }
+      if (selected.identity == current) return;
+      final opener = selected.plugin;
       if (_session.dirtyPluginFiles.contains(tab) &&
-          (!await _confirmDiscardPluginFile() || !mounted))
+          (!await _confirmDiscardPluginFile() || !mounted)) {
         return;
+      }
       var document = tab.textDocument;
       if (opener != null &&
           document != null &&
@@ -2445,8 +2430,8 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
       }
       if (opener != null) document = null;
       if (opener == null &&
-          (tab.previewKind == WorkspaceFilePreviewKind.text ||
-              tab.previewKind == WorkspaceFilePreviewKind.markdown)) {
+          workspaceFileKindSupportsText(selected.kind) &&
+          document == null) {
         document = WorkspaceTextDocument(
           await widget.onReadWorkspaceTextFile(path),
         );
@@ -2458,14 +2443,15 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
       if (index < 0) return;
       setState(() {
         _session.dirtyPluginFiles.remove(tab);
-        tabs[index] = tab.withFileOpener(opener, document);
+        tabs[index] = tab.withFileOpener(selected, document);
         _setSelectedIndexForPane(pane, index);
       });
     } catch (error) {
-      if (mounted)
+      if (mounted) {
         ScaffoldMessenger.maybeOf(
           context,
         )?.showSnackBar(SnackBar(content: Text('$error')));
+      }
     }
   }
 

@@ -1866,10 +1866,11 @@ fn print_chat_message(message: &operit_model::ChatMessage::ChatMessage) {
 
 fn parse_permission_level_arg(value: Option<&str>) -> Result<AiPermissionMode, String> {
     match value {
+        Some("disabled") | Some("DISABLED") => Ok(AiPermissionMode::Disabled),
         Some("allow") | Some("ALLOW") => Ok(AiPermissionMode::Full),
         Some("ask") | Some("ASK") => Ok(AiPermissionMode::WorkspaceWrite),
         Some("forbid") | Some("FORBID") => Ok(AiPermissionMode::ReadOnly),
-        _ => Err("expected allow, ask, or forbid".to_string()),
+        _ => Err("expected disabled, allow, ask, or forbid".to_string()),
     }
 }
 
