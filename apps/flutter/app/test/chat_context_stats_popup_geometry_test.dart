@@ -2,11 +2,13 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
 import 'package:operit2/core/link/CoreLinkProtocol.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/common/components/AdaptiveSidePanel.dart';
+import 'package:operit2/ui/common/components/OperitModalOverlay.dart';
 import 'package:operit2/ui/features/chat/components/workspace/ChatContextStatsTopBarButton.dart';
 import 'package:operit2/ui/features/chat/components/workspace/context_stats/TopBarDynamicCapsule.dart';
 import 'package:operit2/ui/features/chat/viewmodel/ChatViewModel.dart';
@@ -18,6 +20,7 @@ void main() {
       testWidgets(
         'context menu respects pane bounds at $screenWidth / $direction',
         (tester) async {
+          final semantics = tester.ensureSemantics();
           tester.view.physicalSize = Size(screenWidth, 800);
           tester.view.devicePixelRatio = 1;
           addTearDown(tester.view.resetPhysicalSize);
@@ -45,7 +48,7 @@ void main() {
                   ],
                 ),
               ),
-              const Expanded(child: SizedBox.expand()),
+              const Expanded(child: Text('Underlying chat')),
             ],
           );
           await tester.pumpWidget(
@@ -88,8 +91,15 @@ void main() {
             for (final expanded in <bool>[false, if (hostWidth >= 600) true]) {
               open.value = expanded;
               await tester.pumpAndSettle();
+              expect(find.semantics.byLabel('Underlying chat'), findsOneWidget);
               await tester.tap(find.byType(TopBarDynamicCapsule));
               await tester.pumpAndSettle();
+              expect(find.semantics.byLabel('Underlying chat'), findsNothing);
+              final closeLabel = MaterialLocalizations.of(
+                tester.element(find.byType(OperitModalOverlay)),
+              ).closeButtonTooltip;
+              expect(find.semantics.byLabel(closeLabel), findsOneWidget);
+              expect(find.semantics.byLabel('上下文占用'), findsOneWidget);
               final menu = find
                   .ancestor(
                     of: find.text('上下文占用'),
@@ -128,14 +138,27 @@ void main() {
                 );
               }
               expect(tester.takeException(), isNull);
-              await tester.tap(find.byType(TopBarDynamicCapsule));
+              if (expanded) {
+                final close = find.semantics
+                    .byLabel(closeLabel)
+                    .evaluate()
+                    .single;
+                tester.binding.pipelineOwner.semanticsOwner!.performAction(
+                  close.id,
+                  SemanticsAction.tap,
+                );
+              } else {
+                await tester.tap(find.byType(TopBarDynamicCapsule));
+              }
               await tester.pumpAndSettle();
               expect(find.text('上下文占用'), findsNothing);
+              expect(find.semantics.byLabel('Underlying chat'), findsOneWidget);
             }
           }
           await tester.pumpWidget(const SizedBox.shrink());
           // Let the last summary timeout complete after stopping the poll timer.
           await tester.pump(const Duration(seconds: 5));
+          semantics.dispose();
         },
       );
     }

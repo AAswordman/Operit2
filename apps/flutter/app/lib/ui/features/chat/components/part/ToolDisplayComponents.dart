@@ -485,78 +485,86 @@ class _ToolCallRowState extends State<ToolCallRow> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        InkWell(
-          onTap: presentation.hasDetails
-              ? () => setState(() {
-                  _expanded = !_expanded;
-                  _userToggled = true;
-                })
-              : null,
-          child: Padding(
-            padding: ChatActivityRowStyle.headerPadding,
-            child: Row(
-              children: [
-                Icon(
-                  presentation.icon,
-                  size: ChatActivityRowStyle.iconSize,
-                  color: color,
-                ),
-                const SizedBox(width: ChatActivityRowStyle.iconGap),
-                if (presentation.target.isNotEmpty) ...[
-                  Text(title, style: ChatActivityRowStyle.textStyle(context)),
-                  const SizedBox(width: 8),
-                  Flexible(
-                    child: Text(
-                      presentation.target,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: ChatActivityRowStyle.textStyle(context),
-                    ),
+        Semantics(
+          container: true,
+          button: presentation.hasDetails,
+          expanded: presentation.hasDetails ? _expanded : null,
+          value: status,
+          child: InkWell(
+            onTap: presentation.hasDetails
+                ? () => setState(() {
+                    _expanded = !_expanded;
+                    _userToggled = true;
+                  })
+                : null,
+            child: Padding(
+              padding: ChatActivityRowStyle.headerPadding,
+              child: Row(
+                children: [
+                  Icon(
+                    presentation.icon,
+                    size: ChatActivityRowStyle.iconSize,
+                    color: color,
                   ),
-                ] else
-                  Flexible(
-                    child: Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: ChatActivityRowStyle.textStyle(context),
+                  const SizedBox(width: ChatActivityRowStyle.iconGap),
+                  if (presentation.target.isNotEmpty) ...[
+                    Text(title, style: ChatActivityRowStyle.textStyle(context)),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        presentation.target,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: ChatActivityRowStyle.textStyle(context),
+                      ),
                     ),
-                  ),
-                if (presentation.detailsStatus != null) ...[
-                  const SizedBox(width: 8),
-                  Flexible(
-                    child: Text(
-                      presentation.detailsStatus!,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: ChatActivityRowStyle.textStyle(context),
+                  ] else
+                    Flexible(
+                      child: Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: ChatActivityRowStyle.textStyle(context),
+                      ),
                     ),
-                  ),
+                  if (presentation.detailsStatus != null) ...[
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        presentation.detailsStatus!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: ChatActivityRowStyle.textStyle(context),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(width: 6),
+                  if (widget.isStreaming)
+                    const ExcludeSemantics(child: StreamingCursor())
+                  else
+                    ExcludeSemantics(
+                      child: Tooltip(
+                        message: status,
+                        child: Icon(
+                          presentation.isSuccess == false
+                              ? Icons.error_outline
+                              : Icons.check,
+                          size: 14,
+                          color: color,
+                        ),
+                      ),
+                    ),
+                  if (presentation.hasDetails) ...[
+                    const SizedBox(width: 2),
+                    AnimatedRotation(
+                      turns: _expanded ? 0.25 : 0,
+                      duration: ChatActivityDisclosure.duration,
+                      curve: ChatActivityDisclosure.curve,
+                      child: const Icon(Icons.chevron_right, size: 16),
+                    ),
+                  ],
                 ],
-                const SizedBox(width: 6),
-                if (widget.isStreaming)
-                  const StreamingCursor()
-                else
-                  Tooltip(
-                    message: status,
-                    child: Icon(
-                      presentation.isSuccess == false
-                          ? Icons.error_outline
-                          : Icons.check,
-                      size: 14,
-                      color: color,
-                    ),
-                  ),
-                if (presentation.hasDetails) ...[
-                  const SizedBox(width: 2),
-                  AnimatedRotation(
-                    turns: _expanded ? 0.25 : 0,
-                    duration: ChatActivityDisclosure.duration,
-                    curve: ChatActivityDisclosure.curve,
-                    child: const Icon(Icons.chevron_right, size: 16),
-                  ),
-                ],
-              ],
+              ),
             ),
           ),
         ),

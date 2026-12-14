@@ -431,6 +431,7 @@ class _PreviewChatSurface extends StatelessWidget {
               contentForeground: scheme.onSurface,
               actions: <Widget>[
                 ThemeWorkspaceTopBarButton(
+                  tooltip: 'Open workspace',
                   open: false,
                   hasBoundWorkspace: false,
                   onPressed: () {},

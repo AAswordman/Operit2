@@ -309,8 +309,12 @@ class _AppContentState extends State<AppContent> {
                             ),
                         navigationIcon: navigationIcon,
                         navigationTooltip: widget.canGoBack
-                            ? 'Back'
-                            : 'Navigation',
+                            ? MaterialLocalizations.of(
+                                context,
+                              ).backButtonTooltip
+                            : MaterialLocalizations.of(
+                                context,
+                              ).openAppDrawerTooltip,
                         onNavigationPressed: widget.canGoBack
                             ? widget.onGoBack
                             : widget.onNavigationButtonPressed,

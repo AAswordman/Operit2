@@ -66,6 +66,7 @@ class _ParamItemView extends StatelessWidget {
                 ),
               ),
               IconButton(
+                tooltip: MaterialLocalizations.of(context).copyButtonLabel,
                 constraints: const BoxConstraints.tightFor(
                   width: 24,
                   height: 24,

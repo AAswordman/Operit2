@@ -184,6 +184,8 @@
   "workspaceCloseOtherTabs": "关闭其他",
   "workspaceOpenWith": "打开方式",
   "workspaceDockDropTarget": "拖到工作区",
+  "workspaceOpenPanel": "打开工作区",
+  "workspaceClosePanel": "关闭工作区",
   "workspaceBuiltInPreview": "内置预览",
   "workspaceTextEditor": "文本编辑器",
   "workspacePluginUnsavedChanges": "请先在编辑器中保存，或放弃未保存的修改。",

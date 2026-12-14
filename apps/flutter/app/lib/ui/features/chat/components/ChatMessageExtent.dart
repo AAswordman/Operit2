@@ -106,6 +106,7 @@ class RenderChatMessageExtentBox extends RenderProxyBox {
   void describeSemanticsConfiguration(SemanticsConfiguration config) {
     super.describeSemanticsConfiguration(config);
     config.isSemanticBoundary = true;
+    config.explicitChildNodes = true;
   }
 
   /// Rebinds asynchronous layout notifications when the row identity changes.

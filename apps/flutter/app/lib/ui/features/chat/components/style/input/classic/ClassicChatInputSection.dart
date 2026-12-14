@@ -10,6 +10,7 @@ import '../../../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../../../common/layout/OverlayGeometry.dart';
+import '../../../../../../common/components/OperitModalOverlay.dart';
 import '../../../../../../theme/OperitTheme.dart';
 import '../../../../voice_input/ChatVoiceInputCard.dart';
 import '../../../../voice_input/ChatVoiceInputSession.dart';
@@ -906,20 +907,15 @@ class _ClassicPopupShell extends StatelessWidget {
   /// Builds a dismissible positioned popup shell.
   @override
   Widget build(BuildContext context) {
-    return Stack(
+    return OperitModalOverlay(
+      onDismiss: onDismiss,
       children: <Widget>[
-        Positioned.fill(
-          child: Listener(
-            behavior: HitTestBehavior.opaque,
-            onPointerDown: (_) => onDismiss(),
-            child: const SizedBox.expand(),
-          ),
-        ),
         Positioned(
           left: left,
           bottom: bottom,
           width: width,
           child: GestureDetector(
+            excludeFromSemantics: true,
             behavior: HitTestBehavior.opaque,
             onTap: () {},
             child: ConstrainedBox(

@@ -1,12 +1,91 @@
 import 'dart:convert';
 
+import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:operit2/l10n/generated/app_localizations.dart';
+import 'package:operit2/ui/features/chat/components/ChatMessageExtent.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
 import 'package:operit2/ui/features/chat/components/part/ToolDisplayComponents.dart';
 
 /// Verifies the established XML tool display normalization.
 void main() {
+  testWidgets('tool records expose independent status and disclosure actions', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    final extent = ChatMessageExtent();
+
+    /// Keeps a real message row around each tool status update.
+    Widget app({bool streaming = false}) => MaterialApp(
+      locale: const Locale('en'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: Scaffold(
+        body: ChatMessageExtentBox(
+          extent: extent,
+          child: Column(
+            children: [
+              const Text('Earlier reply'),
+              ToolCallRow(
+                presentation: ToolPresentation.fromCall(
+                  'read_file',
+                  '<param name="path">README.md</param>',
+                  result: 'File contents',
+                  isSuccess: true,
+                ),
+                isStreaming: streaming,
+              ),
+              ToolCallRow(
+                presentation: ToolPresentation.fromCall('get_time', ''),
+                isStreaming: false,
+              ),
+              const Text('Latest reply'),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    await tester.pumpWidget(app());
+    final read = tester.getSemantics(find.text('read_file'));
+    final time = tester.getSemantics(find.text('get_time'));
+    final readData = read.getSemanticsData();
+    expect(read.id, isNot(time.id));
+    expect(readData.value, 'Completed');
+    expect(readData.hasFlag(SemanticsFlag.isButton), isTrue);
+    expect(readData.hasFlag(SemanticsFlag.hasExpandedState), isTrue);
+    expect(readData.hasFlag(SemanticsFlag.isExpanded), isFalse);
+    expect(find.semantics.byLabel('Earlier reply'), findsOneWidget);
+    expect(find.semantics.byLabel('Latest reply'), findsOneWidget);
+    tester.binding.pipelineOwner.semanticsOwner!.performAction(
+      read.id,
+      SemanticsAction.tap,
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .getSemantics(find.text('read_file'))
+          .getSemanticsData()
+          .hasFlag(SemanticsFlag.isExpanded),
+      isTrue,
+    );
+    await tester.pumpWidget(app(streaming: true));
+    await tester.pump(const Duration(milliseconds: 200));
+    final running = tester.getSemantics(find.text('read_file'));
+    expect(running.id, read.id);
+    expect(
+      running.getSemanticsData().value,
+      AppLocalizations.of(
+        tester.element(find.byType(ToolCallRow).first),
+      )!.toolRunning,
+    );
+    await tester.pumpWidget(const SizedBox());
+    extent.dispose();
+    semantics.dispose();
+  });
+
   test('shows the concrete package tool carried by package_proxy', () {
     final display = normalizeToolDisplayForStrictProxy(
       'package_proxy',

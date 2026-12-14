@@ -17,6 +17,7 @@ import '../../../../../../../core/proxy/generated/CoreProxyModels.g.dart'
 import '../../../../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../../../common/layout/OverlayGeometry.dart';
+import '../../../../../../common/components/OperitModalOverlay.dart';
 import '../../../../../../theme/OperitTheme.dart';
 import '../../../../../settings/model/ProviderLogo.dart';
 import '../../../../voice_input/ChatVoiceInputCard.dart';
@@ -324,16 +325,9 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
           maxWidth: maxWidth,
           maxAllowedHeight: maxAllowedHeight,
         );
-        return Stack(
+        return OperitModalOverlay(
+          onDismiss: () => _dismissPopupAnimated(slot),
           children: <Widget>[
-            if (!slot.closing)
-              Positioned.fill(
-                child: Listener(
-                  behavior: HitTestBehavior.opaque,
-                  onPointerDown: (_) => _dismissPopupAnimated(slot),
-                  child: const SizedBox.expand(),
-                ),
-              ),
             Positioned(
               left: placement.left,
               bottom: placement.bottom,
@@ -341,6 +335,7 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
               child: IgnorePointer(
                 ignoring: slot.closing,
                 child: GestureDetector(
+                  excludeFromSemantics: true,
                   behavior: HitTestBehavior.opaque,
                   onTap: () {},
                   child: InputMenuPopupTransition(

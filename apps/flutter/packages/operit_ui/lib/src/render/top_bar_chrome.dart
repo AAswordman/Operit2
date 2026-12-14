@@ -147,11 +147,13 @@ class ThemeWorkspaceTopBarButton extends StatelessWidget {
     required this.open,
     required this.hasBoundWorkspace,
     required this.onPressed,
+    required this.tooltip,
   });
 
   final bool open;
   final bool hasBoundWorkspace;
   final VoidCallback onPressed;
+  final String tooltip;
 
   static const String _workspaceClosedSvg = '''
 <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -183,7 +185,7 @@ class ThemeWorkspaceTopBarButton extends StatelessWidget {
             height: 20,
             colorFilter: ColorFilter.mode(iconColor, BlendMode.srcIn),
           ),
-          tooltip: open ? 'Close workspace' : 'Workspace',
+          tooltip: tooltip,
         ),
       ),
     );

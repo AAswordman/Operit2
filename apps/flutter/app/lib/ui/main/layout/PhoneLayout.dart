@@ -402,7 +402,13 @@ class _PhoneLayoutState extends State<PhoneLayout>
                           borderRadius: BorderRadius.circular(
                             clampedContentCornerRadius,
                           ),
-                          child: animatedChild.content,
+                          child: ExcludeSemantics(
+                            excluding: isDrawerOpen,
+                            child: ExcludeFocus(
+                              excluding: isDrawerOpen,
+                              child: animatedChild.content,
+                            ),
+                          ),
                         ),
                       ),
                     ),
@@ -413,25 +419,33 @@ class _PhoneLayoutState extends State<PhoneLayout>
                 Positioned.fill(
                   key: const ValueKey<String>('phoneDrawerDismissBarrier'),
                   left: widget.drawerWidth,
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
+                  child: Semantics(
+                    container: true,
+                    button: true,
+                    label: MaterialLocalizations.of(context).closeButtonTooltip,
                     onTap: widget.onCloseDrawer,
-                    child:
-                        _activePluginDrags > 0 &&
-                            layout != null &&
-                            layout.workspaceDockDestination != null &&
-                            dock != null
-                        ? _PhoneWorkspaceDropTarget(
-                            canAccept: (payload) =>
-                                layout.workspaceDockDestination != null &&
-                                dock.canMove(
-                                  payload.entryId,
-                                  SidebarDockLocation.secondary,
-                                ),
-                            onAccept: (payload) =>
-                                _dockPlugin(dock, layout, payload),
-                          )
-                        : const ColoredBox(color: Colors.transparent),
+                    onDismiss: widget.onCloseDrawer,
+                    child: GestureDetector(
+                      excludeFromSemantics: true,
+                      behavior: HitTestBehavior.opaque,
+                      onTap: widget.onCloseDrawer,
+                      child:
+                          _activePluginDrags > 0 &&
+                              layout != null &&
+                              layout.workspaceDockDestination != null &&
+                              dock != null
+                          ? _PhoneWorkspaceDropTarget(
+                              canAccept: (payload) =>
+                                  layout.workspaceDockDestination != null &&
+                                  dock.canMove(
+                                    payload.entryId,
+                                    SidebarDockLocation.secondary,
+                                  ),
+                              onAccept: (payload) =>
+                                  _dockPlugin(dock, layout, payload),
+                            )
+                          : const ColoredBox(color: Colors.transparent),
+                    ),
                   ),
                 ),
               Positioned(

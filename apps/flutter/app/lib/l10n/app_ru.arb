@@ -91,6 +91,8 @@
   "terminalProfileArgumentsError": "Введите массив строк в формате JSON, например [\"--login\"]",
   "terminalProfileNoOptions": "Этот терминал управляется платформой и может быть выбран по умолчанию.У хоста нет дополнительных вариантов запуска.",
   "@@locale": "ru",
+  "workspaceOpenPanel": "Открыть рабочую область",
+  "workspaceClosePanel": "Закрыть рабочую область",
   "chatPromoteToRoot": "Сделать основным чатом",
   "workspaceUnsavedChangesTitle": "Несохранённые изменения",
   "workspaceUnsavedChangesMessage": "Сохраните изменения перед закрытием этого файла?",

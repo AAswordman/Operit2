@@ -24,6 +24,43 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('paragraph nodes keep their identities while the tail streams', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    await tester.pumpWidget(_host(_node('First paragraph', streaming: true)));
+    await tester.pumpAndSettle();
+    final initial = tester.getSemantics(find.text('First paragraph')).id;
+    await tester.pumpWidget(
+      _host(_node('First paragraph\n\nLatest paragraph', streaming: true)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.semantics.byLabel('First paragraph'), findsOneWidget);
+    expect(find.semantics.byLabel('Latest paragraph'), findsOneWidget);
+    final first = tester.getSemantics(find.text('First paragraph'));
+    expect(first.id, initial);
+    final latest = tester.getSemantics(find.text('Latest paragraph'));
+    expect(first.id, isNot(latest.id));
+    await tester.pumpWidget(
+      _host(
+        _node('First paragraph\n\nLatest paragraph updated', streaming: true),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.getSemantics(find.text('First paragraph')).id, first.id);
+    expect(
+      tester.getSemantics(find.text('Latest paragraph updated')).id,
+      latest.id,
+    );
+    await tester.pumpWidget(
+      _host(_node('First paragraph\n\nLatest paragraph updated')),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.getSemantics(find.text('First paragraph')).id, first.id);
+    expect(tester.takeException(), isNull);
+    semantics.dispose();
+  });
+
   testWidgets(
     'completing live text keeps its layout and enables full selection',
     (tester) async {

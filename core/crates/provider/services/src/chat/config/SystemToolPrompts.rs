@@ -509,13 +509,13 @@ fn join_non_empty_lines(lines: Vec<String>) -> String {
 fn hostPromptHeader(host_environment: &HostEnvironmentDescriptor, use_english: bool) -> String {
     if use_english {
         format!(
-            "Current file host: {} (`{}`). Relative paths use the current file directory `.`: the primary workspace when bound, otherwise the conversation family's persistent output area. File tools and terminal sessions use this same base. Read supplied relative attachment paths directly; do not scan root/home directories or run a global search to rediscover them. If a terminal cannot enter the current file directory, report a launch/mount failure and use file tools or another available terminal; do not guess its location. For a task that explicitly needs another location, inspect its accessible VFS mount with file tools and use the Host-resolved terminal path. VFS paths outside `.` are not necessarily terminal paths. Prefix a path with `nodeName:` to address another device.",
+            "Current file host: {} (`{}`). File-tool relative paths use the current file directory `.`: the primary workspace when bound, otherwise the conversation family's persistent output area. Read supplied relative attachment paths directly; do not scan root/home directories or run a global search to rediscover them. Prefix a path with `nodeName:` to address another device.",
             host_environment.displayName,
             host_environment.id
         )
     } else {
         format!(
-            "当前文件 Host：{}（`{}`）。相对路径以当前文件目录 `.` 为基准：绑定工作区时是主文件夹，否则是这组父子对话固定的产出区域。文件工具与终端使用同一个基准。直接读取附件提供的相对路径，不要翻根目录、主目录或全盘搜索来重新定位附件。终端无法进入当前文件目录时，按启动或挂载失败处理，使用文件工具或另一个可用终端，不要猜测位置。任务明确需要访问其他位置时，通过文件工具查询对应的可访问 VFS 挂载，终端使用 Host 解析的路径。离开 `.` 的 VFS 路径不一定是终端路径。使用 `nodeName:` 前缀访问其他设备。",
+            "当前文件 Host：{}（`{}`）。文件工具的相对路径以当前文件目录 `.` 为基准：绑定工作区时是主文件夹，否则是这组父子对话固定的产出区域。直接读取附件提供的相对路径，不要翻根目录、主目录或全盘搜索来重新定位附件。使用 `nodeName:` 前缀访问其他设备。",
             host_environment.displayName,
             host_environment.id
         )

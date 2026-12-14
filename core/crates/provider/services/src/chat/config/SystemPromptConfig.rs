@@ -130,13 +130,23 @@ pub struct WorkspaceRuleFile {
     pub content: String,
 }
 
-/// Paths returned by the selected terminal Host, including mapping failures.
+/// Workspace paths resolved by each configured terminal profile.
 #[derive(Clone, Debug)]
 pub struct TerminalPathMapping {
-    pub terminal: String,
+    pub profile_id: String,
+    pub profile_name: String,
     pub terminal_type: String,
     pub vfs_path: String,
-    pub path: Result<String, String>,
+    pub file_path: String,
+    pub resolution: TerminalPathResolution,
+}
+
+/// Records the Host's result without composing model-facing terminal instructions.
+#[derive(Clone, Debug)]
+pub enum TerminalPathResolution {
+    Resolved(String),
+    Unavailable(String),
+    RemoteNode(String),
 }
 
 #[derive(Clone, Debug)]
@@ -270,9 +280,7 @@ impl SystemPromptConfig {
 
         let workspace_guidelines = getWorkspaceGuidelines(
             options.workspace_path.as_deref(),
-            options.output_path.as_deref(),
             &options.workspace_folders,
-            &options.terminal_path_mappings,
             options.use_english,
             options.workspace_rule_file.as_ref(),
         );
@@ -418,9 +426,35 @@ impl SystemPromptConfig {
             ]));
         }
         metadata.extend(options.base.hook_metadata.clone());
+        for key in ["workspacePath", "outputPath", "workspaceFolders", "workspacePathMappings", "terminalPathMappings"] {
+            metadata.remove(key);
+        }
+        if tools_enabled {
+            if let Some(path) = options.base.workspace_path.as_ref() {
+                metadata.insert("workspacePath".into(), json!(path));
+            }
+            if let Some(path) = options.base.output_path.as_ref() {
+                metadata.insert("outputPath".into(), json!(path));
+            }
+            metadata.insert("workspaceFolders".into(), json!(options.base.workspace_folders));
+            metadata.insert("workspacePathMappings".into(), json!(options.base.workspace_path_mappings.iter().map(|mapping| json!({
+                "vfsPath": mapping.vfsPath,
+            })).collect::<Vec<_>>()));
+            metadata.insert("terminalPathMappings".into(), json!(options.base.terminal_path_mappings.iter().map(|mapping| json!({
+                "profileId": mapping.profile_id,
+                "profileName": mapping.profile_name,
+                "terminalType": mapping.terminal_type,
+                "filePath": mapping.file_path,
+                "terminalPath": match &mapping.resolution {
+                    TerminalPathResolution::Resolved(path) => json!({"kind": "resolved", "available": true, "path": path}),
+                    TerminalPathResolution::Unavailable(error) => json!({"kind": "unavailable", "available": false, "error": error}),
+                    TerminalPathResolution::RemoteNode(nodeId) => json!({"kind": "remote_node", "available": false, "ownerNodeId": nodeId}),
+                },
+            })).collect::<Vec<_>>()));
+        }
         if !tools_enabled {
             metadata.retain(|key, _| !matches!(key.as_str(),
-                "workspacePath" | "outputPath" | "workspaceFolders" | "workspacePathMappings"
+                "workspacePath" | "outputPath" | "workspaceFolders" | "workspacePathMappings" | "terminalPathMappings"
                     | "tools" | "availableTools" | "available_tools" | "useToolCallApi"
                     | "toolVisibility" | "safBookmarkNames" | "toolsEnabled"
             ));
@@ -494,13 +528,13 @@ fn buildWorkspaceRuleFileSection(
     }
 }
 
-/// Describes attachment paths from the same directory used by file tools and terminals.
+/// Describes attachment paths from the current file directory.
 #[allow(non_snake_case)]
 fn getAttachmentGuidelines(use_english: bool) -> &'static str {
     if use_english {
-        "ATTACHMENTS:\n- Attachment `path` is relative to `.`. File tools and terminal sessions use this same base. Read supplied relative attachment paths directly, including `..`; use embedded content directly.\n- Small attachments contain the file; large attachments use `.operit-ref.json` with the source `node_id` and VFS path.\n- Check the current node first. `source_path` is the exact node-qualified VFS address: pass it unchanged to `read_file` to read the source device, including images. File tools route across devices without `switch_core`; a different `node_id` alone does not mean the attachment is inaccessible. Use `list_core_nodes` to inspect source reachability. For terminal execution on that device, use `switch_core` and the source Host's resolved path.\n- Request re-upload only after an actual read fails and the source is unavailable. For terminal startup errors, report the error and use file tools."
+            "ATTACHMENTS:\n- Attachment `path` is relative to `.`. Read supplied relative attachment paths directly, including `..`; use embedded content directly.\n- Small attachments contain the file; large attachments use `.operit-ref.json` with the source `node_id` and VFS path.\n- Check the current node first. `source_path` is the exact node-qualified VFS address: pass it unchanged to `read_file` to read the source device, including images. File tools route across devices without `switch_core`; a different `node_id` alone does not mean the attachment is inaccessible. Use `list_core_nodes` to inspect source reachability.\n- Request re-upload only after an actual read fails and the source is unavailable."
     } else {
-        "附件：\n- 附件 `path` 相对于 `.`，文件工具与终端使用同一个基准。直接读取附件提供的相对路径，支持 `..`；内嵌内容直接使用。\n- 小附件保存文件本体；大附件通过 `.operit-ref.json` 记录来源 `node_id` 和 VFS 路径。\n- 先读取当前节点；`source_path` 是准确的节点限定 VFS 地址，将它原样传给 `read_file` 即可读取来源设备，图片也适用。文件工具跨设备读取不需要 `switch_core`，不能仅凭 `node_id` 不同就判断附件不可读。通过 `list_core_nodes` 检查来源可达性。需要在来源设备执行终端时，再使用 `switch_core` 和来源 Host 解析的路径。\n- 实际读取失败且来源不可用后才请求重新上传；终端启动失败时报告错误并使用文件工具。"
+            "附件：\n- 附件 `path` 相对于 `.`。直接读取附件提供的相对路径，支持 `..`；内嵌内容直接使用。\n- 小附件保存文件本体；大附件通过 `.operit-ref.json` 记录来源 `node_id` 和 VFS 路径。\n- 先读取当前节点；`source_path` 是准确的节点限定 VFS 地址，将它原样传给 `read_file` 即可读取来源设备，图片也适用。文件工具跨设备读取不需要 `switch_core`，不能仅凭 `node_id` 不同就判断附件不可读。通过 `list_core_nodes` 检查来源可达性。\n- 实际读取失败且来源不可用后才请求重新上传。"
     }
 }
 
@@ -540,22 +574,17 @@ fn getFileSyncGuidelines(use_english: bool, has_workspace: bool) -> String {
 #[allow(non_snake_case)]
 fn getWorkspaceGuidelines(
     workspace_path: Option<&str>,
-    output_path: Option<&str>,
     workspace_folders: &[String],
-    terminal_path_mappings: &[TerminalPathMapping],
     use_english: bool,
     workspace_rule_file: Option<&WorkspaceRuleFile>,
 ) -> String {
     let Some(workspace_path) = workspace_path.filter(|p| !p.trim().is_empty()) else {
         let text = if use_english {
-            "CONVERSATION OUTPUT DIRECTORY:\n- No workspace is bound. `.` is the conversation output area. Keep it lightweight: documents, images and small standalone scripts only.\n- For a large project, repository, multi-file application or task requiring dependencies/builds, decline to create or run it here. Explicitly guide the user to create or select a workspace, bind this chat to it, then use or create a non-shared workspace, or mount a local project folder. Small one-off outputs can proceed immediately.\n- File tools and terminal sessions start from `.`. Use relative paths for attachments, outputs and Markdown links."
+            "CONVERSATION OUTPUT DIRECTORY:\n- No workspace is bound. `.` is the conversation output area. Keep it lightweight: documents, images and small standalone scripts only.\n- For a large project, repository, multi-file application or task requiring dependencies/builds, decline to create or run it here. Explicitly guide the user to create or select a workspace, bind this chat to it, then use or create a non-shared workspace, or mount a local project folder. Small one-off outputs can proceed immediately.\n- File tools use paths relative to `.` for attachments, outputs and Markdown links."
         } else {
-            "对话产出目录：\n- 当前未绑定工作区；`.` 是对话产出区域。保持轻量，只存放文档、图片和小型独立脚本。\n- 对于大项目、代码仓库、多文件应用或需要安装依赖、编译的任务，拒绝在此创建或执行，并明确引导用户创建或选择工作区、将当前聊天绑定到该工作区，再使用或创建非共享工作区，或挂载本地项目文件夹。小型一次性产出可直接完成。\n- 文件工具与终端从 `.` 开始，附件、产出及 Markdown 引用使用相对路径。"
+            "对话产出目录：\n- 当前未绑定工作区；`.` 是对话产出区域。保持轻量，只存放文档、图片和小型独立脚本。\n- 对于大项目、代码仓库、多文件应用或需要安装依赖、编译的任务，拒绝在此创建或执行，并明确引导用户创建或选择工作区、将当前聊天绑定到该工作区，再使用或创建非共享工作区，或挂载本地项目文件夹。小型一次性产出可直接完成。\n- 文件工具使用相对 `.` 的路径访问附件和产出。"
         };
-        return match output_path {
-            Some(output) => format!("{text}\n\n{}", buildWorkspaceTerminalPathSection(terminal_path_mappings, output, use_english, true)),
-            None => text.into(),
-        };
+        return text.into();
     };
     let mut seen = std::collections::HashSet::new();
     let mounted_folders = std::iter::once(workspace_path)
@@ -582,58 +611,17 @@ fn getWorkspaceGuidelines(
         .join("\n");
     let base_guidelines = if use_english {
         format!(
-            "WORKSPACE:\n- `.` is the primary workspace. Folder paths:\n{mounted_folders}\n- File tools and terminal sessions start from `.`. Use relative paths for attachments, outputs and Markdown links. Use Host-resolved paths for terminal access to other mounts.\n- Use a non-shared internal folder or an external mount for repositories, large/multi-file projects, dependencies, bulk data and ALL build artifacts. The synced workspace body is only for documents, images and small standalone scripts. If no non-shared workspace or project mount is listed, ask the user to use or create a non-shared workspace, or mount a local project folder before starting project work. Do not bypass this with temporary folders, symlinks, exclusions or larger sync limits.\n- `nodeName:path` addresses another device. Managed files synchronize eventually after this device opts in; verify arrival before use. External mounts address a specific device; use their exact address. Received file bodies are local and remain usable offline."
+            "WORKSPACE:\n- `.` is the primary workspace. VFS folder paths relative to `.`:\n{mounted_folders}\n- File tools use relative paths for attachments, outputs and Markdown links.\n- Use a non-shared internal folder or an external mount for repositories, large/multi-file projects, dependencies, bulk data and ALL build artifacts. The synced workspace body is only for documents, images and small standalone scripts. If no non-shared workspace or project mount is listed, ask the user to use or create a non-shared workspace, or mount a local project folder before starting project work. Do not bypass this with temporary folders, symlinks, exclusions or larger sync limits.\n- `nodeName:path` addresses another device. Managed files synchronize eventually after this device opts in; verify arrival before use. External mounts address a specific device; use their exact address. Received file bodies are local and remain usable offline."
         )
     } else {
         format!(
-            "工作区：\n- `.` 是主工作区。文件夹路径：\n{mounted_folders}\n- 文件工具与终端从 `.` 开始，附件、产出及 Markdown 引用使用相对路径。终端访问其他挂载时使用 Host 解析的路径。\n- 仓库、大型或多文件项目、依赖、批量数据和所有编译产物必须放在非共享工作区或外部挂载目录。同步工作区本体只放文档、图片和小型独立脚本。未列出非共享工作区或项目挂载时，先引导用户使用或创建非共享工作区，或挂载本地项目文件夹，再开始项目工作；不能用临时目录、软链接、排除规则或调大同步限额绕过。\n- `nodeName:path` 指向其他设备。本机确认后，受管理文件最终一致同步，使用前确认已到达；外部挂载保留在所属设备，使用其准确地址访问。"
+            "工作区：\n- `.` 是主工作区。VFS 文件夹路径（相对于 `.`）：\n{mounted_folders}\n- 文件工具使用相对路径访问附件和产出，并生成 Markdown 引用。\n- 仓库、大型或多文件项目、依赖、批量数据和所有编译产物必须放在非共享工作区或外部挂载目录。同步工作区本体只放文档、图片和小型独立脚本。未列出非共享工作区或项目挂载时，先引导用户使用或创建非共享工作区，或挂载本地项目文件夹，再开始项目工作；不能用临时目录、软链接、排除规则或调大同步限额绕过。\n- `nodeName:path` 指向其他设备。本机确认后，受管理文件最终一致同步，使用前确认已到达；外部挂载保留在所属设备，使用其准确地址访问。"
         )
     };
-    let terminal_section = buildWorkspaceTerminalPathSection(terminal_path_mappings, workspace_path, use_english, false);
     let rule_section = buildWorkspaceRuleFileSection(workspace_rule_file, use_english);
-    [base_guidelines, terminal_section, rule_section].into_iter()
+    [base_guidelines, rule_section].into_iter()
         .filter(|section| !section.is_empty()).collect::<Vec<_>>().join("\n\n")
 }
-
-/// Describes terminal availability at `.` and resolved paths for additional mounts.
-#[allow(non_snake_case)]
-fn buildWorkspaceTerminalPathSection(
-    mappings: &[TerminalPathMapping],
-    primary: &str,
-    use_english: bool,
-    is_output: bool,
-) -> String {
-    let header = match (use_english, is_output) {
-        (true, true) => "TERMINAL OUTPUT DIRECTORY",
-        (true, false) => "TERMINAL WORKSPACE PATHS",
-        (false, true) => "终端产出目录",
-        (false, false) => "终端工作区路径",
-    };
-    if mappings.is_empty() {
-        return format!("{header}:\n{}", if use_english {
-            "- Use file tools; terminal mapping is unavailable."
-        } else {
-            "- 当前使用文件工具，终端路径映射待配置。"
-        });
-    }
-    let paths = mappings.iter().map(|mapping| {
-        let label = format!("{}/{}", mapping.terminal, mapping.terminal_type);
-        let relative = operit_vfs::VfsPath::relativeFileToolPath(primary, &mapping.vfs_path)
-            .unwrap_or_else(|_| mapping.vfs_path.clone());
-        match &mapping.path {
-            Ok(_) if relative == "." => format!("- `{label}`: `.`"),
-            Ok(path) => format!("- `{label}`: `{relative}` → `{path}`"),
-            Err(error) => format!("- `{label}`: `{relative}`: {error}"),
-        }
-    }).collect::<Vec<_>>().join("\n");
-    let guidance = if use_english {
-        "Each selected Host starts its sessions at `.`. Record `pwd` before `cd`; file tools keep their original base. For mapping errors, report the error and use file tools."
-    } else {
-        "所选 Host 从 `.` 启动终端。`cd` 前记录 `pwd`，文件工具始终使用原基准。映射失败时报告错误并使用文件工具。"
-    };
-    format!("{header} (Host):\n{paths}\n- {guidance}")
-}
-
 
 fn collapse_blank_lines(input: &str) -> String {
     let mut output = String::new();
@@ -828,7 +816,7 @@ mod tests {
         assert!(prompt.contains("shared workspace: documents, images, small scripts only"));
         assert!(prompt.contains("non-shared workspace: project files, Git, dependencies and build artifacts; not copied by file sync"));
         assert!(prompt.contains("If no non-shared workspace or project mount is listed"));
-        assert!(prompt.contains("Use relative paths for attachments, outputs and Markdown"));
+        assert!(prompt.contains("File tools use relative paths for attachments, outputs and Markdown links"));
         assert!(!prompt.contains("/operitapp/workspaces/test"));
         assert!(!prompt.contains("not in file-tool path parameters"));
     }
@@ -842,8 +830,8 @@ mod tests {
                 "/operitapp/workspaces/library".into(),
             ],
             terminal_path_mappings: vec![
-                super::TerminalPathMapping { terminal: "native".into(), terminal_type: "shell".into(), vfs_path: "/operitapp/workspaces/main".into(), path: Ok("/Users/test/My Projects/main".into()) },
-                super::TerminalPathMapping { terminal: "native".into(), terminal_type: "shell".into(), vfs_path: "/operitapp/workspaces/library".into(), path: Ok("/Users/test/My Projects/library".into()) },
+                super::TerminalPathMapping { profile_id: "native-shell".into(), profile_name: "Native Shell".into(), terminal_type: "shell".into(), vfs_path: "/operitapp/workspaces/main".into(), file_path: ".".into(), resolution: super::TerminalPathResolution::Resolved("/Users/test/My Projects/main".into()) },
+                super::TerminalPathMapping { profile_id: "native-shell".into(), profile_name: "Native Shell".into(), terminal_type: "shell".into(), vfs_path: "/operitapp/workspaces/library".into(), file_path: "../library".into(), resolution: super::TerminalPathResolution::Resolved("/Users/test/My Projects/library".into()) },
             ],
             workspace_path_mappings: vec![
                 super::WorkspacePathMapping {
@@ -869,28 +857,23 @@ mod tests {
         }
     }
 
-    /// Retains terminal mappings across languages and tool-call protocols.
+    /// Keeps terminal directory details out of the Rust-authored prompt.
     #[tokio::test(flavor = "current_thread")]
-    async fn workspacePromptIncludesTerminalMappingsInBothLanguagesAndProtocols() {
+    async fn workspacePromptDoesNotIncludeTerminalDirectoryDetails() {
         for use_english in [false, true] {
             for use_tool_call_api in [false, true] {
                 let mut options = workspacePromptOptions(use_english);
                 options.use_tool_call_api = use_tool_call_api;
                 let prompt = SystemPromptConfig::getSystemPrompt(&empty_registry(), options).await.expect("Tool-prompt policies must succeed in this test");
-                assert!(prompt.contains("`native/shell`: `.`"));
-                assert_eq!(prompt.matches("`native/shell`: `.`").count(), 1);
                 assert!(!prompt.contains("WORKSPACE_GUIDELINES_SECTION"));
-                assert!(prompt.contains("/Users/test/My Projects/library"));
-                assert!(prompt.contains(if use_english {
-                    "Each selected Host starts its sessions at `.`"
-                } else {
-                    "所选 Host 从 `.` 启动终端"
-                }));
+                assert!(!prompt.contains("TERMINAL WORKSPACE PATHS"));
+                assert!(!prompt.contains("/Users/test/My Projects"));
+                assert!(!prompt.contains("终端目录"));
             }
         }
     }
 
-    /// Omits terminal paths when tools are disabled or no workspace is bound.
+    /// Omits workspace paths when tools are disabled or no workspace is bound.
     #[tokio::test(flavor = "current_thread")]
     async fn workspacePromptOmitsPathsWhenToolsAreDisabledOrWorkspaceIsUnbound() {
         for use_english in [false, true] {
@@ -907,18 +890,11 @@ mod tests {
                 assert!(!prompt.contains(if use_english { "WORKSPACE:" } else { "工作区：" }));
             }
         }
-        for path in [None, Some(" ".into())] {
-            let mut options = workspacePromptOptions(true);
-            options.workspace_path = path;
-            assert!(!SystemPromptConfig::getSystemPrompt(&empty_registry(), options)
-                .await.expect("Tool-prompt policies must succeed in this test")
-                .contains("TERMINAL WORKSPACE PATHS"));
-        }
     }
 
-    /// Every tool protocol retains the relative-path contract in both languages.
+    /// Every tool protocol retains the file-tool relative-path contract in both languages.
     #[tokio::test(flavor = "current_thread")]
-    async fn chat_file_prompt_uses_the_same_relative_base_without_attachment_searches() {
+    async fn chat_file_prompt_uses_relative_paths_without_attachment_searches() {
         for use_english in [false, true] {
             for workspace_path in [None, Some("/operitapp/workspaces/project".to_string())] {
                 for use_tool_call_api in [false, true] {
@@ -930,20 +906,12 @@ mod tests {
                         ..SystemPromptOptions::default()
                     }).await.expect("Tool-prompt policies must succeed in this test");
                     assert!(prompt.contains(if use_english {
-                        "File tools and terminal sessions use this same base"
-                    } else {
-                        "文件工具与终端使用同一个基准"
-                    }));
-                    assert!(prompt.contains(if use_english {
                         "Read supplied relative attachment paths directly"
                     } else {
                         "直接读取附件提供的相对路径"
                     }));
-                    assert!(prompt.contains(if use_english {
-                        "For terminal startup errors"
-                    } else {
-                        "终端启动失败时报告错误"
-                    }));
+                    assert!(!prompt.contains("File tools and terminal sessions use this same base"));
+                    assert!(!prompt.contains("文件工具与终端使用同一个基准"));
                     assert!(!prompt.contains("Relative file paths require a workspace"));
                     assert!(!prompt.contains("Without a workspace, list `/`"));
                     assert!(!prompt.contains("文件相对路径需要绑定工作区"));
@@ -951,39 +919,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn workspacePromptDoesNotGuessUnresolvedTerminalPaths() {
-        let mut options = workspacePromptOptions(true);
-        options.terminal_path_mappings.clear();
-        let prompt = SystemPromptConfig::getSystemPrompt(&empty_registry(), options).await.expect("Tool-prompt policies must succeed in this test");
-        assert!(prompt.contains("terminal mapping is unavailable"));
-        assert!(!prompt.contains("Terminal absolute path:"));
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn workspacePromptUsesExactHostMappingsForEachTerminal() {
-        let mut options = workspacePromptOptions(true);
-        options.terminal_path_mappings = vec![
-            super::TerminalPathMapping { terminal: "native".into(), terminal_type: "shell".into(), vfs_path: "/operitapp/workspaces/main".into(), path: Ok("/native/custom/project".into()) },
-            super::TerminalPathMapping { terminal: "guest".into(), terminal_type: "bash".into(), vfs_path: "/operitapp/workspaces/main".into(), path: Ok("/guest/custom/project".into()) },
-            super::TerminalPathMapping { terminal: "unavailable".into(), terminal_type: "shell".into(), vfs_path: "/operitapp/workspaces/main".into(), path: Err("Document mounts cannot be terminal directories".into()) },
-        ];
-        let prompt = SystemPromptConfig::getSystemPrompt(&empty_registry(), options).await.unwrap();
-        assert!(prompt.contains("`native/shell`: `.`"));
-        assert!(prompt.contains("`guest/bash`: `.`"));
-        assert!(prompt.contains("Document mounts cannot be terminal directories"));
-        assert!(!prompt.contains("/Users/test/My Projects"));
-        assert!(!prompt.contains("/mnt/host-root"));
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn workspacePromptIncludesHostDrivePathsWithoutRewritingThem() {
-        let mut options = workspacePromptOptions(true);
-        options.terminal_path_mappings[1].path = Ok("D:/My Projects/library".into());
-        let prompt = SystemPromptConfig::getSystemPrompt(&empty_registry(), options).await.unwrap();
-        assert!(prompt.contains("`../library` → `D:/My Projects/library`"));
     }
 
     struct LanguageHookProbe {

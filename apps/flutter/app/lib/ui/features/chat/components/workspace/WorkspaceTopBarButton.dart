@@ -2,6 +2,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 
 class WorkspaceTopBarButton extends StatelessWidget {
   const WorkspaceTopBarButton({
@@ -21,6 +22,9 @@ class WorkspaceTopBarButton extends StatelessWidget {
       open: open,
       hasBoundWorkspace: hasBoundWorkspace,
       onPressed: onPressed,
+      tooltip: open
+          ? context.l10n.workspaceClosePanel
+          : context.l10n.workspaceOpenPanel,
     );
   }
 }

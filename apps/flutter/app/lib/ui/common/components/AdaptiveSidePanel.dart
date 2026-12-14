@@ -165,7 +165,12 @@ class _AdaptiveSidePanelState extends State<AdaptiveSidePanel> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             // Primary menus must use this pane's bounds, not the full window.
-            Expanded(child: Overlay.wrap(child: content)),
+            Expanded(
+              child: ExcludeSemantics(
+                excluding: !useSplitLayout && (widget.open || _closing),
+                child: Overlay.wrap(child: content),
+              ),
+            ),
             AnimatedContainer(
               duration: _animationDuration,
               curve: Curves.easeOutCubic,
@@ -180,10 +185,18 @@ class _AdaptiveSidePanelState extends State<AdaptiveSidePanel> {
             bottom: 0,
             start: 0,
             end: 0,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
+            child: Semantics(
+              container: true,
+              button: true,
+              label: MaterialLocalizations.of(context).closeButtonTooltip,
               onTap: () => widget.onOpenChanged(false),
-              child: const ColoredBox(color: Colors.transparent),
+              onDismiss: () => widget.onOpenChanged(false),
+              child: GestureDetector(
+                excludeFromSemantics: true,
+                behavior: HitTestBehavior.opaque,
+                onTap: () => widget.onOpenChanged(false),
+                child: const ColoredBox(color: Colors.transparent),
+              ),
             ),
           ),
         AnimatedPositionedDirectional(

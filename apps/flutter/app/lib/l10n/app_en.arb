@@ -204,6 +204,8 @@
   "windowMaximizeRestore": "Maximize or restore",
   "workspaceCloseOtherTabs": "Close Others",
   "workspaceDockDropTarget": "Drop into workspace",
+  "workspaceOpenPanel": "Open workspace",
+  "workspaceClosePanel": "Close workspace",
   "workspaceOpenWith": "Open with",
   "workspaceBuiltInPreview": "Built-in preview",
   "workspaceTextEditor": "Text editor",

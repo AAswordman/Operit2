@@ -2078,7 +2078,8 @@ class _SettingsHeaderRow extends StatelessWidget {
                   size: 16,
                   color: colorScheme.onSurfaceVariant.withValues(alpha: 0.7),
                 ),
-                if (showInfoButton) _InfoIconButton(onPressed: onInfoClick),
+                if (showInfoButton)
+                  _InfoIconButton(onPressed: onInfoClick, label: title),
                 const SizedBox(width: 12),
                 Text(title, style: textTheme.bodySmall),
                 const SizedBox(width: 8),
@@ -2137,9 +2138,10 @@ class _ManageIconButton extends StatelessWidget {
 }
 
 class _InfoIconButton extends StatelessWidget {
-  const _InfoIconButton({required this.onPressed});
+  const _InfoIconButton({required this.onPressed, required this.label});
 
   final VoidCallback onPressed;
+  final String label;
 
   /// Builds the compact information icon button.
   @override
@@ -2148,6 +2150,7 @@ class _InfoIconButton extends StatelessWidget {
       width: 24,
       height: 24,
       child: IconButton(
+        tooltip: label,
         onPressed: onPressed,
         padding: EdgeInsets.zero,
         iconSize: 16,

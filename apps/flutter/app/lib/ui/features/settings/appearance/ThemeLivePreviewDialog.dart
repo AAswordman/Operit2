@@ -472,6 +472,7 @@ class ThemePreviewWindowFrame extends StatelessWidget {
             contentForeground: scheme.onSurface,
             actions: [
               ThemeWorkspaceTopBarButton(
+                tooltip: context.l10n.workspaceOpenPanel,
                 open: false,
                 hasBoundWorkspace: false,
                 onPressed: () {},

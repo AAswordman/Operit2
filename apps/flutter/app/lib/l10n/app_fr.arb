@@ -84,6 +84,8 @@
   "terminalProfileArgumentsError": "Saisissez un tableau JSON de chaînes, par exemple [\"--login\"]",
   "terminalProfileNoOptions": "Ce terminal est géré par la plateforme et peut être sélectionné par défaut. L'hôte n'expose aucune option de lancement supplémentaire.",
   "@@locale": "fr",
+  "workspaceOpenPanel": "Ouvrir l’espace de travail",
+  "workspaceClosePanel": "Fermer l’espace de travail",
   "chatPromoteToRoot": "Promouvoir en conversation principale",
   "workspaceUnsavedChangesTitle": "Modifications non enregistrées",
   "workspaceUnsavedChangesMessage": "Enregistrer vos modifications avant de fermer ce fichier ?",

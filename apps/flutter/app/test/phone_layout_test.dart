@@ -5,6 +5,7 @@ import 'support/native_sidebar_bridge.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart' as core;
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
@@ -25,6 +26,44 @@ import 'package:operit_ui/operit_ui.dart' show ThemeDesktopSidebarSurface;
 
 /// Verifies drawer transitions preserve the mounted conversation list and input.
 void main() {
+  testWidgets(
+    'drawer hides chat semantics and exposes a full-height Close button',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      final drawerOpen = ValueNotifier(false);
+      addTearDown(drawerOpen.dispose);
+      await _pumpSwipeTestLayout(
+        tester,
+        drawerOpen: drawerOpen,
+        enableNavigationAnimation: true,
+        content: const Center(child: Text('Underlying chat')),
+      );
+      expect(find.semantics.byLabel('Underlying chat'), findsOneWidget);
+      drawerOpen.value = true;
+      await tester.pumpAndSettle();
+      expect(find.semantics.byLabel('Underlying chat'), findsNothing);
+      final barrier = find.byKey(const ValueKey('phoneDrawerDismissBarrier'));
+      final close = tester.getSemantics(barrier);
+      final data = close.getSemanticsData();
+      expect(
+        data.label,
+        MaterialLocalizations.of(tester.element(barrier)).closeButtonTooltip,
+      );
+      expect(data.hasFlag(SemanticsFlag.isButton), isTrue);
+      expect(data.hasAction(SemanticsAction.tap), isTrue);
+      expect(data.rect.size, const Size(100, 800));
+      tester.binding.pipelineOwner.semanticsOwner!.performAction(
+        close.id,
+        SemanticsAction.tap,
+      );
+      await tester.pumpAndSettle();
+      expect(drawerOpen.value, isFalse);
+      expect(find.semantics.byLabel('Underlying chat'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      semantics.dispose();
+    },
+  );
+
   testWidgets('phone drawer docks an eligible plugin on a workspace drop', (
     tester,
   ) async {

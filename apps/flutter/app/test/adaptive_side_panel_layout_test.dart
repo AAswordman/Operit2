@@ -5,6 +5,45 @@ import 'package:operit2/ui/features/chat/components/workspace/WorkspaceLayoutMet
 
 void main() {
   for (final layout in [SidePanelLayout.overlay, SidePanelLayout.split]) {
+    testWidgets('$layout exposes only the visible content to screen readers', (
+      tester,
+    ) async {
+      final semantics = tester.ensureSemantics();
+      final open = ValueNotifier(true);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ValueListenableBuilder<bool>(
+              valueListenable: open,
+              builder: (context, value, _) => AdaptiveSidePanel(
+                open: value,
+                layout: layout,
+                animate: false,
+                onOpenChanged: (value) => open.value = value,
+                panel: const Text('Workspace panel'),
+                child: const Text('Underlying chat'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.semantics.byLabel('Workspace panel'), findsOneWidget);
+      expect(
+        find.semantics.byLabel('Underlying chat'),
+        layout == SidePanelLayout.overlay ? findsNothing : findsOneWidget,
+      );
+      open.value = false;
+      await tester.pumpAndSettle();
+      expect(find.semantics.byLabel('Underlying chat'), findsOneWidget);
+      expect(find.semantics.byLabel('Workspace panel'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+      open.dispose();
+      semantics.dispose();
+    });
+  }
+
+  for (final layout in [SidePanelLayout.overlay, SidePanelLayout.split]) {
     testWidgets('closed $layout accepts drops at the visible edge', (
       tester,
     ) async {

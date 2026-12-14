@@ -2257,6 +2257,7 @@ class _AvailableModelDialogState extends State<_AvailableModelDialog> {
                         ),
                         suffixIcon: _searchController.text.isNotEmpty
                             ? IconButton(
+                                tooltip: l10n.clearSearch,
                                 icon: _LucideIcon(
                                   _kSvgClose,
                                   size: 14,

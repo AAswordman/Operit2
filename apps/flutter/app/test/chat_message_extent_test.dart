@@ -1,10 +1,37 @@
 import 'package:flutter/widgets.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/ui/common/markdown/StreamMarkdownRenderer.dart';
 import 'package:operit2/ui/features/chat/components/ChatMessageExtent.dart';
 
 /// Verifies persistent row distances and asynchronous layout reservations.
 void main() {
+  testWidgets('keeps paragraphs separate inside a measured message row', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    final extent = ChatMessageExtent();
+    addTearDown(extent.dispose);
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: ChatMessageExtentBox(
+          extent: extent,
+          child: const Column(
+            children: [Text('First paragraph'), Text('Latest paragraph')],
+          ),
+        ),
+      ),
+    );
+    expect(find.semantics.byLabel('First paragraph'), findsOneWidget);
+    expect(find.semantics.byLabel('Latest paragraph'), findsOneWidget);
+    final first = tester.getSemantics(find.text('First paragraph'));
+    final latest = tester.getSemantics(find.text('Latest paragraph'));
+    expect(first.id, isNot(latest.id));
+    expect(first.getSemanticsData().hasAction(SemanticsAction.tap), isFalse);
+    semantics.dispose();
+  });
+
   test('keeps measured heights independent from changing row estimates', () {
     final extent = ChatMessageExtent();
     addTearDown(extent.dispose);
