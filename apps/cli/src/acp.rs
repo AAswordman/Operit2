@@ -21,9 +21,7 @@ use agent_client_protocol::v1::schema as acp;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::{Agent, Client, Error as AcpError, ErrorCode, Stdio};
 use operit_command_core::progress::{CoreCommandEvent, CoreCommandProgress};
-use operit_link::{
-    fromCoreValue, toCoreValue, CoreEvent, CoreEventKind, CoreLinkClient, CoreValue, CoreWatchRequest,
-};
+use operit_link::{fromCoreValue, toCoreValue, CoreLinkClient, CoreValue, CoreWatchRequest};
 use operit_model::ChatMessage::ChatMessage;
 use operit_model::FunctionType::FunctionType;
 use operit_model::ModelConfigData::ProviderModelSummary;
@@ -1269,12 +1267,7 @@ fn session_mode_state(current: &str) -> acp::SessionModeState {
     acp::SessionModeState::new(current.to_string(), modes)
 }
 
-/// Watches one chat's permission requests and forwards them to the client.
-///
-/// This mirrors the TUI's main chat state watch: subscribe to
-/// `chatStateFlow` through the generated target and diff the pending
-/// permission list. Requests disappear from the snapshot once answered,
-/// which also clears the deduplication set.
+/// Forwards pending approvals from one chat's incremental StateFlow, deduplicated until answered.
 async fn permission_watcher(
     core: Arc<Mutex<CliCore>>,
     chatId: String,
@@ -1318,79 +1311,24 @@ async fn permission_watcher(
             }
         }
     };
-    let mut decoder = ChatStateStreamDecoder::default();
+    let mut decoder = crate::state_flow::StateFlowValues::default();
     let mut offered: HashSet<String> = HashSet::new();
     while let Some(event) = stream.recv().await {
-        match decoder.decode(&event) {
-            Ok(Some(state)) => {
-                let live: HashSet<String> = state
-                    .toolPermissionRequests
-                    .iter()
-                    .map(|request| request.requestId.clone())
-                    .collect();
-                offered.retain(|requestId| live.contains(requestId));
-                for request in &state.toolPermissionRequests {
-                    if offered.insert(request.requestId.clone()) {
-                        let offering = PermissionOffering {
-                            chatId: chatId.clone(),
-                            request: request.clone(),
-                        };
-                        if offers.send(offering).await.is_err() {
-                            return;
-                        }
-                    }
-                }
-            }
-            Ok(None) => {}
+        let state = match decoder.decode::<ChatState>(&event) {
+            Ok(Some(state)) => state,
+            Ok(None) => return,
             Err(error) => {
-                AppLogger::e(
-                    "AcpAgent",
-                    &format!("permission watch state decode failed: {error}"),
-                );
-            }
-        }
-    }
-}
-
-/// Retains the complete chat state value behind one `chatStateFlow`
-/// subscription so delta events merge into a decodable state.
-///
-/// The flow emits one full snapshot when the watch opens and partial
-/// deltas for every later change. A delta payload carries only the
-/// changed keys, so decoding it directly into `ChatState` always fails;
-/// the pending approval requests ride those deltas and were silently
-/// dropped here. This mirrors the TUI's `TuiStateFlowValues` base/delta
-/// bookkeeping for the watcher's single subscription.
-#[derive(Default)]
-struct ChatStateStreamDecoder {
-    base: Option<CoreValue>,
-}
-
-impl ChatStateStreamDecoder {
-    /// Applies one ordered StateFlow event and decodes the complete chat state.
-    ///
-    /// `Ok(None)` marks stream completion; the caller keeps reading until the
-    /// stream itself ends.
-    fn decode(&mut self, event: &CoreEvent) -> Result<Option<ChatState>, String> {
-        let value = match event.kind {
-            CoreEventKind::Snapshot | CoreEventKind::Changed => event.value.clone(),
-            CoreEventKind::Delta => match self.base.as_ref() {
-                Some(base) => base
-                    .applyIncrementalDelta(&event.value)
-                    .map_err(|error| format!("chat state delta failed: {error}"))?,
-                None => {
-                    return Err("chat state delta arrived before its snapshot".into());
-                }
-            },
-            CoreEventKind::Completed => {
-                self.base = None;
-                return Ok(None);
+                AppLogger::e("AcpAgent", &format!("permission watch state decode failed: {error}"));
+                continue;
             }
         };
-        let state = fromCoreValue::<ChatState>(value.clone())
-            .map_err(|error| format!("chat state decode failed: {error}"))?;
-        self.base = Some(value);
-        Ok(Some(state))
+        offered.retain(|id| state.toolPermissionRequests.iter().any(|request| &request.requestId == id));
+        for request in state.toolPermissionRequests {
+            if offered.insert(request.requestId.clone()) {
+                let offering = PermissionOffering { chatId: chatId.clone(), request };
+                if offers.send(offering).await.is_err() { return; }
+            }
+        }
     }
 }
 
@@ -1784,127 +1722,5 @@ mod tests {
         assert_eq!(options[0].value.0.as_ref(), "default");
         assert_eq!(options[1].name, "gpt-5");
         assert_eq!(options[2].name, "DeepSeek Chat", "listedName wins over modelId");
-    }
-
-    /// Builds one chat state carrying the given pending permission requests.
-    fn permission_chat_state(
-        requests: Vec<RuntimeHostInteractionToolPermissionRequest>,
-    ) -> ChatState {
-        use operit_model::InputProcessingState::InputProcessingState;
-
-        ChatState {
-            currentChatId: "chat".into(),
-            currentChatTitle: "title".into(),
-            currentWorkspacePath: None,
-            currentFileDirectory: None,
-            isLoading: false,
-            inputProcessingState: InputProcessingState::Completed,
-            hasOlderDisplayHistory: false,
-            hasNewerDisplayHistory: false,
-            isLoadingDisplayWindow: false,
-            pendingQueueMessages: Vec::new(),
-            isPendingQueueExpanded: false,
-            toolPermissionRequests: requests,
-        }
-    }
-
-    /// Builds one pending terminal approval as the gateway requester raises it.
-    fn terminal_permission_request(request_id: &str) -> RuntimeHostInteractionToolPermissionRequest {
-        use operit_runtime::services::RuntimeHostInteractionService::{
-            RuntimeHostInteractionToolPermissionTool, RuntimeHostInteractionToolPermissionToolParameter,
-        };
-
-        RuntimeHostInteractionToolPermissionRequest {
-            requestId: request_id.into(),
-            chatId: "chat".into(),
-            tool: RuntimeHostInteractionToolPermissionTool {
-                name: "super_admin:terminal".into(),
-                parameters: vec![RuntimeHostInteractionToolPermissionToolParameter {
-                    name: "command".into(),
-                    value: "echo ok".into(),
-                }],
-            },
-            description: "Run terminal command: echo ok".into(),
-            requestedAtMillis: 42_000,
-        }
-    }
-
-    /// Wraps a value as one chat state flow event for the watcher's decoder.
-    fn chat_state_event(kind: CoreEventKind, value: CoreValue) -> CoreEvent {
-        CoreEvent {
-            requestId: None,
-            target: "$core.internal".into(),
-            propertyName: "chatStateFlow".into(),
-            kind,
-            value,
-        }
-    }
-
-    /// A delta carrying pending approvals merges onto the snapshot base;
-    /// decoding it directly is impossible because untouched fields are absent.
-    #[test]
-    fn permission_watcher_decodes_approval_deltas() {
-        let mut decoder = ChatStateStreamDecoder::default();
-        let mut previous = None;
-        let (snapshotKind, snapshot) =
-            CoreValue::incrementalEvent(&mut previous, toCoreValue(permission_chat_state(Vec::new())).unwrap());
-        assert_eq!(snapshotKind, CoreEventKind::Snapshot);
-        let state = decoder
-            .decode(&chat_state_event(snapshotKind, snapshot))
-            .unwrap()
-            .expect("snapshot decodes");
-        assert!(state.toolPermissionRequests.is_empty());
-
-        let mut previous = decoder.base.clone();
-        let (deltaKind, delta) = CoreValue::incrementalEvent(
-            &mut previous,
-            toCoreValue(permission_chat_state(vec![terminal_permission_request("request-1")])).unwrap(),
-        );
-        assert_eq!(deltaKind, CoreEventKind::Delta, "one added key rides a delta");
-        let state = decoder
-            .decode(&chat_state_event(deltaKind, delta))
-            .unwrap()
-            .expect("merged delta decodes");
-        assert_eq!(state.toolPermissionRequests.len(), 1);
-        assert_eq!(state.toolPermissionRequests[0].requestId, "request-1");
-        assert_eq!(state.toolPermissionRequests[0].tool.name, "super_admin:terminal");
-    }
-
-    /// Replaced snapshots refresh the delta base and completion drops it.
-    #[test]
-    fn permission_watcher_refreshes_and_drops_delta_base() {
-        let mut decoder = ChatStateStreamDecoder::default();
-        let changed = toCoreValue(permission_chat_state(vec![terminal_permission_request("request-1")])).unwrap();
-        let state = decoder
-            .decode(&chat_state_event(CoreEventKind::Changed, changed.clone()))
-            .unwrap()
-            .expect("changed value decodes");
-        assert_eq!(state.toolPermissionRequests.len(), 1);
-
-        let decoded = decoder
-            .decode(&chat_state_event(CoreEventKind::Completed, CoreValue::emptyMap()))
-            .expect("completion is not an error");
-        assert!(decoded.is_none());
-        assert!(decoder.base.is_none(), "completion drops the base");
-
-        // A later delta without a base is an error, not a silent loss.
-        let mut previous = None;
-        let (_, delta) = CoreValue::incrementalEvent(
-            &mut previous,
-            toCoreValue(permission_chat_state(Vec::new())).unwrap(),
-        );
-        assert!(decoder.decode(&chat_state_event(CoreEventKind::Delta, delta)).is_err());
-    }
-
-    /// The raw wire payload the old watcher consumed cannot decode alone:
-    /// this locks in why the merge step exists at all.
-    #[test]
-    fn bare_delta_payload_is_not_decodable_chat_state() {
-        let mut previous = Some(toCoreValue(permission_chat_state(Vec::new())).unwrap());
-        let (_, delta) = CoreValue::incrementalEvent(
-            &mut previous,
-            toCoreValue(permission_chat_state(vec![terminal_permission_request("request-1")])).unwrap(),
-        );
-        assert!(fromCoreValue::<ChatState>(delta).is_err());
     }
 }

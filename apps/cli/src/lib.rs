@@ -26,6 +26,7 @@ mod mdns;
 #[cfg(test)]
 mod profile_migration_acceptance_tests;
 mod rescue;
+mod state_flow;
 mod tui;
 
 pub(crate) use bootstrap::{

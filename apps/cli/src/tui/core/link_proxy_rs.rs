@@ -1,3 +1,4 @@
+use crate::state_flow::StateFlowValues;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
@@ -19,7 +20,7 @@ pub(super) struct TuiCore {
     localHostManager: Option<HostManager>,
     eventSender: tokio::sync::mpsc::UnboundedSender<CoreEvent>,
     eventReceiver: tokio::sync::mpsc::UnboundedReceiver<CoreEvent>,
-    stateFlowValues: TuiStateFlowValues,
+    stateFlowValues: StateFlowValues,
     messageWatchTask: Option<tokio::task::JoinHandle<()>>,
     messageWatchChatId: Option<String>,
     messageWatchRequestId: Option<CoreRequestId>,
@@ -30,60 +31,6 @@ pub(super) struct TuiCore {
     stateWatchGeneration: u64,
     contentStreamWatches: BTreeMap<String, TuiContentStreamWatch>,
     contentStreamGeneration: u64,
-}
-
-type TuiStateFlowKey = (Option<CoreRequestId>, String, String);
-
-/// Retains complete wire values independently for each StateFlow subscription.
-#[derive(Default)]
-struct TuiStateFlowValues {
-    values: BTreeMap<TuiStateFlowKey, CoreValue>,
-}
-
-/// Identifies a protocol error when a delta arrives before its complete snapshot.
-pub(super) const STATE_FLOW_BASE_MISSING_PREFIX: &str = "TUI StateFlow delta has no complete base";
-
-impl TuiStateFlowValues {
-    /// Applies one ordered StateFlow event before decoding its complete typed value.
-    fn decode<T: DeserializeOwned>(&mut self, event: &CoreEvent) -> Result<Option<T>, String> {
-        let key = (
-            event.requestId.clone(),
-            event.target.clone(),
-            event.propertyName.clone(),
-        );
-        let context = format!(
-            "requestId={:?} target={} property={} kind={:?}",
-            event.requestId.as_ref().map(|id| id.0.as_str()),
-            event.target,
-            event.propertyName,
-            event.kind,
-        );
-        let value = match event.kind {
-            CoreEventKind::Snapshot | CoreEventKind::Changed => event.value.clone(),
-            CoreEventKind::Delta => match self.values.get(&key) {
-                Some(base) => base
-                    .applyIncrementalDelta(&event.value)
-                    .map_err(|error| format!("TUI StateFlow delta failed: {context}: {error}"))?,
-                None => {
-                    return Err(format!("{STATE_FLOW_BASE_MISSING_PREFIX}: {context}"));
-                }
-            },
-            CoreEventKind::Completed => {
-                self.values.remove(&key);
-                return Ok(None);
-            }
-        };
-        let decoded = operit_link::fromCoreValue(value.clone())
-            .map_err(|error| format!("TUI StateFlow decode failed: {context}: {error}"))?;
-        self.values.insert(key, value);
-        Ok(Some(decoded))
-    }
-
-    /// Removes the retained values owned by a cancelled StateFlow subscription.
-    fn clear_request(&mut self, requestId: &CoreRequestId) {
-        self.values
-            .retain(|(id, _, _), _| id.as_ref() != Some(requestId));
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -110,7 +57,7 @@ pub(super) fn tui_core(
         localHostManager,
         eventSender,
         eventReceiver,
-        stateFlowValues: TuiStateFlowValues::default(),
+        stateFlowValues: StateFlowValues::default(),
         messageWatchTask: None,
         messageWatchChatId: None,
         messageWatchRequestId: None,
@@ -619,7 +566,7 @@ impl TuiCore {
         self.clearMainChatStateWatch();
         self.clearMainChatMessagesWatch();
         self.clearMainChatContentStreams();
-        self.stateFlowValues = TuiStateFlowValues::default();
+        self.stateFlowValues = StateFlowValues::default();
         // Closing the old receiver cancels generated flow pumps and discards
         // queued events whose retained bases belong to the previous connection.
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
@@ -701,7 +648,7 @@ mod tests {
     /// Verifies successive message deltas add, update, complete, and remove messages.
     #[test]
     fn tui_state_flow_reconstructs_message_deltas() {
-        let mut values = TuiStateFlowValues::default();
+        let mut values = StateFlowValues::default();
         let initial = vec![ChatMessage::new_with_markdown_timestamp(
             "user".to_string(),
             "stable history ".repeat(200),
@@ -768,7 +715,7 @@ mod tests {
         let mut completed = initial.clone();
         completed.isLoading = false;
         completed.inputProcessingState = InputProcessingState::Completed;
-        let mut values = TuiStateFlowValues::default();
+        let mut values = StateFlowValues::default();
         let mut previous = None;
         for (index, expected) in [initial, completed].into_iter().enumerate() {
             let (kind, value) = CoreValue::incrementalEvent(
@@ -826,15 +773,24 @@ mod tests {
             isLoadingDisplayWindow: false,
             pendingQueueMessages: Vec::new(),
             isPendingQueueExpanded: false,
-            toolPermissionRequests: vec![request],
+            toolPermissionRequests: Vec::new(),
         };
-        let mut values = TuiStateFlowValues::default();
+        let mut values = StateFlowValues::default();
         let mut previous = None;
         let (kind, value) = CoreValue::incrementalEvent(
             &mut previous,
             operit_link::toCoreValue(state.clone()).unwrap(),
         );
         assert_eq!(kind, CoreEventKind::Snapshot);
+        let event = state_flow_event("state-1", "chatStateFlow", kind, value);
+        let decoded = values.decode::<ChatState>(&event).unwrap().unwrap();
+        assert!(decoded.toolPermissionRequests.is_empty());
+        state.toolPermissionRequests.push(request);
+        let (kind, value) = CoreValue::incrementalEvent(
+            &mut previous, operit_link::toCoreValue(state.clone()).unwrap(),
+        );
+        assert_eq!(kind, CoreEventKind::Delta);
+        assert!(operit_link::fromCoreValue::<ChatState>(value.clone()).is_err());
         let event = state_flow_event("state-1", "chatStateFlow", kind, value);
         let decoded = values.decode::<ChatState>(&event).unwrap().unwrap();
         assert_eq!(decoded.toolPermissionRequests.len(), 1);
@@ -845,8 +801,9 @@ mod tests {
         );
 
         state.toolPermissionRequests.clear();
-        let cleared = operit_link::toCoreValue(state).unwrap();
-        let event = state_flow_event("state-1", "chatStateFlow", CoreEventKind::Snapshot, cleared);
+        let (kind, value) = CoreValue::incrementalEvent(&mut previous, operit_link::toCoreValue(state).unwrap());
+        assert_eq!(kind, CoreEventKind::Delta);
+        let event = state_flow_event("state-1", "chatStateFlow", kind, value);
         let decoded = values.decode::<ChatState>(&event).unwrap().unwrap();
         assert!(decoded.toolPermissionRequests.is_empty());
     }
@@ -854,7 +811,7 @@ mod tests {
     /// Verifies replacement snapshots and changed values become the next delta base.
     #[test]
     fn tui_state_flow_replaces_base_at_route_snapshot() {
-        let mut values = TuiStateFlowValues::default();
+        let mut values = StateFlowValues::default();
         for (label, kind) in [
             ("A", CoreEventKind::Snapshot),
             ("B", CoreEventKind::Snapshot),
@@ -877,7 +834,7 @@ mod tests {
     /// Verifies request, target, and property identities cannot share incremental bases.
     #[test]
     fn tui_state_flow_isolates_subscription_keys() {
-        let mut values = TuiStateFlowValues::default();
+        let mut values = StateFlowValues::default();
         let subscriptions = [
             ("request-a", "target-a", "chatStateFlow", "A"),
             ("request-b", "target-a", "chatStateFlow", "B"),
@@ -911,7 +868,7 @@ mod tests {
     /// Verifies cancelling one request leaves other live subscription bases intact.
     #[test]
     fn tui_state_flow_cancellation_removes_request_base() {
-        let mut values = TuiStateFlowValues::default();
+        let mut values = StateFlowValues::default();
         let base = state_flow_value("history", 0);
         for request in ["old-watch", "live-watch"] {
             let event = state_flow_event(
@@ -935,7 +892,7 @@ mod tests {
     /// Verifies terminal events remove the base without decoding their empty payload.
     #[test]
     fn tui_state_flow_completed_event_removes_base() {
-        let mut values = TuiStateFlowValues::default();
+        let mut values = StateFlowValues::default();
         let base = state_flow_value("history", 0);
         let snapshot = state_flow_event(
             "watch",
@@ -961,7 +918,7 @@ mod tests {
     /// Verifies missing snapshots, invalid patches, and typed decode errors are surfaced.
     #[test]
     fn tui_state_flow_rejects_invalid_events() {
-        let mut values = TuiStateFlowValues::default();
+        let mut values = StateFlowValues::default();
         let event = state_flow_event(
             "watch",
             "chatStateFlow",
@@ -969,7 +926,7 @@ mod tests {
             CoreValue::Null,
         );
         assert_eq!(values.decode::<CoreValue>(&event).unwrap_err(),
-            "TUI StateFlow delta has no complete base: requestId=Some(\"watch\") target=chat-runtime property=chatStateFlow kind=Delta");
+            "StateFlow delta has no complete base: requestId=Some(\"watch\") target=chat-runtime property=chatStateFlow kind=Delta");
         let snapshot = state_flow_event(
             "watch",
             "chatStateFlow",
