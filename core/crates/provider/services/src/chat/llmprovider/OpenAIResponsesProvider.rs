@@ -318,7 +318,10 @@ impl OpenAIResponsesProvider {
     }
 
     fn should_attach_prompt_cache_key(&self) -> bool {
-        self.responsesProviderType == "OPENAI_RESPONSES"
+        matches!(
+            self.responsesProviderType.as_str(),
+            "OPENAI_RESPONSES" | "OPENAI_CODEX"
+        )
     }
 
     fn build_prompt_cache_key(
@@ -465,6 +468,24 @@ pub(crate) fn apply_codex_headers(
     Ok(())
 }
 
+/// Copies the derived prompt cache key into the Codex `session-id` header for cache affinity.
+fn attach_codex_session_header(custom_headers: &mut Vec<(String, String)>, request_body: &Value) {
+    let Some(session_id) = request_body
+        .get("prompt_cache_key")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+    else {
+        return;
+    };
+    if custom_headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("session-id"))
+    {
+        return;
+    }
+    custom_headers.push(("session-id".to_string(), session_id.to_string()));
+}
+
 /// Rewrites a Responses body into the shape accepted by the ChatGPT Codex endpoint.
 fn normalize_codex_responses_body(request: &mut Value) {
     let Some(object) = request.as_object_mut() else {
@@ -479,7 +500,6 @@ fn normalize_codex_responses_body(request: &mut Value) {
     object.remove("top_p");
     object.remove("user");
     object.remove("truncation");
-    object.remove("prompt_cache_key");
     object.remove("prompt_cache_options");
     object.remove("prompt_cache_retention");
     if object
@@ -1127,6 +1147,9 @@ impl AIService for OpenAIResponsesProvider {
         }
         let mut parent = self.parentProvider();
         let requestBody = self.createRequestBodyWithParent(&request, &parent)?;
+        if self.responsesProviderType == "OPENAI_CODEX" {
+            attach_codex_session_header(&mut parent.custom_headers, &requestBody);
+        }
         if request.stream {
             let mut parent_stream = parent.send_prepared_request(request, requestBody).await?;
             let terminalFailure = TerminalFailureState::new();

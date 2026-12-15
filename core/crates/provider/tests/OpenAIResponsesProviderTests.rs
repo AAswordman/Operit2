@@ -142,6 +142,51 @@ fn codex_standard_model_removes_service_tier() {
     assert!(request.get("service_tier").is_none());
 }
 
+#[test]
+fn codex_request_keeps_prompt_cache_key_and_attaches_session_id_header() {
+    use super::{attach_codex_session_header, OpenAIResponsesProvider};
+    use crate::chat::llmprovider::ProviderMediaTestSupport::{send_request, test_runtime_context};
+    use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
+
+    let provider = OpenAIResponsesProvider::new(
+        "https://chatgpt.com/backend-api/codex/responses".into(),
+        String::new().into(),
+        "gpt-5.5".into(),
+        "OPENAI_CODEX".into(),
+        Vec::new(),
+        false,
+        false,
+        false,
+        Vec::new(),
+        true,
+        test_runtime_context(),
+    );
+    let first = provider
+        .create_request_body(&send_request(vec![PromptTurn::new(
+            PromptTurnKind::USER,
+            "hello codex",
+        )]))
+        .unwrap();
+    let second = provider
+        .create_request_body(&send_request(vec![
+            PromptTurn::new(PromptTurnKind::USER, "hello codex"),
+            PromptTurn::new(PromptTurnKind::ASSISTANT, "hi"),
+            PromptTurn::new(PromptTurnKind::USER, "follow up"),
+        ]))
+        .unwrap();
+    let first_key = first["prompt_cache_key"].as_str().unwrap();
+    assert!(first_key.starts_with("operit_resp_"));
+    assert_eq!(second["prompt_cache_key"].as_str(), Some(first_key));
+
+    let mut headers = Vec::new();
+    attach_codex_session_header(&mut headers, &first);
+    assert_eq!(headers, vec![("session-id".to_string(), first_key.to_string())]);
+
+    let mut custom = vec![("Session-Id".to_string(), "explicit-session".to_string())];
+    attach_codex_session_header(&mut custom, &first);
+    assert_eq!(custom, vec![("Session-Id".to_string(), "explicit-session".to_string())]);
+}
+
 /// Buffered output retains interleaved prose, native calls and prose without regrouping by kind.
 #[test]
 fn buffered_response_retains_item_order_and_argument_types() {
