@@ -18,8 +18,9 @@ class HostEventHandoffTest {
     private val retained = mutableListOf<UndeliveredHostEventFire>()
 
 
+    /** Keeps service acceptance separate from native submission and actual Core acknowledgement. */
     @Test
-    fun broadcastCompletionDeliversWithoutRetaining() {
+    fun serviceAcceptancePrecedesExecutorSubmissionAndDelivery() {
         var started = 0
         var submitted = 0
         var emitted = 0
@@ -28,10 +29,26 @@ class HostEventHandoffTest {
             schedule = schedule,
             firedAtMillis = firedAtMillis,
             storageReady = { true },
-            startCore = { started++ },
-            submitBackground = { _, _ -> submitted++ },
+            startCore = { fired, atMillis ->
+                assertEquals(schedule, fired)
+                assertEquals(firedAtMillis, atMillis)
+                started++
+            },
             retain = { retained.add(it) },
         )
+        assertEquals(HostEventHandoffOutcome.Submitted, beginOutcome)
+        assertEquals(0, submitted)
+        assertEquals(0, emitted)
+        val submissionOutcome = HostEventHandoff.submitDelivery(
+            schedule, firedAtMillis,
+            submitBackground = { fired, atMillis ->
+                assertEquals(schedule, fired)
+                assertEquals(firedAtMillis, atMillis)
+                submitted++
+            },
+            retain = { retained.add(it) },
+        )
+        assertEquals(HostEventHandoffOutcome.Submitted, submissionOutcome)
         val deliveryOutcome = HostEventHandoff.completeDelivery(
             schedule = schedule,
             firedAtMillis = firedAtMillis,
@@ -56,8 +73,7 @@ class HostEventHandoffTest {
             schedule = schedule,
             firedAtMillis = firedAtMillis,
             storageReady = { false },
-            startCore = { started++ },
-            submitBackground = { _, _ -> throw AssertionError("must not submit while storage is unready") },
+            startCore = { _, _ -> started++ },
             retain = { retained.add(it) },
         )
 
@@ -72,8 +88,7 @@ class HostEventHandoffTest {
             schedule = schedule,
             firedAtMillis = firedAtMillis,
             storageReady = { true },
-            startCore = { throw IllegalStateException("core service unavailable") },
-            submitBackground = { _, _ -> throw AssertionError("must not submit after a start failure") },
+            startCore = { _, _ -> throw IllegalStateException("core service unavailable") },
             retain = { retained.add(it) },
         )
 
@@ -91,11 +106,9 @@ class HostEventHandoffTest {
     fun backgroundSubmitFailureIsRetainedOnceWithoutRetry() {
         var submitCalls = 0
 
-        val outcome = HostEventHandoff.begin(
+        val outcome = HostEventHandoff.submitDelivery(
             schedule = schedule,
             firedAtMillis = firedAtMillis,
-            storageReady = { true },
-            startCore = {},
             submitBackground = { _, _ ->
                 submitCalls++
                 throw IllegalStateException("bridge not ready")
@@ -174,8 +187,7 @@ class HostEventHandoffTest {
             schedule = schedule,
             firedAtMillis = firedAtMillis,
             storageReady = { true },
-            startCore = { throw failure },
-            submitBackground = { _, _ -> throw AssertionError("must not submit after a start failure") },
+            startCore = { _, _ -> throw failure },
             retain = { retained.add(it) },
         )
 
@@ -193,8 +205,7 @@ class HostEventHandoffTest {
         val outcome = HostEventHandoff.begin(
             schedule, firedAtMillis,
             storageReady = { true },
-            startCore = { throw deliveryError },
-            submitBackground = { _, _ -> throw AssertionError("must not submit") },
+            startCore = { _, _ -> throw deliveryError },
             retain = { retentionCalls++; throw storageError },
         ) as HostEventHandoffOutcome.Undelivered
 
@@ -208,10 +219,8 @@ class HostEventHandoffTest {
     fun submissionFailureAndRetentionErrorAreBothReported() {
         val deliveryError = java.util.concurrent.RejectedExecutionException("executor stopped")
         val storageError = AssertionError("storage failed")
-        val outcome = HostEventHandoff.begin(
+        val outcome = HostEventHandoff.submitDelivery(
             schedule, firedAtMillis,
-            storageReady = { true },
-            startCore = {},
             submitBackground = { _, _ -> throw deliveryError },
             retain = { throw storageError },
         ) as HostEventHandoffOutcome.Undelivered

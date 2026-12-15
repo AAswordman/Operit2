@@ -2,7 +2,9 @@
 
 `AndroidHostEventScheduler` validates timer and interval commands from Core and their persisted copies before registering or consuming alarms. Invalid kinds, nonpositive delays or intervals, inconsistent timer fields, negative stored fire times, and arithmetic overflow are reported explicitly.
 
-`HostEventScheduleReceiver` consumes the alarm, starts the Core service, and submits delivery to the runtime executor. The receiver finishes its asynchronous broadcast on synchronous exits; an accepted background task finishes it in `finally` when delivery ends. Executor submission is not a delivery acknowledgement.
+`HostEventScheduleReceiver` consumes the alarm and sends the original schedule and firing time to `OperitCoreService` in its start intent. The receiver finishes its asynchronous broadcast when Android accepts the intent, including on all synchronous exits. The service establishes its foreground notification before obtaining the runtime host, then submits delivery from `onStartCommand`. Service acceptance and executor submission are not delivery acknowledgements.
+
+The receiver must not submit runtime tasks after `startForegroundService()`: native task submission can load the bridge library on the receiver's main thread, preventing Android from running the service's `onCreate()` and `startForeground()` within its deadline. Runtime submission belongs to the already-promoted service.
 
 Before starting the Core service the receiver checks the runtime storage roots. While the roots are not configured — typically a process started by an alarm or the keep-alive service before the Flutter engine finished its bootstrap — the firing is skipped as `WaitingForStorage`: the Core service is not started, nothing is retained in `undelivered_fires`, and the skip still counts as a missed delivery for backoff. This mirrors the Core service itself, which waits for Flutter storage roots instead of failing.
 

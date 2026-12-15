@@ -288,6 +288,29 @@ object AndroidHostEventScheduler {
         }
     }
 
+    /** Records actual delivery results without treating service or executor acceptance as success. */
+    internal fun recordHandoffOutcome(context: Context, scheduleId: String, outcome: HostEventHandoffOutcome) {
+        when (outcome) {
+            is HostEventHandoffOutcome.Delivered -> recordDeliverySuccess(context, scheduleId)
+            is HostEventHandoffOutcome.Undelivered -> {
+                recordDeliveryFailure(context, scheduleId)
+                val retention = if (outcome.retentionError == null) "failure retained" else "failure NOT retained"
+                Log.e(
+                    logTag,
+                    "Host event delivery failed (scheduleId=${outcome.fire.scheduleId}, " +
+                        "stage=${outcome.fire.stage}); $retention; no retry",
+                    outcome.cause,
+                )
+                outcome.retentionError?.let { error ->
+                    Log.e(logTag, "Could not persist the undelivered host event ${outcome.fire.scheduleId}", error)
+                }
+            }
+            is HostEventHandoffOutcome.Submitted,
+            is HostEventHandoffOutcome.WaitingForStorage,
+            -> {}
+        }
+    }
+
     /** Clears the consecutive failure count after one fire reached the runtime. */
     internal fun recordDeliverySuccess(context: Context, scheduleId: String) {
         val applicationContext = context.applicationContext
@@ -418,10 +441,9 @@ class HostEventScheduleReceiver : BroadcastReceiver() {
         private const val LOG_TAG = "HostEventScheduleReceiver"
     }
 
-    /** Consumes one alarm and transfers broadcast completion to an accepted background task. */
+    /** Consumes one alarm and finishes the broadcast after Android accepts the service intent. */
     override fun onReceive(context: Context, intent: Intent) {
         val pendingResult = goAsync()
-        var submitted = false
         try {
             val scheduleId = intent.getStringExtra("scheduleId")
             if (scheduleId.isNullOrBlank()) {
@@ -452,46 +474,12 @@ class HostEventScheduleReceiver : BroadcastReceiver() {
                 schedule = schedule,
                 firedAtMillis = System.currentTimeMillis(),
                 storageReady = { storageConfigured(context) },
-                startCore = { OperitCoreService.start(context) },
-                submitBackground = { fired, atMillis ->
-                    val runtimeHost = AndroidCoreRuntime.get(context)
-                    runtimeHost.runBackground {
-                        try {
-                            val delivery = HostEventHandoff.completeDelivery(
-                                schedule = fired,
-                                firedAtMillis = atMillis,
-                                emit = {
-                                    val handle = runtimeHost.ensureRuntimeHandle()
-                                    val response = JSONObject(OperitRuntimeNative.emitHostRuntimeEventSchedule(
-                                        handle,
-                                        fired.scheduleId,
-                                        fired.nextFireAtMillis,
-                                        atMillis,
-                                    ))
-                                    check(response.getBoolean("ok")) {
-                                        response.optString("error", "Core rejected Android host event schedule")
-                                    }
-                                },
-                                retain = retain,
-                            )
-                            if (delivery is HostEventHandoffOutcome.Undelivered) {
-                                AndroidHostEventScheduler.recordDeliveryFailure(context, fired.scheduleId)
-                                logUndelivered(delivery)
-                            } else {
-                                AndroidHostEventScheduler.recordDeliverySuccess(context, fired.scheduleId)
-                            }
-                        } finally {
-                            pendingResult.finish()
-                        }
-                    }
-                },
+                startCore = { fired, atMillis -> OperitCoreService.deliverSchedule(context, fired, atMillis) },
                 retain = retain,
             )
-            submitted = outcome is HostEventHandoffOutcome.Submitted
             when (outcome) {
                 is HostEventHandoffOutcome.Undelivered -> {
-                    AndroidHostEventScheduler.recordDeliveryFailure(context, schedule.scheduleId)
-                    logUndelivered(outcome)
+                    AndroidHostEventScheduler.recordHandoffOutcome(context, schedule.scheduleId, outcome)
                 }
                 is HostEventHandoffOutcome.WaitingForStorage -> {
                     AndroidHostEventScheduler.recordDeliveryFailure(context, schedule.scheduleId)
@@ -508,27 +496,12 @@ class HostEventScheduleReceiver : BroadcastReceiver() {
         } catch (error: Exception) {
             Log.e(LOG_TAG, "Host event schedule dispatch failed", error)
         } finally {
-            if (!submitted) {
-                pendingResult.finish()
-            }
+            pendingResult.finish()
         }
     }
 
     /** Returns whether the runtime storage roots are installed; a seam for receiver tests. */
     internal fun storageConfigured(context: Context): Boolean {
         return AndroidCoreRuntime.get(context).isStorageConfigured()
-    }
-
-    private fun logUndelivered(outcome: HostEventHandoffOutcome.Undelivered) {
-        val retention = if (outcome.retentionError == null) "failure retained" else "failure NOT retained"
-        Log.e(
-            LOG_TAG,
-            "Host event delivery failed (scheduleId=${outcome.fire.scheduleId}, " +
-                "stage=${outcome.fire.stage}); $retention; no retry",
-            outcome.cause,
-        )
-        outcome.retentionError?.let { error ->
-            Log.e(LOG_TAG, "Could not persist the undelivered host event ${outcome.fire.scheduleId}", error)
-        }
     }
 }

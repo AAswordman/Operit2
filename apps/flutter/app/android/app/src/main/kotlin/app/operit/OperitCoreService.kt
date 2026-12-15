@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.util.Log
+import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
 
 class OperitCoreService : Service() {
@@ -17,12 +18,30 @@ class OperitCoreService : Service() {
         private const val notificationChannelId = "operit_core_runtime"
         private const val notificationId = 2401
         private const val actionStart = "app.operit.action.START_CORE_RUNTIME"
+        private const val actionSchedule = "app.operit.action.DELIVER_HOST_EVENT_SCHEDULE"
+        private const val extraSchedule = "schedule"
+        private const val extraFiredAtMillis = "firedAtMillis"
 
         /** Starts the process-level Core foreground service. */
         fun start(context: Context) {
             val applicationContext = context.applicationContext
             val intent = Intent(applicationContext, OperitCoreService::class.java).apply {
                 action = actionStart
+            }
+            startService(applicationContext, intent)
+        }
+
+        /** Transfers an alarm to the service before entering the native task scheduler. */
+        internal fun deliverSchedule(
+            context: Context,
+            schedule: AndroidHostEventSchedule,
+            firedAtMillis: Long,
+        ) {
+            val applicationContext = context.applicationContext
+            val intent = Intent(applicationContext, OperitCoreService::class.java).apply {
+                action = actionSchedule
+                putExtra(extraSchedule, schedule.toJson().toString())
+                putExtra(extraFiredAtMillis, firedAtMillis)
             }
             startService(applicationContext, intent)
         }
@@ -45,7 +64,6 @@ class OperitCoreService : Service() {
     /** Creates the foreground service and starts the persistent Runtime. */
     override fun onCreate() {
         super.onCreate()
-        runtimeHost = AndroidCoreRuntime.get(applicationContext)
         KeepAliveServiceHost.attach(
             this,
             notificationChannelId,
@@ -54,6 +72,7 @@ class OperitCoreService : Service() {
             getString(R.string.operit_core_service_status),
             R.drawable.ic_stat_operit,
         )
+        runtimeHost = AndroidCoreRuntime.get(applicationContext)
         ensureRuntimeStarted()
     }
 
@@ -61,6 +80,7 @@ class OperitCoreService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         ensureRuntimeStarted()
         when (intent?.action) {
+            actionSchedule -> deliverScheduledEvent(intent)
             KeepAliveServiceHost.STOP_WORK_ACTION -> {
                 val workId = requireNotNull(intent.getStringExtra(KeepAliveServiceHost.WORK_ID_EXTRA))
                 runtimeHost.stopBackgroundWork(workId)
@@ -71,6 +91,45 @@ class OperitCoreService : Service() {
             }
         }
         return START_STICKY
+    }
+
+    /** Dispatches the consumed alarm only after onCreate established foreground protection. */
+    private fun deliverScheduledEvent(intent: Intent) {
+        val schedule = AndroidHostEventSchedule.fromStored(
+            JSONObject(requireNotNull(intent.getStringExtra(extraSchedule))),
+        )
+        check(intent.hasExtra(extraFiredAtMillis)) { "Scheduled event firing time is required" }
+        val firedAtMillis = intent.getLongExtra(extraFiredAtMillis, 0L)
+        val retain: (UndeliveredHostEventFire) -> Unit = {
+            AndroidHostEventScheduler.retainUndelivered(applicationContext, it)
+        }
+        val submission = HostEventHandoff.submitDelivery(
+            schedule = schedule,
+            firedAtMillis = firedAtMillis,
+            submitBackground = { fired, atMillis ->
+                runtimeHost.runBackground {
+                    val outcome = HostEventHandoff.completeDelivery(
+                        schedule = fired,
+                        firedAtMillis = atMillis,
+                        emit = {
+                            val response = JSONObject(OperitRuntimeNative.emitHostRuntimeEventSchedule(
+                                runtimeHost.ensureRuntimeHandle(),
+                                fired.scheduleId,
+                                fired.nextFireAtMillis,
+                                atMillis,
+                            ))
+                            check(response.getBoolean("ok")) {
+                                response.optString("error", "Core rejected Android host event schedule")
+                            }
+                        },
+                        retain = retain,
+                    )
+                    AndroidHostEventScheduler.recordHandoffOutcome(applicationContext, fired.scheduleId, outcome)
+                }
+            },
+            retain = retain,
+        )
+        AndroidHostEventScheduler.recordHandoffOutcome(applicationContext, schedule.scheduleId, submission)
     }
 
     /** Exposes no binder because Flutter communicates through its platform channel. */

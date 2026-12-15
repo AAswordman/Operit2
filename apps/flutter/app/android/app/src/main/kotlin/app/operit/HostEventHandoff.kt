@@ -42,7 +42,7 @@ internal data class UndeliveredHostEventFire(
 }
 
 internal sealed class HostEventHandoffOutcome {
-    /** Accepted by the executor; delivery has not necessarily completed. */
+    /** Accepted by the Android service or executor; delivery has not necessarily completed. */
     object Submitted : HostEventHandoffOutcome()
 
     object Delivered : HostEventHandoffOutcome()
@@ -60,22 +60,32 @@ internal sealed class HostEventHandoffOutcome {
 
 /** Separates delivery failures from failures to persist their diagnostic records. */
 internal object HostEventHandoff {
+    /** Transfers a firing to Android without submitting native work on the receiver thread. */
     fun begin(
         schedule: AndroidHostEventSchedule,
         firedAtMillis: Long,
         storageReady: () -> Boolean,
-        startCore: () -> Unit,
-        submitBackground: (AndroidHostEventSchedule, Long) -> Unit,
+        startCore: (AndroidHostEventSchedule, Long) -> Unit,
         retain: (UndeliveredHostEventFire) -> Unit,
     ): HostEventHandoffOutcome {
         try {
             if (!storageReady()) {
                 return HostEventHandoffOutcome.WaitingForStorage
             }
-            startCore()
+            startCore(schedule, firedAtMillis)
         } catch (error: Throwable) {
             return retainFailure(retain, schedule, firedAtMillis, HostEventHandoffStage.START_CORE, error)
         }
+        return HostEventHandoffOutcome.Submitted
+    }
+
+    /** Submits native delivery only after the service has established foreground protection. */
+    fun submitDelivery(
+        schedule: AndroidHostEventSchedule,
+        firedAtMillis: Long,
+        submitBackground: (AndroidHostEventSchedule, Long) -> Unit,
+        retain: (UndeliveredHostEventFire) -> Unit,
+    ): HostEventHandoffOutcome {
         try {
             submitBackground(schedule, firedAtMillis)
         } catch (error: Throwable) {
@@ -84,6 +94,7 @@ internal object HostEventHandoff {
         return HostEventHandoffOutcome.Submitted
     }
 
+    /** Reports the actual Core acknowledgement separately from task acceptance. */
     fun completeDelivery(
         schedule: AndroidHostEventSchedule,
         firedAtMillis: Long,
@@ -98,6 +109,7 @@ internal object HostEventHandoff {
         return HostEventHandoffOutcome.Delivered
     }
 
+    /** Retains one failure while preserving any independent diagnostic storage error. */
     private fun retainFailure(
         retain: (UndeliveredHostEventFire) -> Unit,
         schedule: AndroidHostEventSchedule,

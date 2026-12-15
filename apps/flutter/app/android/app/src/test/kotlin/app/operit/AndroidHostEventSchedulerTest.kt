@@ -118,8 +118,7 @@ class AndroidHostEventSchedulerTest {
         val outcome = HostEventHandoff.begin(
             schedule, 1234L,
             storageReady = { true },
-            startCore = { throw deliveryError },
-            submitBackground = { _, _ -> throw AssertionError("must not submit") },
+            startCore = { _, _ -> throw deliveryError },
             retain = { AndroidHostEventScheduler.retainUndelivered(context, it) },
         ) as HostEventHandoffOutcome.Undelivered
 
@@ -185,6 +184,43 @@ class AndroidHostEventSchedulerTest {
         assertTrue(retained.reason.contains("service start denied"))
         assertEquals("[]", stored["schedules"])
         assertEquals(1, AndroidHostEventScheduler.consecutiveDeliveryFailures(context, "hook-1"))
+    }
+
+    /** Returning from a successful receiver must require no native library or task executor. */
+    @Test
+    fun acceptedFireFinishesBroadcastAndTransfersOriginalScheduleToService() {
+        stored["schedules"] = """[{"scheduleId":"hook-1","kind":"timer","delayMs":1000,"intervalMs":null,"nextFireAtMillis":1234}]"""
+        val before = System.currentTimeMillis()
+        Mockito.mockConstruction(Intent::class.java).use { intents ->
+            receive("hook-1")
+            val serviceIntent = intents.constructed().single()
+            Mockito.verify(serviceIntent).setAction("app.operit.action.DELIVER_HOST_EVENT_SCHEDULE")
+            val payload = org.mockito.ArgumentCaptor.forClass(String::class.java)
+            Mockito.verify(serviceIntent).putExtra(Mockito.eq("schedule"), payload.capture())
+            val schedule = AndroidHostEventSchedule.fromStored(JSONObject(payload.value))
+            assertEquals("hook-1", schedule.scheduleId)
+            assertEquals(1234L, schedule.nextFireAtMillis)
+            val firingTime = org.mockito.ArgumentCaptor.forClass(Long::class.javaObjectType)
+            Mockito.verify(serviceIntent).putExtra(Mockito.eq("firedAtMillis"), firingTime.capture())
+            assertTrue(firingTime.value in before..System.currentTimeMillis())
+            Mockito.verify(context).startService(serviceIntent)
+        }
+        assertEquals("[]", stored["schedules"])
+        assertTrue(AndroidHostEventScheduler.readUndelivered(context).isEmpty())
+        assertEquals(0, AndroidHostEventScheduler.consecutiveDeliveryFailures(context, "hook-1"))
+    }
+
+    /** Acceptance does not erase prior delivery failures before Core acknowledges the event. */
+    @Test
+    fun handoffAccountingUsesActualDeliveryAcknowledgement() {
+        AndroidHostEventScheduler.recordDeliveryFailure(context, "hook-1")
+        AndroidHostEventScheduler.recordHandoffOutcome(context, "hook-1", HostEventHandoffOutcome.Submitted)
+        assertEquals(1, AndroidHostEventScheduler.consecutiveDeliveryFailures(context, "hook-1"))
+        val failure = HostEventHandoffOutcome.Undelivered(fire(), IllegalStateException("failed"), null)
+        AndroidHostEventScheduler.recordHandoffOutcome(context, "hook-1", failure)
+        assertEquals(2, AndroidHostEventScheduler.consecutiveDeliveryFailures(context, "hook-1"))
+        AndroidHostEventScheduler.recordHandoffOutcome(context, "hook-1", HostEventHandoffOutcome.Delivered)
+        assertEquals(0, AndroidHostEventScheduler.consecutiveDeliveryFailures(context, "hook-1"))
     }
 
     @Test

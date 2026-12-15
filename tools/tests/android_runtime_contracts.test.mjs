@@ -10,6 +10,20 @@ function source(path) {
   return readFileSync(new URL(path, root), 'utf8');
 }
 
+/** Keeps native library loading outside the foreground-service startup deadline. */
+test('Android scheduled events enter native dispatch only after foreground promotion', () => {
+  const scheduler = source(`${android}src/main/kotlin/app/operit/HostEventScheduler.kt`);
+  const receiver = scheduler.slice(scheduler.indexOf('class HostEventScheduleReceiver'));
+  assert.match(receiver, /OperitCoreService\.deliverSchedule\(context, fired, atMillis\)/);
+  assert.doesNotMatch(receiver, /runBackground|OperitRuntimeNative|ensureRuntimeHandle/);
+  const service = source(`${android}src/main/kotlin/app/operit/OperitCoreService.kt`);
+  const create = service.slice(service.indexOf('override fun onCreate()'), service.indexOf('override fun onStartCommand('));
+  assert.ok(create.indexOf('KeepAliveServiceHost.attach(') >= 0);
+  assert.ok(create.indexOf('KeepAliveServiceHost.attach(') < create.indexOf('AndroidCoreRuntime.get('));
+  assert.ok(create.indexOf('KeepAliveServiceHost.attach(') < create.indexOf('ensureRuntimeStarted()'));
+  assert.match(service, /actionSchedule -> deliverScheduledEvent\(intent\)/);
+});
+
 /** Extracts synchronized scopes while ignoring braces in Kotlin strings and comments. */
 function synchronizedScopes(content, lock) {
   const code = content.replace(
