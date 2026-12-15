@@ -465,11 +465,46 @@ pub(crate) fn apply_codex_headers(
     Ok(())
 }
 
+/// Chat Completions nests base64 data under input_audio. Codex expects a data URL.
+fn normalize_codex_audio(part: &mut Value) {
+    if part.get("type").and_then(Value::as_str) != Some("input_audio")
+        || part.get("audio_url").is_some()
+    {
+        return;
+    }
+    let Some(audio) = part.get("input_audio") else { return };
+    let Some(data) = audio.get("data").and_then(Value::as_str) else { return };
+    let Some(format) = audio.get("format").and_then(Value::as_str) else { return };
+    let mime = match format {
+        "mp3" => "mpeg",
+        "x-wav" => "wav",
+        value => value,
+    };
+    if data.is_empty() || mime.is_empty() || !mime.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
+        return;
+    }
+    let url = if data.starts_with("data:audio/") {
+        data.to_string()
+    } else {
+        format!("data:audio/{mime};base64,{data}")
+    };
+    *part = json!({"type": "input_audio", "audio_url": url});
+}
+
 /// Rewrites a Responses body into the shape accepted by the ChatGPT Codex endpoint.
 fn normalize_codex_responses_body(request: &mut Value) {
     let Some(object) = request.as_object_mut() else {
         return;
     };
+    if let Some(input) = object.get_mut("input").and_then(Value::as_array_mut) {
+        for message in input {
+            if let Some(parts) = message.get_mut("content").and_then(Value::as_array_mut) {
+                for part in parts {
+                    normalize_codex_audio(part);
+                }
+            }
+        }
+    }
     object.insert("store".to_string(), json!(false));
     object.insert("stream".to_string(), json!(true));
     object.remove("max_output_tokens");

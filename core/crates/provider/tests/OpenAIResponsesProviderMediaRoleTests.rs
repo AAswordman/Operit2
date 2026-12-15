@@ -112,3 +112,20 @@ fn shared_responses_history_images_and_encrypted_reasoning_are_preserved() {
     assert!(!body.to_string().contains("<link"));
     assert!(!body.to_string().contains("<meta"));
 }
+
+#[test]
+fn codex_accepts_audio_as_data_urls_without_rewriting_images() {
+    use serde_json::json;
+    let mut request = json!({"input":[{"role":"user","content":[
+        {"type":"input_audio","input_audio":{"data":"AA==","format":"wav"}},
+        {"type":"input_audio","input_audio":{"data":"AQ==","format":"mp3"}},
+        {"type":"input_image","image_url":"image"},
+        {"type":"input_audio","audio_url":"data:audio/wav;base64,AQ=="}
+    ]}]});
+    super::normalize_codex_responses_body(&mut request);
+    let parts = &request["input"][0]["content"];
+    assert_eq!(parts[0], json!({"type":"input_audio","audio_url":"data:audio/wav;base64,AA=="}));
+    assert_eq!(parts[1]["audio_url"], "data:audio/mpeg;base64,AQ==");
+    assert_eq!(parts[2]["image_url"], "image");
+    assert_eq!(parts[3]["audio_url"], "data:audio/wav;base64,AQ==");
+}

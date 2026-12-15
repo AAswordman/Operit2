@@ -33,6 +33,7 @@ mixin _IncomingFileAccess on OperitFolderAccessPlatform {
               name: name,
               byteLength: length,
               mimeType: info['mimeType'] as String?,
+              canRenderFrames: info['canRenderFrames'] == true,
               channel: _channel,
             ),
           );

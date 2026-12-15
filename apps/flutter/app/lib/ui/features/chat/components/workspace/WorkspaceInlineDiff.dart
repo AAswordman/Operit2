@@ -920,7 +920,7 @@ class _UnchangedGapBar extends StatelessWidget {
     if (!_tappable) return content;
     return InkWell(
       onTap: onExpand,
-      child: Tooltip(message: '展开这 $count 行未更改内容', child: content),
+      child: Tooltip(message: context.l10n.localUiExpand(count.toString()), child: content),
     );
   }
 }

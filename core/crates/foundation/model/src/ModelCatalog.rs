@@ -474,6 +474,7 @@ mod tests {
         assert!(provider.models.iter().any(|model| model.modelId == "gpt-5.5-fast"));
         assert!(provider.models.iter().any(|model| model.modelId == "gpt-5.4"));
         assert!(provider.models.iter().any(|model| model.modelId == "gpt-5.4-fast"));
+        assert!(provider.models.iter().any(|model| model.modelId == "gpt-6.3-astra"));
         assert!(provider.models.iter().any(|model| model.modelId == "gpt-6-astra"));
         assert!(provider.models.iter().any(|model| model.modelId == "gpt-6-astra-fast"));
     }

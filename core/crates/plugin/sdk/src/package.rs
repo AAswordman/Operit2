@@ -39,6 +39,20 @@ impl<'de> Deserialize<'de> for LocalizedText {
 }
 
 impl LocalizedText {
+    /// Resolve manifest text without assuming a Chinese/English language switch.
+    pub fn resolve_locale(&self, locale: &str) -> String {
+        let locale = locale.trim().replace('_', "-");
+        let primary = locale.split('-').next().unwrap_or("");
+        for key in [locale.as_str(), primary, "default", "en", "zh"] {
+            if let Some(value) = self.values.get(key).filter(|s| !s.trim().is_empty()) {
+                return value.clone();
+            }
+        }
+        self.values.iter().filter(|(_, s)| !s.trim().is_empty())
+            .min_by_key(|(key, _)| *key).map(|(_, text)| text.clone()).unwrap_or_default()
+    }
+
+
     /// Resolves the localized text for the requested language mode.
     pub fn resolve(&self, useEnglish: bool) -> String {
         let primary = if useEnglish { "en" } else { "zh" };
@@ -54,6 +68,16 @@ impl LocalizedText {
 #[cfg(test)]
 mod tests {
     use super::LocalizedText;
+
+    #[test]
+    fn catalog_matches_regional_language_and_falls_back_deterministically() {
+        let text: LocalizedText = serde_json::from_str(
+            r#"{"zh":"插件","en":"Plugin","ru":"Плагин","fr":" "}"#,
+        ).unwrap();
+        assert_eq!(text.resolve_locale("ru_RU"), "Плагин");
+        assert_eq!(text.resolve_locale("fr-FR"), "Plugin");
+        assert_eq!(text.resolve_locale("zh-CN"), "插件");
+    }
 
     /// Verifies legacy locale objects resolve Chinese and English values.
     #[test]

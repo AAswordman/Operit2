@@ -19,6 +19,7 @@ import '../../common/Operit1SnapshotImportFlow.dart';
 export '../../common/Operit1SnapshotImportFlow.dart'
     show OnboardingSnapshotImportPage;
 import 'package:operit2/l10n/AppLocalization.dart';
+import 'package:operit2/l10n/host_requirement.dart';
 import '../../common/StorageDirectorySelectionError.dart';
 import '../../common/DeviceSpaceDiscoveryPanel.dart';
 import '../../common/OperitLogoMark.dart';
@@ -2841,6 +2842,11 @@ class _PermissionTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final (permissionTitle, permissionDescription) = l10n.hostRequirement(
+      requirement.id,
+      requirement.title,
+      requirement.description,
+    );
     final colorScheme = Theme.of(context).colorScheme;
     final granted = requirement.status == 'Satisfied';
     final canRequest =
@@ -2861,7 +2867,7 @@ class _PermissionTile extends StatelessWidget {
         ),
         title: Row(
           children: <Widget>[
-            Expanded(child: Text(requirement.title)),
+            Expanded(child: Text(permissionTitle)),
             if (!requirement.isRequired) ...<Widget>[
               const SizedBox(width: 8),
               Text(
@@ -2873,7 +2879,7 @@ class _PermissionTile extends StatelessWidget {
             ],
           ],
         ),
-        subtitle: Text(requirement.description),
+        subtitle: Text(permissionDescription),
         trailing: TextButton(
           onPressed:
               requesting ||

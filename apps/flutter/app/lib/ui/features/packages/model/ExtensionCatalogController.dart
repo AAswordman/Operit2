@@ -91,10 +91,14 @@ class ExtensionCatalogController extends ChangeNotifier {
     _ => throw StateError('Unsupported extension kind: $kind'),
   };
 
+  // Manifest labels are projected by Core when the snapshot is built.
+  void _refreshLanguage() => unawaited(refresh());
+
   /// Starts following catalog changes while a page that shows them is visible.
   void attach() {
     _attachments += 1;
     if (_attachments == 1) {
+      UserPreferencesManager.appLanguage.addListener(_refreshLanguage);
       _busSubscription = ToolPkgCatalogChangeBus.listen(() {
         unawaited(refresh());
       });
@@ -114,6 +118,7 @@ class ExtensionCatalogController extends ChangeNotifier {
     }
     _attachments -= 1;
     if (_attachments == 0) {
+      UserPreferencesManager.appLanguage.removeListener(_refreshLanguage);
       _busSubscription?.cancel();
       _busSubscription = null;
       _revisionSubscription?.cancel();

@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import '../../../../data/preferences/UserPreferencesManager.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 
 String toolPackageDisplayName(core_proxy.ToolPackage package) {
@@ -43,7 +44,8 @@ bool toolPkgHasUi(core_proxy.ToolPkgContainerRuntime plugin) {
 }
 
 /// Resolves manifest text for the requested language using the manifest defaults.
-String localizedText(Object? value, {String languageCode = 'zh'}) {
+String localizedText(Object? value, {String? languageCode}) {
+  languageCode ??= UserPreferencesManager.resolvedAppLocale.languageCode;
   if (value == null) {
     return '';
   }

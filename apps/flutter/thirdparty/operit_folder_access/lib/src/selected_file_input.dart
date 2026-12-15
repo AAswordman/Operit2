@@ -12,7 +12,8 @@ class SelectedFileInput {
     required Stream<Uint8List> stream,
     this.mimeType,
     this.sourceJson,
-  }) : token = null,
+  }) : canRenderFrames = false,
+       token = null,
        _input = StreamIterator<Uint8List>(stream),
        _nativeChannel = null;
 
@@ -22,9 +23,30 @@ class SelectedFileInput {
     required this.byteLength,
     this.mimeType,
     this.sourceJson,
+    this.canRenderFrames = false,
     MethodChannel channel = _fileInputChannel,
   }) : _input = null,
        _nativeChannel = channel;
+
+  final bool canRenderFrames;
+
+  /// Requests a bounded, local still-image preview. The caller still owns this input.
+  Future<SelectedFileInput> videoContactSheet() async {
+    if (!canRenderFrames || _closed) {
+      throw StateError('Video preview unavailable');
+    }
+    final bytes = await _nativeChannel!.invokeMethod<Uint8List>(
+      'videoContactSheet',
+      <String, Object?>{'token': token},
+    );
+    if (bytes == null || bytes.isEmpty) throw StateError('Empty video preview');
+    return SelectedFileInput.fromStream(
+      name: '${name}_frames.jpg',
+      mimeType: 'image/jpeg',
+      byteLength: bytes.length,
+      stream: Stream.value(bytes),
+    );
+  }
 
   final String name;
   final int? byteLength;

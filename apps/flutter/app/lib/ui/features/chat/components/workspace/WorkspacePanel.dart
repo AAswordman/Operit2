@@ -1856,7 +1856,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
       context: context,
       builder: (context) => WorkspaceCreateDialog(
         onCreateWorkspace: (name) {
-          if (widget.currentChatId != chatId) throw StateError('当前对话已切换');
+          if (widget.currentChatId != chatId) throw StateError(AppLocalizationContext.current.localUiChatChanged);
           return _createWorkspace(name);
         },
       ),
@@ -2092,7 +2092,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
       final id = await showDialog<String>(
         context: context,
         builder: (_) =>
-            WorkspacePickerDialog(workspaces: workspaces, title: '选择现有工作区'),
+            WorkspacePickerDialog(workspaces: workspaces, title: context.l10n.localUiExistingWorkspace),
       );
       if (!mounted || widget.currentChatId != chatId || id == null) return;
       await widget.chatCore.moveChatToWorkspace(
@@ -2133,18 +2133,18 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
       );
       if (!mounted || widget.currentChatId != chatId) return;
       if (missing.isEmpty) {
-        AppToastController.instance.show('共享工作区和非共享工作区均已存在');
+        AppToastController.instance.show(context.l10n.localUiWorkspaceBothExist);
         return;
       }
       final shared = await showDialog<bool>(
         context: context,
         builder: (_) => SimpleDialog(
-          title: const Text('创建内部工作区'),
+          title: Text(context.l10n.localUiCreateInternal),
           children: [
             for (final shared in missing)
               SimpleDialogOption(
                 onPressed: () => Navigator.of(context).pop(shared),
-                child: Text(shared ? '共享工作区' : '非共享工作区'),
+                child: Text(shared ? context.l10n.localUiSharedWorkspace : context.l10n.localUiPrivateWorkspace),
               ),
           ],
         ),

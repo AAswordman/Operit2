@@ -10,6 +10,7 @@ import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import 'package:operit2/l10n/AppLocalization.dart';
+import 'package:operit2/l10n/host_requirement.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
 import '../../../common/components/OperitDialog.dart';
 import '../components/SettingsSatinControls.dart';
@@ -693,6 +694,11 @@ class _HostAuthorizationTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final (permissionTitle, permissionDescription) = l10n.hostRequirement(
+      requirement.id,
+      requirement.title,
+      requirement.description,
+    );
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
@@ -739,7 +745,7 @@ class _HostAuthorizationTile extends StatelessWidget {
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: <Widget>[
                       Text(
-                        requirement.title,
+                        permissionTitle,
                         style: TextStyle(
                           fontSize: 13,
                           fontWeight: OperitFontWeight.medium,
@@ -796,7 +802,7 @@ class _HostAuthorizationTile extends StatelessWidget {
                   ),
                   const SizedBox(height: 3),
                   Text(
-                    requirement.description,
+                    permissionDescription,
                     style: TextStyle(
                       fontSize: 11.5,
                       height: 1.38,

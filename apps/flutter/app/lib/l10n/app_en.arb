@@ -1,4 +1,100 @@
 {
+  "localUiExistingWorkspace": "Choose existing workspace",
+  "localUiTerminalSession": "Terminal session",
+  "localUiThisDevice": "This device",
+  "localUiBrowserPage": "Browser page",
+  "localUiMountExternal": "Mount external folder",
+  "localUiMountStorage": "Mount storage directory",
+  "localUiCreateInternal": "Create internal workspace",
+  "localUiShared": "Shared",
+  "localUiPrivate": "Private",
+  "localUiChatChanged": "The active chat changed.",
+  "localUiWorkspaceBothExist": "The shared and private workspaces already exist.",
+  "localUiSharedWorkspace": "Shared workspace",
+  "localUiPrivateWorkspace": "Private workspace",
+  "localUiCreateHelp": "Create shared and private folders with the workspace name. The shared folder syncs files. The private folder holds Git, dependencies and builds. Android keeps both in private app storage.",
+  "localUiWindow": "Window",
+  "localUiInput": "Input",
+  "localUiOutput": "Output",
+  "localUiLeft": "Remaining",
+  "localUiStats": "Statistics",
+  "localUiLoading": "Loading…",
+  "localUiContextWindow": "Context window",
+  "localUiInputTokens": "Input tokens",
+  "localUiOutputTokens": "Output tokens",
+  "localUiCacheRate": "Cache hit rate",
+  "localUiTotalTokens": "Total tokens",
+  "localUiCheckModel": "Model unavailable. Check the model selected for this chat.",
+  "localUiCurrentModels": "Models for this chat",
+  "localUiMove": "Move to project",
+  "localUiEmpty": "No workspaces available",
+  "localUiRescue": "Backup and restore",
+  "localUiStatsError": "Could not load statistics. {error}",
+  "@localUiStatsError": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "localUiExpand": "Show unchanged lines ({count})",
+  "@localUiExpand": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "localUiMissing": "The project record is missing. Unlink all conversations and remove this workspace from the sidebar?\n\nChats and files will be kept.",
+  "localUiDelete": "Delete “{name}”?\n\nInternal shared and private files unused by other workspaces will be deleted. All chats and folders will be detached. Chats and external files will be kept.",
+  "@localUiDelete": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "sharedVideoTitle": "Attach video",
+  "sharedVideoExplanation": "For models that accept images, sample up to 12 frames from “{name}” into one image with approximate timestamps. Sound and events between frames are omitted.",
+  "sharedVideoOriginal": "Original video",
+  "sharedVideoFrames": "Sample frames",
+  "@sharedVideoExplanation": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "hostAndroidFileManagementTitle": "File management",
+  "hostAndroidFileManagementDescription": "Read and write the shared folders you select on Android.",
+  "hostAndroidNotificationsTitle": "Notifications",
+  "hostAndroidNotificationsDescription": "Show ongoing services, task progress and tool results.",
+  "hostAndroidAppListTitle": "Installed apps",
+  "hostAndroidAppListDescription": "List, launch and stop Android apps that are visible to Operit.",
+  "hostAndroidUsageStatsTitle": "App usage",
+  "hostAndroidUsageStatsDescription": "Read how long apps are in the foreground.",
+  "hostAndroidWriteSettingsTitle": "Change system settings",
+  "hostAndroidWriteSettingsDescription": "Change supported Android settings.",
+  "hostAndroidLocationTitle": "Location",
+  "hostAndroidLocationDescription": "Some nearby device discovery methods need location access.",
+  "hostAndroidBluetoothTitle": "Bluetooth",
+  "hostAndroidBluetoothDescription": "Scan for and connect to nearby Bluetooth devices.",
+  "hostAndroidOverlayTitle": "Display over other apps",
+  "hostAndroidOverlayDescription": "Show the floating shortcut over other apps.",
+  "hostAndroidBatteryOptimizationTitle": "Background tasks",
+  "hostAndroidBatteryOptimizationDescription": "Keep sync, collaboration and long tasks running. A granted status means battery optimization is off. If tasks still stop, allow unrestricted battery use in Android settings.",
+  "hostAndroidAccessibilityTitle": "Interface automation",
+  "hostAndroidAccessibilityDescription": "On Android 11 or later you can use an authorized Shizuku or root UI server. To use accessibility instead, install the companion app and enable its service in Settings.",
+  "hostAndroidShizukuTitle": "Shizuku",
+  "hostAndroidShizukuDescription": "Start the built-in service using root or wireless debugging, or use external Shizuku or Sui.",
+  "hostAndroidRootTitle": "Root access",
+  "hostAndroidRootDescription": "Allow operations that require root. You can specify a custom path to su.",
+  "hostWindowsAdminTitle": "Administrator privileges",
+  "hostWindowsAdminDescription": "Granting access closes the app and restarts it as administrator. Cancelling leaves it open.",
+  "hostOhosLocationTitle": "Location",
+  "hostOhosLocationDescription": "Read the device location and discover nearby devices.",
+  "hostOhosBluetoothTitle": "Bluetooth",
+  "hostOhosBluetoothDescription": "Discover, connect to and exchange data with classic Bluetooth and BLE devices.",
   "terminalProfileSelect": "Choose terminal profile",
   "terminalProfilesUnavailable": "No terminals are available on this device.",
   "terminalImplementationNative": "Native terminal",
