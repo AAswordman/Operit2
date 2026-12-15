@@ -303,6 +303,9 @@ fn config() -> ResolvedModelConfig {
         thinkingLevel: None,
         summary: Default::default(),
         localRuntime: Default::default(),
+        priceRate: None,
+        rateWindows: Vec::new(),
+        pricingFromOverride: false,
     }
 }
 

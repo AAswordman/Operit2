@@ -262,7 +262,7 @@ impl ConversationService {
         let summaryConfig = multiServiceManager.getModelConfigForFunction(FunctionType::SUMMARY)?;
         let sameModel = summaryConfig.providerId == context.model_binding.providerId
             && summaryConfig.modelId == context.model_binding.modelId;
-        let modelParameters = if sameModel { context.model_parameters } else { summaryConfig.parameters };
+        let modelParameters = if sameModel { context.model_parameters } else { summaryConfig.parameters.clone() };
         let thinking = if sameModel { context.thinking } else { RequestThinking::default() };
         let availableTools = context.available_tools;
         let mut summaryHistory = context.history;
@@ -446,7 +446,10 @@ impl ConversationService {
                 reported.cachedInputTokens.unwrap_or(0),
             ).map_err(AiServiceError::RequestFailed)?;
         }
-        let (estimatedCost, currency) = match summaryConfig.pricing.as_ref().and_then(|pricing| {
+        let effectivePricing = operit_model::ProviderQuota::resolve_effective_model_pricing_now(
+            &summaryConfig,
+        );
+        let (estimatedCost, currency) = match effectivePricing.as_ref().and_then(|pricing| {
             reportedUsage.as_ref().and_then(|usage| usage.estimated_cost(pricing))
                 .map(|cost| (cost, operit_model::ProviderQuota::pricing_currency_code(&pricing.currency).to_string()))
         }) {
@@ -571,7 +574,10 @@ impl ConversationService {
         let outputDurationMs = firstOutputAtMs
             .map(|first| (completedAtMs - first).max(0))
             .unwrap_or(0);
-        let (estimatedCost, currency) = match titleConfig.pricing.as_ref().and_then(|pricing| {
+        let effectivePricing = operit_model::ProviderQuota::resolve_effective_model_pricing_now(
+            &titleConfig,
+        );
+        let (estimatedCost, currency) = match effectivePricing.as_ref().and_then(|pricing| {
             reportedUsage.as_ref().and_then(|usage| usage.estimated_cost(pricing))
                 .map(|cost| (cost, operit_model::ProviderQuota::pricing_currency_code(&pricing.currency).to_string()))
         }) {

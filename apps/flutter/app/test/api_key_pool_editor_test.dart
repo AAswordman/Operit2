@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart' as core;
+import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/features/settings/model/ApiKeyPoolEditor.dart';
+import 'package:operit2/ui/theme/OperitTheme.dart';
 
 /// Builds an imported entry with usage history that editing must preserve.
 core.ApiKeyInfo _entry(String id) => core.ApiKeyInfo(
@@ -89,7 +91,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(state(key).entries.single.name, 'Team');
     expect(state(key).entries.single.usageCount, 7);
-    expect(find.text('Team · •••• re-a · Untested · 7 / 2'), findsOneWidget);
+    expect(find.textContaining('Team · •••re-a'), findsOneWidget);
+    expect(find.text('Untested'), findsOneWidget);
+    expect(find.text('7 / 2'), findsOneWidget);
   });
 
   testWidgets(
@@ -138,12 +142,13 @@ void main() {
   );
 }
 
-/// Adds keys through the list's add dialog.
+/// Adds keys through the inline composer.
 Future<void> _addKeys(WidgetTester tester, String keys) async {
   await tester.tap(find.byTooltip('Add key'));
   await tester.pumpAndSettle();
   await tester.enterText(_keyInput, keys);
-  await tester.tap(find.widgetWithText(FilledButton, 'Add'));
+  await tester.pump();
+  await tester.tap(find.text('Add'));
   await tester.pumpAndSettle();
 }
 
@@ -173,20 +178,27 @@ class _HarnessState extends State<_Harness> {
 
   /// Hosts the production account widget with localization and form validation.
   @override
-  Widget build(BuildContext context) => MaterialApp(
-    locale: const Locale('en'),
-    localizationsDelegates: AppLocalizations.localizationsDelegates,
-    supportedLocales: AppLocalizations.supportedLocales,
-    home: Scaffold(
-      body: SingleChildScrollView(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Form(
-            key: form,
-            child: ApiKeyPoolEditor(
-              entries: entries,
-              onChanged: (value) => setState(() => entries = value),
-              onTestEntry: widget.testEntry,
+  Widget build(BuildContext context) => OperitTheme(
+    initialThemePreferenceSnapshot:
+        UserPreferencesManager.defaultThemePreferenceSnapshot,
+    initialThemeIsReady: false,
+    unconfiguredChildEnabled: true,
+    hostInteractionHostsEnabled: false,
+    child: MaterialApp(
+      locale: const Locale('en'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: Scaffold(
+        body: SingleChildScrollView(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Form(
+              key: form,
+              child: ApiKeyPoolEditor(
+                entries: entries,
+                onChanged: (value) => setState(() => entries = value),
+                onTestEntry: widget.testEntry,
+              ),
             ),
           ),
         ),

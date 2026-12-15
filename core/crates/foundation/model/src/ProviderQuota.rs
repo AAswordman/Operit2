@@ -67,6 +67,7 @@ pub enum ProviderBalanceProtocol {
     KIMI_CODING_USAGES,
     SILICONFLOW_USER_INFO,
     CODEX_WHAM_USAGE,
+    SUB2API_USAGE,
     NEW_API_TOKEN,
     OPENAI_LEGACY_BILLING,
     CUSTOM_HTTP_JSON,
@@ -427,5 +428,253 @@ pub fn calculate_model_cost(
             let output_cost = safe_output * pricing.outputPricePerMillion.max(0.0) / 1_000_000.0;
             input_cost + cached_cost + write_cost + output_cost
         }
+    }
+}
+
+/// Parses `"HH:MM"` or `"24:00"` into minutes from midnight (`0..=1440`).
+pub fn parse_rate_window_clock(raw: &str) -> Option<i32> {
+    let (h, m) = raw.trim().split_once(':')?;
+    if h.is_empty() || h.len() > 2 || m.len() != 2 {
+        return None;
+    }
+    if !h.bytes().all(|b| b.is_ascii_digit()) || !m.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let hh: i32 = h.parse().ok()?;
+    let mm: i32 = m.parse().ok()?;
+    if hh > 24 || mm > 59 {
+        return None;
+    }
+    let minutes = hh * 60 + mm;
+    (minutes <= 1440).then_some(minutes)
+}
+
+/// Validates Magpie-compatible billing rate windows (up to 8 windows, 0 < rate <= 1000).
+pub fn validate_rate_windows(
+    windows: &[crate::ModelConfigData::ProviderRateWindow],
+) -> Result<(), String> {
+    if windows.len() > 8 {
+        return Err("at most 8 rate windows".to_string());
+    }
+    for (index, window) in windows.iter().enumerate() {
+        let start = parse_rate_window_clock(&window.start).ok_or_else(|| {
+            format!("rate window {}: invalid start time {}", index + 1, window.start)
+        })?;
+        let end = parse_rate_window_clock(&window.end).ok_or_else(|| {
+            format!("rate window {}: invalid end time {}", index + 1, window.end)
+        })?;
+        if start == 1440 {
+            return Err(format!("rate window {}: start cannot be 24:00", index + 1));
+        }
+        if start == end {
+            return Err(format!(
+                "rate window {}: start and end cannot both be {}",
+                index + 1,
+                window.start
+            ));
+        }
+        if window.days.iter().any(|&day| !(0..=6).contains(&day)) {
+            return Err(format!("rate window {}: weekday must be 0..=6", index + 1));
+        }
+        if window.models.iter().any(|model| model.trim().is_empty()) {
+            return Err(format!(
+                "rate window {}: model filter cannot be empty",
+                index + 1
+            ));
+        }
+        if !window.rate.is_finite() || window.rate <= 0.0 || window.rate > 1000.0 {
+            return Err(format!(
+                "rate window {}: rate must be between 0 and 1000",
+                index + 1
+            ));
+        }
+        if (window.rate * 1000.0 - (window.rate * 1000.0).round()).abs() > 1e-6 {
+            return Err(format!(
+                "rate window {}: rate has at most 3 decimals",
+                index + 1
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Returns the matching time-window rate at `at_local` for `model_id`, or `0.0` outside windows.
+pub fn rate_at_model(
+    windows: &[crate::ModelConfigData::ProviderRateWindow],
+    model_id: &str,
+    at_local: chrono::DateTime<chrono::Local>,
+) -> f64 {
+    use chrono::{Datelike, Timelike};
+    if windows.is_empty() {
+        return 0.0;
+    }
+    let minutes = (at_local.hour() * 60 + at_local.minute()) as i32;
+    let weekday = at_local.weekday().num_days_from_sunday() as i32;
+    let target = model_id.trim();
+    for window in windows {
+        if !window.models.is_empty()
+            && !window.models.iter().any(|id| id.trim() == target)
+        {
+            continue;
+        }
+        let Some(start) = parse_rate_window_clock(&window.start) else {
+            continue;
+        };
+        let Some(end) = parse_rate_window_clock(&window.end) else {
+            continue;
+        };
+        if start == end || !window.rate.is_finite() || window.rate <= 0.0 {
+            continue;
+        }
+        let mut effective_day = weekday;
+        let in_span = if start < end {
+            minutes >= start && minutes < end
+        } else {
+            let matched = minutes >= start || minutes < end;
+            if matched && minutes < end {
+                effective_day = (weekday + 6) % 7;
+            }
+            matched
+        };
+        if !in_span || (!window.days.is_empty() && !window.days.contains(&effective_day)) {
+            continue;
+        }
+        return window.rate;
+    }
+    0.0
+}
+
+/// Multiplies every component of one model pricing rule by `factor`.
+pub fn scale_model_pricing(
+    pricing: &crate::ModelConfigData::ModelPricing,
+    factor: f64,
+) -> crate::ModelConfigData::ModelPricing {
+    let mult = if factor.is_finite() && factor >= 0.0 {
+        factor
+    } else {
+        1.0
+    };
+    crate::ModelConfigData::ModelPricing {
+        billingMode: pricing.billingMode.clone(),
+        inputPricePerMillion: pricing.inputPricePerMillion * mult,
+        cachedInputPricePerMillion: pricing.cachedInputPricePerMillion.map(|v| v * mult),
+        cacheWritePricePerMillion: pricing.cacheWritePricePerMillion.map(|v| v * mult),
+        outputPricePerMillion: pricing.outputPricePerMillion * mult,
+        pricePerRequest: pricing.pricePerRequest * mult,
+        currency: pricing.currency.clone(),
+    }
+}
+
+/// Resolves effective model pricing following Magpie precedence:
+/// - Custom per-model override ignores provider `priceRate`, and is scaled only by matching `rateWindows`.
+/// - Catalog / `models.dev` / listed default scales by `(provider_price_rate ?? 1.0) * window_rate`.
+pub fn resolve_effective_model_pricing(
+    base_pricing: Option<&crate::ModelConfigData::ModelPricing>,
+    pricing_from_override: bool,
+    provider_price_rate: Option<f64>,
+    rate_windows: &[crate::ModelConfigData::ProviderRateWindow],
+    model_id: &str,
+    at_local: Option<chrono::DateTime<chrono::Local>>,
+) -> Option<crate::ModelConfigData::ModelPricing> {
+    let base = base_pricing?;
+    let rate_factor = if pricing_from_override {
+        1.0
+    } else {
+        provider_price_rate
+            .filter(|rate| rate.is_finite() && *rate >= 0.0)
+            .unwrap_or(1.0)
+    };
+    let window_factor = at_local
+        .map(|local| {
+            let w = rate_at_model(rate_windows, model_id, local);
+            if w > 0.0 { w } else { 1.0 }
+        })
+        .unwrap_or(1.0);
+    Some(scale_model_pricing(base, rate_factor * window_factor))
+}
+
+/// Resolves effective model pricing against the current local clock.
+pub fn resolve_effective_model_pricing_now(
+    config: &crate::ModelConfigData::ResolvedModelConfig,
+) -> Option<crate::ModelConfigData::ModelPricing> {
+    resolve_effective_model_pricing(
+        config.pricing.as_ref(),
+        config.pricingFromOverride,
+        config.priceRate,
+        &config.rateWindows,
+        &config.modelId,
+        Some(chrono::Local::now()),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ModelConfigData::{ModelPricing, PricingCurrency, ProviderRateWindow};
+    use chrono::TimeZone;
+
+    #[test]
+    fn rate_window_handles_midnight_crossing_and_weekday_rollback() {
+        let windows = vec![ProviderRateWindow {
+            days: vec![5], // Friday night 22:00 -> Saturday 06:00
+            start: "22:00".to_string(),
+            end: "06:00".to_string(),
+            rate: 0.5,
+            models: vec!["deepseek-chat".to_string()],
+        }];
+        let sat_0200 = chrono::Local
+            .with_ymd_and_hms(2026, 12, 12, 2, 0, 0) // Saturday 2026-12-12
+            .single()
+            .unwrap();
+        assert_eq!(rate_at_model(&windows, "deepseek-chat", sat_0200), 0.5);
+        assert_eq!(rate_at_model(&windows, "other-model", sat_0200), 0.0);
+
+        let sun_0200 = chrono::Local
+            .with_ymd_and_hms(2026, 12, 13, 2, 0, 0) // Sunday 2026-12-13 (Saturday night)
+            .single()
+            .unwrap();
+        assert_eq!(rate_at_model(&windows, "deepseek-chat", sun_0200), 0.0);
+    }
+
+    #[test]
+    fn effective_pricing_honors_override_and_window_precedence() {
+        let base = ModelPricing::token(2.0, Some(0.5), 8.0, PricingCurrency::USD);
+        let windows = vec![ProviderRateWindow {
+            days: vec![],
+            start: "00:00".to_string(),
+            end: "24:00".to_string(),
+            rate: 0.5,
+            models: vec![],
+        }];
+        let at_noon = chrono::Local
+            .with_ymd_and_hms(2026, 12, 13, 12, 0, 0)
+            .single()
+            .unwrap();
+
+        // Inherited catalog pricing uses (provider_rate ?? 1.0) * window_rate.
+        let inherited = resolve_effective_model_pricing(
+            Some(&base),
+            false,
+            Some(2.0),
+            &windows,
+            "gpt-5",
+            Some(at_noon),
+        )
+        .unwrap();
+        assert!((inherited.inputPricePerMillion - 2.0).abs() < 1e-9);
+        assert!((inherited.outputPricePerMillion - 8.0).abs() < 1e-9);
+
+        // Custom per-model override ignores provider priceRate, scales only by window_rate.
+        let overridden = resolve_effective_model_pricing(
+            Some(&base),
+            true,
+            Some(2.0),
+            &windows,
+            "gpt-5",
+            Some(at_noon),
+        )
+        .unwrap();
+        assert!((overridden.inputPricePerMillion - 1.0).abs() < 1e-9);
+        assert!((overridden.outputPricePerMillion - 4.0).abs() < 1e-9);
     }
 }

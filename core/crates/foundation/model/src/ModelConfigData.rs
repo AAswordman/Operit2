@@ -804,6 +804,21 @@ pub struct ModelCatalogStatus {
     pub lastError: Option<String>,
 }
 
+/// Time-of-day multiplier rule (e.g., peak 2x or off-peak discount).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[allow(non_snake_case)]
+pub struct ProviderRateWindow {
+    /// Weekdays 0 (Sunday) through 6 (Saturday); empty applies every day.
+    #[serde(default)]
+    pub days: Vec<i32>,
+    pub start: String,
+    pub end: String,
+    pub rate: f64,
+    /// Optional model IDs this window limits to; empty applies to all models.
+    #[serde(default)]
+    pub models: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[allow(non_snake_case)]
 pub struct ProviderProfile {
@@ -827,6 +842,10 @@ pub struct ProviderProfile {
     #[serde(default)]
     pub anthropicPromptCachePolicy: AnthropicPromptCachePolicy,
     pub models: Vec<ModelProfile>,
+    #[serde(default)]
+    pub priceRate: Option<f64>,
+    #[serde(default)]
+    pub rateWindows: Vec<ProviderRateWindow>,
 }
 
 impl ProviderProfile {
@@ -849,6 +868,8 @@ impl ProviderProfile {
             maxConcurrentRequests: 0,
             anthropicPromptCachePolicy: AnthropicPromptCachePolicy::default(),
             models: Vec::new(),
+            priceRate: None,
+            rateWindows: Vec::new(),
         }
     }
 }
@@ -883,6 +904,12 @@ pub struct ResolvedModelConfig {
     pub thinkingLevel: Option<ThinkingLevel>,
     pub summary: ModelSummarySettings,
     pub localRuntime: LocalModelRuntimeSettings,
+    #[serde(default)]
+    pub priceRate: Option<f64>,
+    #[serde(default)]
+    pub rateWindows: Vec<ProviderRateWindow>,
+    #[serde(default)]
+    pub pricingFromOverride: bool,
 }
 
 impl ResolvedModelConfig {
@@ -908,6 +935,12 @@ pub struct ProviderModelSummary {
     /// what the UI shows in place of the formatted `modelId`.
     #[serde(default)]
     pub listedName: Option<String>,
+    #[serde(default)]
+    pub inheritedPricing: Option<ModelPricing>,
+    #[serde(default)]
+    pub hasPricingOverride: bool,
+    #[serde(default)]
+    pub providerPriceRate: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

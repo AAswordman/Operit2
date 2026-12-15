@@ -220,7 +220,11 @@ impl TurnTokenUsage {
                         .resolvedModelConfig(&telemetry.providerId, modelId)
                         .ok()
                 })
-                .and_then(|config| config.pricing);
+                .and_then(|config| {
+                    operit_model::ProviderQuota::resolve_effective_model_pricing_now(
+                        &config,
+                    )
+                });
             let (estimatedCost, currency) = match pricing.as_ref().and_then(|pricing| {
                 reportedUsage.and_then(|usage| usage.estimated_cost(pricing))
                     .map(|cost| (cost, operit_model::ProviderQuota::pricing_currency_code(&pricing.currency).to_string()))

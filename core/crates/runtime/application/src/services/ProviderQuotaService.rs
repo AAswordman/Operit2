@@ -88,11 +88,17 @@ impl ProviderQuotaService {
                 snapshots.push(build_local_compute_snapshot(self.storageHost.clone(), profile, &local_records));
                 continue;
             }
+            if effective_protocol == ProviderBalanceProtocol::UNSUPPORTED {
+                snapshots.push(initial_unprobed_snapshot(profile, cfg));
+                continue;
+            }
             if let Some(mut saved) = stored_snapshots.get(&profile.id).cloned() {
                 saved.providerName = profile.name.clone();
                 saved.providerType = profile.providerType.clone();
                 saved.providerTypeId = profile.providerTypeId.clone();
-                saved.protocol = effective_protocol;
+                if effective_protocol != ProviderBalanceProtocol::AUTO {
+                    saved.protocol = effective_protocol;
+                }
                 if saved.consoleUrl.is_none() {
                     saved.consoleUrl = console_url_for_provider(profile);
                 }
@@ -135,6 +141,25 @@ impl ProviderQuotaService {
         Ok(snapshot)
     }
 
+    /// Probes an unsaved/draft provider profile & optional probe config without mutating persisted snapshots.
+    pub async fn probeDraftProviderQuota(
+        &self,
+        profile: ProviderProfile,
+        probeConfig: Option<ProviderQuotaProbeConfig>,
+    ) -> Result<ProviderQuotaSnapshot, String> {
+        let prefs = self.preferences();
+        let stored_cfg = if probeConfig.is_none() && !profile.id.trim().is_empty() {
+            prefs
+                .listProbeConfigs()?
+                .into_iter()
+                .find(|item| item.providerId == profile.id)
+        } else {
+            probeConfig
+        };
+        self.probe_profile_with_config(&profile, stored_cfg.as_ref())
+            .await
+    }
+
     /// Queries credentials owned by this node after route authorization.
     pub(crate) async fn probeLocalProviderQuota(&self, providerId: String) -> Result<ProviderQuotaSnapshot, String> {
         let profile = self.modelConfig()
@@ -145,18 +170,28 @@ impl ProviderQuotaService {
             .listProbeConfigs()?
             .into_iter()
             .find(|item| item.providerId == providerId);
-        let effective_protocol = resolve_effective_protocol(&profile, cfg.as_ref());
-        let console_url = console_url_for_provider(&profile);
+        let snapshot = self.probe_profile_with_config(&profile, cfg.as_ref()).await?;
+        prefs.saveSnapshot(&snapshot)?;
+        Ok(snapshot)
+    }
+
+    async fn probe_profile_with_config(
+        &self,
+        profile: &ProviderProfile,
+        cfg: Option<&ProviderQuotaProbeConfig>,
+    ) -> Result<ProviderQuotaSnapshot, String> {
+        let effective_protocol = resolve_effective_protocol(profile, cfg);
+        let console_url = console_url_for_provider(profile);
         let now_ms = currentTimeMillis();
         let local_node_id = CoreNodeIdentityStore::new(self.storageHost.clone()).identity().ok().map(|identity| identity.nodeId).unwrap_or_default();
         let local_device_name = resolve_local_device_name(self.storageHost.clone());
 
         if effective_protocol == ProviderBalanceProtocol::TOOLPKG_PLUGIN {
-            let outcome = ToolPkgProviderUsageService::withStorage(self.storageHost.clone()).probe(&profile).await;
-            let snapshot = ProviderQuotaSnapshot {
+            let outcome = ToolPkgProviderUsageService::withStorage(self.storageHost.clone()).probe(profile).await;
+            return Ok(ProviderQuotaSnapshot {
                 providerId: profile.id.clone(),
                 providerName: profile.name.clone(),
-                providerType: profile.providerType,
+                providerType: profile.providerType.clone(),
                 providerTypeId: profile.providerTypeId.clone(),
                 accountKind: outcome.accountKind,
                 protocol: effective_protocol,
@@ -172,17 +207,14 @@ impl ProviderQuotaService {
                 asOfMs: now_ms,
                 probedByNodeId: local_node_id,
                 probedByDeviceName: local_device_name,
-            };
-            prefs.saveSnapshot(&snapshot)?;
-            return Ok(snapshot);
+            });
         }
 
         if effective_protocol == ProviderBalanceProtocol::LOCAL_COMPUTE {
             let records = UsageStatisticsStore::new(self.storageHost.clone(), self.sqliteHost.clone()).getAllRequestRecords().unwrap_or_default();
-            let mut snapshot = build_local_compute_snapshot(self.storageHost.clone(), &profile, &records);
+            let mut snapshot = build_local_compute_snapshot(self.storageHost.clone(), profile, &records);
             snapshot.probedByNodeId = local_node_id;
             snapshot.probedByDeviceName = local_device_name;
-            prefs.saveSnapshot(&snapshot)?;
             return Ok(snapshot);
         }
 
@@ -203,7 +235,7 @@ impl ProviderQuotaService {
                         accountId,
                         email,
                     };
-                    probe_single_key(&profile, "", cfg.as_ref(), Some(&creds)).await
+                    probe_single_key(profile, "", cfg, Some(&creds)).await
                 }
                 Err(error) => ProviderQuotaProbeOutcome {
                     accountKind: QuotaAccountKind::SUBSCRIPTION,
@@ -217,10 +249,10 @@ impl ProviderQuotaService {
                     error: Some(error),
                 },
             };
-            let snapshot = ProviderQuotaSnapshot {
+            return Ok(ProviderQuotaSnapshot {
                 providerId: profile.id.clone(),
                 providerName: profile.name.clone(),
-                providerType: profile.providerType,
+                providerType: profile.providerType.clone(),
                 providerTypeId: profile.providerTypeId.clone(),
                 accountKind: codex_outcome.accountKind,
                 protocol: codex_outcome.protocol,
@@ -236,16 +268,14 @@ impl ProviderQuotaService {
                 asOfMs: now_ms,
                 probedByNodeId: local_node_id,
                 probedByDeviceName: local_device_name,
-            };
-            prefs.saveSnapshot(&snapshot)?;
-            return Ok(snapshot);
+            });
         }
 
         if effective_protocol == ProviderBalanceProtocol::UNSUPPORTED {
-            let snapshot = ProviderQuotaSnapshot {
+            return Ok(ProviderQuotaSnapshot {
                 providerId: profile.id.clone(),
                 providerName: profile.name.clone(),
-                providerType: profile.providerType,
+                providerType: profile.providerType.clone(),
                 providerTypeId: profile.providerTypeId.clone(),
                 accountKind: QuotaAccountKind::UNSUPPORTED,
                 protocol: effective_protocol,
@@ -264,12 +294,10 @@ impl ProviderQuotaService {
                 asOfMs: now_ms,
                 probedByNodeId: local_node_id,
                 probedByDeviceName: local_device_name,
-            };
-            prefs.saveSnapshot(&snapshot)?;
-            return Ok(snapshot);
+            });
         }
 
-        let key_entries = collect_probe_keys(&profile);
+        let key_entries = collect_probe_keys(profile);
         let mut key_snapshots = Vec::with_capacity(key_entries.len());
         let mut outcomes = Vec::with_capacity(key_entries.len());
         for (key_id, key_name, raw_key, enabled) in key_entries {
@@ -287,7 +315,7 @@ impl ProviderQuotaService {
                     error: Some("API key is empty".to_string()),
                 }
             } else {
-                probe_single_key(&profile, &raw_key, cfg.as_ref(), None).await
+                probe_single_key(profile, &raw_key, cfg, None).await
             };
             key_snapshots.push(KeyQuotaSnapshot {
                 keyId: key_id,
@@ -303,8 +331,8 @@ impl ProviderQuotaService {
             outcomes.push(outcome);
         }
 
-        let snapshot = aggregate_provider_snapshot(
-            &profile,
+        Ok(aggregate_provider_snapshot(
+            profile,
             effective_protocol,
             console_url,
             now_ms,
@@ -312,9 +340,7 @@ impl ProviderQuotaService {
             local_device_name,
             &outcomes,
             key_snapshots,
-        );
-        prefs.saveSnapshot(&snapshot)?;
-        Ok(snapshot)
+        ))
     }
 
     /// Probes all configured providers sequentially/concisely and returns updated snapshots.
@@ -370,7 +396,11 @@ impl ProviderQuotaService {
         if config.providerId.trim().is_empty() {
             return Err("providerId must not be empty".to_string());
         }
-        self.preferences().saveProbeConfig(&config)?;
+        let prefs = self.preferences();
+        prefs.saveProbeConfig(&config)?;
+        if config.protocol == ProviderBalanceProtocol::UNSUPPORTED {
+            prefs.deleteSnapshot(&config.providerId)?;
+        }
         Ok(config)
     }
 
@@ -422,13 +452,18 @@ fn aggregate_provider_snapshot(
         .collect();
     if let Some(first_ok) = ok_outcomes.first() {
         let aggregate_balance = sum_balances(&ok_outcomes);
+        let resolved_protocol = if protocol == ProviderBalanceProtocol::AUTO {
+            first_ok.protocol
+        } else {
+            protocol
+        };
         return ProviderQuotaSnapshot {
             providerId: profile.id.clone(),
             providerName: profile.name.clone(),
             providerType: profile.providerType.clone(),
             providerTypeId: profile.providerTypeId.clone(),
             accountKind: first_ok.accountKind,
-            protocol,
+            protocol: resolved_protocol,
             status: QuotaProbeStatus::OK,
             plan: first_ok.plan.clone(),
             accountLabel: first_ok.accountLabel.clone(),
@@ -445,6 +480,14 @@ fn aggregate_provider_snapshot(
     }
 
     let first = outcomes.first();
+    let resolved_protocol = if protocol == ProviderBalanceProtocol::AUTO {
+        first
+            .map(|o| o.protocol)
+            .filter(|p| *p != ProviderBalanceProtocol::AUTO)
+            .unwrap_or(protocol)
+    } else {
+        protocol
+    };
     ProviderQuotaSnapshot {
         providerId: profile.id.clone(),
         providerName: profile.name.clone(),
@@ -452,8 +495,8 @@ fn aggregate_provider_snapshot(
         providerTypeId: profile.providerTypeId.clone(),
         accountKind: first
             .map(|o| o.accountKind)
-            .unwrap_or_else(|| account_kind_for_protocol(protocol)),
-        protocol,
+            .unwrap_or_else(|| account_kind_for_protocol(resolved_protocol)),
+        protocol: resolved_protocol,
         status: first.map(|o| o.status).unwrap_or(QuotaProbeStatus::ERROR),
         plan: first.and_then(|o| o.plan.clone()),
         accountLabel: None,
@@ -602,7 +645,10 @@ fn initial_unprobed_snapshot(
     } else {
         QuotaProbeStatus::STALE
     };
-    let key_snapshots = if protocol == ProviderBalanceProtocol::TOOLPKG_PLUGIN {
+    let key_snapshots = if matches!(
+        protocol,
+        ProviderBalanceProtocol::TOOLPKG_PLUGIN | ProviderBalanceProtocol::UNSUPPORTED
+    ) {
         Vec::new()
     } else {
         collect_probe_keys(profile)
@@ -658,18 +704,18 @@ fn account_kind_for_protocol(protocol: ProviderBalanceProtocol) -> QuotaAccountK
         | ProviderBalanceProtocol::ZHIPU_ACCOUNT_REPORT
         | ProviderBalanceProtocol::MOONSHOT_BALANCE
         | ProviderBalanceProtocol::SILICONFLOW_USER_INFO
+        | ProviderBalanceProtocol::SUB2API_USAGE
         | ProviderBalanceProtocol::NEW_API_TOKEN
         | ProviderBalanceProtocol::OPENAI_LEGACY_BILLING
-        | ProviderBalanceProtocol::CUSTOM_HTTP_JSON => QuotaAccountKind::BALANCE,
+        | ProviderBalanceProtocol::CUSTOM_HTTP_JSON
+        | ProviderBalanceProtocol::AUTO => QuotaAccountKind::BALANCE,
         ProviderBalanceProtocol::TOOLPKG_PLUGIN => QuotaAccountKind::UNSUPPORTED,
         ProviderBalanceProtocol::ZHIPU_CODING_PLAN
         | ProviderBalanceProtocol::MINIMAX_TOKEN_PLAN
         | ProviderBalanceProtocol::KIMI_CODING_USAGES
         | ProviderBalanceProtocol::CODEX_WHAM_USAGE => QuotaAccountKind::SUBSCRIPTION,
         ProviderBalanceProtocol::LOCAL_COMPUTE => QuotaAccountKind::LOCAL_COMPUTE,
-        ProviderBalanceProtocol::UNSUPPORTED | ProviderBalanceProtocol::AUTO => {
-            QuotaAccountKind::UNSUPPORTED
-        }
+        ProviderBalanceProtocol::UNSUPPORTED => QuotaAccountKind::UNSUPPORTED,
     }
 }
 

@@ -78,6 +78,8 @@ impl InheritedSpec {
 #[derive(Clone, Debug)]
 pub(crate) struct ResolvedSpec {
     pub(crate) pricing: Option<ModelPricing>,
+    pub(crate) inheritedPricing: Option<ModelPricing>,
+    pub(crate) pricingFromOverride: bool,
     pub(crate) context: ModelContextSpec,
     pub(crate) capabilities: ModelCapabilities,
     pub(crate) request: ModelRequestSpec,
@@ -224,6 +226,8 @@ impl ModelSpecResolver {
         let overrides = &model.capabilitiesOverride;
         ResolvedSpec {
             pricing: model.pricingOverride.clone().or(inherited.pricing.clone()),
+            inheritedPricing: inherited.pricing.clone(),
+            pricingFromOverride: model.pricingOverride.is_some(),
             context: model
                 .contextOverride
                 .clone()

@@ -57,12 +57,58 @@ pub fn resolve_effective_protocol(
                 ProviderBalanceProtocol::MOONSHOT_BALANCE
             }
         }
+        ApiProviderType::OPENAI_GENERIC
+        | ApiProviderType::OPENAI_RESPONSES_GENERIC
+        | ApiProviderType::ANTHROPIC_GENERIC
+        | ApiProviderType::GEMINI_GENERIC => resolve_generic_endpoint_protocol(&provider.endpoint),
         ApiProviderType::LOCAL_MODEL
         | ApiProviderType::OLLAMA
         | ApiProviderType::LMSTUDIO
         | ApiProviderType::OPENAI_LOCAL => ProviderBalanceProtocol::LOCAL_COMPUTE,
         _ => ProviderBalanceProtocol::UNSUPPORTED,
     }
+}
+
+fn resolve_generic_endpoint_protocol(endpoint: &str) -> ProviderBalanceProtocol {
+    let trimmed = endpoint.trim();
+    if trimmed.is_empty() {
+        return ProviderBalanceProtocol::UNSUPPORTED;
+    }
+    let Ok(parsed) = Url::parse(trimmed) else {
+        return ProviderBalanceProtocol::UNSUPPORTED;
+    };
+    let Some(host) = parsed.host_str().map(str::to_ascii_lowercase) else {
+        return ProviderBalanceProtocol::UNSUPPORTED;
+    };
+    if is_loopback_host(&host) {
+        return ProviderBalanceProtocol::UNSUPPORTED;
+    }
+    let lower_url = trimmed.to_ascii_lowercase();
+    match host.as_str() {
+        "api.deepseek.com" => ProviderBalanceProtocol::DEEPSEEK_BALANCE,
+        "openrouter.ai" => ProviderBalanceProtocol::OPENROUTER_KEY,
+        "api.siliconflow.cn" | "api.siliconflow.com" => {
+            ProviderBalanceProtocol::SILICONFLOW_USER_INFO
+        }
+        "api.moonshot.cn" | "api.moonshot.ai" => ProviderBalanceProtocol::MOONSHOT_BALANCE,
+        "api.kimi.com" if lower_url.contains("/coding") => {
+            ProviderBalanceProtocol::KIMI_CODING_USAGES
+        }
+        "open.bigmodel.cn" | "api.z.ai" => {
+            if lower_url.contains("/coding") {
+                ProviderBalanceProtocol::ZHIPU_CODING_PLAN
+            } else {
+                ProviderBalanceProtocol::ZHIPU_ACCOUNT_REPORT
+            }
+        }
+        "api.minimaxi.com" | "api.minimax.io" => ProviderBalanceProtocol::MINIMAX_TOKEN_PLAN,
+        _ => ProviderBalanceProtocol::AUTO,
+    }
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]" | "0.0.0.0")
+        || host.ends_with(".localhost")
 }
 
 /// Returns the official billing/usage console URL for a provider profile when known.
@@ -377,6 +423,24 @@ pub async fn probe_single_key(
                 Err(error) => error_outcome(QuotaAccountKind::BALANCE, protocol, console_url, error),
             }
         }
+        ProviderBalanceProtocol::SUB2API_USAGE => {
+            let origin = match origin_from_endpoint(&provider.endpoint, "") {
+                Ok(origin) => origin,
+                Err(error) => {
+                    return error_outcome(QuotaAccountKind::BALANCE, protocol, console_url, error)
+                }
+            };
+            match send_bearer_get_with_headers(
+                &format!("{origin}/v1/usage"),
+                key,
+                &provider.customHeaders,
+            )
+            .await
+            {
+                Ok((status, body)) => parse_sub2api_usage(status, &body, console_url),
+                Err(error) => error_outcome(QuotaAccountKind::BALANCE, protocol, console_url, error),
+            }
+        }
         ProviderBalanceProtocol::NEW_API_TOKEN => {
             let origin = match origin_from_endpoint(&provider.endpoint, "") {
                 Ok(origin) => origin,
@@ -384,7 +448,13 @@ pub async fn probe_single_key(
                     return error_outcome(QuotaAccountKind::BALANCE, protocol, console_url, error)
                 }
             };
-            match send_bearer_get(&format!("{origin}/api/usage/token"), key).await {
+            match send_bearer_get_with_headers(
+                &format!("{origin}/api/usage/token"),
+                key,
+                &provider.customHeaders,
+            )
+            .await
+            {
                 Ok((status, body)) => parse_new_api_token(status, &body, console_url),
                 Err(error) => error_outcome(QuotaAccountKind::BALANCE, protocol, console_url, error),
             }
@@ -396,13 +466,18 @@ pub async fn probe_single_key(
                     return error_outcome(QuotaAccountKind::BALANCE, protocol, console_url, error)
                 }
             };
-            let sub_res =
-                send_bearer_get(&format!("{origin}/v1/dashboard/billing/subscription"), key).await;
+            let sub_res = send_bearer_get_with_headers(
+                &format!("{origin}/v1/dashboard/billing/subscription"),
+                key,
+                &provider.customHeaders,
+            )
+            .await;
             let (start_date, end_date) = rolling_month_date_range_utc();
             let usage_url = format!(
                 "{origin}/v1/dashboard/billing/usage?start_date={start_date}&end_date={end_date}"
             );
-            let usage_res = send_bearer_get(&usage_url, key).await;
+            let usage_res =
+                send_bearer_get_with_headers(&usage_url, key, &provider.customHeaders).await;
             match (sub_res, usage_res) {
                 (Ok((sub_status, sub_body)), Ok((usage_status, usage_body))) => {
                     parse_openai_legacy_billing(
@@ -418,7 +493,7 @@ pub async fn probe_single_key(
                 }
             }
         }
-        ProviderBalanceProtocol::CUSTOM_HTTP_JSON | ProviderBalanceProtocol::AUTO => {
+        ProviderBalanceProtocol::CUSTOM_HTTP_JSON => {
             let Some(cfg) = config else {
                 return error_outcome(
                     QuotaAccountKind::BALANCE,
@@ -427,65 +502,206 @@ pub async fn probe_single_key(
                     "Custom HTTP probe requires customPath and customAmountJsonPath".to_string(),
                 );
             };
-            let path = cfg.customPath.as_deref().unwrap_or("").trim();
-            let amount_path = cfg.customAmountJsonPath.as_deref().unwrap_or("").trim();
-            if path.is_empty() || amount_path.is_empty() {
-                return error_outcome(
-                    QuotaAccountKind::BALANCE,
-                    ProviderBalanceProtocol::CUSTOM_HTTP_JSON,
-                    console_url,
-                    "Custom HTTP probe requires non-empty path and JSON amount path".to_string(),
-                );
-            }
-            let url = if path.starts_with("http://") || path.starts_with("https://") {
-                path.to_string()
-            } else {
-                let origin = match origin_from_endpoint(&provider.endpoint, "") {
-                    Ok(origin) => origin,
-                    Err(error) => {
-                        return error_outcome(
-                            QuotaAccountKind::BALANCE,
-                            ProviderBalanceProtocol::CUSTOM_HTTP_JSON,
-                            console_url,
-                            error,
-                        )
-                    }
-                };
-                if path.starts_with('/') {
-                    format!("{origin}{path}")
-                } else {
-                    format!("{origin}/{path}")
+            probe_custom_http_json(provider, key, cfg, console_url).await
+        }
+        ProviderBalanceProtocol::AUTO => {
+            if let Some(cfg) = config {
+                let has_custom_path = !cfg.customPath.as_deref().unwrap_or("").trim().is_empty();
+                let has_amount_path =
+                    !cfg.customAmountJsonPath.as_deref().unwrap_or("").trim().is_empty();
+                if has_custom_path && has_amount_path {
+                    return probe_custom_http_json(provider, key, cfg, console_url).await;
                 }
-            };
-            match send_bearer_get(&url, key).await {
-                Ok((status, body)) => parse_custom_http_json(
-                    status,
-                    &body,
-                    amount_path,
-                    cfg.customCurrencyJsonPath.as_deref(),
-                    cfg.customCurrency.as_deref(),
-                    console_url,
-                ),
-                Err(error) => error_outcome(
-                    QuotaAccountKind::BALANCE,
-                    ProviderBalanceProtocol::CUSTOM_HTTP_JSON,
-                    console_url,
-                    error,
-                ),
             }
+            probe_generic_relay_auto(provider, key, console_url).await
         }
     }
 }
 
-async fn send_bearer_get(url: &str, key: &str) -> Result<(u16, String), String> {
-    if key.is_empty() {
-        return Err("API key is empty".to_string());
+async fn probe_custom_http_json(
+    provider: &ProviderProfile,
+    key: &str,
+    cfg: &ProviderQuotaProbeConfig,
+    console_url: Option<String>,
+) -> ProviderQuotaProbeOutcome {
+    let path = cfg.customPath.as_deref().unwrap_or("").trim();
+    let amount_path = cfg.customAmountJsonPath.as_deref().unwrap_or("").trim();
+    if path.is_empty() || amount_path.is_empty() {
+        return error_outcome(
+            QuotaAccountKind::BALANCE,
+            ProviderBalanceProtocol::CUSTOM_HTTP_JSON,
+            console_url,
+            "Custom HTTP probe requires non-empty path and JSON amount path".to_string(),
+        );
     }
-    let mut builder =
-        ProviderHttp::get(url).header(ACCEPT, HeaderValue::from_static("application/json"));
-    let auth_value = HeaderValue::from_str(&format!("Bearer {key}"))
-        .map_err(|error| format!("invalid API key header: {error}"))?;
-    builder = builder.header(AUTHORIZATION, auth_value);
+    let url = if path.starts_with("http://") || path.starts_with("https://") {
+        path.to_string()
+    } else {
+        let origin = match origin_from_endpoint(&provider.endpoint, "") {
+            Ok(origin) => origin,
+            Err(error) => {
+                return error_outcome(
+                    QuotaAccountKind::BALANCE,
+                    ProviderBalanceProtocol::CUSTOM_HTTP_JSON,
+                    console_url,
+                    error,
+                )
+            }
+        };
+        if path.starts_with('/') {
+            format!("{origin}{path}")
+        } else {
+            format!("{origin}/{path}")
+        }
+    };
+    let headers = match (Url::parse(&url), Url::parse(provider.endpoint.trim())) {
+        (Ok(probe), Ok(endpoint)) if probe.origin() == endpoint.origin() => &provider.customHeaders,
+        _ => "",
+    };
+    match send_bearer_get_with_headers(&url, key, headers).await {
+        Ok((status, body)) => parse_custom_http_json(
+            status,
+            &body,
+            amount_path,
+            cfg.customCurrencyJsonPath.as_deref(),
+            cfg.customCurrency.as_deref(),
+            console_url,
+        ),
+        Err(error) => error_outcome(
+            QuotaAccountKind::BALANCE,
+            ProviderBalanceProtocol::CUSTOM_HTTP_JSON,
+            console_url,
+            error,
+        ),
+    }
+}
+
+async fn probe_generic_relay_auto(
+    provider: &ProviderProfile,
+    key: &str,
+    console_url: Option<String>,
+) -> ProviderQuotaProbeOutcome {
+    let origin = match origin_from_endpoint(&provider.endpoint, "") {
+        Ok(origin) => origin,
+        Err(error) => {
+            return error_outcome(
+                QuotaAccountKind::UNSUPPORTED,
+                ProviderBalanceProtocol::UNSUPPORTED,
+                console_url,
+                error,
+            )
+        }
+    };
+
+    let mut unauthorized_outcome: Option<ProviderQuotaProbeOutcome> = None;
+
+    if let Ok((status, body)) = send_bearer_get_with_headers(
+        &format!("{origin}/v1/usage"),
+        key,
+        &provider.customHeaders,
+    )
+    .await
+    {
+        let sub2api = parse_sub2api_usage(status, &body, console_url.clone());
+        if sub2api.status == QuotaProbeStatus::OK {
+            return sub2api;
+        }
+        if sub2api.status == QuotaProbeStatus::UNAUTHORIZED && unauthorized_outcome.is_none() {
+            unauthorized_outcome = Some(sub2api);
+        }
+    }
+
+    if let Ok((status, body)) = send_bearer_get_with_headers(
+        &format!("{origin}/api/usage/token"),
+        key,
+        &provider.customHeaders,
+    )
+    .await
+    {
+        let new_api = parse_new_api_token(status, &body, console_url.clone());
+        if new_api.status == QuotaProbeStatus::OK {
+            return new_api;
+        }
+        if new_api.status == QuotaProbeStatus::UNAUTHORIZED && unauthorized_outcome.is_none() {
+            unauthorized_outcome = Some(new_api);
+        }
+    }
+
+    if let Some(unauth) = unauthorized_outcome {
+        return unauth;
+    }
+
+    ProviderQuotaProbeOutcome {
+        accountKind: QuotaAccountKind::UNSUPPORTED,
+        protocol: ProviderBalanceProtocol::UNSUPPORTED,
+        status: QuotaProbeStatus::UNSUPPORTED,
+        plan: None,
+        accountLabel: None,
+        balance: None,
+        windows: Vec::new(),
+        consoleUrl: console_url,
+        error: Some(
+            "No Sub2API (/v1/usage) or New-API (/api/usage/token) balance endpoint detected; select a relay protocol or configure Custom HTTP JSON."
+                .to_string(),
+        ),
+    }
+}
+
+async fn send_bearer_get(url: &str, key: &str) -> Result<(u16, String), String> {
+    send_bearer_get_with_headers(url, key, "").await
+}
+
+async fn send_bearer_get_with_headers(
+    url: &str,
+    key: &str,
+    custom_headers_json: &str,
+) -> Result<(u16, String), String> {
+    let mut builder = ProviderHttp::get(url);
+    let mut has_accept = false;
+    let mut has_auth = false;
+
+    if !custom_headers_json.trim().is_empty() {
+        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(custom_headers_json) {
+            for (raw_name, raw_val) in map {
+                let name = raw_name.trim();
+                let Some(val_str) = raw_val.as_str().map(str::trim) else {
+                    continue;
+                };
+                if name.is_empty() || val_str.is_empty() {
+                    continue;
+                }
+                if name.eq_ignore_ascii_case("host")
+                    || name.eq_ignore_ascii_case("content-length")
+                {
+                    continue;
+                }
+                if name.eq_ignore_ascii_case("accept") {
+                    has_accept = true;
+                }
+                if name.eq_ignore_ascii_case("authorization") {
+                    has_auth = true;
+                }
+                if let (Ok(h_name), Ok(h_val)) = (
+                    HeaderName::from_bytes(name.as_bytes()),
+                    HeaderValue::from_str(val_str),
+                ) {
+                    builder = builder.header(h_name, h_val);
+                }
+            }
+        }
+    }
+
+    if !has_accept {
+        builder = builder.header(ACCEPT, HeaderValue::from_static("application/json"));
+    }
+    if !has_auth {
+        if key.is_empty() {
+            return Err("API key is empty".to_string());
+        }
+        let auth_value = HeaderValue::from_str(&format!("Bearer {key}"))
+            .map_err(|error| format!("invalid API key header: {error}"))?;
+        builder = builder.header(AUTHORIZATION, auth_value);
+    }
     execute_get_text(builder).await
 }
 
@@ -1742,6 +1958,236 @@ fn parse_codex_window(name: &str, kind: QuotaWindowKind, obj: &Value, now_ms: i6
     }
 }
 
+/// Parses a Sub2API `/v1/usage` response supporting wallet balance (`remaining`/`balance`) and rolling `rate_limits`.
+pub fn parse_sub2api_usage(
+    status: u16,
+    body: &str,
+    console_url: Option<String>,
+) -> ProviderQuotaProbeOutcome {
+    let protocol = ProviderBalanceProtocol::SUB2API_USAGE;
+    if !(200..300).contains(&status) {
+        return http_status_failure(QuotaAccountKind::BALANCE, protocol, console_url, status, body);
+    }
+    let root: Value = match serde_json::from_str(body) {
+        Ok(value) => value,
+        Err(error) => {
+            return error_outcome(
+                QuotaAccountKind::BALANCE,
+                protocol,
+                console_url,
+                error.to_string(),
+            )
+        }
+    };
+    let data = if root.get("mode").is_none()
+        && root.get("remaining").is_none()
+        && root.get("balance").is_none()
+        && root.get("rate_limits").is_none()
+        && root.get("usage").is_none()
+        && root.get("isValid").is_none()
+        && root.get("data").is_some_and(Value::is_object)
+    {
+        root.get("data").unwrap_or(&root)
+    } else {
+        &root
+    };
+    let has_sub2api_shape = data.get("isValid").is_some()
+        || data.get("mode").is_some()
+        || data.get("remaining").is_some()
+        || data.get("balance").is_some()
+        || data.get("rate_limits").is_some()
+        || data.get("usage").is_some();
+    if !has_sub2api_shape {
+        return error_outcome(
+            QuotaAccountKind::BALANCE,
+            protocol,
+            console_url,
+            "Response is not a Sub2API /v1/usage payload".to_string(),
+        );
+    }
+
+    let is_valid = data.get("isValid").and_then(Value::as_bool);
+    let plan = data
+        .get("planName")
+        .or_else(|| data.get("plan_name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| Some("Sub2API Relay".to_string()));
+    let currency = data
+        .get("unit")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_uppercase())
+        .unwrap_or_else(|| "USD".to_string());
+    let wallet_remaining = data
+        .get("remaining")
+        .and_then(value_to_f64)
+        .or_else(|| data.get("balance").and_then(value_to_f64));
+    let daily_used = data
+        .pointer("/usage/today/actual_cost")
+        .and_then(value_to_f64)
+        .or_else(|| data.pointer("/usage/today/cost").and_then(value_to_f64));
+    let total_used = data
+        .pointer("/usage/total/actual_cost")
+        .and_then(value_to_f64)
+        .or_else(|| data.pointer("/usage/total/cost").and_then(value_to_f64));
+
+    let mut windows = Vec::new();
+    if let Some(limits) = data.get("rate_limits").and_then(Value::as_array) {
+        for item in limits {
+            let limit = item.get("limit").and_then(value_to_f64).unwrap_or(0.0);
+            if limit <= 0.0 {
+                continue;
+            }
+            let used = item
+                .get("used")
+                .and_then(value_to_f64)
+                .unwrap_or(0.0)
+                .max(0.0);
+            let remaining = item
+                .get("remaining")
+                .and_then(value_to_f64)
+                .unwrap_or_else(|| (limit - used).max(0.0));
+            let window_key = item
+                .get("window")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("custom");
+            let (kind, name) = match window_key {
+                "5h" => (QuotaWindowKind::HOUR_5, "5 hours".to_string()),
+                "1d" => (QuotaWindowKind::DAY_1, "1 day".to_string()),
+                "7d" => (QuotaWindowKind::DAY_7, "7 days".to_string()),
+                other => (QuotaWindowKind::CUSTOM, other.to_string()),
+            };
+            let resets_at_ms = item
+                .get("reset_at")
+                .and_then(Value::as_str)
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s.trim()).ok())
+                .map(|dt| dt.timestamp_millis())
+                .or_else(|| {
+                    item.get("reset_at")
+                        .and_then(Value::as_i64)
+                        .filter(|v| *v > 0)
+                        .map(normalize_epoch_ms)
+                });
+            let used_pct = ((used / limit) * 100.0).clamp(0.0, 100.0);
+            windows.push(QuotaWindow {
+                aside: false,
+                runsOutAtMs: None,
+                runsOut: None,
+                balance: None,
+                name,
+                kind,
+                display: format!(
+                    "{} / {}",
+                    format_currency_amount(&currency, remaining),
+                    format_currency_amount(&currency, limit)
+                ),
+                used: Some(used),
+                remaining: Some(remaining),
+                limit: Some(limit),
+                usedPercent: Some(used_pct),
+                unlimited: false,
+                resetsAtMs: resets_at_ms,
+                resetSecs: None,
+                spanLabel: Some(window_key.to_string()),
+                model: None,
+                unit: Some(currency.clone()),
+            });
+        }
+    }
+
+    if is_valid == Some(false) && wallet_remaining.is_none() && windows.is_empty() {
+        let msg = data
+            .get("status")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("Sub2API key is invalid or inactive");
+        return ProviderQuotaProbeOutcome {
+            accountKind: QuotaAccountKind::BALANCE,
+            protocol,
+            status: QuotaProbeStatus::UNAUTHORIZED,
+            plan,
+            accountLabel: None,
+            balance: None,
+            windows: Vec::new(),
+            consoleUrl: console_url,
+            error: Some(msg.to_string()),
+        };
+    }
+
+    if wallet_remaining.is_none() && windows.is_empty() {
+        return error_outcome(
+            QuotaAccountKind::BALANCE,
+            protocol,
+            console_url,
+            "Sub2API response contained neither balance nor rate_limits".to_string(),
+        );
+    }
+
+    let account_kind = if wallet_remaining.is_some() {
+        QuotaAccountKind::BALANCE
+    } else {
+        QuotaAccountKind::SUBSCRIPTION
+    };
+
+    if let Some(remaining) = wallet_remaining {
+        if windows.is_empty() {
+            windows.push(QuotaWindow {
+                aside: false,
+                runsOutAtMs: None,
+                runsOut: None,
+                balance: None,
+                name: "Relay Balance".to_string(),
+                kind: QuotaWindowKind::BALANCE,
+                display: format_currency_amount(&currency, remaining),
+                used: total_used,
+                remaining: Some(remaining),
+                limit: None,
+                usedPercent: None,
+                unlimited: false,
+                resetsAtMs: None,
+                resetSecs: None,
+                spanLabel: None,
+                model: None,
+                unit: Some(currency.clone()),
+            });
+        }
+    }
+
+    let balance = if wallet_remaining.is_some() || daily_used.is_some() || total_used.is_some() {
+        Some(QuotaBalanceBreakdown {
+            currency,
+            totalBalance: wallet_remaining,
+            cashBalance: wallet_remaining,
+            grantedBalance: None,
+            usedAmount: total_used,
+            dailyUsed: daily_used,
+            monthlyUsed: None,
+            isAvailable: is_valid != Some(false)
+                && (wallet_remaining.is_none_or(|v| v > 0.0) || !windows.is_empty()),
+            isFreeTier: false,
+        })
+    } else {
+        None
+    };
+
+    ProviderQuotaProbeOutcome {
+        accountKind: account_kind,
+        protocol,
+        status: QuotaProbeStatus::OK,
+        plan,
+        accountLabel: None,
+        balance,
+        windows,
+        consoleUrl: console_url,
+        error: None,
+    }
+}
+
 pub fn parse_new_api_token(
     status: u16,
     body: &str,
@@ -1775,6 +2221,17 @@ pub fn parse_new_api_token(
         );
     }
     let data = root.get("data").unwrap_or(&root);
+    let has_new_api_shape = root.get("success").is_some()
+        || data.get("total_available").is_some()
+        || data.get("unlimited_quota").is_some();
+    if !has_new_api_shape {
+        return error_outcome(
+            QuotaAccountKind::BALANCE,
+            protocol,
+            console_url,
+            "Response is not a New-API /api/usage/token payload".to_string(),
+        );
+    }
     let label = data
         .get("name")
         .and_then(Value::as_str)
@@ -1784,14 +2241,50 @@ pub fn parse_new_api_token(
         .get("unlimited_quota")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let available_usd = data
+    let user_quota = data.get("user_quota").filter(|v| v.is_object());
+    let user_available_usd = user_quota
+        .and_then(|uq| uq.get("total_available"))
+        .and_then(value_to_f64)
+        .map(|u| u / NEW_API_QUOTA_UNITS_PER_USD);
+    let user_used_usd = user_quota
+        .and_then(|uq| uq.get("total_used"))
+        .and_then(value_to_f64)
+        .map(|u| u / NEW_API_QUOTA_UNITS_PER_USD);
+
+    let token_available_usd = data
         .get("total_available")
         .and_then(value_to_f64)
         .map(|u| u / NEW_API_QUOTA_UNITS_PER_USD);
-    let used_usd = data
+    let token_used_usd = data
         .get("total_used")
         .and_then(value_to_f64)
         .map(|u| u / NEW_API_QUOTA_UNITS_PER_USD);
+
+    let (effective_unlimited, available_usd, used_usd, plan_name) = if unlimited {
+        if let Some(u_avail) = user_available_usd {
+            (
+                false,
+                Some(u_avail),
+                user_used_usd.or(token_used_usd),
+                "New-API / One-API (Account)".to_string(),
+            )
+        } else {
+            (
+                true,
+                None,
+                token_used_usd,
+                "New-API / One-API (Unlimited Key)".to_string(),
+            )
+        }
+    } else {
+        (
+            false,
+            token_available_usd,
+            token_used_usd,
+            "New-API / One-API Relay".to_string(),
+        )
+    };
+
     let limit_usd = match (available_usd, used_usd) {
         (Some(a), Some(u)) => Some((a + u).max(0.0)),
         _ => None,
@@ -1810,17 +2303,17 @@ pub fn parse_new_api_token(
         accountKind: QuotaAccountKind::BALANCE,
         protocol,
         status: QuotaProbeStatus::OK,
-        plan: Some("New-API / One-API Relay".to_string()),
+        plan: Some(plan_name),
         accountLabel: label,
         balance: Some(QuotaBalanceBreakdown {
             currency: "USD".to_string(),
-            totalBalance: if unlimited { None } else { available_usd },
+            totalBalance: available_usd,
             cashBalance: available_usd,
             grantedBalance: None,
             usedAmount: used_usd,
             dailyUsed: None,
             monthlyUsed: None,
-            isAvailable: unlimited || available_usd.is_none_or(|v| v > 0.0),
+            isAvailable: effective_unlimited || available_usd.is_none_or(|v| v > 0.0),
             isFreeTier: false,
         }),
         windows: vec![QuotaWindow {
@@ -1830,7 +2323,7 @@ pub fn parse_new_api_token(
             balance: None,
             name: "Relay Token Quota".to_string(),
             kind: QuotaWindowKind::TOTAL,
-            display: if unlimited {
+            display: if effective_unlimited {
                 "Unlimited".to_string()
             } else {
                 available_usd
@@ -1841,7 +2334,7 @@ pub fn parse_new_api_token(
             remaining: available_usd,
             limit: limit_usd,
             usedPercent: pct,
-            unlimited,
+            unlimited: effective_unlimited,
             resetsAtMs: expires_ms,
             resetSecs: None,
             spanLabel: None,
@@ -1981,7 +2474,19 @@ pub fn parse_custom_http_json(
             )
         }
     };
-    let Some(amount) = value_at_dot_path(&root, amount_path).and_then(value_to_f64) else {
+    let (field_path, divisor) = match amount_path.split_once('/') {
+        Some((left, right)) => {
+            let Some(divisor) = right.trim().parse::<f64>().ok().filter(|d| d.is_finite() && *d > 0.0) else {
+                return error_outcome(
+                    QuotaAccountKind::BALANCE, protocol, console_url,
+                    "Custom probe divisor must be a finite positive number".to_string(),
+                );
+            };
+            (left.trim(), divisor)
+        }
+        None => (amount_path.trim(), 1.0),
+    };
+    let Some(raw_amount) = value_at_dot_path(&root, field_path).and_then(value_to_f64) else {
         return error_outcome(
             QuotaAccountKind::BALANCE,
             protocol,
@@ -1989,6 +2494,13 @@ pub fn parse_custom_http_json(
             format!("Custom probe response missing numeric field at {amount_path}"),
         );
     };
+    let amount = raw_amount / divisor;
+    if !amount.is_finite() {
+        return error_outcome(
+            QuotaAccountKind::BALANCE, protocol, console_url,
+            "Custom probe amount must be finite".to_string(),
+        );
+    }
     let currency = currency_path
         .and_then(|path| value_at_dot_path(&root, path))
         .and_then(Value::as_str)
@@ -2040,7 +2552,12 @@ pub fn parse_custom_http_json(
 
 fn value_at_dot_path<'a>(root: &'a Value, path: &str) -> Option<&'a Value> {
     let mut current = root;
-    for segment in path.trim().trim_start_matches("$.").split('.') {
+    let trimmed = path.trim();
+    let trimmed = trimmed
+        .strip_prefix("$.")
+        .or_else(|| trimmed.strip_prefix('$'))
+        .unwrap_or(trimmed);
+    for segment in trimmed.split('.') {
         let key = segment.trim();
         if key.is_empty() {
             continue;
@@ -2199,5 +2716,115 @@ mod tests {
         assert_eq!(codex.windows.len(), 2);
         assert_eq!(codex.windows[0].usedPercent, Some(15.0));
         assert_eq!(codex.windows[1].kind, QuotaWindowKind::DAY_7);
+    }
+
+    #[test]
+    fn parses_sub2api_wallet_and_rate_limits_responses() {
+        let wallet_body = r#"{
+            "mode": "unrestricted",
+            "isValid": true,
+            "planName": "钱包余额",
+            "remaining": 7.25,
+            "unit": "USD",
+            "balance": 7.25
+        }"#;
+        let wallet = parse_sub2api_usage(200, wallet_body, None);
+        assert_eq!(wallet.status, QuotaProbeStatus::OK);
+        assert_eq!(wallet.protocol, ProviderBalanceProtocol::SUB2API_USAGE);
+        assert_eq!(wallet.accountKind, QuotaAccountKind::BALANCE);
+        assert_eq!(wallet.balance.as_ref().unwrap().totalBalance, Some(7.25));
+        assert_eq!(wallet.windows.len(), 1);
+
+        let quota_body = r#"{
+            "isValid": true,
+            "mode": "quota_limited",
+            "rate_limits": [
+                {"window": "1d", "limit": 300, "used": 15, "remaining": 285, "reset_at": "2026-10-07T00:00:00+08:00"},
+                {"window": "7d", "limit": 800, "used": 80, "remaining": 720, "reset_at": "2026-10-13T00:00:00+08:00"}
+            ],
+            "usage": {
+                "today": {"actual_cost": 12.8},
+                "total": {"actual_cost": 192.3}
+            }
+        }"#;
+        let quota = parse_sub2api_usage(200, quota_body, None);
+        assert_eq!(quota.status, QuotaProbeStatus::OK);
+        assert_eq!(quota.accountKind, QuotaAccountKind::SUBSCRIPTION);
+        assert_eq!(quota.windows.len(), 2);
+        assert_eq!(quota.windows[0].kind, QuotaWindowKind::DAY_1);
+        assert_eq!(quota.windows[0].usedPercent, Some(5.0));
+        assert_eq!(quota.windows[1].kind, QuotaWindowKind::DAY_7);
+        assert_eq!(quota.balance.as_ref().unwrap().dailyUsed, Some(12.8));
+
+        let non_sub2api = parse_sub2api_usage(200, r#"{"hello":"world"}"#, None);
+        assert_eq!(non_sub2api.status, QuotaProbeStatus::ERROR);
+    }
+
+    #[test]
+    fn parses_new_api_unlimited_with_user_quota_and_resolves_generic_protocols() {
+        let with_user_quota = r#"{
+            "success": true,
+            "data": {
+                "name": "main-key",
+                "unlimited_quota": true,
+                "total_used": 1000000,
+                "user_quota": {
+                    "total_available": 2500000,
+                    "total_used": 500000
+                }
+            }
+        }"#;
+        let out = parse_new_api_token(200, with_user_quota, None);
+        assert_eq!(out.status, QuotaProbeStatus::OK);
+        assert_eq!(out.balance.as_ref().unwrap().totalBalance, Some(5.0));
+        assert_eq!(out.balance.as_ref().unwrap().usedAmount, Some(1.0));
+
+        let without_user_quota = r#"{
+            "success": true,
+            "data": {
+                "name": "unlimited-key",
+                "unlimited_quota": true,
+                "total_available": -100,
+                "total_used": 500000
+            }
+        }"#;
+        let unlim = parse_new_api_token(200, without_user_quota, None);
+        assert_eq!(unlim.status, QuotaProbeStatus::OK);
+        assert_eq!(unlim.balance.as_ref().unwrap().totalBalance, None);
+        assert!(unlim.windows[0].unlimited);
+
+        let mut generic = ProviderProfile::new(
+            "generic-1".to_string(),
+            "Generic".to_string(),
+            ApiProviderType::OPENAI_GENERIC,
+            "https://relay.example.com/v1/chat/completions".to_string(),
+        );
+        assert_eq!(
+            resolve_effective_protocol(&generic, None),
+            ProviderBalanceProtocol::AUTO
+        );
+
+        generic.endpoint = "https://api.deepseek.com/v1/chat/completions".to_string();
+        assert_eq!(
+            resolve_effective_protocol(&generic, None),
+            ProviderBalanceProtocol::DEEPSEEK_BALANCE
+        );
+
+        generic.endpoint = "http://127.0.0.1:11434/v1/chat/completions".to_string();
+        assert_eq!(
+            resolve_effective_protocol(&generic, None),
+            ProviderBalanceProtocol::UNSUPPORTED
+        );
+
+        let custom = parse_custom_http_json(
+            200,
+            r#"{"success":true,"data":{"quota":2500000}}"#,
+            "$data.quota / 500000",
+            None,
+            Some("USD"),
+            None,
+        );
+        assert_eq!(custom.status, QuotaProbeStatus::OK);
+        assert_eq!(custom.balance.as_ref().unwrap().totalBalance, Some(5.0));
     }
 }

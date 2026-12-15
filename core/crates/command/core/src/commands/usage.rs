@@ -481,11 +481,14 @@ mod tests {
             providerTypeId: "OPENAI".into(),
             endpoint: "https://example.test".into(),
             modelId: "group/deepseek-flash".into(),
-            pricing,
+            pricing: pricing.clone(),
             capabilities: ModelCapabilities::default(),
             context: ModelContextSpec::default(),
             thinking: ModelThinkingSpec::default(),
             listedName: None,
+            inheritedPricing: pricing,
+            hasPricingOverride: false,
+            providerPriceRate: None,
         }
     }
 

@@ -102,6 +102,8 @@ pub enum ModelConfigError {
     LocalGateway(String),
     #[error("invalid thinking level: {0}")]
     InvalidThinkingLevel(String),
+    #[error("invalid billing config: {0}")]
+    InvalidBillingConfig(String),
     #[error("API key pool error: {0}")]
     ApiKeyPool(String),
     #[error("functional config error: {0}")]
@@ -297,6 +299,14 @@ impl ModelConfigManager {
             let resolver = ModelSpecResolver::new(&provider)?;
             for model in &provider.models {
                 let resolved = resolver.resolve(model);
+                let effectivePricing = operit_model::ProviderQuota::resolve_effective_model_pricing(
+                    resolved.pricing.as_ref(),
+                    resolved.pricingFromOverride,
+                    provider.priceRate,
+                    &provider.rateWindows,
+                    &model.id,
+                    None,
+                );
                 summaries.push(ProviderModelSummary {
                     providerId: provider.id.clone(),
                     providerName: provider.name.clone(),
@@ -305,9 +315,12 @@ impl ModelConfigManager {
                     modelId: model.id.clone(),
                     capabilities: resolved.capabilities,
                     context: resolved.context,
-                    pricing: resolved.pricing,
+                    pricing: effectivePricing,
                     thinking: resolved.thinking.spec,
                     listedName: model.listed.as_ref().and_then(|listed| listed.name.clone()),
+                    inheritedPricing: resolved.inheritedPricing,
+                    hasPricingOverride: resolved.pricingFromOverride,
+                    providerPriceRate: provider.priceRate,
                 });
             }
         }
@@ -443,6 +456,15 @@ impl ModelConfigManager {
             }
         }
         provider.keyRotationMode = "STICKY_FAILOVER".to_string();
+        if let Some(rate) = provider.priceRate {
+            if !rate.is_finite() || rate < 0.0 || rate > 1000.0 {
+                return Err(ModelConfigError::InvalidBillingConfig(
+                    "provider priceRate must be between 0 and 1000".to_string(),
+                ));
+            }
+        }
+        operit_model::ProviderQuota::validate_rate_windows(&provider.rateWindows)
+            .map_err(ModelConfigError::InvalidBillingConfig)?;
         Ok(())
     }
 
@@ -1189,6 +1211,18 @@ impl ModelConfigManager {
         self.updateModelProfile(providerId, model)
     }
 
+    /// Sets custom pricing for one model or clears it back to catalog/`models.dev` defaults.
+    pub fn updatePricingForModel(
+        &self,
+        providerId: &str,
+        modelId: &str,
+        pricing: Option<operit_model::ModelConfigData::ModelPricing>,
+    ) -> Result<ModelProfile, ModelConfigError> {
+        let mut model = self.getModelProfile(providerId, modelId)?;
+        model.pricingOverride = pricing;
+        self.updateModelProfile(providerId, model)
+    }
+
     /// Reports when this device last downloaded the model catalog and whether the last
     /// download failed.
     pub fn getModelCatalogStatus(&self) -> Result<ModelCatalogStatus, ModelConfigError> {
@@ -1591,6 +1625,7 @@ impl ModelConfigManager {
         self.validateDynamicProfile(provider)?;
         let resolved = ModelSpecResolver::new(provider)?.resolve(model);
         let pricing = resolved.pricing;
+        let pricingFromOverride = resolved.pricingFromOverride;
         let context = resolved.context;
         let capabilities = resolved.capabilities;
         let builtinTools = model.builtinToolsOverride.clone().unwrap_or_default();
@@ -1626,6 +1661,9 @@ impl ModelConfigManager {
             thinkingLevel,
             summary: model.summary.clone(),
             localRuntime: model.localRuntime.clone(),
+            priceRate: provider.priceRate,
+            rateWindows: provider.rateWindows.clone(),
+            pricingFromOverride,
         })
     }
 

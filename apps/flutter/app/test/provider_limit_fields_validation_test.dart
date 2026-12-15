@@ -1,4 +1,4 @@
-import 'dart:io';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -11,6 +11,7 @@ import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart' as core;
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
+import 'package:operit2/ui/features/settings/components/SettingsSatinControls.dart';
 import 'package:operit2/ui/features/settings/model/ModelSettingsPanel.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 
@@ -99,9 +100,10 @@ void main() {
       ..providerTypeId = 'toolpkg:com.operit.workbuddy:workbuddy'
       ..pluginPackageName = 'com.operit.workbuddy'
       ..logoBytes = Uint8List.fromList(
-        File(
-          'C:/Users/Administrator/Desktop/workbuddy-plugin/source/resources/logo.svg',
-        ).readAsBytesSync(),
+        utf8.encode(
+          '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">'
+          '<rect width="16" height="16" fill="blue"/></svg>',
+        ),
       );
     await tester.pumpWidget(
       OperitTheme(
@@ -151,7 +153,7 @@ void main() {
       await tester.tap(find.byTooltip(l10n.settingsModelEditProvider));
       await tester.pumpAndSettle();
 
-      final dialog = find.byType(AlertDialog);
+      final dialog = find.byType(SatinModalShell).last;
       expect(dialog, findsOneWidget);
       await tester.tap(
         find.descendant(of: dialog, matching: find.text(l10n.settingsAdvanced)),
@@ -200,6 +202,7 @@ void main() {
         matching: find.byTooltip(l10n.settingsModelPoolTest),
       );
       await tester.ensureVisible(testButton);
+      await tester.pumpAndSettle();
       await tester.tap(testButton);
       await tester.pump();
       expect(bridge.keyTestCalls, 0);
@@ -208,7 +211,10 @@ void main() {
       // A valid draft reaches Core with integer fields and can also be saved.
       await tester.enterText(limitField, '12');
       await tester.enterText(concurrentField, '3');
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pumpAndSettle();
       await tester.ensureVisible(testButton);
+      await tester.pumpAndSettle();
       await tester.tap(testButton);
       await tester.pumpAndSettle();
       expect(bridge.keyTestCalls, 1);
@@ -323,6 +329,9 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
     customHeaders: '{}',
     requestLimitPerMinute: 0,
     maxConcurrentRequests: 1,
+
+    priceRate: null,
+    rateWindows: const [],
     models: [model],
   );
 
@@ -341,6 +350,10 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
     customHeaders: '{}',
     requestLimitPerMinute: 0,
     maxConcurrentRequests: 1,
+
+    priceRate: null,
+    rateWindows: const [],
+    pricingFromOverride: false,
     pricing: null,
     context: contextSpec,
     capabilities: capabilities,
@@ -363,9 +376,8 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
     final Object? result;
     if (request.methodName == 'readToolPkgLogoBytes') {
       logoReads.add((request.args as Map)['packageName'] as String);
-      return encodeCoreLink(<Object?>[
-        0,
-        <String, Object?>{
+      return encodeCoreLink({
+        'Ok': <String, Object?>{
           'resourceKey': 'package_logo',
           'mimeType': 'image/svg+xml',
           'fileName': 'logo.svg',
@@ -377,7 +389,7 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
                     .codeUnits,
               ),
         },
-      ]);
+      });
     }
     switch (request.methodName) {
       case 'test_provider_api_key':
@@ -392,6 +404,13 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
             .toJson();
       case 'getModelBindingForFunction':
         result = binding.toJson();
+      case 'getQuotaCenterState':
+        result = const core.ProviderQuotaCenterState(
+          snapshots: [],
+          budgets: [],
+          probeConfigs: [],
+          checkins: [],
+        ).toJson();
       case 'getProviderProfiles':
         result = [provider.toJson()];
       case 'getAllModelSummaries':
@@ -406,6 +425,10 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
             capabilities: capabilities,
             context: contextSpec,
             pricing: null,
+            inheritedPricing: null,
+            hasPricingOverride: false,
+            providerPriceRate: null,
+
             thinking: const core.ModelThinkingSpec(
               supported: false,
               toggle: false,

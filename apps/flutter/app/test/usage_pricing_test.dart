@@ -218,7 +218,7 @@ void main() {
       ];
       final yuan = data(records, UsageTimelineMetric.spend, currency: 'CNY');
       expect(yuan.amount, 1);
-      expect(yuan.series.single.label, 'A · yuan');
+      expect(yuan.series.single.label, 'A · Yuan');
       expect(
         data(records, UsageTimelineMetric.spend, currency: 'USD').amount,
         2,
@@ -308,6 +308,10 @@ void main() {
         capabilities: capabilities,
         context: core.ModelContextSpec(maxContextTokens: 272_000),
         pricing: pricing,
+        inheritedPricing: null,
+        hasPricingOverride: false,
+        providerPriceRate: null,
+
         thinking: core.ModelThinkingSpec(
           supported: false,
           toggle: false,

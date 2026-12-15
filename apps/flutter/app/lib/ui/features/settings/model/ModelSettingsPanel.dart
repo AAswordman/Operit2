@@ -24,6 +24,8 @@ import '../components/SettingsSatinControls.dart';
 import 'CodexLoginDialog.dart';
 import 'ApiKeyPoolEditor.dart';
 import 'ModelConnectionTestCapabilities.dart';
+import 'ProviderBalanceBanner.dart';
+import 'ProviderBillingEditor.dart';
 import 'ProviderLogo.dart';
 import 'ProviderPluginAuthDialog.dart';
 import 'ProviderTypePicker.dart';
@@ -48,12 +50,15 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel>
   GeneratedCoreProxyClients get clients => widget.clients;
   Future<ModelSettingsData>? _future;
   final _settingsSubscriptions = <StreamSubscription<Object?>>[];
+  Map<String, core_proxy.ProviderQuotaSnapshot> _quotaSnapshots =
+      const <String, core_proxy.ProviderQuotaSnapshot>{};
 
   /// Loads settings and observes edits made by independently mounted dialogs.
   @override
   void initState() {
     super.initState();
     _future = load();
+    unawaited(_loadQuotaSnapshots());
     _settingsSubscriptions.addAll([
       clients.preferencesFunctionalConfigManager
           .functionModelBindingFlow()
@@ -64,6 +69,23 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel>
           .skip(1)
           .listen((_) => _reload()),
     ]);
+  }
+
+  Future<void> _loadQuotaSnapshots() async {
+    try {
+      final state = await clients.servicesProviderQuotaService
+          .getQuotaCenterState();
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _quotaSnapshots = <String, core_proxy.ProviderQuotaSnapshot>{
+          for (final s in state.snapshots) s.providerId: s,
+        };
+      });
+    } on CoreLinkError {
+      // Surface stays usable even if quota state fails to load.
+    }
   }
 
   /// Stops observing settings when this responsive panel is removed.
@@ -80,13 +102,16 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel>
 
   /// Starts a fresh snapshot while this panel is mounted.
   @override
-  void _reload() {
+  Future<void> _reload() async {
     if (!mounted) {
       return;
     }
+    final future = load();
     setState(() {
-      _future = load();
+      _future = future;
     });
+    await future;
+    unawaited(_loadQuotaSnapshots());
   }
 
   Future<void> _selectFunctionModel(
@@ -109,7 +134,7 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel>
     if (selected is _FunctionModelFollowChat) {
       await widget.clients.preferencesFunctionalConfigManager
           .setFunctionFollowChat(functionType: functionType);
-      _reload();
+      await _reload();
       return;
     }
     final modelSelection = selected as _FunctionModelSelection;
@@ -128,14 +153,14 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel>
       providerId: modelSelection.providerId,
       modelId: modelSelection.modelId,
     );
-    _reload();
+    await _reload();
   }
 
   /// Assigns every non-chat function to follow the current chat model binding.
   Future<void> _setAllFunctionsFollowChat() async {
     await widget.clients.preferencesFunctionalConfigManager
         .setAllFunctionsFollowChat();
-    _reload();
+    await _reload();
   }
 
   /// Creates a provider after rejecting names already used by other profiles.
@@ -176,10 +201,13 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel>
           customHeaders: result.customHeaders,
           requestLimitPerMinute: result.requestLimitPerMinute,
           maxConcurrentRequests: result.maxConcurrentRequests,
+          priceRate: result.priceRate,
+          rateWindows: result.rateWindows,
           models: const <core_proxy.ModelProfile>[],
         ),
       );
-      _reload();
+      await _persistProviderProbeConfig(provider.id, result);
+      await _reload();
       await _authorizeProviderAfterSave(provider.id, result);
       if (mounted) {
         await _openProviderDetail(provider);
@@ -207,6 +235,9 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel>
       initialData: data,
       clients: clients,
     );
+    if (mounted) {
+      await _reload();
+    }
   }
 
   @override
@@ -258,6 +289,7 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel>
                   summaries: data.summaries,
                   chatBinding: data.chatBinding,
                   clients: widget.clients,
+                  quotaSnapshots: _quotaSnapshots,
                   onOpenProvider: _openProviderDetail,
                 ),
               ],
@@ -300,7 +332,7 @@ mixin _ModelSettingsActions<T extends StatefulWidget> on State<T> {
   GeneratedCoreProxyClients get clients;
 
   /// Refreshes the settings surface after a persisted change.
-  void _reload();
+  Future<void> _reload();
 
   /// Loads the complete model settings snapshot from the runtime.
   Future<ModelSettingsData> load() async {
@@ -378,7 +410,7 @@ mixin _ModelSettingsActions<T extends StatefulWidget> on State<T> {
       providerId: providerId,
       modelId: modelId,
     );
-    _reload();
+    await _reload();
   }
 
   /// Saves provider edits while preserving its identity and configured models.
@@ -440,10 +472,13 @@ mixin _ModelSettingsActions<T extends StatefulWidget> on State<T> {
           customHeaders: saveResult.customHeaders,
           requestLimitPerMinute: saveResult.requestLimitPerMinute,
           maxConcurrentRequests: saveResult.maxConcurrentRequests,
+          priceRate: saveResult.priceRate,
+          rateWindows: saveResult.rateWindows,
           models: provider.models,
         ),
       );
-      _reload();
+      await _persistProviderProbeConfig(provider.id, saveResult);
+      await _reload();
       await _authorizeProviderAfterSave(provider.id, saveResult);
     } on CoreLinkError catch (error) {
       if (!mounted) {
@@ -452,6 +487,34 @@ mixin _ModelSettingsActions<T extends StatefulWidget> on State<T> {
       await _showProviderConfigError(
         title: context.l10n.settingsModelEditProvider,
         error: error,
+      );
+    }
+  }
+
+  Future<void> _persistProviderProbeConfig(
+    String providerId,
+    _ProviderEditSaveResult saveResult,
+  ) async {
+    final config = saveResult.probeConfig;
+    if (config != null) {
+      await clients.servicesProviderQuotaService.saveProviderProbeConfig(
+        config: core_proxy.ProviderQuotaProbeConfig(
+          providerId: providerId,
+          protocol: config.protocol,
+          customPath: config.customPath,
+          customAmountJsonPath: config.customAmountJsonPath,
+          customCurrencyJsonPath: config.customCurrencyJsonPath,
+          customCurrency: config.customCurrency,
+          preferredProbeNodeId: config.preferredProbeNodeId,
+        ),
+      );
+    }
+    if (saveResult.shouldRefreshQuotaAfterSave &&
+        config?.protocol != core_proxy.ProviderBalanceProtocol.unsupported) {
+      unawaited(
+        clients.servicesProviderQuotaService
+            .refreshProviderQuota(providerId: providerId, targetNodeId: null)
+            .then((_) => _reload(), onError: (_) {}),
       );
     }
   }
@@ -534,7 +597,7 @@ mixin _ModelSettingsActions<T extends StatefulWidget> on State<T> {
     await clients.preferencesModelConfigManager.deleteProvider(
       providerId: provider.id,
     );
-    _reload();
+    await _reload();
   }
 
   /// Adds a provider model from the remote catalog or a user-entered model ID.
@@ -717,10 +780,6 @@ core_proxy.ApiProviderType _apiProviderTypeForId(String id) =>
     ? core_proxy.ApiProviderType.other
     : core_proxy.ApiProviderType.fromJson(id);
 
-sealed class _ProviderEditResult {
-  const _ProviderEditResult();
-}
-
 class _PromptCacheSelector extends StatelessWidget {
   const _PromptCacheSelector({required this.value, required this.onChanged});
 
@@ -758,6 +817,10 @@ class _PromptCacheSelector extends StatelessWidget {
   }
 }
 
+sealed class _ProviderEditResult {
+  const _ProviderEditResult();
+}
+
 class _ProviderEditSaveResult extends _ProviderEditResult {
   const _ProviderEditSaveResult({
     required this.cachePolicy,
@@ -772,6 +835,10 @@ class _ProviderEditSaveResult extends _ProviderEditResult {
     required this.customHeaders,
     required this.requestLimitPerMinute,
     required this.maxConcurrentRequests,
+    required this.priceRate,
+    required this.rateWindows,
+    this.probeConfig,
+    this.shouldRefreshQuotaAfterSave = false,
   });
 
   final String name;
@@ -786,6 +853,10 @@ class _ProviderEditSaveResult extends _ProviderEditResult {
   final String customHeaders;
   final int requestLimitPerMinute;
   final int maxConcurrentRequests;
+  final double? priceRate;
+  final List<core_proxy.ProviderRateWindow> rateWindows;
+  final core_proxy.ProviderQuotaProbeConfig? probeConfig;
+  final bool shouldRefreshQuotaAfterSave;
 }
 
 class _ProviderEditDeleteResult extends _ProviderEditResult {
@@ -799,6 +870,7 @@ class _ProviderEditorDialog extends StatefulWidget {
     required this.configuredProviderTypeIds,
     required this.clients,
     this.provider,
+    this.initialProviderTypeId,
   });
 
   final List<core_proxy.ProviderCatalogEntry> catalogEntries;
@@ -807,6 +879,7 @@ class _ProviderEditorDialog extends StatefulWidget {
 
   final GeneratedCoreProxyClients clients;
   final core_proxy.ProviderProfile? provider;
+  final String? initialProviderTypeId;
 
   static Future<_ProviderEditResult?> show({
     required BuildContext context,
@@ -815,8 +888,9 @@ class _ProviderEditorDialog extends StatefulWidget {
     required Set<String> configuredProviderTypeIds,
     required GeneratedCoreProxyClients clients,
     core_proxy.ProviderProfile? provider,
+    String? initialProviderTypeId,
   }) {
-    return showDialog<_ProviderEditResult>(
+    return showSatinModalDialog<_ProviderEditResult>(
       context: context,
       builder: (context) => _ProviderEditorDialog(
         catalogEntries: catalogEntries,
@@ -824,6 +898,7 @@ class _ProviderEditorDialog extends StatefulWidget {
         configuredProviderTypeIds: configuredProviderTypeIds,
         clients: clients,
         provider: provider,
+        initialProviderTypeId: initialProviderTypeId,
       ),
     );
   }
@@ -834,14 +909,19 @@ class _ProviderEditorDialog extends StatefulWidget {
 
 class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
   final _formKey = GlobalKey<FormState>();
-  final _advancedController = ExpansibleController();
+  final _advancedSectionKey = GlobalKey();
+  late core_proxy.AnthropicPromptCachePolicy _providerCache;
   late final TextEditingController _nameController;
   late final TextEditingController _endpointController;
-  late core_proxy.AnthropicPromptCachePolicy _providerCache;
   late final TextEditingController _apiKeyController;
   late final TextEditingController _customHeadersController;
   late final TextEditingController _requestLimitController;
   late final TextEditingController _maxConcurrentController;
+  late final TextEditingController _priceRateController;
+  late final TextEditingController _customBalancePathController;
+  late final TextEditingController _customBalanceAmountPathController;
+  late final TextEditingController _customBalanceCurrencyPathController;
+  late final TextEditingController _customBalanceCurrencyController;
   String? _selectedProviderTypeId;
   String? _authMethodId;
   int _pluginAuthStatusGeneration = 0;
@@ -849,8 +929,18 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
   String? _pluginAuthError;
   bool _pluginAuthBusy = false;
   bool _providerNameEdited = false;
+  bool _initialNameLocalized = false;
+  bool _advancedExpanded = false;
+  bool _transitionForward = true;
   late bool _selectingProvider;
   core_proxy.CodexSessionStatus? _codexStatus;
+  core_proxy.ProviderQuotaSnapshot? _quotaSnapshot;
+  bool _quotaProbing = false;
+  bool _probeConfigDirty = false;
+  core_proxy.ProviderBalanceProtocol _balanceProtocol =
+      core_proxy.ProviderBalanceProtocol.auto;
+  String? _preferredProbeNodeId;
+  late List<core_proxy.ProviderRateWindow> _rateWindows;
 
   /// Every account of the draft provider, one key each; the first is the primary key.
   late List<core_proxy.ApiKeyInfo> _keyPool;
@@ -860,11 +950,18 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
   void initState() {
     super.initState();
     final provider = widget.provider;
-    _selectingProvider = provider == null;
+    final initialType = widget.initialProviderTypeId;
+    _selectingProvider = provider == null && initialType == null;
     _providerCache =
         provider?.anthropicPromptCachePolicy ??
         core_proxy.AnthropicPromptCachePolicy.fiveMinutes;
     _keyPool = _accountsOf(provider);
+    _priceRateController = TextEditingController(
+      text: provider?.priceRate?.toString() ?? '',
+    );
+    _rateWindows = List<core_proxy.ProviderRateWindow>.of(
+      provider?.rateWindows ?? const <core_proxy.ProviderRateWindow>[],
+    );
     _nameController = TextEditingController(text: provider?.name ?? '');
     _endpointController = TextEditingController(text: provider?.endpoint ?? '');
     _apiKeyController = TextEditingController(text: provider?.apiKey ?? '');
@@ -877,6 +974,15 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
     _maxConcurrentController = TextEditingController(
       text: (provider?.maxConcurrentRequests ?? 1).toString(),
     );
+    _customBalancePathController = TextEditingController()
+      ..addListener(_markProbeConfigDirty);
+    _customBalanceAmountPathController = TextEditingController(
+      text: 'data.balance',
+    )..addListener(_markProbeConfigDirty);
+    _customBalanceCurrencyPathController = TextEditingController()
+      ..addListener(_markProbeConfigDirty);
+    _customBalanceCurrencyController = TextEditingController(text: 'USD')
+      ..addListener(_markProbeConfigDirty);
     if (provider != null) {
       final catalog = _findProviderCatalogEntry(
         widget.catalogEntries,
@@ -895,19 +1001,58 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
             'https://chatgpt.com/backend-api/codex/responses';
         unawaited(_refreshCodexStatus());
       }
+      unawaited(_loadInitialQuotaState(provider.id));
+    } else if (initialType != null) {
+      final catalog = _findProviderCatalogEntry(
+        widget.catalogEntries,
+        initialType,
+      );
+      if (catalog != null) {
+        _selectedProviderTypeId = catalog.providerTypeId;
+        _endpointController.text = catalog.defaultEndpoint;
+        _authMethodId = catalog.authMethods.firstOrNull?.id;
+        _nameController.text = _availableProviderName(catalog.displayName);
+      } else {
+        _selectingProvider = true;
+      }
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_initialNameLocalized &&
+        widget.provider == null &&
+        widget.initialProviderTypeId != null &&
+        !_providerNameEdited) {
+      _initialNameLocalized = true;
+      final catalog = _selectedCatalog();
+      if (catalog != null) {
+        _nameController.text = _availableProviderName(
+          providerCatalogDisplayName(context, catalog),
+        );
+      }
     }
   }
 
   @override
   void dispose() {
-    _advancedController.dispose();
     _nameController.dispose();
     _endpointController.dispose();
     _apiKeyController.dispose();
     _customHeadersController.dispose();
     _requestLimitController.dispose();
     _maxConcurrentController.dispose();
+    _priceRateController.dispose();
+    _customBalancePathController.dispose();
+    _customBalanceAmountPathController.dispose();
+    _customBalanceCurrencyPathController.dispose();
+    _customBalanceCurrencyController.dispose();
     super.dispose();
+  }
+
+  void _markProbeConfigDirty() {
+    _probeConfigDirty = true;
   }
 
   /// Finds the provider catalog entry for a provider type identifier.
@@ -962,7 +1107,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
     return accounts;
   }
 
-  /// The first account's key, which stays in the profile's single-key field.
+  /// Keeps the single-key field aligned with the first account.
   String get _primaryKey => _keyPool.firstOrNull?.key.trim() ?? '';
 
   /// Chooses an unused profile name for the selected provider.
@@ -976,7 +1121,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
     return name;
   }
 
-  /// Applies the selected definition while retaining the draft for the current type.
+  /// Opens a configuration draft for the selected provider type.
   void _onProviderTypeChanged(core_proxy.ProviderCatalogEntry entry) {
     final typeChanged = _selectedProviderTypeId != entry.providerTypeId;
     setState(() {
@@ -986,6 +1131,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
         _authMethodId = entry.authMethods.firstOrNull?.id;
       }
       _selectedProviderTypeId = entry.providerTypeId;
+      _transitionForward = true;
       _selectingProvider = false;
       if (widget.provider == null && !_providerNameEdited) {
         _nameController.text = _availableProviderName(
@@ -1070,8 +1216,154 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
   void _resetCredentialDraft() {
     _apiKeyController.clear();
     _keyPool = <core_proxy.ApiKeyInfo>[];
-
+    _quotaSnapshot = null;
+    _balanceProtocol = core_proxy.ProviderBalanceProtocol.auto;
+    _probeConfigDirty = false;
     _customHeadersController.text = '{}';
+  }
+
+  bool get _hasCredentialsForBalance {
+    if (_isCodexProvider) {
+      return _codexStatus?.signedIn == true;
+    }
+    if (_interactiveAuthKind != null) {
+      return _pluginAuthStatus?.signedIn == true;
+    }
+    if (!_usesApiKey) {
+      return true;
+    }
+    if (_isLocalProvider) {
+      return _apiKeyController.text.trim().isNotEmpty;
+    }
+    return _keyPool.any(
+      (entry) => entry.isEnabled && entry.key.trim().isNotEmpty,
+    );
+  }
+
+  core_proxy.ProviderQuotaProbeConfig _buildDraftProbeConfig(
+    String providerId,
+  ) {
+    final path = _customBalancePathController.text.trim();
+    final amountPath = _customBalanceAmountPathController.text.trim();
+    final currencyPath = _customBalanceCurrencyPathController.text.trim();
+    final currency = _customBalanceCurrencyController.text.trim();
+    return core_proxy.ProviderQuotaProbeConfig(
+      providerId: providerId,
+      protocol: _balanceProtocol,
+      customPath: path.isEmpty ? null : path,
+      customAmountJsonPath: amountPath.isEmpty ? null : amountPath,
+      customCurrencyJsonPath: currencyPath.isEmpty ? null : currencyPath,
+      customCurrency: currency.isEmpty ? null : currency,
+      preferredProbeNodeId: _preferredProbeNodeId,
+    );
+  }
+
+  bool _matchesSavedProfileForQuota(core_proxy.ProviderProfile saved) {
+    if (saved.providerTypeId != _selectedProviderTypeId ||
+        saved.endpoint.trim() != _draftEndpoint ||
+        saved.customHeaders.trim() != _customHeadersController.text.trim() ||
+        saved.apiKey !=
+            (_isLocalProvider ? _apiKeyController.text : _primaryKey) ||
+        saved.apiKeyPool.length != _keyPool.length) {
+      return false;
+    }
+    for (var i = 0; i < saved.apiKeyPool.length; i++) {
+      final a = saved.apiKeyPool[i];
+      final b = _keyPool[i];
+      if (a.id != b.id || a.key != b.key || a.isEnabled != b.isEnabled) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  Future<void> _loadInitialQuotaState(String providerId) async {
+    try {
+      final state = await widget.clients.servicesProviderQuotaService
+          .getQuotaCenterState();
+      if (!mounted) {
+        return;
+      }
+      final snapshot = state.snapshots
+          .where((s) => s.providerId == providerId)
+          .firstOrNull;
+      final config = state.probeConfigs
+          .where((c) => c.providerId == providerId)
+          .firstOrNull;
+      setState(() {
+        if (snapshot != null) {
+          _quotaSnapshot = snapshot;
+        }
+        if (config != null) {
+          _balanceProtocol = config.protocol;
+          _preferredProbeNodeId = config.preferredProbeNodeId;
+          _customBalancePathController.text = config.customPath ?? '';
+          if (config.customAmountJsonPath != null &&
+              config.customAmountJsonPath!.trim().isNotEmpty) {
+            _customBalanceAmountPathController.text =
+                config.customAmountJsonPath!;
+          }
+          _customBalanceCurrencyPathController.text =
+              config.customCurrencyJsonPath ?? '';
+          if (config.customCurrency != null &&
+              config.customCurrency!.trim().isNotEmpty) {
+            _customBalanceCurrencyController.text = config.customCurrency!;
+          }
+          _probeConfigDirty = false;
+        }
+      });
+    } on CoreLinkError {
+      // Balance readout stays optional when quota service is unreachable.
+    }
+  }
+
+  Future<void> _probeBalance() async {
+    if (_quotaProbing ||
+        _balanceProtocol == core_proxy.ProviderBalanceProtocol.unsupported ||
+        _selectedProviderTypeId == null) {
+      return;
+    }
+    setState(() => _quotaProbing = true);
+    try {
+      final saved = widget.provider;
+      final usePersistedRefresh =
+          saved != null &&
+          !_probeConfigDirty &&
+          _matchesSavedProfileForQuota(saved);
+      final core_proxy.ProviderQuotaSnapshot snapshot;
+      if (usePersistedRefresh) {
+        snapshot = await widget.clients.servicesProviderQuotaService
+            .refreshProviderQuota(providerId: saved.id, targetNodeId: null);
+      } else {
+        final draft = _buildDraftProfile(
+          id: saved?.id ?? '',
+          models: saved?.models ?? const <core_proxy.ModelProfile>[],
+          keyRotationMode: saved?.keyRotationMode ?? 'STICKY_FAILOVER',
+        );
+        snapshot = await widget.clients.servicesProviderQuotaService
+            .probeDraftProviderQuota(
+              profile: draft,
+              probeConfig: _buildDraftProbeConfig(draft.id),
+            );
+      }
+      if (!mounted) {
+        return;
+      }
+      if (_balanceProtocol != core_proxy.ProviderBalanceProtocol.unsupported) {
+        setState(() => _quotaSnapshot = snapshot);
+      }
+    } catch (error) {
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error.toString())));
+    } finally {
+      if (mounted) {
+        setState(() => _quotaProbing = false);
+      }
+    }
   }
 
   Future<void> _refreshPluginAuthStatus() async {
@@ -1184,52 +1476,217 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
       return;
     }
     final selectedEndpoint = _draftEndpoint;
-    await showDialog<void>(
+    await showSatinModalDialog<void>(
       context: context,
       builder: (dialogContext) {
         final l10n = dialogContext.l10n;
-        return AlertDialog(
-          title: Text(l10n.settingsModelApiEndpoint),
-          content: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 520),
-            child: SizedBox(
-              width: 520,
-              height: (options.length * 64.0).clamp(64.0, 360.0),
-              child: ListView.separated(
-                itemCount: options.length,
-                separatorBuilder: (context, index) => const Divider(height: 1),
-                itemBuilder: (context, index) {
-                  final option = options[index];
-                  final selected = option.endpoint == selectedEndpoint;
-                  return ListTile(
-                    selected: selected,
-                    leading: selected
-                        ? const Icon(Icons.check_rounded)
-                        : const SizedBox(width: 24),
-                    title: Text(option.endpoint),
-                    subtitle: option.label == option.endpoint
-                        ? null
-                        : Text(option.label),
-                    onTap: () {
-                      if (_draftEndpoint != option.endpoint) {
-                        _endpointController.text = option.endpoint;
-                        unawaited(_refreshPluginAuthStatus());
-                      }
-                      Navigator.of(dialogContext).pop();
-                    },
-                  );
-                },
+        final theme = Theme.of(dialogContext);
+        final scheme = theme.colorScheme;
+        final isDark = theme.brightness == Brightness.dark;
+        final satin = SettingsSatinPalette.of(theme);
+        final viewport = MediaQuery.sizeOf(dialogContext);
+        final width = (viewport.width - 48).clamp(300.0, 500.0).toDouble();
+        final listHeight = (options.length * 56.0).clamp(64.0, 320.0);
+        return SatinModalShell(
+          width: width,
+          animateDimensions: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 12, 14, 10),
+                child: Row(
+                  children: <Widget>[
+                    Container(
+                      width: 28,
+                      height: 28,
+                      decoration: BoxDecoration(
+                        color: scheme.primary.withValues(
+                          alpha: isDark ? 0.16 : 0.10,
+                        ),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Icon(
+                        Icons.dns_outlined,
+                        size: 15,
+                        color: scheme.primary,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        l10n.settingsModelApiEndpoint,
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    SatinModalIconButton(
+                      icon: Icons.close_rounded,
+                      tooltip: MaterialLocalizations.of(
+                        dialogContext,
+                      ).closeButtonTooltip,
+                      onPressed: () => Navigator.of(dialogContext).pop(),
+                    ),
+                  ],
+                ),
               ),
-            ),
+              Container(
+                height: 0.8,
+                color: scheme.outlineVariant.withValues(alpha: 0.24),
+              ),
+              SizedBox(
+                height: listHeight,
+                child: ListView.separated(
+                  padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+                  itemCount: options.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 6),
+                  itemBuilder: (context, index) {
+                    final option = options[index];
+                    final selected = option.endpoint == selectedEndpoint;
+                    return InkWell(
+                      borderRadius: BorderRadius.circular(10),
+                      onTap: () {
+                        if (_draftEndpoint != option.endpoint) {
+                          _endpointController.text = option.endpoint;
+                          unawaited(_refreshPluginAuthStatus());
+                        }
+                        Navigator.of(dialogContext).pop();
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 9,
+                        ),
+                        decoration: BoxDecoration(
+                          color: selected
+                              ? satin.primaryFill
+                              : satin.trackFill.withValues(alpha: 0.55),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: selected
+                                ? satin.primaryBorder
+                                : satin.trackBorder.withValues(alpha: 0.5),
+                            width: selected ? 1.0 : 0.8,
+                          ),
+                        ),
+                        child: Row(
+                          children: <Widget>[
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: <Widget>[
+                                  Text(
+                                    option.endpoint,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: theme.textTheme.bodyMedium?.copyWith(
+                                      fontSize: 13,
+                                      fontWeight: selected
+                                          ? FontWeight.w600
+                                          : FontWeight.w500,
+                                    ),
+                                  ),
+                                  if (option.label !=
+                                      option.endpoint) ...<Widget>[
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      option.label,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: theme.textTheme.bodySmall
+                                          ?.copyWith(
+                                            fontSize: 11.5,
+                                            color: scheme.onSurfaceVariant,
+                                          ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                            if (selected) ...<Widget>[
+                              const SizedBox(width: 8),
+                              Icon(
+                                Icons.check_circle_rounded,
+                                size: 17,
+                                color: scheme.primary,
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+              Container(
+                height: 0.8,
+                color: scheme.outlineVariant.withValues(alpha: 0.24),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: <Widget>[
+                    SatinModalActionButton(
+                      label: l10n.cancel,
+                      onPressed: () => Navigator.of(dialogContext).pop(),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
-          actions: <Widget>[
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: Text(l10n.cancel),
-            ),
-          ],
         );
       },
+    );
+  }
+
+  core_proxy.ProviderProfile _buildDraftProfile({
+    required String id,
+    required List<core_proxy.ModelProfile> models,
+    required String keyRotationMode,
+    int? requestLimitOverride,
+    int? maxConcurrentOverride,
+  }) {
+    final reqLimit =
+        requestLimitOverride ??
+        int.tryParse(_requestLimitController.text, radix: 10) ??
+        0;
+    final maxConc =
+        maxConcurrentOverride ??
+        int.tryParse(_maxConcurrentController.text, radix: 10) ??
+        1;
+    return core_proxy.ProviderProfile(
+      id: id,
+      name: _nameController.text.trim(),
+      providerTypeId: _selectedProviderTypeId!,
+      providerType: _apiProviderTypeForId(_selectedProviderTypeId!),
+      anthropicPromptCachePolicy: _providerCache,
+      authMethodId: _authMethodId,
+      endpoint: _isCodexProvider
+          ? 'https://chatgpt.com/backend-api/codex/responses'
+          : _draftEndpoint,
+      apiKey: !_usesApiKey
+          ? ''
+          : _isLocalProvider
+          ? _apiKeyController.text
+          : _primaryKey,
+      useMultipleApiKeys:
+          _usesApiKey && !_isLocalProvider && _keyPool.length > 1,
+      apiKeyPool: _usesApiKey && !_isLocalProvider
+          ? _keyPool
+          : const <core_proxy.ApiKeyInfo>[],
+      currentKeyIndex: 0,
+      keyRotationMode: keyRotationMode,
+      customHeaders: _customHeadersController.text,
+      requestLimitPerMinute: reqLimit,
+      maxConcurrentRequests: maxConc,
+      priceRate: parseProviderPriceRate(_priceRateController.text),
+      rateWindows: _rateWindows,
+      models: models,
     );
   }
 
@@ -1248,25 +1705,12 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
       throw FormatException(context.l10n.settingsModelProviderInvalidNumber);
     }
     return widget.clients.application.testProviderApiKey(
-      provider: core_proxy.ProviderProfile(
+      provider: _buildDraftProfile(
         id: provider.id,
-        name: _nameController.text.trim(),
-        providerTypeId: _selectedProviderTypeId!,
-        providerType: _apiProviderTypeForId(_selectedProviderTypeId!),
-        anthropicPromptCachePolicy: _providerCache,
-        authMethodId: _authMethodId,
-        endpoint: _draftEndpoint,
-        apiKey: _isLocalProvider ? _apiKeyController.text : _primaryKey,
-        useMultipleApiKeys: !_isLocalProvider && _keyPool.length > 1,
-        apiKeyPool: _isLocalProvider
-            ? const <core_proxy.ApiKeyInfo>[]
-            : _keyPool,
-        currentKeyIndex: provider.currentKeyIndex,
-        keyRotationMode: provider.keyRotationMode,
-        customHeaders: _customHeadersController.text,
-        requestLimitPerMinute: requestLimit,
-        maxConcurrentRequests: maxConcurrent,
         models: provider.models,
+        keyRotationMode: provider.keyRotationMode,
+        requestLimitOverride: requestLimit,
+        maxConcurrentOverride: maxConcurrent,
       ),
       keyId: entry.id,
     );
@@ -1275,14 +1719,20 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
   /// Validates provider fields and reveals invalid advanced settings.
   bool _validateProviderForm() {
     final invalidFields = _formKey.currentState!.validateGranularly();
-    if (invalidFields.any(
-      (field) =>
-          field.context
-              .findAncestorWidgetOfExactType<ExpansionTile>()
-              ?.controller ==
-          _advancedController,
-    )) {
-      _advancedController.expand();
+    final advancedContext = _advancedSectionKey.currentContext;
+    if (advancedContext != null &&
+        invalidFields.any((field) {
+          var insideAdvanced = false;
+          field.context.visitAncestorElements((ancestor) {
+            if (ancestor == advancedContext) {
+              insideAdvanced = true;
+              return false;
+            }
+            return true;
+          });
+          return insideAdvanced;
+        })) {
+      setState(() => _advancedExpanded = true);
     }
     return invalidFields.isEmpty && _selectedCatalog() != null;
   }
@@ -1325,93 +1775,405 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
           _maxConcurrentController.text,
           radix: 10,
         ),
+        priceRate: parseProviderPriceRate(_priceRateController.text),
+        rateWindows: _rateWindows,
+        probeConfig:
+            _probeConfigDirty ||
+                _balanceProtocol != core_proxy.ProviderBalanceProtocol.auto
+            ? _buildDraftProbeConfig(widget.provider?.id ?? '')
+            : null,
+        shouldRefreshQuotaAfterSave:
+            _probeConfigDirty ||
+            _quotaSnapshot != null &&
+                _quotaSnapshot!.status == core_proxy.QuotaProbeStatus.ok,
       ),
     );
   }
 
-  /// Builds editable provider settings for both new and existing profiles.
+  void _openProviderPickerStep() {
+    setState(() {
+      _transitionForward = false;
+      _selectingProvider = true;
+    });
+  }
+
+  /// Builds editable provider settings with seamless morphing between catalog
+  /// selection and profile configuration.
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final satin = SettingsSatinPalette.of(theme);
     final editing = widget.provider != null;
-    if (_selectingProvider) {
-      final configuredKeys = widget.configuredProviderTypeIds
-          .map(_providerCatalogKey)
-          .toSet();
-      final availableHeight =
-          MediaQuery.sizeOf(context).height -
-          MediaQuery.viewInsetsOf(context).bottom;
-      return AlertDialog(
-        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
-        title: Text(
-          editing
-              ? l10n.settingsModelProviderType
-              : l10n.settingsModelCreateProvider,
-        ),
-        contentPadding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-        content: SizedBox(
-          width: 960,
-          height: (availableHeight * 0.65).clamp(160.0, 600.0),
-          child: ProviderTypePicker(
-            entries: widget.catalogEntries,
-            configuredProviderTypeIds: <String>{
-              for (final entry in widget.catalogEntries)
-                if (configuredKeys.contains(
-                  _providerCatalogKey(entry.providerTypeId),
-                ))
-                  entry.providerTypeId,
-            },
-            selectedProviderTypeId: _selectedProviderTypeId,
-            onSelected: _onProviderTypeChanged,
-            clients: widget.clients,
+    final viewport = MediaQuery.sizeOf(context);
+    final isPicker = _selectingProvider;
+
+    final modalWidth = isPicker
+        ? (viewport.width - 40).clamp(300.0, 900.0).toDouble()
+        : (viewport.width - 40).clamp(300.0, 660.0).toDouble();
+    final modalHeight = isPicker
+        ? (viewport.height - 48).clamp(340.0, 620.0).toDouble()
+        : (viewport.height - 48).clamp(340.0, 660.0).toDouble();
+
+    final visibleCatalogCount = widget.catalogEntries
+        .where(
+          (e) => e.providerTypeId != core_proxy.ApiProviderType.other.value,
+        )
+        .length;
+    final selectedCatalog = isPicker ? null : _selectedCatalog();
+
+    final Widget headerContent;
+    if (isPicker) {
+      headerContent = Row(
+        key: const ValueKey<String>('header-picker'),
+        children: <Widget>[
+          Container(
+            width: 30,
+            height: 30,
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: <Color>[
+                  scheme.primary.withValues(alpha: isDark ? 0.24 : 0.16),
+                  scheme.primary.withValues(alpha: isDark ? 0.10 : 0.06),
+                ],
+              ),
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(
+                color: scheme.primary.withValues(alpha: isDark ? 0.36 : 0.26),
+                width: 0.85,
+              ),
+            ),
+            child: Icon(
+              Icons.grid_view_rounded,
+              size: 16,
+              color: scheme.primary,
+            ),
           ),
-        ),
-        actions: <Widget>[
-          TextButton(
-            onPressed: () {
-              if (_selectedProviderTypeId == null) {
-                Navigator.of(context).pop();
-              } else {
-                setState(() => _selectingProvider = false);
-              }
-            },
-            child: Text(l10n.cancel),
+          const SizedBox(width: 11),
+          Expanded(
+            child: Row(
+              children: <Widget>[
+                Flexible(
+                  child: Text(
+                    editing
+                        ? l10n.settingsModelProviderType
+                        : l10n.settingsModelCreateProvider,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.1,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: satin.trackFill,
+                    borderRadius: BorderRadius.circular(99),
+                    border: Border.all(color: satin.trackBorder, width: 0.75),
+                  ),
+                  child: Text(
+                    '$visibleCatalogCount',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+    } else {
+      final catalog = selectedCatalog!;
+      final catalogDisplayName = providerCatalogDisplayName(context, catalog);
+      headerContent = Row(
+        key: ValueKey<String>('header-config-${catalog.providerTypeId}'),
+        children: <Widget>[
+          if (!editing) ...<Widget>[
+            SatinModalIconButton(
+              icon: Icons.arrow_back_rounded,
+              tooltip: l10n.back,
+              onPressed: _keyTesting || _pluginAuthBusy
+                  ? null
+                  : _openProviderPickerStep,
+            ),
+            const SizedBox(width: 8),
+          ],
+          Container(
+            width: 30,
+            height: 30,
+            decoration: BoxDecoration(
+              color: scheme.primary.withValues(alpha: isDark ? 0.15 : 0.09),
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(
+                color: scheme.primary.withValues(alpha: isDark ? 0.30 : 0.22),
+                width: 0.85,
+              ),
+            ),
+            alignment: Alignment.center,
+            child: catalog.pluginPackageName != null
+                ? ProviderLogo(
+                    providerTypeId: catalog.providerTypeId,
+                    fallbackName: catalogDisplayName,
+                    size: 18,
+                    showBackdrop: false,
+                    clients: widget.clients,
+                    pluginPackageName: catalog.pluginPackageName,
+                  )
+                : ProviderBrandLogo(
+                    asset: catalog.logoAsset,
+                    colored: catalog.logoColored,
+                    name: catalogDisplayName,
+                    size: 18,
+                  ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Text(
+                  editing
+                      ? l10n.settingsModelEditProvider
+                      : l10n.settingsModelCreateProvider,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    height: 1.15,
+                  ),
+                ),
+                Text(
+                  catalogDisplayName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    fontSize: 11.5,
+                    color: scheme.onSurfaceVariant,
+                    height: 1.2,
+                  ),
+                ),
+              ],
+            ),
           ),
         ],
       );
     }
-    final selectedCatalog = _selectedCatalog()!;
-    final endpointOptions = _selectedEndpointOptions;
-    final requiresAuthSelection =
-        selectedCatalog.pluginPackageName != null && _authMethodId == null;
-    return AlertDialog(
-      title: Row(
+
+    final Widget bodyContent = isPicker
+        ? _buildPickerStepBody(context)
+        : _buildConfigStepBody(context, selectedCatalog!);
+
+    final Widget footerContent = isPicker
+        ? _buildPickerFooter(context, editing: editing)
+        : _buildConfigFooter(context, editing: editing);
+
+    return SatinModalShell(
+      width: modalWidth,
+      height: modalHeight,
+      animateDimensions: true,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          if (!editing)
-            IconButton(
-              tooltip: l10n.back,
-              onPressed: _keyTesting || _pluginAuthBusy
-                  ? null
-                  : () => setState(() {
-                      _selectingProvider = true;
-                    }),
-              icon: const Icon(Icons.arrow_back_rounded),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 12, 14, 11),
+            child: Row(
+              children: <Widget>[
+                Expanded(
+                  child: AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 240),
+                    switchInCurve: Curves.easeOutCubic,
+                    switchOutCurve: Curves.easeInCubic,
+                    transitionBuilder: (child, animation) => FadeTransition(
+                      opacity: animation,
+                      child: SlideTransition(
+                        position: Tween<Offset>(
+                          begin: Offset(_transitionForward ? 0.04 : -0.04, 0),
+                          end: Offset.zero,
+                        ).animate(animation),
+                        child: child,
+                      ),
+                    ),
+                    child: headerContent,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                SatinModalIconButton(
+                  icon: Icons.close_rounded,
+                  tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
+                  onPressed: () => Navigator.of(context).pop(),
+                ),
+              ],
             ),
-          Expanded(
-            child: Text(
-              editing
-                  ? l10n.settingsModelEditProvider
-                  : l10n.settingsModelCreateProvider,
+          ),
+          Container(
+            height: 0.85,
+            color: scheme.outlineVariant.withValues(
+              alpha: isDark ? 0.24 : 0.34,
             ),
+          ),
+          Expanded(child: bodyContent),
+          Container(
+            height: 0.85,
+            color: scheme.outlineVariant.withValues(
+              alpha: isDark ? 0.24 : 0.34,
+            ),
+          ),
+          AnimatedSwitcher(
+            duration: const Duration(milliseconds: 200),
+            child: footerContent,
           ),
         ],
       ),
-      content: SizedBox(
-        width: 680,
+    );
+  }
+
+  Widget _buildPickerStepBody(BuildContext context) {
+    final configuredKeys = widget.configuredProviderTypeIds
+        .map(_providerCatalogKey)
+        .toSet();
+    return Padding(
+      key: const ValueKey<String>('step-picker'),
+      padding: const EdgeInsets.fromLTRB(18, 12, 18, 8),
+      child: ProviderTypePicker(
+        entries: widget.catalogEntries,
+        configuredProviderTypeIds: <String>{
+          for (final entry in widget.catalogEntries)
+            if (configuredKeys.contains(
+              _providerCatalogKey(entry.providerTypeId),
+            ))
+              entry.providerTypeId,
+        },
+        selectedProviderTypeId: _selectedProviderTypeId,
+        onSelected: _onProviderTypeChanged,
+        clients: widget.clients,
+      ),
+    );
+  }
+
+  Widget _buildPickerFooter(BuildContext context, {required bool editing}) {
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+
+    return Padding(
+      key: const ValueKey<String>('footer-picker'),
+      padding: const EdgeInsets.fromLTRB(18, 9, 16, 11),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: widget.configuredProviderTypeIds.isNotEmpty
+                ? Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Container(
+                        width: 6,
+                        height: 6,
+                        decoration: const BoxDecoration(
+                          color: Color(0xFF65CE98),
+                          shape: BoxShape.circle,
+                          boxShadow: <BoxShadow>[
+                            BoxShadow(color: Color(0x6665CE98), blurRadius: 5),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          l10n.settingsModelProviderAlreadyAdded,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            fontSize: 11.5,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ],
+                  )
+                : const SizedBox.shrink(),
+          ),
+          const SizedBox(width: 12),
+          SatinModalActionButton(
+            label: l10n.cancel,
+            onPressed: () {
+              if (_selectedProviderTypeId == null) {
+                Navigator.of(context).pop();
+              } else {
+                setState(() {
+                  _transitionForward = true;
+                  _selectingProvider = false;
+                });
+              }
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildConfigStepBody(
+    BuildContext context,
+    core_proxy.ProviderCatalogEntry selectedCatalog,
+  ) {
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final satin = SettingsSatinPalette.of(theme);
+    final endpointOptions = _selectedEndpointOptions;
+    final requiresAuthSelection =
+        selectedCatalog.pluginPackageName != null && _authMethodId == null;
+    final selectedName = providerCatalogDisplayName(context, selectedCatalog);
+
+    return KeyedSubtree(
+      key: ValueKey<String>('step-config-${selectedCatalog.providerTypeId}'),
+      child: Theme(
+        data: theme.copyWith(
+          inputDecorationTheme: theme.inputDecorationTheme.copyWith(
+            isDense: true,
+            filled: true,
+            fillColor: satin.trackFill.withValues(alpha: isDark ? 0.80 : 0.65),
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: 11,
+            ),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(11),
+              borderSide: BorderSide(color: satin.trackBorder, width: 0.85),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(11),
+              borderSide: BorderSide(color: satin.trackBorder, width: 0.85),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(11),
+              borderSide: BorderSide(
+                color: scheme.primary.withValues(alpha: 0.72),
+                width: 1.2,
+              ),
+            ),
+          ),
+        ),
         child: Form(
           key: _formKey,
           child: SingleChildScrollView(
-            padding: const EdgeInsets.only(top: 12, bottom: 8),
+            padding: const EdgeInsets.fromLTRB(18, 14, 18, 14),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1435,13 +2197,14 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                   child: Semantics(
                     button: true,
                     child: InkWell(
-                      borderRadius: BorderRadius.circular(12),
+                      borderRadius: BorderRadius.circular(11),
                       onTap: _keyTesting || _pluginAuthBusy
                           ? null
-                          : () => setState(() => _selectingProvider = true),
+                          : _openProviderPickerStep,
                       child: InputDecorator(
-                        decoration: InputDecoration(
-                          labelText: l10n.settingsModelProviderType,
+                        decoration: _satinFieldDecoration(
+                          context,
+                          label: l10n.settingsModelProviderType,
                         ),
                         child: Row(
                           children: <Widget>[
@@ -1449,11 +2212,8 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                                 case final packageName?)
                               ProviderLogo(
                                 providerTypeId: selectedCatalog.providerTypeId,
-                                fallbackName: providerCatalogDisplayName(
-                                  context,
-                                  selectedCatalog,
-                                ),
-                                size: 22,
+                                fallbackName: selectedName,
+                                size: 20,
                                 showBackdrop: false,
                                 clients: widget.clients,
                                 pluginPackageName: packageName,
@@ -1462,24 +2222,26 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                               ProviderBrandLogo(
                                 asset: selectedCatalog.logoAsset,
                                 colored: selectedCatalog.logoColored,
-                                name: providerCatalogDisplayName(
-                                  context,
-                                  selectedCatalog,
-                                ),
-                                size: 22,
+                                name: selectedName,
+                                size: 20,
                               ),
-                            const SizedBox(width: 12),
+                            const SizedBox(width: 10),
                             Expanded(
                               child: Text(
-                                providerCatalogDisplayName(
-                                  context,
-                                  selectedCatalog,
-                                ),
+                                selectedName,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodyMedium?.copyWith(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w500,
+                                ),
                               ),
                             ),
-                            const Icon(Icons.unfold_more_rounded, size: 20),
+                            Icon(
+                              Icons.unfold_more_rounded,
+                              size: 18,
+                              color: scheme.onSurfaceVariant,
+                            ),
                           ],
                         ),
                       ),
@@ -1497,7 +2259,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                     FilteringTextInputFormatter.deny(RegExp(r'\s')),
                   ],
                   suffixIcon: _isCodexProvider
-                      ? const Icon(Icons.lock_outline, size: 20)
+                      ? const Icon(Icons.lock_outline, size: 18)
                       : (endpointOptions.isEmpty
                             ? null
                             : IconButton(
@@ -1508,6 +2270,11 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                                     : _showEndpointOptionsDialog,
                               )),
                 ),
+                if (_selectedProviderTypeId == 'LOCAL_GATEWAY')
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: Text(l10n.settingsModelLocalGatewayHint),
+                  ),
                 if (_selectedProviderTypeId == 'ANTHROPIC' ||
                     _selectedProviderTypeId == 'ANTHROPIC_GENERIC')
                   Padding(
@@ -1527,8 +2294,9 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                       key: ValueKey(selectedCatalog.providerTypeId),
                       initialValue: _authMethodId,
                       isExpanded: true,
-                      decoration: InputDecoration(
-                        labelText: l10n.settingsModelProviderAuthMethod,
+                      decoration: _satinFieldDecoration(
+                        context,
+                        label: l10n.settingsModelProviderAuthMethod,
                         helperText: requiresAuthSelection
                             ? l10n.settingsModelProviderAuthMethodUnavailable
                             : null,
@@ -1571,15 +2339,38 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                       children: <Widget>[
                         Icon(
                           Icons.lock_open_outlined,
-                          size: 18,
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          size: 17,
+                          color: scheme.onSurfaceVariant,
                         ),
                         const SizedBox(width: 8),
                         Text(_authMethodLabel(_selectedAuthMethod!)),
                       ],
                     ),
-                  )
-                else if (_usesApiKey && _isLocalProvider)
+                  ),
+                ProviderBalanceCard(
+                  providerTypeId: selectedCatalog.providerTypeId,
+                  isLocalProvider: _isLocalProvider,
+                  hasCredentials: _hasCredentialsForBalance,
+                  snapshot: _quotaSnapshot,
+                  probing: _quotaProbing,
+                  protocol: _balanceProtocol,
+                  onProtocolChanged: (next) => setState(() {
+                    _balanceProtocol = next;
+                    _probeConfigDirty = true;
+                    if (next ==
+                        core_proxy.ProviderBalanceProtocol.unsupported) {
+                      _quotaSnapshot = null;
+                    }
+                  }),
+                  customPathController: _customBalancePathController,
+                  customAmountPathController:
+                      _customBalanceAmountPathController,
+                  customCurrencyPathController:
+                      _customBalanceCurrencyPathController,
+                  customCurrencyController: _customBalanceCurrencyController,
+                  onProbe: _probeBalance,
+                ),
+                if (_usesApiKey && _isLocalProvider)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 12),
                     child: ApiKeyTextField(
@@ -1600,57 +2391,192 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                                 providerId: widget.provider!.id,
                               ),
                     entries: _keyPool,
-                    onChanged: (entries) => setState(() => _keyPool = entries),
+                    allowEmpty: _selectedProviderTypeId == 'LOCAL_GATEWAY',
+                    keySnapshots: <String, core_proxy.KeyQuotaSnapshot>{
+                      for (final ks
+                          in _quotaSnapshot?.keySnapshots ??
+                              const <core_proxy.KeyQuotaSnapshot>[])
+                        ks.keyId: ks,
+                    },
+                    onChanged: (entries) => setState(() {
+                      _keyPool = entries;
+                    }),
                     onTestingChanged: (value) =>
                         setState(() => _keyTesting = value),
                     onTestEntry: widget.provider?.models.isNotEmpty == true
                         ? _testPoolEntry
                         : null,
                   ),
-                Theme(
-                  data: Theme.of(context).copyWith(
-                    dividerColor: Colors.transparent,
-                    dividerTheme: const DividerThemeData(
-                      color: Colors.transparent,
+                Container(
+                  key: _advancedSectionKey,
+                  decoration: BoxDecoration(
+                    color: satin.trackFill.withValues(
+                      alpha: isDark ? 0.55 : 0.45,
+                    ),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: _advancedExpanded
+                          ? scheme.primary.withValues(
+                              alpha: isDark ? 0.28 : 0.22,
+                            )
+                          : satin.trackBorder.withValues(alpha: 0.65),
+                      width: 0.85,
                     ),
                   ),
-                  child: ExpansionTile(
-                    controller: _advancedController,
-                    maintainState: true,
-                    tilePadding: EdgeInsets.zero,
-                    childrenPadding: const EdgeInsets.only(top: 8),
-                    shape: const Border(),
-                    collapsedShape: const Border(),
-                    title: Text(
-                      l10n.settingsAdvanced,
-                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        fontWeight: OperitFontWeight.bold,
-                      ),
-                    ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
-                      _DialogTextField(
-                        controller: _customHeadersController,
-                        label: l10n.settingsModelCustomHeaders,
-                        maxLines: 4,
+                      InkWell(
+                        borderRadius: _advancedExpanded
+                            ? const BorderRadius.vertical(
+                                top: Radius.circular(12),
+                              )
+                            : BorderRadius.circular(12),
+                        onTap: () => setState(
+                          () => _advancedExpanded = !_advancedExpanded,
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
+                          child: Row(
+                            children: <Widget>[
+                              Icon(
+                                Icons.tune_rounded,
+                                size: 16,
+                                color: _advancedExpanded
+                                    ? scheme.primary
+                                    : scheme.onSurfaceVariant,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Row(
+                                  children: <Widget>[
+                                    Flexible(
+                                      child: Text(
+                                        l10n.settingsAdvanced,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: theme.textTheme.titleSmall
+                                            ?.copyWith(
+                                              fontSize: 13.5,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                      ),
+                                    ),
+                                    if (parseProviderPriceRate(
+                                          _priceRateController.text,
+                                        )
+                                        case final r?
+                                        when (r - 1.0).abs() >
+                                            0.0001) ...<Widget>[
+                                      const SizedBox(width: 8),
+                                      _ProviderInfoBadge(
+                                        label: '${formatCompactMultiplier(r)}×',
+                                      ),
+                                    ],
+                                    if (_rateWindows.isNotEmpty) ...<Widget>[
+                                      const SizedBox(width: 6),
+                                      _ProviderInfoBadge(
+                                        label:
+                                            '${l10n.settingsModelRateWindows} (${_rateWindows.length})',
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                              AnimatedRotation(
+                                turns: _advancedExpanded ? 0.5 : 0.0,
+                                duration: const Duration(milliseconds: 210),
+                                curve: Curves.easeOutCubic,
+                                child: Icon(
+                                  Icons.keyboard_arrow_down_rounded,
+                                  size: 18,
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
-                      Row(
-                        children: <Widget>[
-                          Expanded(
-                            child: _DialogTextField(
-                              controller: _requestLimitController,
-                              label: l10n.settingsModelRequestLimit,
-                              numberOnly: true,
-                            ),
+                      AnimatedSize(
+                        duration: const Duration(milliseconds: 220),
+                        curve: Curves.easeOutCubic,
+                        alignment: Alignment.topCenter,
+                        child: Offstage(
+                          offstage: !_advancedExpanded,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              Container(
+                                height: 0.75,
+                                color: scheme.outlineVariant.withValues(
+                                  alpha: isDark ? 0.22 : 0.30,
+                                ),
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  12,
+                                  12,
+                                  12,
+                                  12,
+                                ),
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: <Widget>[
+                                    ProviderBillingEditor(
+                                      priceRateController: _priceRateController,
+                                      rateWindows: _rateWindows,
+                                      onRateWindowsChanged: (windows) =>
+                                          setState(
+                                            () => _rateWindows = windows,
+                                          ),
+                                    ),
+                                    const SizedBox(height: 14),
+                                    Divider(
+                                      height: 1,
+                                      thickness: 0.75,
+                                      color: scheme.outlineVariant.withValues(
+                                        alpha: isDark ? 0.2 : 0.28,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 12),
+                                    ProviderCustomHeadersEditor(
+                                      controller: _customHeadersController,
+                                    ),
+                                    const SizedBox(height: 12),
+                                    Row(
+                                      children: <Widget>[
+                                        Expanded(
+                                          child: _DialogTextField(
+                                            controller: _requestLimitController,
+                                            label:
+                                                l10n.settingsModelRequestLimit,
+                                            numberOnly: true,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: _DialogTextField(
+                                            controller:
+                                                _maxConcurrentController,
+                                            label:
+                                                l10n.settingsModelMaxConcurrent,
+                                            numberOnly: true,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
                           ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: _DialogTextField(
-                              controller: _maxConcurrentController,
-                              label: l10n.settingsModelMaxConcurrent,
-                              numberOnly: true,
-                            ),
-                          ),
-                        ],
+                        ),
                       ),
                     ],
                   ),
@@ -1660,30 +2586,50 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
           ),
         ),
       ),
-      actions: <Widget>[
-        if (editing)
-          TextButton.icon(
-            onPressed: () =>
-                Navigator.of(context).pop(const _ProviderEditDeleteResult()),
-            icon: const Icon(Icons.delete_outline),
-            label: Text(l10n.delete),
+    );
+  }
+
+  Widget _buildConfigFooter(BuildContext context, {required bool editing}) {
+    final l10n = context.l10n;
+    return Padding(
+      key: const ValueKey<String>('footer-config'),
+      padding: const EdgeInsets.fromLTRB(18, 10, 16, 12),
+      child: Row(
+        children: <Widget>[
+          if (editing)
+            SatinModalActionButton(
+              label: l10n.delete,
+              icon: Icons.delete_outline_rounded,
+              destructive: true,
+              onPressed: () =>
+                  Navigator.of(context).pop(const _ProviderEditDeleteResult()),
+            ),
+          const Spacer(),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              SatinModalActionButton(
+                label: l10n.cancel,
+                onPressed: () => Navigator.of(context).pop(),
+              ),
+              if (_interactiveAuthKind != null)
+                SatinModalActionButton(
+                  label: l10n.settingsModelProviderSaveAndSignIn,
+                  tonal: true,
+                  onPressed: _keyTesting || _pluginAuthBusy
+                      ? null
+                      : () => _save(authorize: true),
+                ),
+              SatinModalActionButton(
+                label: l10n.save,
+                primary: true,
+                onPressed: _keyTesting || _pluginAuthBusy ? null : _save,
+              ),
+            ],
           ),
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: Text(l10n.cancel),
-        ),
-        if (_interactiveAuthKind != null)
-          FilledButton.tonal(
-            onPressed: _keyTesting || _pluginAuthBusy
-                ? null
-                : () => _save(authorize: true),
-            child: Text(l10n.settingsModelProviderSaveAndSignIn),
-          ),
-        FilledButton(
-          onPressed: _keyTesting || _pluginAuthBusy ? null : _save,
-          child: Text(l10n.save),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
@@ -2852,6 +3798,7 @@ class _ProviderCardList extends StatelessWidget {
     required this.summaries,
     required this.chatBinding,
     required this.clients,
+    this.quotaSnapshots = const <String, core_proxy.ProviderQuotaSnapshot>{},
     required this.onOpenProvider,
   });
 
@@ -2859,6 +3806,7 @@ class _ProviderCardList extends StatelessWidget {
   final List<core_proxy.ProviderModelSummary> summaries;
   final core_proxy.FunctionModelBinding chatBinding;
   final GeneratedCoreProxyClients clients;
+  final Map<String, core_proxy.ProviderQuotaSnapshot> quotaSnapshots;
   final void Function(core_proxy.ProviderProfile provider) onOpenProvider;
 
   @override
@@ -2879,6 +3827,7 @@ class _ProviderCardList extends StatelessWidget {
             pluginPackageName: ProviderLogo.pluginPackageOf(
               providers[index].providerTypeId,
             ),
+            quotaSnapshot: quotaSnapshots[providers[index].id],
             onOpen: () => onOpenProvider(providers[index]),
           ),
         ],
@@ -2894,6 +3843,7 @@ class _ProviderCard extends StatelessWidget {
     required this.chatBinding,
     required this.clients,
     required this.pluginPackageName,
+    this.quotaSnapshot,
     required this.onOpen,
   });
 
@@ -2902,6 +3852,7 @@ class _ProviderCard extends StatelessWidget {
   final core_proxy.FunctionModelBinding chatBinding;
   final GeneratedCoreProxyClients clients;
   final String? pluginPackageName;
+  final core_proxy.ProviderQuotaSnapshot? quotaSnapshot;
   final VoidCallback onOpen;
 
   @override
@@ -2994,6 +3945,12 @@ class _ProviderCard extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 8),
+              if (quotaSnapshot case final qSnap?
+                  when qSnap.status ==
+                      core_proxy.QuotaProbeStatus.ok) ...<Widget>[
+                ProviderBalancePill(snapshot: qSnap),
+                const SizedBox(width: 6),
+              ],
               if (chatProvider)
                 SettingsActivePill(label: l10n.settingsModelCurrentMain)
               else
@@ -3231,7 +4188,7 @@ class _ProviderDetailScreen extends StatefulWidget {
     required ModelSettingsData initialData,
     required GeneratedCoreProxyClients clients,
   }) {
-    return showDialog<void>(
+    return showSatinModalDialog<void>(
       context: context,
       builder: (context) => _ProviderDetailScreen(
         providerId: providerId,
@@ -3321,7 +4278,7 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen>
 
   /// Reloads provider data after an operation on this detail route.
   @override
-  void _reload() => unawaited(_refresh());
+  Future<void> _reload() => _refresh();
 
   /// Edits the provider against the detail route's current snapshot.
   Future<void> _editOpenedProvider(core_proxy.ProviderProfile provider) =>
@@ -3330,6 +4287,7 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen>
   /// Maximum number of models tested concurrently in one batch.
   static const int _batchConcurrency = 32;
 
+  late String _activeProviderId = widget.providerId;
   late ModelSettingsData _data = widget.initialData;
   String? _expandedModelId;
 
@@ -3347,6 +4305,8 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen>
   bool _batchStopping = false;
   int _batchDone = 0;
   int _batchTotal = 0;
+  core_proxy.ProviderQuotaSnapshot? _quotaSnapshot;
+  bool _quotaProbing = false;
   final GlobalKey<_DialogToastState> _toastKey = GlobalKey<_DialogToastState>();
   late final Future<void> _testsLoaded;
 
@@ -3354,11 +4314,58 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen>
   void initState() {
     super.initState();
     _testsLoaded = _restoreTests();
+    unawaited(_loadQuotaSnapshot());
+  }
+
+  Future<void> _loadQuotaSnapshot() async {
+    try {
+      final state = await widget.clients.servicesProviderQuotaService
+          .getQuotaCenterState();
+      if (!mounted) {
+        return;
+      }
+      final snap = state.snapshots
+          .where((s) => s.providerId == _activeProviderId)
+          .firstOrNull;
+      setState(() {
+        _quotaSnapshot = snap;
+      });
+    } on CoreLinkError {
+      // Optional balance readout.
+    }
+  }
+
+  Future<void> _refreshDetailQuota() async {
+    if (_quotaProbing) {
+      return;
+    }
+    setState(() => _quotaProbing = true);
+    try {
+      final snap = await widget.clients.servicesProviderQuotaService
+          .refreshProviderQuota(
+            providerId: _activeProviderId,
+            targetNodeId: null,
+          );
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _quotaSnapshot = snap;
+      });
+    } catch (error) {
+      if (mounted) {
+        _notify(_errorMessage(error), error: true);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _quotaProbing = false);
+      }
+    }
   }
 
   Future<Map<String, _ModelTestResult>> _loadSavedTests() async {
     final results = await widget.clients.preferencesModelConfigManager
-        .getModelConnectionTestResults(providerId: widget.providerId);
+        .getModelConnectionTestResults(providerId: _activeProviderId);
     return <String, _ModelTestResult>{
       for (final result in results)
         _modelTestKey(result.providerId, result.modelId):
@@ -3390,7 +4397,7 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen>
 
   core_proxy.ProviderProfile? get _provider {
     for (final provider in _data.providers) {
-      if (provider.id == widget.providerId) {
+      if (provider.id == _activeProviderId) {
         return provider;
       }
     }
@@ -3406,7 +4413,7 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen>
       }
       core_proxy.ProviderProfile? provider;
       for (final candidate in data.providers) {
-        if (candidate.id == widget.providerId) {
+        if (candidate.id == _activeProviderId) {
           provider = candidate;
         }
       }
@@ -3416,7 +4423,7 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen>
       }
       final modelIds = provider.models.map((model) => model.id).toSet();
       final testKeys = modelIds
-          .map((modelId) => _modelTestKey(widget.providerId, modelId))
+          .map((modelId) => _modelTestKey(_activeProviderId, modelId))
           .toSet();
       final savedTests = await _loadSavedTests();
       if (!mounted) {
@@ -3435,7 +4442,69 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen>
           _tests.putIfAbsent(entry.key, () => entry.value);
         }
       });
+      unawaited(_loadQuotaSnapshot());
     } catch (error) {
+      if (mounted) {
+        _notify(_errorMessage(error), error: true);
+      }
+    }
+  }
+
+  Future<void> _addDuplicateProvider(core_proxy.ProviderProfile source) async {
+    try {
+      final catalogEntries = await widget.clients.application
+          .getProviderCatalogEntries();
+      if (!mounted) {
+        return;
+      }
+      final result = await _ProviderEditorDialog.show(
+        context: context,
+        catalogEntries: catalogEntries,
+        occupiedProviderNames: _occupiedProviderNames(_data.providers, null),
+        configuredProviderTypeIds: _data.providers
+            .map((p) => p.providerTypeId)
+            .toSet(),
+        clients: widget.clients,
+        initialProviderTypeId: source.providerTypeId,
+      );
+      if (!mounted || result is! _ProviderEditSaveResult) {
+        return;
+      }
+      final created = await widget.clients.application.createProviderProfile(
+        provider: core_proxy.ProviderProfile(
+          id: '',
+          name: result.name,
+          providerTypeId: result.providerTypeId,
+          anthropicPromptCachePolicy: result.cachePolicy,
+          providerType: _apiProviderTypeForId(result.providerTypeId),
+          authMethodId: result.authMethodId,
+          endpoint: result.endpoint,
+          apiKey: result.apiKey,
+          useMultipleApiKeys: result.useMultipleApiKeys,
+          apiKeyPool: result.apiKeyPool,
+          currentKeyIndex: 0,
+          keyRotationMode: 'STICKY_FAILOVER',
+          customHeaders: result.customHeaders,
+          requestLimitPerMinute: result.requestLimitPerMinute,
+          maxConcurrentRequests: result.maxConcurrentRequests,
+          priceRate: result.priceRate,
+          rateWindows: result.rateWindows,
+          models: const <core_proxy.ModelProfile>[],
+        ),
+      );
+      await _persistProviderProbeConfig(created.id, result);
+      await _authorizeProviderAfterSave(created.id, result);
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _activeProviderId = created.id;
+        _expandedModelId = null;
+        _checkedModelIds.clear();
+        _tests.clear();
+      });
+      await _refresh();
+    } on CoreLinkError catch (error) {
       if (mounted) {
         _notify(_errorMessage(error), error: true);
       }
@@ -3930,16 +4999,15 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen>
     final colorScheme = Theme.of(context).colorScheme;
     final provider = _provider;
     if (provider == null) {
-      return const Dialog(
-        child: SizedBox(
-          width: 420,
-          height: 220,
-          child: Center(child: M3LoadingIndicator(size: 32)),
-        ),
+      return const SatinModalShell(
+        width: 420,
+        height: 220,
+        animateDimensions: false,
+        child: Center(child: M3LoadingIndicator(size: 32)),
       );
     }
     final viewport = MediaQuery.sizeOf(context);
-    final dialogWidth = (viewport.width - 32).clamp(320.0, 760.0).toDouble();
+    final dialogWidth = (viewport.width - 40).clamp(320.0, 760.0).toDouble();
     final dialogHeight = (viewport.height - 48).clamp(320.0, 700.0).toDouble();
     final supportsInventory = _providerSupportsSync(provider);
     final supportsManual = _providerSupportsCustomModel(provider);
@@ -3971,152 +5039,182 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen>
     } else {
       addAction = null;
     }
-    return Dialog(
-      constraints: BoxConstraints(maxWidth: dialogWidth),
-      insetPadding: const EdgeInsets.all(16),
-      child: SizedBox(
-        width: dialogWidth,
-        height: dialogHeight,
-        child: Stack(
-          children: <Widget>[
-            Column(
-              children: <Widget>[
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 8, 10),
-                  child: Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: Align(
-                          alignment: Alignment.centerLeft,
-                          child: _ProviderHeaderCapsule(
-                            provider: provider,
-                            modelCountLabel: l10n
-                                .settingsModelProviderModelCount(
-                                  provider.models.length,
+    return SatinModalShell(
+      width: dialogWidth,
+      height: dialogHeight,
+      animateDimensions: false,
+      child: Stack(
+        children: <Widget>[
+          Column(
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 11, 14, 10),
+                child: Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Flexible(
+                              child: _ProviderHeaderCapsule(
+                                provider: provider,
+                                modelCountLabel: l10n
+                                    .settingsModelProviderModelCount(
+                                      provider.models.length,
+                                    ),
+                                clients: widget.clients,
+                                pluginPackageName: ProviderLogo.pluginPackageOf(
+                                  provider.providerTypeId,
                                 ),
-                            clients: widget.clients,
-                            pluginPackageName: ProviderLogo.pluginPackageOf(
-                              provider.providerTypeId,
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      _CapsuleActionButton(
-                        label: l10n.edit,
-                        tooltip: l10n.settingsModelEditProvider,
-                        onTap: _providerActionsBusy
-                            ? null
-                            : () => _editOpenedProvider(provider),
-                      ),
-                      const SizedBox(width: 8),
-                      _CapsuleActionButton(
-                        label: l10n.delete,
-                        tooltip: l10n.settingsModelDeleteProviderConfirmAction,
-                        onTap: _providerActionsBusy
-                            ? null
-                            : () => _deleteProvider(provider),
-                      ),
-                      const SizedBox(width: 4),
-                      IconButton(
-                        tooltip: MaterialLocalizations.of(
-                          context,
-                        ).closeButtonTooltip,
-                        style: IconButton.styleFrom(
-                          hoverColor: colorScheme.surfaceContainerHighest
-                              .withValues(
-                                alpha:
-                                    Theme.of(context).brightness ==
-                                        Brightness.dark
-                                    ? 0.35
-                                    : 0.5,
                               ),
-                          shape: const CircleBorder(),
-                        ),
-                        icon: _LucideIcon(
-                          _kSvgClose,
-                          size: 16,
-                          color: colorScheme.onSurfaceVariant,
-                        ),
-                        visualDensity: VisualDensity.compact,
-                        onPressed: () => Navigator.of(context).pop(),
-                      ),
-                    ],
-                  ),
-                ),
-                const Divider(height: 1),
-                if (supportsInventory ||
-                    supportsManual ||
-                    provider.models.isNotEmpty)
-                  _ModelListToolbar(
-                    addAction: addAction,
-                    actionsEnabled: !_modelActionsBusy,
-                    deleting: _modelDeletion == _ModelDeletion.deleting,
-                    selecting: _selecting,
-                    checkedCount: _checkedModelIds.length,
-                    modelCount: provider.models.length,
-                    batchRunning: _batchRunning,
-                    batchStopping: _batchStopping,
-                    batchDone: _batchDone,
-                    batchTotal: _batchTotal,
-                    onTestAll: () =>
-                        unawaited(_testModels(provider, provider.models)),
-                    onStopTests: _stopTests,
-                    onStartSelecting: _startSelecting,
-                    onToggleCheckAll: () => _toggleCheckAll(provider),
-                    onTestChecked: () => _testChecked(provider),
-                    onDeleteChecked: () => unawaited(_deleteModels(provider)),
-                    onStopSelecting: _stopSelecting,
-                  ),
-                Expanded(
-                  child: ListView(
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
-                    children: <Widget>[
-                      if (provider.models.isEmpty)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 28),
-                          child: Text(
-                            l10n.settingsModelNoModels,
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              color: colorScheme.onSurfaceVariant,
                             ),
-                          ),
-                        )
-                      else
-                        _ProviderModelList(
-                          provider: provider,
-                          summaries: _data.summaries,
-                          chatBinding: _data.chatBinding,
-                          onSelectModel: _selectChatModel,
-                          expandedModelId: _expandedModelId,
-                          onToggleSettings: _toggleModelSettings,
-                          clients: widget.clients,
-                          tests: _tests,
-                          reveals: _reveals,
-                          selecting: _selecting,
-                          checkedModelIds: _checkedModelIds,
-                          onToggleChecked: _toggleChecked,
-                          onStartSelecting: _startSelecting,
-                          onDeleteModel: (p, m) =>
-                              _deleteModels(p, modelId: m.id),
-                          onTestModel: _testFromSettings,
-                          onModelSettingsSaved: _refresh,
-                          onModelSettingsFailed: _notifySaveFailure,
+                            if (_quotaSnapshot != null &&
+                                _quotaSnapshot!.status ==
+                                    core_proxy.QuotaProbeStatus.ok) ...<Widget>[
+                              const SizedBox(width: 6),
+                              ProviderBalancePill(
+                                snapshot: _quotaSnapshot,
+                                probing: _quotaProbing,
+                                onTap: _refreshDetailQuota,
+                              ),
+                            ],
+                          ],
                         ),
-                    ],
-                  ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    _CapsuleActionButton(
+                      label: l10n.edit,
+                      tooltip: l10n.settingsModelEditProvider,
+                      onTap: _providerActionsBusy
+                          ? null
+                          : () => _editOpenedProvider(provider),
+                    ),
+                    const SizedBox(width: 8),
+                    _CapsuleActionButton(
+                      label: l10n.delete,
+                      tooltip: l10n.settingsModelDeleteProviderConfirmAction,
+                      onTap: _providerActionsBusy
+                          ? null
+                          : () => _deleteProvider(provider),
+                    ),
+                    const SizedBox(width: 8),
+                    SatinModalIconButton(
+                      icon: Icons.close_rounded,
+                      tooltip: MaterialLocalizations.of(
+                        context,
+                      ).closeButtonTooltip,
+                      onPressed: () => Navigator.of(context).pop(),
+                    ),
+                  ],
                 ),
-              ],
-            ),
-            Positioned(
-              left: 16,
-              right: 16,
-              bottom: 16,
-              child: _DialogToast(key: _toastKey),
-            ),
-          ],
-        ),
+              ),
+              Container(
+                height: 0.85,
+                color: colorScheme.outlineVariant.withValues(alpha: 0.24),
+              ),
+              if (supportsInventory ||
+                  supportsManual ||
+                  provider.models.isNotEmpty)
+                _ModelListToolbar(
+                  addAction: addAction,
+                  actionsEnabled: !_modelActionsBusy,
+                  deleting: _modelDeletion == _ModelDeletion.deleting,
+                  selecting: _selecting,
+                  checkedCount: _checkedModelIds.length,
+                  modelCount: provider.models.length,
+                  batchRunning: _batchRunning,
+                  batchStopping: _batchStopping,
+                  batchDone: _batchDone,
+                  batchTotal: _batchTotal,
+                  onTestAll: () =>
+                      unawaited(_testModels(provider, provider.models)),
+                  onStopTests: _stopTests,
+                  onStartSelecting: _startSelecting,
+                  onToggleCheckAll: () => _toggleCheckAll(provider),
+                  onTestChecked: () => _testChecked(provider),
+                  onDeleteChecked: () => unawaited(_deleteModels(provider)),
+                  onStopSelecting: _stopSelecting,
+                ),
+              Expanded(
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+                  children: <Widget>[
+                    if (provider.models.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 28),
+                        child: Text(
+                          l10n.settingsModelNoModels,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: colorScheme.onSurfaceVariant),
+                        ),
+                      )
+                    else
+                      _ProviderModelList(
+                        provider: provider,
+                        summaries: _data.summaries,
+                        chatBinding: _data.chatBinding,
+                        onSelectModel: _selectChatModel,
+                        expandedModelId: _expandedModelId,
+                        onToggleSettings: _toggleModelSettings,
+                        clients: widget.clients,
+                        tests: _tests,
+                        reveals: _reveals,
+                        selecting: _selecting,
+                        checkedModelIds: _checkedModelIds,
+                        onToggleChecked: _toggleChecked,
+                        onStartSelecting: _startSelecting,
+                        onDeleteModel: (p, m) =>
+                            _deleteModels(p, modelId: m.id),
+                        onTestModel: _testFromSettings,
+                        onModelSettingsSaved: _refresh,
+                        onModelSettingsFailed: _notifySaveFailure,
+                      ),
+                  ],
+                ),
+              ),
+              Container(
+                height: 0.85,
+                color: colorScheme.outlineVariant.withValues(alpha: 0.24),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 9, 16, 11),
+                child: Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: SatinModalActionButton(
+                          label: l10n.settingsModelAddDuplicateProvider(
+                            provider.name,
+                          ),
+                          icon: Icons.add_circle_outline_rounded,
+                          onPressed: _modelActionsBusy
+                              ? null
+                              : () =>
+                                    unawaited(_addDuplicateProvider(provider)),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    SatinModalActionButton(
+                      label: l10n.close,
+                      onPressed: () => Navigator.of(context).pop(),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          Positioned(
+            left: 16,
+            right: 16,
+            bottom: 16,
+            child: _DialogToast(key: _toastKey),
+          ),
+        ],
       ),
     );
   }
@@ -4757,6 +5855,7 @@ class _ProviderModelItem extends StatelessWidget {
                       _ModelInlineSettingsView(
                         provider: provider,
                         model: model,
+                        summary: summary,
                         clients: clients,
                         testing: !(test?.isFinished ?? true),
                         onTest: (capabilities) =>
@@ -5467,6 +6566,7 @@ class _ModelInlineSettingsView extends StatefulWidget {
   const _ModelInlineSettingsView({
     required this.provider,
     required this.model,
+    this.summary,
     required this.clients,
     required this.testing,
     required this.onTest,
@@ -5477,6 +6577,7 @@ class _ModelInlineSettingsView extends StatefulWidget {
 
   final core_proxy.ProviderProfile provider;
   final core_proxy.ModelProfile model;
+  final core_proxy.ProviderModelSummary? summary;
   final GeneratedCoreProxyClients clients;
 
   /// Whether the model's connection test is running.
@@ -5590,6 +6691,7 @@ class _ModelInlineSettingsViewState extends State<_ModelInlineSettingsView> {
             key: ValueKey<int>(_loadGeneration),
             provider: widget.provider,
             model: widget.model,
+            summary: widget.summary,
             clients: widget.clients,
             initialConfig: data.config,
             initialThinking: data.thinking,
@@ -5620,6 +6722,7 @@ class _ModelInlineSettingsForm extends StatefulWidget {
     super.key,
     required this.provider,
     required this.model,
+    this.summary,
     required this.clients,
     required this.initialConfig,
     required this.initialThinking,
@@ -5633,6 +6736,7 @@ class _ModelInlineSettingsForm extends StatefulWidget {
 
   final core_proxy.ProviderProfile provider;
   final core_proxy.ModelProfile model;
+  final core_proxy.ProviderModelSummary? summary;
   final GeneratedCoreProxyClients clients;
   final core_proxy.ResolvedModelConfig initialConfig;
   final core_proxy.ModelThinkingSettings initialThinking;
@@ -6052,9 +7156,27 @@ class _ModelInlineSettingsFormState extends State<_ModelInlineSettingsForm> {
           ),
         ];
         final actions = _actions(l10n);
-        return wide
+        final formLayout = wide
             ? _wideLayout(context, l10n, rows, actions)
             : _narrowLayout(l10n, rows, actions);
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            formLayout,
+            const SizedBox(height: 12),
+            ModelCustomPricingSection(
+              provider: widget.provider,
+              model: widget.model,
+              summary: widget.summary,
+              clients: widget.clients,
+              initialPricing: widget.initialConfig.pricing,
+              pricingFromOverride: widget.initialConfig.pricingFromOverride,
+              onSaved: widget.onSaved,
+              onFailed: widget.onFailed,
+            ),
+          ],
+        );
       },
     );
   }
@@ -6231,7 +7353,10 @@ class _ModelInlineSettingsFormState extends State<_ModelInlineSettingsForm> {
         if (_supportsClaudePromptCache)
           SizedBox(
             width: 320,
-            child: _PromptCacheSelector(value: _cachePolicy, onChanged: _setClaudeCache),
+            child: _PromptCacheSelector(
+              value: _cachePolicy,
+              onChanged: _setClaudeCache,
+            ),
           ),
       ],
     );
@@ -8652,15 +9777,69 @@ class _CodexLoginField extends StatelessWidget {
   }
 }
 
+InputDecoration _satinFieldDecoration(
+  BuildContext context, {
+  required String label,
+  Widget? suffixIcon,
+  String? helperText,
+  int? helperMaxLines,
+  int? errorMaxLines,
+}) {
+  final theme = Theme.of(context);
+  final scheme = theme.colorScheme;
+  final isDark = theme.brightness == Brightness.dark;
+  final satin = SettingsSatinPalette.of(theme);
+  final radius = BorderRadius.circular(11);
+  return InputDecoration(
+    labelText: label,
+    labelStyle: theme.textTheme.bodySmall?.copyWith(
+      fontSize: 12.5,
+      color: scheme.onSurfaceVariant,
+    ),
+    isDense: true,
+    filled: true,
+    fillColor: satin.trackFill.withValues(alpha: isDark ? 0.80 : 0.65),
+    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+    suffixIcon: suffixIcon,
+    helperText: helperText,
+    helperMaxLines: helperMaxLines,
+    errorMaxLines: errorMaxLines,
+    border: OutlineInputBorder(
+      borderRadius: radius,
+      borderSide: BorderSide(color: satin.trackBorder, width: 0.85),
+    ),
+    enabledBorder: OutlineInputBorder(
+      borderRadius: radius,
+      borderSide: BorderSide(color: satin.trackBorder, width: 0.85),
+    ),
+    focusedBorder: OutlineInputBorder(
+      borderRadius: radius,
+      borderSide: BorderSide(
+        color: scheme.primary.withValues(alpha: 0.72),
+        width: 1.2,
+      ),
+    ),
+    errorBorder: OutlineInputBorder(
+      borderRadius: radius,
+      borderSide: BorderSide(
+        color: scheme.error.withValues(alpha: 0.75),
+        width: 1.0,
+      ),
+    ),
+    focusedErrorBorder: OutlineInputBorder(
+      borderRadius: radius,
+      borderSide: BorderSide(color: scheme.error, width: 1.2),
+    ),
+  );
+}
+
 class _DialogTextField extends StatelessWidget {
   const _DialogTextField({
     required this.controller,
     required this.label,
     this.requiredField = false,
-    this.obscureText = false,
     this.numberOnly = false,
     this.readOnly = false,
-    this.maxLines = 1,
     this.keyboardType,
     this.inputFormatters,
     this.suffixIcon,
@@ -8671,10 +9850,8 @@ class _DialogTextField extends StatelessWidget {
   final TextEditingController controller;
   final String label;
   final bool requiredField;
-  final bool obscureText;
   final bool numberOnly;
   final bool readOnly;
-  final int maxLines;
   final TextInputType? keyboardType;
   final List<TextInputFormatter>? inputFormatters;
   final Widget? suffixIcon;
@@ -8684,21 +9861,26 @@ class _DialogTextField extends StatelessWidget {
   /// Builds a text field with the dialog's standard validation rules.
   @override
   Widget build(BuildContext context) {
-    final textStyle = Theme.of(context).textTheme.bodyMedium;
+    final textStyle = Theme.of(
+      context,
+    ).textTheme.bodyMedium?.copyWith(fontSize: 13.5);
     return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.only(bottom: 11),
       child: TextFormField(
         controller: controller,
         style: textStyle,
         onChanged: onChanged,
         readOnly: readOnly,
-        obscureText: obscureText,
-        maxLines: obscureText ? 1 : maxLines,
+        maxLines: 1,
         keyboardType:
             keyboardType ??
             (numberOnly ? TextInputType.number : TextInputType.text),
         inputFormatters: [...?inputFormatters],
-        decoration: InputDecoration(labelText: label, suffixIcon: suffixIcon),
+        decoration: _satinFieldDecoration(
+          context,
+          label: label,
+          suffixIcon: suffixIcon,
+        ),
         validator: (value) {
           final text = value?.trim() ?? '';
           if (requiredField && text.isEmpty) {

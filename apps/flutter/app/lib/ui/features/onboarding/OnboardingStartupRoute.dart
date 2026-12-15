@@ -890,6 +890,8 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
           customHeaders: provider.customHeaders,
           requestLimitPerMinute: provider.requestLimitPerMinute,
           maxConcurrentRequests: provider.maxConcurrentRequests,
+          priceRate: provider.priceRate,
+          rateWindows: provider.rateWindows,
           models: provider.models,
         ),
       );

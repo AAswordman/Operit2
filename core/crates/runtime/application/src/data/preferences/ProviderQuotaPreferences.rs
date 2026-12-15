@@ -65,6 +65,16 @@ impl ProviderQuotaPreferences {
             .map_err(|error: PreferencesDataStoreError| error.to_string())
     }
 
+    /// Deletes any cached quota snapshot for a provider.
+    pub fn deleteSnapshot(&self, providerId: &str) -> Result<(), String> {
+        let key = stringPreferencesKey(&format!("{SNAPSHOT_KEY_PREFIX}{providerId}"));
+        self.dataStore
+            .edit(|preferences: &mut Preferences| {
+                preferences.remove(&key);
+            })
+            .map_err(|error: PreferencesDataStoreError| error.to_string())
+    }
+
     /// Lists every user-configured provider local spending budget in this Space.
     pub fn listBudgets(&self) -> Result<Vec<ProviderLocalBudget>, String> {
         self.readPrefixedValues(BUDGET_KEY_PREFIX)

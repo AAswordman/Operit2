@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde_json::json;
 
 use super::{
-    ExtendedTokenCounts, OpenAIProvider, ResponsesStreamProtocol, StreamingState, TokenCounts,
+    ExtendedTokenCounts, OpenAIProvider, ResponsesStreamProtocol, StreamingState,
 };
 use crate::chat::llmprovider::AIService::SendMessageRequest;
 use crate::chat::llmprovider::MediaLinkBuilder::MediaLinkBuilder;
@@ -67,11 +67,6 @@ fn streamingState() -> StreamingState {
     StreamingState {
         chunks: Vec::new(),
         decodingError: None,
-        usage: TokenCounts {
-            input: 0,
-            cached_input: 0,
-            output: 0,
-        },
         extendedUsage: ExtendedTokenCounts::default(),
         chunkCount: 0,
         isInReasoningMode: false,

@@ -245,6 +245,9 @@ class _ClaudeSettingsBridge extends OperitRuntimeBridge {
     customHeaders: '{}',
     requestLimitPerMinute: 0,
     maxConcurrentRequests: 1,
+
+    priceRate: null,
+    rateWindows: const [],
     models: [model],
   );
 
@@ -263,6 +266,10 @@ class _ClaudeSettingsBridge extends OperitRuntimeBridge {
     customHeaders: '{}',
     requestLimitPerMinute: 0,
     maxConcurrentRequests: 1,
+
+    priceRate: null,
+    rateWindows: const [],
+    pricingFromOverride: false,
     pricing: null,
     context: contextSpec,
     capabilities: capabilities,
@@ -286,6 +293,15 @@ class _ClaudeSettingsBridge extends OperitRuntimeBridge {
     switch (request.methodName) {
       case 'getModelBindingForFunction':
         result = binding.toJson();
+      case 'getQuotaCenterState':
+        result = const core.ProviderQuotaCenterState(
+          snapshots: [],
+          budgets: [],
+          probeConfigs: [],
+          checkins: [],
+        ).toJson();
+      case 'getModelConnectionTestResults':
+        result = [];
       case 'getProviderProfiles':
         result = [provider.toJson()];
       case 'getAllModelSummaries':
@@ -300,6 +316,10 @@ class _ClaudeSettingsBridge extends OperitRuntimeBridge {
             capabilities: capabilities,
             context: contextSpec,
             pricing: null,
+            inheritedPricing: null,
+            hasPricingOverride: false,
+            providerPriceRate: null,
+
             thinking: const core.ModelThinkingSpec(
               supported: false,
               toggle: false,
@@ -359,7 +379,12 @@ class _ClaudeSettingsBridge extends OperitRuntimeBridge {
               providerTypeId: provider.providerTypeId,
               displayName: provider.providerTypeId,
               category: 'vendor',
-              displayNames: const {},
+              displayNames: const {
+                'en': 'Test Provider',
+                'zh': 'Test Provider',
+                'fr': 'Test Provider',
+                'ru': 'Test Provider',
+              },
               logoAsset: null,
               logoColored: false,
               pluginPackageName: null,
