@@ -122,12 +122,11 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
     }
     setState(() => _busy = true);
     try {
-      await _runStorageMigrate(identityPaths);
-      await RuntimeBootstrapManager.instance.persistMigratedLocalRuntimeStorage(
+      await RuntimeBootstrapManager.instance.migrateLocalRuntimeStorage(
         basePaths.runtimeRoot,
         basePaths.workspaceRoot,
+        migrate: _runStorageMigrate,
       );
-      await platformCoreProxy.restartApplication();
       if (!mounted) {
         return;
       }

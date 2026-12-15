@@ -377,11 +377,17 @@ class RuntimeBootstrapManager extends ChangeNotifier {
     );
   }
 
-  /// Persists migrated local runtime and workspace roots.
-  Future<void> persistMigratedLocalRuntimeStorage(
+  /// Copies isolated storage and persists its base roots before restarting the owner.
+  Future<void> migrateLocalRuntimeStorage(
     String runtimeRoot,
-    String workspaceRoot,
-  ) async {
+    String workspaceRoot, {
+    required Future<void> Function(RuntimeStoragePaths paths) migrate,
+  }) async {
+    final paths = await localRuntimeStoragePathsForIdentityRoots(
+      runtimeRoot,
+      workspaceRoot,
+    );
+    await migrate(paths);
     final stopwatch = Stopwatch()..start();
     ClientLogger.v(
       'persist migrated local runtime storage start runtimeRoot=$runtimeRoot workspaceRoot=$workspaceRoot',
@@ -403,6 +409,7 @@ class RuntimeBootstrapManager extends ChangeNotifier {
       'persist migrated local runtime storage done elapsedMs=${stopwatch.elapsedMilliseconds}',
       tag: _logTag,
     );
+    await platformCoreProxy.restartApplication();
   }
 
   /// Persists a machine-local backup directory without changing runtime or workspace roots.
