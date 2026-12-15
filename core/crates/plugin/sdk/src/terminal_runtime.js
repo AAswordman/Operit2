@@ -13,7 +13,8 @@ function __operitManagedTerminalResult(response) {
 /** Opens a raw interactive session using the same host PTY transport. */
 function __operitOpenTerminal(request) {
     var value = __operitSnapshotJsonObject(request);
-    var observation = { op: 'session', sessionName: value.sessionName, cwd: value.cwd };
+    var observation = { op: 'session', sessionName: value.sessionName };
+    if (value.cwd !== undefined) observation.cwd = value.cwd;
     if (value.terminalType !== undefined) observation.terminalType = value.terminalType;
     if (value.profileId !== undefined) observation.profileId = value.profileId;
     return toolCall('terminal_observe', { observation: observation }).then(__operitManagedTerminalResult);
@@ -23,9 +24,10 @@ function __operitOpenTerminal(request) {
 function __operitRunTerminal(request) {
     var value = __operitSnapshotJsonObject(request);
     var observation = {
-        op: 'run', sessionName: value.sessionName, cwd: value.cwd,
+        op: 'run', sessionName: value.sessionName,
         command: value.command, waitMs: __operitTerminalWaitBudget(value.waitMs)
     };
+    if (value.cwd !== undefined) observation.cwd = value.cwd;
     if (value.terminalType !== undefined) observation.terminalType = value.terminalType;
     if (value.profileId !== undefined) observation.profileId = value.profileId;
     return toolCall('terminal_observe', { observation: observation }).then(__operitManagedTerminalResult);

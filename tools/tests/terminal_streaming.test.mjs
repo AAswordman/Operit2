@@ -40,6 +40,24 @@ test('SDK interactive open has a distinct request and returns the real host iden
   assert.equal(f.calls.length,1);
 });
 
+/** Keeps explicit workspace directories unchanged through both managed launch facades. */
+test('managed SDK preserves explicit cwd on interactive and command launches', async () => {
+  const f = fixture();
+  for (const cwd of ['.', '../../../项目 A']) {
+    for (const method of ['open', 'run']) {
+      const request = { sessionName: 'workspace', profileId: 'ubuntu_a', cwd,
+        ...(method === 'run' ? { command: 'pwd', waitMs: 1000 } : {}) };
+      const index = f.calls.length;
+      const pending = f.run(`Tools.System.terminal.${method}(${JSON.stringify(request)})`);
+      assert.deepEqual(structuredClone(f.calls[index].parameters), {
+        observation: { op: method === 'open' ? 'session' : 'run', ...request },
+      });
+      f.settle(index, { result: { sessionId: 'workspace-session' } });
+      assert.equal((await pending).sessionId, 'workspace-session');
+    }
+  }
+});
+
 test('managed SDK rejects invalid wait budgets before submitting any command', () => {
   const f = fixture();
   for (const value of ['-1', 'NaN', 'Infinity', '1.5', "'1000'"]) {

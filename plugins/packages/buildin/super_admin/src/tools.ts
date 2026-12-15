@@ -365,7 +365,7 @@ const superAdmin = (function () {
             for await (const event of Tools.System.terminal.runStream({
                 sessionName,
                 profileId,
-                cwd: params.cwd,
+                ...(params.cwd !== undefined ? { cwd: params.cwd } : {}),
                 command,
             })) {
                 if (event.type === "completed") {
@@ -461,14 +461,14 @@ const superAdmin = (function () {
                 throw new Error("input和control至少需要提供一个");
             }
             const sessionId = params.sessionId;
-            const result = await Tools.System.terminal.input(sessionId, {
-                input: params.input,
-                control: params.control
-            });
+            const options = {
+                ...(params.input !== undefined ? { input: params.input } : {}),
+                ...(params.control !== undefined ? { control: params.control } : {}),
+            };
+            const result = await Tools.System.terminal.input(sessionId, options);
             return {
                 sessionId: sessionId,
-                input: params.input,
-                control: params.control,
+                ...options,
                 result
             };
         }
@@ -484,7 +484,11 @@ const superAdmin = (function () {
     /** Opens a persistent interactive shell; its process remains available until explicit close. */
     async function terminal_open(params: Pick<TerminalParams, "profileId" | "cwd">) {
         const { profileId, sessionName, sessionFamily } = await selectProfile(params.profileId);
-        const session = await Tools.System.terminal.open({ sessionName, profileId, cwd: params.cwd });
+        const session = await Tools.System.terminal.open({
+            sessionName,
+            profileId,
+            ...(params.cwd !== undefined ? { cwd: params.cwd } : {}),
+        });
         await manageSessions({ action: "track", sessionId: session.sessionId, sessionName: sessionFamily });
         await manageSessions({ action: "release_session", sessionId: session.sessionId });
         return { ...session, context_preserved: true, mode: "interactive",
