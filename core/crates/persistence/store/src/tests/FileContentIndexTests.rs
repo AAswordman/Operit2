@@ -81,7 +81,7 @@ fn repeated_file_updates_only_index_live_bytes_and_keep_the_wire_protocol() {
     }
     assert_eq!(transferred, latest);
     assert_eq!(files.readBlob(&reference).unwrap(), latest);
-    assert_eq!(files.readStagedJson::<serde_json::Value>(&reference).unwrap().0, serde_json::from_slice::<serde_json::Value>(&latest).unwrap());
+    assert_eq!(files.readStagedJson::<serde_json::Value>(&reference,&[]).unwrap().0, serde_json::from_slice::<serde_json::Value>(&latest).unwrap());
     let receipt = files.syncOperationStore.receipt().unwrap();
     assert!((1..=100).all(|sequence| receipt.containsSequence(&operations[0].originDeviceId, sequence)));
 

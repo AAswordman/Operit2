@@ -707,7 +707,9 @@ fn disk_initializers_preserve_bytes_migrate_old_text_and_reject_changed_envelope
         let owner = SqlDataset { store:&fixture.store, owner:Owner { backend:Backend::Sql,
             path:"runtime/compaction.sqlite".into(),format:1,layout:1 },node:"probe".into(),tables:&["business"],
             revisions:"SELECT 'peer:1',1,'peer',1",cleanup:"",migrations:&[],restore_schema:None };
-        let snapshot = owner.snapshot().unwrap();
+        let mut snapshot = owner.snapshot().unwrap();
+        snapshot.covered.extend((0..66000).map(|sequence|format!("{}:{sequence}","x".repeat(248))));
+        assert!(super::super::serialized_digest(&snapshot.covered).unwrap().1 > 16*1024*1024);
         let mut eager = snapshot.clone();
         eager.data = serde_json::from_slice(&serde_json::to_vec(&snapshot.data).unwrap()).unwrap();
         let original = Initialization::from_snapshot(&eager).operation("plugin_storage",false).unwrap();

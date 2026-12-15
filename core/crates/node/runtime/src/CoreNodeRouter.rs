@@ -2662,8 +2662,7 @@ mod tests {
     use operit_runtime::services::ChatServiceCore::ChatState;
     use operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore;
     use operit_store::PreferencesDataStore::{mutableStateFlow, MutableStateFlow, StateFlow};
-    use operit_util::stream::HotStream::mutable_shared_stream;
-    use operit_util::stream::RevisableTextStream::DelegatingRevisableSharedTextStream;
+    use operit_model::AiResponseStream::{AiResponseEvent, SharedAiResponseStream};
     use operit_util::MarkdownRenderStream::MarkdownStreamEvent;
     use serde::{Deserialize, Serialize};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -4511,11 +4510,8 @@ mod tests {
             &self,
             chatId: &str,
             streamId: &str,
-        ) -> DelegatingRevisableSharedTextStream {
-            let responseStream = DelegatingRevisableSharedTextStream::new_ordered(
-                mutable_shared_stream(usize::MAX),
-                mutable_shared_stream(usize::MAX),
-            );
+        ) -> SharedAiResponseStream {
+            let responseStream = SharedAiResponseStream::new();
             let source = coreResponseStreamSource(responseStream.clone(), streamId.to_string(), None);
             let mut message = ChatMessage::new("ai".to_string());
             message.contentStream =
@@ -5787,7 +5783,8 @@ mod tests {
         let liveStream = source
             .publishLiveChatMessageStream(&chatId, "chat-message-stream:real-chat-live-route-test")
             .await;
-        liveStream.emit_chunk("already streaming before joining".to_string());
+        liveStream.emit(AiResponseEvent::Text { kind: operit_model::MessagePart::MessagePartKind::Markdown,
+            text: "already streaming before joining".to_string() });
         let messages = waitForRoutedChatMessages(&routedFlow).await;
         let stream = messages
             .iter()
@@ -5806,27 +5803,25 @@ mod tests {
                 stream.descriptor.args.clone(),
             ))
             .expect("real live embedded ChatMessage stream must reopen through CoreNodeRouter");
-        // Each observer starts with a reset for its own renderer, then replays
-        // ordered chunks before receiving live updates.
-        let reset = receiveEvent(&mut openedStream).await;
-        let reset: MarkdownStreamEvent = operit_link::fromCoreValue(reset.value).unwrap();
-        assert_eq!(reset.eventType, "reset");
+        // Late observers receive the semantic snapshot before live deltas.
         let replay = receiveEvent(&mut openedStream).await;
         assert_eq!(replay.kind, CoreEventKind::Changed);
         let replayEvent: MarkdownStreamEvent = operit_link::fromCoreValue(replay.value).unwrap();
         assert_eq!(replayEvent.chatId, "chat-message-stream:real-chat-live-route-test");
-        assert_eq!(replayEvent.eventType, "chunk");
-        assert_eq!(replayEvent.value.as_deref(), Some("already streaming before joining"));
+        assert_eq!(replayEvent.eventType, "messageEvent");
+        let replay: AiResponseEvent = serde_json::from_str(replayEvent.value.as_deref().unwrap()).unwrap();
+        assert!(matches!(replay, AiResponseEvent::Part(part) if part.partId == "part-0" && part.content == "already streaming before joining"));
         // Emit only after replay arrived, so this verifies a live subscription,
         // not just buffered chunks collected after an already-completed turn.
-        liveStream.emit_chunk("hello after live open".to_string());
+        liveStream.emit(AiResponseEvent::Text { kind: operit_model::MessagePart::MessagePartKind::Markdown,
+            text: "hello after live open".to_string() });
         liveStream.close();
         let event: MarkdownStreamEvent = loop {
             let chunk = tokio::time::timeout(Duration::from_secs(5), openedStream.recv())
                 .await.unwrap().unwrap();
             assert_eq!(chunk.kind, CoreEventKind::Changed);
             let event: MarkdownStreamEvent = operit_link::fromCoreValue(chunk.value).unwrap();
-            if event.eventType == "chunk" {
+            if event.eventType == "messageEvent" {
                 break event;
             }
         };
@@ -5834,8 +5829,9 @@ mod tests {
             event.chatId,
             "chat-message-stream:real-chat-live-route-test"
         );
-        assert_eq!(event.eventType, "chunk");
-        assert_eq!(event.value, Some("hello after live open".to_string()));
+        assert_eq!(serde_json::from_str::<AiResponseEvent>(event.value.as_deref().unwrap()).unwrap(),
+            AiResponseEvent::TextDelta { partId: "part-0".into(), kind: operit_model::MessagePart::MessagePartKind::Markdown,
+                text: "hello after live open".into() });
         loop {
             let event = receiveEvent(&mut openedStream).await;
             if event.kind == CoreEventKind::Completed {

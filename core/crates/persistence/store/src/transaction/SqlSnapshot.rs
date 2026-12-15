@@ -306,66 +306,55 @@ pub(crate) fn operation(initialization:&super::compaction::Initialization,domain
 use serde::de::{self, DeserializeSeed, Visitor, MapAccess, SeqAccess};
 use std::{cell::Cell as Counter, rc::Rc, io::{Read, self}};
 
-/// Total metadata and one row have separate limits; the complete row stream has no size cap.
+/// Counts parser consumption after buffered I/O; record streams have no aggregate size limit.
 struct ParseBudget<R> { inner:R, row:Rc<Counter<Option<usize>>>, metadata:usize }
 impl<R:Read> Read for ParseBudget<R> {
+    /// Keeps envelope bytes and individual records within their separate budgets.
     fn read(&mut self, bytes:&mut [u8]) -> io::Result<usize> {
+        if bytes.is_empty() { return Ok(0); }
         let remaining=self.row.get().unwrap_or(self.metadata);
-        if remaining==0 { return Err(io::Error::other("Synchronization record or metadata exceeds the bounded decoder budget")); }
+        if remaining==0 {
+            if self.inner.read(&mut bytes[..1])? == 0 { return Ok(0); }
+            return Err(io::Error::other("Synchronization record or metadata exceeds the bounded decoder budget"));
+        }
         let capacity=bytes.len().min(remaining);
         let n=self.inner.read(&mut bytes[..capacity])?;
         if self.row.get().is_some() { self.row.set(Some(remaining-n)); } else { self.metadata-=n; }
         Ok(n)
     }
 }
-struct JsonSeed<'a> { snapshot:&'a mut SqlSnapshot,path:Vec<String>,budget:Rc<Counter<Option<usize>>> }
+struct JsonSeed<'a> { snapshot:&'a mut SqlSnapshot,path:&'a [&'a str],budget:Rc<Counter<Option<usize>>> }
 impl<'de> DeserializeSeed<'de> for JsonSeed<'_> {
     type Value=Value;
+    /// Streams only the fields selected by the caller's wire envelope.
     fn deserialize<D:de::Deserializer<'de>>(self, deserializer:D) -> std::result::Result<Value,D::Error> {
-        if self.path.iter().map(String::as_str).eq(["payload","initialization","data","values"])
-            || self.path.iter().map(String::as_str).eq(["snapshot","data","values"])
-            || self.path.iter().map(String::as_str).eq(["data","values"]) {
-            return deserializer.deserialize_map(TablesSeed { snapshot:self.snapshot,budget:self.budget });
-        }
-        deserializer.deserialize_any(self)
+        deserializer.deserialize_map(self)
     }
 }
 impl<'de> Visitor<'de> for JsonSeed<'_> {
     type Value=Value;
     fn expecting(&self,f:&mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("JSON synchronization metadata") }
-    fn visit_unit<E:de::Error>(self)->std::result::Result<Value,E>{Ok(Value::Null)}
-    fn visit_bool<E:de::Error>(self,v:bool)->std::result::Result<Value,E>{Ok(Value::Bool(v))}
-    fn visit_i64<E:de::Error>(self,v:i64)->std::result::Result<Value,E>{Ok(v.into())}
-    fn visit_u64<E:de::Error>(self,v:u64)->std::result::Result<Value,E>{Ok(v.into())}
-    fn visit_f64<E:de::Error>(self,v:f64)->std::result::Result<Value,E>{serde_json::Number::from_f64(v).map(Value::Number).ok_or_else(||E::custom("Nonfinite JSON number"))}
-    fn visit_str<E:de::Error>(self,v:&str)->std::result::Result<Value,E>{Ok(v.into())}
-    fn visit_string<E:de::Error>(self,v:String)->std::result::Result<Value,E>{Ok(Value::String(v))}
-    fn visit_seq<A:SeqAccess<'de>>(self,mut seq:A)->std::result::Result<Value,A::Error>{
-        let mut values=Vec::new();
-        while let Some(value)=seq.next_element_seed(JsonSeed { snapshot:self.snapshot,path:self.path.clone(),budget:self.budget.clone() })? { values.push(value); }
-        Ok(Value::Array(values))
-    }
+    /// Leaves unrelated metadata to Serde, including nested plugin fields with matching names.
     fn visit_map<A:MapAccess<'de>>(self,mut map:A)->std::result::Result<Value,A::Error>{
         let mut values=serde_json::Map::new();
         while let Some(key)=map.next_key::<String>()? {
-            let mut path=self.path.clone(); path.push(key.clone());
-            let value=map.next_value_seed(JsonSeed { snapshot:self.snapshot,path,budget:self.budget.clone() })?;
+            if self.path.is_empty() {
+                if self.snapshot.columns.contains_key(&key){return Err(de::Error::custom("Duplicate SQL table"));}
+                let columns=map.next_value_seed(TableSeed { snapshot:self.snapshot,name:&key,budget:self.budget.clone() })?;
+                self.snapshot.columns.insert(key,columns);
+                continue;
+            }
+            let value=if let Some(path)=self.path.strip_prefix(&[key.as_str()]) {
+                map.next_value_seed(JsonSeed { snapshot:self.snapshot,path,budget:self.budget.clone() })?
+            } else if self.path == ["data","values"] && key == "covered" {
+                let mut ids=Vec::new();
+                map.next_value_seed(RecordsSeed { budget:self.budget.clone(),limit:4096,record:std::marker::PhantomData,
+                    consume:|id:String|{ids.push(Value::String(id));Ok(())} })?;
+                Value::Array(ids)
+            } else { map.next_value()? };
             if values.insert(key,value).is_some(){return Err(de::Error::custom("Duplicate JSON field"));}
         }
         Ok(Value::Object(values))
-    }
-}
-struct TablesSeed<'a>{snapshot:&'a mut SqlSnapshot,budget:Rc<Counter<Option<usize>>>}
-impl<'de> Visitor<'de> for TablesSeed<'_>{
-    type Value=Value;
-    fn expecting(&self,f:&mut std::fmt::Formatter)->std::fmt::Result{f.write_str("logical SQL tables")}
-    fn visit_map<A:MapAccess<'de>>(self,mut map:A)->std::result::Result<Value,A::Error>{
-        while let Some(name)=map.next_key::<String>()?{
-            if self.snapshot.columns.contains_key(&name){return Err(de::Error::custom("Duplicate SQL table"));}
-            let columns=map.next_value_seed(TableSeed { snapshot:self.snapshot,name:&name,budget:self.budget.clone() })?;
-            self.snapshot.columns.insert(name,columns);
-        }
-        Ok(serde_json::json!({}))
     }
 }
 struct TableSeed<'a>{snapshot:&'a SqlSnapshot,name:&'a str,budget:Rc<Counter<Option<usize>>>}
@@ -380,46 +369,52 @@ impl<'de> Visitor<'de> for TableSeed<'_>{
         let mut columns=None; let mut rows=false;
         while let Some(key)=map.next_key::<String>()?{match key.as_str(){
             "columns" if columns.is_none()=>columns=Some(map.next_value()?),
-            "rows" if !rows=>{map.next_value_seed(RowsSeed { snapshot:self.snapshot,name:self.name,budget:self.budget.clone() })?;rows=true;},
+            "rows" if !rows=>{map.next_value_seed(RecordsSeed { budget:self.budget.clone(),limit:8*1024*1024,record:std::marker::PhantomData,
+                consume:|row:Vec<Cell>|self.snapshot.insert(self.name,&row) })?;rows=true;},
             _=>return Err(de::Error::custom("Unexpected SQL table field")),
         }}
         if !rows{return Err(de::Error::custom("Missing SQL rows"));}
         columns.ok_or_else(||de::Error::custom("Missing SQL columns"))
     }
 }
-struct RowsSeed<'a>{snapshot:&'a SqlSnapshot,name:&'a str,budget:Rc<Counter<Option<usize>>>}
-impl<'de> DeserializeSeed<'de> for RowsSeed<'_>{
+struct RecordsSeed<T,F>{budget:Rc<Counter<Option<usize>>>,limit:usize,consume:F,record:std::marker::PhantomData<T>}
+impl<'de,T:de::Deserialize<'de>,F:FnMut(T)->Result<()>> DeserializeSeed<'de> for RecordsSeed<T,F>{
     type Value=();
+    /// Decodes one bounded array without charging its length to the envelope.
     fn deserialize<D:de::Deserializer<'de>>(self,d:D)->std::result::Result<(),D::Error>{d.deserialize_seq(self)}
 }
-impl<'de> Visitor<'de> for RowsSeed<'_>{
+impl<'de,T:de::Deserialize<'de>,F:FnMut(T)->Result<()>> Visitor<'de> for RecordsSeed<T,F>{
     type Value=();
-    fn expecting(&self,f:&mut std::fmt::Formatter)->std::fmt::Result{f.write_str("a stream of SQL records")}
-    fn visit_seq<A:SeqAccess<'de>>(self,mut seq:A)->std::result::Result<(),A::Error>{
+    fn expecting(&self,f:&mut std::fmt::Formatter)->std::fmt::Result{f.write_str("bounded synchronization records")}
+    /// Rows are staged immediately; coverage IDs retain their existing JSON representation.
+    fn visit_seq<A:SeqAccess<'de>>(mut self,mut seq:A)->std::result::Result<(),A::Error>{
+        let mut separator=0;
         loop{
-            self.budget.set(Some(8*1024*1024));
-            let row=seq.next_element::<Vec<Cell>>()?;
+            self.budget.set(Some(self.limit + separator));
+            let record=seq.next_element::<T>();
             self.budget.set(None);
-            let Some(row)=row else{break;};
-            self.snapshot.insert(self.name,&row).map_err(de::Error::custom)?;
+            let Some(record)=record? else{break;};
+            (self.consume)(record).map_err(de::Error::custom)?;
+            separator=1;
         }
         Ok(())
     }
 }
-pub(crate) fn read_staged<T:de::DeserializeOwned>(storage:Arc<dyn RuntimeStorageHost>,path:&str,reference:&crate::RuntimeFileSyncStore::RuntimeFileSyncReference)->Result<(T,Arc<SqlSnapshot>)>{
+/// Verifies the complete blob before publishing its private SQL staging database.
+pub(crate) fn read_staged<T:de::DeserializeOwned>(storage:Arc<dyn RuntimeStorageHost>,path:&str,reference:&crate::RuntimeFileSyncStore::RuntimeFileSyncReference,root:&[&str])->Result<(T,Arc<SqlSnapshot>)>{
     let mut snapshot=SqlSnapshot::new(storage.clone())?;
     // This private temporary database is discarded on every decoding error.
     // One transaction avoids a filesystem commit for each decoded row.
     snapshot.store().executeBatch("BEGIN").map_err(|e|e.to_string())?;
     let budget=Rc::new(Counter::new(None));
     let reader=crate::SyncBlobIo::reader(storage.as_ref(),path,reference);
-    let bounded=ParseBudget { inner:reader,row:budget.clone(),metadata:16*1024*1024 };
-    let mut buffered=std::io::BufReader::with_capacity(64*1024,bounded);
-    let mut deserializer=serde_json::Deserializer::from_reader(&mut buffered);
-    let value=JsonSeed { snapshot:&mut snapshot,path:Vec::new(),budget }.deserialize(&mut deserializer).map_err(|e|e.to_string())?;
+    let mut bounded=ParseBudget { inner:std::io::BufReader::with_capacity(64*1024,reader),row:budget.clone(),metadata:16*1024*1024 };
+    let path=root.iter().copied().chain(["data","values"]).collect::<Vec<_>>();
+    let mut deserializer=serde_json::Deserializer::from_reader(&mut bounded);
+    let value=JsonSeed { snapshot:&mut snapshot,path:&path,budget }.deserialize(&mut deserializer).map_err(|e|e.to_string())?;
     deserializer.end().map_err(|e|e.to_string())?;
     drop(deserializer);
-    crate::SyncBlobIo::verify_reader(buffered.into_inner().inner,reference)?;
+    crate::SyncBlobIo::verify_reader(bounded.inner.into_inner(),reference)?;
     let value=serde_json::from_value(value).map_err(|e|e.to_string())?;
     snapshot.store().executeBatch("COMMIT").map_err(|e|e.to_string())?;
     Ok((value,Arc::new(snapshot)))
@@ -474,7 +469,7 @@ pub(crate) fn migrate_initialization(store:&SqliteStore)->std::result::Result<()
         let Some(row)=row else{return Ok(());};
         let fingerprint=match row.values.get(1){Some(SqliteValue::Text(value))=>Some(value.as_str()),_=>None};
         let reference=store_column(&files,tx,"_operit_transaction_initialization","original",row.get(0)?,fingerprint)?;
-        let (original,sql)=files.readStagedJson::<crate::SyncOperationStore::SyncOperation>(&reference).map_err(fail)?;
+        let (original,sql)=files.readStagedJson::<crate::SyncOperationStore::SyncOperation>(&reference,&["payload","initialization"]).map_err(fail)?;
         let mut wire=original.clone();wire.payload=serde_json::json!({"transactionBlob":reference});
         let initialization=validate_initialization(&wire,original,sql).map_err(fail)?;
         super::compaction::save_initialization(tx,&wire,&initialization.covered,&initialization.data)
@@ -483,7 +478,7 @@ pub(crate) fn migrate_initialization(store:&SqliteStore)->std::result::Result<()
 pub(crate) fn migrate_checkpoint(store:&SqliteStore,tx:&mut SqliteTransaction<'_>,row:i64,domain:&str)->std::result::Result<(),SqliteStoreError>{
     let files=RuntimeFileSyncStore::new(store.storage.clone().ok_or_else(||fail("SQL host cannot stage a checkpoint"))?,"runtime/sync");
     let reference=store_column(&files,tx,"_operit_transaction_checkpoint","snapshot",row,None)?;
-    let (mut snapshot,sql)=files.readStagedJson::<super::Snapshot>(&reference).map_err(fail)?;
+    let (mut snapshot,sql)=files.readStagedJson::<super::Snapshot>(&reference,&[]).map_err(fail)?;
     snapshot.data.sql=Some(sql);
     let operation=super::compaction::Initialization::from_snapshot(&snapshot).operation(domain,false).map_err(fail)?;
     super::compaction::save_initialization(tx,&operation,&snapshot.covered,&snapshot.data)

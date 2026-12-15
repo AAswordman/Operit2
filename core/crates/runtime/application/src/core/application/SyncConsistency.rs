@@ -251,7 +251,7 @@ impl OperitApplication {
         let _application = journal.lockApplication().map_err(|e|e.to_string())?;
         let files = self.runtimeFileSyncStore()?;
         let mut source: CorrectionFile = if owner.backend==operit_store::Transaction::Backend::Sql {
-            let (mut source,sql)=files.readStagedJson::<CorrectionFile>(&reference.source)?;
+            let (mut source,sql)=files.readStagedJson::<CorrectionFile>(&reference.source,&["snapshot"])?;
             source.snapshot.data.sql=Some(sql);
             source
         } else { files.readJsonBlob(&reference.source)? };
