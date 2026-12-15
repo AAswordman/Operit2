@@ -1160,7 +1160,7 @@ impl OperitApplication {
     }
 
     /// Explicit execution-device selection authorizes this chat's downloads.
-    /// The caller must keep the old Binding until the target reports no pending paths.
+    /// The pending count is diagnostic; the subscription outlives the handoff.
     #[allow(non_snake_case)]
     pub fn syncPrepareChatFiles(&self, chatId: String) -> Result<usize, String> {
         self.workspaceService().prepareChatFileSync(chatId)

@@ -189,8 +189,7 @@ impl WorkspaceFileSyncStore {
         Ok(summary)
     }
 
-    /// Execution handoff requires live files, not just a cached blob or an
-    /// acknowledged manifest. Policy/permission-blocked states stay unresolved.
+    /// Counts deferred paths independently of the durable metadata receipt.
     pub fn pendingFileCount(&self, roots: &[String]) -> Result<usize, String> {
         let state = self.load()?;
         Ok(state.deferred.keys().filter(|path|

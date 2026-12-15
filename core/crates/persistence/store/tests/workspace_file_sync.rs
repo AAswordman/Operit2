@@ -1244,20 +1244,23 @@ fn external_replacement_clears_the_superseded_body_request() {
 /// Receiving a body from another member changes the advertised source availability boundary.
 #[test]
 fn materialized_body_reopens_peer_gates_without_authoring_a_file_edit() {
-    let source = Node::new();
-    let target = Node::new();
+    let (source, relay, target) = (Node::new(), Node::new(), Node::new());
+    let roots = ["workspaces/project".into()];
     let path = "workspaces/project/report.txt";
     source.write(path, b"body held by a third member");
     source.workspace().scan().unwrap();
-    let operation = source.ops().into_iter().find(|operation| operation.entityId == path).unwrap();
-    target.workspace().subscribe(&["workspaces/project".into()]).unwrap();
-    target.workspace().applyOperation(&operation, false).unwrap();
+    relay.workspace().applyOperation(&source.ops().pop().unwrap(), false).unwrap();
+    target.workspace().applyOperation(&relay.ops().pop().unwrap(), false).unwrap();
+    target.workspace().subscribe(&roots).unwrap();
+    assert!(target.workspace().fileReceipt(&roots).unwrap().includes(&relay.workspace().fileReceipt(&roots).unwrap()));
+    assert_eq!(target.workspace().pendingFileCount(&roots).unwrap(), 1);
     let clock = target.log().localClock().unwrap();
     let before = target.log().synchronizationSummary(Ok(Default::default())).unwrap();
-    let reference = RuntimeFileSyncStore::requiredBlob(&operation).unwrap().unwrap();
-    let files = RuntimeFileSyncStore::new(target.host.clone(), SYNC);
-    files.writeBlob(&reference, b"body held by a third member").unwrap();
-    target.workspace().scan().unwrap();
+    let reference = target.workspace().deferredBlobs().unwrap().pop().unwrap();
+    let bytes = RuntimeFileSyncStore::new(source.host.clone(), SYNC).readBlob(&reference).unwrap();
+    RuntimeFileSyncStore::new(target.host.clone(), SYNC).writeBlob(&reference, &bytes).unwrap();
+    target.workspace().materializeDeferred().unwrap();
+    assert_eq!(target.workspace().pendingFileCount(&roots).unwrap(), 0);
     assert_eq!(target.host.readBytes(path).unwrap(), b"body held by a third member");
     assert_eq!(target.log().localClock().unwrap(), clock);
     assert_ne!(target.log().synchronizationSummary(Ok(Default::default())).unwrap(), before);
@@ -1488,7 +1491,7 @@ fn remote_directories_download_only_after_local_consent_and_resume_after_restart
         let bytes = RuntimeFileSyncStore::new(source.host.clone(), SYNC).readBlob(&reference).unwrap();
         RuntimeFileSyncStore::new(target.host.clone(), SYNC).writeBlob(&reference, &bytes).unwrap();
     }
-    // A cached body alone is not a ready execution directory.
+    // A cached body may still be waiting for publication to the live directory.
     assert_eq!(target.workspace().downloadSummary(&roots).unwrap().downloadBytes, 0);
     assert_eq!(target.workspace().pendingFileCount(&roots).unwrap(), 1);
     assert_eq!(materialized.value(), 0, "a cached blob is not a materialized file");

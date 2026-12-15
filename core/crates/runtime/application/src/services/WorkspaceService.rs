@@ -158,7 +158,6 @@ impl WorkspaceService {
         let roots = self.chatSyncRoots(&chatId)?;
         let store = self.workspaceSyncStore();
         store.subscribe(&roots)?;
-        store.scan()?;
         store.pendingFileCount(&roots)
     }
 
