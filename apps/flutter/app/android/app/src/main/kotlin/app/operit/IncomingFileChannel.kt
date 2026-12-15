@@ -53,6 +53,8 @@ class IncomingFileChannel(private val activity: MainActivity, messenger: BinaryM
                         "Unsupported incoming file URI scheme: ${uri.scheme}"
                     }
                     val name = displayName(uri)
+                    val contentType = runCatching { activity.contentResolver.getType(uri) }.getOrNull()
+                        ?.takeIf { it.isNotBlank() && it != "*/*" } ?: mimeType
                     val token = UUID.randomUUID().toString()
                     val file = File(activity.cacheDir, "incoming-files/$token")
                     check(file.parentFile!!.mkdirs() || file.parentFile!!.isDirectory)
@@ -63,7 +65,9 @@ class IncomingFileChannel(private val activity: MainActivity, messenger: BinaryM
                         check(!closed) { "Incoming file receiver closed" }
                         inputs[token] = Input(file)
                         files.add(mapOf("token" to token, "name" to name,
-                            "byteLength" to file.length(), "mimeType" to mimeType))
+                            "byteLength" to file.length(), "mimeType" to contentType,
+                            "canRenderFrames" to (Build.VERSION.SDK_INT >= 27 &&
+                                contentType?.startsWith("video/", ignoreCase = true) == true)))
                     } catch (error: Exception) {
                         file.delete()
                         throw error
@@ -113,7 +117,7 @@ class IncomingFileChannel(private val activity: MainActivity, messenger: BinaryM
             errors.clear()
             return
         }
-        if (call.method != "readChunk" && call.method != "close") {
+        if (call.method !in setOf("readChunk", "close", "videoContactSheet")) {
             result.notImplemented()
             return
         }
@@ -121,6 +125,11 @@ class IncomingFileChannel(private val activity: MainActivity, messenger: BinaryM
             try {
                 val token = requireNotNull(call.argument<String>("token"))
                 val value = when (call.method) {
+                    "videoContactSheet" -> {
+                        val input = inputs[token] ?: error("Incoming file token is not open")
+                        check(input.stream == null)
+                        input.file.inputStream().use { VideoContactSheet.render(it.fd) }
+                    }
                     "readChunk" -> {
                         val input = inputs[token] ?: error("Incoming file token is not open")
                         val maxBytes = requireNotNull(call.argument<Int>("maxBytes"))

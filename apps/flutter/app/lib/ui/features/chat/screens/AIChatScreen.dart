@@ -1949,9 +1949,37 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     /// Cancels the captured batch when its owning surface or selection expires.
     bool cancelled() => !mounted || generation != _chatSelectionGeneration;
     for (final file in files) {
+      SelectedFileInput? preview;
       try {
+        if (cancelled()) continue;
+        if (file.canRenderFrames) {
+          final frames = await showDialog<bool>(
+            context: context,
+            builder: (context) => AlertDialog(
+              title: Text(context.l10n.sharedVideoTitle),
+              content: Text(context.l10n.sharedVideoExplanation(file.name)),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: Text(context.l10n.cancel),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.pop(context, false),
+                  child: Text(context.l10n.sharedVideoOriginal),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  child: Text(context.l10n.sharedVideoFrames),
+                ),
+              ],
+            ),
+          );
+          if (cancelled() || frames == null) continue;
+          if (frames) preview = await file.videoContactSheet();
+          if (cancelled()) continue;
+        }
         await _viewModel.attachSelectedFile(
-          file,
+          preview ?? file,
           expectedChatId: chatId,
           isCancelled: cancelled,
         );
@@ -1967,6 +1995,10 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
             context.l10n.chatAttachmentFileError(file.name, error.toString()),
           );
         }
+      } finally {
+        // Also release cancelled dialogs, failed decodes and abandoned selections.
+        await preview?.close();
+        await file.close();
       }
     }
     if (mounted) await _refreshAttachments();
