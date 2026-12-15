@@ -23,7 +23,7 @@ iOS 注册 `public.data`、`public.content` 文档类型，并处理 Scene 的�
 在 `apps/flutter/app` 中执行：
 
 ```text
-fvm flutter test --no-pub test/incoming_attachment_test.dart test/streamed_file_attachment_test.dart
+fvm flutter test --no-pub test/incoming_attachment_test.dart test/streamed_file_attachment_test.dart test/shared_video_input_test.dart
 fvm dart analyze lib/main.dart lib/core/host/IncomingAttachmentService.dart lib/ui/features/chat/screens/AIChatScreen.dart lib/ui/main/screens/OperitMainScreen.dart test/incoming_attachment_test.dart ../thirdparty/operit_folder_access/lib
 ```
 
@@ -44,3 +44,5 @@ fvm dart analyze lib/main.dart lib/core/host/IncomingAttachmentService.dart lib/
 Android 8.1 起，分享视频到聊天时可以保留原文件、取消，或者在本地抽取最多 12 帧，生成带采样时间的 JPEG 图片。每个视频单独确认。图片不包含声音，时间是近似值，帧之间的事件可能缺失。不会自动发送消息。适用于接受图片但不支持直接传入视频的模型，包括通过 ChatGPT 连接的 Codex。解码失败时不会改为上传原始文件。
 
 首次设置和工具设置使用当前界面语言显示内置权限说明，未知权限继续使用主机提供的文本。
+
+切换语言后，已安装和内置扩展的名称与说明优先使用清单中的地区或语言翻译。缺失时依次使用默认文本、英语和中文。工作区、用量统计和主题选择器也使用当前界面语言。

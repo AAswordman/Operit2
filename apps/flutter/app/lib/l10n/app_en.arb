@@ -1,4 +1,59 @@
 {
+  "localUiExistingWorkspace": "Choose existing workspace",
+  "localUiTerminalSession": "Terminal session",
+  "localUiThisDevice": "This device",
+  "localUiBrowserPage": "Browser page",
+  "localUiMountExternal": "Mount external folder",
+  "localUiMountStorage": "Mount storage directory",
+  "localUiCreateInternal": "Create internal workspace",
+  "localUiShared": "Shared",
+  "localUiPrivate": "Private",
+  "localUiChatChanged": "The active chat changed.",
+  "localUiWorkspaceBothExist": "The shared and private workspaces already exist.",
+  "localUiSharedWorkspace": "Shared workspace",
+  "localUiPrivateWorkspace": "Private workspace",
+  "localUiCreateHelp": "Create shared and private folders with the workspace name. The shared folder syncs files. The private folder holds Git, dependencies and builds. Android keeps both in private app storage.",
+  "localUiWindow": "Window",
+  "localUiInput": "Input",
+  "localUiOutput": "Output",
+  "localUiLeft": "Remaining",
+  "localUiStats": "Statistics",
+  "localUiLoading": "Loading…",
+  "localUiContextWindow": "Context window",
+  "localUiInputTokens": "Input tokens",
+  "localUiOutputTokens": "Output tokens",
+  "localUiCacheRate": "Cache hit rate",
+  "localUiTotalTokens": "Total tokens",
+  "localUiCheckModel": "Model unavailable. Check the model selected for this chat.",
+  "localUiCurrentModels": "Models for this chat",
+  "localUiMove": "Move to project",
+  "localUiEmpty": "No workspaces available",
+  "localUiRescue": "Backup and restore",
+  "localUiStatsError": "Could not load statistics. {error}",
+  "@localUiStatsError": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "localUiExpand": "Show unchanged lines ({count})",
+  "@localUiExpand": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "localUiMissing": "The project record is missing. Unlink all conversations and remove this workspace from the sidebar?\n\nChats and files will be kept.",
+  "localUiDelete": "Delete “{name}”?\n\nInternal shared and private files unused by other workspaces will be deleted. All chats and folders will be detached. Chats and external files will be kept.",
+  "@localUiDelete": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
   "sharedVideoTitle": "Attach video",
   "sharedVideoExplanation": "For models that accept images, sample up to 12 frames from “{name}” into one image with approximate timestamps. Sound and events between frames are omitted.",
   "sharedVideoOriginal": "Original video",

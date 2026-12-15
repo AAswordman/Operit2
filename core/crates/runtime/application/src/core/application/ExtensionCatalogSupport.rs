@@ -143,6 +143,13 @@ fn catalog_entry(
 
 /// Projects loaded package metadata without enumerating exportable source files.
 pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot, String> {
+    let context = tools.getContext();
+    let saved = context.runtimeStorageHost.clone()
+        .and_then(|store| crate::data::preferences::UserPreferencesManager::UserPreferencesManager::withStorage(store)
+            .getCurrentLanguage().ok())
+        .unwrap_or_default();
+    let locale = operit_util::LocaleUtils::LocaleUtils::getCurrentLanguage(&context, &saved)
+        .unwrap_or_else(|_| "en".to_string());
     let package_scopes = extension_scopes(tools, "package")?;
     let skill_scopes = extension_scopes(tools, "skill")?;
     let mcp_scopes = extension_scopes(tools, "mcp")?;
@@ -183,8 +190,8 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
         bundled_available.push(ExtensionCatalogCandidate {
             id: candidate.packageName.clone(),
             kind: if candidate.isToolPkg { "toolpkg" } else { "script" }.into(),
-            display_name: candidate.displayName.resolve(false),
-            description: candidate.description.resolve(false),
+            display_name: candidate.displayName.resolve_locale(&locale),
+            description: candidate.description.resolve_locale(&locale),
             version: candidate.version.clone(),
             authors: candidate.author.clone(),
             category: candidate.category.clone(),
@@ -214,8 +221,8 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
         let enabled = enabled_names.contains(&runtime.packageName);
         installed.push(ExtensionCatalogEntry {
             source: source.into(),
-            display_name: runtime.displayName.resolve(false),
-            description: runtime.description.resolve(false),
+            display_name: runtime.displayName.resolve_locale(&locale),
+            description: runtime.description.resolve_locale(&locale),
             version: runtime.version.clone(),
             authors: runtime.author.clone(),
             category: "ToolPkg".into(),
@@ -264,7 +271,7 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
             "manual"
         };
         let enabled = enabled_names.contains(&package.name);
-        let display_name = package.display_name.resolve(false);
+        let display_name = package.display_name.resolve_locale(&locale);
         installed.push(ExtensionCatalogEntry {
             source: source.into(),
             display_name: if display_name.trim().is_empty() {
@@ -272,7 +279,7 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
             } else {
                 display_name
             },
-            description: package.description.resolve(false),
+            description: package.description.resolve_locale(&locale),
             // Standalone scripts have no declared version; container versions come from runtimes.
             version: String::new(),
             authors: package.author.clone(),

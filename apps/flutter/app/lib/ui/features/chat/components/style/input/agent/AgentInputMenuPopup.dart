@@ -1892,7 +1892,7 @@ class _ChatSessionSummarySectionState
       if (snapshot.hasError) {
         return Padding(
           padding: const EdgeInsets.all(12),
-          child: Text('统计加载失败：${snapshot.error}'),
+          child: Text(context.l10n.localUiStatsError(snapshot.error.toString())),
         );
       }
       final summary = snapshot.data;
@@ -1924,11 +1924,11 @@ class _ChatSessionSummarySectionState
                       color: colorScheme.onSurfaceVariant,
                     ),
                     const SizedBox(width: 8),
-                    Text('统计', style: textTheme.bodySmall),
+                    Text(context.l10n.localUiStats, style: textTheme.bodySmall),
                     const Spacer(),
                     Text(
                       contextUsagePercentage == null
-                          ? '加载中...'
+                          ? context.l10n.localUiLoading
                           : '${contextUsagePercentage.toStringAsFixed(0)}%',
                       style: textTheme.bodySmall?.copyWith(
                         color: colorScheme.primary,
@@ -1960,29 +1960,29 @@ class _ChatSessionSummarySectionState
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
                     _ChatStatValueRow(
-                      label: '上下文窗口',
+                      label: context.l10n.localUiContextWindow,
                       value: _contextWindowLabel(
                         currentWindowSize: _currentWindowSize,
                         budget: budget,
                       ),
                     ),
                     _ChatStatValueRow(
-                      label: '输入 Token',
+                      label: context.l10n.localUiInputTokens,
                       value: _formatTokenCount(_inputTokenCount),
                     ),
                     _ChatStatValueRow(
-                      label: '输出 Token',
+                      label: context.l10n.localUiOutputTokens,
                       value: _formatTokenCount(_outputTokenCount),
                     ),
                     if (cacheHitRate != null)
                       _ChatStatValueRow(
-                        label: '缓存命中率',
+                        label: context.l10n.localUiCacheRate,
                         value: cachedInputTokenCount != null
                             ? '${formatCacheHitPercentage(cacheHitRate)} (${_formatTokenCount(cachedInputTokenCount)})'
                             : formatCacheHitPercentage(cacheHitRate),
                       ),
                     _ChatStatValueRow(
-                      label: '总 Token',
+                      label: context.l10n.localUiTotalTokens,
                       value: _formatTokenCount(totalTokenCount),
                       highlighted: true,
                     ),
