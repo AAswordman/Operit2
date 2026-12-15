@@ -416,7 +416,11 @@ impl ModelsDevCatalog {
                 return Some(model.facts.clone());
             }
         }
-        self.lookup(&bareId(modelId))
+        let bare = bareId(modelId);
+        self.lookup(&bare).or_else(|| {
+            let (_, model) = bare.split_once(':').filter(|(prefix, _)| !prefix.is_empty())?;
+            self.found(model).cloned()
+        })
     }
 
     /// Returns the list price the first of the providers listing a model gives it.
@@ -485,19 +489,10 @@ impl ModelsDevCatalog {
         if let Some(unprofiled) = unprofiled(bare) {
             return self.found(&unprofiled);
         }
-        let mut bare = bare;
-        if let Some(index) = bare.find('(').filter(|index| *index > 0 && bare.ends_with(')')) {
-            if let Some(facts) = self.facts.get(&bare[..index]) {
-                return Some(facts);
-            }
-            bare = &bare[..index];
-        }
-        let index = bare.find(':').filter(|index| *index > 0)?;
-        self.facts.get(&bare[..index])
-            // A colon can also be a gateway/vendor prefix (`cn:glm-5`), where the model
-            // id follows the colon. Try that spelling too, keeping the before-colon tag
-            // (`glm-5:free`) lookup first so existing tag semantics win.
-            .or_else(|| self.facts.get(&bare[index + 1..]))
+        let bare = bare.find('(')
+            .filter(|index| *index > 0 && bare.ends_with(')'))
+            .map_or(bare, |index| &bare[..index]);
+        self.facts.get(bare).or_else(|| self.facts.get(bare.split_once(':')?.0))
     }
 
     /// The known model a relay renamed to this bare id, and the window the rename names:
@@ -960,13 +955,9 @@ mod tests {
         assert_eq!(marked.contextTokens, Some(1_000_000));
         assert!(catalog.facts(&[], "claude-glm-5").is_some());
         assert!(catalog.facts(&[], "nyro-gpt-5").is_some());
-        assert!(catalog.facts(&[], "glm-5:free").is_some());
-        // A gateway/vendor prefix before the colon (`cn:glm-5`) resolves by the model id
-        // after the colon, while existing before-colon tag lookups keep priority.
-        let colon = catalog.facts(&[], "cn:glm-5").expect("colon vendor prefix");
-        assert_eq!(colon.catalogModelId, "glm-5");
-        assert_eq!(colon.contextTokens, Some(204_800));
-        assert!(catalog.facts(&[], "glm-5 (WB)").is_some());
+        for id in ["glm-5:free", "cn:glm-5", "cn:glm-5:free", "glm-5 (WB)"] {
+            assert_eq!(catalog.facts(&[], id).unwrap().catalogModelId, "glm-5");
+        }
         let spelt = catalog
             .facts(&[], "kimi-k3-1-pro-261024")
             .expect("Ark's spelling and snapshot date");
