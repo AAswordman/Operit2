@@ -2528,13 +2528,28 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                                   crossAxisAlignment:
                                       CrossAxisAlignment.stretch,
                                   children: <Widget>[
-                                    ProviderBillingEditor(
-                                      priceRateController: _priceRateController,
-                                      rateWindows: _rateWindows,
-                                      onRateWindowsChanged: (windows) =>
-                                          setState(
-                                            () => _rateWindows = windows,
-                                          ),
+                                    ValueListenableBuilder<TextEditingValue>(
+                                      valueListenable: _endpointController,
+                                      builder: (context, value, _) {
+                                        final schedule = selectedCatalog
+                                            .officialPricingSchedule;
+                                        final uri = Uri.tryParse(
+                                          value.text.trim(),
+                                        );
+                                        final isOfficial = uri != null &&
+                                            uri.scheme == 'https' &&
+                                            uri.host == schedule?.endpointHost &&
+                                            uri.port == 443 &&
+                                            uri.userInfo.isEmpty;
+                                        return ProviderBillingEditor(
+                                          priceRateController: _priceRateController,
+                                          rateWindows: _rateWindows,
+                                          officialSchedule:
+                                              isOfficial ? schedule : null,
+                                          onRateWindowsChanged: (windows) =>
+                                              setState(() => _rateWindows = windows),
+                                        );
+                                      },
                                     ),
                                     const SizedBox(height: 14),
                                     Divider(

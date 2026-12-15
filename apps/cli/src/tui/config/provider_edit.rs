@@ -703,6 +703,7 @@ mod tests {
             endpointOptions: Vec::new(),
             operations: Vec::new(),
             models: Vec::new(),
+            officialPricingSchedule: None,
         }]);
         form.fields[NAME].set("Example");
         form.move_focus(1);

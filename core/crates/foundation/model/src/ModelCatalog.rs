@@ -1,14 +1,14 @@
 #[path = "../collects/ModelCatalog.rs"]
 mod ModelCatalogRows;
 
-use std::sync::OnceLock;
+use std::{collections::HashMap, sync::OnceLock};
 
 use crate::BillingMode::BillingMode;
 use crate::ModelConfigData::{
     BuiltinToolExclusivity, BuiltinToolRequestFormat, BuiltinToolType, ModelBuiltinTool,
     ModelCapabilities, ModelCatalogEntry, ModelContextSpec, ModelPricing, ModelRequestSpec,
-    PricingCurrency, ProviderCatalogEntry, ProviderEndpointOption, ProviderOperationResultSpec,
-    ProviderOperationSpec,
+    OfficialPricingSchedule, PricingCurrency, ProviderCatalogEntry, ProviderEndpointOption,
+    ProviderOperationResultSpec, ProviderOperationSpec,
 };
 
 /// Built-in providers: display metadata, endpoints, operations, and fixed model lists.
@@ -67,6 +67,27 @@ OTHER|Other|custom|Other|其他|Autre|Другой||false|||list_models:GET:/v1/
 "#;
 
 impl ModelCatalog {
+    /// Reads a vendor's declared pricing schedule from the bundled catalog.
+    pub fn pricingSchedule(providerTypeId: &str) -> Option<&'static OfficialPricingSchedule> {
+        static SCHEDULES: OnceLock<HashMap<String, OfficialPricingSchedule>> = OnceLock::new();
+        let schedules = SCHEDULES.get_or_init(|| {
+            let schedules: HashMap<String, OfficialPricingSchedule> =
+                serde_json::from_str(ModelCatalogRows::MODEL_CATALOG_PRICING_SCHEDULES)
+                    .expect("built-in pricing schedules must parse");
+            for schedule in schedules.values() {
+                crate::ProviderQuota::validate_rate_windows(&schedule.rateWindows)
+                    .expect("built-in pricing windows must be valid");
+                assert!(chrono::FixedOffset::east_opt(schedule.utcOffsetMinutes * 60).is_some());
+                for date in &schedule.excludedDates {
+                    chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
+                        .expect("built-in excluded dates must be valid");
+                }
+            }
+            schedules
+        });
+        schedules.get(providerTypeId)
+    }
+
     pub fn provider(providerTypeId: &str) -> Result<ProviderCatalogEntry, String> {
         providerCatalog()?
             .iter()
@@ -128,6 +149,7 @@ fn parseProviderRow(line: &str) -> Result<ProviderCatalogEntry, String> {
         endpointOptions: parseEndpointOptions(options)?,
         operations: parseOperations(operations)?,
         models: ModelCatalog::fixedModels(id),
+        officialPricingSchedule: ModelCatalog::pricingSchedule(id).cloned(),
     })
 }
 

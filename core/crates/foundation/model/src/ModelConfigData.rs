@@ -639,6 +639,19 @@ pub struct ProviderCatalogEntry {
     pub endpointOptions: Vec<ProviderEndpointOption>,
     pub operations: Vec<ProviderOperationSpec>,
     pub models: Vec<ModelCatalogEntry>,
+    #[serde(default)]
+    pub officialPricingSchedule: Option<OfficialPricingSchedule>,
+}
+
+/// Vendor-supplied time multipliers and excluded dates, relative to its catalog prices.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[allow(non_snake_case)]
+pub struct OfficialPricingSchedule {
+    pub endpointHost: String,
+    pub utcOffsetMinutes: i32,
+    pub rateWindows: Vec<ProviderRateWindow>,
+    #[serde(default)]
+    pub excludedDates: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -167,6 +167,7 @@ impl RegisteredToolPkgAiProvider {
                 },
             }],
             models: Vec::new(),
+            officialPricingSchedule: None,
         }
     }
 

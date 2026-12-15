@@ -85,6 +85,7 @@ InputDecoration satinCompactInputDecoration(
   String? errorText,
   Widget? suffixIcon,
   bool isDense = true,
+  FloatingLabelBehavior floatingLabelBehavior = FloatingLabelBehavior.auto,
 }) {
   final theme = Theme.of(context);
   final scheme = theme.colorScheme;
@@ -99,6 +100,7 @@ InputDecoration satinCompactInputDecoration(
       );
   return InputDecoration(
     labelText: label,
+    floatingLabelBehavior: floatingLabelBehavior,
     hintText: hintText,
     prefixText: prefixText,
     suffixText: suffixText,
@@ -130,6 +132,24 @@ InputDecoration satinCompactInputDecoration(
   );
 }
 
+/// Returns localized weekday labels in the catalog's Sunday-first order.
+List<String> _rateWindowDayLabels(AppLocalizations l10n) => <String>[
+  l10n.settingsModelWeekdaySun,
+  l10n.settingsModelWeekdayMon,
+  l10n.settingsModelWeekdayTue,
+  l10n.settingsModelWeekdayWed,
+  l10n.settingsModelWeekdayThu,
+  l10n.settingsModelWeekdayFri,
+  l10n.settingsModelWeekdaySat,
+];
+
+/// Formats a catalog timezone offset including fractional hours.
+String _pricingTimezone(int minutes) {
+  final hours = (minutes.abs() ~/ 60).toString().padLeft(2, '0');
+  final remainder = (minutes.abs() % 60).toString().padLeft(2, '0');
+  return 'UTC${minutes >= 0 ? '+' : '−'}$hours:$remainder';
+}
+
 /// Magpie-style Billing section for provider profiles:
 /// Base multiplier (`priceRate`)
 /// and time-of-day multiplier windows (`rateWindows`).
@@ -140,12 +160,14 @@ class ProviderBillingEditor extends StatelessWidget {
     required this.rateWindows,
     required this.onRateWindowsChanged,
     this.showHeader = true,
+    this.officialSchedule,
   });
 
   final TextEditingController priceRateController;
   final List<core.ProviderRateWindow> rateWindows;
   final ValueChanged<List<core.ProviderRateWindow>> onRateWindowsChanged;
   final bool showHeader;
+  final core.OfficialPricingSchedule? officialSchedule;
 
   static const List<double> _quickMultipliers = <double>[
     0.5,
@@ -327,14 +349,29 @@ class ProviderBillingEditor extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
-                  Row(
-                    children: <Widget>[
-                      _SmallGhostActionButton(
-                        icon: Icons.add_rounded,
-                        label: l10n.settingsModelRateWindowAdd,
-                        onPressed: _addRateWindow,
+                  if (officialSchedule case final schedule?)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(
+                        l10n.settingsModelOfficialRateWindows(
+                          schedule.rateWindows
+                              .map(
+                                (window) =>
+                                    '${window.days.map((day) => _rateWindowDayLabels(l10n)[day]).join(' / ')} ${window.start}–${window.end} · ${formatCompactMultiplier(window.rate)}×',
+                              )
+                              .join(' / '),
+                          _pricingTimezone(schedule.utcOffsetMinutes),
+                        ),
+                        style: theme.textTheme.bodySmall,
                       ),
-                    ],
+                    ),
+                  Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: _SmallGhostActionButton(
+                      icon: Icons.add_rounded,
+                      label: l10n.settingsModelRateWindowAdd,
+                      onPressed: _addRateWindow,
+                    ),
                   ),
                   if (rateWindows.isNotEmpty) ...<Widget>[
                     const SizedBox(height: 8),
@@ -481,15 +518,7 @@ class _RateWindowCardState extends State<_RateWindowCard> {
     final l10n = context.l10n;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final dayLabels = <String>[
-      l10n.settingsModelWeekdaySun,
-      l10n.settingsModelWeekdayMon,
-      l10n.settingsModelWeekdayTue,
-      l10n.settingsModelWeekdayWed,
-      l10n.settingsModelWeekdayThu,
-      l10n.settingsModelWeekdayFri,
-      l10n.settingsModelWeekdaySat,
-    ];
+    final dayLabels = _rateWindowDayLabels(l10n);
 
     String? clockValidator(String? v, {required bool isEnd}) {
       final mins = parseRateWindowClockMinutes(v ?? '');
@@ -1007,12 +1036,19 @@ class _ModelCustomPricingSectionState extends State<ModelCustomPricingSection> {
   /// Returns the underlying price, including a genuinely missing catalog price.
   core.ModelPricing? get _inherited => widget.summary?.inheritedPricing;
 
-  String _hintFor(double? value) {
-    if (value == null || !value.isFinite) {
-      return '0';
-    }
-    return formatCompactPrice(value);
+  /// Uses catalog values only when their unit and currency match the editor.
+  core.ModelPricing? get _matchingDefault {
+    final inherited = _inherited;
+    return inherited != null &&
+            inherited.currency == _currency &&
+            inherited.billingMode == _billingMode
+        ? inherited
+        : null;
   }
+
+  /// Shows missing prices as unknown rather than as free usage.
+  String _hintFor(double? value) =>
+      value == null ? '—' : formatCompactPrice(value);
 
   double? _parseOptionalNonNeg(String text) {
     final trimmed = text.trim();
@@ -1084,13 +1120,18 @@ class _ModelCustomPricingSectionState extends State<ModelCustomPricingSection> {
     final output = _parseOptionalNonNeg(_outputController.text);
     final perReq = _parseOptionalNonNeg(_perRequestController.text);
 
+    final inherited = _matchingDefault;
     if ([
-      input,
-      cacheRead,
-      cacheWrite,
-      output,
-      perReq,
-    ].any((v) => v != null && v.isNaN)) {
+          input,
+          cacheRead,
+          cacheWrite,
+          output,
+          perReq,
+        ].any((v) => v != null && v.isNaN) ||
+        (inherited == null &&
+            (_billingMode == 'TOKEN'
+                ? input == null || output == null
+                : perReq == null))) {
       setState(() {
         _error = context.l10n.settingsModelProviderInvalidNumber;
       });
@@ -1101,23 +1142,22 @@ class _ModelCustomPricingSectionState extends State<ModelCustomPricingSection> {
       _saving = true;
     });
 
-    final fallback = _inherited;
     final nextPricing = core.ModelPricing(
       billingMode: _billingMode,
       inputPricePerMillion: _billingMode == 'TOKEN'
-          ? (input ?? fallback?.inputPricePerMillion ?? 0.0)
+          ? (input ?? inherited?.inputPricePerMillion ?? 0.0)
           : 0.0,
       cachedInputPricePerMillion: _billingMode == 'TOKEN'
-          ? (cacheRead ?? fallback?.cachedInputPricePerMillion)
+          ? (cacheRead ?? inherited?.cachedInputPricePerMillion)
           : null,
       cacheWritePricePerMillion: _billingMode == 'TOKEN'
-          ? (cacheWrite ?? fallback?.cacheWritePricePerMillion)
+          ? (cacheWrite ?? inherited?.cacheWritePricePerMillion)
           : null,
       outputPricePerMillion: _billingMode == 'TOKEN'
-          ? (output ?? fallback?.outputPricePerMillion ?? 0.0)
+          ? (output ?? inherited?.outputPricePerMillion ?? 0.0)
           : 0.0,
       pricePerRequest: _billingMode == 'COUNT'
-          ? (perReq ?? fallback?.pricePerRequest ?? 0.0)
+          ? (perReq ?? inherited?.pricePerRequest ?? 0.0)
           : 0.0,
       currency: _currency,
     );
@@ -1150,7 +1190,7 @@ class _ModelCustomPricingSectionState extends State<ModelCustomPricingSection> {
     final scheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
     final satin = SettingsSatinPalette.of(theme);
-    final inherited = _inherited;
+    final inherited = _matchingDefault;
     final rate = widget.provider.priceRate ?? widget.summary?.providerPriceRate;
     final currencySymbol = _currency == core.PricingCurrency.cny ? '¥' : '\$';
 
@@ -1220,7 +1260,7 @@ class _ModelCustomPricingSectionState extends State<ModelCustomPricingSection> {
                   ),
                   child: Text(
                     l10n.settingsModelPricingEffectiveRate(
-                      '${formatCompactMultiplier(rate)}×',
+                      formatCompactMultiplier(rate),
                     ),
                     style: theme.textTheme.labelSmall?.copyWith(
                       fontSize: 10.5,
@@ -1329,6 +1369,7 @@ class _ModelCustomPricingSectionState extends State<ModelCustomPricingSection> {
                 decoration: satinCompactInputDecoration(
                   context,
                   label: l10n.settingsModelPricingPerRequest,
+                  floatingLabelBehavior: FloatingLabelBehavior.always,
                   prefixText: currencySymbol,
                   hintText: _hintFor(inherited?.pricePerRequest),
                 ),
@@ -1374,6 +1415,7 @@ class _ModelCustomPricingSectionState extends State<ModelCustomPricingSection> {
         decoration: satinCompactInputDecoration(
           context,
           label: label,
+          floatingLabelBehavior: FloatingLabelBehavior.always,
           prefixText: prefix,
           suffixText: '/1M',
           hintText: hint,

@@ -499,10 +499,10 @@ pub fn validate_rate_windows(
 }
 
 /// Returns the matching time-window rate at `at_local` for `model_id`, or `0.0` outside windows.
-pub fn rate_at_model(
+pub fn rate_at_model<Tz: chrono::TimeZone>(
     windows: &[crate::ModelConfigData::ProviderRateWindow],
     model_id: &str,
-    at_local: chrono::DateTime<chrono::Local>,
+    at_local: chrono::DateTime<Tz>,
 ) -> f64 {
     use chrono::{Datelike, Timelike};
     if windows.is_empty() {
@@ -597,14 +597,61 @@ pub fn resolve_effective_model_pricing(
 pub fn resolve_effective_model_pricing_now(
     config: &crate::ModelConfigData::ResolvedModelConfig,
 ) -> Option<crate::ModelConfigData::ModelPricing> {
+    resolve_configured_pricing_at(config, chrono::Local::now())
+}
+
+/// Applies the catalog's declared schedule to the inherited model price.
+fn resolve_configured_pricing_at(
+    config: &crate::ModelConfigData::ResolvedModelConfig,
+    at: chrono::DateTime<chrono::Local>,
+) -> Option<crate::ModelConfigData::ModelPricing> {
+    let official_rate = if config.pricingFromOverride {
+        1.0
+    } else {
+        crate::ModelCatalog::ModelCatalog::pricingSchedule(&config.apiProviderTypeId)
+            .map_or(1.0, |schedule| {
+                schedule.rateAt(&config.apiEndpoint, &config.modelId, at)
+            })
+    };
     resolve_effective_model_pricing(
         config.pricing.as_ref(),
         config.pricingFromOverride,
         config.priceRate,
         &config.rateWindows,
         &config.modelId,
-        Some(chrono::Local::now()),
+        Some(at),
     )
+    .map(|pricing| scale_model_pricing(&pricing, official_rate))
+}
+
+impl crate::ModelConfigData::OfficialPricingSchedule {
+    /// Matches the catalog's HTTPS origin without accepting relay hosts or custom ports.
+    pub fn matchesEndpoint(&self, endpoint: &str) -> bool {
+        let Some((scheme, rest)) = endpoint.trim().split_once("://") else {
+            return false;
+        };
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        scheme.eq_ignore_ascii_case("https")
+            && (authority.eq_ignore_ascii_case(&self.endpointHost)
+                || authority
+                    .strip_suffix(":443")
+                    .is_some_and(|host| host.eq_ignore_ascii_case(&self.endpointHost)))
+    }
+
+    /// Evaluates the declared windows in their own timezone and excludes catalog dates.
+    fn rateAt(&self, endpoint: &str, modelId: &str, at: chrono::DateTime<chrono::Local>) -> f64 {
+        if !self.matchesEndpoint(endpoint) {
+            return 1.0;
+        }
+        let offset = chrono::FixedOffset::east_opt(self.utcOffsetMinutes * 60)
+            .expect("catalog timezone must be valid");
+        let local = at.with_timezone(&offset);
+        if self.excludedDates.contains(&local.format("%Y-%m-%d").to_string()) {
+            return 1.0;
+        }
+        let rate = rate_at_model(&self.rateWindows, modelId, local);
+        if rate > 0.0 { rate } else { 1.0 }
+    }
 }
 
 #[cfg(test)]
@@ -634,6 +681,87 @@ mod tests {
             .single()
             .unwrap();
         assert_eq!(rate_at_model(&windows, "deepseek-chat", sun_0200), 0.0);
+    }
+
+    /// Verifies that schedule evaluation depends only on the declared catalog fields.
+    #[test]
+    fn pricing_schedule_uses_declared_timezone_models_and_excluded_dates() {
+        use crate::ModelConfigData::OfficialPricingSchedule;
+        let schedule = OfficialPricingSchedule {
+            endpointHost: "vendor.example".into(),
+            utcOffsetMinutes: -210,
+            rateWindows: vec![ProviderRateWindow {
+                days: vec![3],
+                start: "09:30".into(),
+                end: "10:30".into(),
+                rate: 0.75,
+                models: vec!["test-model".into()],
+            }],
+            excludedDates: vec!["2026-12-23".into()],
+        };
+        let at = |day| chrono::Utc.with_ymd_and_hms(2026, 12, day, 13, 0, 0)
+            .unwrap().with_timezone(&chrono::Local);
+        assert_eq!(schedule.rateAt("https://vendor.example/v1", "test-model", at(16)), 0.75);
+        assert_eq!(schedule.rateAt("https://vendor.example/v1", "other-model", at(16)), 1.0);
+        assert_eq!(schedule.rateAt("https://vendor.example/v1", "test-model", at(23)), 1.0);
+        for endpoint in ["https://relay.example/v1", "http://vendor.example/v1",
+            "https://vendor.example:444/v1", "https://vendor.example@relay.example/v1"] {
+            assert!(!schedule.matchesEndpoint(endpoint));
+        }
+        assert!(schedule.matchesEndpoint("https://VENDOR.EXAMPLE:443/v1"));
+    }
+
+    /// Checks official price changes at the clock boundaries without changing user or relay prices.
+    #[test]
+    fn official_pricing_obeys_beijing_clock_and_price_source() {
+        use crate::ModelConfigData::ResolvedModelConfig;
+        let mut config = ResolvedModelConfig {
+            providerId: String::new(),
+            providerName: String::new(),
+            modelId: "deepseek-v4-flash".into(),
+            apiKey: String::new(),
+            apiEndpoint: "https://api.deepseek.com/v1/chat/completions".into(),
+            apiProviderType: ApiProviderType::DEEPSEEK,
+            apiProviderTypeId: "DEEPSEEK".into(),
+            useMultipleApiKeys: false,
+            apiKeyPool: Vec::new(),
+            currentKeyIndex: 0,
+            keyRotationMode: String::new(),
+            customHeaders: String::new(),
+            requestLimitPerMinute: 0,
+            maxConcurrentRequests: 1,
+            pricing: Some(ModelPricing::token(0.15, Some(0.003), 0.6, PricingCurrency::USD)),
+            context: Default::default(),
+            capabilities: Default::default(),
+            builtinTools: Vec::new(),
+            request: Default::default(),
+            parameters: Vec::new(),
+            thinking: Default::default(),
+            thinkingLevel: None,
+            summary: Default::default(),
+            localRuntime: Default::default(),
+            priceRate: None,
+            rateWindows: Vec::new(),
+            pricingFromOverride: false,
+        };
+        let at = |month, day, hour, minute| chrono::Utc
+            .with_ymd_and_hms(2026, month, day, hour, minute, 0)
+            .unwrap().with_timezone(&chrono::Local);
+        let price = |config: &ResolvedModelConfig, time| {
+            resolve_configured_pricing_at(config, time).unwrap().inputPricePerMillion
+        };
+        assert_eq!(price(&config, at(12, 16, 0, 59)), 0.15); // 08:59 BJT
+        assert_eq!(price(&config, at(12, 16, 1, 0)), 0.30);
+        assert_eq!(price(&config, at(12, 16, 4, 0)), 0.15);
+        assert_eq!(price(&config, at(12, 16, 6, 0)), 0.30);
+        assert_eq!(price(&config, at(12, 16, 10, 0)), 0.15);
+        assert_eq!(price(&config, at(12, 19, 1, 0)), 0.15); // Saturday
+        assert_eq!(price(&config, at(10, 1, 1, 0)), 0.15); // National Day
+        config.pricingFromOverride = true;
+        assert_eq!(price(&config, at(12, 16, 1, 0)), 0.15);
+        config.pricingFromOverride = false;
+        config.apiEndpoint = "https://api.deepseek.com.relay.example/v1".into();
+        assert_eq!(price(&config, at(12, 16, 1, 0)), 0.15);
     }
 
     #[test]
