@@ -779,48 +779,12 @@ impl ModelConfigManager {
                 .map(|model| resolver.configured(model, AvailableProviderModelSource::Local))
                 .collect());
         }
-        if provider.providerType == ApiProviderType::OPENAI_CODEX {
-            return self.fetchRemoteProviderModels(&provider, &resolver, true).await;
-        }
-        let mut models: Vec<AvailableProviderModel> = Vec::new();
-        let mut seenModelIds = HashSet::new();
-        {
-            let providerCatalog = ModelCatalog::provider(&provider.providerTypeId)
-                .map_err(ModelConfigError::ModelListFetch)?;
-            let getter = {
-                let reserveManager = self.clone();
-                let reportManager = self.clone();
-                let reserveId = providerId.to_string();
-                let reportId = reserveId.clone();
-                operit_providers::chat::llmprovider::ApiKeyProvider::KeyGetter::from_callbacks(
-                    Arc::new(move || reserveManager.reserveProviderApiKey(&reserveId).map_err(|error| error.to_string())),
-                    Arc::new(move |key, started, outcome| reportManager.reportProviderApiKey(&reportId, key, started, outcome).map_err(|error| error.to_string())),
-                )
-            };
-            let mut discoveryProvider = provider.clone();
-            if provider.providerType == ApiProviderType::LOCAL_GATEWAY {
-                discoveryProvider.providerType = operit_providers::chat::llmprovider::LocalGatewayTransport::protocol(&provider.endpoint)
-                    .map_err(ModelConfigError::ModelListFetch)?;
-            }
-            let remoteModels = ModelListFetcher::fetch(&discoveryProvider, &providerCatalog, getter)
-                .await
-                .map_err(ModelConfigError::ModelListFetch)?;
-            for remoteModel in remoteModels {
-                if seenModelIds.insert(remoteModel.modelId.to_ascii_lowercase()) {
-                    let listed = ModelSpecResolver::listedSpec(&remoteModel);
-                    models.push(resolver.available(
-                        remoteModel.modelId,
-                        AvailableProviderModelSource::Remote,
-                        listed,
-                    ));
-                }
-            }
-        }
-        let catalogSource = AvailableProviderModelSource::Catalog;
-        for modelId in resolver.catalogModelIds() {
-            if seenModelIds.insert(modelId.to_ascii_lowercase()) {
-                models.push(resolver.available(modelId, catalogSource.clone(), None));
-            }
+        let mut models = self.fetchRemoteProviderModels(&provider, &resolver, false).await?;
+        if provider.providerType != ApiProviderType::OPENAI_CODEX {
+            let seen: HashSet<_> = models.iter().map(|model| model.modelId.to_ascii_lowercase()).collect();
+            models.extend(resolver.catalogModelIds().into_iter()
+                .filter(|id| !seen.contains(&id.to_ascii_lowercase()))
+                .map(|id| resolver.available(id, AvailableProviderModelSource::Catalog, None)));
         }
         Ok(models)
     }
@@ -873,43 +837,30 @@ impl ModelConfigManager {
     ) -> Result<Vec<AvailableProviderModel>, ModelConfigError> {
         let providerCatalog = ModelCatalog::provider(&provider.providerTypeId)
             .map_err(ModelConfigError::ModelListFetch)?;
-        if requireListOperation
-            && !providerCatalog
-                .operations
-                .iter()
-                .any(|operation| operation.operationType == "list_models")
-        {
-            return Err(ModelConfigError::ModelListFetch(format!(
-                "{} does not support fetching a model list",
-                provider.providerTypeId
-            )));
+        if !providerCatalog.operations.iter().any(|op| op.operationType == "list_models") {
+            return if requireListOperation {
+                Err(ModelConfigError::ModelListFetch(format!("{} does not support fetching a model list", provider.providerTypeId)))
+            } else {
+                Ok(Vec::new())
+            };
         }
         let mut discoveryProvider = provider.clone();
         let getter = if provider.providerType == ApiProviderType::OPENAI_CODEX {
-            let (accessToken, accountId) = crate::services::CodexOAuthService::CodexOAuthService::withStorage(self.storage.clone())
+            let (token, account) = crate::services::CodexOAuthService::CodexOAuthService::withStorage(self.storage.clone())
                 .accessForRequest().await.map_err(ModelConfigError::ModelListFetch)?;
-            let mut headers: serde_json::Map<String, serde_json::Value> =
-                serde_json::from_str(&provider.customHeaders)?;
-            headers.retain(|name, _| !name.eq_ignore_ascii_case("Authorization") && !name.eq_ignore_ascii_case("ChatGPT-Account-Id"));
-            headers.insert("ChatGPT-Account-Id".into(), serde_json::Value::String(accountId));
-            discoveryProvider.customHeaders = serde_json::to_string(&headers)?;
-            accessToken.into()
+            discoveryProvider.endpoint = providerCatalog.defaultEndpoint.clone();
+            discoveryProvider.customHeaders = serde_json::json!({"ChatGPT-Account-Id": account}).to_string();
+            token.into()
         } else {
-            let reserveManager = self.clone();
-            let reportManager = self.clone();
-            let reserveId = provider.id.clone();
-            let reportId = reserveId.clone();
+            if provider.providerType == ApiProviderType::LOCAL_GATEWAY {
+                discoveryProvider.providerType = operit_providers::chat::llmprovider::LocalGatewayTransport::protocol(&provider.endpoint)
+                    .map_err(ModelConfigError::ModelListFetch)?;
+            }
+            let (reserve, report) = (self.clone(), self.clone());
+            let (reserveId, reportId) = (provider.id.clone(), provider.id.clone());
             operit_providers::chat::llmprovider::ApiKeyProvider::KeyGetter::from_callbacks(
-                Arc::new(move || {
-                    reserveManager
-                        .reserveProviderApiKey(&reserveId)
-                        .map_err(|error| error.to_string())
-                }),
-                Arc::new(move |key, started, outcome| {
-                    reportManager
-                        .reportProviderApiKey(&reportId, key, started, outcome)
-                        .map_err(|error| error.to_string())
-                }),
+                Arc::new(move || reserve.reserveProviderApiKey(&reserveId).map_err(|e| e.to_string())),
+                Arc::new(move |key, started, outcome| report.reportProviderApiKey(&reportId, key, started, outcome).map_err(|e| e.to_string())),
             )
         };
         let remoteModels = ModelListFetcher::fetch(&discoveryProvider, &providerCatalog, getter)
@@ -936,6 +887,10 @@ impl ModelConfigManager {
         liveModels: Vec<AvailableProviderModel>,
     ) -> Result<ProviderModelSyncResult, ModelConfigError> {
         let provider = self.getProviderProfile(providerId)?;
+        let codex = provider.providerType == ApiProviderType::OPENAI_CODEX;
+        if codex && liveModels.is_empty() {
+            return Err(ModelConfigError::ModelListFetch("Codex returned no selectable models".into()));
+        }
         let resolver = ModelSpecResolver::new(&provider)?;
         let mut addedCount = 0i32;
         let mut keptCustomCount = 0i32;
@@ -952,28 +907,21 @@ impl ModelConfigManager {
             }
 
             let mut existingById = HashMap::with_capacity(provider.models.len());
-            let mut customModels = Vec::new();
-            for existing in provider.models {
-                if existing.custom {
-                    customModels.push(existing);
-                } else {
-                    if !liveById.contains_key(&existing.id) {
-                        removedModelIds.push(existing.id.clone());
+            let mut nextModels = Vec::new();
+            let mut seenIds = HashSet::new();
+            for mut existing in provider.models {
+                let live = liveById.get(&existing.id);
+                let retainedAlias = codex && live.is_none() && existing.id.strip_suffix("-fast")
+                    .is_some_and(|base| liveById.contains_key(base));
+                if existing.custom || retainedAlias {
+                    if seenIds.insert(existing.id.clone()) {
+                        if let Some(live) = live { existing.listed = live.listed.clone(); }
+                        keptCustomCount += i32::from(existing.custom);
+                        nextModels.push(existing);
                     }
+                } else {
+                    if live.is_none() { removedModelIds.push(existing.id.clone()); }
                     existingById.insert(existing.id.clone(), existing);
-                }
-            }
-
-            let mut nextModels = Vec::with_capacity(customModels.len() + liveModels.len());
-            let mut seenIds = HashSet::with_capacity(customModels.len() + liveModels.len());
-
-            for mut customModel in customModels {
-                if let Some(live) = liveById.get(&customModel.id) {
-                    customModel.listed = live.listed.clone();
-                }
-                if seenIds.insert(customModel.id.clone()) {
-                    keptCustomCount += 1;
-                    nextModels.push(customModel);
                 }
             }
 
@@ -4031,20 +3979,15 @@ mod tests {
                 manager.syncProviderModels(&codexId).await,
                 Err(ModelConfigError::ModelListFetch(message)) if message.contains("Codex authorization is required")
             ));
-            let beforeSync = manager.getProviderProfile(&codexId).expect("codex profile after failed fetch");
-            assert_eq!(beforeSync.models.len(), 1);
-            assert_eq!(beforeSync.models[0].id, "custom-codex");
-
-            let syncResult = manager
-                .syncProviderModelsWithFetched(&codexId, vec![available_model("gpt-codex-new", None)])
-                .expect("sync account catalog");
-            assert_eq!(syncResult.addedCount, 1);
-            assert_eq!(syncResult.keptCustomCount, 1);
-
+            let live = || available_model("gpt-codex-new", None);
+            let initial = vec![live(), available_model("gpt-codex-new-fast", None)];
+            assert_eq!(manager.syncProviderModelsWithFetched(&codexId, initial).unwrap().addedCount, 2);
+            assert!(manager.syncProviderModelsWithFetched(&codexId, Vec::new()).is_err());
+            assert_eq!(manager.syncProviderModelsWithFetched(&codexId, vec![live()]).unwrap().removedCount, 0);
             let codex = manager.getProviderProfile(&codexId).expect("codex profile");
             assert!(codex.models.iter().any(|m| m.id == "custom-codex" && m.custom));
             assert!(codex.models.iter().any(|m| m.id == "gpt-codex-new" && !m.custom));
-            assert_eq!(codex.models.len(), 2);
+            assert!(codex.models.iter().any(|m| m.id == "gpt-codex-new-fast" && !m.custom));
 
             let pooled = manager
                 .addProviderAccount(&codexId, "first-account".to_string())

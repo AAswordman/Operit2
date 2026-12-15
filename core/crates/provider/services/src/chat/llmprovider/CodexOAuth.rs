@@ -8,9 +8,6 @@ use crate::chat::llmprovider::AIService::AiServiceError;
 
 /// Public Codex CLI OAuth client id used by ChatGPT subscription login.
 pub const CODEX_OAUTH_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
-/// Keep discovery and inference on the same Codex client catalog.
-pub(crate) const CODEX_CLIENT_VERSION: &str = "0.177.3";
-pub(crate) const CODEX_ORIGINATOR: &str = "codex_cli_rs";
 const CODEX_OAUTH_ISSUER: &str = "https://auth.openai.com";
 const CODEX_OAUTH_SCOPE: &str = "openid profile email offline_access";
 const CODEX_BROWSER_REDIRECT_URI: &str = "http://localhost:1455/auth/callback";

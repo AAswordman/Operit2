@@ -1,6 +1,5 @@
 //! Provider protocol routing for model discovery.
 
-mod codex;
 mod endpoint;
 mod gemini;
 mod request;
@@ -54,7 +53,11 @@ impl DiscoveryProtocol {
     ) -> Result<String, String> {
         match self {
             Self::Gemini => gemini::request_url(provider, operation),
-            Self::Codex => codex::request_url(provider, operation),
+            Self::Codex => {
+                let mut url = url::Url::parse(&request::catalog_url(provider, operation)?).map_err(|e| e.to_string())?;
+                url.query_pairs_mut().append_pair("client_version", "0.177.3");
+                Ok(url.into())
+            }
             Self::OpenCode if operation.operationType == "list_models" => {
                 request::opencode_url(provider)
             }
@@ -71,10 +74,7 @@ impl DiscoveryProtocol {
         match self {
             Self::Gemini => request::merge_custom_headers(request::json_headers(), &custom_headers),
             Self::Anthropic => request::anthropic_headers(&custom_headers),
-            Self::Codex => codex::request_headers(&custom_headers),
-            Self::Bearer | Self::OpenCode => {
-                request::bearer_headers(self, provider, &custom_headers)
-            }
+            _ => request::bearer_headers(self, provider, &custom_headers),
         }
     }
 
@@ -95,8 +95,39 @@ impl DiscoveryProtocol {
     ) -> Result<Vec<AvailableProviderModel>, String> {
         match self {
             Self::Gemini => gemini::parse_items(items, operation),
-            Self::Codex => codex::parse_items(items, operation),
+            Self::Codex => parse_codex_items(items, operation),
             _ => response::parse_items(items, operation),
         }
     }
+}
+
+/// Projects the account catalog and exposes the advertised Fast tier as a local model alias.
+fn parse_codex_items(items: &[Value], operation: &ProviderOperationSpec) -> Result<Vec<AvailableProviderModel>, String> {
+    use operit_model::ModelConfigData::ModelListedSpec;
+    use operit_model::ModelThinking::{ModelThinkingSpec, ThinkingLevel};
+    let mut models = Vec::new();
+    for item in items.iter().filter(|item| item["visibility"] == "list") {
+        let mut model = response::parse_item(item, operation)?;
+        if item["slug"].as_str().is_none_or(|id| id.trim().is_empty()) {
+            return Err("Codex returned a model without a valid slug".into());
+        }
+        let thinking = item["supported_reasoning_levels"].as_array().map(|levels| {
+            let mut efforts: Vec<_> = levels.iter().filter_map(|level| ThinkingLevel::fromEffort(level["effort"].as_str()?)).collect();
+            efforts.sort_by_key(|level| level.rank());
+            efforts.dedup();
+            ModelThinkingSpec { supported: efforts.iter().any(|level| level.isOn()), efforts, ..Default::default() }
+        });
+        model.listed = Some(ModelListedSpec { name: item["display_name"].as_str().map(str::to_owned), thinking, ..Default::default() });
+        if item["service_tiers"].as_array().is_some_and(|tiers| tiers.iter().any(|tier| tier["id"] == "priority"))
+            || item["additional_speed_tiers"].as_array().is_some_and(|tiers| tiers.iter().any(|tier| tier == "fast")) {
+            let mut fast = model.clone();
+            fast.modelId.push_str("-fast");
+            if let Some(name) = fast.listed.as_mut().and_then(|listed| listed.name.as_mut()) { name.push_str(" (Fast)"); }
+            models.push(model);
+            models.push(fast);
+        } else {
+            models.push(model);
+        }
+    }
+    Ok(models)
 }

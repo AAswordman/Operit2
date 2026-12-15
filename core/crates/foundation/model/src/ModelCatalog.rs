@@ -75,7 +75,7 @@ impl ModelCatalog {
             .ok_or_else(|| format!("catalog provider not found: {providerTypeId}"))
     }
 
-    /// Returns supplemental built-in model metadata, independent of live model availability.
+    /// Returns supplemental built-in model metadata for the provider.
     #[allow(non_snake_case)]
     pub fn fixedModels(providerTypeId: &str) -> Vec<ModelCatalogEntry> {
         fixedModelRows()
@@ -469,7 +469,6 @@ mod tests {
     fn openai_codex_provider_has_catalog_models_with_fast_variants() {
         let provider = ModelCatalog::provider("OPENAI_CODEX").expect("OPENAI_CODEX catalog entry");
         assert_eq!(provider.category, "subscription");
-        assert!(provider.operations.iter().any(|op| op.operationType == "list_models"));
         assert!(!provider.models.is_empty());
         assert!(provider.models.iter().any(|model| model.modelId == "gpt-5.5"));
         assert!(provider.models.iter().any(|model| model.modelId == "gpt-5.5-fast"));

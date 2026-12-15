@@ -2,7 +2,6 @@ use operit_model::MessagePartData::{MessageProviderData, MessageSearchResult, Re
 use super::ProviderResponse::{decode_metadata, provider_data};
 use operit_model::AiResponseStream::{AiResponseStream, AiResponseEvent};
 use super::ApiKeyProvider::KeyGetter;
-use super::CodexOAuth::{CODEX_CLIENT_VERSION, CODEX_ORIGINATOR};
 use super::ProviderHttp::KeyAuthentication;
 use async_trait::async_trait;
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
@@ -283,7 +282,7 @@ impl OpenAIResponsesProvider {
         let account_id = crate::chat::llmprovider::CodexOAuth::account_id_from_tokens(&tokens)?;
         self.key_getter = tokens.accessToken.into();
         self.customHeaders
-            .retain(|(name, _)| !name.eq_ignore_ascii_case("ChatGPT-Account-Id") && !name.eq_ignore_ascii_case("Authorization"));
+            .retain(|(name, _)| !name.eq_ignore_ascii_case("ChatGPT-Account-Id"));
         self.customHeaders
             .push(("ChatGPT-Account-Id".to_string(), account_id));
         Ok(())
@@ -364,6 +363,9 @@ impl OpenAIResponsesProvider {
     fn headers(&self) -> Result<HeaderMap, AiServiceError> {
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        if self.responsesProviderType == "OPENAI_CODEX" {
+            apply_codex_headers(&mut headers, &self.customHeaders)?;
+        }
         for (name, value) in &self.customHeaders {
             headers.insert(
                 HeaderName::from_bytes(name.as_bytes())
@@ -372,14 +374,11 @@ impl OpenAIResponsesProvider {
                     .map_err(|error| AiServiceError::RequestFailed(error.to_string()))?,
             );
         }
-        if self.responsesProviderType == "OPENAI_CODEX" {
-            apply_codex_headers(&mut headers, &self.customHeaders)?;
-        }
         Ok(headers)
     }
 }
 
-/// Adds the account and client identity shared by Codex discovery and inference.
+/// Adds the ChatGPT account header required by the Codex responses endpoint.
 pub(crate) fn apply_codex_headers(
     headers: &mut HeaderMap,
     custom_headers: &[(String, String)],
@@ -401,12 +400,11 @@ pub(crate) fn apply_codex_headers(
     );
     headers.insert(
         HeaderName::from_static("originator"),
-        HeaderValue::from_static(CODEX_ORIGINATOR),
+        HeaderValue::from_static("operit"),
     );
     headers.insert(
         HeaderName::from_static("user-agent"),
-        HeaderValue::from_str(&format!("{CODEX_ORIGINATOR}/{CODEX_CLIENT_VERSION} operit"))
-            .map_err(|error| AiServiceError::RequestFailed(error.to_string()))?,
+        HeaderValue::from_static("operit"),
     );
     Ok(())
 }

@@ -301,13 +301,6 @@ impl ModelSpecResolver {
 
     /// Returns the ids of the other models the catalog lists for this provider.
     pub(crate) fn catalogModelIds(&self) -> Vec<String> {
-        if !self.fixedModels.is_empty() {
-            return self
-                .fixedModels
-                .iter()
-                .map(|entry| entry.modelId.clone())
-                .collect();
-        }
         match &self.catalog {
             Some(catalog) => catalog
                 .providerModels(&self.catalogProviderIds)
