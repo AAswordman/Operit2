@@ -9,6 +9,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:operit2/core/device/DeviceSurfaceController.dart';
 import 'package:operit2/core/host/AppToastController.dart';
+import 'package:operit2/ui/window/OperitWindowPlatform.dart';
 import '../WorkspaceArtifactOwner.dart';
 import 'DeviceSurfaceGeometry.dart';
 import 'DeviceSurfaceKeyboard.dart';
@@ -49,6 +50,7 @@ class _WorkspaceDeviceSurfaceContentState
     with WidgetsBindingObserver {
   late final DeviceSurfaceController _controller;
   late final ValueNotifier<String> _title;
+  late final ValueNotifier<bool> _fixed;
   ValueListenable<TickerModeData>? _visibility;
   bool _visibilityUpdateScheduled = false;
   bool _standalone = false;
@@ -61,6 +63,7 @@ class _WorkspaceDeviceSurfaceContentState
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _title = ValueNotifier(widget.title);
+    _fixed = ValueNotifier(!operitUsesDesktopLayout);
     _controller = widget.createController(
       widget.owner?.nodeId,
       widget.windowId,
@@ -138,6 +141,7 @@ class _WorkspaceDeviceSurfaceContentState
         builder: (context) => _DeviceSurfaceViewer(
           controller: _controller,
           title: _title,
+          fixed: _fixed,
           owner: widget.owner,
           onTargetChanged: _targetChanged,
         ),
@@ -155,6 +159,7 @@ class _WorkspaceDeviceSurfaceContentState
       : _DeviceSurfaceViewer(
           controller: _controller,
           title: _title,
+          fixed: _fixed,
           owner: widget.owner,
           onTargetChanged: _targetChanged,
           onOpenPage: _openPage,
@@ -167,6 +172,7 @@ class _WorkspaceDeviceSurfaceContentState
     WidgetsBinding.instance.removeObserver(this);
     _controller.dispose();
     _title.dispose();
+    _fixed.dispose();
     super.dispose();
   }
 }
@@ -181,6 +187,7 @@ enum _DeviceSurfaceAction {
   trackpad,
   shortcuts,
   settings,
+  fixed,
   resetZoom,
   openPage,
 }
@@ -190,12 +197,14 @@ class _DeviceSurfaceViewer extends StatefulWidget {
   const _DeviceSurfaceViewer({
     required this.controller,
     required this.title,
+    required this.fixed,
     required this.owner,
     required this.onTargetChanged,
     this.onOpenPage,
   });
   final DeviceSurfaceController controller;
   final ValueListenable<String> title;
+  final ValueNotifier<bool> fixed;
   final WorkspaceArtifactOwner? owner;
   final void Function(String? windowId, String title) onTargetChanged;
   final VoidCallback? onOpenPage;
@@ -237,16 +246,34 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
   Offset? _heldOrigin;
   DeviceSurfaceController get controller => widget.controller;
 
+  /// Forwards direct touches as native presses while the fitted picture is pinned.
+  bool get _fixedTouch => widget.fixed.value && !_trackpad;
+
   /// Owns the short elastic return independently of the native video stream.
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _keyboard = DeviceSurfaceKeyboard(controller);
+    widget.fixed.addListener(_fixedChanged);
     _spring = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 220),
     )..addListener(_springTick);
+  }
+
+  /// Ends the previous gesture before changing between local and remote manipulation.
+  void _fixedChanged() {
+    controller.releaseInput();
+    _buttons.clear();
+    _touches.clear();
+    _gestureTouches.clear();
+    _pendingScale = null;
+    _touchDown = false;
+    _touchOrigin = null;
+    _heldOrigin = null;
+    if (widget.fixed.value) _resetZoom();
+    setState(() {});
   }
 
   /// Detaches the IME before another application can receive local keyboard input.
@@ -388,6 +415,14 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
       if (!firstTouch) {
         _heldOrigin = null;
         _endTouchDrag();
+      }
+      if (_fixedTouch &&
+          firstTouch &&
+          controller.checkInputReady() &&
+          _geometry?.toSource(event.localPosition) != null) {
+        _focus.requestFocus();
+        _buttons[event.pointer] = 0;
+        _pointer(event.localPosition, 'down', 0);
       }
       return;
     }
@@ -555,6 +590,7 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
 
   /// Applies one coherent sample after the frame has received both finger positions.
   void _applyScaleUpdate(ScaleUpdateDetails details) {
+    if (_fixedTouch) return;
     if (details.pointerCount != _gesturePointers) {
       _beginGesture(
         details.localFocalPoint,
@@ -610,6 +646,7 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
       });
       return;
     }
+    if (widget.fixed.value) return;
     final geometry = _geometry;
     if (geometry == null) return;
     final startingZoom = _gestureZoom < 1
@@ -1005,6 +1042,8 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
         await _shortcuts();
       case _DeviceSurfaceAction.settings:
         await _settings();
+      case _DeviceSurfaceAction.fixed:
+        widget.fixed.value = !widget.fixed.value;
       case _DeviceSurfaceAction.resetZoom:
         _resetZoom();
       case _DeviceSurfaceAction.openPage:
@@ -1182,6 +1221,11 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
             child: Text(context.l10n.uiWorkspaceDeviceSurfaceContentChild7),
           ),
         const PopupMenuDivider(),
+        CheckedPopupMenuItem(
+          value: _DeviceSurfaceAction.fixed,
+          checked: widget.fixed.value,
+          child: Text(context.l10n.uiWorkspaceDeviceSurfaceFixed),
+        ),
         if (controller.controlling) ...[
           PopupMenuItem(
             value: _DeviceSurfaceAction.trackpad,
@@ -1279,8 +1323,7 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
                     _moveCursor(e.localDelta);
                   }
                 }
-                if (e.kind != PointerDeviceKind.touch &&
-                    _buttons.containsKey(e.pointer)) {
+                if (_buttons.containsKey(e.pointer)) {
                   _pointer(
                     e.localPosition,
                     'move',
@@ -1296,13 +1339,13 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
                 behavior: HitTestBehavior.opaque,
                 supportedDevices: const {PointerDeviceKind.touch},
                 dragStartBehavior: DragStartBehavior.down,
-                onTapUp: (d) => _tap(d.localPosition),
-                onLongPressStart: _holdStart,
-                onLongPressMoveUpdate: _holdMove,
-                onLongPressEnd: _holdEnd,
-                onScaleStart: _scaleStart,
-                onScaleUpdate: _scaleUpdate,
-                onScaleEnd: _scaleEnd,
+                onTapUp: _fixedTouch ? null : (d) => _tap(d.localPosition),
+                onLongPressStart: _fixedTouch ? null : _holdStart,
+                onLongPressMoveUpdate: _fixedTouch ? null : _holdMove,
+                onLongPressEnd: _fixedTouch ? null : _holdEnd,
+                onScaleStart: _fixedTouch ? null : _scaleStart,
+                onScaleUpdate: _fixedTouch ? null : _scaleUpdate,
+                onScaleEnd: _fixedTouch ? null : _scaleEnd,
                 child: RepaintBoundary(
                   child: SizedBox.fromSize(
                     size: constraints.biggest,
@@ -1363,6 +1406,7 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    widget.fixed.removeListener(_fixedChanged);
     controller.releaseInput();
     _keyboard.dispose();
     _spring.dispose();

@@ -5471,6 +5471,7 @@
   },
   "uiWorkspaceDeviceSurfaceContentChild": "设备界面已在独立页面打开",
   "uiWorkspaceDeviceSurfaceContentTitle": "画面与传输",
+  "uiWorkspaceDeviceSurfaceFixed": "Pin view",
   "uiWorkspaceDeviceSurfaceContentChildren": "帧率上限 {maxFps} FPS",
   "@uiWorkspaceDeviceSurfaceContentChildren": {
     "description": "UI copy in ui/features/chat/components/workspace/device/WorkspaceDeviceSurfaceContent.dart",

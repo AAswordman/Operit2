@@ -5040,6 +5040,7 @@
   "uiWorkspaceDeviceSurfaceContentShowControlError": "Ошибка управления устройством: {error}",
   "uiWorkspaceDeviceSurfaceContentChild": "Экран устройства открыт отдельно",
   "uiWorkspaceDeviceSurfaceContentTitle": "Изображение и передача",
+  "uiWorkspaceDeviceSurfaceFixed": "Закрепить изображение",
   "uiWorkspaceDeviceSurfaceContentChildren": "Частота до {maxFps} кадр/с",
   "uiWorkspaceDeviceSurfaceContentChildren2": "Максимальная ширина: {maxWidth}",
   "uiWorkspaceDeviceSurfaceContentChildren3": "Битрейт до {bandwidthKbps} кбит/с",

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ui' as ui;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
@@ -10,6 +11,7 @@ import 'package:operit2/core/device/DeviceSurfaceController.dart';
 import 'package:operit2/core/link/CoreLinkCodec.dart';
 import 'package:operit2/core/link/CoreLinkProtocol.dart';
 import 'package:operit2/core/logging/ClientLogger.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
 import 'package:operit2/ui/common/components/RetainedPage.dart';
@@ -19,6 +21,162 @@ import 'package:operit2/ui/features/chat/components/workspace/device/WorkspaceDe
 /// Verifies the coordinate and connection invariants that prevent cross-window input mistakes.
 void main() {
   setUpAll(ClientLogger.initialize);
+  for (final platform in [TargetPlatform.android, TargetPlatform.windows]) {
+    testWidgets(
+      '$platform defaults pinning and forwards pinned touch without gesture delay',
+      (tester) async {
+        final bridge = _VideoBridge();
+        late DeviceSurfaceController controller;
+        late _Presenter presenter;
+        await tester.pumpWidget(
+          MaterialApp(
+            locale: const Locale('zh'),
+            supportedLocales: AppLocalizations.supportedLocales,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            home: Scaffold(
+              body: WorkspaceDeviceSurfaceContent(
+                owner: null,
+                windowId: 'window-7',
+                title: 'Test window',
+                createController: (nodeId, windowId) =>
+                    controller = DeviceSurfaceController(
+                      nodeId: nodeId,
+                      windowId: windowId,
+                      clients: GeneratedCoreProxyClients(bridge),
+                      createPresenter: () => presenter = _Presenter(),
+                    ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final mobile = platform == TargetPlatform.android;
+        await tester.tap(find.byIcon(Icons.more_vert));
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<CheckedPopupMenuItem>(_fixedMenuItem).checked,
+          mobile,
+        );
+        await tester.tapAt(const Offset(8, 8));
+        await tester.pumpAndSettle();
+
+        final video = find.byKey(const ValueKey('device-video'));
+        final fitted = tester.getRect(video);
+        await tester.dragFrom(fitted.center, const Offset(40, 20));
+        await tester.pumpAndSettle();
+        expect(
+          tester.getRect(video).topLeft - fitted.topLeft,
+          mobile ? Offset.zero : const Offset(40, 20),
+        );
+        expect(bridge.pushRequest, isNull);
+        final first = await tester.startGesture(
+          fitted.center - const Offset(50, 0),
+        );
+        final second = await tester.startGesture(
+          fitted.center + const Offset(50, 0),
+          pointer: 2,
+        );
+        await first.moveBy(const Offset(-30, 0));
+        await second.moveBy(const Offset(30, 0));
+        await tester.pump();
+        if (mobile) {
+          expect(tester.getRect(video), fitted);
+        } else {
+          expect(tester.getRect(video).width, greaterThan(fitted.width));
+        }
+        await first.up();
+        await second.up();
+        await tester.pumpAndSettle();
+        if (!mobile) {
+          await tester.tap(find.byIcon(Icons.more_vert));
+          await tester.pumpAndSettle();
+          await tester.tap(_fixedMenuItem);
+          await tester.pumpAndSettle();
+        }
+        expect(tester.getRect(video), fitted);
+        controller.startControl();
+        await tester.pumpAndSettle();
+        bridge.sink.items.clear();
+        final builds = presenter.builds;
+
+        final finger = await tester.startGesture(fitted.center);
+        await tester.pump(const Duration(milliseconds: 10));
+        final down = _pointerEvents(bridge).single;
+        expect(down['phase'], 'down');
+        expect(down['x'], closeTo(960, .001));
+        expect(down['y'], closeTo(540, .001));
+        await finger.moveBy(const Offset(1, 2));
+        await tester.pump(const Duration(milliseconds: 10));
+        final move = _pointerEvents(bridge).last;
+        expect(move['phase'], 'move');
+        expect(move['x'], closeTo(960 + 1920 / fitted.width, .001));
+        expect(move['y'], closeTo(540 + 2160 / fitted.height, .001));
+        await finger.moveTo(fitted.bottomRight + const Offset(50, 50));
+        await finger.up();
+        await tester.pump(const Duration(milliseconds: 10));
+        final up = _pointerEvents(bridge).last;
+        expect(up['phase'], 'up');
+        expect(up['x'], 1919);
+        expect(up['y'], 1079);
+        expect(tester.getRect(video), fitted);
+        expect(presenter.builds, builds);
+
+        bridge.sink.items.clear();
+        await tester.tapAt(const Offset(240, 10));
+        await tester.pump(const Duration(milliseconds: 10));
+        expect(_pointerEvents(bridge), isEmpty);
+        final cancelled = await tester.startGesture(fitted.center);
+        await cancelled.cancel();
+        await tester.pump(const Duration(milliseconds: 10));
+        expect(_pointerEvents(bridge).single['phase'], 'down');
+        final events = bridge.sink.items.expand(
+          (item) => decodeCoreLink(item as Uint8List) as List,
+        );
+        expect(events.last['type'], 'release');
+
+        await tester.tap(find.byIcon(Icons.more_vert));
+        await tester.pumpAndSettle();
+        await tester.tap(_fixedMenuItem);
+        await tester.pumpAndSettle();
+        bridge.sink.items.clear();
+        await tester.dragFrom(fitted.center, const Offset(40, 20));
+        await tester.pumpAndSettle();
+        expect(
+          tester.getRect(video).topLeft - fitted.topLeft,
+          const Offset(40, 20),
+        );
+        expect(_pointerEvents(bridge), isEmpty);
+
+        // Keep the manual choice when the viewer is re-created on another page.
+        await tester.tap(find.byIcon(Icons.more_vert));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('在独立页面打开'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byIcon(Icons.more_vert));
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<CheckedPopupMenuItem>(_fixedMenuItem).checked,
+          isFalse,
+        );
+        await tester.tap(_fixedMenuItem);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byType(BackButton));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byIcon(Icons.more_vert));
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<CheckedPopupMenuItem>(_fixedMenuItem).checked,
+          isTrue,
+        );
+        await tester.tapAt(const Offset(8, 8));
+        await tester.pumpAndSettle();
+        await tester.pumpWidget(const SizedBox());
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      },
+      variant: TargetPlatformVariant.only(platform),
+    );
+  }
   testWidgets(
     'nested retained viewers suspend capture and control without build errors',
     (tester) async {
@@ -34,6 +192,9 @@ void main() {
       var creations = 0;
       await tester.pumpWidget(
         MaterialApp(
+          locale: const Locale('zh'),
+          supportedLocales: AppLocalizations.supportedLocales,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
           home: Scaffold(
             body: Column(
               children: [
@@ -123,7 +284,10 @@ void main() {
       expect((bridge.watches.single.args as Map)['maxWidth'], 2560);
       expect((bridge.watches.single.args as Map)['bitrateKbps'], 12000);
       expect((bridge.feedbackSinks.single.items.last as Map)['fps'], 120);
-      expect((bridge.feedbackSinks.single.items.last as Map)['bitrateKbps'], 12000);
+      expect(
+        (bridge.feedbackSinks.single.items.last as Map)['bitrateKbps'],
+        12000,
+      );
       controller.maxFps = 15;
       controller.applyVideoSettings(previousWidth: controller.maxWidth);
       await tester.pump();
@@ -197,7 +361,9 @@ void main() {
       );
       await tester.pump();
       for (var i = 0; i < 100 && controller.cursor.value?.image == null; i++) {
-        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)),
+        );
         await tester.pump();
       }
       expect(controller.error, isNull);
@@ -229,15 +395,22 @@ void main() {
       controller.dispose();
     },
   );
-  for (final trackpad in [false, true]) {
+  for (final (trackpad, fixed) in [
+    (false, false),
+    (true, false),
+    (true, true),
+  ]) {
     testWidgets(
-      'parallel fingers ${trackpad ? 'scroll remotely' : 'pan locally'} without rebuilding video',
+      'parallel fingers ${trackpad ? 'scroll remotely' : 'pan locally'} with fixed=$fixed without rebuilding video',
       (tester) async {
         final bridge = _VideoBridge();
         late DeviceSurfaceController controller;
         late _Presenter presenter;
         await tester.pumpWidget(
           MaterialApp(
+            locale: const Locale('zh'),
+            supportedLocales: AppLocalizations.supportedLocales,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
             home: Scaffold(
               body: WorkspaceDeviceSurfaceContent(
                 owner: null,
@@ -259,6 +432,12 @@ void main() {
         await tester.pumpAndSettle();
         controller.startControl();
         await tester.pumpAndSettle();
+        if (fixed) {
+          await tester.tap(find.byIcon(Icons.more_vert));
+          await tester.pumpAndSettle();
+          await tester.tap(_fixedMenuItem);
+          await tester.pumpAndSettle();
+        }
         if (trackpad) {
           await tester.tap(find.byTooltip('远控操作（控制中）'));
           await tester.pumpAndSettle();
@@ -340,6 +519,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
       },
+      variant: TargetPlatformVariant.only(TargetPlatform.windows),
     );
   }
   testWidgets(
@@ -349,6 +529,9 @@ void main() {
       late DeviceSurfaceController controller;
       await tester.pumpWidget(
         MaterialApp(
+          locale: const Locale('zh'),
+          supportedLocales: AppLocalizations.supportedLocales,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
           home: Scaffold(
             body: WorkspaceDeviceSurfaceContent(
               owner: null,
@@ -425,6 +608,9 @@ void main() {
       addTearDown(tester.view.resetViewInsets);
       await tester.pumpWidget(
         MaterialApp(
+          locale: const Locale('zh'),
+          supportedLocales: AppLocalizations.supportedLocales,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
           home: Scaffold(
             body: WorkspaceDeviceSurfaceContent(
               owner: null,
@@ -444,10 +630,12 @@ void main() {
       bridge.complete(epoch: 1, key: true, sequence: 1);
       await tester.pumpAndSettle();
       expect(tester.getRect(find.text('接管')).top, greaterThan(500));
-      final picture = find.ancestor(
-        of: find.byKey(const ValueKey('device-pointer-overlay')),
-        matching: find.byType(GestureDetector),
-      ).first;
+      final picture = find
+          .ancestor(
+            of: find.byKey(const ValueKey('device-pointer-overlay')),
+            matching: find.byType(GestureDetector),
+          )
+          .first;
       expect(
         tester.getRect(picture).bottom,
         lessThanOrEqualTo(tester.getRect(find.text('接管')).top),
@@ -529,16 +717,14 @@ void main() {
         );
       }
       await tester.pump(const Duration(milliseconds: 10));
-      final deletes = bridge.sink.items
-          .expand((item) => decodeCoreLink(item as Uint8List) as List);
-      expect(
-        deletes.map((event) => [event['usage'], event['down']]),
-        [
-          [42, true],
-          [42, true],
-          [42, false],
-        ],
+      final deletes = bridge.sink.items.expand(
+        (item) => decodeCoreLink(item as Uint8List) as List,
       );
+      expect(deletes.map((event) => [event['usage'], event['down']]), [
+        [42, true],
+        [42, true],
+        [42, false],
+      ]);
       tester.view.viewInsets = const FakeViewPadding(bottom: 180);
       await tester.pump();
       expect(
@@ -596,6 +782,9 @@ void main() {
       bridge.openingInput = opening.future;
       await tester.pumpWidget(
         MaterialApp(
+          locale: const Locale('zh'),
+          supportedLocales: AppLocalizations.supportedLocales,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
           home: Scaffold(
             body: WorkspaceDeviceSurfaceContent(
               owner: null,
@@ -664,9 +853,13 @@ void main() {
       expect(released.map((event) => event['phase']), ['up']);
       final dragPhases = bridge.sink.items
           .expand((item) => decodeCoreLink(item as Uint8List) as List)
-          .map((event) => event['phase']).toList();
+          .map((event) => event['phase'])
+          .toList();
       expect(dragPhases.take(3), ['down', 'up', 'down']);
-      expect(dragPhases.sublist(3, dragPhases.length - 1), everyElement('move'));
+      expect(
+        dragPhases.sublist(3, dragPhases.length - 1),
+        everyElement('move'),
+      );
       expect(dragPhases.last, 'up');
       final beforeLocalGestures = bridge.sink.items.length;
 
@@ -732,6 +925,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
     },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
 
   testWidgets(
@@ -1060,7 +1254,8 @@ void main() {
       expect((bridge.watches.last.args as Map)['windowId'], 'window-7');
       controller.setActive(false);
       bridge.frame.complete(
-        encodeCoreLink({'Ok': {
+        encodeCoreLink({
+          'Ok': {
             'sessionId': 'video-1',
             'codec': 'h264',
             'encoder': 'test-hardware',
@@ -1069,7 +1264,8 @@ void main() {
             'height': 720,
             'sourceWidth': 1920,
             'sourceHeight': 1080,
-          }}),
+          },
+        }),
       );
       await tester.pump(const Duration(seconds: 2));
       expect(controller.presenter, isNull);
@@ -1174,6 +1370,17 @@ void main() {
     },
   );
 }
+
+/// Finds the selectable menu row independently of its animated checkmark and label.
+Finder get _fixedMenuItem =>
+    find.byWidgetPredicate((widget) => widget is CheckedPopupMenuItem);
+
+/// Reads native pointer transitions from the actual encoded input batches.
+List<Map> _pointerEvents(_VideoBridge bridge) => bridge.sink.items
+    .expand((item) => decodeCoreLink(item as Uint8List) as List)
+    .where((event) => event['type'] == 'pointer')
+    .cast<Map>()
+    .toList();
 
 class _Presenter extends FvpLiveVideo {
   /// Tracks hardware presenter ownership without allocating a real test texture.
@@ -1353,12 +1560,14 @@ class _DeviceBridge extends OperitRuntimeBridge {
     calls.add(request);
     if (request.methodName == 'deviceSurfaceCapabilities') {
       return Future.value(
-        encodeCoreLink({'Ok': {
+        encodeCoreLink({
+          'Ok': {
             'maxFps': maxFps,
             'physicalKeyboard': physicalKeyboard,
             'systemKeys': ['BACK'],
             'textMode': 'replace',
-          }}),
+          },
+        }),
       );
     }
     if (request.methodName == 'closeDeviceVideo') {

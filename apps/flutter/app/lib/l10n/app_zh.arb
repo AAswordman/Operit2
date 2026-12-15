@@ -4199,6 +4199,7 @@
   "uiWorkspaceDeviceSurfaceContentShowControlError": "设备控制失败 · {error}",
   "uiWorkspaceDeviceSurfaceContentChild": "设备界面已在独立页面打开",
   "uiWorkspaceDeviceSurfaceContentTitle": "画面与传输",
+  "uiWorkspaceDeviceSurfaceFixed": "固定",
   "uiWorkspaceDeviceSurfaceContentChildren": "帧率上限 {maxFps} FPS",
   "uiWorkspaceDeviceSurfaceContentChildren2": "最大宽度 {maxWidth}",
   "uiWorkspaceDeviceSurfaceContentChildren3": "码率上限 {bandwidthKbps} kbps",

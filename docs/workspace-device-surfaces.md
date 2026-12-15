@@ -103,7 +103,18 @@ provides Ctrl/Cmd combinations and Alt+Tab. Local operating-system reserved
 shortcuts may be intercepted before Flutter receives them; the menu can submit
 supported combinations explicitly. Unicode text has a separate action.
 
-In direct touch mode, a one-finger swipe pans the picture locally, including in
+The overflow menu's **Pin view** option locks the picture to its fitted size and
+position. It defaults to enabled on the controlling phone and disabled on the
+controlling desktop, using the shared desktop layout capability. The selection
+stays with the workspace artifact when opening or closing its standalone page.
+In pinned direct touch mode, finger down, movement and release map immediately
+to native pointer down, movement and release. A hold remains a native hold;
+additional fingers do not move or scale the local picture. Letterbox touches
+are ignored, and an active drag remains bounded when it leaves the picture.
+View-only gestures leave a pinned picture unchanged. Trackpad mode still moves
+the remote cursor and scrolls with two fingers while pinning prevents zoom.
+
+In unpinned direct touch mode, a one-finger swipe pans the picture locally, including in
 view-only mode. A two-finger pinch scales around its centroid. Pinching below the
 minimum scale adds resistance; lifting the last finger starts a short animated
 return to the fitted scale. Touch-count changes retain the current transform.
