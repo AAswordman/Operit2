@@ -996,8 +996,12 @@ def build_ohos_app(build_name, build_number):
             "--build-number",
             build_number,
             "--enforce-lockfile",
+            "--release-signing-properties",
+            SECRETS_DIR / "harmonyos-signing" / "harmonyos-signing.properties",
             "--output",
             DIST_DIR / release_asset_name("app", "ohos", "arm64", "hap"),
+            "--app-output",
+            (DIST_DIR / release_asset_name("app", "ohos", "arm64", "hap")).with_suffix(".app"),
         ],
     )
 

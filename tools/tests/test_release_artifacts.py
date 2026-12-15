@@ -173,6 +173,18 @@ class ReleaseArtifactTests(unittest.TestCase):
                 release_artifacts.release_asset_name("app", "ohos", "arm64", "hap"),
             )
 
+    # Uses Huawei distribution material and produces both local and upload artifacts.
+    def test_ohos_release_requires_huawei_signing(self):
+        with patch.object(release_build, "run") as run:
+            release_build.build_ohos_app("2.0.0", "70")
+        command = run.call_args.args[0]
+        properties = command[command.index("--release-signing-properties") + 1]
+        self.assertEqual(properties, release_build.SECRETS_DIR / "harmonyos-signing/harmonyos-signing.properties")
+        self.assertEqual(
+            command[command.index("--app-output") + 1].name,
+            Path(release_artifacts.release_asset_name("app", "ohos", "arm64", "hap")).with_suffix(".app").name,
+        )
+
     def test_windows_app_entry_points_request_only_msi(self):
         """Keep local and release builds on the MSI-only Windows packaging interface."""
         with patch.object(build_local, "run") as run:
