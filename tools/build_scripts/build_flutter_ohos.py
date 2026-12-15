@@ -54,6 +54,12 @@ OHOS_BRIDGE_CRATE_DIR = FLUTTER_APP_DIR.parent / "native" / "operit-flutter-brid
 OHOS_OHPM_ADAPTER = REPO_ROOT / "tools" / "build_scripts" / "ohpm_hvigor_adapter.cmd"
 OHOS_SIGNING_DIR = OHOS_PROJECT_DIR / "signing" / "openharmony"
 OHOS_RELEASE_SIGNING_PROPERTIES = REPO_ROOT / "tools" / "release" / "secrets" / "ohos-signing" / "ohos-signing.properties"
+# AppGallery requires ACL approval for these permissions even when local installs do not.
+# https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/restricted-permissions
+HUAWEI_RELEASE_ACL_PERMISSIONS = frozenset({
+    "ohos.permission.READ_PASTEBOARD",
+    "ohos.permission.FILE_ACCESS_PERSIST",
+})
 OHOS_BRIDGE_LIBRARY_NAME = "liboperit_flutter_bridge.so"
 OHOS_ENGINE_LIBRARY_NAME = "liboperit_local_llm.so"
 OHOS_SHERPA_VERSION = "1.13.2"
@@ -185,6 +191,8 @@ def main() -> int:
         unsigned_hap, signed_hap = OHOS_UNSIGNED_HAP_PATH, OHOS_HAP_PATH
     if args.output is None:
         args.output = DIST_DIR / release_asset_name("app", "ohos", target.artifact_arch, "hap")
+    if args.release_signing_properties is not None:
+        validate_huawei_release_profile(args.release_signing_properties.resolve(strict=True))
     verify_ohos_sdk_preflight(target)
     prepare_plugin_assets(flutter_assets=True)
     build_ohos_rust_bridge(target)
@@ -229,6 +237,39 @@ def main() -> int:
     return 0
 
 
+# Validates distribution identity and ACL grants before the expensive native build.
+def validate_huawei_release_profile(properties: Path) -> None:
+    signing = read_properties(properties)
+    profile = ohos_required_signing_path(signing, "OHOS_PROFILE_FILE", properties)
+    with tempfile.TemporaryDirectory(prefix="operit-huawei-profile-") as temporary:
+        result = Path(temporary) / "verified.json"
+        run_ohos_signing_command([
+            "java", "-jar", ohos_sdk_toolchains_lib_dir() / "hap-sign-tool.jar",
+            "verify-profile", "-inFile", profile, "-outFile", result,
+        ])
+        verification = json.loads(result.read_text(encoding="utf-8"))
+    if verification["verifiedPassed"] is not True:
+        raise RuntimeError("Huawei distribution profile signature verification failed")
+    content = verification["content"]
+    profile_data = json.loads(content) if isinstance(content, str) else content
+    if (profile_data["type"] != "release"
+            or profile_data["app-distribution-type"] != "app_gallery"
+            or profile_data["issuer"] != "app_gallery"):
+        raise RuntimeError("AppGallery packaging requires a Huawei app_gallery release profile")
+    module = read_json_package(OHOS_PROJECT_DIR / "entry/src/main/module.json5")["module"]
+    app = read_json_package(OHOS_PROJECT_DIR / "AppScope/app.json5")["app"]
+    if profile_data["bundle-info"]["bundle-name"] != app["bundleName"]:
+        raise RuntimeError("Huawei distribution profile does not match the application bundle")
+    requested = {item["name"] for item in module["requestPermissions"]}
+    missing = (requested & HUAWEI_RELEASE_ACL_PERMISSIONS) - set(profile_data["acls"]["allowed-acls"])
+    if missing:
+        raise RuntimeError(
+            "Huawei distribution profile is missing required release ACL grants: "
+            + ", ".join(sorted(missing))
+            + ". Apply for these permissions in Developer Center and download an updated release profile."
+        )
+
+
 def package_ohos_app(signed_hap: Path, output: Path) -> None:
     """Packages the signed HAP and its generated metadata into an AppGallery APP."""
     output = output.resolve()
@@ -260,8 +301,11 @@ def package_ohos_app(signed_hap: Path, output: Path) -> None:
             if packed.namelist().count(entry) != 1:
                 raise RuntimeError(f"The APP bundle must contain exactly one entry HAP: {output}")
             for info in packed.infolist():
+                entry_info = copy.copy(info)
+                if info.filename == entry:
+                    entry_info.file_size = signed_hap.stat().st_size
                 with (signed_hap.open("rb") if info.filename == entry else packed.open(info)) as source:
-                    with app.open(copy.copy(info), "w", force_zip64=True) as destination:
+                    with app.open(entry_info, "w") as destination:
                         shutil.copyfileobj(source, destination, length=4 * 1024 * 1024)
         with signed_hap.open("rb") as source, zipfile.ZipFile(output) as app, app.open(entry) as embedded:
             if hashlib.file_digest(source, "sha256").digest() != hashlib.file_digest(embedded, "sha256").digest():

@@ -31,6 +31,25 @@ its embedded HAP must use the Huawei distribution certificate and profile.
 Preserve the HAP's standard ZIP format when repackaging device declarations;
 forcing ZIP64 for its ordinary entries causes the platform to reject parsing.
 
+Use `secrets/harmonyos-signing/harmonyos-signing.properties` for Huawei
+distribution. The similarly named `secrets/ohos-signing/` configuration is for
+OpenHarmony signing and is not an AppGallery distribution identity.
+
+Before a release build, the script verifies the Huawei profile, bundle identity
+and the release ACL grants used by the application. In particular,
+`ohos.permission.FILE_ACCESS_PERSIST` still requires an AppGallery ACL grant even
+though its API 12+ permission level is `normal`. Apply for it in Developer Center
+(Huawei documents immediate approval), select it together with
+`ohos.permission.READ_PASTEBOARD` in the release profile, then download the updated
+profile and set `OHOS_PROFILE_FILE` to that file. Keep both permission declarations
+and the directory access implementation intact.
+
+See [Huawei's restricted permission requirements](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/restricted-permissions).
+
+```powershell
+tools/release/.venv/Scripts/python.exe tools/build_scripts/build_flutter_ohos.py --target-platform ohos-arm64 --build-name 2.0.0 --build-number 70 --enforce-lockfile --release-signing-properties tools/release/secrets/harmonyos-signing/harmonyos-signing.properties --output tools/release/dist/operit2-app-ohos-arm64-2.0.0-preview.53.hap --app-output tools/release/dist/operit2-app-ohos-arm64-2.0.0-preview.53.app
+```
+
 ```powershell
 .venv/Scripts/python.exe tools/release/huawei_connect.py --output <receipt-directory> upload --file <arm64.app> --file <x64.app> --workers 4
 ```

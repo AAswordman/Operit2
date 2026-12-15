@@ -100,7 +100,7 @@
           "abilities": ["EntryAbility"],
           "when": "inuse"
         }
-      },
+      }
     ]
   }
 }
