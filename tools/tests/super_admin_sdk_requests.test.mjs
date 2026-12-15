@@ -79,14 +79,15 @@ function fixture() {
 test('super_admin launches pass strict SDK transport with optional cwd and profileId', async () => {
   for (const method of ['terminal', 'terminal_open']) {
     for (const options of [{}, { cwd: undefined, profileId: undefined },
-      { cwd: '.', profileId: 'selected' }, { cwd: '../../../项目 A', profileId: 'selected' }]) {
+      { cwd: '.', profileId: 'deleted' }, { cwd: '../../../项目 A', profileId: 'selected' }]) {
       const f = fixture();
       const result = await f.tools[method]({ ...options, ...(method === 'terminal' ? { command: 'pwd' } : {}) });
       const observation = f.calls.find(call => call.name === 'terminal_observe').parameters.observation;
       const request = method === 'terminal' ? observation.request : observation;
       assert.equal(Object.hasOwn(request, 'cwd'), options.cwd !== undefined);
       assert.equal(request.cwd, options.cwd);
-      assert.equal(request.profileId, options.profileId ?? 'default');
+      assert.equal(request.profileId, options.profileId === 'selected' ? 'selected' : 'default');
+      assert.equal(f.intermediate.some(value => typeof value === 'string' && value.includes('Using the default profile')), options.profileId === 'deleted');
       if (method === 'terminal') {
         assert.equal(request.command, 'pwd');
         assert.equal(result.exitCode, 0);

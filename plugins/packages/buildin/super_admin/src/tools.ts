@@ -297,14 +297,6 @@ type PersistedTerminalOutput = {
  */
 const superAdmin = (function () {
     const MAX_INLINE_TERMINAL_OUTPUT_CHARS = 12000;
-    const DEFAULT_TERMINAL_SESSION_PREFIX = "super_admin_default_session";
-
-    /**
-     * Returns a stable foreground session name scoped to the chat and interpreter type.
-     */
-    function getDefaultTerminalSessionName(profileId: string): string {
-        return `${DEFAULT_TERMINAL_SESSION_PREFIX}_${profileId}_${getChatId()}`;
-    }
 
     /**
      * Saves oversized terminal output to a temporary file and returns its summary.
@@ -336,11 +328,15 @@ const superAdmin = (function () {
     /** Resolves the same advertised profile for commands and interactive sessions. */
     async function selectProfile(requested?: string) {
         const info = await Tools.System.terminal.info();
-        const profileId = requested ?? info.defaultProfileId;
-        const profile = info.profiles.find(entry => entry.id === profileId);
-        if (!profile) throw new Error(`Terminal profile is not registered: ${profileId}`);
+        const profile = info.profiles.find(entry => entry.id === requested)
+            ?? info.profiles.find(entry => entry.id === info.defaultProfileId);
+        if (!profile) throw new Error(`Terminal profile is not registered: ${info.defaultProfileId}`);
+        const profileId = profile.id;
         if (!profile.available) throw new Error(`Terminal profile is unavailable: ${profileId}`);
-        const sessionName = getDefaultTerminalSessionName(profileId);
+        if (requested !== undefined && requested !== profileId) {
+            sendIntermediateResult(`Terminal profile ${requested} is no longer registered. Using the default profile ${profileId}.`);
+        }
+        const sessionName = `super_admin_default_session_${profileId}_${getChatId()}`;
         return { profileId, sessionName, sessionFamily: `${sessionName}_profile_${profileId}` };
     }
 
