@@ -49,10 +49,11 @@ class TopBarDynamicCapsule extends StatelessWidget {
           )
         : colors.surfaceContainerLow;
 
-    return Tooltip(
-      message: syncing
-          ? '${presentation.tooltip} · ${context.l10n.runtimeActivitySyncing}'
-          : presentation.tooltip,
+    final status = syncing
+        ? '${presentation.tooltip} · ${context.l10n.runtimeActivitySyncing}'
+        : presentation.tooltip;
+    final capsule = Tooltip(
+      message: status,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 240),
         width: capsuleWidth,
@@ -142,6 +143,18 @@ class TopBarDynamicCapsule extends StatelessWidget {
           ),
         ),
       ),
+    );
+    return Semantics(
+      container: true,
+      excludeSemantics: true,
+      button: true,
+      label: context.l10n.chatContextStatsAndDevices,
+      value: status,
+      expanded: isOpen,
+      onTap: onPressed,
+      onExpand: isOpen ? null : onPressed,
+      onCollapse: isOpen ? onPressed : null,
+      child: capsule,
     );
   }
 

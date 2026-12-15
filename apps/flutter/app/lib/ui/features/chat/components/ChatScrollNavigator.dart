@@ -406,6 +406,9 @@ class _MessageTickRailState extends State<_MessageTickRail>
   late Map<int, int> _entryIndices;
   int? _touchPointer;
   int? _previewIndex;
+  // Layout may temporarily center a different row while a jump loads history.
+  // Follow the requested message while the user is adjusting this control.
+  int? _accessibleTimestamp;
   double _targetProximity = 0;
   bool _disableAnimations = false;
 
@@ -448,7 +451,8 @@ class _MessageTickRailState extends State<_MessageTickRail>
           _scrolling) {
         return;
       }
-      final index = _entryIndices[widget.activeTimestamp];
+      final index =
+          _entryIndices[_accessibleTimestamp ?? widget.activeTimestamp];
       if (index == null) return;
       final geometry = widget.geometry;
       final center = (index + 0.5) * ChatScrollRailGeometry.tickSpacing;
@@ -477,6 +481,9 @@ class _MessageTickRailState extends State<_MessageTickRail>
     _entryIndices = <int, int>{
       for (final entry in widget.entries.indexed) entry.$2.timestamp: entry.$1,
     };
+    if (!_entryIndices.containsKey(_accessibleTimestamp)) {
+      _accessibleTimestamp = null;
+    }
     _ticks = List<_RailTick>.generate(widget.entries.length, (index) {
       final entry = widget.entries[index];
       return _RailTick(
@@ -554,6 +561,7 @@ class _MessageTickRailState extends State<_MessageTickRail>
   /// The narrow edge strip owns one continuous press/move/release gesture.
   void _handlePointerDown(PointerDownEvent event) {
     if (_touchPointer != null || event.buttons != kPrimaryButton) return;
+    _releaseAccessibleSelection();
     _touchPointer = event.pointer;
     _lastPressPosition = event.localPosition;
     _scrolling = false;
@@ -619,7 +627,7 @@ class _MessageTickRailState extends State<_MessageTickRail>
     _disableAnimations = MediaQuery.disableAnimationsOf(context);
     final geometry = widget.geometry;
     final colors = Theme.of(context).colorScheme;
-    return MouseRegion(
+    final rail = MouseRegion(
       opaque: true,
       hitTestBehavior: HitTestBehavior.translucent,
       onHover: (event) => _updatePointer(event.localPosition),
@@ -638,7 +646,9 @@ class _MessageTickRailState extends State<_MessageTickRail>
                     key: const ValueKey<String>('chat-scroll-rail-paint'),
                     painter: _MessageTickPainter(
                       ticks: _ticks,
-                      activeIndex: _entryIndices[widget.activeTimestamp],
+                      activeIndex:
+                          _entryIndices[_accessibleTimestamp ??
+                              widget.activeTimestamp],
                       geometry: geometry,
                       scroll: _scroll,
                       pointer: _pointer,
@@ -709,6 +719,44 @@ class _MessageTickRailState extends State<_MessageTickRail>
         ),
       ),
     );
+    final index = _accessibleIndex;
+    final position = index + 1;
+    final hasPrevious = index > 0;
+    final hasNext = index + 1 < widget.entries.length;
+    // TalkBack increases a seek bar on swipe up. The earlier message is above.
+    return Semantics(
+      container: true,
+      excludeSemantics: true,
+      slider: widget.entries.length > 1,
+      label: context.l10n.messageLocatorTitle,
+      value: position.toString(),
+      increasedValue: hasPrevious ? (position - 1).toString() : null,
+      decreasedValue: hasNext ? (position + 1).toString() : null,
+      onIncrease: hasPrevious ? () => _adjustAccessibleSelection(-1) : null,
+      onDecrease: hasNext ? () => _adjustAccessibleSelection(1) : null,
+      onDidLoseAccessibilityFocus: _releaseAccessibleSelection,
+      child: rail,
+    );
+  }
+
+  int get _accessibleIndex =>
+      _entryIndices[_accessibleTimestamp ?? widget.activeTimestamp] ??
+      widget.entries.length - 1;
+
+  /// Compute each step at dispatch time, even for two actions in one frame.
+  void _adjustAccessibleSelection(int delta) {
+    final index = _accessibleIndex + delta;
+    if (index < 0 || index >= widget.entries.length) return;
+    final timestamp = widget.entries[index].timestamp;
+    setState(() => _accessibleTimestamp = timestamp);
+    _revealActiveAfterLayout();
+    widget.onTapTick(timestamp);
+  }
+
+  void _releaseAccessibleSelection() {
+    if (_accessibleTimestamp == null) return;
+    setState(() => _accessibleTimestamp = null);
+    _revealActiveAfterLayout();
   }
 }
 

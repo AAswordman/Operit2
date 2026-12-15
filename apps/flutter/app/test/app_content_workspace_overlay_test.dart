@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import 'package:operit2/ui/common/components/AdaptiveSidePanel.dart';
+import 'package:operit2/ui/features/chat/components/workspace/WorkspaceTopBarButton.dart';
 import 'package:operit2/ui/main/MainLayoutController.dart';
 import 'package:operit2/ui/main/TopBarController.dart';
 import 'package:operit2/ui/main/components/AppContent.dart';
@@ -11,6 +13,39 @@ import 'package:operit2/ui/theme/OperitTheme.dart';
 
 /// Checks workspace attachment above the toolbar without recreating the chat.
 void main() {
+  testWidgets('workspace button updates its Chinese action after activation', (
+    tester,
+  ) async {
+    var open = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) => WorkspaceTopBarButton(
+              open: open,
+              hasBoundWorkspace: true,
+              onPressed: () => setState(() => open = !open),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final button = find.semantics.byPredicate(
+      (node) => node.getSemanticsData().flagsCollection.isButton,
+    );
+    expect(button.evaluate().single.tooltip, '打开工作区');
+    tester.semantics.tap(button);
+    await tester.pumpAndSettle();
+    expect(button.evaluate().single.tooltip, '关闭工作区');
+    tester.semantics.tap(button);
+    await tester.pumpAndSettle();
+    expect(open, isFalse);
+  });
+
   for (final width in [402.0, 900.0]) {
     testWidgets('workspace covers the toolbar and retains chat at $width', (
       tester,

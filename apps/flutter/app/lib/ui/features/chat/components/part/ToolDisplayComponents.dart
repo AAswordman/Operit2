@@ -481,6 +481,13 @@ class _ToolCallRowState extends State<ToolCallRow> {
     final color = presentation.isSuccess == false
         ? theme.colorScheme.error
         : theme.colorScheme.onSurfaceVariant;
+    void toggleDetails() {
+      setState(() {
+        _expanded = !_expanded;
+        _userToggled = true;
+      });
+    }
+
     final content = Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -490,13 +497,15 @@ class _ToolCallRowState extends State<ToolCallRow> {
           button: presentation.hasDetails,
           expanded: presentation.hasDetails ? _expanded : null,
           value: status,
+          hint: !presentation.hasDetails
+              ? null
+              : _expanded
+              ? l10n.toolDetailsCollapseHint
+              : l10n.toolDetailsExpandHint,
+          onExpand: presentation.hasDetails && !_expanded ? toggleDetails : null,
+          onCollapse: presentation.hasDetails && _expanded ? toggleDetails : null,
           child: InkWell(
-            onTap: presentation.hasDetails
-                ? () => setState(() {
-                    _expanded = !_expanded;
-                    _userToggled = true;
-                  })
-                : null,
+            onTap: presentation.hasDetails ? toggleDetails : null,
             child: Padding(
               padding: ChatActivityRowStyle.headerPadding,
               child: Row(

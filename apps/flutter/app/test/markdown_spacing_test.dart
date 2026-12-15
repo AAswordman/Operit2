@@ -276,6 +276,46 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets(
+    'streamed paragraphs keep their semantic nodes through completion',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(800, 2400));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final first = find.text('第一段', findRichText: true);
+      int? firstId;
+      for (final (count, streaming) in [
+        (1, true),
+        (2, true),
+        (33, true),
+        (33, false),
+      ]) {
+        await _pumpNode(
+          tester,
+          MarkdownNodeStable(
+            type: MarkdownNodeType.plainText,
+            content: [
+              '第一段',
+              for (var i = 2; i <= count; i++) '段落$i',
+            ].join('\n\n'),
+            isStreaming: streaming,
+          ),
+          nodeKey: 'live-node-spacing',
+        );
+        final node = tester.getSemantics(first);
+        firstId ??= node.id;
+        expect(node.id, firstId);
+        expect(node.label, '第一段');
+        if (count > 1) {
+          final next = tester.getSemantics(
+            find.text('段落$count', findRichText: true),
+          );
+          expect(next.id, isNot(firstId));
+          expect(next.label, '段落$count');
+        }
+      }
+    },
+  );
+
   testWidgets('paragraph groups retain spacing, selection and link semantics', (
     tester,
   ) async {
@@ -450,13 +490,14 @@ Future<void> _pumpNode(
   WidgetTester tester,
   MarkdownNodeStable node, {
   bool isLastNode = true,
+  String nodeKey = 'static-node-spacing',
   void Function(String)? onLinkClick,
   TextScaler textScaler = TextScaler.noScaling,
   bool selectionRoot = false,
   ValueChanged<String?>? onSelectedTextChanged,
 }) async {
   final renderer = CanvasMarkdownNodeRenderer(
-    nodeKey: 'static-node-spacing',
+    nodeKey: nodeKey,
     node: node,
     textColor: Colors.black,
     backgroundColor: Colors.white,

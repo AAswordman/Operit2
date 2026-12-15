@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
@@ -60,6 +61,196 @@ void main() {
   tearDown(() {
     UserPreferencesManager.appLanguage.value = previousLanguage;
   });
+
+  testWidgets(
+    'menu tabs expose one selection and hide outgoing controls during transitions',
+    (tester) async {
+      final bridge = _MenuBridge()
+        ..customPluginToggles = const [
+          InputMenuToggleDefinitionSnapshot(
+            id: 'plan',
+            title: '计划模式',
+            description: '先梳理步骤再执行',
+            icon: null,
+            isChecked: true,
+            isEnabled: true,
+            slot: null,
+          ),
+          InputMenuToggleDefinitionSnapshot(
+            id: 'paused',
+            title: '暂停的插件',
+            description: null,
+            icon: null,
+            isChecked: false,
+            isEnabled: false,
+            slot: null,
+          ),
+        ];
+      await tester.pumpWidget(
+        _app(
+          AgentInputMenuPopup(
+            viewModel: ChatViewModel(bridge: bridge),
+            currentChatId: 'computer-chat',
+            onDismiss: () {},
+            isChatContextCurrent: () => true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final control = find.semantics.byLabel('控制');
+      final plugins = find.semantics.byLabel('插件');
+      final tabId = plugins.evaluate().single.id;
+      void checkTabs() {
+        for (final label in ['控制', '插件']) {
+          final node = find.semantics.byLabel(label).evaluate().single;
+          final data = node.getSemanticsData();
+          expect(node.parent?.role, ui.SemanticsRole.tabBar);
+          expect(data.role, ui.SemanticsRole.tab);
+          expect(data.label, label);
+          expect(data.value, isEmpty);
+          expect(data.hint, isEmpty);
+          expect(data.tooltip, isEmpty);
+          expect(data.flagsCollection.isButton, isFalse);
+          expect(data.flagsCollection.isChecked, ui.CheckedState.none);
+          expect(data.flagsCollection.isToggled, ui.Tristate.none);
+          expect(data.hasAction(ui.SemanticsAction.tap), isTrue);
+          expect(node.childrenCount, 0);
+        }
+      }
+
+      checkTabs();
+      expect(find.text('1/2'), findsOneWidget);
+      expect(find.semantics.byLabel('1/2'), findsNothing);
+      expect(
+        control.evaluate().single.flagsCollection.isSelected,
+        ui.Tristate.isTrue,
+      );
+      expect(
+        plugins.evaluate().single.flagsCollection.isSelected,
+        ui.Tristate.isFalse,
+      );
+      tester.semantics.tap(plugins);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 65));
+      expect(find.semantics.byLabel('只读'), findsNothing);
+      await tester.pumpAndSettle();
+      expect(plugins.evaluate().single.id, tabId);
+      checkTabs();
+      expect(
+        plugins.evaluate().single.flagsCollection.isSelected,
+        ui.Tristate.isTrue,
+      );
+      expect(
+        control.evaluate().single.flagsCollection.isSelected,
+        ui.Tristate.isFalse,
+      );
+      final plan = find.semantics.byLabel('计划模式');
+      expect(plan.evaluate().single.value, isEmpty);
+      expect(plan.evaluate().single.hint, isEmpty);
+      expect(find.text('先梳理步骤再执行'), findsOneWidget);
+      expect(
+        plan.evaluate().single.flagsCollection.isToggled,
+        ui.Tristate.isTrue,
+      );
+      expect(
+        find.semantics
+            .byLabel('暂停的插件')
+            .evaluate()
+            .single
+            .getSemanticsData()
+            .hasAction(ui.SemanticsAction.tap),
+        isFalse,
+      );
+      tester.semantics.tap(plan);
+      await tester.pumpAndSettle();
+      checkTabs();
+      expect(find.text('0/2'), findsOneWidget);
+      expect(
+        plan.evaluate().single.flagsCollection.isToggled,
+        ui.Tristate.isFalse,
+      );
+      expect(
+        bridge.calls.where((c) => c.methodName == 'triggerChatInputMenuToggle'),
+        hasLength(1),
+      );
+      tester.semantics.tap(control);
+      await tester.pumpAndSettle();
+      expect(
+        control.evaluate().single.flagsCollection.isSelected,
+        ui.Tristate.isTrue,
+      );
+      expect(plan, findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'the four tool modes report the checked selection and save once per change',
+    (tester) async {
+      final bridge = _MenuBridge();
+      await tester.pumpWidget(
+        _app(
+          AgentInputMenuPopup(
+            viewModel: ChatViewModel(bridge: bridge),
+            currentChatId: 'computer-chat',
+            onDismiss: () {},
+            isChatContextCurrent: () => true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      void verify(String choice) {
+        for (final name in ['禁用', '只读', '读写', '完整']) {
+          final node = find.semantics.byLabel(name).evaluate().single;
+          final flags = node.flagsCollection;
+          expect(flags.isInMutuallyExclusiveGroup, isTrue);
+          expect(node.parent?.role, ui.SemanticsRole.radioGroup);
+          expect(node.label, name);
+          expect(node.value, isEmpty);
+          expect(node.hint, isEmpty);
+          expect(flags.isSelected, ui.Tristate.none);
+          expect(flags.isToggled, ui.Tristate.none);
+          expect(flags.isButton, isFalse);
+          expect(
+            flags.isChecked,
+            name == choice ? ui.CheckedState.isTrue : ui.CheckedState.isFalse,
+          );
+        }
+      }
+
+      verify('完整');
+      for (final name in ['只读', '只读', '禁用', '读写', '完整']) {
+        tester.semantics.tap(find.semantics.byLabel(name));
+        await tester.pumpAndSettle();
+        verify(name);
+      }
+      final saved = bridge.calls.where(
+        (c) => c.methodName == 'saveChatInputMenuSettings',
+      );
+      expect(saved, hasLength(4));
+      expect(
+        (saved.first.args as Map)['permissionMode'],
+        AiPermissionMode.readOnly.toJson(),
+      );
+      final stream = find.semantics.byLabel('流式输出');
+      expect(stream.evaluate().single.value, isEmpty);
+      expect(stream.evaluate().single.hint, isEmpty);
+      expect(
+        stream.evaluate().single.flagsCollection.isToggled,
+        ui.Tristate.isFalse,
+      );
+      tester.semantics.tap(stream);
+      await tester.pumpAndSettle();
+      expect(stream.evaluate().single.hint, isEmpty);
+      expect(stream.evaluate().single.value, isEmpty);
+      expect(
+        stream.evaluate().single.flagsCollection.isToggled,
+        ui.Tristate.isTrue,
+      );
+      expect(saved, hasLength(5));
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   testWidgets('menu settings and edits use the explicit owning chat', (
     tester,

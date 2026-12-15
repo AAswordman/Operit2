@@ -7080,5 +7080,8 @@
         "type": "String"
       }
     }
-  }
+  },
+  "chatContextStatsAndDevices": "Context statistics and devices",
+  "toolDetailsExpandHint": "Expand tool details",
+  "toolDetailsCollapseHint": "Collapse tool details"
 }

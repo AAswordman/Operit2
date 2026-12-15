@@ -530,6 +530,9 @@ class _MarkdownRichText extends StatefulWidget {
 class _MarkdownRichTextState extends State<_MarkdownRichText> {
   final MarkdownLinkGestureOwner _gestures = MarkdownLinkGestureOwner();
 
+  // Keep interactive spans mounted as the reveal wrapper is removed.
+  final Map<int, GlobalKey> _liveLinkKeys = <int, GlobalKey>{};
+
   InlineSpan? _span;
   List<_MarkdownTextParagraph> _paragraphs = const [];
   bool? _spanSplitParagraphs;
@@ -588,6 +591,7 @@ class _MarkdownRichTextState extends State<_MarkdownRichText> {
         _gestures.endFrame();
       }
     }
+    _liveLinkKeys.removeWhere((index, _) => index >= _paragraphs.length);
     if (_paragraphs.isEmpty) return const SizedBox.shrink();
     // Smaller inline code must not shrink lines below the block's line height.
     // Leave forceStrutHeight disabled so larger glyphs and math can still fit.
@@ -637,8 +641,12 @@ class _MarkdownRichTextState extends State<_MarkdownRichText> {
     Widget buildParagraphContent(int index) {
       final paragraph = _paragraphs[index];
       final isLast = index == _paragraphs.length - 1;
+      if (widget.animation != null && _containsInteractiveSpan(paragraph.span)) {
+        _liveLinkKeys.putIfAbsent(index, () => GlobalKey());
+      }
       final text = Text.rich(
         paragraph.span,
+        key: _liveLinkKeys[index],
         style: widget.style,
         textHeightBehavior: _markdownTextHeightBehavior,
         strutStyle: strutStyle,

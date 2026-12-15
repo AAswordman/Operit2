@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -13,6 +15,165 @@ import 'package:operit2/ui/features/chat/viewmodel/ChatViewModel.dart'
 
 /// Exercises the production rail geometry and real pointer gesture boundaries.
 void main() {
+  for (final onLeft in [false, true]) {
+    testWidgets(
+      'slider exposes only the index, moves up to previous and down to next, left=$onLeft',
+      (tester) async {
+        final jumps = <int>[];
+        await _pumpNavigator(tester, onLeft: onLeft, count: 3, jumps: jumps);
+        final rail = find.semantics.byLabel('消息定位');
+        expect(rail, findsOne);
+        final node = rail.evaluate().single;
+        final nodeId = node.id;
+        final initial = node.getSemanticsData();
+        expect(node.childrenCount, 0);
+        expect(initial.flagsCollection.isSlider, isTrue);
+        expect(initial.label, '消息定位');
+        expect(initial.value, '3');
+        expect(initial.increasedValue, '2');
+        expect(initial.decreasedValue, isEmpty);
+        expect(initial.hint, isEmpty);
+        expect(initial.tooltip, isEmpty);
+        expect(initial.hasAction(ui.SemanticsAction.decrease), isFalse);
+        expect(initial.hasAction(ui.SemanticsAction.tap), isFalse);
+        expect(initial.hasAction(ui.SemanticsAction.customAction), isFalse);
+        expect(initial.hasAction(ui.SemanticsAction.scrollUp), isFalse);
+        expect(initial.hasAction(ui.SemanticsAction.scrollDown), isFalse);
+        expect(jumps, isEmpty);
+        tester.semantics.performAction(rail, ui.SemanticsAction.increase);
+        await tester.pumpAndSettle();
+        expect(rail.evaluate().single.id, nodeId);
+        final middle = rail.evaluate().single.getSemanticsData();
+        expect(middle.value, initial.increasedValue);
+        expect(middle.label, initial.label);
+        expect(middle.value, '2');
+        expect(middle.decreasedValue, initial.value);
+        expect(middle.increasedValue, '1');
+        expect(middle.hint, isEmpty);
+        expect(middle.tooltip, isEmpty);
+        expect(middle.hasAction(ui.SemanticsAction.customAction), isFalse);
+        tester.semantics.performAction(rail, ui.SemanticsAction.increase);
+        await tester.pumpAndSettle();
+        expect(
+          rail.evaluate().single.getSemanticsData().hasAction(
+            ui.SemanticsAction.increase,
+          ),
+          isFalse,
+        );
+        expect(_activeRailIndex(tester), 0);
+        expect(rail.evaluate().single.value, '1');
+        tester.semantics.performAction(rail, ui.SemanticsAction.decrease);
+        await tester.pumpAndSettle();
+        expect(rail.evaluate().single.id, nodeId);
+        expect(rail.evaluate().single.value, middle.value);
+        expect(jumps, [1, 0, 1]);
+        tester.semantics.performAction(
+          rail,
+          ui.SemanticsAction.didLoseAccessibilityFocus,
+        );
+        await tester.pumpAndSettle();
+        expect(rail.evaluate().single.value, initial.value);
+        expect(jumps, [1, 0, 1]);
+      },
+    );
+  }
+
+  testWidgets('rapid adjustments follow global history across unseen entries', (
+    tester,
+  ) async {
+    final jumps = <int>[];
+    await _pumpNavigator(
+      tester,
+      messages: [_message(199)],
+      loadLocatorEntries: (_, _) async => [
+        for (var i = 0; i < 200; i++) _preview(i),
+      ],
+      jumps: jumps,
+    );
+    final rail = find.semantics.byLabel('消息定位');
+    final id = rail.evaluate().single.id;
+    for (var n = 0; n < 31; n++) {
+      tester.semantics.performAction(rail, ui.SemanticsAction.increase);
+    }
+    await tester.pumpAndSettle();
+    expect(jumps, [for (var i = 198; i >= 168; i--) i]);
+    expect(rail.evaluate().single.id, id);
+    final data = rail.evaluate().single.getSemanticsData();
+    expect(data.value, '169');
+    expect(data.increasedValue, '168');
+    expect(data.decreasedValue, '170');
+    expect(_activeRailIndex(tester), 168);
+    expect(
+      _railScroll(tester).offset,
+      lessThan(_railScroll(tester).position.maxScrollExtent),
+    );
+    await _pumpNavigator(tester, count: 3, chatId: 'other-chat', jumps: jumps);
+    expect(rail.evaluate().single.value, '3');
+  });
+
+  testWidgets(
+    'rail never speaks hidden content or offers moves for a single message',
+    (tester) async {
+      final jumps = <int>[];
+      await _pumpNavigator(
+        tester,
+        jumps: jumps,
+        count: 1,
+        loadLocatorEntries: (_, _) async => [
+          ChatMessageLocatorPreview(
+            messageIndex: 0,
+            timestamp: 0,
+            sender: 'user',
+            displayName: '',
+            previewContent: 'private message',
+            contentLength: 15,
+            displayMode: 'HIDDEN_PLACEHOLDER',
+            isFavorite: true,
+          ),
+        ],
+      );
+      final rail = find.semantics.byLabel('消息定位');
+      final data = rail.evaluate().single.getSemanticsData();
+      expect(data.label, '消息定位');
+      expect(data.value, '1');
+      expect(data.hint, isEmpty);
+      expect(data.increasedValue, isEmpty);
+      expect(data.decreasedValue, isEmpty);
+      expect(data.value, isNot(contains('private message')));
+      expect(data.hasAction(ui.SemanticsAction.increase), isFalse);
+      expect(data.hasAction(ui.SemanticsAction.decrease), isFalse);
+      expect(data.hasAction(ui.SemanticsAction.customAction), isFalse);
+      expect(data.hasAction(ui.SemanticsAction.tap), isFalse);
+      expect(jumps, isEmpty);
+      await _pumpNavigator(tester, jumps: jumps, count: 0, chatId: 'empty');
+      expect(rail, findsNothing);
+    },
+  );
+
+  testWidgets('message content and favorites stay out of all slider values', (
+    tester,
+  ) async {
+    final jumps = <int>[];
+    await _pumpNavigator(
+      tester,
+      count: 3,
+      jumps: jumps,
+      loadLocatorEntries: (_, _) async => [
+        for (var i = 0; i < 3; i++) _preview(i, favorite: true),
+      ],
+    );
+    final rail = find.semantics.byLabel('消息定位');
+    tester.semantics.performAction(rail, ui.SemanticsAction.increase);
+    await tester.pumpAndSettle();
+    final data = rail.evaluate().single.getSemanticsData();
+    expect(
+      [data.label, data.value, data.hint, data.tooltip],
+      ['消息定位', '2', '', ''],
+    );
+    expect([data.increasedValue, data.decreasedValue], ['1', '3']);
+    expect(jumps, [1]);
+  });
+
   for (final onLeft in <bool>[false, true]) {
     testWidgets('rail mirrors placement and gestures with onLeft=$onLeft', (
       tester,

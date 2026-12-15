@@ -5722,5 +5722,8 @@
   "uiAppearanceSettingsPanelChildren7": " · Custom",
   "uiAppearanceSettingsPanelChildren8": " · Default",
   "uiThemeGalleryComponentsBuild7": "副本",
-  "usageMonthShort": "{month, select, 1{янв.} 2{февр.} 3{мар.} 4{апр.} 5{май} 6{июн.} 7{июл.} 8{авг.} 9{сен.} 10{окт.} 11{ноя.} 12{дек.} other{}}"
+  "usageMonthShort": "{month, select, 1{янв.} 2{февр.} 3{мар.} 4{апр.} 5{май} 6{июн.} 7{июл.} 8{авг.} 9{сен.} 10{окт.} 11{ноя.} 12{дек.} other{}}",
+  "chatContextStatsAndDevices": "Статистика контекста и устройства",
+  "toolDetailsExpandHint": "Развернуть сведения об инструменте",
+  "toolDetailsCollapseHint": "Свернуть сведения об инструменте"
 }

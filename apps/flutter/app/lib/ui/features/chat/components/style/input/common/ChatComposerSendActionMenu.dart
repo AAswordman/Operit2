@@ -31,32 +31,40 @@ class ChatComposerSendActionMenu extends StatelessWidget {
       padding: EdgeInsets.zero,
       constraints: const BoxConstraints(minWidth: 280, maxWidth: 340),
       onSelected: onAction,
-      itemBuilder: (context) => <PopupMenuEntry<ChatComposerSendAction>>[
-        _SendActionMenuItem(
-          value: ChatComposerSendAction.queue,
-          itemKey: const ValueKey<String>('chat.send-option.queue'),
-          icon: Icons.schedule,
-          title: l10n.chatQueueAddMessage,
-          description: l10n.chatQueueAddMessageDescription,
-          color: colorScheme.onSurfaceVariant,
-        ),
-        _SendActionMenuItem(
-          value: ChatComposerSendAction.guide,
-          itemKey: const ValueKey<String>('chat.send-option.guide'),
-          icon: Icons.alt_route,
-          title: l10n.chatGuideCurrentTurn,
-          description: l10n.chatGuideCurrentTurnDescription,
-          color: colorScheme.primary,
-        ),
-        _SendActionMenuItem(
-          value: ChatComposerSendAction.sendNow,
-          itemKey: const ValueKey<String>('chat.send-option.send-now'),
-          icon: Icons.send,
-          title: l10n.chatInterruptAndSend,
-          description: l10n.chatInterruptAndSendDescription,
-          color: colorScheme.error,
-        ),
-      ],
+      itemBuilder: (context) {
+        // This menu dispatches a one-shot action. Keep a highlight only for
+        // this opening, shared by the three rows while the popup is visible.
+        final highlight = ValueNotifier<ChatComposerSendAction?>(null);
+        return <PopupMenuEntry<ChatComposerSendAction>>[
+          _SendActionMenuItem(
+            highlight: highlight,
+            value: ChatComposerSendAction.queue,
+            itemKey: const ValueKey<String>('chat.send-option.queue'),
+            icon: Icons.schedule,
+            title: l10n.chatQueueAddMessage,
+            description: l10n.chatQueueAddMessageDescription,
+            color: colorScheme.onSurfaceVariant,
+          ),
+          _SendActionMenuItem(
+            highlight: highlight,
+            value: ChatComposerSendAction.guide,
+            itemKey: const ValueKey<String>('chat.send-option.guide'),
+            icon: Icons.alt_route,
+            title: l10n.chatGuideCurrentTurn,
+            description: l10n.chatGuideCurrentTurnDescription,
+            color: colorScheme.primary,
+          ),
+          _SendActionMenuItem(
+            highlight: highlight,
+            value: ChatComposerSendAction.sendNow,
+            itemKey: const ValueKey<String>('chat.send-option.send-now'),
+            icon: Icons.send,
+            title: l10n.chatInterruptAndSend,
+            description: l10n.chatInterruptAndSendDescription,
+            color: colorScheme.error,
+          ),
+        ];
+      },
       child: SizedBox(
         width: targetSize,
         height: targetSize,
@@ -73,6 +81,7 @@ class ChatComposerSendActionMenu extends StatelessWidget {
 class _SendActionMenuItem extends PopupMenuItem<ChatComposerSendAction> {
   _SendActionMenuItem({
     required super.value,
+    required this.highlight,
     required Key itemKey,
     required IconData icon,
     required String title,
@@ -104,14 +113,16 @@ class _SendActionMenuItem extends PopupMenuItem<ChatComposerSendAction> {
                      ),
                    ),
                    const SizedBox(height: 3),
-                   Text(
-                     description,
-                     maxLines: 2,
-                     overflow: TextOverflow.ellipsis,
-                     style: TextStyle(
-                       color: color.withValues(alpha: 0.78),
-                       fontSize: 12,
-                       height: 1.25,
+                   ExcludeSemantics(
+                     child: Text(
+                       description,
+                       maxLines: 2,
+                       overflow: TextOverflow.ellipsis,
+                       style: TextStyle(
+                         color: color.withValues(alpha: 0.78),
+                         fontSize: 12,
+                         height: 1.25,
+                       ),
                      ),
                    ),
                  ],
@@ -120,4 +131,59 @@ class _SendActionMenuItem extends PopupMenuItem<ChatComposerSendAction> {
            ],
          ),
        );
+
+  final ValueNotifier<ChatComposerSendAction?> highlight;
+
+  @override
+  PopupMenuItemState<ChatComposerSendAction, _SendActionMenuItem>
+  createState() => _SendActionMenuItemState();
+}
+
+class _SendActionMenuItemState
+    extends PopupMenuItemState<ChatComposerSendAction, _SendActionMenuItem> {
+  void _highlight(bool active) {
+    final highlight = widget.highlight;
+    if (active) {
+      highlight.value = widget.value;
+    } else if (highlight.value == widget.value) {
+      highlight.value = null;
+    }
+  }
+
+  /// Keep Material's menu role and activation separate from the highlight.
+  @override
+  Widget buildSemantics({required Widget child}) {
+    return ValueListenableBuilder<ChatComposerSendAction?>(
+      valueListenable: widget.highlight,
+      child: super.buildSemantics(child: child),
+      builder: (context, highlight, item) {
+        final selected = highlight == widget.value;
+        return Semantics(
+          selected: selected,
+          onDidGainAccessibilityFocus: () => _highlight(true),
+          onDidLoseAccessibilityFocus: () => _highlight(false),
+          child: Focus(
+            canRequestFocus: false,
+            includeSemantics: false,
+            onFocusChange: _highlight,
+            child: MouseRegion(
+              onEnter: (_) => _highlight(true),
+              onExit: (_) => _highlight(false),
+              child: Listener(
+                onPointerDown: (_) => _highlight(true),
+                onPointerCancel: (_) => _highlight(false),
+                onPointerUp: (_) => _highlight(false),
+                child: Ink(
+                  color: selected
+                      ? Theme.of(context).focusColor
+                      : Colors.transparent,
+                  child: item,
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
 }
