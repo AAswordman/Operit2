@@ -2,6 +2,7 @@ import 'package:operit2/l10n/AppLocalization.dart';
 // ignore_for_file: file_names
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
@@ -226,8 +227,16 @@ class _StoreMarketListingState extends State<StoreMarketListing> {
     }
   }
 
-  Iterable<Widget> _entrySlivers(EdgeInsets padding) sync* {
+  Iterable<Widget> _entrySlivers(
+    EdgeInsets padding, {
+    required double contentWidth,
+  }) sync* {
     final dated = widget.sort == MarketSortOption.updated;
+    const maxColumnWidth = 520.0;
+    const columnSpacing = 16.0;
+    final columnCount = math
+        .max(1, (contentWidth / (maxColumnWidth + columnSpacing)).ceil())
+        .toInt();
     String date(core_proxy.MarketEntrySummary entry) =>
         entry.updatedAt.trim().isEmpty
         ? context.l10n.uiStoreBrowseScreenEntrySlivers
@@ -256,24 +265,54 @@ class _StoreMarketListingState extends State<StoreMarketListing> {
       }
       yield SliverPadding(
         padding: dated ? padding.copyWith(top: 0, bottom: 16) : padding,
-        sliver: SliverGrid(
+        sliver: _groupSliver(group, columnCount: columnCount),
+      );
+    }
+  }
+
+  Widget _groupSliver(
+    List<core_proxy.MarketEntrySummary> group, {
+    required int columnCount,
+  }) {
+    final gridEntryCount = group.length - group.length % columnCount;
+
+    Widget buildEntry(int index) {
+      final entry = group[index];
+      return StoreEntrance(
+        index: index % 12,
+        animate: _revealed.add(entry.id),
+        child: StoreMarketRow(entry: entry, installState: _installState),
+      );
+    }
+
+    if (gridEntryCount == 0) {
+      return SliverList.builder(
+        itemCount: group.length,
+        itemBuilder: (context, index) => buildEntry(index),
+      );
+    }
+
+    return SliverMainAxisGroup(
+      slivers: <Widget>[
+        SliverGrid(
           gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
             maxCrossAxisExtent: 520,
             mainAxisExtent: 88 * storeTextScale(context),
             crossAxisSpacing: 16,
             mainAxisSpacing: 4,
           ),
-          delegate: SliverChildBuilderDelegate((context, index) {
-            final entry = group[index];
-            return StoreEntrance(
-              index: index % 12,
-              animate: _revealed.add(entry.id),
-              child: StoreMarketRow(entry: entry, installState: _installState),
-            );
-          }, childCount: group.length),
+          delegate: SliverChildBuilderDelegate(
+            (context, index) => buildEntry(index),
+            childCount: gridEntryCount,
+          ),
         ),
-      );
-    }
+        if (gridEntryCount < group.length)
+          SliverList.builder(
+            itemCount: group.length - gridEntryCount,
+            itemBuilder: (context, index) => buildEntry(gridEntryCount + index),
+          ),
+      ],
+    );
   }
 
   @override
@@ -294,6 +333,7 @@ class _StoreMarketListingState extends State<StoreMarketListing> {
             top: 8,
             bottom: 40,
           );
+          final contentWidth = constraints.maxWidth - padding.horizontal;
           return CustomScrollView(
             controller: _scrollController,
             slivers: <Widget>[
@@ -329,7 +369,7 @@ class _StoreMarketListingState extends State<StoreMarketListing> {
                   ),
                 )
               else
-                ..._entrySlivers(padding),
+                ..._entrySlivers(padding, contentWidth: contentWidth),
               if (_loadingMore)
                 const SliverToBoxAdapter(
                   child: Padding(

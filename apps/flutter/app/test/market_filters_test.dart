@@ -14,6 +14,7 @@ import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/ui/features/packages/market/MarketFilters.dart';
+import 'package:operit2/ui/features/packages/components/StoreCards.dart';
 import 'package:operit2/ui/features/packages/screens/StoreBrowseScreen.dart';
 import 'package:operit2/ui/features/packages/screens/MarketPane.dart';
 import 'package:operit2/ui/features/packages/model/ExtensionCatalogController.dart';
@@ -263,6 +264,41 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('an incomplete final grid row uses the full listing width', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1000, 940);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    tester.platformDispatcher.localesTestValue = const [Locale('zh')];
+    addTearDown(tester.platformDispatcher.clearLocalesTestValue);
+    final bridge = _FilterBridge();
+    final clients = GeneratedCoreProxyClients(bridge);
+    await tester.pumpWidget(
+      OperitTheme(
+        initialThemePreferenceSnapshot:
+            UserPreferencesManager.defaultThemePreferenceSnapshot,
+        initialThemeIsReady: false,
+        unconfiguredChildEnabled: true,
+        hostInteractionHostsEnabled: false,
+        child: Scaffold(
+          body: StoreMarketListing(
+            clients: clients,
+            sort: MarketSortOption.updated,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final finalRow = find.ancestor(
+      of: find.text('灵感收集箱'),
+      matching: find.byType(StoreMarketRow),
+    );
+    expect(tester.getSize(finalRow).width, greaterThan(900));
+    expect(tester.takeException(), isNull);
+  });
 
   for (final width in [390.0, 1000.0]) {
     testWidgets('filter panel fits and renders at $width', (tester) async {
