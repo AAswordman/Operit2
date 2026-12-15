@@ -47,7 +47,7 @@ extension _LazyWorkspaceContent on _DrawerContentState {
     );
   }
 
-  /// Flattens a project header and only its currently expanded groups.
+  /// Lists workspace chats directly and keeps groups under unbound conversations.
   Iterable<_SidebarRow> _workspaceSectionRows(
     _WorkspaceSection section,
     bool searching, {
@@ -75,7 +75,9 @@ extension _LazyWorkspaceContent on _DrawerContentState {
           onToggleExpanded: () => _toggleWorkspace(section.key),
           onCreateConversation: () =>
               unawaited(_createConversation(workspaceId: section.workspaceId)),
-          onCreateGroup: () => unawaited(_createWorkspaceGroup(section)),
+          onCreateGroup: section.workspaceId == null
+              ? () => unawaited(_createWorkspaceGroup(section))
+              : null,
           onTogglePinned: () => unawaited(
             _toggleDirectoryPinned(
               SidebarDirectory.workspace(section.workspaceId),
@@ -98,6 +100,15 @@ extension _LazyWorkspaceContent on _DrawerContentState {
           ),
         );
       }
+      return;
+    }
+    if (section.workspaceId != null) {
+      yield* _workspaceChatRows(
+        section.key,
+        section.histories,
+        searching,
+        grouped: false,
+      );
       return;
     }
     final groups = _nativeGroups(section);
@@ -138,16 +149,25 @@ extension _LazyWorkspaceContent on _DrawerContentState {
           ),
         ),
       );
-      if (open) yield* _workspaceGroupRows(group, searching);
+      if (open) {
+        yield* _workspaceChatRows(
+          group.key,
+          group.histories,
+          searching,
+          grouped: true,
+        );
+      }
     }
   }
 
-  /// Keeps expansion in the drawer owner while offscreen conversation widgets are disposed.
-  Iterable<_SidebarRow> _workspaceGroupRows(
-    _NativeWorkspaceGroup group,
-    bool searching,
-  ) sync* {
-    final tree = ChatHistoryTree(group.histories);
+  /// Lists one directory's chats and retains desktop guides only for named groups.
+  Iterable<_SidebarRow> _workspaceChatRows(
+    String directoryKey,
+    List<core_proxy.ChatHistoryListItem> histories,
+    bool searching, {
+    required bool grouped,
+  }) sync* {
+    final tree = ChatHistoryTree(histories);
     final retained = tree.matching(
       (chat) =>
           chat.pinned ||
@@ -160,7 +180,7 @@ extension _LazyWorkspaceContent on _DrawerContentState {
             retained.contains(tree.roots[index].id))
           tree.roots[index],
     ];
-    final expanded = _expandedWorkspaces.contains(group.key);
+    final expanded = _expandedWorkspaces.contains(directoryKey);
     final rows = <_SidebarRow>[];
 
     /// Appends lightweight row factories for expanded descendants in tree order.
@@ -195,13 +215,13 @@ extension _LazyWorkspaceContent on _DrawerContentState {
     if (!searching && preview.length < tree.roots.length) {
       rows.add(
         _SidebarRow(
-          'limit:${group.key}',
+          'limit:$directoryKey',
           () => Padding(
             padding: EdgeInsetsDirectional.only(
               start: widget.conversationsOnly ? 20 : 0,
             ),
             child: _HistoryLimitButton(
-              key: ValueKey('history-limit:${group.key}'),
+              key: ValueKey('history-limit:$directoryKey'),
               icon: expanded ? Icons.expand_less : Icons.expand_more,
               label: expanded
                   ? AppLocalizationContext.current.noticeCollapse
@@ -211,7 +231,7 @@ extension _LazyWorkspaceContent on _DrawerContentState {
               workspaceStyle: true,
               flat: widget.conversationsOnly,
               appearance: widget.appearance,
-              onClick: () => _togglePreview(group.key),
+              onClick: () => _togglePreview(directoryKey),
             ),
           ),
         ),
@@ -222,7 +242,7 @@ extension _LazyWorkspaceContent on _DrawerContentState {
       final first = index == 0, last = index == rows.length - 1;
       yield _SidebarRow(
         row.id,
-        () => widget.conversationsOnly
+        () => widget.conversationsOnly && grouped
             ? _DesktopGroupBody(
                 appearance: widget.appearance,
                 first: first,

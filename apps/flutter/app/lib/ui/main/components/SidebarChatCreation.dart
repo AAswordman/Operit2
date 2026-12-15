@@ -5,7 +5,7 @@ import '../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../../data/preferences/UserPreferencesManager.dart';
 import 'ChatHistoryTree.dart';
 
-/// Inherits the selected native chat's workspace and visible root group.
+/// Inherits its workspace and only a visible root group from an unbound chat.
 Future<({String? workspaceId, String? groupName})> sidebarNewChatLocation({
   required GeneratedCoreProxyClients clients,
   required List<core_proxy.ChatHistoryListItem> histories,
@@ -19,6 +19,10 @@ Future<({String? workspaceId, String? groupName})> sidebarNewChatLocation({
   }
   for (final history in histories) {
     if (history.id != currentChatId) continue;
+    final workspaceId = history.workspaceId?.trim();
+    if (workspaceId != null && workspaceId.isNotEmpty) {
+      return (workspaceId: workspaceId, groupName: null);
+    }
     final tree = ChatHistoryTree([
       for (final chat in histories)
         if (chat.workspaceId == history.workspaceId) chat,
@@ -27,7 +31,7 @@ Future<({String? workspaceId, String? groupName})> sidebarNewChatLocation({
     final root = tree.roots.singleWhere((chat) => branch.contains(chat.id));
     final group = root.group?.trim();
     return (
-      workspaceId: history.workspaceId,
+      workspaceId: null,
       groupName: group == null || group.isEmpty ? null : group,
     );
   }

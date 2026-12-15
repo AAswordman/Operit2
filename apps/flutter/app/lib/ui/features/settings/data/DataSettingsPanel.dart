@@ -127,6 +127,7 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
         basePaths.runtimeRoot,
         basePaths.workspaceRoot,
       );
+      await platformCoreProxy.restartApplication();
       if (!mounted) {
         return;
       }

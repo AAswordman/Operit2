@@ -73,18 +73,18 @@ function fixture() {
   const { filePicker, pickerFileSuffixes } = new Function('picker', 'fileUri', 'uniformTypeDescriptor',
     `${util}\nreturn { filePicker, pickerFileSuffixes };`)(picker, fileUri, uniformTypeDescriptor);
   /// Simulates the platform dialog opening and reports its exact native failure.
-  function pickSandboxDirectory() {
+  async function pickAuthorizedDirectory() {
     if (dialogFailure) throw dialogFailure;
-    return () => {};
+    return null;
   }
   const text = read('FileSelectorApiImpl.ets');
   const impl = stripTypeScriptTypes(text.slice(text.indexOf('const TAG =')).replace('export class', 'class'), { mode: 'transform' });
   const FileSelectorApiImpl = new Function('fs', 'fileUri', 'picker', 'filePicker', 'pickerFileSuffixes', 'Log', 'FileResponse', 'FileSelectorApiCodec',
-    'BasicMessageChannel', 'MethodChannel', 'pickSandboxDirectory', `${impl}\nreturn FileSelectorApiImpl;`)(
+    'BasicMessageChannel', 'MethodChannel', 'pickAuthorizedDirectory', `${impl}\nreturn FileSelectorApiImpl;`)(
     fs, fileUri, picker, filePicker, pickerFileSuffixes, { d() {}, i() {}, e() {} }, FileResponse, { INSTANCE: {} }, Channel, Channel,
-    pickSandboxDirectory);
+    pickAuthorizedDirectory);
   const binding = { getAbility: () => ({ context: abilityContext }) };
-  new FileSelectorApiImpl(binding).setup({}, binding);
+  new FileSelectorApiImpl(binding, Promise.resolve()).setup({}, binding);
   const types = { extensions: ['zip', 'json'], mimeTypes: [], getExtensions() { return this.extensions; } };
   return {
     calls, types, abilityContext, pickerFileSuffixes,

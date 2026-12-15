@@ -1331,7 +1331,7 @@ class _WorkspaceHeader extends StatelessWidget {
     required this.canCreate,
     required this.onToggleExpanded,
     required this.onCreateConversation,
-    required this.onCreateGroup,
+    this.onCreateGroup,
     required this.onTogglePinned,
     this.onDelete,
   });
@@ -1346,7 +1346,7 @@ class _WorkspaceHeader extends StatelessWidget {
   final bool canCreate;
   final VoidCallback onToggleExpanded;
   final VoidCallback onCreateConversation;
-  final VoidCallback onCreateGroup;
+  final VoidCallback? onCreateGroup;
   final VoidCallback onTogglePinned;
   final VoidCallback? onDelete;
 
@@ -1355,7 +1355,7 @@ class _WorkspaceHeader extends StatelessWidget {
       case _WorkspaceQuickAction.createChat:
         onCreateConversation();
       case _WorkspaceQuickAction.createGroup:
-        onCreateGroup();
+        onCreateGroup?.call();
       case _WorkspaceQuickAction.togglePinned:
         onTogglePinned();
       case _WorkspaceQuickAction.delete:
@@ -1421,6 +1421,7 @@ class _WorkspaceHeader extends StatelessWidget {
               appearance: appearance,
               pinned: pinned,
               canCreate: canCreate,
+              canCreateGroup: onCreateGroup != null,
               onSelected: _select,
               canDelete: onDelete != null,
             ),
@@ -1570,6 +1571,7 @@ class _WorkspaceActionsMenu extends StatelessWidget {
     required this.appearance,
     required this.pinned,
     required this.canCreate,
+    required this.canCreateGroup,
     required this.canDelete,
     required this.onSelected,
   });
@@ -1577,6 +1579,7 @@ class _WorkspaceActionsMenu extends StatelessWidget {
   final NavigationDrawerAppearance appearance;
   final bool pinned;
   final bool canCreate;
+  final bool canCreateGroup;
   final bool canDelete;
   final ValueChanged<_WorkspaceQuickAction> onSelected;
 
@@ -1594,12 +1597,13 @@ class _WorkspaceActionsMenu extends StatelessWidget {
             label: context.l10n.uiCollapsedDrawerContentTooltip,
             enabled: canCreate,
           ),
-          SidebarMenuAction(
-            value: _WorkspaceQuickAction.createGroup,
-            icon: Icons.create_new_folder_outlined,
-            label: context.l10n.uiDrawerContentLabel,
-            enabled: canCreate,
-          ),
+          if (canCreateGroup)
+            SidebarMenuAction(
+              value: _WorkspaceQuickAction.createGroup,
+              icon: Icons.create_new_folder_outlined,
+              label: context.l10n.uiDrawerContentLabel,
+              enabled: canCreate,
+            ),
           SidebarMenuAction(
             value: _WorkspaceQuickAction.togglePinned,
             icon: pinned ? Icons.push_pin_outlined : Icons.push_pin_rounded,

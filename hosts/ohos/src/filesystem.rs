@@ -2,7 +2,7 @@ use operit_host_api::{
     FileEntry, FileExistence, FileInfo, FileSystemHost, FindFilesRequest, GrepCodeRequest,
     GrepCodeResult, HostEnvironmentDescriptor, HostError, HostResult,
 };
-use operit_host_native_common::PosixFileSystemHost;
+use operit_host_native_common::{FileCopyPermissions, PosixFileSystemHost};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -23,7 +23,7 @@ impl OhosFileSystemHost {
             inner: PosixFileSystemHost::newForEnvironment(
                 "ohos",
                 HostEnvironmentDescriptor::ohos(),
-            ),
+            ).withCopyPermissions(FileCopyPermissions::OnCreate),
             opener: None,
             sharer: None,
         }
@@ -35,7 +35,7 @@ impl OhosFileSystemHost {
             inner: PosixFileSystemHost::newForEnvironment(
                 "ohos",
                 HostEnvironmentDescriptor::ohos(),
-            ),
+            ).withCopyPermissions(FileCopyPermissions::OnCreate),
             opener: Some(opener),
             sharer: Some(sharer),
         }

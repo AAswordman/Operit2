@@ -620,7 +620,7 @@ class _StreamingStructuredMessageRendererState
       );
     }
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+      crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: grouped,
     );

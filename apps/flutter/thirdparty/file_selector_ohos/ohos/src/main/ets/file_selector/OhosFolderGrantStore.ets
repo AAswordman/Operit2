@@ -32,15 +32,15 @@ export async function persistFolderGrant(context: common.UIAbilityContext, uri: 
   const store = await preferences.getPreferences(context, STORE_NAME);
   const policy = folderPolicy(uri);
   const storedUris = await store.get(GRANTS_KEY, []) as string[];
-  if (!storedUris.includes(uri)) {
-    storedUris.push(uri);
-    await store.put(GRANTS_KEY, storedUris);
-    await store.flush();
-  }
   await fileShare.persistPermission([policy]);
   await fileShare.activatePermission([policy]);
   const permissionStates = await fileShare.checkPersistentPermission([policy]);
   if (permissionStates.length === 0 || permissionStates[0] !== true) {
     throw new Error('The system did not retain access to the selected folder');
+  }
+  if (!storedUris.includes(uri)) {
+    storedUris.push(uri);
+    await store.put(GRANTS_KEY, storedUris);
+    await store.flush();
   }
 }

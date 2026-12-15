@@ -382,7 +382,7 @@ class _WideAiBubbleLayout extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           if (headerVisible) ...<Widget>[
             Row(

@@ -1,5 +1,7 @@
 mod grep;
 mod bundled_resources;
+#[cfg(test)]
+mod copy_tests;
 pub use bundled_resources::{ArchiveBundledResourceHost, DirectoryBundledResourceHost};
 
 pub use grep::grepCode;
@@ -101,6 +103,16 @@ mod append_tests {
 pub struct PosixFileSystemHost {
     envLabel: &'static str,
     environmentDescriptor: HostEnvironmentDescriptor,
+    copyPermissions: FileCopyPermissions,
+}
+
+/// Controls permission metadata separately from file content transfers.
+#[derive(Clone, Copy, Debug)]
+pub enum FileCopyPermissions {
+    /// Copies permission bits onto both new and existing destination files.
+    PreserveSource,
+    /// Supplies source permissions at creation without changing destination permissions.
+    OnCreate,
 }
 
 impl PosixFileSystemHost {
@@ -117,7 +129,14 @@ impl PosixFileSystemHost {
         Self {
             envLabel,
             environmentDescriptor,
+            copyPermissions: FileCopyPermissions::PreserveSource,
         }
+    }
+
+    /// Configures copies for filesystems whose permissions are managed by their owner.
+    pub fn withCopyPermissions(mut self, permissions: FileCopyPermissions) -> Self {
+        self.copyPermissions = permissions;
+        self
     }
 }
 
@@ -317,9 +336,9 @@ impl FileSystemHost for PosixFileSystemHost {
                     "Source is a directory and recursive flag is not set",
                 ));
             }
-            copy_directory(sourcePath, Path::new(destination))?;
+            copy_directory(sourcePath, Path::new(destination), self.copyPermissions)?;
         } else {
-            fs::copy(source, destination)?;
+            copy_file(sourcePath, Path::new(destination), self.copyPermissions)?;
         }
         Ok(())
     }
@@ -547,7 +566,39 @@ fn modified_string(metadata: &fs::Metadata) -> String {
         .unwrap_or_default()
 }
 
-fn copy_directory(source: &Path, destination: &Path) -> HostResult<()> {
+/// Copies file contents using the destination filesystem's declared permission policy.
+fn copy_file(source: &Path, destination: &Path, permissions: FileCopyPermissions) -> HostResult<()> {
+    let result = match permissions {
+        FileCopyPermissions::PreserveSource => fs::copy(source, destination),
+        FileCopyPermissions::OnCreate => copy_file_contents(source, destination),
+    };
+    result.map(|_| ()).map_err(|error| {
+        let mut error = HostError::from(error);
+        error.message = format!("Copy file {} -> {}: {}", source.display(), destination.display(), error.message);
+        error
+    })
+}
+
+/// Streams a regular file without requesting chmod on the destination descriptor.
+fn copy_file_contents(source: &Path, destination: &Path) -> std::io::Result<u64> {
+    let mut reader = File::open(source)?;
+    let metadata = reader.metadata()?;
+    if !metadata.is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Copy source must be a regular file"));
+    }
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        options.mode(metadata.permissions().mode());
+    }
+    let mut writer = options.open(destination)?;
+    std::io::copy(&mut reader, &mut writer)
+}
+
+/// Recursively copies contents while retaining the owner's file permission policy.
+fn copy_directory(source: &Path, destination: &Path, permissions: FileCopyPermissions) -> HostResult<()> {
     if !destination.exists() {
         fs::create_dir_all(destination)?;
     }
@@ -556,9 +607,9 @@ fn copy_directory(source: &Path, destination: &Path) -> HostResult<()> {
         let sourcePath = entry.path();
         let destinationPath = destination.join(entry.file_name());
         if sourcePath.is_dir() {
-            copy_directory(&sourcePath, &destinationPath)?;
+            copy_directory(&sourcePath, &destinationPath, permissions)?;
         } else {
-            fs::copy(&sourcePath, &destinationPath)?;
+            copy_file(&sourcePath, &destinationPath, permissions)?;
         }
     }
     Ok(())

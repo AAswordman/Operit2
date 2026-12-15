@@ -679,7 +679,7 @@ class _MarkdownRichTextState extends State<_MarkdownRichText> {
 
     if (!widget.splitParagraphs) return buildParagraph(0);
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+      crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
         for (
@@ -722,7 +722,7 @@ Widget _buildParagraphGroup({
     container: true,
     explicitChildNodes: true,
     child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+      crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: children,
     ),

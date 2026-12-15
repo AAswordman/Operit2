@@ -1,4 +1,6 @@
 import 'dart:typed_data';
+import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -256,6 +258,98 @@ void main() {
 
   for (final wide in [false, true]) {
     for (final avatar in [false, true]) {
+      testWidgets('AI bubbles fit text, wide=$wide, avatar=$avatar', (
+        tester,
+      ) async {
+        final widths = <double>[];
+        for (final content in [
+          '嗯',
+          '你好',
+          '会陪你，会听妈妈的话，别气啦',
+          '第一段\n\n第二段',
+          List.filled(80, 'A long AI message.').join(' '),
+        ]) {
+          await _mount(
+            tester,
+            _snapshot(wide: wide, avatar: avatar),
+            viewport: 390,
+            message: _message(content: content),
+          );
+          final surface = find.byType(BubbleSurface);
+          widths.add(tester.getSize(surface).width);
+          expect(widths.last, lessThanOrEqualTo(_maximumWidth(tester, surface)));
+          _expectInsets(tester, surface, left: 8, right: 8);
+          expect(tester.takeException(), isNull);
+          await tester.pumpWidget(const SizedBox.shrink());
+        }
+        expect(widths[0], lessThan(60));
+        expect(widths[1], greaterThan(widths[0]));
+        expect(widths[2], greaterThan(widths[1]));
+        expect(widths[3], lessThan(100));
+        expect(widths[4], greaterThan(widths[2]));
+      });
+    }
+  }
+
+  testWidgets('streaming AI text grows the bubble with its content', (
+    tester,
+  ) async {
+    final source = StreamController<MarkdownStreamEvent>();
+    addTearDown(source.close);
+    await _mount(
+      tester,
+      _snapshot(wide: true, avatar: true),
+      viewport: 390,
+      message: _message(content: '', contentStream: source.stream),
+    );
+
+    /// Publishes the typed text and Markdown events used by the live renderer.
+    Future<void> append(String text, {bool first = false}) async {
+      source.add(
+        _semanticEvent('text_delta', {
+          'partId': 'body',
+          'kind': 'markdown',
+          'text': text,
+        }),
+      );
+      if (first) {
+        source.add(
+          _markdownEvent('reset', chatId: 'body'),
+        );
+        source.add(
+          _markdownEvent('markdownBlockStart', blockId: 1, chatId: 'body'),
+        );
+      }
+      source.add(
+        _markdownEvent(
+          'markdownBlockChunk',
+          value: text,
+          blockId: 1,
+          chatId: 'body',
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+    }
+
+    await append('嗯', first: true);
+    final surface = find.byType(BubbleSurface);
+    final shortWidth = tester.getSize(surface).width;
+    expect(shortWidth, lessThan(60));
+    await append('，你好');
+    final expandedSize = tester.getSize(surface);
+    expect(expandedSize.width, greaterThan(shortWidth));
+    expect(expandedSize.width, lessThan(100));
+    source.add(_markdownEvent('completed'));
+    await tester.pumpAndSettle();
+    expect(tester.getSize(surface), expandedSize);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final wide in [false, true]) {
+    for (final avatar in [false, true]) {
       for (final systemScale in [1.0, 2.0]) {
         testWidgets('context footer aligns with the bubble left without moving it, '
             'wide=$wide, avatar=$avatar, scale=$systemScale', (tester) async {
@@ -485,6 +579,7 @@ ThemePreferenceSnapshot _snapshot({
 
 ChatUiMessage _message({
   bool user = false,
+  Stream<MarkdownStreamEvent>? contentStream,
   required String content}) => ChatUiMessage(
   pluginExtensions: const {},
   sender: user ? 'user' : 'ai',
@@ -514,13 +609,38 @@ ChatUiMessage _message({
   completedAt: 0,
   displayMode: ChatMessageDisplayMode.normal,
   isFavorite: false,
-  contentStream: null,
+  contentStream: contentStream,
 );
 
 Future<List<MarkdownStreamEvent>> _splitContent(String source) =>
     semanticMarkdownFixtures.any((fixture) => fixture['source'] == source)
     ? splitSemanticMarkdownFixture(source)
     : splitMarkdownEventFixture(source);
+
+/// Creates a Markdown stream event for the live bubble layout fixture.
+MarkdownStreamEvent _markdownEvent(
+  String type, {
+  String? value,
+  int? blockId,
+  String chatId = 'test',
+}) => MarkdownStreamEvent(
+  chatId: chatId,
+  eventType: type,
+  value: value,
+  id: null,
+  blockId: blockId,
+  inlineId: null,
+  parentBlockId: null,
+  nodeType: null,
+  headerLevel: null,
+  xml: null,
+);
+
+/// Wraps a typed message part event in the Core stream transport envelope.
+MarkdownStreamEvent _semanticEvent(String type, Object data) => _markdownEvent(
+  'messageEvent',
+  value: jsonEncode({'type': type, 'data': data}),
+);
 
 Future<void> _mount(
   WidgetTester tester,

@@ -12,3 +12,7 @@ grep-searcher = "0.1.16"
 ignore = "0.4.26"
 operit-host-contract = { path = "../../../core/crates/foundation/host-contract" }
 zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+libc = "0.2"
+tempfile = "3"
