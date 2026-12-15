@@ -1,10 +1,10 @@
 # Package discovery and activation
 
-## Build and pull-request admission
+## Build and local validation
 
 `plugins/tools/sync_plugin_packages.py` validates the actual synchronized artifacts before hot reload or reporting success. This also runs in normal app and CLI builds. Its `operit-js-bridge` test gate invokes the production `ToolPkgLoader` and registration-only JavaScript engine for every ToolPkg, and `JsPackageLoader` for standalone scripts. It validates disabled packages too, and treats reported child-package errors as failures even when the loader returns a partially loaded container. Compiler caches do not skip this gate.
 
-Run `python plugins/tools/sync_plugin_packages.py --source runtime --no-hot-reload` locally. The `Package parsing` pull-request job runs the same command. Contributors must include its result in the PR template; maintainers must require this status before merging. This gate checks package admission and registration, without executing chat hooks or other plugin business operations.
+Run `python plugins/tools/sync_plugin_packages.py --source runtime --no-hot-reload` to check package loading and registration locally. This check does not execute chat hooks or other plugin business operations.
 
 ## Runtime activation
 
