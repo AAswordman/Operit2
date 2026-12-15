@@ -28,8 +28,11 @@ fn live_chat_revisions_round_trip_through_sql_and_blob_transport() {
     let (peer, target, blobs) = replica();
     let (sender, receiver) = (ChatMessageSync::default(), ChatMessageSync::default());
     db.chatDao().insertChat(ChatEntity::new("chat".into(), "Live".into(), 1)).unwrap();
-    let msg = ChatMessage::new_with_markdown_timestamp("ai".into(), String::new(), 42);
+    let mut msg = ChatMessage::new_with_markdown_timestamp("ai".into(), String::new(), 42);
+    msg.pluginExtensions.insert("host.chat.identity".into(), json!({"title":"Operit","avatarUri":null}));
     db.messageDao().insertMessage(MessageEntity::fromChatMessage("chat".into(), msg, 0, 0)).unwrap();
+    let identity: String = db.store().queryScalar("SELECT pluginExtensions FROM messages WHERE timestamp=42", vec![]).unwrap();
+    assert_eq!(identity, r#"{"host.chat.identity":{"avatarUri":null,"title":"Operit"}}"#);
     let (mut full, mut sent) = (0usize, 0usize);
     for n in 0..=12 {
         let mut parts = vec![MessagePart::thinking("reason".into(), 0, "想💡".repeat(4800 + 200 * n.min(8)))];
@@ -94,6 +97,11 @@ fn live_chat_revisions_round_trip_through_sql_and_blob_transport() {
             receiver.committed(std::iter::once(&restored));
         }
         assert_eq!(peer.messagePartDao().getPartsForMessage("chat", 42, 0).unwrap(), rows);
+        let local = source.syncManifest().unwrap();
+        let remote = target.syncManifest().unwrap();
+        assert_eq!(local.revision, remote.revision);
+        assert_eq!(local.contentBytes, remote.contentBytes);
+        assert_eq!(local.digest, remote.digest, "unexpected full correction at checkpoint {n}");
     }
     eprintln!("12 live revisions: full={full} sent={sent}");
     assert!(sent * 5 < full);

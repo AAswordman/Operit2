@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use crate::PluginExtensions::{decodePluginExtensions, encodePluginExtensions};
 use crate::SqliteStore::{SqliteRowGet, SqliteStoreError, SqliteTransaction};
 use operit_host_api::{HostError, SqliteValue};
 use super::{Cell, Owner, Result, Snapshot, sql_identifier};
@@ -129,11 +130,30 @@ fn aliases(owner: &Owner, name: &str) -> bool {
     owner.path != operit_util::RuntimeStorageLayout::SQLITE_DATABASE_PATH && name == "_operit_merge_map"
 }
 
-/// Projects one typed record without parsing its business text or JSON cells.
+/// Identifies chat records whose extension objects may predate canonical storage.
+fn chat_extensions(owner: &Owner, name: &str) -> bool {
+    owner.path == operit_util::RuntimeStorageLayout::SQLITE_DATABASE_PATH
+        && matches!(name, "chats" | "messages" | "message_variants")
+}
+
+/// Shares the raw index only when every cell already has its business representation.
+fn needs_projection(owner: &Owner, name: &str) -> bool {
+    !local_columns(owner, name).is_empty() || chat_extensions(owner, name)
+}
+
+/// Normalizes historical extension objects only for content comparison, preserving raw CAS bytes.
 fn project(owner: &Owner, name: &str, columns: &[String], row: &[Cell]) -> Result<Vec<Cell>> {
     if row.len() != columns.len() { return Err("SQL content projection has an invalid row width".into()); }
     let local = local_columns(owner, name);
-    Ok(row.iter().zip(columns).filter(|(_, column)| !local.contains(&column.as_str())).map(|(cell, _)| cell.clone()).collect())
+    let extensions = chat_extensions(owner, name);
+    row.iter().zip(columns).filter(|(_, column)| !local.contains(&column.as_str())).map(|(cell, column)| {
+        if extensions && column == "pluginExtensions" {
+            let Cell::Text(json) = cell else { return Err("Expected pluginExtensions text".into()); };
+            return decodePluginExtensions(json).and_then(|values| encodePluginExtensions(&values))
+                .map(Cell::Text).map_err(|error| error.to_string());
+        }
+        Ok(cell.clone())
+    }).collect()
 }
 
 /// Hashes one current row and measures its exact canonical typed representation.
@@ -175,7 +195,7 @@ fn staged(sql: &super::sql_snapshot::SqlSnapshot, owner: &Owner, projected: bool
         for (name, columns) in &sql.columns {
             if projected && columns.is_empty() { return Err(error(format!("Missing synchronized SQL table: {name}"))); }
             let local = local_columns(owner, name);
-            let kind = i64::from(projected && !local.is_empty());
+            let kind = i64::from(projected && needs_projection(owner, name));
             if tx.queryOne("SELECT 1 FROM _operit_state_roots WHERE kind=?1 AND name=?2", vec![SqliteValue::Integer(kind), text(name)])?.is_none() {
                 if kind == 1 && aliases(owner, name) {
                     // Alias meaning depends on the complete equivalence graph, independently of payload size.
@@ -237,7 +257,7 @@ pub(crate) fn snapshot(snapshot: &Snapshot, projected: bool) -> Result<Summary> 
     let mut tables = BTreeMap::new();
     for (name, columns) in columns {
         if projected && columns.is_empty() { return Err(format!("Missing synchronized SQL table: {name}")); }
-        let distinct = projected && !local_columns(&snapshot.data.owner, &name).is_empty();
+        let distinct = projected && needs_projection(&snapshot.data.owner, &name);
         let mut records = BTreeMap::<String, (u64, u64)>::new();
         let mut append = |row: Vec<Cell>| -> Result<()> {
             let row = if projected { project(&snapshot.data.owner, &name, &columns, &row)? } else { row };
@@ -299,7 +319,8 @@ fn tables(tx: &mut SqliteTransaction<'_>, names: &[&str]) -> Result<Vec<Table>> 
 fn prepare(tx: &mut SqliteTransaction<'_>, owner: &Owner, names: &[&str]) -> Result<Vec<Table>> {
     for sql in SCHEMA.split(';').filter(|sql| !sql.trim().is_empty()) { tx.execute(sql, vec![]).map_err(|e| e.to_string())?; }
     let version: i64 = tx.queryOne("PRAGMA schema_version", vec![]).map_err(|e| e.to_string())?.ok_or("Missing SQL schema version")?.get(0).map_err(|e| e.to_string())?;
-    let owner_json = serde_json::to_string(&(2, owner, names)).map_err(|e| e.to_string())?;
+    let layout = if names.iter().any(|name| chat_extensions(owner, name)) { 3 } else { 2 };
+    let owner_json = serde_json::to_string(&(layout, owner, names)).map_err(|e| e.to_string())?;
     let current = tx.queryOne("SELECT 1 FROM _operit_state_layout WHERE schema_version=?1 AND owner=?2", vec![SqliteValue::Integer(version), text(&owner_json)]).map_err(|e| e.to_string())?.is_some();
     let tables = tables(tx, names)?;
     if current { return Ok(tables); }
@@ -308,7 +329,8 @@ fn prepare(tx: &mut SqliteTransaction<'_>, owner: &Owner, names: &[&str]) -> Res
     for table in &tables {
         let declaration: String = tx.queryOne("SELECT sql FROM sqlite_master WHERE type='table' AND name=?1", vec![text(&table.name)])
             .map_err(|e|e.to_string())?.ok_or("Missing synchronized SQL table")?.get(0).map_err(|e|e.to_string())?;
-        let definition = hash(&("sql-state-v2", owner, &table.columns, &table.keys, declaration))?;
+        let index = if chat_extensions(owner, &table.name) { "sql-state-v3" } else { "sql-state-v2" };
+        let definition = hash(&(index, owner, &table.columns, &table.keys, declaration))?;
         let tracked: i64 = tx.queryOne("SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name IN (?1,?2,?3)",
             ["insert", "delete", "update"].map(|suffix| text(&format!("_operit_state_{}_{suffix}", table.name))).to_vec())
             .map_err(|e|e.to_string())?.ok_or("Missing trigger count")?.get(0).map_err(|e|e.to_string())?;
@@ -343,7 +365,7 @@ fn update_row(tx: &mut SqliteTransaction<'_>, owner: &Owner, table: &Table, key:
     dirty: &mut [BTreeSet<u8>; 2]) -> Result<()> {
     let previous = tx.queryOne("SELECT raw,raw_bytes,content,content_bytes FROM _operit_state_rows WHERE name=?1 AND key=?2", vec![text(&table.name), text(key)]).map_err(|e| e.to_string())?;
     let raw = row.map(record).transpose()?;
-    let content = if local_columns(owner, &table.name).is_empty() || aliases(owner, &table.name) { None }
+    let content = if !needs_projection(owner, &table.name) || aliases(owner, &table.name) { None }
         else { row.map(|row| project(owner, &table.name, &table.columns, row).and_then(|row| record(&row))).transpose()? };
     for (kind, next) in [&raw, &content].into_iter().enumerate() {
         let old: Option<(String, u64)> = previous.as_ref().map(|row| {
@@ -446,7 +468,7 @@ fn rebuild_table(tx: &mut SqliteTransaction<'_>, owner: &Owner, table: &Table) -
             let cells = row.values.into_iter().skip(1).map(Cell::from).collect::<Vec<_>>();
             let raw = record(&cells).map_err(HostError::new)?;
             let content = if aliases(owner, &table.name) { alias_rows.push(cells); None }
-                else if local_columns(owner, &table.name).is_empty() { None }
+                else if !needs_projection(owner, &table.name) { None }
                 else { Some(project(owner, &table.name, &table.columns, &cells).and_then(|row| record(&row)).map_err(HostError::new)?) };
             fingerprints.push(vec![text(&table.name), text(&key), text(&raw.0), SqliteValue::Integer(raw.1 as i64),
                 content.as_ref().map_or(SqliteValue::Null, |(hash, _)| text(hash)), content.as_ref().map_or(SqliteValue::Null, |(_, bytes)| SqliteValue::Integer(*bytes as i64))]);
@@ -468,7 +490,7 @@ fn rebuild_table(tx: &mut SqliteTransaction<'_>, owner: &Owner, table: &Table) -
         if !records.is_empty() { write_records(tx, records)?; }
     }
     for (kind, column, size) in [(0, "raw", "raw_bytes"), (1, "content", "content_bytes")] {
-        if kind == 1 && local_columns(owner, &table.name).is_empty() { continue; }
+        if kind == 1 && !needs_projection(owner, &table.name) { continue; }
         let query = format!("SELECT {column},MAX({size}),count(*) FROM _operit_state_rows WHERE name=?1 AND {column}>?2 GROUP BY {column} ORDER BY {column} LIMIT 256");
         build_buckets(tx, kind, &table.name, kind == 1, &query)?;
     }
@@ -513,7 +535,7 @@ pub(crate) fn current(tx: &mut SqliteTransaction<'_>, owner: &Owner, names: &[&s
     let mut columns = [BTreeMap::new(), BTreeMap::new()];
     for table in tables {
         for kind in 0..2 {
-            let stored_kind = if local_columns(owner, &table.name).is_empty() { 0 } else { kind as i64 };
+            let stored_kind = if needs_projection(owner, &table.name) { kind as i64 } else { 0 };
             let summary = table_summary(tx, stored_kind, &table.name)?;
             summaries[kind].insert(table.name.clone(), summary);
             columns[kind].insert(table.name.clone(), table.columns.iter().filter(|column| kind == 0 || !local_columns(owner, &table.name).contains(&column.as_str())).cloned().collect());

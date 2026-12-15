@@ -27,12 +27,12 @@ pub(crate) fn decodePluginExtensions(
     Ok(extensions)
 }
 
-/// Encodes validated extension objects for the owning SQLite record column.
+/// Stores nested extension objects in the same key order as their sync operations.
 pub(crate) fn encodePluginExtensions(
     extensions: &BTreeMap<String, Value>,
 ) -> Result<String, SqliteStoreError> {
     validatePluginExtensions(extensions)?;
-    serde_json::to_string(extensions).map_err(|error| {
+    serde_json::to_string(&crate::Transaction::CanonicalValues(extensions)).map_err(|error| {
         SqliteStoreError::Message(format!("Cannot serialize pluginExtensions: {error}"))
     })
 }
