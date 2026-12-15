@@ -17,16 +17,16 @@ fn paused_responses_reads_active_parent_usage() {
         test_runtime_context(),
     );
     let parent = provider.parentProvider();
-    parent.apply_token_counts(TokenCounts { input: 100, cached_input: 20, output: 17 });
+    parent.apply_token_counts(TokenCounts { input: 120, cached_input: 20, output: 17 });
     let generation = provider.setActiveParent(parent);
     provider.cancel_streaming();
     assert_eq!((provider.input_token_count(), provider.cached_input_token_count(), provider.output_token_count()), (120, 20, 17));
     provider.reset_token_counts();
     let newer = provider.parentProvider();
-    newer.apply_token_counts(TokenCounts { input: 200, cached_input: 40, output: 25 });
+    newer.apply_token_counts(TokenCounts { input: 240, cached_input: 40, output: 25 });
     provider.setActiveParent(newer);
     provider.finishActiveParent(generation, &UsageCounts {
-        totalInputTokens: 120, actualInputTokens: 100, cachedInputTokens: 20, outputTokens: 17,
+        totalInputTokens: 120, cachedInputTokens: 20, outputTokens: 17,
     });
     assert_eq!((provider.input_token_count(), provider.cached_input_token_count(), provider.output_token_count()), (240, 40, 25));
 }
@@ -107,7 +107,6 @@ fn parses_zero_usage_payload() {
         }))),
         Some(UsageCounts {
             totalInputTokens: 0,
-            actualInputTokens: 0,
             cachedInputTokens: 0,
             outputTokens: 0,
         })
@@ -177,6 +176,11 @@ fn codex_request_keeps_prompt_cache_key_and_attaches_session_id_header() {
     let first_key = first["prompt_cache_key"].as_str().unwrap();
     assert!(first_key.starts_with("operit_resp_"));
     assert_eq!(second["prompt_cache_key"].as_str(), Some(first_key));
+    let dynamic_system = provider.create_request_body(&send_request(vec![
+        PromptTurn::new(PromptTurnKind::SYSTEM, "current time changed"),
+        PromptTurn::new(PromptTurnKind::USER, "hello codex"),
+    ])).unwrap();
+    assert_eq!(dynamic_system["prompt_cache_key"].as_str(), Some(first_key));
 
     let mut headers = Vec::new();
     attach_codex_session_header(&mut headers, &first);

@@ -2,12 +2,12 @@ use crate::AppLogger::AppLogger;
 use crate::ChatUtils::ChatUtils;
 
 #[derive(Debug, Clone, Default)]
-/// Tracks cached, current, total input, and output token counts.
+/// Tracks cached and total input counts, output counts, and the previous history prefix.
 pub struct TokenCacheManager {
     previous_chat_history: Vec<(String, String)>,
     previous_history_token_count: i64,
     cached_input_token_count: i64,
-    current_input_token_count: i64,
+    total_input_token_count: i64,
     output_token_count: i64,
 }
 
@@ -22,14 +22,9 @@ impl TokenCacheManager {
         self.cached_input_token_count
     }
 
-    /// Returns non-cached input tokens for the current request.
-    pub fn current_input_token_count(&self) -> i64 {
-        self.current_input_token_count
-    }
-
-    /// Returns total input tokens for the current request.
+    /// Returns total input tokens, including provider cache reads and writes.
     pub fn total_input_token_count(&self) -> i64 {
-        self.cached_input_token_count + self.current_input_token_count
+        self.total_input_token_count
     }
 
     /// Returns output tokens counted for the current response.
@@ -40,7 +35,7 @@ impl TokenCacheManager {
     /// Resets per-request token counters while retaining previous history for prefix cache matching.
     pub fn reset_token_counts(&mut self) {
         self.cached_input_token_count = 0;
-        self.current_input_token_count = 0;
+        self.total_input_token_count = 0;
         self.output_token_count = 0;
     }
 
@@ -55,11 +50,10 @@ impl TokenCacheManager {
     }
 
     /// Updates measured input token counts reported by a provider.
-    pub fn update_actual_tokens(&mut self, actual_input: i64, cached_input: i64) {
-        self.current_input_token_count = actual_input.max(0);
-        self.cached_input_token_count = cached_input.max(0);
-        self.previous_history_token_count =
-            self.cached_input_token_count + self.current_input_token_count;
+    pub fn update_actual_tokens(&mut self, total_input: i64, cached_input: i64) {
+        self.total_input_token_count = total_input.max(0);
+        self.cached_input_token_count = cached_input.max(0).min(self.total_input_token_count);
+        self.previous_history_token_count = self.total_input_token_count;
     }
 
     /// Estimates input tokens from chat message content.
@@ -88,7 +82,7 @@ impl TokenCacheManager {
 
         if update_state {
             self.cached_input_token_count = cached_tokens;
-            self.current_input_token_count = new_tokens;
+            self.total_input_token_count = cached_tokens + new_tokens;
             self.previous_history_token_count = cached_tokens + new_tokens;
             if !chat_history.is_empty() {
                 self.previous_chat_history = history_with_tools;

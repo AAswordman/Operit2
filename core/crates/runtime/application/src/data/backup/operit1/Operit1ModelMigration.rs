@@ -577,7 +577,7 @@ fn buildModelProfile(modelId: &str, config: &Operit1ModelConfig) -> Result<Model
     };
     model.requestOverride = ModelRequestOverrides {
         supportsStructuredTools: Some(config.enableToolCall),
-        enableClaude1hPromptCache: Some(config.enableClaude1hPromptCache),
+        anthropicPromptCachePolicy: Some(operit_model::ModelConfigData::AnthropicPromptCachePolicy::from_legacy(config.enableClaude1hPromptCache)),
         ..ModelRequestOverrides::default()
     };
     model.summary = ModelSummarySettings {

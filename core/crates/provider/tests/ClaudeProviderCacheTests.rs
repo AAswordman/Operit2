@@ -195,7 +195,7 @@ async fn token_preflight_uses_serialized_schema_and_does_not_mutate_counters() {
         estimated
     );
     provider.set_token_counts(TokenCounts {
-        input: 20,
+        input: 120,
         cached_input: 100,
         output: 7,
     });
@@ -223,12 +223,12 @@ fn stable_json_sorts_nested_object_keys_but_preserves_array_order() {
 fn old_request_settings_default_to_standard_cache_ttl_and_new_setting_round_trips() {
     let old: ModelRequestSpec =
         serde_json::from_value(json!({"supportsStructuredTools":true})).unwrap();
-    assert!(!old.enableClaude1hPromptCache);
+    assert_eq!(old.anthropicPromptCachePolicy, AnthropicPromptCachePolicy::FiveMinutes);
     let mut one_hour = old;
-    one_hour.enableClaude1hPromptCache = true;
+    one_hour.anthropicPromptCachePolicy = AnthropicPromptCachePolicy::OneHour;
     let decoded: ModelRequestSpec =
         serde_json::from_value(serde_json::to_value(&one_hour).unwrap()).unwrap();
-    assert!(decoded.enableClaude1hPromptCache);
+    assert_eq!(decoded.anthropicPromptCachePolicy, AnthropicPromptCachePolicy::OneHour);
 }
 
 #[test]
@@ -258,8 +258,7 @@ fn factory_forwards_one_hour_setting_for_official_and_generic_claude() {
             builtinTools: Vec::new(),
             request: ModelRequestSpec {
                 supportsStructuredTools: true,
-                enableClaude1hPromptCache: true,
-                anthropicPromptCachePolicy: None,
+                anthropicPromptCachePolicy: AnthropicPromptCachePolicy::OneHour,
             },
             parameters: Vec::new(),
             thinking: Default::default(),
@@ -296,7 +295,7 @@ fn anthropic_usage_includes_cache_creation_and_reads_in_total_input() {
     assert_eq!(
         usage,
         TokenCounts {
-            input: 90,
+            input: 190,
             cached_input: 100,
             output: 7
         }
@@ -351,7 +350,7 @@ fn openai_compatible_usage_does_not_double_count_cached_prompt_tokens() {
     assert_eq!(
         usage,
         TokenCounts {
-            input: 20,
+            input: 120,
             cached_input: 100,
             output: 7
         }
@@ -421,15 +420,17 @@ fn cache_anchors_preserve_signed_and_redacted_thinking() {
     assert_eq!(body["messages"][0]["content"][2], redacted);
 }
 
-/// User policies anywhere in the request count toward the same four-point API limit.
+/// Explicit policies remain the sole owner of cache TTLs and breakpoints.
 #[test]
-fn rolling_cache_anchors_respect_caller_breakpoint_budget() {
+fn explicit_cache_anchors_are_not_mixed_with_automatic_anchors() {
     let mut request = json!({"tools":[{"name":"a","cache_control":{"type":"ephemeral","ttl":"5m"}},{"name":"b"}],
         "system":[{"text":"system"}],"messages":[
             {"content":[{"text":"old","cache_control":{"type":"ephemeral"}},{"text":"also old","cache_control":{"type":"ephemeral"}}]},
             {"content":[{"text":"recent"}]},{"content":[{"text":"last"}]}]}).as_object().unwrap().clone();
-    provider(false).apply_stable_cache_breakpoints(&mut request);
-    assert_eq!(cache_count(&Value::Object(request.clone())),4);
+    let original = request.clone();
+    provider(true).apply_stable_cache_breakpoints(&mut request);
+    assert_eq!(request, original);
+    assert_eq!(cache_count(&Value::Object(request.clone())),3);
     assert_eq!(request["tools"][0]["cache_control"]["ttl"], "5m");
     let once = request.clone(); provider(false).apply_stable_cache_breakpoints(&mut request);
     assert_eq!(request, once);

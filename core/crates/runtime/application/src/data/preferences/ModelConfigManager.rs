@@ -3473,8 +3473,8 @@ mod tests {
             .unwrap();
         let provider: ProviderProfile = serde_json::from_value(record.clone()).unwrap();
         let model = &provider.models[0];
-        assert!(!model.hasSpecOverrides());
-        assert_eq!(model.requestOverride.enableClaude1hPromptCache, Some(true));
+        assert!(model.hasSpecOverrides());
+        assert_eq!(model.requestOverride.anthropicPromptCachePolicy, Some(operit_model::ModelConfigData::AnthropicPromptCachePolicy::OneHour));
         assert_eq!(store.schemaVersion().unwrap(), 6);
         let _ = fs::remove_dir_all(root);
     }

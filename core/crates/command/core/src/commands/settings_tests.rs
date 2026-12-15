@@ -449,7 +449,7 @@ async fn exercise_model_options(app: &mut OperitApplication, root: &std::path::P
     }
     for (field, key) in [
         ("structured-tools", "supportsStructuredTools"),
-        ("claude-1h-prompt-cache", "enableClaude1hPromptCache"),
+        ("claude-1h-prompt-cache", "anthropicPromptCachePolicy"),
     ] {
         for enabled in ["true", "false", "auto"] {
             let result = execute(
@@ -461,7 +461,10 @@ async fn exercise_model_options(app: &mut OperitApplication, root: &std::path::P
             if enabled == "auto" {
                 assert!(result["overrides"][key].is_null());
             } else {
-                assert_eq!(result["request"][key], enabled == "true");
+                let expected = if key == "anthropicPromptCachePolicy" {
+                    json!(if enabled == "true" { "OneHour" } else { "FiveMinutes" })
+                } else { json!(enabled == "true") };
+                assert_eq!(result["request"][key], expected);
             }
         }
     }

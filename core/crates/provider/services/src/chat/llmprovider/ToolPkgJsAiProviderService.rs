@@ -871,9 +871,9 @@ fn applyTokenUsage(counts: &Mutex<ToolPkgProviderTokenCounts>, decoded: &Value) 
         );
     }
     if let Some(usage) = extractUsage(decoded, &counts) {
-        counts.input = usage.input;
-        counts.cachedInput = usage.cachedInput;
-        counts.output = usage.output;
+        counts.input = usage.input.max(0);
+        counts.cachedInput = usage.cachedInput.max(0).min(counts.input);
+        counts.output = usage.output.max(0);
     }
 }
 

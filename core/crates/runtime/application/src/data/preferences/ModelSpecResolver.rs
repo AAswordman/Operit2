@@ -220,16 +220,7 @@ impl ModelSpecResolver {
         let inherited = self.inherited(model);
         let thinking = self.thinking(model, &inherited);
         let capabilities = inherited.effectiveCapabilities();
-        let cache = model
-            .requestOverride
-            .anthropicPromptCachePolicy
-            .or_else(|| {
-                model
-                    .requestOverride
-                    .enableClaude1hPromptCache
-                    .map(AnthropicPromptCachePolicy::from_legacy)
-            })
-            .unwrap_or(inherited.anthropicCache);
+        let cache = model.requestOverride.anthropicPromptCachePolicy.unwrap_or(inherited.anthropicCache);
         let overrides = &model.capabilitiesOverride;
         ResolvedSpec {
             pricing: model.pricingOverride.clone().or(inherited.pricing.clone()),
@@ -248,8 +239,7 @@ impl ModelSpecResolver {
                     .requestOverride
                     .supportsStructuredTools
                     .unwrap_or(inherited.effectiveStructuredTools()),
-                enableClaude1hPromptCache: cache == AnthropicPromptCachePolicy::OneHour,
-                anthropicPromptCachePolicy: Some(cache),
+                anthropicPromptCachePolicy: cache,
             },
             thinking,
         }
@@ -381,10 +371,9 @@ impl ModelSpecResolver {
             supportsStructuredTools: (request.supportsStructuredTools
                 != inherited.effectiveStructuredTools())
             .then_some(request.supportsStructuredTools),
-            enableClaude1hPromptCache: None,
-            anthropicPromptCachePolicy: (request.anthropic_cache_policy()
+            anthropicPromptCachePolicy: (request.anthropicPromptCachePolicy
                 != inherited.anthropicCache)
-                .then_some(request.anthropic_cache_policy()),
+                .then_some(request.anthropicPromptCachePolicy),
         }
     }
 

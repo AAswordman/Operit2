@@ -496,12 +496,30 @@ impl Default for LocalModelRuntimeSettings {
 }
 
 /// Explicit cache breakpoints for Anthropic Messages requests.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub enum AnthropicPromptCachePolicy {
     Disabled,
     #[default]
     FiveMinutes,
     OneHour,
+}
+
+impl<'de> Deserialize<'de> for AnthropicPromptCachePolicy {
+    /// Migrates the former TTL switch at the configuration boundary.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Saved { Policy(String), Legacy(bool) }
+        match Saved::deserialize(deserializer)? {
+            Saved::Legacy(value) => Ok(Self::from_legacy(value)),
+            Saved::Policy(value) => match value.as_str() {
+                "Disabled" => Ok(Self::Disabled),
+                "FiveMinutes" => Ok(Self::FiveMinutes),
+                "OneHour" => Ok(Self::OneHour),
+                _ => Err(serde::de::Error::unknown_variant(&value, &["Disabled", "FiveMinutes", "OneHour"])),
+            },
+        }
+    }
 }
 
 impl AnthropicPromptCachePolicy {
@@ -519,28 +537,15 @@ impl AnthropicPromptCachePolicy {
 #[allow(non_snake_case)]
 pub struct ModelRequestSpec {
     pub supportsStructuredTools: bool,
-    /// Uses Kotlin's optional one-hour TTL for Claude prompt-cache breakpoints.
-    #[serde(default)]
-    pub enableClaude1hPromptCache: bool,
-    #[serde(default)]
-    pub anthropicPromptCachePolicy: Option<AnthropicPromptCachePolicy>,
-}
-
-impl ModelRequestSpec {
-    /// Older clients send only the one-hour flag.
-    pub fn anthropic_cache_policy(&self) -> AnthropicPromptCachePolicy {
-        self.anthropicPromptCachePolicy.unwrap_or_else(|| {
-            AnthropicPromptCachePolicy::from_legacy(self.enableClaude1hPromptCache)
-        })
-    }
+    #[serde(default, alias = "enableClaude1hPromptCache")]
+    pub anthropicPromptCachePolicy: AnthropicPromptCachePolicy,
 }
 
 impl Default for ModelRequestSpec {
     fn default() -> Self {
         Self {
             supportsStructuredTools: false,
-            enableClaude1hPromptCache: false,
-            anthropicPromptCachePolicy: None,
+            anthropicPromptCachePolicy: AnthropicPromptCachePolicy::default(),
         }
     }
 }
@@ -551,9 +556,7 @@ impl Default for ModelRequestSpec {
 pub struct ModelRequestOverrides {
     #[serde(default)]
     pub supportsStructuredTools: Option<bool>,
-    #[serde(default)]
-    pub enableClaude1hPromptCache: Option<bool>,
-    #[serde(default)]
+    #[serde(default, alias = "enableClaude1hPromptCache")]
     pub anthropicPromptCachePolicy: Option<AnthropicPromptCachePolicy>,
 }
 
@@ -786,7 +789,6 @@ impl ModelProfile {
             || self.contextOverride.is_some()
             || !self.capabilitiesOverride.isEmpty()
             || self.requestOverride.supportsStructuredTools.is_some()
-            || self.requestOverride.enableClaude1hPromptCache.is_some()
             || self.requestOverride.anthropicPromptCachePolicy.is_some()
             || self.thinkingOverride.is_some()
     }
@@ -966,9 +968,9 @@ mod tests {
                 "supportsStructuredTools": true, "enableClaude1hPromptCache": legacy
             }))
             .unwrap();
-            assert_eq!(request.anthropic_cache_policy(), policy);
-            request.anthropicPromptCachePolicy = Some(Disabled);
-            assert_eq!(request.anthropic_cache_policy(), Disabled);
+            assert_eq!(request.anthropicPromptCachePolicy, policy);
+            request.anthropicPromptCachePolicy = Disabled;
+            assert_eq!(request.anthropicPromptCachePolicy, Disabled);
         }
     }
 

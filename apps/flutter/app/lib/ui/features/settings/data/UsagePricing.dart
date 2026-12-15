@@ -38,16 +38,23 @@ class UsageModelPrice {
     required int input,
     required int cached,
     int cacheWrite = 0,
+    bool cacheWriteSeparateBilling = false,
     required int output,
   }) {
     bool valid(double? value) => value != null && value.isFinite && value >= 0;
     if (currency.trim().isEmpty) return null;
     if (billingMode == 'COUNT') return valid(perRequest) ? perRequest : null;
     if (billingMode != 'TOKEN') return null;
-    final hits = cached.clamp(0, input);
-    final misses = input - hits;
+    final total = input.clamp(0, 1 << 60);
+    final hits = cached.clamp(0, total);
+    final writes = cacheWriteSeparateBilling
+        ? cacheWrite.clamp(0, total - hits)
+        : 0;
+    final misses = total - hits - writes;
     final cachePrice = cachedPerMillion ?? inputPerMillion;
-    final writePrice = cacheWritePerMillion ?? 0;
+    final writePrice = cacheWriteSeparateBilling
+        ? cacheWritePerMillion ?? 0
+        : 0;
     if ((misses > 0 && !valid(inputPerMillion)) ||
         (hits > 0 && !valid(cachePrice)) ||
         (output > 0 && !valid(outputPerMillion))) {
@@ -57,7 +64,7 @@ class UsageModelPrice {
     if (!valid(inputPerMillion) && !valid(outputPerMillion)) return null;
     return (misses * (inputPerMillion ?? 0) +
             hits * (cachePrice ?? 0) +
-            cacheWrite.clamp(0, 1 << 60) * writePrice +
+            writes * writePrice +
             output * (outputPerMillion ?? 0)) /
         1000000;
   }
@@ -87,6 +94,7 @@ class UsageModelPrice {
       billingMode == other.billingMode &&
       inputPerMillion == other.inputPerMillion &&
       cachedPerMillion == other.cachedPerMillion &&
+      cacheWritePerMillion == other.cacheWritePerMillion &&
       outputPerMillion == other.outputPerMillion &&
       perRequest == other.perRequest;
 }
@@ -123,6 +131,7 @@ class UsagePricingIndex {
         billingMode: (model.billingMode ?? 'TOKEN').toUpperCase(),
         inputPerMillion: model.inputPricePerMillion,
         cachedPerMillion: model.cachedInputPricePerMillion,
+        cacheWritePerMillion: model.cacheWritePricePerMillion,
         outputPerMillion: model.outputPricePerMillion,
         perRequest: model.pricePerRequest,
       );
@@ -161,6 +170,8 @@ class UsagePricingIndex {
       input: record.inputTokens,
       cached: record.cachedInputTokens,
       cacheWrite: record.cacheWriteTokens,
+      cacheWriteSeparateBilling:
+          record.reportedUsage?.cacheWriteSeparateBilling ?? false,
       output: record.outputTokens,
     );
     if (calculated == null || price == null) {

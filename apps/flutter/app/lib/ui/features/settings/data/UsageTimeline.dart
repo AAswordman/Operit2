@@ -23,6 +23,7 @@ class UsageTimelineRecord {
     required this.outputTokens,
     required this.cachedInputTokens,
     this.cacheWriteTokens = 0,
+    this.cacheWriteSeparateBilling = false,
     this.reasoningTokens = 0,
     this.waitDurationMs = 0,
     this.outputDurationMs = 0,
@@ -39,6 +40,7 @@ class UsageTimelineRecord {
   final int outputTokens;
   final int cachedInputTokens;
   final int cacheWriteTokens;
+  final bool cacheWriteSeparateBilling;
   final int reasoningTokens;
   final int waitDurationMs;
   final int outputDurationMs;
@@ -57,6 +59,7 @@ class UsageTimelineRecord {
       input: inputTokens,
       cached: cachedInputTokens,
       cacheWrite: cacheWriteTokens,
+      cacheWriteSeparateBilling: cacheWriteSeparateBilling,
       output: outputTokens,
     );
   }
@@ -275,7 +278,8 @@ class UsageTimelineData {
                 record.inputTokens + record.outputTokens,
               UsageTimelineMetric.input => record.inputTokens,
               UsageTimelineMetric.output => record.outputTokens,
-              UsageTimelineMetric.cached => record.cachedInputTokens,
+              UsageTimelineMetric.cached =>
+                record.cachedInputTokens.clamp(0, record.inputTokens),
               UsageTimelineMetric.requests => 1,
               _ => 0,
             };

@@ -9,16 +9,21 @@ import 'package:operit2/core/link/CoreLinkProtocol.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart' as core;
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
-import 'package:operit2/l10n/generated/app_localizations.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
+import 'package:operit2/ui/features/settings/components/SettingsSatinControls.dart';
 import 'package:operit2/ui/features/settings/model/ModelSettingsPanel.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 
 void main() {
-  test('legacy request settings keep the default cache TTL', () {
+  test('request settings decode the resolved cache policy', () {
     final settings = core.ModelRequestSpec.fromJson(const {
       'supportsStructuredTools': true,
+      'anthropicPromptCachePolicy': 'FiveMinutes',
     });
-    expect(settings.enableClaude1HPromptCache, isFalse);
+    expect(
+      settings.anthropicPromptCachePolicy,
+      core.AnthropicPromptCachePolicy.fiveMinutes,
+    );
   });
 
   for (final providerType in [
@@ -63,9 +68,18 @@ void main() {
         return;
       }
       expect(cacheChip, findsOneWidget);
-      final hour = find.widgetWithText(ChoiceChip, l10n.settingsModelCacheTtl1Hour);
-      final five = find.widgetWithText(ChoiceChip, l10n.settingsModelCacheTtl5Minutes);
-      expect(tester.widget<ChoiceChip>(five).selected, isTrue);
+      final hour = find.text(l10n.settingsModelCacheTtl1Hour);
+      final five = find.text(l10n.settingsModelCacheTtl5Minutes);
+      expect(
+        tester
+            .widget<SatinSegmentedControl<core.AnthropicPromptCachePolicy>>(
+              find.byType(
+                SatinSegmentedControl<core.AnthropicPromptCachePolicy>,
+              ),
+            )
+            .value,
+        core.AnthropicPromptCachePolicy.fiveMinutes,
+      );
       await tester.ensureVisible(hour);
       await tester.tap(hour);
       await tester.pumpAndSettle();
@@ -75,24 +89,37 @@ void main() {
       expect(bridge.cachePolicy, core.AnthropicPromptCachePolicy.oneHour);
       await tester.tap(edit);
       await tester.pumpAndSettle();
-      expect(tester.widget<ChoiceChip>(hour).selected, isTrue);
+      expect(
+        tester
+            .widget<SatinSegmentedControl<core.AnthropicPromptCachePolicy>>(
+              find.byType(
+                SatinSegmentedControl<core.AnthropicPromptCachePolicy>,
+              ),
+            )
+            .value,
+        core.AnthropicPromptCachePolicy.oneHour,
+      );
       await tester.tap(find.text(l10n.save).last);
       await tester.pumpAndSettle();
       await tester.tap(find.text('Test Model').last);
       await tester.pumpAndSettle();
       // Opening the settings must not save a request update by itself.
       expect(bridge.requestSaves, 0);
-      final off = find.widgetWithText(ChoiceChip, l10n.settingsModelCacheOff);
+      final off = find.text(l10n.settingsModelCacheOff);
       await tester.ensureVisible(off);
       await tester.tap(off);
       await tester.pumpAndSettle();
       expect(bridge.requestSaves, 1);
-      expect(bridge.requestSettings.anthropicPromptCachePolicy,
-          core.AnthropicPromptCachePolicy.disabled);
+      expect(
+        bridge.requestSettings.anthropicPromptCachePolicy,
+        core.AnthropicPromptCachePolicy.disabled,
+      );
       expect(bridge.requestSettings.supportsStructuredTools, isFalse);
       final snapshot = await panelKey.currentState!.loadFuture;
-      expect(snapshot.currentConfig!.request.anthropicPromptCachePolicy,
-          core.AnthropicPromptCachePolicy.disabled);
+      expect(
+        snapshot.currentConfig!.request.anthropicPromptCachePolicy,
+        core.AnthropicPromptCachePolicy.disabled,
+      );
 
       final closeTooltip = MaterialLocalizations.of(
         panelKey.currentContext!,
@@ -103,14 +130,24 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Test Model').last);
       await tester.pumpAndSettle();
-      expect(tester.widget<ChoiceChip>(off).selected, isTrue);
+      expect(
+        tester
+            .widget<SatinSegmentedControl<core.AnthropicPromptCachePolicy>>(
+              find.byType(
+                SatinSegmentedControl<core.AnthropicPromptCachePolicy>,
+              ),
+            )
+            .value,
+        core.AnthropicPromptCachePolicy.disabled,
+      );
       await tester.ensureVisible(five);
       await tester.tap(five);
       await tester.pumpAndSettle();
       expect(bridge.requestSaves, 2);
-      expect(bridge.requestSettings.anthropicPromptCachePolicy,
-          core.AnthropicPromptCachePolicy.fiveMinutes);
-      expect(bridge.requestSettings.enableClaude1HPromptCache, isFalse);
+      expect(
+        bridge.requestSettings.anthropicPromptCachePolicy,
+        core.AnthropicPromptCachePolicy.fiveMinutes,
+      );
       expect(bridge.requestSettings.supportsStructuredTools, isFalse);
       expect(tester.takeException(), isNull);
     });
@@ -129,8 +166,7 @@ class _ClaudeSettingsBridge extends OperitRuntimeBridge {
   var cachePolicy = core.AnthropicPromptCachePolicy.fiveMinutes;
   core.ModelRequestSpec requestSettings = const core.ModelRequestSpec(
     supportsStructuredTools: false,
-    enableClaude1HPromptCache: false,
-    anthropicPromptCachePolicy: null,
+    anthropicPromptCachePolicy: core.AnthropicPromptCachePolicy.fiveMinutes,
   );
   int requestSaves = 0;
 
@@ -179,8 +215,7 @@ class _ClaudeSettingsBridge extends OperitRuntimeBridge {
     builtinToolsOverride: const [],
     requestOverride: core.ModelRequestOverrides(
       supportsStructuredTools: requestSettings.supportsStructuredTools,
-      enableClaude1HPromptCache: requestSettings.enableClaude1HPromptCache,
-      anthropicPromptCachePolicy: null,
+      anthropicPromptCachePolicy: requestSettings.anthropicPromptCachePolicy,
     ),
     listed: null,
     thinkingOverride: null,

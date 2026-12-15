@@ -384,7 +384,7 @@ impl AIService for OpenCodeProvider {
         format!("OPENCODE:{}", self.model_name)
     }
 
-    /// Returns uncached input token usage.
+    /// Returns total input token usage, including cached input.
     fn input_token_count(&self) -> i64 {
         match &self.delegate {
             OpenCodeDelegate::Chat(provider) => provider.input_token_count(),

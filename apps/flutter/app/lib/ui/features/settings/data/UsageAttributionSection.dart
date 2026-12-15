@@ -823,7 +823,7 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
       for (final r in entry.value) {
         input += r.inputTokens;
         output += r.outputTokens;
-        cached += r.cachedInputTokens;
+        cached += r.cachedInputTokens.clamp(0, r.inputTokens).toInt();
         reasoning += r.reasoningTokens;
         final cost = widget.pricing.costForRecord(r);
         if (cost != null) {

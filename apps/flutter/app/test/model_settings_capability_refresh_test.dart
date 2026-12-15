@@ -1477,7 +1477,6 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
         builtinToolsOverride: const [],
         requestOverride: const core.ModelRequestOverrides(
           supportsStructuredTools: null,
-          enableClaude1HPromptCache: null,
           anthropicPromptCachePolicy: null,
         ),
         listed: null,

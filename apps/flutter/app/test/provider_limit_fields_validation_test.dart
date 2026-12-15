@@ -253,8 +253,7 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
   );
   static const requestSettings = core.ModelRequestSpec(
     supportsStructuredTools: false,
-    enableClaude1HPromptCache: false,
-    anthropicPromptCachePolicy: null,
+    anthropicPromptCachePolicy: core.AnthropicPromptCachePolicy.fiveMinutes,
   );
   static const localRuntime = core.LocalModelRuntimeSettings(
     inferenceBindingKey: '',
@@ -285,8 +284,7 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
     builtinToolsOverride: const [],
     requestOverride: core.ModelRequestOverrides(
       supportsStructuredTools: requestSettings.supportsStructuredTools,
-      enableClaude1HPromptCache: requestSettings.enableClaude1HPromptCache,
-      anthropicPromptCachePolicy: null,
+      anthropicPromptCachePolicy: requestSettings.anthropicPromptCachePolicy,
     ),
     listed: listed,
     thinkingOverride: null,

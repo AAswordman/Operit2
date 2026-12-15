@@ -32,7 +32,7 @@ fn staleModel(id: &str) -> ModelProfile {
         toolCall: Some(false),
     };
     model.requestOverride.supportsStructuredTools = Some(false);
-    model.requestOverride.enableClaude1hPromptCache = Some(true);
+    model.requestOverride.anthropicPromptCachePolicy = Some(operit_model::ModelConfigData::AnthropicPromptCachePolicy::OneHour);
     model.listed = Some(ModelListedSpec {
         context: Some(ModelContextSpec {
             maxContextTokens: 4_000,
@@ -176,8 +176,8 @@ fn schema_eight_reidentifies_models_and_initializes_context_and_tools_once() {
                 (modelId != "migration-unknown").then(Vec::new),
             );
             assert_eq!(
-                profile.requestOverride.enableClaude1hPromptCache,
-                Some(true)
+                profile.requestOverride.anthropicPromptCachePolicy,
+                Some(operit_model::ModelConfigData::AnthropicPromptCachePolicy::OneHour)
             );
             assert_eq!(profile.parameters, staleModel(modelId).parameters);
             assert!(profile.summary.enableSummary);

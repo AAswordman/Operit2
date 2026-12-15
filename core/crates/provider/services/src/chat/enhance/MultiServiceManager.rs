@@ -651,7 +651,7 @@ impl MultiServiceManager {
                 match protocol {
                     ApiProviderType::ANTHROPIC_GENERIC => Ok(Box::new(ClaudeProvider::new(
                         endpoint, getter, config.modelId, protocol.name().into(), headers, config.capabilities.toolCall,
-                    ).with_anthropic_prompt_cache_policy(config.request.anthropic_cache_policy())
+                    ).with_anthropic_prompt_cache_policy(config.request.anthropicPromptCachePolicy)
                         .with_gateway_binding(config.providerId))),
                     ApiProviderType::OPENAI_RESPONSES_GENERIC => Ok(Box::new(OpenAIResponsesProvider::new(
                         endpoint, getter, config.modelId, protocol.name().into(), headers,

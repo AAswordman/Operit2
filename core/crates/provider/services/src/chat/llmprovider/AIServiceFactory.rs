@@ -299,7 +299,7 @@ impl AIServiceFactory {
         let supports_audio = config.capabilities.directAudio;
         let supports_video = config.capabilities.directVideo;
         let enable_tool_call = config.capabilities.toolCall;
-        let anthropic_prompt_cache_policy = config.request.anthropic_cache_policy();
+        let anthropic_prompt_cache_policy = config.request.anthropicPromptCachePolicy;
         let builtin_tools = config.builtinTools.clone();
         let model_name = config.modelId.clone();
         let provider_type = request.provider_type;

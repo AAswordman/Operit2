@@ -92,15 +92,15 @@ fn paused_deepseek_reads_active_parent_usage() {
         test_runtime_context(),
     );
     let parent = provider.open_ai_parent(true);
-    parent.apply_token_counts(TokenCounts { input: 100, cached_input: 20, output: 17 });
+    parent.apply_token_counts(TokenCounts { input: 120, cached_input: 20, output: 17 });
     let generation = provider.setActiveParent(parent);
     provider.cancel_streaming();
     assert_eq!((provider.input_token_count(), provider.cached_input_token_count(), provider.output_token_count()), (120, 20, 17));
     provider.reset_token_counts();
     let newer = provider.open_ai_parent(true);
-    newer.apply_token_counts(TokenCounts { input: 200, cached_input: 40, output: 25 });
+    newer.apply_token_counts(TokenCounts { input: 240, cached_input: 40, output: 25 });
     provider.setActiveParent(newer);
-    provider.finishActiveParent(generation, TokenCounts { input: 100, cached_input: 20, output: 17 });
+    provider.finishActiveParent(generation, TokenCounts { input: 120, cached_input: 20, output: 17 });
     assert_eq!((provider.input_token_count(), provider.cached_input_token_count(), provider.output_token_count()), (240, 40, 25));
 }
 

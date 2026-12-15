@@ -131,9 +131,9 @@ impl GeminiProvider {
             .state
             .lock()
             .expect("GeminiProvider state mutex poisoned");
-        state.inputTokenCount = token_counts.input;
-        state.cachedInputTokenCount = token_counts.cached_input;
-        state.outputTokenCount = token_counts.output;
+        state.inputTokenCount = token_counts.input.max(0);
+        state.cachedInputTokenCount = token_counts.cached_input.max(0).min(state.inputTokenCount);
+        state.outputTokenCount = token_counts.output.max(0);
     }
 
     fn set_input_token_counts(&self, input: i64, cached_input: i64) {
@@ -141,8 +141,8 @@ impl GeminiProvider {
             .state
             .lock()
             .expect("GeminiProvider state mutex poisoned");
-        state.inputTokenCount = input;
-        state.cachedInputTokenCount = cached_input;
+        state.inputTokenCount = input.max(0);
+        state.cachedInputTokenCount = cached_input.max(0).min(state.inputTokenCount);
     }
 
     fn add_output_tokens(&self, output: i64) {
@@ -703,46 +703,24 @@ impl GeminiProvider {
             return;
         };
         let Some(fields) = usage.as_object() else { return; };
-        let accumulated = {
+        {
             let mut state = self.state.lock().expect("GeminiProvider state mutex poisoned");
             state.reportedUsageFields.extend(fields.clone());
             let accumulated = Value::Object(state.reportedUsageFields.clone());
-            state.reportedUsage = super::ProviderUsageNormalizer::gemini(&accumulated);
-            accumulated
-        };
-        let usage = &accumulated;
-        let prompt = usage
-            .get("promptTokenCount")
-            .and_then(Value::as_i64)
-            .unwrap_or(0)
-            .max(0) as i64;
-        let cached = usage
-            .get("cachedContentTokenCount")
-            .and_then(Value::as_i64)
-            .unwrap_or(0)
-            .max(0) as i64;
-        let candidates = usage
-            .get("candidatesTokenCount")
-            .and_then(Value::as_i64)
-            .unwrap_or(0)
-            .max(0) as i64;
-        let thoughts = usage
-            .get("thoughtsTokenCount")
-            .and_then(Value::as_i64)
-            .unwrap_or(0)
-            .max(0) as i64;
-        if usage.get("thoughtsTokenCount").is_some() {
-            if let Ok(mut state) = self.state.lock() {
+            let reported = super::ProviderUsageNormalizer::gemini(&accumulated);
+            state.reportedUsage = reported.clone();
+            if let Some(input) = reported.as_ref().and_then(|usage| usage.totalInputTokens) {
+                state.inputTokenCount = input;
+            }
+            if let Some(cached) = reported.as_ref().and_then(|usage| usage.cachedInputTokens) {
+                state.cachedInputTokenCount = cached.min(state.inputTokenCount);
+            }
+            if let Some(output) = reported.as_ref().and_then(|usage| usage.outputTokens) {
+                state.outputTokenCount = output;
+            }
+            if let Some(thoughts) = reported.as_ref().and_then(|usage| usage.reasoningTokens) {
                 state.reasoningTokenCount = thoughts;
             }
-        }
-        if ["promptTokenCount", "cachedContentTokenCount", "candidatesTokenCount"]
-            .iter().any(|key| usage.get(*key).is_some()) {
-            self.set_token_counts(TokenCounts {
-                input: prompt.max(cached),
-                cached_input: cached,
-                output: candidates,
-            });
         }
     }
 }

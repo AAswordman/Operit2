@@ -29,7 +29,7 @@ pub struct SendMessageRequest {
     pub on_tool_invocation: Option<Arc<dyn Fn(String) + Send + Sync>>,
 }
 
-/// Token usage counters accumulated by a provider service.
+/// Provider counters: input is the total; cached input is a subset of that total.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TokenCounts {
     pub input: i64,

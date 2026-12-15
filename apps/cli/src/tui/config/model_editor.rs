@@ -66,8 +66,7 @@ pub(crate) struct EditorState {
 
     // Request
     pub(crate) supports_structured_tools: bool,
-    pub(crate) enable_claude_1h_prompt_cache: bool,
-    anthropic_cache_policy: Option<operit_model::ModelConfigData::AnthropicPromptCachePolicy>,
+    anthropic_cache_policy: operit_model::ModelConfigData::AnthropicPromptCachePolicy,
 
     // Thinking: the levels the model offers and the one its requests use.
     pub(crate) thinking_levels: Vec<ThinkingLevel>,
@@ -106,7 +105,6 @@ impl EditorState {
             summary_token_threshold: config.summary.summaryTokenThreshold.to_string(),
             builtin_tools: config.builtinTools.clone(),
             supports_structured_tools: config.request.supportsStructuredTools,
-            enable_claude_1h_prompt_cache: config.request.enableClaude1hPromptCache,
             anthropic_cache_policy: config.request.anthropicPromptCachePolicy,
             thinking_levels: Vec::new(),
             thinking_level: config.thinkingLevel,
@@ -193,7 +191,6 @@ impl EditorState {
             },
             request: ModelRequestSpec {
                 supportsStructuredTools: self.supports_structured_tools,
-                enableClaude1hPromptCache: self.enable_claude_1h_prompt_cache,
                 anthropicPromptCachePolicy: self.anthropic_cache_policy,
             },
             summary: ModelSummarySettings {

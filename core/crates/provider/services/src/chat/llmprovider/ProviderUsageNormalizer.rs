@@ -20,7 +20,8 @@ pub fn openai(usage: &Value) -> Option<ProviderUsageSnapshot> {
             "/cache_read_input_tokens",
             "/cached_tokens",
         ],
-    );
+    )
+    .map(|cached| total.map_or(cached, |total| cached.min(total)));
     let snapshot = ProviderUsageSnapshot {
         totalInputTokens: total,
         cachedInputTokens: cached,
@@ -95,7 +96,8 @@ pub fn anthropic(usage: &Value) -> Option<ProviderUsageSnapshot> {
 /// Normalizes accumulated Gemini metadata, whose reasoning is billed outside candidate output.
 pub fn gemini(usage: &Value) -> Option<ProviderUsageSnapshot> {
     let total = count(usage, &["/promptTokenCount"]);
-    let cached = count(usage, &["/cachedContentTokenCount"]);
+    let cached = count(usage, &["/cachedContentTokenCount"])
+        .map(|cached| total.map_or(cached, |total| cached.min(total)));
     let snapshot = ProviderUsageSnapshot {
         totalInputTokens: total,
         cachedInputTokens: cached,
@@ -114,7 +116,8 @@ pub fn gemini(usage: &Value) -> Option<ProviderUsageSnapshot> {
 /// Normalizes ToolPkg's explicitly reported cumulative counters.
 pub fn toolpkg(usage: &Value) -> Option<ProviderUsageSnapshot> {
     let total = count(usage, &["/input", "/inputTokens"]);
-    let cached = count(usage, &["/cachedInput", "/cachedInputTokens"]);
+    let cached = count(usage, &["/cachedInput", "/cachedInputTokens"])
+        .map(|cached| total.map_or(cached, |total| cached.min(total)));
     let snapshot = ProviderUsageSnapshot {
         totalInputTokens: total,
         cachedInputTokens: cached,

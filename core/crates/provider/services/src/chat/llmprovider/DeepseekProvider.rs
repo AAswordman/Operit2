@@ -310,7 +310,7 @@ impl DeepseekProvider {
                     operit_util::AppLogger::VERBOSE_LEVEL_3,
                 );
                 provider.finishActiveParent(activeParentGeneration, TokenCounts {
-                    input: (parent.input_token_count() - parent.cached_input_token_count()).max(0),
+                    input: parent.input_token_count(),
                     cached_input: parent.cached_input_token_count(),
                     output: parent.output_token_count(),
                 });
@@ -389,7 +389,7 @@ impl DeepseekProvider {
         if state.activeParentGeneration == generation {
             state.reportedUsage = state.activeParent.as_ref().and_then(AIService::reported_token_usage);
             state.tokenCacheManager.update_actual_tokens(
-                counts.input.saturating_sub(counts.cached_input).max(0), counts.cached_input,
+                counts.input, counts.cached_input,
             );
             state.tokenCacheManager.set_output_tokens(counts.output);
             state.inputTokenCount = state.tokenCacheManager.total_input_token_count();
@@ -661,7 +661,7 @@ impl DeepseekProvider {
             let parsed = DeepseekResponsesPayloadAdapter::parse_non_streaming_response(response)?;
             if let Some(usage) = parsed.usage {
                 self.apply_token_counts(TokenCounts {
-                    input: usage.actualInputTokens,
+                    input: usage.totalInputTokens,
                     cached_input: usage.cachedInputTokens,
                     output: usage.outputTokens,
                 });
@@ -678,16 +678,9 @@ impl DeepseekProvider {
             return Ok(chunks);
         }
 
-        let token_counts = response
-            .get("usage")
-            .map(parse_usage_counts)
-            .unwrap_or(TokenCounts {
-                input: 0,
-                cached_input: 0,
-                output: 0,
-            });
-        self.apply_token_counts(token_counts);
         if let Some(usage) = response.get("usage") {
+            let current = self.currentTokenCounts();
+            self.apply_token_counts(parse_usage_counts(usage, current));
             let extended = parse_extended_usage_counts(usage);
             if let Ok(mut state) = self.state.lock() {
                 if extended.cache_write_input > 0 {
@@ -816,7 +809,7 @@ impl AIService for DeepseekProvider {
             );
             let mut parent = self.open_ai_parent(self.uses_responses_protocol()?);
             parent.apply_token_counts(TokenCounts {
-                input: (self.input_token_count() - self.cached_input_token_count()).max(0),
+                input: self.input_token_count(),
                 cached_input: self.cached_input_token_count(),
                 output: 0,
             });
@@ -917,31 +910,26 @@ impl AIService for DeepseekProvider {
 }
 
 
-fn parse_usage_counts(usage: &Value) -> TokenCounts {
-    let prompt_tokens = usage
-        .get("prompt_tokens")
-        .or_else(|| usage.get("input_tokens"))
-        .and_then(Value::as_i64)
-        .unwrap_or(0) as i64;
-    let cached_tokens = usage
-        .pointer("/prompt_tokens_details/cached_tokens")
-        .or_else(|| usage.pointer("/input_tokens_details/cached_tokens"))
-        .or_else(|| usage.get("prompt_cache_hit_tokens"))
-        .or_else(|| usage.get("cache_read_input_tokens"))
-        .or_else(|| usage.get("cached_tokens"))
-        .and_then(Value::as_i64)
-        .unwrap_or(0) as i64;
-    let completion_tokens = usage
-        .get("completion_tokens")
-        .or_else(|| usage.get("output_tokens"))
-        .and_then(Value::as_i64)
-        .unwrap_or(0) as i64;
-    let actual_input_tokens = (prompt_tokens - cached_tokens).max(0);
-
+fn parse_usage_counts(usage: &Value, fallback: TokenCounts) -> TokenCounts {
+    let reported = super::ProviderUsageNormalizer::openai(usage);
+    let input = reported
+        .as_ref()
+        .and_then(|usage| usage.totalInputTokens)
+        .unwrap_or(fallback.input)
+        .max(0);
     TokenCounts {
-        input: actual_input_tokens,
-        cached_input: cached_tokens,
-        output: completion_tokens,
+        input,
+        cached_input: reported
+            .as_ref()
+            .and_then(|usage| usage.cachedInputTokens)
+            .unwrap_or(0)
+            .max(0)
+            .min(input),
+        output: reported
+            .as_ref()
+            .and_then(|usage| usage.outputTokens)
+            .unwrap_or(fallback.output)
+            .max(0),
     }
 }
 

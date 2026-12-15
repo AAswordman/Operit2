@@ -727,11 +727,13 @@ class _PromptCacheSelector extends StatelessWidget {
   final core_proxy.AnthropicPromptCachePolicy value;
   final ValueChanged<core_proxy.AnthropicPromptCachePolicy> onChanged;
 
+  /// Presents the shared cache policy with the settings page controls.
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
+    final l10n = context.l10n;
     final labels = {
-      core_proxy.AnthropicPromptCachePolicy.disabled: l10n.settingsModelCacheOff,
+      core_proxy.AnthropicPromptCachePolicy.disabled:
+          l10n.settingsModelCacheOff,
       core_proxy.AnthropicPromptCachePolicy.fiveMinutes:
           l10n.settingsModelCacheTtl5Minutes,
       core_proxy.AnthropicPromptCachePolicy.oneHour:
@@ -742,18 +744,14 @@ class _PromptCacheSelector extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         Text(l10n.settingsModelPromptCaching),
-        Wrap(
-          spacing: 6,
-          children: [
+        SatinSegmentedControl<core_proxy.AnthropicPromptCachePolicy>(
+          value: value,
+          items: [
             for (final entry in labels.entries)
-              ChoiceChip(
-                label: Text(entry.value),
-                selected: value == entry.key,
-                onSelected: (selected) {
-                  if (selected) onChanged(entry.key);
-                },
-              ),
+              (value: entry.key, icon: null, label: entry.value),
           ],
+          onChanged: onChanged,
+          compact: true,
         ),
       ],
     );
@@ -863,7 +861,8 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
     super.initState();
     final provider = widget.provider;
     _selectingProvider = provider == null;
-    _providerCache = provider?.anthropicPromptCachePolicy ??
+    _providerCache =
+        provider?.anthropicPromptCachePolicy ??
         core_proxy.AnthropicPromptCachePolicy.fiveMinutes;
     _keyPool = _accountsOf(provider);
     _nameController = TextEditingController(text: provider?.name ?? '');
@@ -1515,7 +1514,8 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                     padding: const EdgeInsets.only(bottom: 12),
                     child: _PromptCacheSelector(
                       value: _providerCache,
-                      onChanged: (value) => setState(() => _providerCache = value),
+                      onChanged: (value) =>
+                          setState(() => _providerCache = value),
                     ),
                   ),
                 if (selectedCatalog.pluginPackageName != null &&
@@ -5684,10 +5684,7 @@ class _ModelInlineSettingsFormState extends State<_ModelInlineSettingsForm> {
     super.initState();
     final config = widget.initialConfig;
     _applyCapabilities(config.capabilities);
-    _cachePolicy = config.request.anthropicPromptCachePolicy ??
-        (config.request.enableClaude1HPromptCache
-            ? core_proxy.AnthropicPromptCachePolicy.oneHour
-            : widget.provider.anthropicPromptCachePolicy);
+    _cachePolicy = config.request.anthropicPromptCachePolicy;
     _builtinTools = config.builtinTools;
     _thinking = widget.initialThinking;
     _savedContext = _contextLengthInputText(config.context.maxContextTokens);
@@ -5788,6 +5785,7 @@ class _ModelInlineSettingsFormState extends State<_ModelInlineSettingsForm> {
     );
   }
 
+  /// Saves the model cache override through the shared preference owner.
   void _setClaudeCache(core_proxy.AnthropicPromptCachePolicy policy) {
     final previous = _cachePolicy;
     setState(() => _cachePolicy = policy);
@@ -5798,8 +5796,6 @@ class _ModelInlineSettingsFormState extends State<_ModelInlineSettingsForm> {
         request: core_proxy.ModelRequestSpec(
           supportsStructuredTools:
               widget.initialConfig.request.supportsStructuredTools,
-          enableClaude1HPromptCache:
-              policy == core_proxy.AnthropicPromptCachePolicy.oneHour,
           anthropicPromptCachePolicy: policy,
         ),
       ),
@@ -6233,7 +6229,10 @@ class _ModelInlineSettingsFormState extends State<_ModelInlineSettingsForm> {
           }),
         ),
         if (_supportsClaudePromptCache)
-          _PromptCacheSelector(value: _cachePolicy, onChanged: _setClaudeCache),
+          SizedBox(
+            width: 320,
+            child: _PromptCacheSelector(value: _cachePolicy, onChanged: _setClaudeCache),
+          ),
       ],
     );
   }

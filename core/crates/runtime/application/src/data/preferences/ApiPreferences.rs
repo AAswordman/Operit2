@@ -133,7 +133,7 @@ impl ApiPreferences {
     }
 
     #[allow(non_snake_case)]
-    /// Builds the key for uncached input tokens for one provider/model.
+    /// Builds the key for total input tokens for one provider/model.
     fn tokenInputKey(providerModel: &str) -> String {
         format!("token_input_{}", Self::encodeProviderModel(providerModel))
     }
@@ -323,7 +323,7 @@ impl ApiPreferences {
     }
 
     #[allow(non_snake_case)]
-    /// Reads uncached input token count for one provider/model.
+    /// Reads total input token count for one provider/model.
     pub fn getInputTokensForProviderModel(
         &self,
         providerModel: &str,
