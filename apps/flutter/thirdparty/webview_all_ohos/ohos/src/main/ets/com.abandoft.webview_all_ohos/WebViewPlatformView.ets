@@ -115,6 +115,7 @@ export class WebViewPlatformView extends PlatformView {
   private scrollX: number = 0;
   private scrollY: number = 0;
   private controllerAttached: boolean = false;
+  private active: boolean = true;
   private onDisposeCallback?: () => void;
   private rotation: number = 0;
   private visibleAreaEventEnable: boolean = true;
@@ -311,8 +312,11 @@ export class WebViewPlatformView extends PlatformView {
     this.webViewFlutterApi.onScrollChanged(this, this.scrollX, this.scrollY, oldX, oldY, { reply: () => {} });
   }
 
+  /** Applies deferred visibility only after ArkWeb associates its native component. */
   onControllerAttached = (): void => {
+    if (this.documentStartScriptHostDisposed) return;
     this.controllerAttached = true;
+    if (!this.active) this.controller.onInactive();
     if (this.nativeDownloadDelegate !== undefined) {
       this.controller.setDownloadDelegate(this.nativeDownloadDelegate);
     }
@@ -321,6 +325,11 @@ export class WebViewPlatformView extends PlatformView {
       this.controller.refresh();
     }
     this.reRegisterJavaScriptChannels();
+  }
+
+  /** Ends controller ownership before the ArkUI Web component disappears. */
+  onControllerDetached(): void {
+    this.controllerAttached = false;
   }
 
   onJsAlert = (event: ESObject): boolean => {
@@ -444,11 +453,14 @@ export class WebViewPlatformView extends PlatformView {
 
   /** Rejects pending script-host registration when the native view is destroyed. */
   dispose(): void {
+    if (this.documentStartScriptHostDisposed) return;
+    this.documentStartScriptHostDisposed = true;
+    const controllerAttached = this.controllerAttached;
+    this.onControllerDetached();
     this.dialogController?.close();
     this.dialogController = null;
     this.onNativeDownloadDispose?.();
     this.onNativeDownloadDispose = undefined;
-    this.documentStartScriptHostDisposed = true;
     this.documentStartScriptHost = undefined;
     this.documentStartScriptHostWaiters.forEach((waiter: DocumentStartScriptHostWaiter): void => waiter.reject(new Error('WebView script host is disposed')));
     this.documentStartScriptHostWaiters = [];
@@ -456,14 +468,16 @@ export class WebViewPlatformView extends PlatformView {
     this.localResourceHandler = undefined;
     this.onLocalResourceDispose?.();
     this.onLocalResourceDispose = undefined;
-    this.controller.stopAllMedia();
+    if (controllerAttached) this.controller.stopAllMedia();
     if (this.onDisposeCallback) {
       this.onDisposeCallback();
     }
   }
 
+  /** Retains requested visibility without calling a detached ArkWeb controller. */
   onInactive(): void {
-    this.controller.onInactive();
+    this.active = false;
+    if (this.controllerAttached) this.controller.onInactive();
   }
 
   /** Registers original-response downloads before the Web component attaches. */
@@ -473,8 +487,10 @@ export class WebViewPlatformView extends PlatformView {
     if (this.controllerAttached) this.controller.setDownloadDelegate(delegate);
   }
 
+  /** Resumes rendering only while the controller owns a native Web component. */
   onActive(): void {
-    this.controller.onActive();
+    this.active = true;
+    if (this.controllerAttached) this.controller.onActive();
   }
 
   getPlatformViewVisibleAreaEventOptions(): PlatformViewVisibleAreaEventOptions {

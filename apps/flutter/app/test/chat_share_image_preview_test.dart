@@ -5,6 +5,7 @@ import 'package:file_selector_platform_interface/file_selector_platform_interfac
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:share_plus_platform_interface/share_plus_platform_interface.dart'
     show SharePlatform, ShareParams, ShareResult, ShareResultStatus;
 import 'package:operit2/ui/features/chat/components/share/ChatShareImageGenerator.dart';
@@ -34,9 +35,13 @@ void main() {
     FileSelectorPlatform.instance = originalSelector;
   });
 
+  /// Mounts the production preview in the Chinese locale asserted by these tests.
   Future<void> showPreview(WidgetTester tester) async {
     await tester.pumpWidget(
       MaterialApp(
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
         home: Scaffold(
           body: ChatShareImagePreviewDialog(
             image: ChatShareImage(

@@ -92,6 +92,7 @@ export struct OhosWebView {
 
   /** Rejects pending frame acknowledgements when the component disappears. */
   aboutToDisappear(): void {
+    this.webView.onControllerDetached();
     this.removeWindowSettingsListener?.();
     this.removeWindowSettingsListener = undefined;
     this.webView.unbindDocumentStartScriptHost();

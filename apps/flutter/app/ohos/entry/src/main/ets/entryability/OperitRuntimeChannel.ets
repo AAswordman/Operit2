@@ -23,6 +23,8 @@ import media from '@ohos.multimedia.media';
 import notificationManager from '@ohos.notificationManager';
 import pasteboard from '@ohos.pasteboard';
 import connection from '@ohos.net.connection';
+import uniformTypeDescriptor from '@ohos.data.uniformTypeDescriptor';
+import systemShare from '@hms.collaboration.systemShare';
 import { BusinessError } from '@kit.BasicServicesKit';
 import promptAction from '@ohos.promptAction';
 import util from '@ohos.util';
@@ -1588,7 +1590,7 @@ export class OperitRuntimeChannel {
       throw new Error('OpenHarmony installation requires a .hap package');
     }
     await this.context.startAbility({
-      action: wantConstant.Action.ACTION_VIEW_DATA,
+      action: 'ohos.want.action.viewData',
       uri: fileUri.getUriFromPath(path),
       type: 'application/vnd.ohos.hap',
       flags: wantConstant.Flags.FLAG_AUTH_READ_URI_PERMISSION
@@ -1606,7 +1608,7 @@ export class OperitRuntimeChannel {
   private async systemUninstallApp(params: JsonPayload): Promise<JsonPayload> {
     const packageName = this.objectString(params, 'packageName');
     await this.context.startAbility({
-      action: wantConstant.Action.ACTION_APPLICATION_DETAILS_SETTINGS,
+      action: 'ohos.settings.application.details',
       parameters: {
         bundleName: packageName
       }
@@ -2765,31 +2767,41 @@ export class OperitRuntimeChannel {
     const path = this.mapString(call, 'path');
     this.requireAccessibleFile(path);
     await this.context.startAbility({
-      action: wantConstant.Action.ACTION_VIEW_DATA,
+      action: 'ohos.want.action.viewData',
       uri: fileUri.getUriFromPath(path),
-      type: '*/*',
+      type: this.fileType(path),
       flags: wantConstant.Flags.FLAG_AUTH_READ_URI_PERMISSION
     } as Want);
     return this.fileOperationSuccess();
   }
 
-  /// Shares one readable file through the OpenHarmony ability resolver.
+  /// Shares one readable file through the HarmonyOS system share panel.
   private async ownerFileShare(call: MethodCall): Promise<FileOperationResponse> {
     const path = this.mapString(call, 'path');
     const title = this.mapString(call, 'title');
-    const uri = fileUri.getUriFromPath(path);
     this.requireAccessibleFile(path);
-    await this.context.startAbility({
-      action: wantConstant.Action.ACTION_SEND_DATA,
-      uri: uri,
-      type: '*/*',
-      flags: wantConstant.Flags.FLAG_AUTH_READ_URI_PERMISSION,
-      parameters: {
-        [wantConstant.Action.PARAMS_STREAM]: uri,
-        [wantConstant.Action.INTENT_PARAMS_TITLE]: title
-      }
-    } as Want);
+    const record: systemShare.SharedRecord = {
+      utd: this.fileType(path),
+      uri: fileUri.getUriFromPath(path),
+      title: title
+    };
+    const controller = new systemShare.ShareController(new systemShare.SharedData(record));
+    await controller.show(this.context, {
+      selectionMode: systemShare.SelectionMode.SINGLE,
+      previewMode: systemShare.SharePreviewMode.DETAIL
+    });
     return this.fileOperationSuccess();
+  }
+
+  /// Classifies file suffixes with system UTDs and represents extensionless files as files.
+  private fileType(path: string): string {
+    const fileName = path.substring(path.lastIndexOf('/') + 1);
+    const extensionIndex = fileName.lastIndexOf('.');
+    if (extensionIndex <= 0 || extensionIndex === fileName.length - 1) {
+      return uniformTypeDescriptor.UniformDataType.FILE;
+    }
+    const extension = fileName.substring(extensionIndex).toLowerCase();
+    return uniformTypeDescriptor.getUniformDataTypeByFilenameExtension(extension);
   }
 
   /// Requires that one file path is accessible to the OpenHarmony app.

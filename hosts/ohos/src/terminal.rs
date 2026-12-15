@@ -726,8 +726,8 @@ fn extractRootfsArchive(archivePath: &Path, destination: &Path) -> HostResult<()
     let mut archive = Archive::new(decoder);
     archive.unpack(destination).map_err(|error| {
         HostError::new(format!(
-            "OpenHarmony vroot rootfs extraction failed: {}",
-            error
+            "OpenHarmony vroot rootfs extraction failed: {:#}",
+            anyhow::Error::new(error)
         ))
     })
 }
