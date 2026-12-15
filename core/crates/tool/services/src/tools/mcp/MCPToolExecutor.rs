@@ -5,6 +5,7 @@ use serde_json::{Map, Value};
 
 use operit_host_api::HostManager::HostManager;
 use operit_host_api::TimeUtils::tryCurrentTimeMillisU128;
+use operit_vfs::VfsPath;
 use operit_vfs::VisualFileSystem::VisualFileSystem;
 use operit_tools::tools::mcp::MCPManager::MCPManager;
 use operit_tools::tools::mcp::MCPToolParameter::MCPToolParameter;
@@ -18,6 +19,7 @@ use operit_tools::ToolExecutionManager::{
 use operit_util::AppLogger::AppLogger;
 use operit_util::ImagePoolManager::ImagePoolManager;
 use operit_util::MediaLinkBuilder::MediaLinkBuilder;
+use operit_util::RuntimeStorageLayout::RUNTIME_CLEAN_ON_EXIT_DIR_PATH;
 
 const TAG: &str = "MCPToolExecutor";
 const REPLACEMENT_CHARACTER: char = '\u{FFFD}';
@@ -77,16 +79,32 @@ impl MCPToolExecutor {
     }
 
     #[allow(non_snake_case)]
-    fn truncateResult(&self, result: String) -> String {
+    /// Persists complete oversized text before returning a preview with a readable VFS path.
+    fn prepareTextResult(&self, result: String) -> Result<String, String> {
         let maxResultLength = ToolExecutionLimits::MAX_TEXT_RESULT_LENGTH;
-        if result.len() <= maxResultLength {
-            return result;
-        }
-        let truncated = result.chars().take(maxResultLength).collect::<String>();
-        let remainingLength = result.chars().count().saturating_sub(maxResultLength);
-        format!(
-            "{truncated}\n\n[... Result too long, truncated {remainingLength} characters. Recommend using file operations or pagination.]"
-        )
+        let Some((previewEnd, _)) = result.char_indices().nth(maxResultLength) else {
+            return Ok(result);
+        };
+        let persist = || -> Result<String, String> {
+            let vfs = self.host.vfs()?;
+            let directory = VfsPath::runtimeDataPath(RUNTIME_CLEAN_ON_EXIT_DIR_PATH)?;
+            vfs.makeDirectory(&directory, true)?;
+            let path = VfsPath::joinVfsPath(
+                &directory,
+                &format!("mcp-result-{}.txt", uuid::Uuid::new_v4()),
+            )?;
+            vfs.writeFile(&path, &result, false)?;
+            Ok(path)
+        };
+        let path = persist().map_err(|error| format!(
+            "The MCP call completed, but its full result could not be saved: {error}. Do not repeat the MCP call just to retrieve its output; it may have side effects."
+        ))?;
+        let preview = &result[..previewEnd];
+        let totalLength = maxResultLength + result[previewEnd..].chars().count();
+        let nextLine = preview.bytes().filter(|byte| *byte == b'\n').count() + 1;
+        Ok(format!(
+            "[MCP result preview: showing {maxResultLength} of {totalLength} characters. Full result saved to {path}. Use read_file with path=\"{path}\", offset={nextLine}, limit=200 to read the remaining content (offset is a 1-based line number; the last preview line may be incomplete). Follow read_file's continuation offsets for further pages.]\n\n{preview}"
+        ))
     }
 
     #[allow(non_snake_case)]
@@ -394,10 +412,19 @@ impl MCPToolExecutor {
                 saveTarget,
                 ToolExecutionLimits::MAX_INLINE_IMAGE_BYTES,
             );
+            let result = match self.prepareTextResult(extractedContent) {
+                Ok(result) => result,
+                Err(error) => return ToolResult {
+                    toolName: tool.name.clone(),
+                    success: false,
+                    result: stringResultData(""),
+                    error: Some(error),
+                },
+            };
             return ToolResult {
                 toolName: tool.name.clone(),
                 success: true,
-                result: stringResultData(self.truncateResult(extractedContent)),
+                result: stringResultData(result),
                 error: None,
             };
         }
@@ -560,6 +587,67 @@ mod tests {
 
     fn arguments(value: Value) -> BTreeMap<String, Value> {
         value.as_object().unwrap().clone().into_iter().collect()
+    }
+
+    /// Keeps short Unicode results inline without requiring any filesystem capability.
+    #[test]
+    fn text_at_character_limit_does_not_require_storage() {
+        let executor = executor();
+        for text in [String::new(), "x".repeat(5_000), "中文😀".repeat(1_666) + "文😀"] {
+            assert_eq!(executor.prepareTextResult(text.clone()).unwrap(), text);
+        }
+    }
+
+    /// Preserves every UTF-8 byte in a unique temporary VFS file and reports a line continuation.
+    #[test]
+    fn oversized_text_is_saved_completely_with_read_instructions() {
+        let fixture = ImageSaveFixture::new();
+        let executor = MCPToolExecutor::new(MCPManager::getInstance(fixture.host.clone()), fixture.host.clone());
+        let text = "中文😀\n".repeat(2_000) + "remaining tail";
+        let vfs = fixture.host.vfs().unwrap();
+        let directory = "/operitapp/data/temp/clean_on_exit";
+        for _ in 0..2 {
+            let output = executor.prepareTextResult(text.clone()).unwrap();
+            let (instructions, preview) = output.split_once("\n\n").unwrap();
+            assert_eq!(preview, text.chars().take(5_000).collect::<String>());
+            assert!(instructions.contains("showing 5000 of 8014 characters"), "{instructions}");
+            assert!(instructions.contains("offset=1251, limit=200"), "{instructions}");
+            let path = instructions.split("Full result saved to ").nth(1).unwrap()
+                .split(". Use read_file").next().unwrap();
+            assert!(path.starts_with(&format!("{directory}/mcp-result-")), "{path}");
+            assert_eq!(vfs.readFile(path).unwrap(), text);
+        }
+        assert_eq!(vfs.listFiles(directory).unwrap().len(), 2);
+    }
+
+    /// Saves a long single line verbatim even when its tail exceeds the preview budget.
+    #[test]
+    fn oversized_single_line_text_preserves_the_tail() {
+        let fixture = ImageSaveFixture::new();
+        let executor = MCPToolExecutor::new(MCPManager::getInstance(fixture.host.clone()), fixture.host.clone());
+        let text = "😀".repeat(5_000) + "tail";
+        let output = executor.prepareTextResult(text.clone()).unwrap();
+        assert!(output.contains("offset=1, limit=200"));
+        assert!(output.ends_with(&"😀".repeat(5_000)));
+        let vfs = fixture.host.vfs().unwrap();
+        let directory = "/operitapp/data/temp/clean_on_exit";
+        let entry = vfs.listFiles(directory).unwrap().pop().unwrap();
+        assert_eq!(vfs.readFile(&format!("{directory}/{}", entry.name)).unwrap(), text);
+    }
+
+    /// Reports persistence failures without pretending the omitted output can be read.
+    #[test]
+    fn oversized_text_requires_successful_persistence() {
+        let error = executor().prepareTextResult("x".repeat(5_001)).unwrap_err();
+        assert!(error.contains("MCP call completed"));
+        assert!(error.contains("FileSystemHost is required"));
+        assert!(error.contains("Do not repeat the MCP call"));
+
+        let fixture = ImageSaveFixture::new();
+        let executor = MCPToolExecutor::new(MCPManager::getInstance(fixture.host.clone()), fixture.host.clone());
+        fixture.host.vfs().unwrap().writeFile("/operitapp/data/temp", "not a directory", false).unwrap();
+        let error = executor.prepareTextResult("x".repeat(5_001)).unwrap_err();
+        assert!(error.contains("full result could not be saved"));
     }
 
     /// Drops unknown top-level arguments while preserving schema-based scalar conversion.
