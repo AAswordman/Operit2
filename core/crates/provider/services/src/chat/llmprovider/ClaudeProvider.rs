@@ -1,3 +1,4 @@
+use operit_model::ModelConfigData::AnthropicPromptCachePolicy;
 use operit_model::MessagePartData::MessageProviderData;
 use operit_model::MessagePart::MessagePartKind;
 use operit_model::MessagePartCodec::MessagePartCodec;
@@ -37,7 +38,7 @@ pub struct ClaudeProvider {
     pub provider_type: String,
     pub enable_tool_call: bool,
     pub custom_headers: Vec<(String, String)>,
-    enable_claude_1h_prompt_cache: bool,
+    anthropic_prompt_cache_policy: AnthropicPromptCachePolicy,
     gateway_binding: Option<String>,
     state: Arc<Mutex<ClaudeProviderState>>,
     cancel_signal: tokio::sync::watch::Sender<bool>,
@@ -169,7 +170,7 @@ impl ClaudeProvider {
             provider_type,
             enable_tool_call,
             custom_headers,
-            enable_claude_1h_prompt_cache: false,
+            anthropic_prompt_cache_policy: AnthropicPromptCachePolicy::default(),
             gateway_binding: None,
             state: Arc::new(Mutex::new(ClaudeProviderState::default())),
             cancel_signal: tokio::sync::watch::channel(false).0,
@@ -182,9 +183,12 @@ impl ClaudeProvider {
         self
     }
 
-    /// Matches Kotlin enableClaude1hPromptCache; existing callers keep the default TTL.
-    pub fn with_claude_1h_prompt_cache(mut self, enabled: bool) -> Self {
-        self.enable_claude_1h_prompt_cache = enabled;
+    /// Sets the automatic breakpoint policy without changing caller-supplied controls.
+    pub fn with_anthropic_prompt_cache_policy(
+        mut self,
+        policy: AnthropicPromptCachePolicy,
+    ) -> Self {
+        self.anthropic_prompt_cache_policy = policy;
         self
     }
 
@@ -382,40 +386,57 @@ impl ClaudeProvider {
     }
 
     fn cache_control_object(&self) -> Value {
-        if self.enable_claude_1h_prompt_cache {
+        if self.anthropic_prompt_cache_policy == AnthropicPromptCachePolicy::OneHour {
             json!({"type": "ephemeral", "ttl": "1h"})
         } else {
             json!({"type": "ephemeral"})
         }
     }
 
-    /// Adds the same three stable breakpoints as Kotlin, without replacing caller policies.
+    /// Adds tools/system and two recent-message anchors within the four-breakpoint budget.
+    /// Existing caller policies retain their exact values and consume slots first.
     pub fn apply_stable_cache_breakpoints(&self, request_object: &mut Map<String, Value>) {
-        for field in ["tools", "system"] {
-            if let Some(block) = request_object
-                .get_mut(field)
-                .and_then(Value::as_array_mut)
-                .and_then(|blocks| blocks.last_mut())
-                .and_then(Value::as_object_mut)
-            {
-                block
-                    .entry("cache_control")
-                    .or_insert_with(|| self.cache_control_object());
+        if self.anthropic_prompt_cache_policy == AnthropicPromptCachePolicy::Disabled {
+            return;
+        }
+        fn count(value: &Value) -> usize {
+            match value {
+                Value::Object(map) => usize::from(map.contains_key("cache_control")) + map.values().map(count).sum::<usize>(),
+                Value::Array(values) => values.iter().map(count).sum(),
+                _ => 0,
             }
         }
-        if let Some(messages) = request_object
-            .get_mut("messages")
-            .and_then(Value::as_array_mut)
-        {
+        let mut remaining = 4usize.saturating_sub(request_object.values().map(count).sum::<usize>());
+        for field in ["tools", "system"] {
+            if let Some(block) = request_object.get_mut(field).and_then(Value::as_array_mut)
+                .and_then(|blocks| blocks.last_mut()).and_then(Value::as_object_mut) {
+                if !block.contains_key("cache_control") && remaining > 0 {
+                    block.insert("cache_control".into(), self.cache_control_object()); remaining -= 1;
+                }
+            }
+        }
+        if let Some(messages) = request_object.get_mut("messages").and_then(Value::as_array_mut) {
+            let mut selected = 0;
             for message in messages.iter_mut().rev() {
                 let Some(content) = message.get_mut("content").and_then(Value::as_array_mut) else {
                     continue;
                 };
-                if let Some(block) = content.iter_mut().rev().find_map(Value::as_object_mut) {
-                    block
-                        .entry("cache_control")
-                        .or_insert_with(|| self.cache_control_object());
-                    break;
+                if let Some(block) = content
+                    .iter_mut()
+                    .rev()
+                    .filter_map(Value::as_object_mut)
+                    .find(|block| {
+                        !matches!(
+                            block.get("type").and_then(Value::as_str),
+                            Some("thinking" | "redacted_thinking")
+                        )
+                    })
+                {
+                    if !block.contains_key("cache_control") && remaining > 0 {
+                        block.insert("cache_control".into(), self.cache_control_object()); remaining -= 1;
+                    }
+                    selected += 1;
+                    if selected == 2 { break; }
                 }
             }
         }

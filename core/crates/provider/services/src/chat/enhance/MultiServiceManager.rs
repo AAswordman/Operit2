@@ -651,7 +651,7 @@ impl MultiServiceManager {
                 match protocol {
                     ApiProviderType::ANTHROPIC_GENERIC => Ok(Box::new(ClaudeProvider::new(
                         endpoint, getter, config.modelId, protocol.name().into(), headers, config.capabilities.toolCall,
-                    ).with_claude_1h_prompt_cache(config.request.enableClaude1hPromptCache)
+                    ).with_anthropic_prompt_cache_policy(config.request.anthropic_cache_policy())
                         .with_gateway_binding(config.providerId))),
                     ApiProviderType::OPENAI_RESPONSES_GENERIC => Ok(Box::new(OpenAIResponsesProvider::new(
                         endpoint, getter, config.modelId, protocol.name().into(), headers,
@@ -773,7 +773,7 @@ impl MultiServiceManager {
                 custom_headers,
                 provider_type,
                 enable_tool_call,
-                enable_claude_1h_prompt_cache,
+                anthropic_prompt_cache_policy,
             } => Ok(Box::new(
                 ClaudeProvider::new(
                     api_endpoint,
@@ -783,7 +783,7 @@ impl MultiServiceManager {
                     custom_headers.into_iter().collect(),
                     enable_tool_call,
                 )
-                .with_claude_1h_prompt_cache(enable_claude_1h_prompt_cache),
+                .with_anthropic_prompt_cache_policy(anthropic_prompt_cache_policy),
             )),
             ProviderCreateParams::GeminiProvider {
                 api_endpoint,

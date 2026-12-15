@@ -495,6 +495,26 @@ impl Default for LocalModelRuntimeSettings {
     }
 }
 
+/// Explicit cache breakpoints for Anthropic Messages requests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AnthropicPromptCachePolicy {
+    Disabled,
+    #[default]
+    FiveMinutes,
+    OneHour,
+}
+
+impl AnthropicPromptCachePolicy {
+    /// The legacy switch selected a TTL, not whether caching was enabled.
+    pub fn from_legacy(one_hour: bool) -> Self {
+        if one_hour {
+            Self::OneHour
+        } else {
+            Self::FiveMinutes
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(non_snake_case)]
 pub struct ModelRequestSpec {
@@ -502,6 +522,17 @@ pub struct ModelRequestSpec {
     /// Uses Kotlin's optional one-hour TTL for Claude prompt-cache breakpoints.
     #[serde(default)]
     pub enableClaude1hPromptCache: bool,
+    #[serde(default)]
+    pub anthropicPromptCachePolicy: Option<AnthropicPromptCachePolicy>,
+}
+
+impl ModelRequestSpec {
+    /// Older clients send only the one-hour flag.
+    pub fn anthropic_cache_policy(&self) -> AnthropicPromptCachePolicy {
+        self.anthropicPromptCachePolicy.unwrap_or_else(|| {
+            AnthropicPromptCachePolicy::from_legacy(self.enableClaude1hPromptCache)
+        })
+    }
 }
 
 impl Default for ModelRequestSpec {
@@ -509,6 +540,7 @@ impl Default for ModelRequestSpec {
         Self {
             supportsStructuredTools: false,
             enableClaude1hPromptCache: false,
+            anthropicPromptCachePolicy: None,
         }
     }
 }
@@ -521,6 +553,8 @@ pub struct ModelRequestOverrides {
     pub supportsStructuredTools: Option<bool>,
     #[serde(default)]
     pub enableClaude1hPromptCache: Option<bool>,
+    #[serde(default)]
+    pub anthropicPromptCachePolicy: Option<AnthropicPromptCachePolicy>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -752,6 +786,8 @@ impl ModelProfile {
             || self.contextOverride.is_some()
             || !self.capabilitiesOverride.isEmpty()
             || self.requestOverride.supportsStructuredTools.is_some()
+            || self.requestOverride.enableClaude1hPromptCache.is_some()
+            || self.requestOverride.anthropicPromptCachePolicy.is_some()
             || self.thinkingOverride.is_some()
     }
 }
@@ -785,6 +821,9 @@ pub struct ProviderProfile {
     pub customHeaders: String,
     pub requestLimitPerMinute: i32,
     pub maxConcurrentRequests: i32,
+    /// Default for models without an explicit cache policy.
+    #[serde(default)]
+    pub anthropicPromptCachePolicy: AnthropicPromptCachePolicy,
     pub models: Vec<ModelProfile>,
 }
 
@@ -806,6 +845,7 @@ impl ProviderProfile {
             customHeaders: "{}".to_string(),
             requestLimitPerMinute: 0,
             maxConcurrentRequests: 0,
+            anthropicPromptCachePolicy: AnthropicPromptCachePolicy::default(),
             models: Vec::new(),
         }
     }
@@ -906,6 +946,32 @@ pub fn default_deepseek_model() -> ModelProfile {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn anthropic_cache_defaults_and_legacy_ttls() {
+        use super::{AnthropicPromptCachePolicy::*, ModelRequestSpec, ProviderProfile};
+        let mut old = serde_json::to_value(super::default_deepseek_provider()).unwrap();
+        old.as_object_mut()
+            .unwrap()
+            .remove("anthropicPromptCachePolicy");
+        let mut profile: ProviderProfile = serde_json::from_value(old).unwrap();
+        assert_eq!(profile.anthropicPromptCachePolicy, FiveMinutes);
+        for policy in [Disabled, FiveMinutes, OneHour] {
+            profile.anthropicPromptCachePolicy = policy;
+            let json = serde_json::to_value(&profile).unwrap();
+            let saved: ProviderProfile = serde_json::from_value(json).unwrap();
+            assert_eq!(saved.anthropicPromptCachePolicy, policy);
+        }
+        for (legacy, policy) in [(false, FiveMinutes), (true, OneHour)] {
+            let mut request: ModelRequestSpec = serde_json::from_value(serde_json::json!({
+                "supportsStructuredTools": true, "enableClaude1hPromptCache": legacy
+            }))
+            .unwrap();
+            assert_eq!(request.anthropic_cache_policy(), policy);
+            request.anthropicPromptCachePolicy = Some(Disabled);
+            assert_eq!(request.anthropic_cache_policy(), Disabled);
+        }
+    }
+
     use super::*;
 
     #[test]

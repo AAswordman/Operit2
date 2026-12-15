@@ -16,10 +16,10 @@ use std::sync::Arc;
 
 use operit_model::ModelCatalog::ModelCatalog;
 use operit_model::ModelConfigData::{
-    ApiProviderType, AvailableProviderModel, AvailableProviderModelSource, ModelBuiltinTool,
-    ModelCapabilities, ModelCapabilityOverrides, ModelCatalogEntry, ModelConfigDefaults,
-    ModelContextSpec, ModelListedSpec, ModelPricing, ModelProfile, ModelRequestOverrides,
-    ModelRequestSpec, ProviderProfile,
+    AnthropicPromptCachePolicy, ApiProviderType, AvailableProviderModel,
+    AvailableProviderModelSource, ModelBuiltinTool, ModelCapabilities, ModelCapabilityOverrides,
+    ModelCatalogEntry, ModelConfigDefaults, ModelContextSpec, ModelListedSpec, ModelPricing,
+    ModelProfile, ModelRequestOverrides, ModelRequestSpec, ProviderProfile,
 };
 use operit_model::ModelThinking::{ModelThinkingSpec, ThinkingSpecSource};
 use operit_model::ModelsDevCatalog::{contextSpec, ModelsDevCatalog};
@@ -43,6 +43,7 @@ pub(crate) struct CatalogSpec {
 /// What a model takes before what the user set; `None` where nothing says.
 #[derive(Clone, Debug)]
 pub(crate) struct InheritedSpec {
+    pub(crate) anthropicCache: AnthropicPromptCachePolicy,
     pub(crate) catalog: Option<CatalogSpec>,
     pub(crate) pricing: Option<ModelPricing>,
     pub(crate) context: Option<ModelContextSpec>,
@@ -85,6 +86,7 @@ pub(crate) struct ResolvedSpec {
 
 /// Resolves the models of one provider against the model catalog.
 pub(crate) struct ModelSpecResolver {
+    anthropicCache: AnthropicPromptCachePolicy,
     recognizesModels: bool,
     localRuntime: bool,
     fixedModels: Vec<ModelCatalogEntry>,
@@ -114,6 +116,7 @@ impl ModelSpecResolver {
             recognizesModels,
             localRuntime,
             fixedModels: ModelCatalog::fixedModels(&provider.providerTypeId),
+            anthropicCache: provider.anthropicPromptCachePolicy,
             catalog,
             catalogProviderIds,
         })
@@ -162,7 +165,7 @@ impl ModelSpecResolver {
     /// Returns what a configured model takes before what the user set.
     pub(crate) fn inherited(&self, model: &ModelProfile) -> InheritedSpec {
         let catalog = self.catalogSpec(&model.id);
-        Self::inheritedFrom(catalog, model.listed.as_ref())
+        self.inheritedFrom(catalog, model.listed.as_ref())
     }
 
     /// Sets addition-time defaults from the context window and known tool capabilities.
@@ -217,6 +220,16 @@ impl ModelSpecResolver {
         let inherited = self.inherited(model);
         let thinking = self.thinking(model, &inherited);
         let capabilities = inherited.effectiveCapabilities();
+        let cache = model
+            .requestOverride
+            .anthropicPromptCachePolicy
+            .or_else(|| {
+                model
+                    .requestOverride
+                    .enableClaude1hPromptCache
+                    .map(AnthropicPromptCachePolicy::from_legacy)
+            })
+            .unwrap_or(inherited.anthropicCache);
         let overrides = &model.capabilitiesOverride;
         ResolvedSpec {
             pricing: model.pricingOverride.clone().or(inherited.pricing.clone()),
@@ -235,10 +248,8 @@ impl ModelSpecResolver {
                     .requestOverride
                     .supportsStructuredTools
                     .unwrap_or(inherited.effectiveStructuredTools()),
-                enableClaude1hPromptCache: model
-                    .requestOverride
-                    .enableClaude1hPromptCache
-                    .unwrap_or(false),
+                enableClaude1hPromptCache: cache == AnthropicPromptCachePolicy::OneHour,
+                anthropicPromptCachePolicy: Some(cache),
             },
             thinking,
         }
@@ -256,7 +267,7 @@ impl ModelSpecResolver {
             .as_ref()
             .map(|spec| spec.builtinTools.clone())
             .unwrap_or_default();
-        let inherited = Self::inheritedFrom(catalog, listed.as_ref());
+        let inherited = self.inheritedFrom(catalog, listed.as_ref());
         AvailableProviderModel {
             catalogModelId: inherited
                 .catalog
@@ -370,13 +381,21 @@ impl ModelSpecResolver {
             supportsStructuredTools: (request.supportsStructuredTools
                 != inherited.effectiveStructuredTools())
             .then_some(request.supportsStructuredTools),
-            enableClaude1hPromptCache: request.enableClaude1hPromptCache.then_some(true),
+            enableClaude1hPromptCache: None,
+            anthropicPromptCachePolicy: (request.anthropic_cache_policy()
+                != inherited.anthropicCache)
+                .then_some(request.anthropic_cache_policy()),
         }
     }
 
     /// Combines the catalog's word with the provider list's, field by field.
-    fn inheritedFrom(catalog: Option<CatalogSpec>, listed: Option<&ModelListedSpec>) -> InheritedSpec {
+    fn inheritedFrom(
+        &self,
+        catalog: Option<CatalogSpec>,
+        listed: Option<&ModelListedSpec>,
+    ) -> InheritedSpec {
         InheritedSpec {
+            anthropicCache: self.anthropicCache,
             pricing: catalog
                 .as_ref()
                 .and_then(|spec| spec.pricing.clone())

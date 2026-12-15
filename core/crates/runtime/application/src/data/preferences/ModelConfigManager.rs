@@ -749,10 +749,12 @@ impl ModelConfigManager {
                     context: remoteModel.listed.context.clone(),
                     capabilities: remoteModel.listed.capabilities.clone(),
                     builtinTools: Vec::new(),
-                    request: remoteModel.listed.supportsStructuredTools.map(|supportsStructuredTools| ModelRequestSpec {
-                        supportsStructuredTools,
-                        enableClaude1hPromptCache: false,
-                    }),
+                    request: remoteModel.listed.supportsStructuredTools.map(
+                        |supportsStructuredTools| ModelRequestSpec {
+                            supportsStructuredTools,
+                            ..ModelRequestSpec::default()
+                        },
+                    ),
                     listed: Some(remoteModel.listed.clone()),
                 }),
             ));

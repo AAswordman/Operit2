@@ -152,7 +152,8 @@ fn set_model_switch(
             model.requestOverride.supportsStructuredTools = value
         }
         ("request-set", "claude-1h-prompt-cache") => {
-            model.requestOverride.enableClaude1hPromptCache = value
+            model.requestOverride.anthropicPromptCachePolicy = None;
+            model.requestOverride.enableClaude1hPromptCache = value;
         }
         _ => return Err(format!("unknown field for {command}: {field}")),
     }

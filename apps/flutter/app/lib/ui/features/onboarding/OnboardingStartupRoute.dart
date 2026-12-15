@@ -871,6 +871,7 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
       );
       await modelManager.updateProviderProfile(
         provider: core_proxy.ProviderProfile(
+          anthropicPromptCachePolicy: core_proxy.AnthropicPromptCachePolicy.fiveMinutes,
           id: provider.id,
           name: catalog.displayName.trim(),
           providerTypeId: catalog.providerTypeId,

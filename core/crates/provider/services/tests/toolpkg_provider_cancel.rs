@@ -296,7 +296,7 @@ fn config() -> ResolvedModelConfig {
         builtinTools: Vec::new(),
         request: ModelRequestSpec {
             supportsStructuredTools: true,
-            enableClaude1hPromptCache: false,
+            ..ModelRequestSpec::default()
         },
         parameters: Vec::new(),
         thinking: Default::default(),

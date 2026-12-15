@@ -254,6 +254,7 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
   static const requestSettings = core.ModelRequestSpec(
     supportsStructuredTools: false,
     enableClaude1HPromptCache: false,
+    anthropicPromptCachePolicy: null,
   );
   static const localRuntime = core.LocalModelRuntimeSettings(
     inferenceBindingKey: '',
@@ -285,6 +286,7 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
     requestOverride: core.ModelRequestOverrides(
       supportsStructuredTools: requestSettings.supportsStructuredTools,
       enableClaude1HPromptCache: requestSettings.enableClaude1HPromptCache,
+      anthropicPromptCachePolicy: null,
     ),
     listed: listed,
     thinkingOverride: null,
@@ -295,6 +297,7 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
   );
 
   core.ProviderProfile get provider => core.ProviderProfile(
+    anthropicPromptCachePolicy: core.AnthropicPromptCachePolicy.fiveMinutes,
     id: binding.providerId,
     name: 'Test Provider',
     providerTypeId: providerTypeId,
