@@ -10,6 +10,11 @@ pub(crate) struct ChatExecutionLeaseState {
     active: BTreeMap<String, ActiveExecution>,
 }
 
+impl ChatExecutionLeaseState {
+    /// Allows background database work only between conversation executions.
+    pub(crate) fn is_idle(&self) -> bool { self.active.is_empty() }
+}
+
 /// Identifies one running generation without interpreting any plugin extension contents.
 struct ActiveExecution {
     id: u64,

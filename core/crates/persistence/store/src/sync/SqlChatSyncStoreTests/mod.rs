@@ -1215,6 +1215,111 @@ fn older_merged_upsert_does_not_revert_newer_state() {
     AppDatabase::closeDatabase();
 }
 
+/// A partially covered batch must survive until the last outstanding message is explicitly deleted.
+#[test]
+fn deletion_releases_only_fully_covered_chat_batches() {
+    let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|error|error.into_inner());
+    let (_, db, source) = openTestStore("delete-batch");
+    let id = "batch";
+    for time in 1..=4 { insertChatMessage(&db, id, time, "original"); }
+    source.recordChatSnapshot(id).unwrap();
+    let original = source.operationsSince(&SyncClock::empty(), &[], 10).unwrap().remove(0);
+    source.recordMessageSnapshot(id, 1).unwrap();
+    source.recordMessagesFromDeletion(id, 3).unwrap();
+    assert_eq!(sqlMessageRowCount(&db), 5, "message 2 still needs the original batch");
+    source.recordMessageDeletion(id, 2).unwrap();
+    assert_eq!(sqlMessageRowCount(&db), 1);
+    assert!(source.receipt().unwrap().containsSequence(&original.originDeviceId, original.sequence));
+    let remaining = source.operationsSince(&SyncClock::empty(), &[], 10).unwrap();
+    assert_eq!(remaining.iter().filter(|op| op.operation == "delete").count(), 2);
+    for offline in [false, true] {
+        let (_, peer_db, peer) = openTestStore("delete-batch-peer");
+        if offline { peer.applyOperation(&original).unwrap(); }
+        peer.applyOperations(&remaining).unwrap();
+        peer.applyOperation(&original).unwrap();
+        let messages = peer_db.messageDao().getMessagesForChatAsc(id, 20).unwrap();
+        assert_eq!(messages.iter().map(|row| row.timestamp).collect::<Vec<_>>(), [1]);
+        assert_eq!(sqlMessageRowCount(&peer_db), 1);
+    }
+}
+
+/// Out-of-order deletes cannot retire a newer rewrite, even if the author's wall clock moved back.
+#[test]
+fn stale_deletion_preserves_newer_message_and_export() {
+    let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|error|error.into_inner());
+    let (_, db, store) = openTestStore("delete-stale");
+    let fresh = upsertOperation(3, "newer");
+    let mut old = upsertOperation(2, "");
+    old.createdAt = 100;
+    old.semantics = SyncOperationSemantics::Transaction;
+    old.operation = "delete".into();
+    old.payload = serde_json::to_value(ChatSyncPayload {
+        deletions: vec![ChatSyncDeletion { tableName: DELETE_MESSAGES_FOR_CHAT.into(), chatId: "chat-remote".into(),
+            messageTimestamp: None, variantIndex: None }], ..Default::default()
+    }).unwrap();
+    store.applyOperations(&[fresh.clone(), old]).unwrap();
+    assert_eq!(db.messagePartDao().getPartsForMessage("chat-remote", 2000, 0).unwrap()[0].content, "newer");
+    assert!(store.operationsSince(&SyncClock::empty(), &[], 10).unwrap().contains(&fresh));
+}
+
+/// Reopening a v1 index retires a pinned batch without inferring deletions from missing messages.
+#[test]
+fn deletion_upgrades_existing_coverage_without_reading_bodies() {
+    let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|error|error.into_inner());
+    let (paths, db, source) = openTestStore("delete-upgrade");
+    let store = db.store();
+    insertChatMessage(&db, "old", 1, "vanished");
+    insertChatMessage(&db, "old", 2, "removed");
+    source.recordChatSnapshot("old").unwrap();
+    // Preserve the exact v1 coverage entries while using production writes to prepare the tombstone.
+    store.executeBatch("ALTER TABLE _operit_compaction_scopes RENAME TO old_scopes;
+        CREATE TABLE _operit_compaction_scopes(scope TEXT,id TEXT,PRIMARY KEY(scope,id));").unwrap();
+    db.messageDao().deleteMessageByTimestamp("old", 1).unwrap();
+    source.recordMessageDeletion("old", 2).unwrap();
+    store.executeBatch("DROP TABLE _operit_compaction_scopes;
+        ALTER TABLE old_scopes RENAME TO _operit_compaction_scopes;
+        DELETE FROM _operit_compaction_progress WHERE version=2;").unwrap();
+    let reopened = SqlChatSyncStore::newWithStorage(crate::RuntimeStorageHost::defaultRuntimeStorageHost(), paths, &db).unwrap();
+    assert_eq!(sqlMessageRowCount(&db), 2, "missing row alone cannot release the batch");
+    assert_eq!(store.queryScalar::<i64>("SELECT COUNT(*) FROM _operit_compaction_scopes", vec![]).unwrap(), 2);
+    reopened.recordMessageDeletion("old", 1).unwrap();
+    assert_eq!(sqlMessageRowCount(&db), 0);
+}
+
+/// Exercise the actual scheduled maintenance handle and measure physical files, not just free pages.
+#[test]
+fn chat_disk_reclamation_respects_idle_leases_and_upgrades_legacy_files() {
+    let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|error|error.into_inner());
+    for legacy in [false, true] {
+        let (paths, db, source) = openTestStore("chat-disk");
+        let store = db.store();
+        let host = crate::RuntimeStorageHost::defaultRuntimeStorageHost();
+        let path = crate::RuntimeStorageHost::runtimeStoragePath(&paths.sqlite_database_path());
+        let size = || host.list(path.rsplit_once('/').unwrap().0).unwrap().into_iter().find(|entry|entry.path == path).unwrap().size;
+        assert_eq!(store.queryScalar::<i64>("PRAGMA auto_vacuum", vec![]).unwrap(), 2);
+        if legacy { store.executeBatch("PRAGMA auto_vacuum=NONE; VACUUM;").unwrap(); }
+        insertChatMessage(&db, "survivor", 1, "preserved");
+        source.recordMessageSnapshot("survivor", 1).unwrap();
+        let receipt = source.receipt().unwrap();
+        store.executeBatch("CREATE TABLE retired(payload BLOB); INSERT INTO retired VALUES(zeroblob(8388608)); DROP TABLE retired;").unwrap();
+        let before = size();
+        let lease = store.beginChatExecution("survivor").unwrap();
+        store.chat_maintenance().reclaim().unwrap();
+        assert_eq!(size(), before);
+        drop(lease);
+        SyncOperationStore::new(host.clone(), crate::RuntimeStorageHost::runtimeStoragePath(&paths.sync_dir())).collectBlobs(None);
+        let after = size();
+        println!("CHAT_DISK legacy={legacy} before={before} after={after}");
+        assert_eq!(store.queryScalar::<i64>("PRAGMA auto_vacuum", vec![]).unwrap(), 2);
+        if legacy { assert!(before - after >= 8 * 1024 * 1024); }
+        else { assert!((3 * 1024 * 1024..=4 * 1024 * 1024 + 65536).contains(&(before - after))); }
+        assert_eq!(store.queryScalar::<String>("PRAGMA integrity_check", vec![]).unwrap(), "ok");
+        assert_eq!(source.receipt().unwrap(), receipt);
+        assert_eq!(db.messagePartDao().getPartsForMessage("survivor", 1, 0).unwrap()[0].content, "preserved");
+    }
+}
+
+/// A retained delete carries the parent chat even after its superseded message body is gone.
 #[test]
 fn delete_transaction_survives_compaction_and_applies() {
     let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|error|error.into_inner());
@@ -1240,7 +1345,7 @@ fn delete_transaction_survives_compaction_and_applies() {
             .iter()
             .map(|operation| operation.operation.as_str())
             .collect::<Vec<_>>(),
-        vec!["upsert", "delete"]
+        vec!["delete"]
     );
     AppDatabase::closeDatabase();
 

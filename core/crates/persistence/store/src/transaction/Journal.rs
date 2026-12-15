@@ -19,13 +19,8 @@ impl Journal {
     /// Opens the ledger and upgrades old files to incremental page reclamation once.
     pub(crate) fn open(host: &dyn RuntimeStorageHost, root: &str) -> Result<Self, Error> {
         let mut connection = host.openTransactionDatabase(&format!("{root}/transactions.sqlite"))?;
-        connection.executeBatch("PRAGMA synchronous=FULL;
-            DROP TABLE IF EXISTS transaction_commits;
-            PRAGMA auto_vacuum=INCREMENTAL;")?;
-        // Existing NONE databases need a rebuild to create SQLite's page-pointer map.
-        if connection.query("PRAGMA auto_vacuum", vec![])?[0].valueAt(0)?.asI64()? == 0 {
-            connection.executeBatch("VACUUM")?;
-        }
+        connection.executeBatch("PRAGMA synchronous=FULL; DROP TABLE IF EXISTS transaction_commits;")?;
+        crate::SqliteMaintenance::enable_incremental(connection.as_mut())?;
         connection.executeBatch("
             CREATE TABLE IF NOT EXISTS originals(
                 id TEXT PRIMARY KEY, origin TEXT NOT NULL, sequence INTEGER NOT NULL,
@@ -68,17 +63,6 @@ impl Journal {
             }
         }
         Ok(Self(connection))
-    }
-
-    /// Returns at most four MiB of free pages during the existing maintenance pass.
-    pub(crate) fn reclaim_space(&mut self) -> Result<(), Error> {
-        let free = self.0.query("PRAGMA freelist_count", vec![])?[0].valueAt(0)?.asI64()?;
-        let page_size = self.0.query("PRAGMA page_size", vec![])?[0].valueAt(0)?.asI64()?;
-        if free * page_size >= 256 * 1024 {
-            // This PRAGMA yields a row per reclaimed page; consume it through completion.
-            self.0.visitRows(&format!("PRAGMA incremental_vacuum({})", (4 * 1024 * 1024 / page_size).max(1)), vec![], &mut |_| Ok(()))?;
-        }
-        Ok(())
     }
 
     pub(crate) fn transaction<T>(&mut self, action: impl FnOnce(&mut dyn RuntimeSqliteTransaction) -> Result<T, Error>) -> Result<T, Error> {

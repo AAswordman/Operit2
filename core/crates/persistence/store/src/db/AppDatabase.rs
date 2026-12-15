@@ -151,6 +151,7 @@ impl AppDatabase {
             });
         }
         if currentVersion == 0 {
+            self.store.executeBatch("PRAGMA auto_vacuum=INCREMENTAL;")?;
             self.createAllTables()?;
             self.store.setUserVersion(DATABASE_VERSION)?;
             return Ok(());
