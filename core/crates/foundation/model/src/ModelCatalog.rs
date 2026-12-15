@@ -23,7 +23,7 @@ const MODEL_CATALOG_PROVIDER_ROWS: &str = r#"
 OPENAI|OpenAI|vendor|OpenAI|OpenAI|OpenAI|OpenAI|OPENAI.svg|false|https://api.openai.com/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
 XAI|xAI|vendor|xAI|xAI|xAI|xAI|XAI.svg|false|https://api.x.ai/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
 OPENAI_RESPONSES|OpenAI Responses|vendor|OpenAI Responses|OpenAI Responses|OpenAI Responses|OpenAI Responses|OPENAI_RESPONSES.svg|false|https://api.openai.com/v1/responses||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
-OPENAI_CODEX|OpenAI Codex|subscription|OpenAI Codex|OpenAI Codex|OpenAI Codex|OpenAI Codex|OPENAI_CODEX.svg|false|https://chatgpt.com/backend-api/codex/responses||
+OPENAI_CODEX|OpenAI Codex|subscription|OpenAI Codex|OpenAI Codex|OpenAI Codex|OpenAI Codex|OPENAI_CODEX.svg|false|https://chatgpt.com/backend-api/codex/responses||list_models:GET:/backend-api/codex/models:$.models:$.slug::::::$.context_window:$.input_modalities~image:false:false::true:true:true
 OPENAI_GENERIC|OpenAI Generic|custom|OpenAI compatible|OpenAI 兼容|Compatible OpenAI|Совместимый с OpenAI|OPENAI_GENERIC.svg|false|||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
 OPENAI_RESPONSES_GENERIC|OpenAI Responses Generic|custom|OpenAI Responses|OpenAI Responses|OpenAI Responses|OpenAI Responses|OPENAI_RESPONSES_GENERIC.svg|false|||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
 ANTHROPIC|Anthropic|vendor|Anthropic|Anthropic|Anthropic|Anthropic|ANTHROPIC.svg|false|https://api.anthropic.com/v1/messages||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
@@ -75,7 +75,7 @@ impl ModelCatalog {
             .ok_or_else(|| format!("catalog provider not found: {providerTypeId}"))
     }
 
-    /// Returns the fixed model list of a provider without a model-list endpoint, empty for others.
+    /// Returns supplemental built-in model metadata, independent of live model availability.
     #[allow(non_snake_case)]
     pub fn fixedModels(providerTypeId: &str) -> Vec<ModelCatalogEntry> {
         fixedModelRows()
@@ -415,9 +415,9 @@ mod tests {
     use super::ModelCatalog;
     use crate::ModelConfigData::ApiProviderType;
 
-    /// Verifies only providers without a model-list endpoint carry a fixed model list.
+    /// Verifies provider translations and supplemental Codex metadata.
     #[test]
-    fn fixed_models_belong_to_providers_without_model_lists() {
+    fn provider_names_and_fixed_model_metadata() {
         for provider in ModelCatalog::providers().unwrap() {
             for locale in ["en", "fr", "ru", "zh"] { assert!(!provider.displayNames[locale].trim().is_empty()); }
         }
@@ -469,6 +469,7 @@ mod tests {
     fn openai_codex_provider_has_catalog_models_with_fast_variants() {
         let provider = ModelCatalog::provider("OPENAI_CODEX").expect("OPENAI_CODEX catalog entry");
         assert_eq!(provider.category, "subscription");
+        assert!(provider.operations.iter().any(|op| op.operationType == "list_models"));
         assert!(!provider.models.is_empty());
         assert!(provider.models.iter().any(|model| model.modelId == "gpt-5.5"));
         assert!(provider.models.iter().any(|model| model.modelId == "gpt-5.5-fast"));

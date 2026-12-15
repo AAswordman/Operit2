@@ -779,9 +779,12 @@ impl ModelConfigManager {
                 .map(|model| resolver.configured(model, AvailableProviderModelSource::Local))
                 .collect());
         }
+        if provider.providerType == ApiProviderType::OPENAI_CODEX {
+            return self.fetchRemoteProviderModels(&provider, &resolver, true).await;
+        }
         let mut models: Vec<AvailableProviderModel> = Vec::new();
         let mut seenModelIds = HashSet::new();
-        if provider.providerType != ApiProviderType::OPENAI_CODEX {
+        {
             let providerCatalog = ModelCatalog::provider(&provider.providerTypeId)
                 .map_err(ModelConfigError::ModelListFetch)?;
             let getter = {
@@ -813,12 +816,7 @@ impl ModelConfigManager {
                 }
             }
         }
-        // The Codex plan serves no model list; its fixed list is what it serves.
-        let catalogSource = if provider.providerType == ApiProviderType::OPENAI_CODEX {
-            AvailableProviderModelSource::Remote
-        } else {
-            AvailableProviderModelSource::Catalog
-        };
+        let catalogSource = AvailableProviderModelSource::Catalog;
         for modelId in resolver.catalogModelIds() {
             if seenModelIds.insert(modelId.to_ascii_lowercase()) {
                 models.push(resolver.available(modelId, catalogSource.clone(), None));
@@ -866,23 +864,13 @@ impl ModelConfigManager {
         self.syncProviderModelsWithFetched(providerId, liveModels)
     }
 
-    /// Fetches the provider's live model listing (or fixed list for Codex).
+    /// Fetches the provider's live model listing using its current credentials.
     async fn fetchRemoteProviderModels(
         &self,
         provider: &ProviderProfile,
         resolver: &ModelSpecResolver,
         requireListOperation: bool,
     ) -> Result<Vec<AvailableProviderModel>, ModelConfigError> {
-        // The Codex plan serves no model list; its fixed list is what it serves.
-        if provider.providerType == ApiProviderType::OPENAI_CODEX {
-            return Ok(resolver
-                .catalogModelIds()
-                .into_iter()
-                .map(|modelId| {
-                    resolver.available(modelId, AvailableProviderModelSource::Remote, None)
-                })
-                .collect());
-        }
         let providerCatalog = ModelCatalog::provider(&provider.providerTypeId)
             .map_err(ModelConfigError::ModelListFetch)?;
         if requireListOperation
@@ -896,23 +884,35 @@ impl ModelConfigManager {
                 provider.providerTypeId
             )));
         }
-        let reserveManager = self.clone();
-        let reportManager = self.clone();
-        let reserveId = provider.id.clone();
-        let reportId = reserveId.clone();
-        let getter = operit_providers::chat::llmprovider::ApiKeyProvider::KeyGetter::from_callbacks(
-            Arc::new(move || {
-                reserveManager
-                    .reserveProviderApiKey(&reserveId)
-                    .map_err(|error| error.to_string())
-            }),
-            Arc::new(move |key, started, outcome| {
-                reportManager
-                    .reportProviderApiKey(&reportId, key, started, outcome)
-                    .map_err(|error| error.to_string())
-            }),
-        );
-        let remoteModels = ModelListFetcher::fetch(provider, &providerCatalog, getter)
+        let mut discoveryProvider = provider.clone();
+        let getter = if provider.providerType == ApiProviderType::OPENAI_CODEX {
+            let (accessToken, accountId) = crate::services::CodexOAuthService::CodexOAuthService::withStorage(self.storage.clone())
+                .accessForRequest().await.map_err(ModelConfigError::ModelListFetch)?;
+            let mut headers: serde_json::Map<String, serde_json::Value> =
+                serde_json::from_str(&provider.customHeaders)?;
+            headers.retain(|name, _| !name.eq_ignore_ascii_case("Authorization") && !name.eq_ignore_ascii_case("ChatGPT-Account-Id"));
+            headers.insert("ChatGPT-Account-Id".into(), serde_json::Value::String(accountId));
+            discoveryProvider.customHeaders = serde_json::to_string(&headers)?;
+            accessToken.into()
+        } else {
+            let reserveManager = self.clone();
+            let reportManager = self.clone();
+            let reserveId = provider.id.clone();
+            let reportId = reserveId.clone();
+            operit_providers::chat::llmprovider::ApiKeyProvider::KeyGetter::from_callbacks(
+                Arc::new(move || {
+                    reserveManager
+                        .reserveProviderApiKey(&reserveId)
+                        .map_err(|error| error.to_string())
+                }),
+                Arc::new(move |key, started, outcome| {
+                    reportManager
+                        .reportProviderApiKey(&reportId, key, started, outcome)
+                        .map_err(|error| error.to_string())
+                }),
+            )
+        };
+        let remoteModels = ModelListFetcher::fetch(&discoveryProvider, &providerCatalog, getter)
             .await
             .map_err(ModelConfigError::ModelListFetch)?;
         let mut seenModelIds = HashSet::new();
@@ -3993,7 +3993,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sync_provider_models_handles_fixed_codex_and_rejects_unsupported() {
+    async fn sync_provider_models_requires_codex_auth_and_rejects_unsupported() {
         let root = unique_test_root("sync_codex_and_rejects_unsupported");
         setup_test_runtime(root.clone());
         {
@@ -4004,15 +4004,15 @@ mod tests {
                 Err(ModelConfigError::ModelListFetch(_))
             ));
 
-            let baiduId = manager
+            let unsupportedId = manager
                 .createProvider(
-                    "Baidu Provider".to_string(),
-                    ApiProviderType::BAIDU.name().to_string(),
-                    "https://aip.baidubce.com/rpc/2.0/ai_custom/v1/wenxinworkshop/chat/completions".to_string(),
+                    "Xunfei Provider".to_string(),
+                    ApiProviderType::XUNFEI.name().to_string(),
+                    "https://spark-api-open.xf-yun.com/v2/chat/completions".to_string(),
                 )
-                .expect("create baidu provider");
+                .expect("create unsupported provider");
             assert!(matches!(
-                manager.syncProviderModels(&baiduId).await,
+                manager.syncProviderModels(&unsupportedId).await,
                 Err(ModelConfigError::ModelListFetch(_))
             ));
 
@@ -4027,15 +4027,24 @@ mod tests {
                 .createProviderModel(&codexId, "custom-codex".to_string())
                 .expect("create custom codex model");
 
+            assert!(matches!(
+                manager.syncProviderModels(&codexId).await,
+                Err(ModelConfigError::ModelListFetch(message)) if message.contains("Codex authorization is required")
+            ));
+            let beforeSync = manager.getProviderProfile(&codexId).expect("codex profile after failed fetch");
+            assert_eq!(beforeSync.models.len(), 1);
+            assert_eq!(beforeSync.models[0].id, "custom-codex");
+
             let syncResult = manager
-                .syncProviderModels(&codexId).await
-                .expect("sync fixed codex catalog");
-            assert!(syncResult.addedCount > 0);
+                .syncProviderModelsWithFetched(&codexId, vec![available_model("gpt-codex-new", None)])
+                .expect("sync account catalog");
+            assert_eq!(syncResult.addedCount, 1);
             assert_eq!(syncResult.keptCustomCount, 1);
 
             let codex = manager.getProviderProfile(&codexId).expect("codex profile");
             assert!(codex.models.iter().any(|m| m.id == "custom-codex" && m.custom));
-            assert!(codex.models.iter().any(|m| !m.custom));
+            assert!(codex.models.iter().any(|m| m.id == "gpt-codex-new" && !m.custom));
+            assert_eq!(codex.models.len(), 2);
 
             let pooled = manager
                 .addProviderAccount(&codexId, "first-account".to_string())

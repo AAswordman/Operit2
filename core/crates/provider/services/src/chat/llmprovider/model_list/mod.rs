@@ -1,5 +1,6 @@
 //! Provider protocol routing for model discovery.
 
+mod codex;
 mod endpoint;
 mod gemini;
 mod request;
@@ -19,6 +20,7 @@ pub(super) enum DiscoveryProtocol {
     Anthropic,
     Gemini,
     OpenCode,
+    Codex,
 }
 
 impl DiscoveryProtocol {
@@ -30,7 +32,7 @@ impl DiscoveryProtocol {
         match self {
             Self::Gemini => KeyAuthentication::Query("key".into()),
             Self::Anthropic => KeyAuthentication::Header("x-api-key".into()),
-            Self::Bearer | Self::OpenCode => KeyAuthentication::Bearer,
+            Self::Bearer | Self::OpenCode | Self::Codex => KeyAuthentication::Bearer,
         }
     }
     /// Selects the model-discovery protocol once from the configured provider type.
@@ -39,6 +41,7 @@ impl DiscoveryProtocol {
             ApiProviderType::GOOGLE | ApiProviderType::GEMINI_GENERIC => Self::Gemini,
             ApiProviderType::ANTHROPIC | ApiProviderType::ANTHROPIC_GENERIC => Self::Anthropic,
             ApiProviderType::OPENCODE => Self::OpenCode,
+            ApiProviderType::OPENAI_CODEX => Self::Codex,
             _ => Self::Bearer,
         }
     }
@@ -51,6 +54,7 @@ impl DiscoveryProtocol {
     ) -> Result<String, String> {
         match self {
             Self::Gemini => gemini::request_url(provider, operation),
+            Self::Codex => codex::request_url(provider, operation),
             Self::OpenCode if operation.operationType == "list_models" => {
                 request::opencode_url(provider)
             }
@@ -67,6 +71,7 @@ impl DiscoveryProtocol {
         match self {
             Self::Gemini => request::merge_custom_headers(request::json_headers(), &custom_headers),
             Self::Anthropic => request::anthropic_headers(&custom_headers),
+            Self::Codex => codex::request_headers(&custom_headers),
             Self::Bearer | Self::OpenCode => {
                 request::bearer_headers(self, provider, &custom_headers)
             }
@@ -90,6 +95,7 @@ impl DiscoveryProtocol {
     ) -> Result<Vec<AvailableProviderModel>, String> {
         match self {
             Self::Gemini => gemini::parse_items(items, operation),
+            Self::Codex => codex::parse_items(items, operation),
             _ => response::parse_items(items, operation),
         }
     }
