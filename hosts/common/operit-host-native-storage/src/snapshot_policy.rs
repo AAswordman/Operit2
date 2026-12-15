@@ -4,14 +4,14 @@ use std::path::{Path, PathBuf};
 
 use operit_host_contract::{HostError, HostResult};
 
-/// Native execution payloads and launch profiles contain device-specific files and paths.
+/// Host environments, node identity, pairing state and Space membership stay together.
 const PRIVATE_PATHS: &[&str] = &[
     "terminal/rootfs",
     "config/preferences/terminal_profiles.json",
     "ohos-vroot",
-    // The sync journal identity belongs to this device; importing it would make two
-    // installations share one origin and synchronize against themselves.
     "sync/local_device_id",
+    "link_access",
+    "space",
 ];
 
 /// Classifies runtime-relative paths by components, including isolated identity owners.
@@ -69,6 +69,7 @@ mod tests {
             ("terminal/rootfs", true),
             ("identities/a/terminal/rootfs/image/sdcard", true),
             ("config/preferences/terminal_profiles.json", true),
+            ("ohos-vroot/rootfs/bin/sh", true),
             ("identities/a/ohos-vroot/rootfs/bin/sh", true),
             ("identities/a/terminal", false),
             ("terminal/rootfs-notes/file", false),

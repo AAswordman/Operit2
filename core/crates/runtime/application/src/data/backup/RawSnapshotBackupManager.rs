@@ -392,49 +392,46 @@ mod tests {
     #[test]
     fn snapshot_excludes_host_storage_and_preserves_destination_environment() {
         let source = Fixture::new();
-        for path in [
-            "runtime/terminal/rootfs/image/usr/lib/systemd/system/file",
+        let private = [
             "runtime/identities/a/terminal/rootfs/image/sdcard/file",
-            "runtime/ohos-vroot/rootfs/bin/sh",
             "runtime/config/preferences/terminal_profiles.json",
             "runtime/sync/local_device_id",
             "runtime/identities/a/sync/local_device_id",
-            "runtime/data/local_workspaces/project/source.txt",
-        ] {
-            source.host.writeBytes(path, b"source Host bytes").unwrap();
-        }
+            "runtime/link_access/identity.preferences.json",
+            "runtime/identities/a/link_access/outbound_sessions.preferences.json",
+            "runtime/space/members/local.preferences.json",
+            "runtime/data/local_workspaces/project/uncommitted.txt",
+        ];
+        source.host.writeBytes("runtime/terminal/rootfs/image/usr/lib/systemd/system/file", b"source").unwrap();
+        for path in private { source.host.writeBytes(path, b"source Host bytes").unwrap(); }
         #[cfg(unix)]
         {
             let rootfs = source.root.join("runtime/terminal/rootfs/image");
             std::fs::write(rootfs.join("systemd\\x2dcryptsetup.slice"), b"nonportable filename").unwrap();
             std::os::unix::fs::symlink("/missing-guest-mount", rootfs.join("sdcard")).unwrap();
         }
-        for path in [
+        let portable = [
             "runtime/data/record", "runtime/terminal/rootfs-notes/record",
             "runtime/data/terminal/rootfs/record",
-        ] {
+        ];
+        for path in portable {
             source.host.writeBytes(path, b"portable data").unwrap();
         }
         let bytes = source.export();
-        let manifest = source.manager().inspectSnapshotSource(Arc::new(BytesSource(bytes.clone()))).unwrap();
-        assert_eq!(manifest.includes.len(), 3);
-        assert!(manifest.includes.iter().all(|path| !source.host.isSnapshotExcludedPath(path)));
+        let mut zip = ZipArchive::new(Cursor::new(&bytes)).unwrap();
+        let manifest = archive::inspect_archive(&mut zip, SNAPSHOT_LAYOUT, |_| {}).unwrap();
+        assert_eq!(manifest.files.len(), portable.len() + 1);
+        for path in private { assert!(zip.by_name(&format!("payload/{path}")).is_err()); }
 
         let target = Fixture::new();
-        let private = [
-            "runtime/terminal/rootfs/local/sdcard/record",
-            "runtime/identities/local/terminal/rootfs/local/bin/sh",
-            "runtime/ohos-vroot/rootfs/bin/sh",
-            "runtime/config/preferences/terminal_profiles.json",
-            "runtime/sync/local_device_id",
-            "runtime/identities/local/sync/local_device_id",
-            "runtime/data/local_workspaces/project/uncommitted.txt",
-        ];
+        let local = "runtime/terminal/rootfs/local/sdcard/record";
+        target.host.writeBytes(local, b"target").unwrap();
         for path in private { target.host.writeBytes(path, b"target Host bytes").unwrap(); }
         target.host.writeBytes("runtime/data/stale", b"stale data").unwrap();
         target.manager().restoreSnapshotSource(Arc::new(BytesSource(bytes))).unwrap();
         assert!(!target.host.exists("runtime/data/stale").unwrap());
         assert!(!target.host.exists("runtime/terminal/rootfs/image").unwrap());
+        assert_eq!(target.host.readBytes(local).unwrap(), b"target");
         assert_eq!(target.host.readBytes("runtime/data/record").unwrap(), b"portable data");
         for path in private { assert_eq!(target.host.readBytes(path).unwrap(), b"target Host bytes"); }
     }
@@ -442,11 +439,15 @@ mod tests {
     /// Restores old snapshots while ignoring source-device environments and launch profiles.
     #[test]
     fn snapshot_import_ignores_archived_host_storage() {
+        let node = RuntimeStorageLayout::RUNTIME_LINK_ACCESS_IDENTITY_PATH;
+        let profiles = RuntimeStorageLayout::TERMINAL_PROFILES_PATH;
+        let identity = RuntimeStorageLayout::RUNTIME_SYNC_LOCAL_DEVICE_ID_PATH;
         let payloads = [
+            (node, b"source node".as_slice()),
             ("runtime/data/record", b"portable data".as_slice()),
             ("runtime/terminal/rootfs/source/bin/sh", b"source environment".as_slice()),
-            ("runtime/config/preferences/terminal_profiles.json", b"source profiles".as_slice()),
-            ("runtime/sync/local_device_id", b"source identity".as_slice()),
+            (profiles, b"source profiles".as_slice()),
+            (identity, b"source identity".as_slice()),
             (SYSTEM_SECRETS, b"{}".as_slice()),
         ];
         let mut output = Cursor::new(Vec::new());
@@ -460,21 +461,18 @@ mod tests {
                 Ok(bytes[start..start.saturating_add(length).min(bytes.len())].to_vec())
             }, |_| Ok(None), |_| {}).unwrap();
         let target = Fixture::new();
-        let profiles = "runtime/config/preferences/terminal_profiles.json";
-        target.host.writeBytes(profiles, b"target profiles").unwrap();
-        let identity = "runtime/sync/local_device_id";
-        target.host.writeBytes(identity, b"target identity").unwrap();
+        let private = [profiles, identity, node];
+        for path in private { target.host.writeBytes(path, b"local").unwrap(); }
         let source = Arc::new(BytesSource(output.into_inner()));
         assert_eq!(target.manager().inspectSnapshotSource(source.clone()).unwrap().includes, vec!["runtime/data/record"]);
         target.manager().restoreSnapshotSource(source.clone()).unwrap();
         assert_eq!(target.host.readBytes("runtime/data/record").unwrap(), b"portable data");
-        assert_eq!(target.host.readBytes(profiles).unwrap(), b"target profiles");
-        assert_eq!(target.host.readBytes(identity).unwrap(), b"target identity");
+        for path in private { assert_eq!(target.host.readBytes(path).unwrap(), b"local"); }
         assert!(!target.host.exists("runtime/terminal/rootfs/source").unwrap());
 
         let fresh = Fixture::new();
         fresh.manager().restoreSnapshotSource(source).unwrap();
-        assert!(!fresh.host.exists(identity).unwrap());
+        for path in private { assert!(!fresh.host.exists(path).unwrap()); }
         let origin = SyncOperationStore::new(fresh.host.clone(), RUNTIME_SYNC_DIR_PATH).localDeviceId().unwrap();
         assert_ne!(origin, "source identity");
         assert_eq!(SyncOperationStore::new(fresh.host.clone(), RUNTIME_SYNC_DIR_PATH).localDeviceId().unwrap(), origin);

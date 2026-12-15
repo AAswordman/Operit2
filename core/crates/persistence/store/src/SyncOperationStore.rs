@@ -832,6 +832,18 @@ impl SyncOperationStore {
         Ok(deviceId)
     }
 
+    /// Replaces the local author identity during startup while preserving historical operations.
+    pub fn replaceLocalDeviceId(&self, deviceId: &str) -> Result<(), SyncOperationStoreError> {
+        if deviceId.trim().is_empty() {
+            return Err(SyncOperationStoreError::Message("Local device id must not be empty".into()));
+        }
+        let mut state = lockSyncState(&self.sharedState.localDeviceId, "local device id")?;
+        self.storageHost.writeBytes(&self.localDeviceIdPath(), deviceId.as_bytes())?;
+        state.loaded = true;
+        state.value = Some(deviceId.to_owned());
+        Ok(())
+    }
+
     /// Appends an already materialized sync operation to the operation log.
     pub fn appendOperation(
         &self,

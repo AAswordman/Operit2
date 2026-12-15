@@ -7,6 +7,8 @@ pub mod ForegroundServiceCompat;
 #[path = "OperitApplication.rs"]
 pub mod OperitApplication;
 
+mod NodeIdentityReplacement;
+
 #[path = "MarketInstallSupport.rs"]
 mod MarketInstallSupport;
 

@@ -317,6 +317,8 @@ impl OperitApplication {
     /// Initializes persistent stores, prompt managers, tool handlers, plugins, and runtime events.
     #[allow(non_snake_case)]
     pub fn onCreate(&mut self) -> Result<(), String> {
+        super::NodeIdentityReplacement::complete(self.hostManager.runtimeStorageHost.clone()
+            .ok_or("Runtime storage is required for node identity initialization")?)?;
         self.appStartupTimeMs = currentTimeMillis();
         AppLogger::v("OperitApplication", "runtime initialization start");
         if let Some(storage) = self.hostManager.runtimeStorageHost.clone() {
@@ -1124,6 +1126,12 @@ impl OperitApplication {
         let files = self.runtimeFileSyncStore()?.resetTransactions()?;
         AppLogger::i("TransactionSync", &format!("sync_transactions.reset owners={owners} files={files}"));
         Ok(serde_json::json!({"owners":owners,"files":files}))
+    }
+
+    /// Stages a fresh local node identity for activation by the next application startup.
+    pub fn prepareNodeIdentityReplacement(&self) -> Result<String, String> {
+        super::NodeIdentityReplacement::prepare(self.hostManager.runtimeStorageHost.clone()
+            .ok_or("Runtime storage is required for node identity replacement")?)
     }
 
     /// Compares the materialized datasets after their ordinary transaction exchange.

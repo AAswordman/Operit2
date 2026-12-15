@@ -158,6 +158,17 @@ impl CoreNodeBindingStore {
         self.create(key, &self.localNodeId)
     }
 
+    /// Moves bindings owned by a replaced local identity to this node during startup.
+    pub fn replaceLocalIdentity(&self, previousNodeId: &str) -> Result<(), String> {
+        let _mutation = coreNodeBindingMutationLock().try_lock().map_err(|error| error.to_string())?;
+        for binding in self.materializeBindingRecords()?.into_values().filter(|binding| binding.nodeId == previousNodeId) {
+            self.appendBindingRecord(CoreNodeBindingRecord {
+                nodeId: self.localNodeId.clone(), generation: binding.generation + 1, ..binding
+            })?;
+        }
+        Ok(())
+    }
+
     /// Retires a key even when its Binding has not arrived, without requiring its execution node.
     pub fn delete(&self, key: &str) -> Result<(), String> {
         let _lock = coreNodeBindingMutationLock()

@@ -1065,12 +1065,46 @@ class _RuntimeSettingsPanelState extends State<RuntimeSettingsPanel>
 
   /// Rebuilds synchronization history from this device's current content.
   Future<void> _resetTransactions() async {
+    if (_busy) return;
     setState(() => _busy = true);
     try {
       await _clients.application.syncResetTransactions();
       if (mounted) {
         _showDeviceFeedback(context.l10n.settingsRuntimeResetTransactionsDone);
       }
+    } catch (error) {
+      if (mounted) _showDeviceFeedback(error);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// Stages a fresh node identity and restarts through the platform lifecycle owner.
+  Future<void> _replaceNodeIdentity() async {
+    if (_busy) return;
+    final l10n = context.l10n;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(l10n.settingsRuntimeReplaceNodeIdentity),
+        content: Text(l10n.settingsRuntimeReplaceNodeIdentityDescription),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(l10n.cancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(l10n.settingsRuntimeReplaceNodeIdentityConfirm),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted || _busy) return;
+    setState(() => _busy = true);
+    try {
+      await _clients.application.prepareNodeIdentityReplacement();
+      await platformCoreProxy.restartApplication();
     } catch (error) {
       if (mounted) _showDeviceFeedback(error);
     } finally {
@@ -1325,6 +1359,7 @@ class _RuntimeSettingsPanelState extends State<RuntimeSettingsPanel>
         onRename: _renameCurrentDeviceSpace,
         onLeave: _leaveCurrentDeviceSpace,
         onResetTransactions: _resetTransactions,
+        onReplaceNodeIdentity: _replaceNodeIdentity,
         onOpenProfile: widget.onOpenProfile,
         onDisconnectDevice: _disconnectDeviceSpaceConnection,
         connectionMessage: _connectionMessage == null
@@ -1499,6 +1534,7 @@ class _DeviceSpaceOverviewCard extends StatelessWidget {
     required this.onRename,
     required this.onLeave,
     required this.onResetTransactions,
+    required this.onReplaceNodeIdentity,
     required this.onOpenProfile,
     required this.onDisconnectDevice,
     required this.connectionMessage,
@@ -1511,6 +1547,7 @@ class _DeviceSpaceOverviewCard extends StatelessWidget {
   final VoidCallback onRename;
   final VoidCallback onLeave;
   final VoidCallback onResetTransactions;
+  final VoidCallback onReplaceNodeIdentity;
   final VoidCallback onOpenProfile;
   final Future<generated.RuntimeDeviceSpaceTopology> Function(String deviceId)
   onDisconnectDevice;
@@ -1537,10 +1574,24 @@ class _DeviceSpaceOverviewCard extends StatelessWidget {
             ),
           Align(
             alignment: AlignmentDirectional.centerEnd,
-            child: TextButton.icon(
-              onPressed: busy ? null : onLeave,
-              icon: const Icon(Icons.logout_outlined),
-              label: Text(l10n.settingsRuntimeLeaveSpace),
+            child: Wrap(
+              children: <Widget>[
+                TextButton.icon(
+                  onPressed: busy ? null : onResetTransactions,
+                  icon: const Icon(Icons.restart_alt_rounded),
+                  label: Text(l10n.settingsRuntimeResetTransactions),
+                ),
+                TextButton.icon(
+                  onPressed: busy ? null : onReplaceNodeIdentity,
+                  icon: const Icon(Icons.fingerprint_rounded),
+                  label: Text(l10n.settingsRuntimeReplaceNodeIdentity),
+                ),
+                TextButton.icon(
+                  onPressed: busy ? null : onLeave,
+                  icon: const Icon(Icons.logout_outlined),
+                  label: Text(l10n.settingsRuntimeLeaveSpace),
+                ),
+              ],
             ),
           ),
         ],
@@ -1580,6 +1631,8 @@ class _DeviceSpaceOverviewCard extends StatelessWidget {
                               onRename();
                             case _DeviceSpaceMenuAction.resetTransactions:
                               onResetTransactions();
+                            case _DeviceSpaceMenuAction.replaceNodeIdentity:
+                              onReplaceNodeIdentity();
                             case _DeviceSpaceMenuAction.leave:
                               onLeave();
                           }
@@ -1605,6 +1658,20 @@ class _DeviceSpaceOverviewCard extends StatelessWidget {
                                   ),
                                   title: Text(
                                     l10n.settingsRuntimeResetTransactions,
+                                  ),
+                                ),
+                              ),
+                              PopupMenuItem<_DeviceSpaceMenuAction>(
+                                value:
+                                    _DeviceSpaceMenuAction.replaceNodeIdentity,
+                                enabled: !busy,
+                                child: ListTile(
+                                  contentPadding: EdgeInsets.zero,
+                                  leading: const Icon(
+                                    Icons.fingerprint_rounded,
+                                  ),
+                                  title: Text(
+                                    l10n.settingsRuntimeReplaceNodeIdentity,
                                   ),
                                 ),
                               ),
@@ -1645,7 +1712,12 @@ class _DeviceSpaceOverviewCard extends StatelessWidget {
   }
 }
 
-enum _DeviceSpaceMenuAction { rename, resetTransactions, leave }
+enum _DeviceSpaceMenuAction {
+  rename,
+  resetTransactions,
+  replaceNodeIdentity,
+  leave,
+}
 
 class _DeviceSpaceIdentityChip extends StatefulWidget {
   const _DeviceSpaceIdentityChip({required this.onTap});

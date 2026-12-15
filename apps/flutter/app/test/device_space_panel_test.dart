@@ -1,7 +1,7 @@
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
 import 'package:operit2/core/link/CoreLinkCodec.dart';
@@ -162,6 +162,8 @@ class DeviceSpacePanelBridge extends OperitRuntimeBridge {
         return encodeCoreLink({
           'Ok': <String, Object?>{'owners': 3, 'files': 1},
         });
+      case 'prepareNodeIdentityReplacement':
+        return encodeCoreLink({'Ok': 'replacement-node'});
       case 'leaveDeviceSpace':
         left = true;
         failures.clear();
@@ -513,6 +515,66 @@ void main() {
       await unmount(tester, bridge);
     },
   );
+
+  for (final result in ['cancel', 'failure', 'success']) {
+    testWidgets('node identity replacement handles $result before restart', (
+      tester,
+    ) async {
+      final bridge = DeviceSpacePanelBridge(
+        topology: _topology(),
+        control: _control(),
+      );
+      if (result == 'failure') {
+        bridge.failures.add('prepareNodeIdentityReplacement');
+      }
+      var restarts = 0;
+      const channel = MethodChannel('operit/runtime');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'restartApplication');
+        expect(bridge.calls, contains('prepareNodeIdentityReplacement'));
+        restarts += 1;
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      await mountPanel(tester, bridge);
+      final l10n = AppLocalizations.of(
+        tester.element(find.byType(RuntimeSettingsPanel)),
+      )!;
+      await tester.tap(find.byIcon(Icons.more_horiz_rounded).first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text(l10n.settingsRuntimeReplaceNodeIdentity));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(
+        find.text(l10n.settingsRuntimeReplaceNodeIdentityDescription),
+        findsOneWidget,
+      );
+      expect(bridge.calls, isNot(contains('prepareNodeIdentityReplacement')));
+      await tester.tap(
+        find.widgetWithText(
+          result == 'cancel' ? TextButton : FilledButton,
+          result == 'cancel'
+              ? l10n.cancel
+              : l10n.settingsRuntimeReplaceNodeIdentityConfirm,
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(
+        bridge.calls.where(
+          (method) => method == 'prepareNodeIdentityReplacement',
+        ),
+        hasLength(result == 'cancel' ? 0 : 1),
+      );
+      expect(restarts, result == 'success' ? 1 : 0);
+      expect(bridge.left, isFalse);
+      await tester.pump(const Duration(seconds: 7));
+      await unmount(tester, bridge);
+    });
+  }
 
   for (final failed in ['deviceSpace', 'deviceSpaceTopology']) {
     testWidgets('$failed failure keeps local leave accessible', (tester) async {
