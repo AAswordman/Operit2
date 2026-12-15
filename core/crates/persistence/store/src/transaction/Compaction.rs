@@ -345,10 +345,19 @@ pub(crate) fn record(
     scopes: Option<BTreeSet<String>>,
 ) -> HostResult<Vec<String>> {
     if !register(tx, operation)? { return Ok(vec![]); }
-    let revision = Revision::fromOperation(operation);
-    let id = &operation.opId;
     let Some(scopes) = scopes else { return Ok(vec![]); };
-    let mut candidates = BTreeSet::from([id.to_owned()]);
+    replace_scopes(tx, &Revision::fromOperation(operation), Some(&operation.opId), scopes)
+}
+
+/// A retained deletion can replace older effects without itself becoming eligible for retirement.
+pub(crate) fn replace_scopes(
+    tx: &mut dyn RuntimeSqliteTransaction,
+    revision: &Revision,
+    owner: Option<&str>,
+    scopes: BTreeSet<String>,
+) -> HostResult<Vec<String>> {
+    let mut candidates = BTreeSet::new();
+    if let Some(id) = owner { candidates.insert(id.to_owned()); }
     for scope in scopes {
         let rows = tx.query(
             "SELECT c.id,c.origin,c.sequence,c.business_time FROM _operit_compaction_scopes s
@@ -363,7 +372,7 @@ pub(crate) fn record(
                 sequence: row.valueAt(2)?.asI64()?,
                 createdAt: row.valueAt(3)?.asI64()?,
             };
-            if newer(&revision, &previous) {
+            if newer(revision, &previous) {
                 tx.execute(
                     "DELETE FROM _operit_compaction_scopes WHERE scope=?1 AND id=?2",
                     vec![text(&scope), text(&id)],
@@ -373,7 +382,7 @@ pub(crate) fn record(
                 covered = true;
             }
         }
-        if !covered {
+        if let Some(id) = owner.filter(|_| !covered) {
             tx.execute(
                 "INSERT INTO _operit_compaction_scopes(scope,id) VALUES(?1,?2)",
                 vec![text(&scope), text(id)],

@@ -4,7 +4,7 @@ use crate::Transaction::Revision;
 
 // Separate scopes keep every lookup constrained by kind and, where relevant, timestamp.
 const ACCEPTS_SQL: &str = "SELECT createdAt,origin,sequence FROM sync_sql_versions
-    WHERE chatId=?1 AND kind IN (?2,'delete:'||?2) AND timestamp=?3 AND variantIndex=?4
+    WHERE chatId=?1 AND kind IN (?2,'delete:'||?2) AND timestamp=?3 AND variantIndex=?4 AND (?5 OR kind!=?2)
     UNION ALL SELECT createdAt,origin,sequence FROM sync_sql_versions
     WHERE ?2 IN ('messages','message_variants') AND chatId=?1 AND kind='delete:messages_for_chat'
     UNION ALL SELECT createdAt,origin,sequence FROM sync_sql_versions
@@ -57,16 +57,87 @@ pub(super) fn observe_payload(tx: &mut SqliteTransaction<'_>, operation: &SyncOp
     Ok(())
 }
 
+/// Checks both writes and tombstones before applying a business row.
 pub(super) fn accepts(tx: &mut SqliteTransaction<'_>, operation: &SyncOperation, kind: &str, chat: &str, timestamp: Option<i64>, index: Option<i32>) -> Result<bool, SqliteStoreError> {
+    accepts_revision(tx, operation, kind, chat, timestamp, index, true)
+}
+
+/// Part-only writes share a business clock with metadata but cannot retire its independent scope.
+fn accepts_revision(tx: &mut SqliteTransaction<'_>, operation: &SyncOperation, kind: &str, chat: &str, timestamp: Option<i64>, index: Option<i32>, include_writes: bool) -> Result<bool, SqliteStoreError> {
     let latest = tx.queryRows(
         ACCEPTS_SQL,
-        sqliteParams![chat, kind, timestamp.unwrap_or(-1), index.unwrap_or(-1)],
+        sqliteParams![chat, kind, timestamp.unwrap_or(-1), index.unwrap_or(-1), include_writes],
     )?;
     for row in latest {
         let revision = Revision { createdAt: row.get(0)?, originDeviceId: row.get(1)?, sequence: row.get(2)? };
         if crate::Transaction::newer(&revision,&Revision::fromOperation(operation)) { return Ok(false); }
     }
     Ok(true)
+}
+
+/// Encodes the same independent metadata and part keys used by the original coverage index.
+fn add_revision(keys: &mut BTreeSet<String>, chat: &str, time: i64, variant: i32, metadata: bool) -> Result<(), SqliteStoreError> {
+    let error = |e: serde_json::Error| SqliteStoreError::Message(e.to_string());
+    if metadata {
+        keys.insert(if variant == 0 { serde_json::to_string(&("message", chat, time)) }
+            else { serde_json::to_string(&("variant", chat, time, variant)) }.map_err(error)?);
+    }
+    keys.insert(serde_json::to_string(&("parts", chat, time, variant)).map_err(error)?);
+    Ok(())
+}
+
+/// Late snapshots cannot pin effects already covered by a committed deletion.
+pub(super) fn assignments(tx: &mut SqliteTransaction<'_>, operation: &SyncOperation, payload: &ChatSyncPayload,
+    streamed: &[(String, i64, i32)]) -> Result<Option<BTreeSet<String>>, SqliteStoreError> {
+    let mut keys = BTreeSet::new();
+    for row in &payload.chatRows {
+        if accepts(tx, operation, DELETE_CHAT, &row.id, None, None)? {
+            keys.insert(format!("chat:{}", row.id));
+        }
+    }
+    let mut revisions = BTreeMap::new();
+    for row in &payload.messageRows { revisions.insert((&row.chatId, row.timestamp, 0), true); }
+    for row in &payload.variantRows { revisions.insert((&row.chatId, row.messageTimestamp, row.variantIndex), true); }
+    for row in &payload.partRows { revisions.entry((&row.chatId, row.messageTimestamp, row.variantIndex)).or_insert(false); }
+    for (chat, time, variant) in streamed { revisions.entry((chat, *time, *variant)).or_insert(false); }
+    if revisions.is_empty() && payload.chatRows.is_empty() { return Ok(None); }
+    for ((chat, time, variant), metadata) in revisions {
+        let (kind, index) = if variant == 0 { (DELETE_MESSAGE, None) } else { (DELETE_VARIANT, Some(variant)) };
+        if accepts_revision(tx, operation, kind, chat, Some(time), index, false)? {
+            add_revision(&mut keys, chat, time, variant, metadata)?;
+        }
+    }
+    Ok(Some(keys))
+}
+
+/// Enumerates only indexed revisions inside an explicit tombstone, even after their business rows are gone.
+pub(super) fn deleted_keys(tx: &mut SqliteTransaction<'_>, deletions: &[ChatSyncDeletion]) -> Result<BTreeSet<String>, SqliteStoreError> {
+    let mut keys = BTreeSet::new();
+    for deletion in deletions {
+        let chat = &deletion.chatId;
+        let kind = deletion.tableName.as_str();
+        let variants_only = match kind {
+            DELETE_CHAT => { keys.insert(format!("chat:{chat}")); false }
+            DELETE_MESSAGE | DELETE_MESSAGES_FROM | DELETE_MESSAGES_FOR_CHAT => false,
+            DELETE_VARIANT | DELETE_VARIANTS_FOR_MESSAGE | DELETE_VARIANTS_FROM | DELETE_VARIANTS_FOR_CHAT => true,
+            _ => return Err(SqliteStoreError::Message(format!("Unknown chat deletion: {kind}"))),
+        };
+        let mut params = sqliteParams![chat];
+        let mut sql = String::from("SELECT timestamp, CASE WHEN kind='messages' THEN 0 ELSE variantIndex END FROM sync_sql_versions WHERE chatId=?1 AND ");
+        sql.push_str(if variants_only { "kind='message_variants'" } else { "kind IN ('messages','message_variants')" });
+        if !matches!(kind, DELETE_CHAT | DELETE_MESSAGES_FOR_CHAT | DELETE_VARIANTS_FOR_CHAT) {
+            sql.push_str(if matches!(kind, DELETE_MESSAGES_FROM | DELETE_VARIANTS_FROM) { " AND timestamp>=?2" } else { " AND timestamp=?2" });
+            params.push(SqliteValue::Integer(requiredTimestamp(deletion)?));
+        }
+        if kind == DELETE_VARIANT {
+            sql.push_str(" AND variantIndex=?3");
+            params.push(SqliteValue::Integer(requiredVariantIndex(deletion)?.into()));
+        }
+        for row in tx.queryRows(&sql, params)? {
+            add_revision(&mut keys, chat, row.get(0)?, row.get(1)?, true)?;
+        }
+    }
+    Ok(keys)
 }
 
 pub(super) fn delete(tx: &mut SqliteTransaction<'_>, operation: &SyncOperation, deletion: &ChatSyncDeletion, bootstrap: bool) -> Result<(), SqliteStoreError> {
@@ -116,7 +187,7 @@ mod tests {
             INSERT INTO sync_sql_versions VALUES('delete:messages_from','long-chat',29999,-1,40000,'phone',40000);").unwrap();
         for kind in ["chats", "messages", "message_variants"] {
             let mut statement = connection.prepare(ACCEPTS_SQL).unwrap();
-            let revisions = statement.query_map(params!["long-chat",kind,30000,-1], |row| row.get::<_,i64>(0))
+            let revisions = statement.query_map(params!["long-chat",kind,30000,-1,true], |row| row.get::<_,i64>(0))
                 .unwrap().collect::<Result<Vec<_>,_>>().unwrap();
             if kind != "chats" { assert!(revisions.contains(&40000)); }
             assert!(statement.get_status(StatementStatus::VmStep) < 1000, "{kind} scanned unrelated scope rows");
@@ -137,7 +208,7 @@ mod tests {
                 }
             }
         }
-        let legacy = "SELECT createdAt,origin,sequence FROM sync_sql_versions WHERE chatId=?1 AND (
+        let legacy = "SELECT createdAt,origin,sequence FROM sync_sql_versions WHERE chatId=?1 AND (?5 OR kind!=?2) AND (
             (kind IN (?2,'delete:'||?2) AND timestamp=?3 AND variantIndex=?4)
             OR (?2 IN ('messages','message_variants') AND (kind='delete:messages_for_chat' OR (kind='delete:messages_from' AND timestamp<=?3)))
             OR (?2='message_variants' AND ((kind='delete:messages' AND timestamp=?3) OR kind='delete:message_variants_for_chat' OR (kind='delete:message_variants_from' AND timestamp<=?3) OR (kind='delete:message_variants_for_message' AND timestamp=?3))))";
@@ -145,11 +216,13 @@ mod tests {
             for kind in ["chats","messages","message_variants"] {
                 for timestamp in [-1,98,99,100,101,102] {
                     for index in [-1,0,1,2] {
-                        let results = [legacy,ACCEPTS_SQL].map(|sql| {
-                            connection.prepare(sql).unwrap().query_map(params![chat,kind,timestamp,index], |row| row.get::<_,i64>(0))
+                        for include_writes in [true, false] {
+                            let results = [legacy,ACCEPTS_SQL].map(|sql| {
+                            connection.prepare(sql).unwrap().query_map(params![chat,kind,timestamp,index,include_writes], |row| row.get::<_,i64>(0))
                                 .unwrap().collect::<Result<std::collections::BTreeSet<_>,_>>().unwrap()
-                        });
-                        assert_eq!(results[0],results[1],"{chat}/{kind}/{timestamp}/{index}");
+                            });
+                            assert_eq!(results[0],results[1],"{chat}/{kind}/{timestamp}/{index}");
+                        }
                     }
                 }
             }

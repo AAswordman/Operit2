@@ -45,6 +45,7 @@ pub mod RuntimeStorePaths;
 #[cfg(feature = "full")]
 #[path = "SqliteStore.rs"]
 pub mod SqliteStore;
+mod SqliteMaintenance;
 #[path = "LegacyTransactionImport.rs"]
 mod LegacyTransactionImport;
 #[path = "SyncOperationStore.rs"]

@@ -8,10 +8,11 @@ use operit_store::{
     RuntimeStorageHost::{setDefaultRuntimeSqliteHost, setDefaultRuntimeStorageHost},
     RuntimeStorePaths::RuntimeStorePaths,
     SyncOperationStore::{SyncOperation, SyncOperationSemantics},
-    sync::SqlChatSyncStore::{SqlChatSyncStore, ChatSyncPayload},
+    sync::SqlChatSyncStore::{SqlChatSyncStore, ChatSyncPayload, CHAT_SYNC_OPERATION_SCHEMA_VERSION},
     Transaction,
 };
 
+/// Constructs an incremental operation in the store's current wire format.
 fn operation(sequence: i64, chat: &str) -> SyncOperation {
     SyncOperation {
         opId: format!("batch-peer:{sequence}"), originDeviceId: "batch-peer".into(), sequence,
@@ -20,7 +21,7 @@ fn operation(sequence: i64, chat: &str) -> SyncOperation {
         payload: serde_json::to_value(ChatSyncPayload {
             chatRows: vec![ChatEntity::new(chat.into(), chat.into(), sequence)],
             ..Default::default()
-        }).unwrap(), createdAt: sequence, schemaVersion: 8,
+        }).unwrap(), createdAt: sequence, schemaVersion: CHAT_SYNC_OPERATION_SCHEMA_VERSION,
     }
 }
 
