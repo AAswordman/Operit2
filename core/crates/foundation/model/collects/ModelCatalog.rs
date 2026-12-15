@@ -15,6 +15,7 @@ OPENAI_CODEX|gpt-5.6-sol|TOKEN|4|0.4|20|0|USD|400|true|false|false|true|true|tru
 OPENAI_CODEX|gpt-5.6-sol-fast|TOKEN|8|0.8|40|0|USD|400|true|false|false|true|true|true
 OPENAI_CODEX|gpt-5.6-terra|TOKEN|2|0.2|12|0|USD|400|true|false|false|true|true|true
 OPENAI_CODEX|gpt-5.6-terra-fast|TOKEN|4|0.4|24|0|USD|400|true|false|false|true|true|true
+OPENAI_CODEX|gpt-6.3-astra|TOKEN|8|0.4|40|0|USD|1050|true|true|false|true|true|true
 OPENAI_CODEX|gpt-6-astra|TOKEN|10|1|50|0|USD|1050|true|false|false|true|true|true
 OPENAI_CODEX|gpt-6-astra-fast|TOKEN|20|2|100|0|USD|1050|true|false|false|true|true|true
 OPENAI_CODEX|gpt-6-luna|TOKEN|0.2|0.02|1|0|USD|1050|true|false|false|true|true|true
