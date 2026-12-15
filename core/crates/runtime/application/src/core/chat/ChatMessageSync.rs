@@ -161,10 +161,11 @@ impl ChatMessageSync {
 
     /// Restores and verifies the complete original before journaling, receipt or notification.
     pub(crate) fn restore(&self, mut op: SyncOperation) -> Result<SyncOperation, String> {
+        let delta = op.payload.as_object_mut().and_then(|payload| payload.remove("partDelta"));
         if assistantMessage(&op) {
             op.payload.sort_all_objects();
         }
-        let Some(delta) = op.payload.as_object_mut().and_then(|o| o.remove("partDelta")) else {
+        let Some(delta) = delta else {
             return Ok(op);
         };
         if !assistantMessage(&op) {
