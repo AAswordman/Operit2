@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -19,6 +20,36 @@ enum _Interruption { transportError, eofWithoutCompleted, malformedFrame }
 
 void main() {
   setUpAll(ClientLogger.initialize);
+
+  for (final stateFirst in [true, false]) {
+    test(
+      'chat window pairs initial snapshots, stateFirst=$stateFirst',
+      () async {
+        final bridge = _LiveChatBridge()..deferMessages = stateFirst;
+        final updates = <ChatWindowUpdate>[];
+        final watch = ChatViewModel(
+          bridge: bridge,
+        ).watchChatWindow('chat-1').listen(updates.add);
+        if (stateFirst) bridge.produce('first');
+        await _drainEvents();
+        expect(updates, isEmpty);
+        bridge.deferMessages = false;
+        if (stateFirst) {
+          bridge.publishMessageDescriptor();
+        } else {
+          bridge.produce('first');
+        }
+        await _drainEvents();
+        expect(updates.first.state!.currentChatId, 'chat-1');
+        expect(updates.first.messages!.single.timestamp, 1);
+        bridge.publishMessageDescriptor();
+        await _drainEvents();
+        expect(updates.last.state, isNull);
+        await watch.cancel();
+        await bridge.dispose();
+      },
+    );
+  }
 
   for (final interrupted in [false, true]) {
     testWidgets(
@@ -69,6 +100,9 @@ void main() {
         );
 
         await tester.pumpWidget(surface(complete: false));
+        source.add(
+          MarkdownStreamEvent.fromJson(_semantic('partial', snapshot: true)),
+        );
         source.add(MarkdownStreamEvent.fromJson(_markdown('chunk', 'partial')));
         await _pumpOutput(tester);
         if (interrupted) {
@@ -77,8 +111,11 @@ void main() {
         }
         await tester.pumpWidget(surface(complete: true));
         await _pumpOutput(tester);
-        expect(state.collectedContent.toString(), 'authoritative final output');
-        expect(state.streamParsingCompletedSuccessfully, isTrue);
+        expect(
+          _rendered(tester).collectedContent.toString(),
+          'authoritative final output',
+        );
+        expect(_rendered(tester).streamParsingCompletedSuccessfully, isTrue);
         expect(find.byType(StreamingCursor), findsNothing);
         expect(
           tester
@@ -115,38 +152,15 @@ void main() {
         await stateWatch.cancel();
         await bridge.dispose();
       });
-      final rendererState = StreamMarkdownRendererState();
       final messages = viewModel.watchMessages('chat-1');
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: StreamBuilder<List<ChatMessage>>(
-              stream: messages,
-              builder: (context, snapshot) {
-                if (!snapshot.hasData) return const SizedBox();
-                return StreamingStructuredMessageRenderer(
-                  parts: snapshot.data!.single.parts,
-                  showThinkingProcess: true,
-                  nodeGrouper: const NoopMarkdownNodeGrouper(),
-                  textColor: Colors.black,
-                  backgroundColor: Colors.white,
-                  contentStream: snapshot.data!.single.contentStream,
-                  rendererId: 'embedded:chat-1:1',
-                  streamState: rendererState,
-                  splitMarkdownContent: (_) async => <MarkdownStreamEvent>[],
-                );
-              },
-            ),
-          ),
-        ),
-      );
+      await tester.pumpWidget(_surface(messages));
       await _pumpOutput(tester);
       bridge.produce('first');
       await _pumpOutput(tester);
-      expect(rendererState.collectedContent.toString(), 'first');
+      expect(_rendered(tester).collectedContent.toString(), 'first');
       bridge.produce(' second');
       await _pumpOutput(tester);
-      expect(rendererState.collectedContent.toString(), 'first second');
+      expect(_rendered(tester).collectedContent.toString(), 'first second');
       expect(states, hasLength(2));
       expect(
         states.every(
@@ -173,7 +187,6 @@ void main() {
       'offline snapshot stops the cursor after ${interruption.name} without completing the turn',
       (tester) async {
         final bridge = _LiveChatBridge();
-        final rendererState = StreamMarkdownRendererState();
         addTearDown(bridge.dispose);
         final states = bridge
             .watchStream(
@@ -189,31 +202,7 @@ void main() {
         final messages = GeneratedCoreProxyClients(
           bridge,
         ).chatRuntimeHolderMain.chatMessagesFlow(chatId: 'chat-1');
-        await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
-              body: StreamBuilder<List<ChatMessage>>(
-                stream: messages,
-                builder: (context, snapshot) {
-                  if (!snapshot.hasData) return const SizedBox();
-                  final message = snapshot.requireData.single;
-                  return StreamingStructuredMessageRenderer(
-                    parts: message.parts,
-                    contentStream: message.contentStream,
-                    isComplete: message.completedAt > 0,
-                    showThinkingProcess: true,
-                    nodeGrouper: const NoopMarkdownNodeGrouper(),
-                    textColor: Colors.black,
-                    backgroundColor: Colors.white,
-                    rendererId: 'offline:chat-1:1',
-                    streamState: rendererState,
-                    splitMarkdownContent: (_) async => <MarkdownStreamEvent>[],
-                  );
-                },
-              ),
-            ),
-          ),
-        );
+        await tester.pumpWidget(_surface(messages));
         await _pumpOutput(tester);
         bridge.produce('already received');
         await _pumpOutput(tester);
@@ -221,8 +210,11 @@ void main() {
         bridge.publishMessageDescriptor(offlineSnapshot: true);
         await _pumpOutput(tester);
 
-        expect(rendererState.collectedContent.toString(), 'already received');
-        expect(rendererState.streamParsingCompletedSuccessfully, isFalse);
+        expect(
+          _rendered(tester).collectedContent.toString(),
+          'already received',
+        );
+        expect(_rendered(tester).streamParsingCompletedSuccessfully, isFalse);
         expect(
           tester
               .widget<StreamMarkdownRenderer>(
@@ -239,7 +231,7 @@ void main() {
         bridge.produce(' after reconnect');
         await _pumpOutput(tester);
         expect(
-          rendererState.collectedContent.toString(),
+          _rendered(tester).collectedContent.toString(),
           'already received after reconnect',
         );
         expect(bridge.messageWatchOpenCount, 2);
@@ -299,7 +291,6 @@ void main() {
         'chat surface resumes after ${interruption.name} on a ${immediateDescriptor ? 'immediate' : 'later'} message delta without duplicate text',
         (tester) async {
           final bridge = _LiveChatBridge(incrementalDescriptors: true);
-          final rendererState = StreamMarkdownRendererState();
           final stateProgress = <int>[];
           final states = bridge
               .watchStream(
@@ -320,34 +311,11 @@ void main() {
           final messages = GeneratedCoreProxyClients(
             bridge,
           ).chatRuntimeHolderMain.chatMessagesFlow(chatId: 'chat-1');
-          await tester.pumpWidget(
-            MaterialApp(
-              home: Scaffold(
-                body: StreamBuilder<List<ChatMessage>>(
-                  stream: messages,
-                  builder: (context, snapshot) {
-                    if (!snapshot.hasData) return const SizedBox();
-                    return StreamingStructuredMessageRenderer(
-                      parts: snapshot.data!.single.parts,
-                      showThinkingProcess: true,
-                      nodeGrouper: const NoopMarkdownNodeGrouper(),
-                      textColor: Colors.black,
-                      backgroundColor: Colors.white,
-                      contentStream: snapshot.data!.single.contentStream,
-                      rendererId: 'chat-1:1',
-                      streamState: rendererState,
-                      splitMarkdownContent: (_) async =>
-                          <MarkdownStreamEvent>[],
-                    );
-                  },
-                ),
-              ),
-            ),
-          );
+          await tester.pumpWidget(_surface(messages));
           await _pumpOutput(tester);
           bridge.produce('before');
           await _pumpOutput(tester);
-          expect(rendererState.collectedContent.toString(), 'before');
+          expect(_rendered(tester).collectedContent.toString(), 'before');
           expect(
             find.textContaining('before', findRichText: true),
             findsWidgets,
@@ -363,6 +331,7 @@ void main() {
           expect(stateProgress, [1, 2]);
           expect(bridge.backendRunning, isTrue);
           expect(bridge.cancelCalls, 0);
+          final rendererState = _rendered(tester);
           expect(rendererState.collectedContent.toString(), 'before after');
           expect(rendererState.nodes, hasLength(1));
           expect(rendererState.nodes.single.content.toString(), 'before after');
@@ -439,6 +408,36 @@ void main() {
     expect(bridge.cancelCalls, 0);
   });
 }
+
+/// Reads the state owned by the mounted Markdown part.
+StreamMarkdownRendererState _rendered(WidgetTester tester) => tester
+    .widget<StreamMarkdownRenderer>(find.byType(StreamMarkdownRenderer))
+    .state!;
+
+/// Mounts one response using the same snapshot and stream as a chat row.
+Widget _surface(Stream<List<ChatMessage>> messages) => MaterialApp(
+  home: Scaffold(
+    body: StreamBuilder<List<ChatMessage>>(
+      stream: messages,
+      builder: (context, snapshot) {
+        if (!snapshot.hasData) return const SizedBox();
+        final message = snapshot.requireData.single;
+        return StreamingStructuredMessageRenderer(
+          parts: message.parts,
+          contentStream: message.contentStream,
+          isComplete: message.completedAt > 0,
+          showThinkingProcess: true,
+          nodeGrouper: const NoopMarkdownNodeGrouper(),
+          textColor: Colors.black,
+          backgroundColor: Colors.white,
+          rendererId: 'chat-1:1',
+          streamState: StreamMarkdownRendererState(),
+          splitMarkdownContent: (_) async => <MarkdownStreamEvent>[],
+        );
+      },
+    ),
+  ),
+);
 
 Future<void> _pumpOutput(WidgetTester tester) async {
   for (var i = 0; i < 4; i += 1) {
@@ -518,6 +517,7 @@ class _LiveChatBridge extends OperitRuntimeBridge {
   final watches = <CoreWatchRequest>[];
   final bool incrementalDescriptors;
   bool _descriptorPublished = false;
+  bool deferMessages = false;
   static const streamId = 'chat-message-stream:chat-1:1';
   final _messages = StreamController<CoreEvent>();
   final _states = StreamController<CoreEvent>();
@@ -547,6 +547,9 @@ class _LiveChatBridge extends OperitRuntimeBridge {
         _outputRequest = request;
         final controller = StreamController<CoreEvent>();
         _outputs.add(controller);
+        controller.add(
+          _event(request, 'Changed', _semantic(_content, snapshot: true)),
+        );
         controller.add(_event(request, 'Changed', _markdown('reset')));
         controller.add(
           _event(request, 'Changed', _markdown('markdownBlockStart', null, 1)),
@@ -574,6 +577,7 @@ class _LiveChatBridge extends OperitRuntimeBridge {
     producerTicks += 1;
     _content += chunk;
     if (_outputs.isNotEmpty && !_outputs.last.isClosed) {
+      _outputs.last.add(_event(_outputRequest!, 'Changed', _semantic(chunk)));
       _outputs.last.add(
         _event(_outputRequest!, 'Changed', _markdown('chunk', chunk)),
       );
@@ -636,6 +640,7 @@ class _LiveChatBridge extends OperitRuntimeBridge {
 
   /// Publishes either the producer descriptor or a stale local persistence snapshot.
   void publishMessageDescriptor({bool offlineSnapshot = false}) {
+    if (deferMessages) return;
     if (incrementalDescriptors && _descriptorPublished && !offlineSnapshot) {
       _messages.add(
         _event(_messagesRequest!, 'Delta', {
@@ -655,7 +660,7 @@ class _LiveChatBridge extends OperitRuntimeBridge {
       _event(_messagesRequest!, 'Snapshot', [
         {
           'sender': 'ai',
-          'parts': [],
+          'parts': [if (offlineSnapshot) _part(_content)],
           'timestamp': 1,
           'roleName': '',
           'selectedVariantIndex': 0,
@@ -725,6 +730,31 @@ CoreEvent _event(CoreWatchRequest request, String kind, Object? value) =>
       valueBytes: encodeCoreLink(value),
       decodeValue: (bytes) => decodeCoreLink<Object?>(bytes),
     );
+
+/// Identifies the Markdown part in both stored and streamed snapshots.
+Map<String, Object?> _part(String content) => MessagePart(
+  partId: 'chat-1',
+  sequence: 0,
+  kind: MessagePartKind.markdown,
+  content: content,
+  toolCallId: null,
+  toolName: null,
+  attributes: const {},
+).toJson();
+
+/// Announces the current part on open and only its appended text thereafter.
+Map<String, Object?> _semantic(String text, {bool snapshot = false}) => {
+  ..._markdown(
+    'messageEvent',
+    jsonEncode({
+      'type': snapshot ? 'part' : 'text_delta',
+      'data': snapshot
+          ? _part(text)
+          : {'partId': 'chat-1', 'kind': 'markdown', 'text': text},
+    }),
+  ),
+  'chatId': _LiveChatBridge.streamId,
+};
 
 Map<String, Object?> _markdown(String type, [String? value, int? blockId]) => {
   'chatId': 'chat-1',

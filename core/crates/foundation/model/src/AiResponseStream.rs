@@ -1,8 +1,8 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use operit_util::stream::HotStream::{mutable_shared_stream, MutableSharedStreamImpl};
+use operit_util::stream::HotStream::{mutable_shared_stream, MutableSharedStreamImpl, SharedStreamTail};
 pub use operit_util::stream::RevisableTextStream::{
     TerminalFailureState, TextStreamEvent, TextStreamEventType,
 };
@@ -46,7 +46,8 @@ pub struct AiResponseState {
     checkpoints: HashMap<String, (u64, Vec<MessagePart>)>,
     checkpointSequence: u64,
     committedParts: usize,
-    timedParts: HashSet<String>,
+    timedParts: HashMap<String, i64>,
+    completion: Option<(String, i64)>,
 }
 
 impl Default for AiResponseState {
@@ -57,7 +58,8 @@ impl Default for AiResponseState {
             checkpoints: HashMap::new(),
             checkpointSequence: 0,
             committedParts: 0,
-            timedParts: HashSet::new(),
+            timedParts: HashMap::new(),
+            completion: None,
         }
     }
 }
@@ -170,7 +172,7 @@ impl AiResponseState {
                     .ok_or_else(|| format!("Response checkpoint is missing: {id}"))?
                     .clone();
                 self.parts = parts;
-                self.timedParts.retain(|id| self.parts.iter().any(|part| part.partId == *id));
+                self.timedParts.retain(|id, _| self.parts.iter().any(|part| part.partId == *id));
                 self.checkpoints.retain(|_, (saved, _)| *saved <= sequence);
             }
             AiResponseEvent::RoundCommitted => {
@@ -184,8 +186,9 @@ impl AiResponseState {
                 self.committedParts = self.parts.len();
                 self.checkpoints.clear();
             }
-            AiResponseEvent::Timing { partId, .. } => {
-                self.timedParts.insert(partId.clone());
+            AiResponseEvent::Timing { partId, atMs, completed } => {
+                if *completed { self.completion = Some((partId.clone(), *atMs)); }
+                else { self.timedParts.insert(partId.clone(), *atMs); }
             }
         }
         Ok(())
@@ -305,7 +308,7 @@ impl SharedAiResponseStream {
                 AiResponseEvent::TextDelta { partId, .. } => partId,
                 _ => &state.parts.last().expect("response has a part").partId,
             };
-            (!state.timedParts.contains(id)).then(|| id.clone())
+            (!state.timedParts.contains_key(id)).then(|| id.clone())
         } else { None };
         let accepted = self.events.try_emit(event);
         if let Some(partId) = startedPart {
@@ -314,6 +317,35 @@ impl SharedAiResponseStream {
             self.events.try_emit(timing);
         }
         accepted
+    }
+
+    /// Subscribes at the snapshot boundary and reconstructs only still-restorable revisions.
+    pub fn presentation(&self) -> (Vec<AiResponseEvent>, SharedStreamTail<AiResponseEvent>) {
+        use AiResponseEvent::*;
+        let state = self.state.lock().expect("response state mutex poisoned");
+        let mut events = Vec::new();
+        let mut previous = &state.parts[..state.committedParts];
+        events.extend(previous.iter().cloned().map(Part));
+        if !previous.is_empty() { events.push(RoundCommitted); }
+        let mut checkpoints: Vec<_> = state.checkpoints.iter().collect();
+        checkpoints.sort_by_key(|(_, (sequence, _))| *sequence);
+        let revisions = checkpoints.into_iter().map(|(id, (_, parts))| (Some(id), parts));
+        for (checkpoint, parts) in revisions.chain(std::iter::once((None, &state.parts))) {
+            for (index, part) in parts.iter().enumerate().skip(state.committedParts) {
+                if previous.get(index) != Some(part) { events.push(Part(part.clone())); }
+            }
+            if let Some(id) = checkpoint { events.push(Checkpoint(id.clone())); }
+            previous = parts;
+        }
+        for part in &state.parts {
+            if let Some(&atMs) = state.timedParts.get(&part.partId) {
+                events.push(Timing { partId: part.partId.clone(), atMs, completed: false });
+            }
+        }
+        if let Some((partId, atMs)) = &state.completion {
+            events.push(Timing { partId: partId.clone(), atMs: *atMs, completed: true });
+        }
+        (events, self.events.listen_tail())
     }
 
     /// Returns a structured snapshot without serialization or reparsing.

@@ -308,7 +308,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     loadSettings: VoiceInputPreferences(clients: _viewModel.clients).load,
   );
   late final Map<String?, TextEditingValue> _inputDraftsByChatId;
-  final List<ChatUiMessage> _messages = <ChatUiMessage>[];
+  List<ChatUiMessage> _messages = const [];
   List<AttachmentInfo> _attachments = const <AttachmentInfo>[];
   Set<String>? _attachmentHostCapabilities;
   late final ValueNotifier<_ChatContentData> _chatContentDataNotifier;
@@ -328,11 +328,8 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   Object? _chatFlowError;
   String? _chatFlowErrorMessage;
   StreamSubscription<String?>? _currentChatIdSubscription;
-  StreamSubscription<List<ChatUiMessage>>? _messagesSubscription;
-  StreamSubscription<core_proxy.ChatState>? _chatStateSubscription;
+  StreamSubscription<ChatWindowUpdate>? _chatWindowSubscription;
   String? _requestedChatFlowChatId;
-  bool _hasBoundChatFlow = false;
-  int _chatFlowBindingGeneration = 0;
 
   /// Expires composer presentations on pending as well as committed selections.
   int _chatSelectionGeneration = 0;
@@ -489,8 +486,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     _topBarProcessingStateNotifier.dispose();
     _currentChatIdSubscription?.cancel();
     _fileSyncPreviewTimer?.cancel();
-    _messagesSubscription?.cancel();
-    _chatStateSubscription?.cancel();
+    _chatWindowSubscription?.cancel();
     _toastEventSubscription?.cancel();
     _workspacesSubscription?.cancel();
     unawaited(_chatUiCatalogSubscription?.cancel());
@@ -2230,177 +2226,89 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   /// Opens the independent chat-scoped message and state streams for this surface.
   void _watchChatFlows() {
     _currentChatIdSubscription?.cancel();
-    _currentChatIdSubscription = _viewModel.watchCurrentChatId().listen(
-      _bindChatFlows,
-      onError: _handleChatFlowError,
-    );
+    _currentChatIdSubscription = _viewModel
+        .watchCurrentChatId()
+        .distinct()
+        .listen(_bindChatFlows, onError: _handleChatFlowError);
   }
 
   /// Rebinds the two per-chat Core watches after the selected chat changes.
   void _bindChatFlows(String? chatId) {
-    if (_hasBoundChatFlow && chatId == _requestedChatFlowChatId) {
-      return;
-    }
-    _hasBoundChatFlow = true;
     _requestedChatFlowChatId = chatId;
     IncomingAttachmentService.instance.clearComposer(this);
     _chatSelectionGeneration += 1;
     _clearChatFlowError();
-    final generation = ++_chatFlowBindingGeneration;
-    unawaited(_rebindChatFlows(chatId, generation));
-  }
-
-  /// Cancels the previous chat watches before opening the requested pair.
-  Future<void> _rebindChatFlows(String? chatId, int generation) async {
-    final transition = ChatSelectionTransition.requests.value;
-    final switchTimer = transition?.chatId == chatId
-        ? transition?.startedAt
-        : null;
-    var firstMessagesLogged = false;
-    var firstStateLogged = false;
-    final previousMessagesSubscription = _messagesSubscription;
-    final previousChatStateSubscription = _chatStateSubscription;
-    _messagesSubscription = null;
-    _chatStateSubscription = null;
-    // Native watch shutdown waits for the routed stream task to observe its
-    // close signal.  It must not delay opening the replacement chat watches.
-    if (previousMessagesSubscription != null) {
-      unawaited(
-        previousMessagesSubscription.cancel().catchError((Object error) {
-          ClientLogger.e(
-            'Failed to close previous chat message watch',
-            tag: 'AIChatScreen',
-            error: error,
-          );
-        }),
-      );
-    }
-    if (previousChatStateSubscription != null) {
-      unawaited(
-        previousChatStateSubscription.cancel().catchError((Object error) {
-          ClientLogger.e(
-            'Failed to close previous chat state watch',
-            tag: 'AIChatScreen',
-            error: error,
-          );
-        }),
-      );
-    }
-    if (!mounted || generation != _chatFlowBindingGeneration) {
-      return;
-    }
-    if (chatId == null || chatId.isEmpty) {
-      if (mounted && generation == _chatFlowBindingGeneration) {
-        _mutateChatContentData(() {
-          _clearChatFlowError();
-          _loading = false;
-          _messages.clear();
-          _currentChatId = null;
-          _currentWorkspacePath = null;
-          _currentFileDirectory = null;
-          _selectWorkspaceSession();
-          if (!widget.embedded) {
-            _workspaceSession.pluginHostState = const {};
-          }
-          _inputProcessingState = core_proxy.InputProcessingState.idle();
-        });
-        setState(() {});
-        _updateTopBarActions();
-        _mainLayoutController?.refreshAttachment(owner: _mainLayoutOwner);
-      }
-      return;
-    }
-    _messagesSubscription = _viewModel
-        .watchMessages(chatId)
-        .listen(
-          (messages) {
-            if (generation == _chatFlowBindingGeneration &&
-                _requestedChatFlowChatId == chatId) {
-              if (!firstMessagesLogged && switchTimer != null) {
-                firstMessagesLogged = true;
-                ClientLogger.v(
-                  'chat_switch.messages_received chatId=$chatId elapsedMs=${switchTimer.elapsedMilliseconds} count=${messages.length}',
-                  tag: 'ChatSwitchTrace',
-                  verboseLevel: VerboseLevel.level2,
-                );
-              }
-              _applyMessages(messages);
-            }
-          },
-          onError: (Object error, StackTrace stackTrace) {
-            _handleBoundChatFlowError(
-              error: error,
-              stackTrace: stackTrace,
-              chatId: chatId,
-              generation: generation,
-            );
-          },
+    unawaited(
+      _chatWindowSubscription?.cancel().catchError((Object error) {
+        ClientLogger.e(
+          'Failed to close chat watches',
+          tag: 'AIChatScreen',
+          error: error,
         );
-    _chatStateSubscription = _viewModel
-        .watchChatState(chatId)
-        .listen(
-          (state) {
-            if (generation == _chatFlowBindingGeneration &&
-                _requestedChatFlowChatId == chatId &&
-                state.currentChatId == chatId) {
-              if (!firstStateLogged && switchTimer != null) {
-                firstStateLogged = true;
-                ClientLogger.v(
-                  'chat_switch.state_received chatId=$chatId elapsedMs=${switchTimer.elapsedMilliseconds}',
-                  tag: 'ChatSwitchTrace',
-                  verboseLevel: VerboseLevel.level2,
-                );
-              }
-              _applyChatState(state);
-            }
-          },
-          onError: (Object error, StackTrace stackTrace) {
-            _handleBoundChatFlowError(
-              error: error,
-              stackTrace: stackTrace,
-              chatId: chatId,
-              generation: generation,
-            );
-          },
-        );
-  }
-
-  /// Applies a message-window change without changing chat execution state.
-  void _applyMessages(List<ChatUiMessage> messages) {
-    if (!mounted) {
-      return;
-    }
-    ClientLogger.v(
-      'chat.messages_applied chatId=$_requestedChatFlowChatId count=${messages.length} '
-      'firstTimestamp=${messages.firstOrNull?.timestamp} lastTimestamp=${messages.lastOrNull?.timestamp}',
-      tag: 'ChatFlowTrace',
-      verboseLevel: VerboseLevel.level2,
+      }),
     );
-    _messages
-      ..clear()
-      ..addAll(messages);
-    if (!widget.embedded) {
-      _workspaceSession.pluginHostState = {
-        'chatId': _currentChatId,
-        'messages': [
-          for (final message in messages) pluginMessageState(message),
-        ],
-      };
+    _chatWindowSubscription = null;
+    if (chatId == null || chatId.isEmpty) {
+      setState(() {
+        _loading = false;
+        _messages = const [];
+        _currentChatId = null;
+        _currentWorkspacePath = null;
+        _currentFileDirectory = null;
+        _selectWorkspaceSession();
+        if (!widget.embedded) _workspaceSession.pluginHostState = const {};
+        _inputProcessingState = core_proxy.InputProcessingState.idle();
+        _publishChatContentData();
+      });
+      _updateTopBarActions();
+      _mainLayoutController?.refreshAttachment(owner: _mainLayoutOwner);
+      return;
     }
-    if (_selectedMessageTimestamps.isNotEmpty) {
-      final selectableTimestamps = messages
-          .where((message) {
-            final sender = message.sender;
-            return sender == 'user' || sender == 'ai';
-          })
-          .map((message) => message.timestamp)
-          .toSet();
-      _selectedMessageTimestamps = _selectedMessageTimestamps
-          .where(selectableTimestamps.contains)
-          .toSet();
+    final transition = ChatSelectionTransition.requests.value;
+    _chatWindowSubscription = _viewModel
+        .watchChatWindow(
+          chatId,
+          timer: transition?.chatId == chatId ? transition?.startedAt : null,
+        )
+        .listen(_applyChatWindow, onError: _handleChatFlowError);
+  }
+
+  /// Publishes messages under their own chat identity, including on the first frame.
+  void _applyChatWindow(ChatWindowUpdate update) {
+    final (:messages, :state) = update;
+    if (messages != null) {
+      _messages = List.unmodifiable(messages);
+      ClientLogger.v(
+        'chat.messages_applied chatId=$_requestedChatFlowChatId count=${messages.length} '
+        'firstTimestamp=${messages.firstOrNull?.timestamp} lastTimestamp=${messages.lastOrNull?.timestamp}',
+        tag: 'ChatFlowTrace',
+        verboseLevel: VerboseLevel.level2,
+      );
     }
-    _publishChatContentData();
-    _scheduleScrollToBottom();
+    if (state != null) {
+      _applyChatState(state, messages != null);
+    } else {
+      _publishPluginMessages();
+      if (_selectedMessageTimestamps.isNotEmpty) {
+        _selectedMessageTimestamps = {
+          for (final message in _messages)
+            if ((message.sender == 'user' || message.sender == 'ai') &&
+                _selectedMessageTimestamps.contains(message.timestamp))
+              message.timestamp,
+        };
+      }
+      _publishChatContentData();
+    }
+    if (messages != null) _scheduleScrollToBottom();
+  }
+
+  /// Shares the current immutable message revisions with the active workspace.
+  void _publishPluginMessages() {
+    if (widget.embedded) return;
+    _workspaceSession.pluginHostState = {
+      'chatId': _currentChatId,
+      'messages': _messages.map(pluginMessageState).toList(growable: false),
+    };
   }
 
   /// Applies a locally requested visual transition before routed Core state arrives.
@@ -2436,10 +2344,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   }
 
   /// Applies one routed chat-state change without replacing the message window.
-  void _applyChatState(core_proxy.ChatState state) {
-    if (!mounted) {
-      return;
-    }
+  void _applyChatState(core_proxy.ChatState state, bool messagesChanged) {
     final chatChanged = _currentChatId != state.currentChatId;
     final workspaceChanged =
         _currentWorkspacePath != state.currentWorkspacePath ||
@@ -2463,14 +2368,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     _currentWorkspacePath = state.currentWorkspacePath;
     _currentFileDirectory = state.currentFileDirectory;
     _selectWorkspaceSession();
-    if (!widget.embedded && (chatChanged || workspaceChanged)) {
-      _workspaceSession.pluginHostState = {
-        'chatId': state.currentChatId,
-        'messages': chatChanged
-            ? const <Object?>[]
-            : [for (final message in _messages) pluginMessageState(message)],
-      };
-    }
+    if (messagesChanged || workspaceChanged) _publishPluginMessages();
     final chatFlowErrorMessage = _chatFlowErrorMessage;
     if (_chatFlowError != null) {
       _loading = false;
@@ -2534,6 +2432,9 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         ? error.message
         : error.toString();
     _chatFlowError = error;
+    if (_pendingChatSwitchTargetId case final chatId?) {
+      ChatSelectionTransition.complete(chatId);
+    }
     IncomingAttachmentService.instance.clearComposer(this);
     _chatFlowErrorMessage = errorMessage;
     _errorMessage = errorMessage;
@@ -2544,21 +2445,6 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       );
     }
     _publishChatContentData();
-  }
-
-  /// Surfaces an error only while its chat-flow binding remains current.
-  void _handleBoundChatFlowError({
-    required Object error,
-    required StackTrace stackTrace,
-    required String chatId,
-    required int generation,
-  }) {
-    if (!mounted ||
-        generation != _chatFlowBindingGeneration ||
-        _requestedChatFlowChatId != chatId) {
-      return;
-    }
-    _handleChatFlowError(error, stackTrace);
   }
 
   /// Sends one chat-scoped permission decision through the chat view model.
@@ -3676,7 +3562,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     bool isPendingQueueExpanded = true,
   }) {
     return _ChatContentData(
-      messages: List<ChatUiMessage>.unmodifiable(_messages),
+      messages: _messages,
       loading: _loading,
       errorMessage: _errorMessage,
       inputProcessingState: _inputProcessingState,

@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import '../../../../core/bridge/OperitRuntimeBridge.dart';
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/host/SelectedFileInput.dart';
+import '../../../../core/logging/ClientLogger.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import 'WorkspaceFileModels.dart';
@@ -163,6 +164,51 @@ class ChatViewModel {
       chatId: chatId,
     );
   }
+
+  /// Publishes the first matching pair atomically, then only the side that changed.
+  Stream<ChatWindowUpdate> watchChatWindow(
+    String chatId, {
+    Stopwatch? timer,
+  }) => Stream.multi((controller) {
+    List<ChatUiMessage>? messages;
+    core_proxy.ChatState? state;
+    var ready = false;
+
+    /// Holds early updates until both watches belong to the selected conversation.
+    void publish() {
+      if (!ready && (messages == null || state == null)) return;
+      ready = true;
+      controller.add((messages: messages, state: state));
+      messages = null;
+      state = null;
+    }
+
+    final window = watchMessages(chatId).listen((value) {
+      if (!ready && messages == null && timer != null) {
+        ClientLogger.v(
+          'chat_switch.messages_received chatId=$chatId elapsedMs=${timer.elapsedMilliseconds} count=${value.length}',
+          tag: 'ChatSwitchTrace',
+          verboseLevel: VerboseLevel.level2,
+        );
+      }
+      messages = value;
+      publish();
+    }, onError: controller.addError);
+    final execution = watchChatState(chatId).listen((value) {
+      if (value.currentChatId != chatId) return;
+      if (!ready && state == null && timer != null) {
+        ClientLogger.v(
+          'chat_switch.state_received chatId=$chatId elapsedMs=${timer.elapsedMilliseconds}',
+          tag: 'ChatSwitchTrace',
+          verboseLevel: VerboseLevel.level2,
+        );
+      }
+      state = value;
+      publish();
+    }, onError: controller.addError);
+    controller.onCancel = () =>
+        Future.wait([window.cancel(), execution.cancel()]);
+  });
 
   /// Watches messages for one explicit main-runtime chat id.
   Stream<List<ChatUiMessage>> watchMessages(String chatId) {
@@ -735,6 +781,11 @@ class ChatViewModel {
 
 /// Uses the generated Core message state directly throughout chat UI widgets.
 typedef ChatUiMessage = core_proxy.ChatMessage;
+
+typedef ChatWindowUpdate = ({
+  List<ChatUiMessage>? messages,
+  core_proxy.ChatState? state,
+});
 
 /// Exposes chat presentation helpers directly on the generated Core message state.
 extension ChatMessagePresentation on core_proxy.ChatMessage {

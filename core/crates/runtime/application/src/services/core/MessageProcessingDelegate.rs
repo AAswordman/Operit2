@@ -185,7 +185,7 @@ impl MessageMarkdownProjection {
 
 /// Publishes semantic events directly; display transformations operate only on typed text parts.
 async fn collectCoreResponseStream(
-    mut stream: SharedAiResponseStream, streamKey: String, request: CoreWatchRequest,
+    stream: SharedAiResponseStream, streamKey: String, request: CoreWatchRequest,
     sender: tokio::sync::mpsc::UnboundedSender<CoreEvent>, toolHandler: Option<AIToolHandler>,
     program: Arc<CompiledTextTransformProgram>,
 ) {
@@ -206,8 +206,6 @@ async fn collectCoreResponseStream(
         }
     };
     let mut state = AiResponseState::default();
-    // Announce the reducer's initial part before a retry can restore its empty snapshot.
-    for part in state.parts() { publish(AiResponseEvent::Part(part.clone())); }
     let mut transforms = HashMap::<String, (NativeTextTransformStream, usize)>::new();
     let mut checkpoints = HashMap::new();
     let mut error = None;
@@ -286,7 +284,15 @@ async fn collectCoreResponseStream(
     tokio::select! {
         biased;
         _ = sender.closed() => return,
-        _ = stream.collect(&mut collect) => {},
+        _ = async {
+            let (snapshot, mut tail) = stream.presentation();
+            for (index, event) in snapshot.into_iter().enumerate() {
+                if index % 16 == 15 { tokio::task::yield_now().await; }
+                if sender.is_closed() { return; }
+                collect(event);
+            }
+            while let Some(event) = tail.recv().await { collect(event); }
+        } => {},
     }
     drop(collect);
     for (id, (transform, _)) in &mut transforms {
@@ -3563,7 +3569,8 @@ mod tests {
         drop(receiver);
         assert!(first.as_mut().now_or_never().is_some());
 
-        producer.emit(AiResponseEvent::text("after"));
+        producer.emit(AiResponseEvent::Checkpoint("retry".into()));
+        for _ in 0..4096 { producer.emit(AiResponseEvent::text("x")); }
         let (sender, mut receiver) = CoreEventStream::channel();
         let second = super::collectCoreResponseStream(
             producer.clone(),
@@ -3575,16 +3582,23 @@ mod tests {
         );
         tokio::pin!(second);
         assert!(second.as_mut().now_or_never().is_none());
-        producer.emit(AiResponseEvent::text(" live"));
+        producer.emit(AiResponseEvent::Restore("retry".into()));
+        producer.emit(AiResponseEvent::text("after live"));
         assert!(second.as_mut().now_or_never().is_none());
         producer.close();
         second.await;
         let mut state = AiResponseState::default();
         let mut completed = false;
+        let mut updates = 0;
         while let Some(event) = receiver.recv().await {
             completed |= event.kind == CoreEventKind::Completed;
-            if let Some(event) = semantic_event(&event) { state.apply(&event).unwrap(); }
+            if let Some(event) = semantic_event(&event) {
+                updates += 1;
+                if matches!(event, AiResponseEvent::Restore(_)) { assert_eq!(state.parts()[0].content.len(), 4103); }
+                state.apply(&event).unwrap();
+            }
         }
+        assert_eq!(updates, 5);
         let text = MessagePartCodec::visibleText(state.parts());
         assert_eq!(text, "before after live");
         assert!(completed);

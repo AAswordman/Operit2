@@ -101,7 +101,7 @@ where
 }
 
 /// Receives values emitted after a subscriber attached.
-pub(crate) struct SharedStreamTail<T>
+pub struct SharedStreamTail<T>
 where
     T: Clone,
 {
@@ -114,7 +114,7 @@ where
     T: Clone,
 {
     /// Reads the next live value. `None` means the producer has closed.
-    pub(crate) async fn recv(&mut self) -> Option<T> {
+    pub async fn recv(&mut self) -> Option<T> {
         let receiver = self.receiver.as_mut()?;
         match receiver.recv().await {
             Some(SharedEvent::Value(value)) => Some(value),
@@ -252,33 +252,27 @@ where
     }
 
     /// Attaches one subscriber to values emitted after this call.
-    pub(crate) fn listen_tail(&self) -> SharedStreamTail<T> {
-        match self.inner.lock() {
-            Ok(mut state) => {
-                if state.closed {
-                    return SharedStreamTail {
-                        _subscription: None,
-                        receiver: None,
-                    };
-                }
-                let (sender, receiver) = unbounded_channel::<SharedEvent<T>>();
-                let subscriberId = state.next_subscriber_id;
-                state.next_subscriber_id += 1;
-                state.subscribers.push((subscriberId, sender));
-                state.subscription_count = state.subscribers.len();
-                SharedStreamTail {
-                    _subscription: Some(SharedStreamSubscription {
-                        inner: Arc::downgrade(&self.inner),
-                        subscriberId,
-                    }),
-                    receiver: Some(receiver),
-                }
-            }
-            Err(_) => SharedStreamTail {
-                _subscription: None,
-                receiver: None,
-            },
+    pub fn listen_tail(&self) -> SharedStreamTail<T> {
+        self.subscribe(false).1
+    }
+
+    /// Captures requested history and registers its live continuation at the same boundary.
+    fn subscribe(&self, replay: bool) -> (Vec<T>, SharedStreamTail<T>) {
+        let mut tail = SharedStreamTail { _subscription: None, receiver: None };
+        let Ok(mut state) = self.inner.lock() else { return (Vec::new(), tail) };
+        let history = if replay { state.replay_buffer.iter().cloned().collect() } else { Vec::new() };
+        if !state.closed {
+            let (sender, receiver) = unbounded_channel();
+            let subscriberId = state.next_subscriber_id;
+            state.next_subscriber_id += 1;
+            state.subscribers.push((subscriberId, sender));
+            state.subscription_count = state.subscribers.len();
+            tail._subscription = Some(SharedStreamSubscription {
+                inner: Arc::downgrade(&self.inner), subscriberId,
+            });
+            tail.receiver = Some(receiver);
         }
+        (history, tail)
     }
 
     /// Attempts to emit one value unless the stream is already closed.
@@ -329,39 +323,9 @@ where
     /// list and the method returns.
     fn collect<'a>(&'a mut self, collector: &'a mut dyn FnMut(Self::Item)) -> CollectFuture<'a> {
         Box::pin(async move {
-            let (subscriberId, mut receiver, replaySnapshot) = match self.inner.lock() {
-                Ok(mut state) => {
-                    let replaySnapshot = state.replay_buffer.iter().cloned().collect::<Vec<_>>();
-                    if state.closed {
-                        (None, None, replaySnapshot)
-                    } else {
-                        let (sender, receiver) = unbounded_channel::<SharedEvent<T>>();
-                        let subscriberId = state.next_subscriber_id;
-                        state.next_subscriber_id += 1;
-                        state.subscribers.push((subscriberId, sender));
-                        state.subscription_count = state.subscribers.len();
-                        (Some(subscriberId), Some(receiver), replaySnapshot)
-                    }
-                }
-                Err(_) => return,
-            };
-            let _subscription = subscriberId.map(|subscriberId| SharedStreamSubscription {
-                inner: Arc::downgrade(&self.inner),
-                subscriberId,
-            });
-
-            for value in replaySnapshot {
-                collector(value);
-            }
-
-            if let Some(receiver) = receiver.as_mut() {
-                while let Some(event) = receiver.recv().await {
-                    match event {
-                        SharedEvent::Value(value) => collector(value),
-                        SharedEvent::Close => break,
-                    }
-                }
-            }
+            let (history, mut tail) = self.subscribe(true);
+            for value in history { collector(value); }
+            while let Some(value) = tail.recv().await { collector(value); }
         })
     }
 }

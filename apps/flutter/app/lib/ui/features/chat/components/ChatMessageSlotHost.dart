@@ -6,14 +6,17 @@ import '../../../common/contributions/EmbeddedPluginSurfaceCatalog.dart';
 import '../../../common/contributions/EmbeddedPluginSurfaceHost.dart';
 import '../viewmodel/ChatViewModel.dart';
 
-/// Serializes semantic message parts without deriving any plugin-specific feature model.
-Map<String, Object?> pluginMessageState(ChatUiMessage message) => {
-  'timestamp': message.timestamp,
-  'variantIndex': message.selectedVariantIndex,
-  'variantCount': message.variantCount,
-  'sender': message.sender,
-  'parts': [for (final part in message.parts) part.toJson()],
-};
+final _pluginStates = Expando<Map<String, Object?>>();
+
+/// Reuses the projection for as long as the decoder retains this immutable revision.
+Map<String, Object?> pluginMessageState(ChatUiMessage message) =>
+    _pluginStates[message] ??= {
+      'timestamp': message.timestamp,
+      'variantIndex': message.selectedVariantIndex,
+      'variantCount': message.variantCount,
+      'sender': message.sender,
+      'parts': [for (final part in message.parts) part.toJson()],
+    };
 
 /// Hosts plugin-owned content after a message without interpreting tool results.
 class ChatMessageSlotHost extends StatelessWidget {
