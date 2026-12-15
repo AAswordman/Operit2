@@ -205,7 +205,7 @@ pub trait AIService: Send + Sync {
         None
     }
 
-    /// Returns the accumulated uncached input token count.
+    /// Returns the accumulated total input token count, including cached input.
     fn input_token_count(&self) -> i64 {
         0
     }

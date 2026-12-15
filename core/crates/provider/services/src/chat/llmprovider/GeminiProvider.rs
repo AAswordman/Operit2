@@ -739,7 +739,7 @@ impl GeminiProvider {
         if ["promptTokenCount", "cachedContentTokenCount", "candidatesTokenCount"]
             .iter().any(|key| usage.get(*key).is_some()) {
             self.set_token_counts(TokenCounts {
-                input: (prompt - cached).max(0),
+                input: prompt.max(cached),
                 cached_input: cached,
                 output: candidates,
             });

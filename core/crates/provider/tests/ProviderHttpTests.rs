@@ -326,7 +326,7 @@ async fn paused_gemini_keeps_streamed_usage() {
     assert!(futures_util::poll!(&mut read).is_pending());
     control.cancel_streaming();
     assert_eq!(read.await.unwrap_err(), AiServiceError::RequestCancelled);
-    assert_eq!((control.input_token_count(), control.cached_input_token_count(), control.output_token_count()), (80, 20, 17));
+    assert_eq!((control.input_token_count(), control.cached_input_token_count(), control.output_token_count()), (100, 20, 17));
     assert_eq!(operit_model::MessagePartCodec::MessagePartCodec::visibleText(&output.current_parts()), "partial");
 }
 

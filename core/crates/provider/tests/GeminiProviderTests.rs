@@ -175,3 +175,22 @@ fn tool_results_keep_literal_content_tags() {
         assert_eq!(contents[1]["parts"][0]["functionResponse"]["response"]["result"], payload);
     }
 }
+
+/// Reports total prompt tokens (including cached input) on AIService::input_token_count.
+#[test]
+fn apply_usage_reports_total_input_tokens_including_cache() {
+    use crate::chat::llmprovider::AIService::AIService;
+    use serde_json::json;
+
+    let mut provider = test_provider();
+    provider.apply_usage(Some(&json!({
+        "promptTokenCount": 537115,
+        "cachedContentTokenCount": 431738,
+        "candidatesTokenCount": 3274,
+        "thoughtsTokenCount": 1757
+    })));
+    assert_eq!(provider.input_token_count(), 537115);
+    assert_eq!(provider.cached_input_token_count(), 431738);
+    assert_eq!(provider.output_token_count(), 3274);
+    assert_eq!(provider.reasoning_token_count(), 1757);
+}
