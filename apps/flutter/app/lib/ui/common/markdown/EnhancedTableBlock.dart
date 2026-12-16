@@ -208,24 +208,28 @@ class _EnhancedTableBlockState extends State<EnhancedTableBlock> {
                             Colors.transparent,
                           ),
                         ),
-                        child: Scrollbar(
-                          controller: _scrollController,
-                          thumbVisibility: true,
-                          trackVisibility: true,
-                          interactive: true,
-                          thickness: 8,
-                          radius: const Radius.circular(4),
-                          scrollbarOrientation: ScrollbarOrientation.bottom,
-                          // The table owns its bottom padding; never inherit
-                          // MediaQuery.padding.bottom from the ambient view.
-                          padding: EdgeInsets.zero,
-                          child: MarkdownSelectionArea(
-                            child: SingleChildScrollView(
-                              controller: _scrollController,
-                              primary: false,
-                              scrollDirection: Axis.horizontal,
-                              padding: const EdgeInsets.only(bottom: 14),
-                              child: table,
+                        child: MediaQuery.removePadding(
+                          context: context,
+                          removeLeft: true,
+                          removeTop: true,
+                          removeRight: true,
+                          removeBottom: true,
+                          child: Scrollbar(
+                            controller: _scrollController,
+                            thumbVisibility: true,
+                            trackVisibility: true,
+                            interactive: true,
+                            thickness: 8,
+                            radius: const Radius.circular(4),
+                            scrollbarOrientation: ScrollbarOrientation.bottom,
+                            child: MarkdownSelectionArea(
+                              child: SingleChildScrollView(
+                                controller: _scrollController,
+                                primary: false,
+                                scrollDirection: Axis.horizontal,
+                                padding: const EdgeInsets.only(bottom: 14),
+                                child: table,
+                              ),
                             ),
                           ),
                         ),

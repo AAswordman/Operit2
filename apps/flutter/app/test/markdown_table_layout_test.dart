@@ -18,6 +18,8 @@ void main() {
   testWidgets(
     'mouse dragging the bottom scrollbar moves the table and keeps copy fixed',
     (tester) async {
+      tester.view.padding = const FakeViewPadding(bottom: 34);
+      addTearDown(tester.view.resetPadding);
       final headers = List.generate(8, (index) => 'Column ${index + 1}');
       final source =
           '| ${headers.join(' | ')} |\n'
@@ -282,22 +284,6 @@ void main() {
       tester.getSize(find.text(prose, findRichText: true)).height,
       greaterThan(40),
     );
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('table scrollbar never inherits the ambient safe-area padding', (
-    tester,
-  ) async {
-    await _pumpTable(tester, '| a | b |\n| --- | --- |\n| 1 | 2 |');
-    final scrollbar = tester.widget<Scrollbar>(
-      find.descendant(
-        of: find.byType(EnhancedTableBlock),
-        matching: find.byType(Scrollbar),
-      ),
-    );
-    // Otherwise the bottom track is lifted by MediaQuery.padding.bottom while
-    // the keyboard is closed and paints over the last row.
-    expect(scrollbar.padding, EdgeInsets.zero);
     expect(tester.takeException(), isNull);
   });
 }
