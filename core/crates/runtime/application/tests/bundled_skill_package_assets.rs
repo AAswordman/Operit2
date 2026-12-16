@@ -55,10 +55,8 @@ fn package_builder_bundles_docs_and_types_with_live_vfs_paths() {
         .collect::<Vec<_>>();
     for required in [
         "SKILL.md",
-        "types/v100/README.md",
-        "types/v200/README.md",
-        "types/v201/README.md",
-        "types/v201/toolpkg.d.ts",
+        "types/README.md",
+        "types/toolpkg.d.ts",
         "references/PLUGIN_CREATION_WORKFLOW.md",
         "references/TOOLPKG_FORMAT_GUIDE.md",
     ] {
@@ -109,7 +107,7 @@ fn lightweight_skill_install_and_update_preserve_settings_and_installed_plugins(
     let manager = SkillManager::new(paths, filesystem.clone(), storage);
     assert_eq!(
         support.builtinSkillNames(),
-        &["PackageBuilder", "multi-node-collaboration"]
+        &["PackageBuilder", "multi-node-collaboration", "server-connect"]
     );
     assert!(!manager
         .getBundledExternalSkillCandidates(support.as_ref())
@@ -122,6 +120,14 @@ fn lightweight_skill_install_and_update_preserve_settings_and_installed_plugins(
         );
     let (mut skills, errors) = repository.getAvailableSkillPackagesSnapshot();
     assert!(errors.is_empty(), "{errors:?}");
+    let setup = skills.remove("server-connect").unwrap();
+    assert_eq!(repository.readSkillDisplayName(&setup).unwrap(), "服务器部署与连接");
+    assert!(support.isSkillVisibleToAi(&setup.name));
+    assert!(filesystem.fileExists(&setup.directory.join("scripts/download_cli.py").to_string_lossy()).unwrap().exists);
+    support.setSkillVisibleToAi(&setup.name, false).unwrap();
+    assert!(manager.ensureBuiltinSkills(support.as_ref()).is_empty());
+    repository.importBundledExternalSkill(&setup.name).unwrap();
+    assert!(!support.isSkillVisibleToAi(&setup.name));
     let skill = skills.remove("PackageBuilder").unwrap();
     assert_eq!(skill.name, "PackageBuilder");
     assert_eq!(skill.directory.file_name().unwrap(), "PackageBuilder");
@@ -226,7 +232,7 @@ fn lightweight_skill_install_and_update_preserve_settings_and_installed_plugins(
     );
 
     // Updates still detect changed type definitions and missing documentation.
-    let types = updated.directory.join("types/v201/toolpkg.d.ts");
+    let types = updated.directory.join("types/toolpkg.d.ts");
     filesystem
         .writeFile(&types.to_string_lossy(), "old declarations", false)
         .unwrap();

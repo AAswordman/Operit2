@@ -1561,6 +1561,12 @@ impl RuntimePeerService for HostRuntimePeerService {
         self.state.protocolFailures.lock().unwrap_or_else(|p| p.into_inner()).clear();
         self.state.active.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clear(); self.changed(); Ok(())
     }
+    /// Establishes the same authenticated carrier used by routed calls through the Host scheduler.
+    async fn connectPeer(&self, peerNodeId: &str) -> Result<(), CoreLinkError> {
+        self.acquireChannel(peerNodeId).await?;
+        Ok(())
+    }
+
     /// Keeps transport authorization, exchange and reply decoding on the Host async worker.
     async fn call(&self, node: &str, request: RoutedCoreRequest<CoreCallRequest>) -> CoreCallResponse {
         let id = request.payload.requestId.clone();

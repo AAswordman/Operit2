@@ -3,6 +3,7 @@
 /// Identifies an inherent Core command without accepting unknown names as Core handlers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BuiltinRoot {
+    Link,
     Extension,
     Tool,
     Package,
@@ -30,6 +31,7 @@ pub(super) enum BuiltinRoot {
 
 /// Declares only inherent Core commands; plugin roots come exclusively from registered metadata.
 pub(super) const BUILTIN_ROOTS: &[(&str, BuiltinRoot)] = &[
+    ("link", BuiltinRoot::Link),
     ("extension", BuiltinRoot::Extension),
     ("tool", BuiltinRoot::Tool),
     ("package", BuiltinRoot::Package),

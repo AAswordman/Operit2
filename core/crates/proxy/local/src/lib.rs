@@ -70,6 +70,10 @@ impl LocalCoreProxy {
     pub fn bindDeviceToolRuntime(&self, runtime: Arc<dyn operit_tools::tools::DeviceTools::DeviceToolRuntime>) -> Result<(), String> {
         self.toolRuntimeSupport.bindDeviceToolRuntime(runtime)
     }
+    /// Installs network commands using the live services supplied by Core composition.
+    pub fn bindCoreLinkCommandHandler(&self, handler: operit_tools::runtime_support::CoreLinkCommandHandler) -> Result<(), String> {
+        self.toolRuntimeSupport.bindCoreLinkCommandHandler(handler)
+    }
     /// Returns the host manager captured by this local proxy.
     pub fn hostManager(&self) -> &HostManager {
         &self.hostManager

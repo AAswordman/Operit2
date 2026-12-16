@@ -3,6 +3,41 @@
 CLI 与 Flutter 共用 `CoreApplication`、`RuntimeRemoteLinkService` 和同一套权限检查。
 配对只授予设备通信授权，加入 Space 必须另行申请并由分配到的审批人明确批准。
 
+配对、发现、监听配置、空间申请与审批、控制策略和诊断的命令实现位于 `operit-command-core`。
+Core 装配时绑定当前 `RuntimeRemoteLinkService`，应用内 `execute_cli_command`、`Tools.SoftwareSettings.exec(args)`、
+`runCoreCommand` 与 CLI owner 管理请求均使用这套实现。CLI 保留终端交互、二维码绘制和进程生命周期。
+手机上的内置“服务器部署与连接” Skill 使用这些入口通过 SSH 完成远端部署和入空间。
+
+自动化使用显式事务与节点 ID，不需要交互式终端：
+
+```text
+link pair-start <node-id> <address>
+link prompts
+link pair-finish <pairing-id> <confirmation-code>
+link connect <node-id>
+link endpoint-set <node-id> <address>
+link pair-cancel <pairing-id>
+link code
+link inspect <connection-code>
+link pair-code <connection-code>
+link host show
+link host set <PeerHostConfig JSON>
+link space join <node-id>
+link space requests incoming
+link space approve <request-id> <assignment-version>
+link space refresh <request-id>
+```
+
+CLI 在这些参数前加 `operit2 cli --json`；应用内传 `['--json','link',...]` 参数数组。
+名称和编号选择仍可用于终端操作，完整节点 ID、申请 ID 和显式审批版本可用于自动化。
+`link code` 包含短期配对邀请密钥；仅向用户指定的设备交付，不写入长期日志或公开分享。
+配对凭证提交与常驻通信连接建立分开执行；自动化在出站配对侧调用 `link connect <node-id>`，
+等待同一个已认证通道就绪后再从入站侧申请入空间，避免配对完成与后台连接建立之间的竞态。
+`link listen` 在应用内启动现有 Core 的监听并返回；CLI 的同名入口额外保持前台进程存活。
+`link endpoint-set` 可将原来的 IP 入口改为域名，无需重新配对。域名配对记录在重连时保持域名，
+不被 LAN 发现的 IP 覆盖；Host 在新建连接时解析当前 A/AAAA。动态公网 IP 需要已有的 DDNS 更新机制，
+域名、外部端口和代理路径构成连接入口，监听配置仍使用服务器本地可绑定地址。
+
 同一 CLI 身份的 Core 由独占锁保护，`gateway`、`link listen`、`link session` 和持续运行的
 `link qr` 都持有该锁并提供本机控制通道。另一个终端执行空间申请、审批、配对或解除配对等
 管理命令时，命令在这个常驻 Core 中执行，共享同一份实时状态；不会另开 Core 读取过期的

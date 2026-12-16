@@ -60,7 +60,7 @@ assert.ok(builtinBlock, "Core must declare one directory containing only its inh
 const builtins = [...builtinBlock[1].matchAll(/\("([a-z-]+)", BuiltinRoot::([A-Za-z]+)\)/g)]
   .map(([, name, handler]) => ({ name, handler }));
 const builtinNames = new Set(builtins.map(({ name }) => name));
-assert.equal(builtins.length, 23, "Existing command families and terminal, theme, TTS must remain mounted");
+assert.equal(builtins.length, 24, "Existing command families and shared Link management must remain mounted");
 assert.equal(builtinNames.size, builtins.length, "Inherent Core directory entries must be unique");
 
 assert.match(router, /^mod catalog;$/m);
@@ -145,6 +145,7 @@ assert.match(delegated, /output\.push_stdout\(result\.stdout\)/);
 assert.match(delegated, /output\.push_stderr\(result\.stderr\)/);
 
 const coreRoutes = new Map([
+  ["Link", /let result = application\.toolHandler\.runtimeSupport\(\)/],
   ["Extension", /extension::run_extension_command\(application, args, output\)/],
   ["Tool", /tool::run_tool_command\(application, args, output\)\.await/],
   ["Package", /package::run_package_command\(application, args, output\)\.await/],

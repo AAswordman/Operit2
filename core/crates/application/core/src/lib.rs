@@ -14,6 +14,7 @@ use operit_proxy_local::LocalCoreProxy;
 use operit_plugin_sdk_ipc::PluginSdkLinkTarget;
 use operit_plugin_sdk_ipc_bridge::OperitPluginSdkIpcBridge;
 use operit_runtime::core::application::OperitApplication::OperitApplication;
+use operit_command_core::link::LinkCommandContext;
 
 mod device_tools;
 mod device_transport;
@@ -72,7 +73,9 @@ pub struct CoreApplication {
     nodeRouter: Arc<CoreNodeRouter>,
     deviceInfo: LinkDeviceInfo,
     startSpaceSync: bool,
-    accessServices: RuntimeRemoteLinkService,
+    accessServices: Arc<RuntimeRemoteLinkService>,
+    // Keeps the weak command binding valid only for this application's lifetime.
+    linkCommands: Arc<LinkCommandContext>,
     pluginSdkIpcBridge: Option<OperitPluginSdkIpcBridge>,
 }
 
@@ -138,9 +141,13 @@ impl CoreApplication {
                 Arc::downgrade(&nodeRouter), scheduler,
             )))?;
         }
-        let accessServices = RuntimeRemoteLinkService::newWithRouter(
+        let accessServices = Arc::new(RuntimeRemoteLinkService::newWithRouter(
             nodeRuntime.clone(), (*nodeRouter).clone(),
-        );
+        ));
+        let linkCommands = Arc::new(LinkCommandContext::new(
+            (*accessServices).clone(), nodeRuntime.clone(), (*nodeRouter).clone(),
+        ));
+        localClient.bindCoreLinkCommandHandler(linkCommands.handler())?;
         let deviceInfo = match accessServices.initializeDeviceInfo(deviceInfo.clone()) {
             Ok(info) => info,
             Err(error) => {
@@ -148,11 +155,12 @@ impl CoreApplication {
                 deviceInfo
             }
         };
-        let routeChangeServices = accessServices.clone();
+        let routeChangeServices = Arc::downgrade(&accessServices);
         localClient.bindCoreRouteChangeHandler(Arc::new(
             move |chatId, targetNodeId, resumeContext| {
                 let services = routeChangeServices.clone();
                 Box::pin(async move {
+                    let services = services.upgrade().ok_or("Core network services have stopped")?;
                     services
                         .requestChangeRoute(chatId, targetNodeId, resumeContext)
                         .await
@@ -184,6 +192,7 @@ impl CoreApplication {
             deviceInfo,
             startSpaceSync,
             accessServices,
+            linkCommands,
             pluginSdkIpcBridge,
         })
     }
@@ -232,7 +241,7 @@ impl CoreApplication {
 
     /// Returns the Access service facade owned by this Core tree.
     pub fn accessServices(&self) -> RuntimeRemoteLinkService {
-        self.accessServices.clone()
+        (*self.accessServices).clone()
     }
 
     /// Stops application-owned global route state.

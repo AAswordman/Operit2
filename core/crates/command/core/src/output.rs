@@ -35,6 +35,14 @@ impl CoreCommandOutput {
         self.jsonStdoutDocument = Some(value);
     }
 
+    /// Emits a structured result for commands whose text representation is JSON.
+    pub fn writeJson(&mut self, value: serde_json::Value) {
+        if !self.jsonMode {
+            self.push_stdout_line(value.to_string());
+        }
+        self.setJsonStdout(value);
+    }
+
     /// Appends one command result line.
     pub fn push_stdout_line(&mut self, line: impl AsRef<str>) {
         let line = line.as_ref();

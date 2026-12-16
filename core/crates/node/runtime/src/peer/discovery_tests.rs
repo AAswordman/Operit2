@@ -205,6 +205,40 @@ async fn mdns_falls_back_between_discovered_addresses_before_persisting() {
     server.stop().await.unwrap();
 }
 
+/// Preserves a configured DNS identity even when discovery or a completed connection supplies an IP.
+#[test]
+fn domain_endpoint_survives_discovery_and_authenticated_ip_refresh() {
+    let client = service("client", None);
+    outbound(&client, "server");
+    client.rememberDiscoveryRecords(&[advertisement("server", "127.0.0.1:40000")]);
+    for endpoint in ["ddns.example:37195", "tcp://ddns.example:37195", "https://ddns.example:443/operit/link", "wss://ddns.example:443/link"] {
+        let parsed = parseOperatorEndpoint(endpoint).unwrap();
+        client.updateOutboundEndpointLocked("server", &parsed, None).unwrap();
+        let saved = client.outbound("server").unwrap();
+        let transport = parseTransport(&saved.transport).unwrap();
+        assert_eq!(client.reconnectionEndpoints("server", &saved).unwrap(), vec![(parsed.rendered.clone(), transport)]);
+        client.saveAuthenticatedEndpoint("server", &saved, "127.0.0.1:40000", PeerTransport::Tcp).unwrap();
+        let current = client.outbound("server").unwrap();
+        assert_eq!(current.endpoint, parsed.rendered);
+        assert_eq!(current.transport, saved.transport);
+        assert_eq!(current.sessionSecret, saved.sessionSecret);
+    }
+}
+
+/// Keeps literal IPv4 and IPv6 endpoints eligible for ordinary authenticated discovery updates.
+#[test]
+fn literal_ip_endpoint_still_accepts_authenticated_address_refresh() {
+    let client = service("client", None);
+    outbound(&client, "server");
+    for endpoint in ["127.0.0.1:37195", "tcp://127.0.0.1:37195", "tcp://[2001:db8::1]:37195", "http://[2001:db8::1]:37195/link"] {
+        let parsed = parseOperatorEndpoint(endpoint).unwrap();
+        client.updateOutboundEndpointLocked("server", &parsed, None).unwrap();
+        let saved = client.outbound("server").unwrap();
+        client.saveAuthenticatedEndpoint("server", &saved, "127.0.0.1:40000", PeerTransport::Tcp).unwrap();
+        assert_eq!(client.outbound("server").unwrap().endpoint, "127.0.0.1:40000");
+    }
+}
+
 /// A connection in flight cannot recreate a removed pairing or overwrite a replacement session.
 #[test]
 fn authenticated_endpoint_update_respects_pairing_removal_and_operator_edits() {

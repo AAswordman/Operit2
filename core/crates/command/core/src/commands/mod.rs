@@ -72,6 +72,16 @@ async fn run_core_owned_command(
     }
 
     match root {
+        BuiltinRoot::Link => {
+            let result = application.toolHandler.runtimeSupport()
+                .executeCoreLinkCommand(args.to_vec(), output.isJsonMode()).await?;
+            if output.isJsonMode() {
+                output.setJsonStdout(serde_json::from_str(&result).map_err(|error| format!("Invalid network command JSON: {error}"))?);
+            } else {
+                output.push_stdout(result);
+            }
+            Ok(())
+        }
         BuiltinRoot::Terminal => terminal::run_terminal_command(application, args, output).await,
         BuiltinRoot::Theme => theme::run_theme_command(application, args, output),
         BuiltinRoot::Extension => extension::run_extension_command(application, args, output),
@@ -129,6 +139,7 @@ fn print_core_usage(
         "Plugin root commands are discovered from enabled ToolPkg registrations.".to_string(),
     ];
     lines.extend([
+        "operit2 link <discover|code|inspect|pair-start|pair-code|pair-finish|pair-cancel|connect|endpoint-set|peers|prompts|unpair|host|listen|stop|space|doctor|control>",
         "operit2 extension <list [kind] [--scope scope]|show <kind> <id>|move <kind> <id> <device|space> --yes>",
         "operit2 <plugin|package|skill|mcp> scope <id> [device|space --yes]",
         "operit2 tool <list|show|exec>",

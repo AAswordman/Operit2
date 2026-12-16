@@ -2518,6 +2518,7 @@ dependencies = [
  "operit-host-native-storage",
  "operit-local-models",
  "operit-model",
+ "operit-node-runtime",
  "operit-plugin-sdk",
  "operit-providers",
  "operit-runtime",
@@ -2530,6 +2531,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
+ "uuid",
  "zip",
 ]
 
@@ -2538,6 +2540,7 @@ name = "operit-core-application"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "operit-command-core",
  "operit-edge-sdk",
  "operit-host-api",
  "operit-host-native-common",

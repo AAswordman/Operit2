@@ -15,6 +15,12 @@ use crate::tools::packTool::RuntimePackageManager::RuntimePackageManager;
 /// Future returned by runtime support async boundaries.
 pub type ToolRuntimeSupportFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
+/// Executes network commands against the current Core's live access services.
+pub type CoreLinkCommandHandler = Arc<
+    dyn Fn(Vec<String>, bool) -> ToolRuntimeSupportFuture<'static, Result<String, String>>
+        + Send + Sync,
+>;
+
 /// Carries the exact AI turn state required to continue after a Core route change.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[allow(non_snake_case)]
@@ -349,6 +355,16 @@ pub trait CoreNodeToolRuntime: Send + Sync {
 
 /// Provides runtime-owned services that the tools crate must not own.
 pub trait ToolRuntimeSupport: Send + Sync {
+    /// Installs the command layer's network handler during Core composition.
+    fn bindCoreLinkCommandHandler(&self, _handler: CoreLinkCommandHandler) -> Result<(), String> {
+        Err("Core network commands are unavailable in this runtime".into())
+    }
+
+    /// Runs network management without creating another Core or reading stale state.
+    fn executeCoreLinkCommand(&self, _args: Vec<String>, _json: bool) -> ToolRuntimeSupportFuture<'_, Result<String, String>> {
+        Box::pin(async { Err("Core network commands are not initialized".into()) })
+    }
+
     /// Returns the chat repository captured by this runtime owner.
     fn chatHistoryManager(&self) -> Result<operit_store::repository::ChatHistoryManager::ChatHistoryManager, String> {
         Err("Chat history is unavailable in this runtime".into())

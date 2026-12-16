@@ -63,6 +63,7 @@ impl ToolRuntimeSupportService {
             coreNodeToolRuntime: RwLock::new(None),
             deviceToolRuntime: OnceLock::new(),
             coreRouteChangeHandler: RwLock::new(None),
+            coreLinkCommandHandler: OnceLock::new(),
         })
     }
 }
@@ -75,6 +76,7 @@ struct RuntimeToolBindings {
 
 /// Bridges tool-owned interfaces to runtime-owned managers and registries.
 pub struct RuntimeToolSupport {
+    coreLinkCommandHandler: OnceLock<operit_tools::runtime_support::CoreLinkCommandHandler>,
     preparedChatDelivery: crate::services::PreparedChatDeliveryService::PreparedChatDeliveryService,
     hostManager: operit_host_api::HostManager::HostManager,
     chatRuntimeHolder: Arc<AsyncMutex<ChatRuntimeHolder>>,
@@ -247,6 +249,19 @@ impl RuntimeToolSupport {
 }
 
 impl ToolRuntimeSupport for RuntimeToolSupport {
+    /// Installs the live command handler once when the owning Core is composed.
+    fn bindCoreLinkCommandHandler(&self, handler: operit_tools::runtime_support::CoreLinkCommandHandler) -> Result<(), String> {
+        self.coreLinkCommandHandler.set(handler).map_err(|_| "Core network command handler is already installed".into())
+    }
+
+    /// Keeps network mutations on the same Core services used by the UI and routing.
+    fn executeCoreLinkCommand(&self, args: Vec<String>, json: bool) -> ToolRuntimeSupportFuture<'_, Result<String, String>> {
+        Box::pin(async move {
+            let handler = self.coreLinkCommandHandler.get().ok_or("Core network commands are not initialized")?;
+            handler(args, json).await
+        })
+    }
+
     /// Shares the same identity-bound repository used by chat execution.
     fn chatHistoryManager(&self) -> Result<operit_store::repository::ChatHistoryManager::ChatHistoryManager, String> {
         self.runtimeChatHistoryManager().cloned()

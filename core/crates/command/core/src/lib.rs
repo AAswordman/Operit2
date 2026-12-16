@@ -1,6 +1,7 @@
 #![allow(non_snake_case)]
 
 mod commands;
+pub mod link;
 mod output;
 pub mod progress;
 

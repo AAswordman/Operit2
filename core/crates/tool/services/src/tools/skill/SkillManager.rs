@@ -203,7 +203,7 @@ impl SkillManager {
         self.refreshAvailableSkills().1
     }
 
-    /// Installs missing built-in skills as AI-hidden and preserves existing installations and switches.
+    /// Installs missing built-in skills using their declared visibility and preserves user switches.
     #[allow(non_snake_case)]
     pub fn ensureBuiltinSkills(
         &self,
@@ -344,6 +344,9 @@ impl SkillManager {
             let skillFile = directSkillFile(self.filesystem.as_ref(), &prepared)
                 .ok_or("Bundled skill has no SKILL.md")?;
             let (name, description) = parseSkillMetadata(self.filesystem.as_ref(), &skillFile)?;
+            let defaultVisibility = parseSkillDefaultVisibility(
+                &self.filesystem.readFile(&hostPath(&skillFile))?,
+            )?;
             if name != skillName {
                 return Err(format!(
                     "Bundled skill identity mismatch: expected {skillName}, got {name}"
@@ -378,7 +381,7 @@ impl SkillManager {
                     store.setSettings("skill", skillName, settings)
                 } else {
                     store.registerDevice("skill", skillName, skillName,
-                    serde_json::json!({"visible": !builtin, "builtin": builtin, "bundled": true}))
+                    serde_json::json!({"visible": defaultVisibility.unwrap_or(!builtin), "builtin": builtin, "bundled": true}))
                 };
             if let Err(error) = published {
                 self.filesystem.deleteFile(&hostPath(&skillRoot), true)?;
@@ -713,6 +716,26 @@ fn parseSkillMetadata(
 /// Converts a package metadata path into the corresponding host path string.
 fn hostPath(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
+}
+
+/// Reads an optional initial visibility declaration without changing an installed user's setting.
+fn parseSkillDefaultVisibility(content: &str) -> Result<Option<bool>, String> {
+    let mut lines = content.lines();
+    if lines.next().map(str::trim) != Some("---") {
+        return Ok(None);
+    }
+    let mut visibility = None;
+    for line in lines.take_while(|line| line.trim() != "---") {
+        if let Some(("default_visible", value)) = line.trim().split_once(':') {
+            if visibility.is_some() { return Err("Duplicate default_visible in skill metadata".into()); }
+            visibility = Some(match value.trim() {
+                "true" => true,
+                "false" => false,
+                _ => return Err("Skill default_visible must be true or false".into()),
+            });
+        }
+    }
+    Ok(visibility)
 }
 
 #[allow(non_snake_case)]

@@ -208,6 +208,11 @@ pub trait RuntimePeerService: Send + Sync {
     /// 关闭该节点所有渠道的当前连接，保留配对授权；由统一连接所有者执行。
     async fn disconnectPeer(&self, peerNodeId: &str) -> Result<(), CoreLinkError>;
 
+    /// Establishes or verifies the existing pairing's single authenticated carrier.
+    async fn connectPeer(&self, _peerNodeId: &str) -> Result<(), CoreLinkError> {
+        Err(CoreLinkError::new("PEER_CONNECT_UNAVAILABLE", "This peer service cannot explicitly establish a connection"))
+    }
+
     /// Updates the existing outbound pairing endpoint and probes the single authenticated channel.
     /// Preserves pairing direction and credentials; rejects peers without outbound authorization.
     async fn updatePeerEndpoint(

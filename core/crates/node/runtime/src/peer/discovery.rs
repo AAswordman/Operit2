@@ -19,6 +19,17 @@ struct RelayDiscovery {
 }
 const RELAY_DISCOVERY_LEASE_MS: u64 = 30_000;
 
+/// Identifies DNS dial addresses without resolving them or confusing IP literals with names.
+fn isDomainEndpoint(endpoint: &str, transport: PeerTransport) -> bool {
+    if !matches!(transport, PeerTransport::Http | PeerTransport::WebSocket | PeerTransport::Tcp) {
+        return false;
+    }
+    let address = if endpoint.split_once("://").is_some() { endpoint.to_string() }
+        else { format!("tcp://{endpoint}") };
+    let Ok(url) = url::Url::parse(&address) else { return false; };
+    matches!(url.host(), Some(url::Host::Domain(host)) if host.parse::<std::net::IpAddr>().is_err())
+}
+
 pub(super) struct CachedService {
     records: Vec<DiscoveredService>,
     pub(super) expires: Option<u64>,
@@ -288,6 +299,9 @@ impl HostRuntimePeerService {
         record: &StoredOutbound,
     ) -> Result<Vec<(String, PeerTransport)>, CoreLinkError> {
         let transport = parseTransport(&record.transport)?;
+        if isDomainEndpoint(&record.endpoint, transport) {
+            return Ok(vec![(record.endpoint.clone(), transport)]);
+        }
         let mut endpoints = if isDiscoverableTransport(transport) || transport == PeerTransport::Ice {
             self.discoveredPeerEndpoints(node)
         } else {
@@ -311,6 +325,8 @@ impl HostRuntimePeerService {
         }
         // A concurrent operator edit takes precedence over a connection already in flight.
         if current.endpoint != original.endpoint || current.transport != original.transport { return Ok(()); }
+        // DNS remains the durable dial identity across discovery updates and changing A/AAAA records.
+        if isDomainEndpoint(&current.endpoint, parseTransport(&current.transport)?) { return Ok(()); }
         if current.endpoint == address && current.transport == transportName(transport) { return Ok(()); }
         let endpoint = OperatorEndpoint { rendered: address.into(), transport: Some(transport) };
         self.updateOutboundEndpointLocked(node, &endpoint, None)?;

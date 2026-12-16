@@ -36,7 +36,7 @@ pub async fn run_package_command(
             Ok(())
         }
         "list" => list_packages(tool_handler, output),
-        "menu" => list_input_menu_definitions(application, output),
+        "menu" => list_input_menu_definitions(application, output).await,
         "more" => list_more_packages(tool_handler, output),
         "show" => {
             let name = args
@@ -122,7 +122,7 @@ pub async fn run_package_command(
 }
 
 /// Prints input-menu definitions produced by the registered ToolPkg bridge.
-fn list_input_menu_definitions(
+async fn list_input_menu_definitions(
     application: &OperitApplication,
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
@@ -141,7 +141,7 @@ fn list_input_menu_definitions(
                 "input-menu ToolPkg hooks did not finish loading within 10 seconds".to_string(),
             );
         }
-        std::thread::sleep(Duration::from_millis(25));
+        tokio::time::sleep(Duration::from_millis(25)).await;
     };
     let mut items = Vec::new();
     output.push_stdout_line(format!("Input menu toggles: {}", definitions.len()));

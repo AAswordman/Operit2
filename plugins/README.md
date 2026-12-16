@@ -41,6 +41,8 @@ the latest published snapshot synchronously. In `2.0.1` those commands return pr
 Bundled Skill sources may include `skill.include.json`. The runtime build script resolves each declared source into the final bundled Skill tree, so shared resources such as `types/` and docs can stay in their canonical locations. PackageBuilder provides VFS entry paths for browsing installed plugins on demand instead of bundling package examples or indexing their archive members.
 
 `skills/buildin/PackageBuilder/` contains the built-in plugin development suite, displayed as “Operit 插件开发套件”. `PackageBuilder` remains its stable skill identity and directory name. It starts hidden from AI; quick plugin creation explicitly enables it. `packages/external/12306.ts` is an optional bundled external plugin, while the built-in `operit_editor` package is enabled by default.
+
+`skills/buildin/server-connect/` provides “服务器部署与连接”. It is installed with the application and starts visible to AI through its `default_visible: true` metadata. It guides SSH installation, verified downloads of the matching official CLI, persistent gateway startup, pairing and admission of the server into the current device space. Updates preserve the user's visibility switch. Its Python downloader only stages a verified binary; the Skill uses existing terminal tools and shared `link` Core commands for installation and network management.
 # Plugin development hot reload
 
 Plugin builds use Corepack 0.34.7 pinned in `tools/package.json`, which supports
