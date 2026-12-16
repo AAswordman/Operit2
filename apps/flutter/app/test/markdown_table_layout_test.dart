@@ -284,6 +284,22 @@ void main() {
     );
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('table scrollbar never inherits the ambient safe-area padding', (
+    tester,
+  ) async {
+    await _pumpTable(tester, '| a | b |\n| --- | --- |\n| 1 | 2 |');
+    final scrollbar = tester.widget<Scrollbar>(
+      find.descendant(
+        of: find.byType(EnhancedTableBlock),
+        matching: find.byType(Scrollbar),
+      ),
+    );
+    // Otherwise the bottom track is lifted by MediaQuery.padding.bottom while
+    // the keyboard is closed and paints over the last row.
+    expect(scrollbar.padding, EdgeInsets.zero);
+    expect(tester.takeException(), isNull);
+  });
 }
 
 /// Presents a narrow table using semantic cell events without a Core runtime.
