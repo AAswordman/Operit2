@@ -1009,6 +1009,7 @@ fn parsePromptTurn(index: usize, value: &Value) -> Result<PromptTurn, String> {
         "TOOL_CALL" => PromptTurnKind::TOOL_CALL,
         "TOOL_RESULT" => PromptTurnKind::TOOL_RESULT,
         "SUMMARY" => PromptTurnKind::SUMMARY,
+        "SWITCH" => PromptTurnKind::SWITCH,
         _ => return Err(format!("Invalid turns[{index}].kind: {kindValue}")),
     };
     let content = object

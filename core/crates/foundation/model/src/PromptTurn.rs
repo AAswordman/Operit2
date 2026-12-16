@@ -12,6 +12,7 @@ pub enum PromptTurnKind {
     TOOL_CALL,
     TOOL_RESULT,
     SUMMARY,
+    SWITCH,
 }
 
 impl PromptTurnKind {
@@ -23,6 +24,7 @@ impl PromptTurnKind {
             "tool" | "tool_result" => Self::TOOL_RESULT,
             "tool_call" | "tool_use" => Self::TOOL_CALL,
             "summary" => Self::SUMMARY,
+            "switch" => Self::SWITCH,
             _ => Self::USER,
         }
     }
@@ -35,6 +37,7 @@ impl PromptTurnKind {
             Self::TOOL_CALL => "tool_call",
             Self::TOOL_RESULT => "tool_result",
             Self::SUMMARY => "summary",
+            Self::SWITCH => "switch",
         }
     }
 }
@@ -126,6 +129,7 @@ pub fn mergeAdjacentTurns(turns: &[PromptTurn]) -> Vec<PromptTurn> {
     merge_adjacent_turns_by(turns, |previous, current| {
         let excluded: HashSet<PromptTurnKind> = [
             PromptTurnKind::SYSTEM,
+            PromptTurnKind::SWITCH,
             PromptTurnKind::TOOL_CALL,
             PromptTurnKind::TOOL_RESULT,
         ]

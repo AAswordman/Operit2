@@ -787,6 +787,26 @@ pub enum ToolPkgChatMessageSender {
     #[serde(rename = "ai")]
     Ai,
 }
+/// Identifies persisted transcript rows, including non-interactive context markers.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum ToolPkgChatHistorySender {
+    #[serde(rename = "user")]
+    User,
+    #[serde(rename = "ai")]
+    Ai,
+    #[serde(rename = "assistant")]
+    Assistant,
+    #[serde(rename = "system")]
+    System,
+    #[serde(rename = "summary")]
+    Summary,
+    #[serde(rename = "switch")]
+    Switch,
+    #[serde(rename = "tool")]
+    Tool,
+    #[serde(rename = "think")]
+    Think,
+}
 /// Names chat runtime state-change notifications.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub enum ToolPkgChatRuntimeEventName {
@@ -946,6 +966,8 @@ pub enum ToolPkgPromptTurnKind {
     TOOLRESULT,
     #[serde(rename = "SUMMARY")]
     SUMMARY,
+    #[serde(rename = "SWITCH")]
+    SWITCH,
 }
 /// Contains one typed turn in prepared prompt history.
 pub struct ToolPkgPromptTurn {
@@ -1541,7 +1563,7 @@ pub struct ToolPkgChatMessageEventPayload {
     /// Identifies the persisted message by its message timestamp.
     pub timestamp: Option<f64>,
     /// Identifies the message source stored by the host.
-    pub sender: Option<String>,
+    pub sender: Option<ToolPkgChatHistorySender>,
     /// Provides the display role name associated with the message.
     pub roleName: Option<String>,
     /// Contains the persisted message content.
@@ -1579,7 +1601,7 @@ pub struct ToolPkgChatMessageSnapshot {
     /// Identifies the persisted message by timestamp.
     pub timestamp: f64,
     /// Identifies the message sender.
-    pub sender: String,
+    pub sender: ToolPkgChatHistorySender,
     /// Provides the display role name associated with the message.
     pub roleName: String,
     /// Contains the persisted message content.

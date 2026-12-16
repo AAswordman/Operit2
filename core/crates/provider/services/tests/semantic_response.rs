@@ -425,11 +425,35 @@ fn interleaved_results_follow_their_own_call_batch() {
     assert_eq!(xml[3].parts, history[3].parts);
 }
 
-/// A late result cannot complete a call from before a user, system or summary boundary.
+/// A switch is a semantic marker to plugins but an ordinary user turn in both wire protocols.
+#[test]
+fn environment_switch_preserves_wire_prefix_and_user_order() {
+    let history = [
+        PromptTurn::new(PromptTurnKind::SYSTEM, "original system"),
+        PromptTurn::new(PromptTurnKind::ASSISTANT, "previous answer"),
+        PromptTurn::new(PromptTurnKind::SWITCH, "first delta"),
+        PromptTurn::new(PromptTurnKind::USER, "new question"),
+        PromptTurn::new(PromptTurnKind::ASSISTANT, "another answer"),
+        PromptTurn::new(PromptTurnKind::SWITCH, "second delta"),
+    ];
+    for native in [true, false] {
+        let messages = StructuredToolCallBridge::buildMessagesValueForProvider(&history, false, native);
+        assert_eq!(messages, json!([
+            {"role":"system", "content":"original system"},
+            {"role":"assistant", "content":"previous answer"},
+            {"role":"user", "content":"first delta"},
+            {"role":"user", "content":"new question"},
+            {"role":"assistant", "content":"another answer"},
+            {"role":"user", "content":"second delta"},
+        ]));
+    }
+}
+
+/// A late result cannot complete a call from before a new context boundary.
 #[test]
 fn tool_batches_stop_at_context_boundaries() {
     use operit_providers::chat::llmprovider::ProviderResponse::prepare_history;
-    for kind in [PromptTurnKind::USER, PromptTurnKind::SYSTEM, PromptTurnKind::SUMMARY] {
+    for kind in [PromptTurnKind::USER, PromptTurnKind::SYSTEM, PromptTurnKind::SUMMARY, PromptTurnKind::SWITCH] {
         let mut history = [
             PromptTurn::from_parts(PromptTurnKind::ASSISTANT, vec![
                 MessagePart::nativeToolCall("call".into(), "id".into(), "read".into(), Default::default()),

@@ -108,6 +108,12 @@ pub(super) fn render_transcript_message_lines_with_cache(
     fold_state: &TranscriptFoldState,
     text: TuiText,
 ) -> FoldedLines {
+    if message.sender == "switch" {
+        return FoldedLines {
+            lines: vec![switch_marker(message, content_width)],
+            ..FoldedLines::default()
+        };
+    }
     let role = message.roleName.trim();
     let sender = message_header_label(message.sender.as_str(), role);
     let color = message_header_color(message.sender.as_str());
@@ -195,6 +201,30 @@ pub(super) fn render_transcript_message_lines_with_cache(
     output.extend(folded);
     let _ = typewriter_state;
     output
+}
+
+/// Centers a quiet device transition without producing a speaker header or Markdown block.
+fn switch_marker(message: &ChatMessage, width: usize) -> Line<'static> {
+    let mut spans = Vec::new();
+    let label_width = width.saturating_sub(3) / 2;
+    for part in &message.parts {
+        let (content, color) = match part.partId.as_str() {
+            "direction" => (part.content.clone(), theme::ACCENT),
+            "to" => (truncate_display_columns(&part.content, label_width), theme::ACCENT_STRONG),
+            _ => (truncate_display_columns(&part.content, label_width), theme::TEXT_MUTED),
+        };
+        spans.push(Span::styled(content, Style::default().fg(color)));
+    }
+    let used: usize = spans.iter().map(|span| display_width(&span.content)).sum();
+    let margin = width.saturating_sub(used) / 2;
+    let rule = "─".repeat(margin.saturating_sub(1).min(8));
+    let border = Style::default().fg(theme::BORDER);
+    if margin > 0 {
+        let padding = " ".repeat(margin - display_width(&rule) - 1);
+        spans.insert(0, Span::styled(format!("{padding}{rule} "), border));
+        spans.push(Span::styled(format!(" {rule}"), border));
+    }
+    Line::from(spans)
 }
 
 pub(super) fn render_loading_ai_placeholder_lines(
@@ -808,6 +838,17 @@ pub(super) fn display_width(value: &str) -> usize {
     value.chars().map(char_display_width).sum()
 }
 
+/// Clips a transcript label to terminal cells without splitting a wide glyph.
+pub(super) fn truncate_display_columns(value: &str, max_width: usize) -> String {
+    if display_width(value) <= max_width { return value.to_string(); }
+    let marker = "...";
+    if max_width <= marker.len() { return marker[..max_width].to_string(); }
+    let count = cell_column_to_char_index(value, max_width - marker.len());
+    let mut output = value.chars().take(count).collect::<String>();
+    output.push_str(marker);
+    output
+}
+
 /// Converts a terminal cell column within `text` to a char index, rounding
 /// down to the wide character that spans the cell.
 pub(super) fn cell_column_to_char_index(text: &str, cell_column: usize) -> usize {
@@ -1105,6 +1146,27 @@ mod tests {
     const PREVIEW_WIDTH: u16 = 70;
     const PREVIEW_HEIGHT: u16 = 22;
     const USER_CARD_BG: Color = theme::USER_CARD_BG;
+
+    /// Keeps both endpoints and their direction visible without exposing the stored prompts.
+    #[test]
+    fn switch_marker_is_a_single_compact_row() {
+        let mut marker = ChatMessage::new_with_parts("switch".into(), vec![
+            MessagePart::markdown("from".into(), 0, "电脑 · Windows".into()),
+            MessagePart::markdown("direction".into(), 1, " → ".into()),
+            MessagePart::markdown("to".into(), 2, "手机 · Android".into()),
+        ]);
+        marker.roleName = "system".into();
+        for width in [18, 72] {
+            let lines = render_message_lines(std::slice::from_ref(&marker), width, false,
+                &InputProcessingState::Idle, &Line::from(""), &mut TypewriterState::default(), TuiLanguage::Chinese.text());
+            assert_eq!(lines.len(), 1);
+            let row = lines[0].to_string();
+            assert!(display_width(&row) <= width);
+            assert!(row.contains("电脑") && row.contains('→') && row.contains("手机"));
+            assert!(!row.contains("system"));
+            if width == 72 { assert!(row.contains("─ 电脑 · Windows → 手机 · Android ─")); }
+        }
+    }
 
     #[test]
     fn user_message_workspace_attachment_is_rendered_as_attachment_chip() {

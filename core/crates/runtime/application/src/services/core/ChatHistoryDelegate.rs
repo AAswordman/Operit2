@@ -2276,6 +2276,16 @@ impl ChatHistoryDelegate {
         }
     }
 
+    /// Publishes the stored switch at its reserved position without issuing a second user receipt.
+    pub(crate) fn commitSwitch(&self, chatId: &str, marker: ChatMessage) -> Result<ChatMessage, String> {
+        self.requireChatExists(chatId)?;
+        let committed = self.chatHistoryManager.addMessage(chatId.to_string(), marker)
+            .map_err(|error| error.to_string())?;
+        self.dispatchMessagePersisted(chatId, &committed);
+        self.publishChatMessage(chatId, committed.clone());
+        Ok(committed)
+    }
+
     /// Persists one original user row, propagates storage errors, and returns its exact canonical committed identity.
     pub(crate) fn commitUserMessage(
         &mut self,

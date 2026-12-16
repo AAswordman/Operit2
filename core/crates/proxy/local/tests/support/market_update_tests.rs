@@ -161,7 +161,7 @@ async fn external_manifest_origin_alone_cannot_authorize_market_replacement() {
         "plugin.toolpkg".into(),
         format!("{:x}", Sha256::digest(&incoming)),
     ).await;
-    assert!(result.contains("already exists in available packages"), "{result}");
+    assert!(result.contains("PACKAGE_ALREADY_EXISTS: dev.test.market-update"), "{result}");
 
     let catalog = app.getExtensionCatalogSnapshot().await.unwrap();
     let diagnostic = catalog

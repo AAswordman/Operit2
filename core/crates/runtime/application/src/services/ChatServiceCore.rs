@@ -1700,7 +1700,7 @@ impl ChatServiceCore {
             .chatHistoryDelegate
             .loadMessagesForSummaryInsertion(currentChatId.clone(), afterTimestamp, beforeTimestamp)
             .into_iter()
-            .filter(|message| message.sender == "user" || message.sender == "ai")
+            .filter(|message| matches!(message.sender.as_str(), "user" | "ai" | "switch"))
             .collect::<Vec<_>>();
         if messagesToSummarize.is_empty() {
             return self.summaryInsertionFailed(Some(currentChatId), "所选位置之前没有可总结的消息".to_string());

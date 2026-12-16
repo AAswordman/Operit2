@@ -1,4 +1,5 @@
 {
+  "packageAlreadyExistsMessage": "Это расширение уже существует. Найдите его в управлении расширениями — добавлять его повторно не нужно.",
   "terminalProfileSelect": "Выберите профиль терминала",
   "terminalProfilesUnavailable": "На этом устройстве нет терминалов.",
   "terminalImplementationNative": "Встроенный терминал",

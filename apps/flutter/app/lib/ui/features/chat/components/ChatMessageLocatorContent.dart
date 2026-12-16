@@ -16,6 +16,7 @@ String senderLabel(BuildContext context, String sender) {
       return 'AI';
     case 'summary':
       return l10n.messageSenderSummary;
+    case 'switch':
     case 'system':
       return l10n.messageSenderSystem;
     case 'think':

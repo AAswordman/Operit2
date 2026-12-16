@@ -11,6 +11,7 @@ import '../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
 import 'bubble/BubbleStyleChatMessage.dart';
 import 'bubble/BubbleSurface.dart';
+import 'common/ChatTimelineMarker.dart';
 import 'cursor/CursorStyleChatMessage.dart';
 
 /// Builds the same message widget for the transcript and appearance preview.
@@ -28,6 +29,9 @@ Widget buildThemedChatMessage({
   ValueChanged<ChatUiMessage>? onEditSummary,
   bool enableDialogs = true,
 }) {
+  if (message.sender == 'switch') {
+    return SwitchMessageMarker(key: key, message: message);
+  }
   final presentation = readChatResponsePresentation(message);
   if (presentation != null) {
     final structural = message.parts

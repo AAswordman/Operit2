@@ -537,15 +537,7 @@ impl DeepseekProvider {
         let comparableHistory = provider_ready_history
             .iter()
             .map(|turn| {
-                let role = match turn.kind {
-                    PromptTurnKind::SYSTEM => "system",
-                    PromptTurnKind::USER => "user",
-                    PromptTurnKind::ASSISTANT => "assistant",
-                    PromptTurnKind::TOOL_CALL => "tool_call",
-                    PromptTurnKind::TOOL_RESULT => "tool_result",
-                    PromptTurnKind::SUMMARY => "summary",
-                }
-                .to_string();
+                let role = turn.role().to_string();
                 let parts: Vec<_> = turn.parts.iter().filter(|part| preserve_think_in_history || part.kind != operit_model::MessagePart::MessagePartKind::Thinking).collect();
                 let content = format!("{}{}", turn.content, serde_json::to_string(&parts).expect("semantic history serializes"));
                 (role, content)

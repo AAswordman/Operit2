@@ -11,6 +11,7 @@ import '../../core/host/AppToastController.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 import 'ApiErrorText.dart';
 import 'OperitLogoMark.dart';
+import 'PackageErrorText.dart';
 
 /// Presents the process-wide notice stack at the top-right of the window.
 class AppToastHost extends StatefulWidget {
@@ -435,12 +436,12 @@ class _NoticeBody extends StatelessWidget {
   final bool expanded;
   final ValueChanged<bool> onExpandedChanged;
 
-  /// Explains explicit HTTP failures in the active application language.
+  /// Explains package and HTTP failures in the active application language.
   @override
   Widget build(BuildContext context) {
-    final message = apiErrorHttpStatus(notice.text) == null
-        ? notice.text
-        : apiErrorText(notice.text, context.l10n);
+    final message =
+        packageErrorExplanation(notice.text, context.l10n) ??
+        apiErrorText(notice.text, context.l10n);
     return LayoutBuilder(
       builder: (context, constraints) {
         final painter = TextPainter(

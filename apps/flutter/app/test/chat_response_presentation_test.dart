@@ -14,6 +14,34 @@ import 'package:operit2/ui/theme/OperitTheme.dart';
 /// Exercises generic native response delivery through the actual production message renderer.
 void main() {
   for (final style in ['cursor', 'bubble']) {
+    testWidgets('$style renders switch labels without prompt snapshots', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(520, 900);
+      tester.view.devicePixelRatio = 2;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final marker = ChatMessage.fromJson({
+        ...message([]).toJson(),
+        'sender': 'switch',
+        'parts': [
+          {...part('办公室电脑 · Windows').toJson(), 'partId': 'from'},
+          {...part(' → ').toJson(), 'partId': 'direction', 'sequence': 1},
+          {...part('随身手机 · Android').toJson(), 'partId': 'to', 'sequence': 2},
+        ],
+        'pluginExtensions': {
+          'host.chat.switch': {'prompt': 'private source'},
+          'host.chat.environment': {'prompt': 'private target'},
+        },
+      });
+      await pumpMessage(tester, marker, style);
+      expect(find.text('办公室电脑 · Windows'), findsOneWidget);
+      expect(find.text('随身手机 · Android'), findsOneWidget);
+      expect(find.byIcon(Icons.arrow_forward_rounded), findsOneWidget);
+      expect(find.byType(Divider), findsNWidgets(2));
+      expect(find.textContaining('private'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
     testWidgets(
       '$style renders independent bubbles without duplicating canonical output',
       (tester) async {

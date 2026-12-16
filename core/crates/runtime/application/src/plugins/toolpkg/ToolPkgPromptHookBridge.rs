@@ -503,7 +503,10 @@ mod payload_tests {
     #[test]
     fn prompt_histories_round_trip_through_plugin_payload() {
         let context = PromptHookContext {
-            chat_history: vec![PromptTurn::new(PromptTurnKind::USER, "Design login")],
+            chat_history: vec![
+                PromptTurn::new(PromptTurnKind::SWITCH, "desktop → phone"),
+                PromptTurn::new(PromptTurnKind::USER, "Design login"),
+            ],
             prepared_history: vec![PromptTurn::new(PromptTurnKind::SYSTEM, "Plan instructions")],
             ..PromptHookContext::default()
         };
@@ -753,6 +756,7 @@ fn parse_prompt_turn_kind(value: &str) -> Option<PromptTurnKind> {
         "TOOL_CALL" => Some(PromptTurnKind::TOOL_CALL),
         "TOOL_RESULT" => Some(PromptTurnKind::TOOL_RESULT),
         "SUMMARY" => Some(PromptTurnKind::SUMMARY),
+        "SWITCH" => Some(PromptTurnKind::SWITCH),
         _ => None,
     }
 }

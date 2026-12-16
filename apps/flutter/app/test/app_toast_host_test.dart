@@ -130,6 +130,56 @@ void main() {
   });
 
   testWidgets(
+    'duplicate package snack bars show localized instructions and retain diagnostics',
+    (tester) async {
+      const original =
+          'COMMAND_ERROR: PACKAGE_ALREADY_EXISTS: com.bluefish.prompt_bubbles';
+      final language = ValueNotifier(const Locale('zh'));
+      addTearDown(language.dispose);
+      await tester.pumpWidget(
+        ValueListenableBuilder<Locale>(
+          valueListenable: language,
+          builder: (context, locale, child) => MaterialApp(
+            locale: locale,
+            supportedLocales: AppLocalizations.supportedLocales,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            builder: (context, child) => AppToastHost(child: child!),
+            home: MacNoticeScaffoldMessenger(
+              child: Scaffold(
+                body: Builder(
+                  builder: (context) => TextButton(
+                    onPressed: () => ScaffoldMessenger.of(
+                      context,
+                    ).showSnackBar(const SnackBar(content: Text(original))),
+                    child: const Text('Install'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Install'));
+      await _pumpNotice(tester);
+      expect(find.text('该扩展已存在，无需重复添加。请到扩展管理中查看。'), findsOneWidget);
+      expect(find.textContaining('COMMAND_ERROR'), findsNothing);
+      expect(find.textContaining('com.bluefish'), findsNothing);
+      expect(AppToastController.instance.notices.value.single.text, original);
+
+      language.value = const Locale('en');
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('This extension already exists.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('COMMAND_ERROR'), findsNothing);
+      expect(tester.takeException(), isNull);
+      await tester.tap(find.byIcon(Icons.close));
+      await _pumpNotice(tester);
+    },
+  );
+
+  testWidgets(
     'HTTP notices localize on language changes and retain selectable details',
     (tester) async {
       tester.view.physicalSize = const Size(393, 852);

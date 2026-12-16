@@ -2,9 +2,9 @@
 
 import 'package:flutter/material.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
-import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../viewmodel/ChatViewModel.dart';
+import 'ChatTimelineMarker.dart';
 
 /// Displays an automatic user turn without rendering its source or attachments.
 class HiddenUserMessagePlaceholder extends StatelessWidget {
@@ -24,41 +24,12 @@ class HiddenUserMessagePlaceholder extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final dividerColor = Theme.of(
-      context,
-    ).colorScheme.primary.withValues(alpha: 0.28);
-    return Align(
-      alignment: Alignment.centerRight,
-      heightFactor: 1,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 220),
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: enableDialogs ? () => _showSource(context) : null,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Row(
-              children: <Widget>[
-                Expanded(child: Divider(color: dividerColor, thickness: 1)),
-                const SizedBox(width: 8),
-                Flexible(
-                  flex: 8,
-                  child: Text(
-                    l10n.autoTriggeredUserMessage,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      color: textColor.withValues(alpha: 0.72),
-                      fontWeight: OperitFontWeight.medium,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(child: Divider(color: dividerColor, thickness: 1)),
-              ],
-            ),
-          ),
-        ),
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: enableDialogs ? () => _showSource(context) : null,
+      child: ChatTimelineMarker(
+        textColor: textColor,
+        child: Text(l10n.autoTriggeredUserMessage),
       ),
     );
   }

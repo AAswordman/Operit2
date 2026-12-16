@@ -12,6 +12,7 @@ use crate::core::chat::AIMessageManager::{
     logMessageTiming, messageTimingNow, AIMessageManager, BuildUserMessageContentRequest,
     SendMessageRequest as AIMessageSendRequest,
 };
+use crate::core::chat::ChatEnvironment;
 use crate::data::preferences::ApiPreferences::ApiPreferences;
 use crate::data::preferences::FunctionalConfigManager::FunctionalConfigManager;
 use crate::data::preferences::ModelConfigManager::ModelConfigManager;
@@ -745,11 +746,20 @@ pub struct MessageProcessingDelegate {
 
 /// Bridges enhanced AI callbacks back into processing delegate state flows.
 struct MessageProcessingCallbacks {
+    environment: Option<Arc<ChatEnvironment::Submission>>,
     nonFatalErrorEventFlow: MutableStateFlow<Option<String>>,
     tokenLimitExceeded: Arc<AtomicBool>,
 }
 
 impl SendMessageCallbacks for MessageProcessingCallbacks {
+    /// Records the actual finalized device prompt only for persisted executions.
+    fn onSystemPrompt(&self, system: &mut String) -> Result<Option<PromptTurn>, String> {
+        match &self.environment {
+            Some(submission) => submission.prepare(system),
+            None => Ok(None),
+        }
+    }
+
     /// Publishes non-fatal model/provider errors to observers.
     #[allow(non_snake_case)]
     fn onNonFatalError(&self, error: String) {
@@ -2036,6 +2046,10 @@ impl MessageProcessingDelegate {
         } else {
             None
         };
+        let environment = request.turnOptions.persistTurn.then(|| ChatEnvironment::Submission::new(
+            request.chatHistoryDelegate, &chatId, &request.chatHistory, &configuration,
+            request.enhancedAiService.tool_handler.getHostEnvironmentDescriptor().displayName,
+        )).transpose().map_err(operit_providers::chat::llmprovider::AIService::AiServiceError::RequestFailed)?.map(Arc::new);
         let mut userMessageAdded = false;
         let mut userMessage = ChatMessage {
             sender: "user".to_string(),
@@ -2207,6 +2221,7 @@ impl MessageProcessingDelegate {
             chatModelIdOverride: request.chatModelIdOverride.clone(),
             disableWarning: request.turnOptions.disableWarning,
             callbacks: Some(Arc::new(MessageProcessingCallbacks {
+                environment: environment.clone(),
                 nonFatalErrorEventFlow: self.nonFatalErrorEventFlow.clone(),
                 tokenLimitExceeded: tokenLimitExceeded.clone(),
             })),
@@ -2509,6 +2524,7 @@ impl MessageProcessingDelegate {
                                 };
                             }
                         }
+                        if let Some(submission) = &environment { submission.attachBaseline(&mut finalMessage); }
                         if let Some(mut error) = completionResponseStream.terminal_failure().or(presentationError) {
                             MessagePart::settleInterruptedCalls(&mut finalMessage.parts, &error);
                             ChainLogger::error(
@@ -2637,6 +2653,7 @@ impl MessageProcessingDelegate {
                             match AIMessageManager::committedConversationContextSource(
                                 workerChatHistoryDelegate.getRuntimeChatHistory(completionChatId.clone()),
                                 &completionContextConfiguration, assistantMessageTimestamp, summaryContextBase,
+                                environment.as_ref().and_then(|submission| submission.committedSwitch()).as_deref(),
                             ) {
                                 Ok(Some(source)) => workerService.commitConversationContext(
                                     &completionChatId, &completionContextConfiguration.profile.id, source,
@@ -3817,6 +3834,7 @@ mod tests {
     fn summary_callback_marks_the_stream_for_compaction() {
         let tokenLimitExceeded = Arc::new(AtomicBool::new(false));
         let callbacks = MessageProcessingCallbacks {
+            environment: None,
             nonFatalErrorEventFlow: mutableStateFlow(None),
             tokenLimitExceeded: tokenLimitExceeded.clone(),
         };

@@ -91,6 +91,11 @@ const TOOLPKG_CACHE_SIGNATURE_FILE: &str = ".toolpkg-cache-signature";
 const MARKET_TOOLPKG_FILE_PREFIX: &str = "market-";
 const PACKAGE_MANAGER_LOG_TAG: &str = "ToolPkg";
 
+/// Identifies duplicate imports consistently for CLI diagnostics and localized clients.
+fn duplicate_package_error(package_name: &str) -> String {
+    format!("PACKAGE_ALREADY_EXISTS: {package_name}")
+}
+
 /// Returns the default required value used by omitted command argument flags.
 fn defaultTrue() -> bool {
     true
@@ -3515,10 +3520,7 @@ impl RuntimePackageManager {
             let packageName = loadResult.containerPackage.name.clone();
             let marketOrigin = loadResult.marketOrigin.clone();
             if !self.canImportToolPkg(&loadResult)? {
-                return Err(format!(
-                    "A package with name '{}' already exists in available packages",
-                    packageName
-                ));
+                return Err(duplicate_package_error(&packageName));
             }
             let packageRoot = self
                 .storePaths
@@ -3540,10 +3542,7 @@ impl RuntimePackageManager {
                 .map_err(|error| format!("Error importing package: {error}"))?;
             appendUniqueToolPkgLoadIssues(Arc::make_mut(&mut self.manualToolPkgLoadIssues), &importedLoadIssues);
             if !self.registerImportedToolPkg(importedLoadResult)? {
-                return Err(format!(
-                    "A package with name '{}' already exists in available packages",
-                    packageName
-                ));
+                return Err(duplicate_package_error(&packageName));
             }
             let sourceNotice = marketOrigin.map(|origin| {
                 format!(
@@ -3587,10 +3586,7 @@ impl RuntimePackageManager {
                 || self.toolPkgManager().isToolPkgContainer(&packageMetadata.name)
                 || self.toolPkgManager().hasSubpackage(&packageMetadata.name))
         {
-            return Err(format!(
-                "A package with name '{}' already exists in available packages",
-                packageMetadata.name
-            ));
+            return Err(duplicate_package_error(&packageMetadata.name));
         }
 
         self.filesystem
@@ -3702,7 +3698,7 @@ impl RuntimePackageManager {
                 || self.toolPkgManager().isToolPkgContainer(id)
                 || self.toolPkgManager().hasSubpackage(id)
             {
-                return Err(format!("A package with name '{id}' already exists in available packages"));
+                return Err(duplicate_package_error(id));
             }
             return Ok(None);
         };
@@ -4445,10 +4441,7 @@ impl RuntimePackageManager {
             appendUniqueToolPkgLoadIssues(Arc::make_mut(&mut self.manualToolPkgLoadIssues), &previewIssues);
             let packageName = preview.containerPackage.name.clone();
             if !self.canImportToolPkg(&preview)? {
-                return Err(format!(
-                    "A package with name '{}' already exists in available packages",
-                    packageName
-                ));
+                return Err(duplicate_package_error(&packageName));
             }
             if let Some(existing) = self.marketToolPkgUpdateRuntime(&preview)? {
                 destinationFile = PathBuf::from(&existing.sourcePath);

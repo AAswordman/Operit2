@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::{Mutex, OnceLock};
 
 use crate::core::chat::plugins::MessageProcessingPluginRegistry::MessageProcessingHookParams;
+use crate::core::chat::ChatEnvironment;
 use crate::plugins::toolpkg::ToolPkgMessageProcessingBridge::ToolPkgMessageProcessingBridge;
 use crate::data::preferences::ApiPreferences::ApiPreferences;
 use operit_vfs::VisualFileSystem::VisualFileSystem;
@@ -602,6 +603,8 @@ impl AIMessageManager {
 
         // The model receives the ordinary structured history, including the previous checkpoint.
         // Cleaning and condensing belong only to the display review appended after generation.
+        let mut checkpoint = ChatMessage::new("summary".into());
+        ChatEnvironment::checkpoint(&messages, configuration, &mut checkpoint).map_err(AiServiceError::RequestFailed)?;
         let conversationToSummarize = Self::getMemoryFromMessages(messages, configuration)?;
         let mut conversationReviewEntries = Vec::<(String, String)>::new();
         for message in &messagesToSummarize {
@@ -651,7 +654,7 @@ impl AIMessageManager {
             waitDurationMs: (endTime - startTime).max(1),
             sentAt: startTime,
             completedAt: endTime,
-            ..ChatMessage::new("summary".to_string())
+            ..checkpoint
         }))
     }
 
@@ -749,6 +752,7 @@ impl AIMessageManager {
                     turns.push(PromptTurn::new(PromptTurnKind::USER, content));
                 }
                 "summary" => turns.push(PromptTurn::new(PromptTurnKind::SUMMARY, message.displayText())),
+                "switch" => ChatEnvironment::project(message, configuration, &mut turns).map_err(AiServiceError::RequestFailed)?,
                 _ => {}
             }
         }
@@ -761,9 +765,13 @@ impl AIMessageManager {
         configuration: &ChatConfigurationResult,
         firstAssistantTimestamp: i64,
         expectedBase: [u8; 32],
+        committedSwitch: Option<&ChatMessage>,
     ) -> Result<Option<Vec<PromptTurn>>, AiServiceError> {
+        if committedSwitch.is_some_and(|marker| !messages.iter().any(|message| message == marker)) {
+            return Ok(None);
+        }
         let base = Self::getMemoryFromMessages(messages.iter()
-            .filter(|message| message.timestamp < firstAssistantTimestamp).cloned().collect(), configuration)?;
+            .filter(|message| message.timestamp < firstAssistantTimestamp && Some(*message) != committedSwitch).cloned().collect(), configuration)?;
         let baseUnchanged = operit_providers::chat::enhance::ConversationContext::sourceFingerprint(&base) == expectedBase;
         let onlyAssistantAdditions = messages.iter()
             .filter(|message| message.timestamp >= firstAssistantTimestamp)
@@ -1475,6 +1483,96 @@ mod tests {
         configuration
     }
 
+    /// Exercises actual storage and replay on two independent execution nodes without a live provider.
+    #[test]
+    fn environment_switch_commits_once_and_preserves_the_first_prefix() {
+        use crate::services::core::ChatHistoryDelegate::{ChatHistoryDelegate, ChatSelectionMode};
+        use operit_host_native_storage::NativeRuntimeStorageHost;
+        use operit_store::RuntimeStorePaths::RuntimeStorePaths;
+
+        operit_host_api::HostManager::setDefaultHostRuntimeTaskSchedulerHost(Arc::new(
+            operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new(),
+        ));
+        let root = std::env::temp_dir().join(format!("operit-switch-{}", uuid::Uuid::new_v4()));
+        let node = |name: &str| {
+            let storage = Arc::new(NativeRuntimeStorageHost::new(root.join(name), root.join(name).join("workspaces")));
+            CoreNodeIdentityStore::new(storage.clone()).initialize().unwrap();
+            let database = operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(
+                storage.clone(), RuntimeStorePaths::default(),
+            ).unwrap();
+            database.chatDao().insertChat(operit_model::ChatEntity::ChatEntity::new("chat".into(), "test".into(), 1)).unwrap();
+            ChatHistoryDelegate::withStorage(ChatSelectionMode::LOCAL_ONLY, storage.clone(), storage)
+        };
+        let desktop = node("desktop");
+        let phone = node("phone");
+        let configuration = historyConfiguration(false, true);
+        let submit = |history: &ChatHistoryDelegate, messages: &[ChatMessage], platform: &str| {
+            ChatEnvironment::Submission::new(history, "chat", messages, &configuration, platform.into()).unwrap()
+        };
+        let original = "same\r\n\r\ndesktop only";
+        let target = "same\n  \nphone only\n\nphone only\n\nlast";
+        let initial = submit(&desktop, &[], "Windows");
+        assert!(initial.prepare(&mut original.to_owned()).unwrap().is_none());
+        let mut reply = ChatMessage::new_with_markdown("ai".into(), "work so far".into());
+        initial.attachBaseline(&mut reply);
+        phone.chatHistoryManager.addMessage("chat".into(), reply.clone()).unwrap();
+        let source = phone.getRuntimeChatHistory("chat".into());
+        drop(submit(&phone, &source, "Android"));
+        assert!(submit(&desktop, &source, "Windows").prepare(&mut original.to_owned()).unwrap().is_none());
+        assert_eq!(phone.getRuntimeChatHistory("chat".into()).len(), 1);
+
+        let manual = submit(&phone, &source, "Android");
+        let user = ChatMessage::new_with_markdown("user".into(), "next".into());
+        phone.chatHistoryManager.addMessage("chat".into(), user).unwrap();
+        let mut system = target.to_owned();
+        let delta = manual.prepare(&mut system).unwrap().unwrap();
+        assert_eq!(system, original);
+        assert_eq!(delta.kind, PromptTurnKind::SWITCH);
+        assert!(delta.content.contains("Windows → Android"));
+        assert!(delta.content.ends_with("phone only\n\nlast"));
+        assert!(!delta.content.contains("same"));
+        assert_eq!(delta.content.matches("phone only").count(), 1);
+        let switched = phone.getRuntimeChatHistory("chat".into());
+        assert_eq!(switched.iter().map(|message| message.sender.as_str()).collect::<Vec<_>>(), ["ai", "switch", "user"]);
+        assert_eq!(manual.committedSwitch().as_deref(), Some(&switched[1]));
+        assert!(!switched[1].displayText().contains("phone only"));
+        assert!(submit(&phone, &switched, "Android").prepare(&mut target.to_owned()).unwrap().is_none());
+        let first = AIMessageManager::getMemoryFromMessages(switched.clone(), &configuration).unwrap();
+        assert_eq!(first[0].content, original);
+        assert_eq!(first[2], delta);
+        assert_eq!(first[3].content, "[From user]\nnext");
+        let base = AIMessageManager::getMemoryFromMessages(switched.iter()
+            .filter(|message| message.sender != "switch").cloned().collect(), &configuration).unwrap();
+        let digest = operit_providers::chat::enhance::ConversationContext::sourceFingerprint(&base);
+        let completed = ChatMessage::new_with_markdown("ai".into(), "completed on phone".into());
+        let mut completedHistory = switched.clone();
+        completedHistory.push(completed.clone());
+        assert!(AIMessageManager::committedConversationContextSource(
+            completedHistory.clone(), &configuration, completed.timestamp, digest, Some(&switched[1]),
+        ).unwrap().is_some());
+        completedHistory[1].parts[0].content = "edited switch".into();
+        assert!(AIMessageManager::committedConversationContextSource(
+            completedHistory, &configuration, completed.timestamp, digest, Some(&switched[1]),
+        ).unwrap().is_none());
+
+        for message in switched { desktop.chatHistoryManager.addMessage("chat".into(), message).unwrap(); }
+        desktop.chatHistoryManager.addMessage("chat".into(), ChatMessage::new_with_markdown("ai".into(), "tool result".into())).unwrap();
+        let resume = submit(&desktop, &desktop.getRuntimeChatHistory("chat".into()), "Windows");
+        let returned = resume.prepare(&mut original.to_owned()).unwrap().unwrap();
+        assert!(returned.content.ends_with("desktop only"));
+        let mut messages = desktop.getRuntimeChatHistory("chat".into());
+        let replayed = AIMessageManager::getMemoryFromMessages(messages.clone(), &configuration).unwrap();
+        assert_eq!(&replayed[..first.len()], &first);
+        assert_eq!(replayed.last(), Some(&returned));
+        messages.push(ChatMessage::new("ai".into()));
+        let mut summary = ChatMessage::new_with_markdown("summary".into(), "checkpoint".into());
+        ChatEnvironment::checkpoint(&messages, &configuration, &mut summary).unwrap();
+        messages.push(summary);
+        let compacted = AIMessageManager::getMemoryFromMessages(messages.clone(), &configuration).unwrap();
+        assert_eq!(compacted, [PromptTurn::new(PromptTurnKind::SUMMARY, "checkpoint")]);
+        assert!(submit(&desktop, &messages, "Windows").prepare(&mut original.to_owned()).unwrap().is_none());
+    }
+
     /// Refuses to bind an in-flight request to a background checkpoint or edited source.
     #[test]
     fn summary_context_commit_rejects_history_changed_during_streaming() {
@@ -1486,20 +1584,20 @@ mod tests {
         let mut reply = ChatMessage::new_with_parts("ai".into(), vec![MessagePart::markdown("reply".into(), 0, "answer".into())]);
         reply.timestamp = 20;
         assert!(AIMessageManager::committedConversationContextSource(
-            vec![user.clone(), reply.clone()], &configuration, 20, digest,
+            vec![user.clone(), reply.clone()], &configuration, 20, digest, None,
         ).unwrap().is_some());
         let mut checkpoint = ChatMessage::new_with_parts("summary".into(), vec![MessagePart::markdown("checkpoint".into(), 0, "background summary".into())]);
         checkpoint.timestamp = 15;
         assert!(AIMessageManager::committedConversationContextSource(
-            vec![user.clone(), checkpoint.clone(), reply.clone()], &configuration, 20, digest,
+            vec![user.clone(), checkpoint.clone(), reply.clone()], &configuration, 20, digest, None,
         ).unwrap().is_none());
         checkpoint.timestamp = 21;
         assert!(AIMessageManager::committedConversationContextSource(
-            vec![user.clone(), reply.clone(), checkpoint], &configuration, 20, digest,
+            vec![user.clone(), reply.clone(), checkpoint], &configuration, 20, digest, None,
         ).unwrap().is_none());
         user.parts[0].content = "edited question".into();
         assert!(AIMessageManager::committedConversationContextSource(
-            vec![user, reply], &configuration, 20, digest,
+            vec![user, reply], &configuration, 20, digest, None,
         ).unwrap().is_none());
     }
 

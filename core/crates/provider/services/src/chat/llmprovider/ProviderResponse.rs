@@ -17,7 +17,7 @@ pub(super) fn is_tool_history_boundary(kind: &operit_model::PromptTurn::PromptTu
     use operit_model::PromptTurn::PromptTurnKind;
     matches!(
         kind,
-        PromptTurnKind::USER | PromptTurnKind::SYSTEM | PromptTurnKind::SUMMARY
+        PromptTurnKind::USER | PromptTurnKind::SYSTEM | PromptTurnKind::SUMMARY | PromptTurnKind::SWITCH
     )
 }
 

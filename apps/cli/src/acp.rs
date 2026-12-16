@@ -1635,6 +1635,9 @@ mod tests {
             capabilities: Default::default(),
             context: Default::default(),
             pricing: None,
+            inheritedPricing: None,
+            hasPricingOverride: false,
+            providerPriceRate: None,
             thinking: Default::default(),
             listedName: listedName.map(str::to_string),
         }

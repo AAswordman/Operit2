@@ -5,7 +5,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use operit_model::InputProcessingState::InputProcessingState;
 
 use super::app::{FocusArea, OperitTui};
-use super::helpers::display_width;
+use super::helpers::truncate_display_columns;
 use crate::ChatSendArgs;
 
 const PENDING_QUEUE_AUTO_SEND_DELAY: Duration = Duration::from_millis(250);
@@ -365,27 +365,6 @@ fn pending_queue_command_id(args: &[String], usage: &str) -> Result<u64, String>
 
 fn pending_queue_plain_key(modifiers: KeyModifiers) -> bool {
     modifiers.is_empty() || modifiers == KeyModifiers::SHIFT
-}
-
-fn truncate_display_columns(value: &str, max_width: usize) -> String {
-    let marker = "...";
-    let marker_width = display_width(marker);
-    if display_width(value) <= max_width {
-        return value.to_string();
-    }
-    let text_width = max_width.saturating_sub(marker_width);
-    let mut output = String::new();
-    let mut width = 0usize;
-    for ch in value.chars() {
-        let ch_width = display_width(&ch.to_string());
-        if width + ch_width > text_width {
-            break;
-        }
-        output.push(ch);
-        width += ch_width;
-    }
-    output.push_str(marker);
-    output
 }
 
 #[cfg(test)]

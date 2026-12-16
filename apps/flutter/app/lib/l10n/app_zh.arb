@@ -1,4 +1,5 @@
 {
+  "packageAlreadyExistsMessage": "该扩展已存在，无需重复添加。请到扩展管理中查看。",
   "terminalProfileSelect": "选择终端配置",
   "terminalProfilesUnavailable": "当前设备没有可用的终端。",
   "terminalImplementationNative": "本机终端",

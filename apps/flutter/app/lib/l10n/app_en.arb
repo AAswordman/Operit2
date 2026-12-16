@@ -1,4 +1,5 @@
 {
+  "packageAlreadyExistsMessage": "This extension already exists. You can find it in extension management; there is no need to add it again.",
   "terminalProfileSelect": "Choose terminal profile",
   "terminalProfilesUnavailable": "No terminals are available on this device.",
   "terminalImplementationNative": "Native terminal",

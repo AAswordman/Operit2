@@ -1,13 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
+import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/features/chat/components/MessageContextMenu.dart';
 import 'package:operit2/ui/features/chat/components/attachments/ChatMessageImageAttachments.dart';
 import 'package:operit2/ui/features/chat/components/style/bubble/BubbleStyleChatMessage.dart';
 import 'package:operit2/ui/features/chat/components/style/common/HiddenUserMessagePlaceholder.dart';
+import 'package:operit2/ui/features/chat/components/style/common/ChatTimelineMarker.dart';
 import 'package:operit2/ui/features/chat/components/style/cursor/CursorStyleChatMessage.dart';
 import 'package:operit2/ui/features/chat/viewmodel/ChatViewModel.dart';
+import 'package:operit2/ui/theme/OperitTheme.dart';
 
 const _source =
     'Automatic instruction\n'
@@ -21,11 +24,23 @@ void main() {
       testWidgets('$style hides source and respects dialogs=$enableDialogs', (
         tester,
       ) async {
+        tester.view.physicalSize = Size(enableDialogs ? 800 : 360, 600);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
         final message = _message(_source, hidden: true);
         await tester.pumpWidget(
           MaterialApp(
             localizationsDelegates: AppLocalizations.localizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) => OperitTheme(
+              initialThemePreferenceSnapshot:
+                  UserPreferencesManager.defaultThemePreferenceSnapshot,
+              initialThemeIsReady: false,
+              unconfiguredChildEnabled: true,
+              hostInteractionHostsEnabled: false,
+              child: child!,
+            ),
             home: Scaffold(
               body: style == 'cursor'
                   ? CursorStyleChatMessage(
@@ -48,6 +63,22 @@ void main() {
         await tester.pumpAndSettle();
         final placeholder = find.byType(HiddenUserMessagePlaceholder);
         expect(placeholder, findsOneWidget);
+        final viewport = tester.getRect(find.byType(Scaffold));
+        final marker = tester.getRect(find.byType(ChatTimelineMarker));
+        final inset = style == 'cursor'
+            ? UserPreferencesManager
+                  .defaultThemePreferenceSnapshot
+                  .chatContentHorizontalPadding
+            : 8.0;
+        expect(marker.left, closeTo(viewport.left + inset, 0.1));
+        expect(marker.right, closeTo(viewport.right - inset, 0.1));
+        expect(
+          tester.getCenter(find.text('AUTO')).dx,
+          closeTo(viewport.center.dx, 0.1),
+        );
+        final rules = find.byType(Divider);
+        expect(tester.getRect(rules.first).left, closeTo(marker.left, 0.1));
+        expect(tester.getRect(rules.last).right, closeTo(marker.right, 0.1));
         expect(find.textContaining('Automatic instruction'), findsNothing);
         expect(find.byType(ChatMessageAttachments), findsNothing);
         expect(message.displayText, _source);

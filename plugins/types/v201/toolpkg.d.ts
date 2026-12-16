@@ -873,6 +873,11 @@ export namespace ToolPkg {
   export type ChatMessageSender = "user" | "ai";
 
   /**
+   * Identifies persisted transcript rows, including non-interactive context markers.
+   */
+  export type ChatHistorySender = "user" | "ai" | "assistant" | "system" | "summary" | "switch" | "tool" | "think";
+
+  /**
    * Names chat runtime state-change notifications.
    */
   export type ChatRuntimeEventName = "state_changed";
@@ -961,7 +966,7 @@ export namespace ToolPkg {
   /**
    * Identifies the role and purpose of one prompt-history turn.
    */
-  export type PromptTurnKind = "SYSTEM" | "USER" | "ASSISTANT" | "TOOL_CALL" | "TOOL_RESULT" | "SUMMARY";
+  export type PromptTurnKind = "SYSTEM" | "USER" | "ASSISTANT" | "TOOL_CALL" | "TOOL_RESULT" | "SUMMARY" | "SWITCH";
 
   /**
    * Contains one typed turn in prepared prompt history.
@@ -1933,7 +1938,7 @@ export namespace ToolPkg {
     /**
      * Identifies the message source stored by the host.
      */
-    sender?: string;
+    sender?: ChatHistorySender;
     /**
      * Provides the display role name associated with the message.
      */
@@ -2004,7 +2009,7 @@ export namespace ToolPkg {
     /**
      * Identifies the message sender.
      */
-    sender: string;
+    sender: ChatHistorySender;
     /**
      * Provides the display role name associated with the message.
      */

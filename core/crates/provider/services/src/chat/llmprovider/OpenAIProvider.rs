@@ -624,20 +624,13 @@ impl OpenAIProvider {
     }
 
     pub fn comparable_role_for_turn(&self, turn: &PromptTurn) -> &'static str {
-        match turn.kind {
-            PromptTurnKind::SYSTEM => "system",
-            PromptTurnKind::USER => "user",
-            PromptTurnKind::ASSISTANT => "assistant",
-            PromptTurnKind::TOOL_CALL => "tool_call",
-            PromptTurnKind::TOOL_RESULT => "tool_result",
-            PromptTurnKind::SUMMARY => "summary",
-        }
+        turn.role()
     }
 
     pub fn provider_role_for_turn(&self, turn: &PromptTurn) -> &'static str {
         match turn.kind {
             PromptTurnKind::SYSTEM => "system",
-            PromptTurnKind::USER | PromptTurnKind::SUMMARY | PromptTurnKind::TOOL_RESULT => "user",
+            PromptTurnKind::USER | PromptTurnKind::SUMMARY | PromptTurnKind::SWITCH | PromptTurnKind::TOOL_RESULT => "user",
             PromptTurnKind::ASSISTANT | PromptTurnKind::TOOL_CALL => "assistant",
         }
     }
@@ -988,7 +981,7 @@ impl OpenAIProvider {
                 .map(|turn| {
                     let role = match turn.kind {
                         PromptTurnKind::SYSTEM => "system",
-                        PromptTurnKind::USER | PromptTurnKind::SUMMARY => "user",
+                        PromptTurnKind::USER | PromptTurnKind::SUMMARY | PromptTurnKind::SWITCH => "user",
                         PromptTurnKind::ASSISTANT | PromptTurnKind::TOOL_CALL => "assistant",
                         PromptTurnKind::TOOL_RESULT => "tool",
                     };
