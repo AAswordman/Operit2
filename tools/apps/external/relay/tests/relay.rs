@@ -29,8 +29,19 @@ async fn server() -> Server {
 async fn serve(router: axum::Router) -> Server {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}{}", listener.local_addr().unwrap(), wire::PATH);
-    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let task = tokio::spawn(async move { axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap() });
     Server { url, task }
+}
+
+/// Embedded callers that omit transport metadata still support v3.
+#[tokio::test]
+async fn embedded_router_does_not_require_address_extensions() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}{}", listener.local_addr().unwrap(), wire::PATH);
+    let router = Relay::new(TOKEN.into()).unwrap().router();
+    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let server = Server { url, task };
+    let _lease = receiver(&server.url, &wire::digest("test", "embedded")).await;
 }
 
 /// Reads one management response over the same listener as the data plane.
@@ -67,6 +78,55 @@ async fn standalone_admin_controls_admission_without_directory_access() {
     transfer(&mut left, &mut right, vec![42]).await;
     admin(&server, "PUT /admin/paused/false", &key, 200).await;
     let _ = pipe(&server.url, &mut listener, &secret).await;
+}
+
+/// Operator-only telemetry distinguishes groups and excludes all connection capabilities.
+#[tokio::test]
+async fn private_telemetry_tracks_live_and_closed_pipes() {
+    let key = wire::digest("test", "operator");
+    let mut relay = Relay::new(TOKEN.into()).unwrap();
+    let console = serve(relay.admin_only(&key).unwrap()).await;
+    let server = serve(relay.router()).await;
+    admin(&server, "GET /admin/details", &key, 404).await;
+    admin(&console, "GET /admin/details", TOKEN, 401).await;
+    let group = wire::digest("discovery-group", "家");
+    let other = wire::digest("discovery-group", "other");
+    let secret = wire::digest("test", "private");
+    let mut listener = group_receiver(&server.url, &group, &secret, "First device").await;
+    let _second = group_receiver(&server.url, &other, &secret, "Second device").await;
+    let (mut left, mut right, ticket) = pipe(&server.url, &mut listener, &secret).await;
+    transfer(&mut left, &mut right, vec![4; 197]).await;
+    transfer(&mut right, &mut left, vec![1; 83]).await;
+    let body = admin(&console, "GET /admin/details", &key, 200).await;
+    for private in [TOKEN, &secret, &ticket, &key] {
+        assert!(!body.contains(private));
+    }
+    let details: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(details["summary"]["groups"], 2);
+    assert_eq!(details["bytes"], serde_json::json!([197,83]));
+    let flows = details["sessions"].as_array().unwrap();
+    assert_eq!(flows.len(), 3);
+    let pipe = flows.iter().find(|x| x["session"]["mode"]=="relay").unwrap();
+    assert_eq!(pipe["session"]["group"], group);
+    assert_eq!(pipe["session"]["device"], "First device");
+    for field in ["source","peer"] {
+        assert!(pipe["session"][field].as_str().unwrap().starts_with("127.0.0.1:"));
+    }
+    assert_eq!(pipe["bytes"], details["bytes"]);
+    left.close(None).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let body = admin(&console, "GET /admin/details", &key, 200).await;
+            let current: serde_json::Value = serde_json::from_str(&body).unwrap();
+            if current["sessions"].as_array().unwrap().len() == 2 {
+                assert_eq!(current["completed"][&group][1], details["bytes"]);
+                assert_eq!(current["bytes"], details["bytes"]);
+                assert_eq!(current["events"][0]["kind"], "close");
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    }).await.unwrap();
 }
 
 /// One workspace grant cannot cross discovery groups, and revocation closes the live relay pipe.

@@ -1,34 +1,62 @@
 <!doctype html>
 <html lang="zh-CN">
+<head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Operit 中继管理</title>
+<title>Operit · 中继管理</title>
 <link rel="icon" href="/admin/logo.png">
 <link rel="stylesheet" href="/admin/console.css">
 <script defer src="/admin/console.js"></script>
-<div class="auth" id="login">
-  <header class="auth-header"><div class="brand"><img src="/admin/logo.png" alt=""><div><strong>Operit</strong><span>独立中继</span></div></div></header>
-  <main class="auth-main"><div class="auth-card">
-    <h1>登录中继管理</h1><p>请使用独立的管理密钥，而非设备接入令牌。</p>
-    <form autocomplete="off"><label class="field-control"><span>管理密钥</span><input id="key" type="password" required maxlength="64" autocomplete="off"></label>
-      <button class="button primary" id="submit">登录</button></form>
-  </div></main>
+</head>
+<body>
+<div id="login">
+  <form autocomplete="off">
+    <div class="brand"><img src="/admin/logo.png" alt="">Operit <span>独立中继</span></div>
+    <h1>登录中继管理</h1><p>输入此中继器的独立管理密钥。</p>
+    <label for="key">管理密钥</label>
+    <input id="key" type="password" required maxlength="64" autocomplete="off">
+    <button class="primary" id="submit">登录</button>
+  </form>
 </div>
 <div id="dashboard" hidden>
-  <header class="global-bar"><div class="brand"><img src="/admin/logo.png" alt=""><div><strong>Operit</strong><span>独立中继</span></div></div>
-    <div class="global-account"><span class="last-updated" id="updated"></span><button class="button secondary small" id="refresh">刷新</button><button class="button quiet small" id="logout">退出</button></div>
-  </header>
-  <main>
-    <div class="page-title"><div><h1>中继总览</h1><p id="origin"></p></div><span class="status" id="state" role="status"></span></div>
-    <div class="metrics">
-      <div class="metric"><span class="metric-head">在线接收端</span><strong id="receivers"></strong></div>
-      <div class="metric"><span class="metric-head">活跃发现组</span><strong id="groups"></strong><small id="groupLimit"></small><progress aria-label="发现组占用"></progress></div>
-      <div class="metric"><span class="metric-head">WebSocket 连接</span><strong id="sockets"></strong><small id="socketLimit"></small><progress aria-label="连接占用"></progress></div>
-      <div class="metric"><span class="metric-head">等待接听</span><strong id="pending"></strong></div>
+<header><div class="wrap bar">
+  <div class="brand"><img src="/admin/logo.png" alt="">Operit <span>独立中继</span></div>
+  <nav aria-label="管理页面"><button data-tab="home" aria-pressed="true">总览</button><button data-tab="groups">发现组</button><button data-tab="logs">事件日志</button></nav>
+  <div class="actions"><small id="updated"></small><button id="refresh">刷新</button><button id="logout">退出</button></div>
+</div></header>
+<main class="wrap">
+  <div class="heading"><div><h1 id="title">中继总览</h1><p id="origin"></p></div><span id="state" role="status"></span></div>
+  <div id="home">
+    <section class="metrics">
+      <button data-goto="groups"><span>在线接收端 ↗</span><strong id="receivers"></strong><small id="pending"></small></button>
+      <button data-goto="groups"><span>活跃发现组 ↗</span><strong id="groups"></strong><small id="groupLimit"></small></button>
+      <div><span>WebSocket 连接</span><strong id="sockets"></strong><small id="socketLimit"></small></div>
+      <div><span>累计转发流量</span><strong id="total"></strong><small id="uptime"></small></div>
+    </section>
+    <div class="charts">
+      <section><div class="line"><h2>流量趋势</h2><small>近 10 分钟 · 10 秒采样</small></div>
+        <div id="legend"></div><div id="trend"></div>
+        <div class="line"><small id="start"></small><small id="end"></small></div>
+      </section>
+      <section><h2>当前接入方式</h2><div id="modes"></div></section>
     </div>
-    <section class="surface"><div class="surface-header"><div><h2>接入控制</h2><p>暂停后不再接受新注册和拨号。已建立的连接和已发出的接听请求不受影响。重启后恢复接入。</p></div>
-      <button id="toggle" class="button secondary"></button></div></section>
-  </main>
+    <section><div class="line"><h2>在线发现组</h2><button data-goto="groups">查看全部 →</button></div><div id="top"></div></section>
+    <details class="control"><summary>接入控制与统计说明</summary>
+      <p>暂停后拒绝新注册和拨号，现有连接和已发出的接听请求不受影响。重启后恢复接入。</p>
+      <button id="toggle"></button>
+      <p>流量按中继成功转发的二进制载荷统计，每次只计一次，含协商消息，不含协议头、心跳、STUN 和设备直连流量。ICE 仅表示发起协商，最终路径由设备决定。</p>
+      <p>地址来自直接连接的对端，代理部署会显示代理地址。统计、最近 256 个结束过会话的组的流量和 500 条事件仅保存在内存中，重启清零。</p>
+    </details>
+  </div>
+  <section id="directory" hidden>
+    <div class="line filters"><input id="search" type="search" placeholder="搜索组 ID、设备、节点或 IP" aria-label="搜索发现组"><select id="view" aria-label="发现组范围"><option value="live">当前接入</option><option value="all">包含最近离线</option></select><small id="matched"></small></div>
+    <p>组 ID 为设备提交的哈希值。展开查看完整 ID、连接明细与事件。</p><div id="list"></div>
+  </section>
+  <section id="journal" hidden>
+    <div class="line filters"><input id="query" type="search" placeholder="搜索组 ID、设备、IP 或错误码" aria-label="搜索日志"><select id="kind" aria-label="事件类型"><option value="">全部事件</option><option value="open">接入请求</option><option value="connected">连接建立</option><option value="close">连接结束</option><option value="discover">发现查询</option><option value="rejected">拒绝与错误</option><option value="control">管理操作</option></select><small id="count"></small></div>
+    <div id="events"></div>
+  </section>
+</main>
 </div>
-<div id="error" class="toast" role="alert" hidden></div>
-</html>
+<div id="error" role="alert" hidden></div>
+</body></html>

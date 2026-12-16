@@ -1,5 +1,9 @@
 //! Standalone bounded relay. No CoreNode, Space, device credentials or business dispatch.
 mod admin;
+mod monitor;
+use std::net::SocketAddr;
+use monitor::{Meter, now};
+use serde_json::json;
 pub mod stun;
 use axum::{
     extract::{ws::{Message, WebSocket, WebSocketUpgrade}, State},
@@ -20,7 +24,12 @@ struct Receiver {
     _lease: oneshot::Sender<()>,
     identity: Option<wire::DeviceIdentity>,
 }
+struct Tracking {
+    source: Option<SocketAddr>,
+    id: u64,
+}
 struct Accepted {
+    source: Option<SocketAddr>,
     socket: WebSocket,
     _permit: OwnedSemaphorePermit,
     ice: bool,
@@ -31,6 +40,7 @@ struct Pending {
 }
 #[derive(Default)]
 struct Registry {
+    monitor: monitor::Monitor,
     groups: BTreeMap<String, Group>,
     paused: bool,
 }
@@ -44,6 +54,7 @@ struct Group {
 /// One isolated relay instance with process-local leases and bounded connections.
 #[derive(Clone)]
 pub struct Relay {
+    monitored: bool,
     access: Arc<RelayAccess>,
     registry: Arc<Mutex<Registry>>,
     sockets: Arc<Semaphore>,
@@ -75,6 +86,7 @@ impl Relay {
     /// Allocates independent in-memory leases for the selected access policy.
     fn with_access(access: RelayAccess) -> Self {
         Self {
+            monitored: false,
             access: Arc::new(access),
             registry: Default::default(),
             sockets: Arc::new(Semaphore::new(MAX_SOCKETS)),
@@ -126,15 +138,25 @@ impl Relay {
     }
 
     /// Dispatches one prelude and reports typed failures without logging capabilities.
-    async fn serve(&self, mut socket: WebSocket, permit: OwnedSemaphorePermit) {
+    async fn serve(&self, mut socket: WebSocket, permit: OwnedSemaphorePermit, source: Option<SocketAddr>) {
+        let mut tracking = Tracking { source, id: 0 };
         let request = read_request(&mut socket).await;
         let ice = matches!(&request, Ok(Request::DialIce { .. } | Request::AcceptIce { .. }));
+        let action = match &request {
+            Ok(Request::Listen { .. }) => "listen",
+            Ok(Request::Discover { .. }) => "discover",
+            Ok(Request::Dial { .. }) => "dial",
+            Ok(Request::DialIce { .. }) => "dialIce",
+            Ok(Request::Accept { .. }) => "accept",
+            Ok(Request::AcceptIce { .. }) => "acceptIce",
+            Err(_) => "invalid",
+        };
         let result = match request {
             Ok(Request::Listen { version: wire::VERSION, token, group, receiver, identity }) =>
-                self.listen(&mut socket, token, group, receiver, identity).await,
-            Ok(Request::Discover { version: wire::VERSION, token, group }) => self.discover(&mut socket, token, group).await,
+                self.listen(&mut socket, token, group, receiver, identity, &mut tracking).await,
+            Ok(Request::Discover { version: wire::VERSION, token, group }) => self.discover(&mut socket, token, group, source).await,
             Ok(Request::Dial { version: wire::VERSION, token, group, endpoint } |
-               Request::DialIce { version: wire::VERSION, token, group, endpoint }) => self.dial(&mut socket, token, group, endpoint, ice).await,
+               Request::DialIce { version: wire::VERSION, token, group, endpoint }) => self.dial(&mut socket, token, group, endpoint, ice, &mut tracking).await,
             Ok(Request::Accept { version, token, group, ticket } | Request::AcceptIce { version, token, group, ticket }) => {
                 if version != wire::VERSION { return; }
                 if let Err(code) = self.authorize(&token, &group) {
@@ -143,7 +165,7 @@ impl Relay {
                     let pending = self.registry.lock().await.groups.get_mut(&group)
                         .and_then(|group| group.pending.remove(&ticket));
                     if let Some(pending) = pending {
-                        let _ = pending.accepted.send(Accepted { socket, _permit: permit, ice });
+                        let _ = pending.accepted.send(Accepted { source, socket, _permit: permit, ice });
                         return;
                     }
                     Err("TICKET_EXPIRED")
@@ -151,6 +173,15 @@ impl Relay {
             }
             _ => Err("INVALID_REQUEST"),
         };
+        if self.monitored {
+            let mut all = self.registry.lock().await;
+            if tracking.id != 0 {
+                all.monitor.close(tracking.id, result.err());
+            } else if let Err(code) = result {
+                all.monitor.denied += 1;
+                all.monitor.event(json!({"at":now(),"kind":"rejected","source":source,"action":action,"reason":code}));
+            }
+        }
         if let Err(code) = result {
             let _ = send(&mut socket, &Response::Error { code: code.into() }).await;
         }
@@ -159,7 +190,7 @@ impl Relay {
 
     /// Registers one receiver for the exact lifetime of its outbound control socket.
     async fn listen(&self, socket: &mut WebSocket, token: String, group: String, receiver: String,
-                    identity: Option<wire::DeviceIdentity>) -> Result<(), &'static str> {
+                    identity: Option<wire::DeviceIdentity>, tracking: &mut Tracking) -> Result<(), &'static str> {
         self.authorize(&token, &group)?;
         if !wire::valid_id(&receiver) {
             return Err("REGISTRATION_DENIED");
@@ -180,7 +211,8 @@ impl Relay {
             if !registry.receivers.contains_key(&endpoint) && registry.receivers.len() >= MAX_RECEIVERS {
                 return Err("RELAY_FULL");
             }
-            registry.receivers.insert(endpoint.clone(), Receiver { incoming: sender, _lease: lease, identity });
+            registry.receivers.insert(endpoint.clone(), Receiver { incoming: sender, _lease: lease, identity: identity.clone() });
+            tracking.id = all.monitor.open(&group, tracking.source, identity.as_ref(), "listen");
         }
         let result = async {
             send(socket, &Response::Listening).await?;
@@ -220,7 +252,7 @@ impl Relay {
     }
 
     /// Allocates a one-use accept ticket and bridges two client-initiated data sockets.
-    async fn dial(&self, socket: &mut WebSocket, token: String, group: String, endpoint: String, ice: bool) -> Result<(), &'static str> {
+    async fn dial(&self, socket: &mut WebSocket, token: String, group: String, endpoint: String, ice: bool, tracking: &mut Tracking) -> Result<(), &'static str> {
         self.authorize(&token, &group)?;
         if !wire::valid_id(&endpoint) {
             return Err("INVALID_ENDPOINT");
@@ -236,7 +268,9 @@ impl Relay {
             }
             let receiver = registry.receivers.get(&endpoint).ok_or("RECEIVER_OFFLINE")?;
             receiver.incoming.try_send(ticket.clone()).map_err(|_| "RECEIVER_BUSY")?;
+            let identity = receiver.identity.clone();
             registry.pending.insert(ticket.clone(), Pending { endpoint, accepted });
+            tracking.id = all.monitor.open(&group, tracking.source, identity.as_ref(), if ice { "dialIce" } else { "dial" });
         }
         let accepted = tokio::time::timeout(IO_TIMEOUT, waiting).await;
         if let Some(registry) = self.registry.lock().await.groups.get_mut(&group) {
@@ -250,31 +284,44 @@ impl Relay {
         } else {
             Response::Ready
         };
-        if send(&mut peer.socket, &ready).await.is_ok() && send(socket, &ready).await.is_ok() {
+        let result = async {
+            send(&mut peer.socket, &ready).await?;
+            send(socket, &ready).await?;
+            let mode = if matches!(ready, Response::Negotiate { .. }) { "ice" } else { "relay" };
+            let meter = if self.monitored {
+                self.registry.lock().await.monitor.connected(tracking.id, peer.source, mode)
+            } else { None };
             tokio::select! {
-                _ = bridge(socket, &mut peer.socket) => {},
-                _ = self.revoked(&token, &group) => {},
+                result = bridge(socket, &mut peer.socket, meter.as_deref()) => result,
+                _ = self.revoked(&token, &group) => Err("REGISTRATION_DENIED"),
             }
+        }.await;
+        if self.monitored {
+            self.registry.lock().await.monitor.close(tracking.id, result.err());
+            tracking.id = 0;
         }
         let _ = tokio::time::timeout(IO_TIMEOUT, peer.socket.close()).await;
         Ok(())
     }
 
     /// Streams a bounded live directory to token holders without exposing receiver secrets.
-    async fn discover(&self, socket: &mut WebSocket, token: String, group: String) -> Result<(), &'static str> {
+    async fn discover(&self, socket: &mut WebSocket, token: String, group: String, source: Option<SocketAddr>) -> Result<(), &'static str> {
         self.authorize(&token, &group)?;
         let devices: Vec<_> = self.registry.lock().await.groups.get(&group).into_iter()
             .flat_map(|group| group.receivers.iter())
             .filter_map(|(endpoint, receiver)| receiver.identity.as_ref().map(|identity| wire::DiscoveredDevice {
                 identity: identity.clone(), endpoint: endpoint.clone(),
             })).collect();
+        if self.monitored {
+            self.registry.lock().await.monitor.event(json!({"at":now(),"kind":"discover","source":source,"group":group,"count":devices.len()}));
+        }
         for device in devices { send(socket, &Response::Device { device }).await?; }
         send(socket, &Response::Discovered).await
     }
 }
 
 /// Bounds upgraded sockets before starting any registration or allocation work.
-async fn upgrade(State(relay): State<Relay>, upgrade: WebSocketUpgrade) -> HttpResponse {
+async fn upgrade(State(relay): State<Relay>, peer: Option<axum::extract::ConnectInfo<SocketAddr>>, upgrade: WebSocketUpgrade) -> HttpResponse {
     let Ok(permit) = relay.sockets.clone().try_acquire_owned() else {
         return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
@@ -282,7 +329,7 @@ async fn upgrade(State(relay): State<Relay>, upgrade: WebSocketUpgrade) -> HttpR
         .max_message_size(wire::MAX_DATA_BYTES)
         .max_frame_size(wire::MAX_DATA_BYTES)
         .on_upgrade(move |socket| async move {
-            relay.serve(socket, permit).await;
+            relay.serve(socket, permit, peer.map(|address| address.0)).await;
         })
 }
 
@@ -320,7 +367,7 @@ async fn send_message(socket: &mut WebSocket, message: Message) -> Result<(), &'
 }
 
 /// Forwards binary bytes in order; WebSocket heartbeat frames terminate at each hop.
-async fn bridge(left: &mut WebSocket, right: &mut WebSocket) -> Result<(), &'static str> {
+async fn bridge(left: &mut WebSocket, right: &mut WebSocket, meter: Option<&Meter>) -> Result<(), &'static str> {
     let period = Duration::from_secs(20);
     let mut heartbeat = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
     let (mut left_seen, mut right_seen) = (Instant::now(), Instant::now());
@@ -332,14 +379,18 @@ async fn bridge(left: &mut WebSocket, right: &mut WebSocket) -> Result<(), &'sta
                 send_message(right, Message::Ping(vec![])).await?;
             },
             message = left.recv() => match message {
-                Some(Ok(Message::Binary(bytes))) => { left_seen = Instant::now(); send_message(right, Message::Binary(bytes)).await?; },
+                Some(Ok(Message::Binary(bytes))) => { left_seen = Instant::now(); let size = bytes.len() as u64;
+                    send_message(right, Message::Binary(bytes)).await?;
+                    if let Some(meter) = meter { meter.outbound.fetch_add(size, std::sync::atomic::Ordering::Relaxed); } },
                 Some(Ok(Message::Ping(bytes))) => { left_seen = Instant::now(); send_message(left, Message::Pong(bytes)).await?; },
                 Some(Ok(Message::Pong(_))) => left_seen = Instant::now(),
                 None | Some(Ok(Message::Close(_))) => return Ok(()),
                 _ => return Err("INVALID_DATA"),
             },
             message = right.recv() => match message {
-                Some(Ok(Message::Binary(bytes))) => { right_seen = Instant::now(); send_message(left, Message::Binary(bytes)).await?; },
+                Some(Ok(Message::Binary(bytes))) => { right_seen = Instant::now(); let size = bytes.len() as u64;
+                    send_message(left, Message::Binary(bytes)).await?;
+                    if let Some(meter) = meter { meter.inbound.fetch_add(size, std::sync::atomic::Ordering::Relaxed); } },
                 Some(Ok(Message::Ping(bytes))) => { right_seen = Instant::now(); send_message(right, Message::Pong(bytes)).await?; },
                 Some(Ok(Message::Pong(_))) => right_seen = Instant::now(),
                 None | Some(Ok(Message::Close(_))) => return Ok(()),

@@ -98,9 +98,24 @@ variables; the Windows launcher and systemd service load their environment files
 
 1. Generate an independent 32-byte random key as 64 lowercase hex digits (`openssl rand -hex 32`). Do **not** reuse or distribute the device token.
 2. Set `OPERIT_RELAY_ADMIN_TOKEN` in `/etc/operit-relay.env`, Windows `relay.env`, or the foreground process environment. Restart the relay. Without this setting the console is disabled. Do not combine it with enterprise `OPERIT_RELAY_GRANTS`.
-3. Open `http://127.0.0.1:37197/admin` locally or `https://relay.example.com/admin` through a trusted proxy. Restrict `/admin` and `/admin/*` to operators, forward the Authorization header, and keep it out of logs. Never expose the plaintext upstream to the Internet.
+3. Set `OPERIT_RELAY_ADMIN_BIND=127.0.0.1:37199` to serve the console on a private loopback-only listener. Restart the service after making both changes. Use `ssh -N -L 127.0.0.1:37199:127.0.0.1:37199 user@server` and open `http://127.0.0.1:37199/admin`. For existing installations that omit the admin bind, admin routes still share the relay listener. In that mode restrict both `/admin` and `/admin/*` to operators behind HTTPS and keep the upstream private.
 
-The binary embeds the console; no Node.js, external assets, or enterprise panel are needed. It displays aggregate counts only. Pause rejects new registrations and dials, not discovery, outstanding tickets or established pipes. Resume manually or restart to reopen admission. The key stays in page memory until logout or reload.
+The binary embeds all assets. Authentication stays in page memory until logout or reload.
+Pause rejects new registrations and dials. Discovery, outstanding tickets and existing pipes continue to work. Restarting reopens admission.
+
+The dashboard polls authenticated `GET /admin/details` every ten seconds. The original
+`/admin/status` aggregate response is unchanged. Operators see discovery hashes, advertised
+device names and node IDs, TCP peers, session timestamps, modes, typed errors and traffic.
+Behind a proxy the address is the immediate peer. No forwarded headers are trusted.
+The relay has no plaintext discovery names. ICE indicates negotiation, not a confirmed direct connection.
+
+Only successfully forwarded WebSocket binary payloads count, once per delivery, including
+negotiation bytes. Counters exclude transport overhead, heartbeat, STUN and direct traffic.
+History is process-local: ten minutes of samples, 500 events and completed totals for
+the 256 most recently closed groups. Global totals survive group eviction. Restart clears all history.
+Events exclude access keys, receiver secrets, tickets and message bodies. When embedding
+the router, serve with `into_make_service_with_connect_info::<std::net::SocketAddr>()`
+for peer addresses and run `sample_traffic()` once for the traffic chart.
 
 ### Server access and user-selected discovery groups
 
