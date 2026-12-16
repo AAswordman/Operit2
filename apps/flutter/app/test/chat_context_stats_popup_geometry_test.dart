@@ -3,7 +3,6 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
 import 'package:operit2/core/link/CoreLinkProtocol.dart';
@@ -179,18 +178,7 @@ void main() {
                 );
               }
               expect(tester.takeException(), isNull);
-              if (expanded) {
-                final close = find.semantics
-                    .byLabel(closeLabel)
-                    .evaluate()
-                    .single;
-                tester.binding.pipelineOwner.semanticsOwner!.performAction(
-                  close.id,
-                  SemanticsAction.tap,
-                );
-              } else {
-                await tester.tap(find.byType(TopBarDynamicCapsule));
-              }
+              tester.semantics.tap(find.semantics.byLabel(closeLabel));
               await tester.pumpAndSettle();
               expect(find.text('上下文占用'), findsNothing);
               expect(find.semantics.byLabel('Underlying chat'), findsOneWidget);

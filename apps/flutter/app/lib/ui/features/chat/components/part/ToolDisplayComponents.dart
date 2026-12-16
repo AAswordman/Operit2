@@ -482,6 +482,7 @@ class _ToolCallRowState extends State<ToolCallRow> {
     final color = presentation.isSuccess == false
         ? theme.colorScheme.error
         : theme.colorScheme.onSurfaceVariant;
+    /// Toggles details through the same action for pointer and accessibility input.
     void toggleDetails() {
       setState(() {
         _expanded = !_expanded;

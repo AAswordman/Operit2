@@ -739,6 +739,7 @@ class _MessageTickRailState extends State<_MessageTickRail>
     );
   }
 
+  /// Resolves the requested timestamp while history navigation is still loading.
   int get _accessibleIndex =>
       _entryIndices[_accessibleTimestamp ?? widget.activeTimestamp] ??
       widget.entries.length - 1;
@@ -753,6 +754,7 @@ class _MessageTickRailState extends State<_MessageTickRail>
     widget.onTapTick(timestamp);
   }
 
+  /// Returns the rail to the transcript position after accessibility focus leaves.
   void _releaseAccessibleSelection() {
     if (_accessibleTimestamp == null) return;
     setState(() => _accessibleTimestamp = null);

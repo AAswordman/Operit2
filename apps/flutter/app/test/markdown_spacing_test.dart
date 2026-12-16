@@ -282,7 +282,9 @@ void main() {
       await tester.binding.setSurfaceSize(const Size(800, 2400));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       final first = find.text('第一段', findRichText: true);
+      final opened = <String>[];
       int? firstId;
+      int? linkId;
       for (final (count, streaming) in [
         (1, true),
         (2, true),
@@ -298,13 +300,33 @@ void main() {
               for (var i = 2; i <= count; i++) '段落$i',
             ].join('\n\n'),
             isStreaming: streaming,
+            children: [
+              MarkdownNodeStable(
+                type: MarkdownNodeType.link,
+                content: '第一段',
+                linkUrl: 'https://example.com',
+                isStreaming: streaming,
+              ),
+              if (count > 1)
+                MarkdownNodeStable(
+                  type: MarkdownNodeType.plainText,
+                  content:
+                      '\n\n${[for (var i = 2; i <= count; i++) '段落$i'].join('\n\n')}',
+                  isStreaming: streaming,
+                ),
+            ],
           ),
           nodeKey: 'live-node-spacing',
+          onLinkClick: opened.add,
         );
         final node = tester.getSemantics(first);
         firstId ??= node.id;
         expect(node.id, firstId);
-        expect(node.label, '第一段');
+        expect(node.label, isEmpty);
+        final link = find.semantics.byLabel('第一段').evaluate().single;
+        linkId ??= link.id;
+        expect(link.id, linkId);
+        expect(link.getSemanticsData().flagsCollection.isLink, isTrue);
         if (count > 1) {
           final next = tester.getSemantics(
             find.text('段落$count', findRichText: true),
@@ -313,6 +335,9 @@ void main() {
           expect(next.label, '段落$count');
         }
       }
+      tester.semantics.tap(find.semantics.byLabel('第一段'));
+      await tester.pump();
+      expect(opened, ['https://example.com']);
     },
   );
 
