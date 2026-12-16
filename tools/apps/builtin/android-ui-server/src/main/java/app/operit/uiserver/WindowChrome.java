@@ -8,7 +8,6 @@ import android.graphics.Paint;
 import android.graphics.Region;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
-import android.os.Build;
 import android.text.Layout;
 import android.text.StaticLayout;
 import android.text.TextPaint;
@@ -224,8 +223,7 @@ final class WindowChrome {
         try (SurfaceControl.Transaction transaction = new SurfaceControl.Transaction()) {
             SurfaceControl layer = (SurfaceControl) getSurfaceControl.invoke(surface);
             setLayerRadius.invoke(transaction, layer, cornerRadius * bufferWidth / surface.getWidth());
-            if (Build.VERSION.SDK_INT >= 31) root.getRootSurfaceControl().applyTransactionOnDraw(transaction);
-            else transaction.apply();
+            transaction.apply();
             updateLayerRadius = false;
             return true;
         } catch (ReflectiveOperationException error) {

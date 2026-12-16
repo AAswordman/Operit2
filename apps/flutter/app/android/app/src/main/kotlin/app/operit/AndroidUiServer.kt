@@ -23,6 +23,7 @@ import org.json.JSONObject
 internal class AndroidUiServer(private val context: Context) {
     private val owner = Binder()
     @Volatile private var server: IUiServer? = null
+        get() = field?.takeIf { it.asBinder().isBinderAlive }
     @Volatile private var released = false
 
     /** Selects the already-authorized platform capability without requesting permissions. */
