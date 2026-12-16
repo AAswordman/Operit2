@@ -162,6 +162,12 @@ export class WebViewHostApiImpl {
     return this.webView(instanceId).getController().getTitle();
   }
 
+  /** Controls native scroll notifications independently from position queries. */
+  setScrollEventsEnabled(instanceId: number, enabled: boolean): void {
+    this.webView(instanceId).setScrollEventsEnabled(enabled);
+  }
+
+  /** Scrolls an attached native view to an absolute position. */
   scrollTo(instanceId: number, x: number, y: number): void {
     const webView = this.webView(instanceId);
     webView.waitControllerAttached().then(() => {

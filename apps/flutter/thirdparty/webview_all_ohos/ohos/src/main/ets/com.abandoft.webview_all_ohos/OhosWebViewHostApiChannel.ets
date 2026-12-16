@@ -212,6 +212,10 @@ export class OhosWebViewHostApiChannel implements MethodCallHandler {
         case 'WebView.getTitle':
           result.success(this.webViewApi.getTitle(call.argument('instanceId')));
           return;
+        case 'WebView.setScrollEventsEnabled':
+          this.webViewApi.setScrollEventsEnabled(call.argument('instanceId'), call.argument('enabled'));
+          result.success(null);
+          return;
         case 'WebView.scrollTo':
           this.webViewApi.scrollTo(call.argument('instanceId'), call.argument('x'), call.argument('y'));
           result.success(null);

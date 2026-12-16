@@ -1081,12 +1081,14 @@ ${params.functionBody}
   Future<void> setUserAgent(String? userAgent) =>
       _webView.settings.setUserAgentString(userAgent);
 
+  /// Subscribes the native bridge only while an application callback is present.
   @override
   Future<void> setOnScrollPositionChange(
     void Function(ScrollPositionChange scrollPositionChange)?
     onScrollPositionChange,
   ) async {
     _onScrollPositionChangedCallback = onScrollPositionChange;
+    await _webView.setScrollEventsEnabled(onScrollPositionChange != null);
   }
 
   /// Enables or disables full screen rotate within WebView.
@@ -1340,7 +1342,6 @@ ${params.functionBody}
     _onJavaScriptPrompt = onJavaScriptTextInputDialog;
     return _webChromeClient.setSynchronousReturnValueForOnJsPrompt(true);
   }
-
 }
 
 /// Ohos implementation of [PlatformWebViewPermissionRequest].
@@ -1557,7 +1558,7 @@ class OhosWebViewWidgetCreationParams
     required super.controller,
     super.layoutDirection,
     super.gestureRecognizers,
-    this.displayWithHybridComposition = false,
+    this.displayWithHybridComposition = true,
     @visibleForTesting InstanceManager? instanceManager,
     @visibleForTesting
     this.platformViewsServiceProxy = const PlatformViewsServiceProxy(),
@@ -1568,7 +1569,7 @@ class OhosWebViewWidgetCreationParams
   /// [PlatformWebViewWidgetCreationParams].
   OhosWebViewWidgetCreationParams.fromPlatformWebViewWidgetCreationParams(
     PlatformWebViewWidgetCreationParams params, {
-    bool displayWithHybridComposition = false,
+    bool displayWithHybridComposition = true,
     @visibleForTesting InstanceManager? instanceManager,
     @visibleForTesting
     PlatformViewsServiceProxy platformViewsServiceProxy =
@@ -1600,14 +1601,10 @@ class OhosWebViewWidgetCreationParams
   /// Whether the [WebView] will be displayed using the Hybrid Composition
   /// PlatformView implementation.
   ///
-  /// For most use cases, this flag should be set to false. Hybrid Composition
-  /// can have performance costs but doesn't have the limitation of rendering to
-  /// an Ohos SurfaceTexture. See
-  /// * https://flutter.dev/docs/development/platform-integration/platform-views#performance
-  /// * https://github.com/flutter/flutter/issues/104889
-  /// * https://github.com/flutter/flutter/issues/116954
+  /// Native display composition keeps ArkWeb in the ArkUI display and input
+  /// trees. It requires the SDK's OHOS external-view embedder.
   ///
-  /// Defaults to false.
+  /// Defaults to true.
   final bool displayWithHybridComposition;
 
   @override

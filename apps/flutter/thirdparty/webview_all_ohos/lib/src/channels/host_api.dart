@@ -235,6 +235,15 @@ class WebViewHostApi {
     });
   }
 
+  /// Enables native scroll notifications for an observed WebView.
+  Future<void> setScrollEventsEnabled(int instanceId, bool enabled) {
+    return _host.invoke<void>('WebView.setScrollEventsEnabled', {
+      'instanceId': instanceId,
+      'enabled': enabled,
+    });
+  }
+
+  /// Sets the native WebView's absolute scroll position.
   Future<void> scrollTo(int instanceId, int x, int y) {
     return _host.invoke<void>('WebView.scrollTo', <String, Object?>{
       'instanceId': instanceId,

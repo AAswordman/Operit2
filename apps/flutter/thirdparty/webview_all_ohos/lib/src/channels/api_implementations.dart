@@ -381,7 +381,18 @@ class WebViewHostApiImpl extends WebViewHostApi {
     return getTitle(instanceManager.getIdentifier(instance)!);
   }
 
-  /// Helper method to convert instances ids to objects.
+  /// Controls scroll notifications for this native instance.
+  Future<void> setScrollEventsEnabledFromInstance(
+    WebView instance,
+    bool enabled,
+  ) {
+    return setScrollEventsEnabled(
+      instanceManager.getIdentifier(instance)!,
+      enabled,
+    );
+  }
+
+  /// Scrolls the native instance to an absolute position.
   Future<void> scrollToFromInstance(WebView instance, int x, int y) {
     return scrollTo(instanceManager.getIdentifier(instance)!, x, y);
   }

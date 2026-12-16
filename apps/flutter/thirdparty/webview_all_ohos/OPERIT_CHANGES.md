@@ -18,3 +18,15 @@ main-frame document-start script is retained independently from user scripts,
 so navigation and user-script removal do not reset page zoom. Website-provided
 root CSS zoom is preserved and restored when page zoom returns to 1x. This path
 uses ArkWeb script execution; the application's browser enables JavaScript.
+
+Native scroll offsets are cached independently from Flutter notifications. The
+bridge sends scroll callbacks only while `setOnScrollPositionChange` has a
+listener, avoiding per-scroll channel traffic during ordinary browsing. ArkWeb's
+fractional offsets are rounded to the existing integer bridge contract before
+position queries or notifications; unchanged positions are not sent twice.
+
+The widget defaults to native display composition. It requires the operit.19
+engine's OHOS external-view compositor: ArkWeb stays in the ArkUI display tree
+and receives touch, mouse and wheel input directly. Flutter content above the
+view uses transparent overlay surfaces. The operit.18 engine does not implement
+this native composition path.

@@ -186,7 +186,7 @@ the referenced source files and CI workflows when changing a build dependency.
 
 | Input | Version or pin | Source of truth |
 | --- | --- | --- |
-| Flutter SDK | AAswordman/flutter-ohos, 3.41.10-ohos-0.0.2-beta.operit.18 | `apps/flutter/app/.fvmrc`, installed through FVM |
+| Flutter SDK | AAswordman/flutter-ohos, 3.41.10-ohos-0.0.2-beta.operit.19 | `apps/flutter/app/.fvmrc`, installed through FVM |
 | FVM | 4.3.0 | `FVM_VERSION` in the Flutter CI workflows; Dart pub global package |
 | Dart SDK | `^3.10.8` | `apps/flutter/app/pubspec.yaml`; supplied by the pinned Flutter SDK |
 | Rust toolchain | 1.95.0 | `RUST_TOOLCHAIN_VERSION` in `.github/workflows/`; rustup |
@@ -743,10 +743,18 @@ OpenHarmony builds require the OpenHarmony Flutter SDK maintained at:
 https://github.com/AAswordman/flutter-ohos.git
 ```
 
-All platforms use the pinned Operit fork release **3.41.10-ohos-0.0.2-beta.operit.18** configured in
+All platforms use the pinned Operit fork release **3.41.10-ohos-0.0.2-beta.operit.19** configured in
 `apps/flutter/app/.fvmrc`. FVM installs the tagged source at
 `.fvm/flutter_sdk`. Android resolves the Java embedding and arm64 engine for
-Debug, Profile, and Release from Maven version `1.0.0-42d3d75a-operit.18-d5f929003`.
+Debug, Profile, and Release from Maven version `1.0.0-42d3d75a-operit.19-005d1e402`.
+Android and OpenHarmony artifacts share engine source commit
+`005d1e402629aa769f2d969b0b7dd0137bc1036b`.
+OpenHarmony downloads six native engine and ArkUI embedding archives from the
+same `.19` release: arm64 and x64, each in Debug, Profile, and Release. The WebView
+uses native ArkUI display composition and native input; Flutter content above it
+is rendered into transparent overlay surfaces. This requires the `.19` engine.
+Keep the SDK's platform compiler selection: Android and desktop use
+`desktop-compiler`, while OpenHarmony uses its matching OHOS Dart toolchain.
 The SDK's Windows engine cache downloads its Debug, Profile, and Release
 archives from the `operit.14` release.
 After checkout, run `fvm install --skip-pub-get` and

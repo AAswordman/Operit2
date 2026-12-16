@@ -363,6 +363,11 @@ class WebView extends OhosObject {
     return api.getTitleFromInstance(this);
   }
 
+  /// Enables native notifications only while a consumer observes scrolling.
+  Future<void> setScrollEventsEnabled(bool enabled) {
+    return api.setScrollEventsEnabledFromInstance(this, enabled);
+  }
+
   /// Sets the absolute scroll position of this WebView.
   ///
   /// Native scroll updates are reported through [onScrollChanged].
