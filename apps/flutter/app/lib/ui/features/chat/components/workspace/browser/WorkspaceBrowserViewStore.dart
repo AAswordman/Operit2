@@ -308,24 +308,50 @@ class WorkspaceBrowserViewStore extends ChangeNotifier {
     await _sessions.openExternal(tab.id, tab.url);
   }
 
+  /// Keeps toolbar errors on their originating tab and reconciles missed closes.
+  Future<void> _runToolbarCommand(
+    WorkspaceBrowserTabState tab,
+    Future<RuntimeBrowserCommandResult> Function(String) command,
+  ) async {
+    try {
+      await command(tab.id);
+    } catch (error) {
+      if (tab.isDisposed) return;
+      tab.update(errorText: error.toString(), isLoading: false);
+      final List<RuntimeBrowserSessionInfo> sessions;
+      try {
+        sessions = await _sessions.listSessions();
+      } catch (_) {
+        // An unreachable owner is not proof that the session was closed.
+        return;
+      }
+      if (identical(_tabById(tab.id), tab) &&
+          !sessions.any((session) => session.sessionId == tab.id)) {
+        _removeSession(tab.id);
+      }
+    }
+  }
+
   /// Navigates the current real owner WebView backward.
   void goBack() {
-    unawaited(_sessions.goBack(_requireCurrentTab().id));
+    final tab = currentTab;
+    if (tab == null) return;
+    unawaited(_runToolbarCommand(tab, _sessions.goBack));
   }
 
   /// Navigates the current real owner WebView forward.
   void goForward() {
-    unawaited(_sessions.goForward(_requireCurrentTab().id));
+    final tab = currentTab;
+    if (tab == null) return;
+    unawaited(_runToolbarCommand(tab, _sessions.goForward));
   }
 
   /// Reloads or stops the current real owner WebView.
   void refreshOrStop() {
-    final tab = _requireCurrentTab();
-    if (tab.isLoading) {
-      unawaited(_sessions.stop(tab.id));
-      return;
-    }
-    unawaited(_sessions.reload(tab.id));
+    final tab = currentTab;
+    if (tab == null) return;
+    final command = tab.isLoading ? _sessions.stop : _sessions.reload;
+    unawaited(_runToolbarCommand(tab, command));
   }
 
   /// Toggles the current URL in the controller app bookmark store.
