@@ -1,4 +1,5 @@
 #include "linux/error_mapping.h"
+#include "fs/host_links.h"
 #include "linux/events/inotify.h"
 #include "linux/files/memory_file.h"
 #include "linux/syscalls.h"
@@ -40,6 +41,10 @@ void chmod_descriptor(int descriptor, mode_t mode) {
 
 void chmod_path(const Path &path, mode_t mode) {
     path.require_writable();
+#ifdef OPERIT_EMULATED_SYMLINKS
+    if (S_ISLNK(path.stat().st_mode))
+        guest_error(95);
+#endif
 #if defined(__linux__) && defined(SYS_fchmodat2)
     // The guest resolver already followed the final link when requested.
     // Always forbid the host from following another final link.
@@ -62,7 +67,7 @@ int64_t Syscalls::dispatch_path(CpuState &cpu) {
         auto contents = memory_.string(a[0]);
         auto path = at_path(a[1], a[2], false);
         path.require_writable();
-        check_host(::symlinkat(contents.c_str(), path.parent.get(), path.name.c_str()));
+        host_links::create(contents, path.parent.get(), path.name.c_str());
         return 0;
     }
     case 37: { // linkat

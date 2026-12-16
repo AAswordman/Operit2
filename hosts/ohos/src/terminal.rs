@@ -12,7 +12,6 @@ use operit_host_api::{
 };
 use operit_host_native_common::{NativePtyShellCommand, NativePtyTerminalHost};
 use sha2::{Digest, Sha256};
-use tar::Archive;
 use uuid::Uuid;
 
 const PLATFORM: &str = "ohos";
@@ -723,11 +722,9 @@ fn verifyRootfsArchiveSha256(path: &Path, expectedChecksum: &str) -> HostResult<
 fn extractRootfsArchive(archivePath: &Path, destination: &Path) -> HostResult<()> {
     let archiveFile = File::open(archivePath)?;
     let decoder = GzDecoder::new(BufReader::new(archiveFile));
-    let mut archive = Archive::new(decoder);
-    archive.unpack(destination).map_err(|error| {
+    operit_host_native_common::TerminalRootfs::extractBundled(decoder, destination).map_err(|error| {
         HostError::new(format!(
-            "OpenHarmony vroot rootfs extraction failed: {:#}",
-            anyhow::Error::new(error)
+            "OpenHarmony vroot rootfs extraction failed: {}", error.message
         ))
     })
 }

@@ -100,6 +100,10 @@ set(OPERIT_ARM64_PLATFORM_SOURCES src/base/sha256.cpp src/linux/network/resolver
 if(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
     set(OPERIT_ARM64_PLATFORM_SOURCES ../../platform/ohos/sha256.cpp ../../platform/ohos/resolver.cpp ../../platform/ohos/native_lock_worker.cpp)
 endif()
+option(OPERIT_EMULATED_SYMLINKS "Store Linux symlinks on regular inodes with user.operit.symlink metadata" OFF)
+if(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
+    set(OPERIT_EMULATED_SYMLINKS ON)
+endif()
 add_library(operit_arm64 STATIC
     ${OPERIT_ARM64_PLATFORM_SOURCES}
     src/acceleration/fixed_components.cpp
@@ -234,6 +238,9 @@ add_library(operit_arm64 STATIC
     src/runtime/tasks/executor.cpp
 )
 target_compile_definitions(operit_arm64 PUBLIC OPERIT_EXECUTION_DIAGNOSTICS=$<BOOL:${OPERIT_EXECUTION_DIAGNOSTICS}>)
+if(OPERIT_EMULATED_SYMLINKS)
+    target_compile_definitions(operit_arm64 PUBLIC OPERIT_EMULATED_SYMLINKS=1)
+endif()
 target_compile_definitions(operit_arm64 PRIVATE OPERIT_ARM64_WASM=$<BOOL:${OPERIT_ARM64_WASM}>)
 if(OPERIT_ARM64_GUEST_AOT_PROFILE OR OPERIT_ARM64_GUEST_AOT_EXTRA_PROFILES OR OPERIT_ARM64_GUEST_AOT_ELFS)
     set(OPERIT_GUEST_AOT_RANKING_ARGS)
@@ -447,6 +454,9 @@ if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
             add_test(NAME ${test_name} COMMAND ${target})
             set_tests_properties(${test_name} PROPERTIES TIMEOUT 15)
         endfunction()
+        if(OPERIT_EMULATED_SYMLINKS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            add_runtime_test(operit-arm64-host-links-tests tests/host_links.cpp arm64-host-links)
+        endif()
         add_runtime_test(operit-arm64-lock-wait-tests tests/native_lock_wait.cpp arm64-lock-wait)
         set_tests_properties(arm64-lock-wait PROPERTIES TIMEOUT 10)
         add_executable(operit-arm64-cpu-validation tests/cpu_validation.cpp)

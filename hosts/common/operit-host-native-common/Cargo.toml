@@ -7,7 +7,7 @@ publish = false
 
 [features]
 default = []
-terminal-rootfs = ["http", "dep:fs2", "dep:tar", "dep:sha2", "dep:lzma-rust2", "dep:operit-util"]
+terminal-rootfs = ["http", "dep:fs2", "dep:tar", "dep:sha2", "dep:lzma-rust2", "dep:operit-util", "dep:libc"]
 app-install = ["dep:flate2", "dep:tar", "dep:zip"]
 daemon = ["dep:tokio"]
 fs = ["dep:operit-host-native-filesystem"]

@@ -1,4 +1,5 @@
 #include "base/host_io.h"
+#include "fs/host_links.h"
 #include "base/random.h"
 #include "linux/abi.h"
 #include "linux/error_mapping.h"
@@ -457,6 +458,13 @@ int64_t Syscalls::dispatch_file(CpuState &cpu) {
             std::memcpy(data.data() + used + 8, &next, 8);
             std::memcpy(data.data() + used + 16, &length, 2);
             data[used + 18] = item->d_type;
+#ifdef OPERIT_EMULATED_SYMLINKS
+            struct stat info{};
+            check_host(::fstatat(entry.host.get(), item->d_name, &info, AT_SYMLINK_NOFOLLOW));
+            host_links::translate_stat(entry.host.get(), item->d_name, info);
+            if (S_ISLNK(info.st_mode))
+                data[used + 18] = DT_LNK;
+#endif
             std::memcpy(data.data() + used + 19, item->d_name, name_size);
             used += record_size;
         }

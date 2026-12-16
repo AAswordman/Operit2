@@ -6,6 +6,9 @@ pub mod AppInstaller;
 #[cfg(feature = "terminal-rootfs")]
 pub mod TerminalRootfs;
 
+#[cfg(feature = "terminal-rootfs")]
+pub mod RootfsSymlink;
+
 pub mod DartPort;
 pub mod SharedBuffer;
 

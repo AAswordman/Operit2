@@ -1,4 +1,5 @@
 #include "linux/files/metadata.h"
+#include "fs/host_links.h"
 #include "linux/error_mapping.h"
 #include <algorithm>
 #include <array>
@@ -155,6 +156,10 @@ int xattr_error(int error) {
 // Exposing native security/trusted namespaces would imply Linux LSM/capability
 // checks that the host xattr API does not implement.
 void validate_name(const std::string &name) {
+#ifdef OPERIT_EMULATED_SYMLINKS
+    if (name == host_links::attribute)
+        guest_error(95);
+#endif
     if (name.empty())
         guest_error(34);
     if (name.size() > 255)
@@ -193,7 +198,11 @@ std::vector<uint8_t> attribute_list(int fd) {
             const size_t length = strnlen(native.data() + position, left);
             if (length == left)
                 guest_error(5);
-            if (length > 5 && !std::memcmp(native.data() + position, "user.", 5))
+            if (length > 5 && !std::memcmp(native.data() + position, "user.", 5)
+#ifdef OPERIT_EMULATED_SYMLINKS
+                && std::strcmp(native.data() + position, host_links::attribute)
+#endif
+            )
                 result.insert(result.end(), native.data() + position, native.data() + position + length + 1);
             position += length + 1;
         }

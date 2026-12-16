@@ -1,4 +1,5 @@
 #include "fs/filesystem.h"
+#include "fs/host_links.h"
 #include "base/support.h"
 #include "linux/error_mapping.h"
 #include <algorithm>
@@ -224,6 +225,7 @@ struct stat Path::stat() const {
     }
     struct stat info{};
     check_host(::fstatat(parent.get(), name.c_str(), &info, AT_SYMLINK_NOFOLLOW));
+    host_links::translate_stat(parent.get(), name.c_str(), info);
     return info;
 }
 std::string Path::readlink() const {
@@ -235,12 +237,7 @@ std::string Path::readlink() const {
             guest_error(22);
         return node->target();
     }
-    char buffer[max_path];
-    ssize_t count = ::readlinkat(parent.get(), name.c_str(), buffer, sizeof(buffer));
-    check_host(count);
-    if (size_t(count) == sizeof(buffer))
-        guest_error(36);
-    return std::string(buffer, count);
+    return host_links::read(parent.get(), name.c_str());
 }
 FD Path::open(int flags, mode_t mode) const {
     verify_scope(anchor, scope_root);
@@ -249,6 +246,13 @@ FD Path::open(int flags, mode_t mode) const {
     if ((flags & O_ACCMODE) != O_RDONLY || (flags & (O_CREAT | O_TRUNC)))
         require_writable();
     struct stat info{};
+#ifdef OPERIT_EMULATED_SYMLINKS
+    if (::fstatat(parent.get(), name.c_str(), &info, AT_SYMLINK_NOFOLLOW) == 0) {
+        host_links::translate_stat(parent.get(), name.c_str(), info);
+        if (S_ISLNK(info.st_mode))
+            guest_error(40);
+    }
+#endif
     if (!permits_devices() && ::fstatat(parent.get(), name.c_str(), &info, AT_SYMLINK_NOFOLLOW) == 0 &&
         (S_ISCHR(info.st_mode) || S_ISBLK(info.st_mode)))
         guest_error(13);
@@ -631,6 +635,8 @@ Path Filesystem::resolve_anchored(const std::string &path, const Path &base, uin
             if (rc < 0 && errno != ENOENT)
                 guest_error(linux_errno(errno));
             exists = rc == 0;
+            if (exists)
+                host_links::translate_stat(directory->fd.get(), component.c_str(), info);
             symlink = exists && S_ISLNK(info.st_mode);
             if (exists && no_xdev && info.st_dev != descriptor_stat(directory->fd.get()).st_dev)
                 guest_error(18);
@@ -662,13 +668,7 @@ Path Filesystem::resolve_anchored(const std::string &path, const Path &base, uin
                     guest_error(2);
                 target = node->target();
             } else {
-                char buffer[max_path];
-                const ssize_t count = ::readlinkat(directory->fd.get(), component.c_str(),
-                                                   buffer, sizeof(buffer));
-                check_host(count);
-                if (size_t(count) == sizeof(buffer))
-                    guest_error(36);
-                target.assign(buffer, size_t(count));
+                target = host_links::read(directory->fd.get(), component.c_str());
             }
             if (target.empty())
                 guest_error(2);
