@@ -2,6 +2,10 @@ use super::*;
 use operit_store::CoreSpaceStore::CoreSpaceLinkAdvertisement;
 use operit_store::NetworkControlStore::NetworkControlIdentityAssignment;
 
+mod watch_distribution {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/device_space/watch_distribution.rs"));
+}
+
 /// Creates a cyclic graph with a single last-hop bridge to the fourth member.
 fn routedMesh(prefix: &str) -> (Vec<CoreNodeRouter>, Vec<Arc<ApprovalMeshPeer>>) {
     let routers = (0..4)

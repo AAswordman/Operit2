@@ -31,7 +31,9 @@ use crate::RuntimeRemoteLinkService::{
 mod sync_dispatch;
 #[path = "route_forwarding.rs"]
 mod route_forwarding;
-use route_forwarding::{requireRouteMember, requireRoutableTarget, RouteParticipant};
+#[path = "watch_distribution.rs"]
+mod watch_distribution;
+use route_forwarding::{requireNonStreamRoute, requireRouteMember, requireRoutableTarget, RouteParticipant};
 #[path = "device_tools.rs"]
 mod device_tools;
 use operit_tools::tools::DeviceTools::{DeviceToolService, DEVICE_TOOL_TARGET};
@@ -63,6 +65,7 @@ struct CoreNodePushState {
 /// Routes incoming Core Link traffic through CoreNode Binding and Space routing state.
 #[derive(Clone)]
 pub struct CoreNodeRouter {
+    watches: watch_distribution::WatchDistribution,
     deviceToolService: Arc<std::sync::OnceLock<Arc<dyn DeviceToolService>>>,
     peerServices: Arc<std::sync::OnceLock<NodeServices>>,
     localCore: Arc<CoreNodeLocalRuntime>,
@@ -327,6 +330,7 @@ impl CoreNodeRouter {
             }))
             .map_err(|error| error.to_string())?;
         let router = Self {
+            watches: Default::default(),
             deviceToolService: Arc::new(std::sync::OnceLock::new()),
             peerServices,
             localCore,
@@ -1186,18 +1190,17 @@ impl CoreNodeRouter {
         );
         // Embedded stream IDs belong to the producing Core's process. A local
         // persisted snapshot cannot host a remote generation's physical stream.
-        let targetNodeId = self.bindingStore.binding(&bindingKey)?.nodeId;
-        self.requireRoutePermission(&route, &originNodeId, &targetNodeId)?;
+        let binding = self.bindingStore.binding(&bindingKey)?;
         operit_util::AppLogger::AppLogger::trace(
             "CoreNodeRouteTrace",
             &format!(
                 "embedded_route_target requestId={} streamId={} routeMethod={} local={} target={}",
-                request.requestId.0, streamId, route.methodName, self.localNodeId, targetNodeId
+                request.requestId.0, streamId, route.methodName, self.localNodeId, binding.nodeId
             ),
         );
         // Preserve transport EOF and opening errors for the observer. A fresh
         // message descriptor can reopen the source without restarting generation.
-        self.watchBindingNode(targetNodeId, request, originNodeId).await
+        self.watchBindingNode(&binding, request, originNodeId).await
     }
 
     /// Opens one push on an explicit target CoreNode.
@@ -1308,59 +1311,21 @@ impl CoreNodeRouter {
 
     /// Opens one Binding watch segment on an explicit CoreNode.
     #[allow(non_snake_case)]
-    pub(crate) async fn watchBindingNode(
+    async fn watchBindingNode(
         &self,
-        targetNodeId: String,
+        binding: &CoreNodeBindingRecord,
         request: CoreWatchRequest,
         originNodeId: String,
     ) -> Result<CoreEventStream, CoreLinkError> {
-        if request.target == CORE_STREAM_TARGET {
-            let route = embeddedStreamSourceRoute(&request)?;
-            self.requireRoutePermission(&route, &originNodeId, &targetNodeId)?;
+        let targetNodeId = binding.nodeId.clone();
+        if request.target == CORE_STREAM_TARGET || crate::generated_space_watch_route(&request).is_some() {
+            self.requireWatchPermission(&request, &originNodeId, &targetNodeId)?;
             if targetNodeId == self.localNodeId {
-                operit_util::AppLogger::AppLogger::trace(
-                    "CoreNodeRouteTrace",
-                    &format!(
-                        "binding_watch_open_local_embedded_stream requestId={} property={} local={}",
-                        request.requestId.0, request.propertyName, self.localNodeId
-                    ),
-                );
                 return self.localCore.watchSpace(request).await;
             }
-            operit_util::AppLogger::AppLogger::trace(
-                "CoreNodeRouteTrace",
-                &format!(
-                    "binding_watch_open_remote_embedded_stream requestId={} property={} local={} target={}",
-                    request.requestId.0, request.propertyName, self.localNodeId, targetNodeId
-                ),
-            );
-            return self
-                .watchNodeSpaceWithOrigin(targetNodeId, request, originNodeId)
-                .await;
-        }
-        if let Some(route) = crate::generated_space_watch_route(&request) {
-            self.requireRoutePermission(&route, &originNodeId, &targetNodeId)?;
-            if targetNodeId == self.localNodeId {
-                operit_util::AppLogger::AppLogger::trace(
-                    "CoreNodeRouteTrace",
-                    &format!(
-                        "binding_watch_open_local_space requestId={} property={} local={}",
-                        request.requestId.0, request.propertyName, self.localNodeId
-                    ),
-                );
-                return self.localCore.watchSpace(request).await;
-            }
-            AppLogger::v_with_level(
-                "CoreNodeRouteTrace",
-                &format!(
-                    "binding_watch_open_remote_space requestId={} property={} local={} target={}",
-                    request.requestId.0, request.propertyName, self.localNodeId, targetNodeId
-                ),
-                VERBOSE_LEVEL_5,
-            );
-            return self
-                .watchNodeSpaceWithOrigin(targetNodeId, request, originNodeId)
-                .await;
+            let mut route = self.initialSpaceRouteWithOrigin(targetNodeId, request, originNodeId)?;
+            route.routeKind = RoutedCoreRequestKind::BindingWatch { generation: binding.generation };
+            return self.forwardWatch(None, route).await;
         }
         if targetNodeId == self.localNodeId {
             return operit_link::withCoreForceLocal(self.localCore.watch(request)).await;
@@ -1479,7 +1444,7 @@ impl CoreNodeRouter {
             } else {
                 match self
                     .watchBindingNode(
-                        binding.nodeId.clone(),
+                        &binding,
                         request.clone(),
                         originNodeId.clone(),
                     )
@@ -1926,7 +1891,7 @@ impl CoreNodeRouter {
         let correlation = request.payload.requestId.clone();
         crate::fault_isolation::call(&context, correlation, async {
         let requestId = request.payload.requestId.clone();
-        if let Err(error) = requireRoutableTarget(&request.payload.target) {
+        if let Err(error) = requireNonStreamRoute(&request.payload.target, request.routeKind) {
             return CoreCallResponse::err(requestId, error);
         }
         if request.payload.target == NODE_SPACE_TARGET {
@@ -1999,6 +1964,10 @@ impl CoreNodeRouter {
         }
         match self.validateIncomingRoute(&previousNodeId, &request) {
             Ok(true) => {
+                if request.payload.target == watch_distribution::ADMISSION_TARGET {
+                    let result = self.authorizeWatchJoin(request);
+                    return CoreCallResponse { requestId, result };
+                }
                 if request.payload.target == crate::PeerRouter::SPACE_CONNECTION_TARGET {
                     let result = async {
                         if request.routeKind != RoutedCoreRequestKind::Target
@@ -2064,7 +2033,7 @@ impl CoreNodeRouter {
         let context = format!("Space request {}::{} [{}]", request.payload.target, request.payload.propertyName, request.payload.requestId.0);
         crate::fault_isolation::link(&context, async {
         // 节点控制 Service 是本机 Proxy 表面；远端只能进入业务路由。
-        requireRoutableTarget(&request.payload.target)?;
+        requireNonStreamRoute(&request.payload.target, request.routeKind)?;
 
         if self.validateIncomingRoute(&previousNodeId, &request)? {
             if request.routeKind == RoutedCoreRequestKind::SpaceBinding {
@@ -2121,7 +2090,7 @@ impl CoreNodeRouter {
                     .watchSpaceWithOrigin(request.payload, request.originNodeId)
                     .await;
             }
-            return if request.routeKind == RoutedCoreRequestKind::SpaceRoute {
+            return if matches!(request.routeKind, RoutedCoreRequestKind::SpaceRoute | RoutedCoreRequestKind::BindingWatch { .. }) {
                 self.requireWatchPermission(&request.payload, &request.originNodeId, &self.localNodeId)?;
                 self.localCore.watchSpace(request.payload).await
             } else if request.payload.target == CORE_STREAM_TARGET {
@@ -2145,7 +2114,7 @@ impl CoreNodeRouter {
         let context = format!("Space request {}::{} [{}]", request.payload.target, request.payload.methodName, request.payload.requestId.0);
         crate::fault_isolation::link(&context, async {
         // 节点控制 Service 是本机 Proxy 表面；远端只能进入业务路由。
-        requireRoutableTarget(&request.payload.target)?;
+        requireNonStreamRoute(&request.payload.target, request.routeKind)?;
 
         if request.payload.target == NODE_SYNC_TARGET {
             let atTarget = self.validatePeerSyncRoute(&previousNodeId, &request)?;
@@ -2523,18 +2492,12 @@ impl CoreRouteRuntime for CoreNodeRouter {
             if request.target == CORE_STREAM_TARGET {
                 let route = embeddedStreamSourceRoute(&request)?;
                 let bindingKey = route.bindingKey(embeddedStreamSourceArgs(&request)?)?;
-                let targetNodeId = router.bindingStore.binding(&bindingKey)?.nodeId;
-                router.requireRoutePermission(&route, &router.localNodeId, &targetNodeId)?;
-                if targetNodeId == router.localNodeId {
+                let binding = router.bindingStore.binding(&bindingKey)?;
+                if binding.nodeId == router.localNodeId {
+                    router.requireRoutePermission(&route, &router.localNodeId, &binding.nodeId)?;
                     return Ok(localStream);
                 }
-                return router
-                    .watchNodeSpaceWithOrigin(
-                        targetNodeId,
-                        request,
-                        router.localNodeId.clone(),
-                    )
-                    .await;
+                return router.watchBindingNode(&binding, request, router.localNodeId.clone()).await;
             }
             let route = crate::generated_core_watch_route(&request)?;
             match route {
@@ -4107,6 +4070,7 @@ mod tests {
             targetNodeId.to_string(),
         ));
         CoreNodeRouter {
+            watches: Default::default(),
             deviceToolService: Arc::new(std::sync::OnceLock::new()),
             peerServices: Arc::new(OnceLock::new()),
             localCore: Arc::new(testLocalRuntime(storage)),
@@ -4228,6 +4192,7 @@ mod tests {
         let bindingRuntime: Arc<dyn CoreNodeBindingRuntime> = bindingStore.clone();
         (
             CoreNodeRouter {
+                watches: Default::default(),
                 deviceToolService: Arc::new(std::sync::OnceLock::new()),
                 peerServices: Arc::new(OnceLock::new()),
                 localCore: Arc::new(localRuntime),
@@ -4577,7 +4542,7 @@ mod tests {
             _previousNodeId: String,
             request: RoutedCoreRequest<CoreWatchRequest>,
         ) -> Result<CoreEventStream, CoreLinkError> {
-            assert_eq!(request.routeKind, RoutedCoreRequestKind::SpaceRoute);
+            assert!(matches!(request.routeKind, RoutedCoreRequestKind::BindingWatch { .. }));
             let payload = request.payload;
             if payload.target == CORE_STREAM_TARGET {
                 self.embeddedStreamOpened.store(true, Ordering::SeqCst);
@@ -4648,7 +4613,7 @@ mod tests {
             _previousNodeId: String,
             request: RoutedCoreRequest<CoreWatchRequest>,
         ) -> Result<CoreEventStream, CoreLinkError> {
-            assert_eq!(request.routeKind, RoutedCoreRequestKind::SpaceRoute);
+            assert!(matches!(request.routeKind, RoutedCoreRequestKind::SpaceRoute | RoutedCoreRequestKind::BindingWatch { .. }));
             let payload = request.payload;
             if payload.target == CORE_STREAM_TARGET {
                 return self.openEmbeddedStream(payload);

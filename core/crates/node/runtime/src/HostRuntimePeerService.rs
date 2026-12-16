@@ -1223,6 +1223,12 @@ fn parseTransport(t: &str) -> Result<PeerTransport, CoreLinkError> { match t {
 } }
 #[async_trait(?Send)]
 impl RuntimePeerService for HostRuntimePeerService {
+    /// Scopes shared subscriptions to the currently authenticated carrier.
+    fn watchGeneration(&self, node: &str) -> Result<u32, CoreLinkError> {
+        self.peerChannel(node).map(|channel| channel.generation()).ok_or_else(||
+            CoreLinkError::new("PEER_LINK_CLOSED", "Watch carrier is no longer active"))
+    }
+
     /// Negotiates a Space-scoped connection without changing any manual pairing record.
     async fn issueSpaceConnection(&self, node: &str) -> Result<crate::PeerRouter::SpaceConnectionOffer, CoreLinkError> {
         self.createSpaceOffer(node).await

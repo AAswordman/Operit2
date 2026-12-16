@@ -1023,6 +1023,8 @@ pub enum RoutedCoreRequestKind {
     /// Resolves the generated Binding at the addressed adjacent Space router.
     /// The resolved request continues using the ordinary SpaceRoute namespace.
     SpaceBinding,
+    /// Identifies a resolved Space watch segment across all hops of a Binding generation.
+    BindingWatch { generation: i64 },
 }
 
 /// Carries one Core operation across the authenticated device-space topology.

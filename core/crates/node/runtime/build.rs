@@ -132,7 +132,7 @@ fn collect_routes(
                     syn::punctuated::Punctuated::<Meta, syn::Token![,]>::parse_terminated)
                     .is_ok_and(|args| args.iter().any(|arg| matches!(arg, Meta::Path(path) if path.is_ident("stream")))));
             let routeKind = if !reverseItem.is_empty() { "push".to_string() }
-                else if event_stream { "watch".to_string() } else { route_kind(&function.sig.output) };
+                else if event_stream { "event".to_string() } else { route_kind(&function.sig.output) };
             let (permissionScope, permissionCapability) = route_permission(&function.attrs)
                 .unwrap_or_else(|| ("Caller".to_string(), String::new()));
             let lifecycle = route_lifecycle(&function.attrs);
@@ -410,6 +410,11 @@ fn render_route_catalog(
         "/// Resolves one annotation-generated Space route from a standard Link watch request.\n",
     );
     output.push_str("pub fn generated_space_watch_route(request: &operit_link::CoreWatchRequest) -> Option<GeneratedSpaceRoute> { if request.target == operit_link::CORE_INTERNAL_TARGET { generated_space_route_for_method(&request.propertyName) } else { generated_space_route_for_id(&request.target, &request.propertyName) } }\n\n");
+    output.push_str("/// Identifies watches whose full value replaces all prior updates.\npub fn generated_space_state_watch(method: &str) -> bool {\n    match method {\n");
+    for (method, _, _, kind, ..) in declarations {
+        if kind == "watch" { output.push_str(&format!("        {method:?} => true,\n")); }
+    }
+    output.push_str("        _ => false,\n    }\n}\n\n");
     output.push_str(
         "/// Resolves one annotation-generated Space route from a standard Link push request.\n",
     );
@@ -489,13 +494,13 @@ fn render_space_dispatch(
     output.push_str("pub async fn generated_space_watch_snapshot_on_chat_core(core: &mut operit_runtime::services::ChatServiceCore::ChatServiceCore, request: &operit_link::CoreWatchRequest) -> Result<operit_link::CoreValue, operit_link::CoreLinkError> {\n");
     output.push_str("    match request.propertyName.as_str() {\n");
     for (method, _binding, _targetType, routeKind, _lifecycle, _permissionScope, _permissionCapability, _, _reverseItem, _owned, _node, _factory) in declarations {
-        if routeKind == "watch" {
+        if matches!(routeKind.as_str(), "watch" | "event") {
             output.push_str(&format!("        {method:?} => Box::pin(generated_space_watch_snapshot_on_chat_core_{method}(core, request)).await,\n"));
         }
     }
     output.push_str("        _ => Err(operit_link::CoreLinkError::watchNotFound(&request.registryKey())),\n    }\n}\n\n");
     for (method, _binding, _targetType, routeKind, _lifecycle, _permissionScope, _permissionCapability, _, _reverseItem, _owned, _node, _factory) in declarations {
-        if routeKind == "watch" {
+        if matches!(routeKind.as_str(), "watch" | "event") {
             let receiver = if *_node { _factory.as_str() } else { "core" };
             output.push_str(&format!(
                 "/// Reads one generated Space watch snapshot method on the runtime's main ChatServiceCore.\nasync fn generated_space_watch_snapshot_on_chat_core_{method}(core: &mut operit_runtime::services::ChatServiceCore::ChatServiceCore, request: &operit_link::CoreWatchRequest) -> Result<operit_link::CoreValue, operit_link::CoreLinkError> {{\n    {receiver}.__operit_core_route_watch_snapshot_{method}(request).await\n}}\n\n"
@@ -506,7 +511,7 @@ fn render_space_dispatch(
     output.push_str("pub async fn generated_space_watch_on_chat_core(core: &mut operit_runtime::services::ChatServiceCore::ChatServiceCore, request: operit_link::CoreWatchRequest, attachmentAdopter: std::sync::Arc<dyn Fn(Vec<operit_link::CoreStreamAttachment>) + Send + Sync>) -> Result<operit_link::CoreEventStream, operit_link::CoreLinkError> {\n");
     output.push_str("    match request.propertyName.as_str() {\n");
     for (method, _binding, _targetType, routeKind, _lifecycle, _permissionScope, _permissionCapability, _, _reverseItem, _owned, _node, _factory) in declarations {
-        if routeKind == "watch" {
+        if matches!(routeKind.as_str(), "watch" | "event") {
             output.push_str(&format!(
                 "        {method:?} => Box::pin(generated_space_watch_on_chat_core_{method}(core, request, attachmentAdopter)).await,\n"
             ));
@@ -514,7 +519,7 @@ fn render_space_dispatch(
     }
     output.push_str("        _ => Err(operit_link::CoreLinkError::watchNotFound(&request.registryKey())),\n    }\n}\n\n");
     for (method, _binding, _targetType, routeKind, _lifecycle, _permissionScope, _permissionCapability, _, _reverseItem, _owned, _node, _factory) in declarations {
-        if routeKind == "watch" {
+        if matches!(routeKind.as_str(), "watch" | "event") {
             let receiver = if *_node { _factory.as_str() } else { "core" };
             output.push_str(&format!(
                 "/// Opens one generated Space watch method on the runtime's main ChatServiceCore.\nasync fn generated_space_watch_on_chat_core_{method}(core: &mut operit_runtime::services::ChatServiceCore::ChatServiceCore, request: operit_link::CoreWatchRequest, attachmentAdopter: std::sync::Arc<dyn Fn(Vec<operit_link::CoreStreamAttachment>) + Send + Sync>) -> Result<operit_link::CoreEventStream, operit_link::CoreLinkError> {{\n    {receiver}.__operit_core_route_watch_{method}(request, attachmentAdopter).await\n}}\n\n"
@@ -689,7 +694,7 @@ mod tests {
         let dispatch = render_space_dispatch(&declarations);
         syn::parse_file(&dispatch).expect("generated dispatch must be valid Rust");
         assert!(declarations.iter().all(|route| route.10));
-        assert_eq!(declarations.iter().find(|route| route.0 == "events").unwrap().3, "watch");
+        assert_eq!(declarations.iter().find(|route| route.0 == "events").unwrap().3, "event");
         assert!(dispatch.contains("Service::getInstance(&core.toolPkgRouteHost().getContext()).__operit_core_route_call_list"));
         assert!(dispatch.contains("Service::getInstance(&core.toolPkgRouteHost().getContext()).__operit_core_route_watch_events"));
         assert!(dispatch.contains("core_reverse_stream_channel::<operit_runtime :: Command>"));

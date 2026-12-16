@@ -58,6 +58,15 @@ pub(super) fn requireRoutableTarget(target: &str) -> Result<(), CoreLinkError> {
     Ok(())
 }
 
+/// Prevents a physical watch segment from entering a Call, snapshot or Push namespace.
+pub(super) fn requireNonStreamRoute(target: &str, kind: operit_link::RoutedCoreRequestKind) -> Result<(), CoreLinkError> {
+    requireRoutableTarget(target)?;
+    if matches!(kind, operit_link::RoutedCoreRequestKind::BindingWatch { .. }) {
+        return Err(CoreLinkError::new("INVALID_ROUTE_KIND", "BindingWatch requires a live Watch"));
+    }
+    Ok(())
+}
+
 trait RoutedPayload: Clone {
     fn target(&self) -> &str;
 }
@@ -153,7 +162,7 @@ impl CoreNodeRouter {
         request: RoutedCoreRequest<CoreWatchRequest>,
     ) -> Result<CoreEventStream, CoreLinkError> {
         self.forwardOperation(previous, request, |peer, next, request| async move {
-            peer.watch(&next, request).await
+            self.watches.open(peer, next, request).await
         })
         .await
     }

@@ -33,6 +33,7 @@ struct ApprovalMeshPeer {
     changes: tokio::sync::broadcast::Sender<()>,
     faults: StdMutex<BTreeMap<String, CallFault>>,
     calls: StdMutex<Vec<(String, String)>>,
+    watchOpens: AtomicUsize,
     protocolFailures: StdMutex<BTreeMap<String, CoreLinkError>>,
 }
 
@@ -48,6 +49,7 @@ impl ApprovalMeshPeer {
             changes: tokio::sync::broadcast::channel(16).0,
             faults: StdMutex::new(BTreeMap::new()),
             calls: StdMutex::new(Vec::new()),
+            watchOpens: AtomicUsize::new(0),
             protocolFailures: StdMutex::new(BTreeMap::new()),
         })
     }
@@ -167,13 +169,18 @@ impl RuntimePeerService for ApprovalMeshPeer {
     ) -> Result<CoreEvent, CoreLinkError> {
         unreachable!()
     }
-    /// Exercises watch through the device-space contract fixture.
+    /// Counts physical opens on each outgoing hop and runs the receiving router.
     async fn watch(
         &self,
-        _: &str,
-        _: RoutedCoreRequest<CoreWatchRequest>,
+        node: &str,
+        request: RoutedCoreRequest<CoreWatchRequest>,
     ) -> Result<CoreEventStream, CoreLinkError> {
-        unreachable!()
+        if !self.active.lock().unwrap().contains(node) {
+            return Err(CoreLinkError::new("PEER_LINK_CLOSED", "Offline mesh link"));
+        }
+        let endpoint = self.endpoints.lock().unwrap().get(node).cloned().unwrap();
+        self.watchOpens.fetch_add(1, Ordering::SeqCst);
+        endpoint.routedWatch(self.local.clone(), request).await
     }
     /// Exercises openPush through the device-space contract fixture.
     async fn openPush(

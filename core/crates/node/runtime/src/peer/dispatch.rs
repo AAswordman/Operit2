@@ -408,6 +408,21 @@ pub(super) async fn openPush(service: &HostRuntimePeerService, node: &str, reque
 #[cfg(test)]
 mod ownership_tests {
     use super::*;
+
+    /// Preserves the resolved Binding generation across the actual routed Watch wire envelope.
+    #[test]
+    fn binding_watch_generation_round_trips_through_link() {
+        let route = RoutedCoreRequest {
+            spaceId: "space".into(), originNodeId: "leaf".into(), targetNodeId: "owner".into(),
+            ttl: 3, routeKind: RoutedCoreRequestKind::BindingWatch { generation: 42 },
+            payload: CoreWatchRequest::new("watch", "service", "state", CoreValue::emptyMap()),
+        };
+        let wire = routedWatch(route.clone()).unwrap();
+        let decoded: CoreWatchRequest = decodeLink(&encodeLink(wire).unwrap()).unwrap();
+        let request = decodeRouted::<CoreWatchRequest>(decoded.args, |payload| &mut payload.args).unwrap();
+        assert_eq!(request, route);
+    }
+
     fn request() -> RoutedCoreRequest<CoreCallRequest> {
         RoutedCoreRequest {
             spaceId: "space".into(), originNodeId: "origin".into(), targetNodeId: "target".into(),
