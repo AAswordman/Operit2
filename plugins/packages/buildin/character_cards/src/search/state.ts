@@ -51,7 +51,7 @@ export class MemoryIndex {
         let after = "";
         for (;;) {
           const raw = await this.database.query("SELECT key,version,json_remove(value,'$.record.content','$.record.tags','$.record.properties','$.embedding.text') AS value,json_extract(value,'$.embedding.text')=CASE WHEN json_extract(value,'$.record.isDocumentNode') THEN json_extract(value,'$.record.title') ELSE json_extract(value,'$.record.content') END AS valid FROM plugin_objects WHERE collection=? AND key>=? AND key<? AND key>? ORDER BY key LIMIT 1000", [collection, this.ownerKey + "/", this.ownerKey + "0", after]);
-          const rows = raw.map(row => ({ key: String(row.key), version: String(row.version), value: { ...JSON.parse(String(row.value)), embeddingTextValid: row.valid === 1 } }));
+          const rows = raw.map(row => ({ key: String(row.key), version: String(row.version), value: { ...JSON.parse(String(row.value)), embeddingTextValid: row.valid === 1n || row.valid === 1 } }));
           for (const row of rows) await this.apply(collection, row.key, row);
           if (rows.length < 1000) break;
           after = rows[rows.length - 1].key;
