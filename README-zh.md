@@ -226,7 +226,7 @@ core/
 hosts/                   Android、Windows、Linux、Apple、Web 与 boards Host 实现
 plugins/                 ToolPkg、Skill、SDK 类型和插件开发工具
 tools/                   构建、发布、Web 和开发辅助脚本
-docs/                    架构、权限、Link、迁移和版本文档
+docs/                    架构设计与理论模型
 ```
 
 ## 文档入口
@@ -241,7 +241,7 @@ docs/                    架构、权限、Link、迁移和版本文档
 - [平台 Host 实现边界](hosts/README.md)
 - [Web Access 前端与部署要求](apps/flutter/app/web/README.md)
 - [插件作者文档](plugins/docs/README.md)
-- [版本、tag、渠道与发布资产](docs/release-versioning.md)
+- [版本、tag、渠道与发布资产](tools/release/RELEASE_SPEC.md)
 - [完整文档目录](docs/README.md)
 
 架构文档中标注为“目标”“计划”或“演进方向”的内容，不代表所有平台已经实现。判断当前实际行为时，请以源码、命令帮助输出、构建结果和目标平台运行结果为准。

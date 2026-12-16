@@ -3973,6 +3973,7 @@
   "marketFilterPeriod": "Временной диапазон",
   "marketFilterUpdatedHelp": "Фильтр по дате контента был в последний раз обновлен.",
   "marketFilterCategory": "Категория",
+  "marketFilterApiVersion": "Версия API",
   "marketFilterAllCategories": "Все категории",
   "marketFilterCategoryRetry": "Категории груза не загружаются.",
   "marketFilterReset": "Сбросить",

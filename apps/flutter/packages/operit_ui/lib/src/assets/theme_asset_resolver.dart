@@ -265,11 +265,13 @@ class ThemeAssetScope extends InheritedNotifier<ThemeAssetDiagnostics> {
   const ThemeAssetScope({
     super.key,
     required this.resolver,
+    this.thumbnails,
     ThemeAssetDiagnostics? diagnostics,
     required super.child,
   }) : super(notifier: diagnostics);
 
   final ThemeAssetResolver resolver;
+  final ThemeAssetResolver? thumbnails;
   ThemeAssetDiagnostics? get diagnostics => notifier;
 
   static ThemeAssetScope? maybeOf(BuildContext context) =>
@@ -288,7 +290,9 @@ class ThemeAssetScope extends InheritedNotifier<ThemeAssetDiagnostics> {
 
   @override
   bool updateShouldNotify(ThemeAssetScope oldWidget) =>
-      !identical(resolver, oldWidget.resolver) || super.updateShouldNotify(oldWidget);
+      !identical(resolver, oldWidget.resolver) ||
+      !identical(thumbnails, oldWidget.thumbnails) ||
+      super.updateShouldNotify(oldWidget);
 }
 
 /// Builds from an owned image clone. [isCurrent] is false while retaining an
@@ -371,9 +375,17 @@ class _ResolvedThemeImageState extends State<ResolvedThemeImage> {
   /// A repaint or another failed resource never reloads this image.
   void _syncBinding() {
     final epoch = _diagnostics?.retryEpoch(widget.reference) ?? 0;
-    if (identical(_boundResolver, widget.resolver) &&
+    final scope = ThemeAssetScope.maybeOf(context);
+    final thumbnails = scope?.thumbnails;
+    final preview = thumbnails != null &&
+        identical(scope?.resolver, widget.resolver) &&
+        widget.purpose == ThemeAssetPurpose.background &&
+        !widget.reference.toLowerCase().endsWith('.svg');
+    final resolver = preview ? thumbnails : widget.resolver;
+    final decodeSize = preview ? null : widget.decodeSize;
+    if (identical(_boundResolver, resolver) &&
         _boundReference == widget.reference &&
-        _boundSize == widget.decodeSize &&
+        _boundSize == decodeSize &&
         _epoch == epoch) {
       return;
     }
@@ -384,13 +396,12 @@ class _ResolvedThemeImageState extends State<ResolvedThemeImage> {
     if (_boundReference == widget.reference && _epoch != epoch && _provider != null) {
       PaintingBinding.instance.imageCache.evict(_provider!);
     }
-    _boundResolver = widget.resolver;
+    _boundResolver = resolver;
     _boundReference = widget.reference;
-    _boundSize = widget.decodeSize;
+    _boundSize = decodeSize;
     _epoch = epoch;
     _diagnostics?.release(this);
     _provider = null;
-    final resolver = widget.resolver;
     final reference = widget.reference;
     final requestStack = StackTrace.current;
     if (resolver is ThemeDecodedImageResolver) {
@@ -403,7 +414,7 @@ class _ResolvedThemeImageState extends State<ResolvedThemeImage> {
       }
       return;
     }
-    _provider = _ThemeAssetImageProvider(resolver, reference, epoch, widget.decodeSize);
+    _provider = _ThemeAssetImageProvider(resolver, reference, epoch, decodeSize);
     _streamComplete = false;
     _stream = _provider!.resolve(createLocalImageConfiguration(context));
     _listener = ImageStreamListener(

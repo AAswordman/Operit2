@@ -1582,6 +1582,11 @@ void main() {
         addTearDown(tester.platformDispatcher.clearLocalesTestValue);
         final bridge = _CatalogBridge()..marketTotal = 4;
         bridge.marketPages[('updated', 1)] = [
+          const core_proxy.MarketEntrySummary(
+            id: 'alpha',
+            type: 'package',
+            title: 'Alpha',
+          ),
           core_proxy.MarketEntrySummary.fromJson({
             'id': 'unrelated',
             'type': 'package',
@@ -1589,6 +1594,11 @@ void main() {
           }),
         ];
         bridge.marketPages[('updated', 2)] = [
+          const core_proxy.MarketEntrySummary(
+            id: 'beta',
+            type: 'package',
+            title: 'Beta',
+          ),
           core_proxy.MarketEntrySummary.fromJson({
             'id': 'search',
             'type': 'package',
@@ -1649,6 +1659,10 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.widget<MarketPane>(find.byType(MarketPane)).query, '');
         expect(tester.takeException(), isNull);
+        expect(
+          bridge.marketRequests.where((request) => request.$1 == 'updated'),
+          [('updated', 1), ('updated', 2)],
+        );
         await tester.pumpWidget(const SizedBox.shrink());
       },
     );
@@ -1667,9 +1681,18 @@ void main() {
               'updatedAt': '2026-11-05T12:00:00Z',
               'downloads': downloads,
             });
-        bridge.marketPages[('updated', 1)] = [entry('first', 1)];
-        bridge.marketPages[('updated', 2)] = [entry('second', 10)];
-        bridge.marketPages[('updated', 3)] = [entry('third', 1000)];
+        bridge.marketPages[('updated', 1)] = [
+          entry('first', 1),
+          entry('first-b', 0),
+        ];
+        bridge.marketPages[('updated', 2)] = [
+          entry('second', 10),
+          entry('second-b', 0),
+        ];
+        bridge.marketPages[('updated', 3)] = [
+          entry('third', 1000),
+          entry('third-b', 0),
+        ];
         bridge.marketPages[('downloads', 1)] = [
           entry('old-downloads', 1000000),
         ];

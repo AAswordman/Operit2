@@ -23,7 +23,7 @@ import 'package:operit2/ui/features/settings/appearance/ThemeGalleryComponents.d
 import 'package:operit2/ui/theme/OperitTheme.dart';
 import 'package:operit2/ui/common/components/OperitDialog.dart';
 import 'package:operit2/ui/common/markdown/StreamMarkdownRenderer.dart';
-import 'package:operit_ui/operit_ui.dart' show buildOperitThemeData;
+import 'package:operit_ui/operit_ui.dart' show ResolvedThemeImage, buildOperitThemeData;
 
 /// Opens creation after scrolling through the library's lazily built cards.
 Future<void> _openCreation(WidgetTester tester) async {
@@ -582,10 +582,10 @@ void main() {
       expect(find.byType(RawImage), findsOneWidget);
       expect(
         bridge.calls
-            .where((call) => call.methodName == 'readBase64Chunk' && (call.args as Map)['offset'] == 0)
+            .where((call) => call.methodName == 'readImageThumbnail')
             .single
             .args,
-        {'path': 'theme-media/current.png', 'offset': 0, 'length': 1024 * 1024},
+        {'path': 'theme-media/current.png'},
       );
       expect(bridge.active, 'migrated');
       expect(bridge.configs.single.snapshot, current.toJson());
@@ -614,7 +614,7 @@ void main() {
       expect(
         bridge.calls.where(
           (call) => !{
-            'readBase64Chunk',
+            'readImageThumbnail',
             'list',
             'getPreferences',
             'getToolPkgContainerRuntimes',
@@ -1161,6 +1161,48 @@ void main() {
   );
 
   testWidgets(
+    'gallery, live editor and wallpaper controls share one image thumbnail',
+    (tester) async {
+      final bridge = _ThemeBridge();
+      const path = 'theme-media/preview.png';
+      bridge.assets[path] = (await tester.runAsync(_landscapeBackground))!;
+      final original = bridge.configs.first;
+      final snapshot = ThemePreferenceSnapshot.fromJson({
+        ...original.snapshot,
+        'useBackgroundImage': true,
+        'backgroundImageUri': path,
+        'backgroundImageOpacity': 1.0,
+      });
+      bridge.configs[0] = core.CoreDataPreferencesThemeConfigManagerThemeConfig(
+        id: original.id,
+        name: original.name,
+        createdAt: original.createdAt,
+        updatedAt: original.updatedAt,
+        snapshot: snapshot.toJson(),
+      );
+      await _pumpEditor(tester, bridge, initialSnapshot: snapshot);
+      await tester.tap(find.byKey(const ValueKey('appearance-editor-tab:background')));
+      await tester.pumpAndSettle();
+      expect(_settingsList('background'), findsOneWidget);
+      final wallpaper = find.byWidgetPredicate(
+        (widget) => widget is ResolvedThemeImage && widget.reference == path,
+      );
+      expect(find.descendant(
+        of: find.byType(ChatAppearancePreview),
+        matching: wallpaper,
+      ), findsOneWidget);
+      expect(find.descendant(
+        of: _settingsList('background'),
+        matching: wallpaper,
+      ), findsOneWidget);
+      expect(bridge.calls.where((call) => (call.args as Map?)?['path'] == path)
+          .map((call) => call.methodName), ['readImageThumbnail']);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
     'image library reads visible rows and opens later images only on scroll',
     (tester) async {
       final bridge = _ThemeBridge();
@@ -1195,10 +1237,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         bridge.calls
-            .where((call) => call.methodName == 'readBase64Chunk' && (call.args as Map)['offset'] == 0)
+            .where((call) => call.methodName == 'readImageThumbnail')
             .first
             .args,
-        {'path': 'theme-media/forest.png', 'offset': 0, 'length': 1024 * 1024},
+        {'path': 'theme-media/forest.png'},
       );
       expect(
         bridge.calls.where((call) => call.methodName == 'patchAppearance'),
@@ -1210,7 +1252,7 @@ void main() {
       final edit = tester.getRect(find.byKey(const ValueKey('theme-edit:day')));
       expect(preview.overlaps(edit), isFalse);
       expect(find.byType(RawImage), findsWidgets);
-      final reads = bridge.calls.where((call) => call.methodName == 'readBase64Chunk' && (call.args as Map)['offset'] == 0);
+      final reads = bridge.calls.where((call) => call.methodName == 'readImageThumbnail');
       expect(reads.length, lessThan(10));
       expect(reads.any((call) => (call.args as Map)['path'] == 'theme-media/saved-39.png'), isFalse);
       await tester.scrollUntilVisible(find.byKey(ValueKey('theme-card:${bridge.configs.last.id}')), 500);
@@ -1714,12 +1756,8 @@ class _ThemeBridge extends OperitRuntimeBridge {
         );
         result = configs[index].toJson();
         _publish();
-      case 'readBase64Chunk':
-        final bytes = assets[args['path']]!;
-        final offset = args['offset'] as int;
-        result = base64Encode(Uint8List.sublistView(
-          bytes, offset, (offset + (args['length'] as int)).clamp(0, bytes.length),
-        ));
+      case 'readImageThumbnail':
+        result = assets[args['path']]!;
       case 'apply':
         if (failure case final Object error) throw error;
         active = args['id'] as String;

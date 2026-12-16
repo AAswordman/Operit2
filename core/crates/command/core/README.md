@@ -32,8 +32,7 @@ runtime application context and the existing output shape.
   regression checks without Rust compilation.
 - `src/commands/model_options.rs`: per-model capability/request switches,
   built-in tool and parameter toggles, provider field edits and typed profile
-  section writes through `ModelConfigManager`. See [CLI settings](../../../../docs/cli-settings.md)
-  for fields, inheritance controls and VFS examples.
+  section writes through `ModelConfigManager`.
 
 ## Command Ownership
 
@@ -43,8 +42,7 @@ observer without changing the final `CoreCommandOutput`. `chat send` publishes
 its native semantic message snapshots through `ChatTurnOptions.outputObserver`.
 It continues to await the originating turn receipt for completion and strict
 success checks. CLI and daemon transports consume these events without routing
-on command names. See [chat send](../../../../docs/chat-send-api.md#cli-completion)
-for stream, output, and disconnect behavior.
+on command names.
 
 The router accepts argument vectors after the executable name. Empty arguments
 produce usage from the inherent Core directory and the enabled registered
@@ -137,7 +135,6 @@ labels unpriced models, and identifies OP1-imported pricing as historical rows.
 `usage clear` atomically clears the local ledger and this device's captured
 request details through `clearUsageStatistics(LOCAL_ONLY)`, retaining synced
 peer requests and pricing configuration.
-See [CLI token usage](../../../../docs/cli-usage.md) for accounting and JSON contracts.
 
 Root usage builds its root list from the inherent Core directory and registered
 plugin metadata. Each contributed command supplies its own usage, description,

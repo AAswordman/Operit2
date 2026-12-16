@@ -87,8 +87,7 @@ entry point remains unchanged.
 Discovery returns only what the provider's own list says. A field the catalog row
 declares no JSON path for stays `None`. The runtime then recognizes each model
 against the models.dev catalog for its pricing, context and capabilities, and
-keeps the listed metadata for models the catalog does not know; see
-`docs/model-catalog.md`.
+keeps the listed metadata for models the catalog does not know.
 
 ## HTTP and Streaming Ownership
 
@@ -104,8 +103,7 @@ and covering the wait for response headers. Parsed text, reasoning, tool calls
 or image output release that deadline; heartbeats and metadata do not. Buffered
 requests stay bounded through complete JSON decoding. Expiry drops the owning
 HTTP request before entering the existing retry policy. There is no total
-generation deadline after first output. See `docs/model-first-output-timeout.md`
-for retry limits, evidence and regression scenarios.
+generation deadline after first output.
 
 Model connection tests use the application's current streaming-output preference
 for chat, tool-call, image, audio, and video probes. Streaming is enabled by default.

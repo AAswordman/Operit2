@@ -71,6 +71,35 @@ MarketEntrySummary _entry(
 }
 
 void main() {
+  test(
+    'API v2 uses the current artifact contract, not package or historical versions',
+    () {
+      const filters = MarketFilters(v2Only: true);
+      for (final (type, api, matches) in [
+        ('package', '2.0.0', true),
+        ('script', '2.0.1', true),
+        ('toolpkg', '2.10.0+build.1', true),
+        ('skill', '2.0.0', false),
+        ('package', '3.0.0', false),
+        ('package', '2.invalid', false),
+        ('package', '1.0.0', false),
+        ('package', null, false),
+      ]) {
+        final entry = MarketEntrySummary.fromJson({
+          'type': type,
+          'latestVersion': {'version': '2.0.0', 'apiVersion': api},
+          'versions': [
+            {'apiVersion': '2.0.0'},
+          ],
+        });
+        expect(filters.matches(entry, _now), matches, reason: '$type $api');
+        expect(marketV2ApiVersion(entry) != null, matches);
+      }
+      expect(filters.withSort(MarketSortOption.likes).v2Only, isTrue);
+      expect(filters, isNot(const MarketFilters()));
+    },
+  );
+
   test('rankings default to a month and updated defaults to all time', () {
     for (final sort in [MarketSortOption.likes, MarketSortOption.downloads]) {
       expect(MarketFilters.forSort(sort).timeRange, MarketTimeRange.month);
@@ -131,14 +160,18 @@ void main() {
           2: [_entry('new later-page entry')],
           3: [_entry('last page', days: 3)],
         };
-      final entries = await loadMarketPeriodEntries(
-        GeneratedCoreProxyClients(bridge).application.marketStatsApiService(),
-        filters: const MarketFilters(
-          sort: MarketSortOption.likes,
-          timeRange: MarketTimeRange.month,
-          categoryId: 'dev_code',
-        ),
-        type: 'skill',
+      final market = GeneratedCoreProxyClients(
+        bridge,
+      ).application.marketStatsApiService();
+      const filters = MarketFilters(
+        sort: MarketSortOption.likes,
+        timeRange: MarketTimeRange.month,
+        categoryId: 'dev_code',
+      );
+      final entries = await loadFilteredMarketEntries(
+        (page) =>
+            loadMarketPage(market, filters: filters, type: 'skill', page: page),
+        filters: filters,
         now: _now,
       );
       expect(entries.map((entry) => entry.id), [
@@ -192,18 +225,26 @@ void main() {
       isTrue,
     );
     await tester.tap(find.text('最近一周'));
+    await tester.ensureVisible(find.text('API v2'));
+    await tester.tap(find.text('API v2'));
+    await tester.ensureVisible(find.text('开发工具'));
     await tester.tap(find.text('开发工具'));
     expect(filters.categoryId, isNull);
+    expect(filters.v2Only, isFalse);
     await tester.tap(find.text('应用筛选'));
     await tester.pumpAndSettle();
     expect(filters.timeRange, MarketTimeRange.week);
     expect(filters.categoryId, 'dev_code');
+    expect(filters.v2Only, isTrue);
     await tester.tap(find.byIcon(Icons.sort_rounded));
     await tester.pumpAndSettle();
     await tester.tap(find.text('全部时间'));
+    await tester.ensureVisible(find.text('全部'));
+    await tester.tap(find.text('全部'));
     await tester.tap(find.byTooltip('关闭'));
     await tester.pumpAndSettle();
     expect(filters.timeRange, MarketTimeRange.week);
+    expect(filters.v2Only, isTrue);
     await tester.tap(find.byIcon(Icons.sort_rounded));
     await tester.pumpAndSettle();
     await tester.tap(find.text('重置'));
@@ -212,6 +253,51 @@ void main() {
     expect(filters, MarketFilters.forSort(MarketSortOption.likes));
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'all-time API filtering finds later pages and reuses the loaded scope',
+    (tester) async {
+      final bridge = _FilterBridge()
+        ..pages = {
+          1: [_entry('Legacy')],
+          2: [
+            MarketEntrySummary.fromJson({
+              ..._entry('Modern').toJson(),
+              'type': 'script',
+              'latestVersion': {'apiVersion': '2.0.1'},
+            }),
+          ],
+        };
+      final clients = GeneratedCoreProxyClients(bridge);
+
+      /// Rebuilds the same listing with a different local API filter.
+      Widget listing(bool v2Only) => OperitTheme(
+        initialThemePreferenceSnapshot:
+            UserPreferencesManager.defaultThemePreferenceSnapshot,
+        initialThemeIsReady: false,
+        unconfiguredChildEnabled: true,
+        hostInteractionHostsEnabled: false,
+        child: Scaffold(
+          body: StoreMarketListing(
+            clients: clients,
+            type: 'script',
+            sort: MarketSortOption.updated,
+            v2Only: v2Only,
+          ),
+        ),
+      );
+      await tester.pumpWidget(listing(false));
+      await tester.pumpAndSettle();
+      expect(find.text('Legacy'), findsOneWidget);
+      await tester.pumpWidget(listing(true));
+      await tester.pumpAndSettle();
+      expect(find.text('Legacy'), findsNothing);
+      expect(find.text('Modern'), findsOneWidget);
+      await tester.pumpWidget(listing(false));
+      await tester.pumpAndSettle();
+      expect(bridge.calls.map((call) => call.$2['page']), [1, 2]);
+    },
+  );
 
   testWidgets(
     'changing filters while an old request is pending keeps the new result',
@@ -391,6 +477,7 @@ void main() {
       }
       await tester.ensureVisible(find.text('开发工具'));
       await tester.tap(find.text('开发工具'));
+      await tester.ensureVisible(find.text('最近一周'));
       await tester.tap(find.text('最近一周'));
       await tester.tap(find.text('应用筛选'));
       await tester.pumpAndSettle();

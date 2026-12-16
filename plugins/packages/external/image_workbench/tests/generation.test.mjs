@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { host, plain, toolRuntime } from './runtime.mjs';
+import { host, plain, completedTools as toolRuntime } from './runtime.mjs';
 
 const keys = { OPENAI_API_KEY: 'openai-secret', DASHSCOPE_API_KEY: 'qwen-secret', ZHIPU_API_KEY: 'zhipu-secret', XAI_API_KEY: 'xai-secret', MINIMAX_API_KEY: 'minimax-secret', NANOBANANA_API_KEY: 'nano-secret' };
 
@@ -21,7 +21,8 @@ for (const [provider, responses] of [
     assert.equal(output.data.kind, 'image');
     assert.equal(output.data.assets.length, 1);
     assert.equal(io.writes.length, 1);
-    assert.match(output.data.assets[0].uri, new RegExp(`^/operitapp/plugins/image_workbench/generations/${provider}/`));
+    assert.match(output.data.assets[0].uri, new RegExp(`^/operitapp/data/plugin_data/space/com.operit.image_workbench/generations/${provider}/`));
+    assert.deepEqual(JSON.parse([...io.files.values()][0]), output.data);
     assert.equal(output.data.markdown, `![生成的图片](${io.writes[0].path})`);
     assert.ok(!JSON.stringify(output).includes('-secret'));
     assert.ok(io.requests.every(request => request.headers.Authorization.endsWith('-secret')));
@@ -77,7 +78,7 @@ test('HTTP, malformed JSON, failed tasks and failed file writes propagate withou
 
 test('only the selected credential is required and list_methods never returns credentials', async () => {
   const io = host([{ data: [{ b64_json: 'aQ==' }] }], { OPENAI_API_KEY: 'one-secret' });
-  const tools = await toolRuntime(io), methods = plain(tools.list_methods());
+  const tools = await toolRuntime(io), methods = plain(await tools.list_methods());
   assert.equal(methods.data.length, 6);
   assert.deepEqual(methods.data.filter(item => item.configured).map(item => item.id), ['openai']);
   assert.ok(!JSON.stringify(methods).includes('one-secret'));

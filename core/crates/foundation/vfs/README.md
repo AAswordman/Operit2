@@ -19,5 +19,3 @@ address arithmetic; filesystem operations own conversion to backend locators.
 
 Node selection and relative tool invocation context belong to the tools layer.
 The VFS has no dependency on tool names, remote routing, chat state or HostManager.
-
-See [VFS and host boundaries](../../../../docs/vfs-host-boundaries.md).

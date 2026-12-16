@@ -1,241 +1,32 @@
-# Device-Net Routing and Distribution
+# 设备网络的路由与分发
 
-## Scope
+底层网络解决的是两个地址之间怎样传递数据。Operit 还要决定经过哪些已认证的成员，以及一份实时数据从哪里开始复制。即使每对设备都能建立直连，直连也未必是代价最低的路径。
 
-This document defines the routing and live-data distribution algorithm for a
-multi-device Space. It covers the application overlay formed by authenticated
-Peer Links. It does not define device roles, execution placement, identity, or
-the NAT traversal algorithm used by a carrier such as EasyTier.
+## 可达性先于代价
 
-EasyTier and a similar carrier select the physical packet path between two
-reachable virtual addresses. Operit selects the next authenticated Peer Link
-for a Core request and decides where one live source is duplicated. These are
-separate decisions and both remain useful when the carrier has established a
-direct P2P path.
+将空间表示为有向图 $G=(V,E)$。成员资格决定候选顶点，当前有效且获准承载流量的邻接关系决定边。两个方向的排队和丢包情况可以不同，因此不假定边对称。链路重建后，旧会话的测量没有资格覆盖新会话的状态；过期公告也不能让已经断开的边重新可用。
 
-## Goals
+在有效图上，路径的代价为各跳代价之和：
 
-1. Select the least-cost active route rather than merely the route with the
-   fewest overlay hops.
-2. Send a shared live state source over an edge once, then distribute it at a
-   common intermediate node.
-3. Preserve the ordering, completion, cancellation, and failure behavior of
-   each logical Watch.
-4. Make overload visible and isolate a slow subscriber without blocking other
-   subscribers.
-5. Use only authenticated Space members and active direct Peer Links.
+$$
+C(P)=\sum_{e\in P}(b+\alpha r_e+\beta l_e+\gamma q_e).
+$$
 
-## Link-State Input
+$r$ 表示平滑往返时间，$l$ 表示丢失比例，$q$ 表示队列占用。各项非负，每跳固定代价 $b>0$。若直连的额外延迟、丢包与拥塞代价超过绕行多付的一跳及其链路代价，两个短跳就优于直连。固定代价也防止代价近似时无谓增加中继。权重表达取舍，不是对真实端到端延迟的预测。
 
-Each active directed Peer Link publishes an advertisement:
+非负边权允许使用 Dijkstra 求最短路。同一拓扑下，等价路径按稳定的下一跳标识打破平局；不同节点对拓扑的观察仍可能暂时不一致，因此每次转发还要消耗有限的跳数预算。选择路径不能替代逐跳的[身份与授权检查](link-access-architecture.md)。
+
+## 什么时候可以共享上游
+
+设 A 提供状态，C 和 D 都经 B 订阅。独立传输使每次更新在 A → B 上发送两次；若 B 能为晚加入者提供完整的当前状态，只需传一次，再由 B 分发。
 
 ```text
-LinkAdvertisement {
-  sourceNodeId
-  targetNodeId
-  channelEpoch
-  sequence
-  measuredAt
-  expiresAt
-  smoothedRttMs
-  lossPermille
-  congestionPermille
-}
+A ── B ── C
+     └── D
 ```
 
-`channelEpoch` changes whenever a Peer Link is recreated. `sequence` is
-monotonic inside that epoch. Receivers retain the newest advertisement for each
-directed edge and discard an advertisement at `expiresAt`.
+共享成立的关键是**快照能否替代此前的全部事件**。例如当前设备列表可以从完整快照开始，再按顺序接收后续替换。终端输出、工具执行事件和纯增量日志缺少这个性质：若 D 加入时只收到最后一个片段，就无法还原前面的输出。两个请求的参数相同，不能推出它们拥有相同的订阅语义。
 
-The direct Peer Link measures round-trip time with a sequence-numbered
-heartbeat request and echo. It keeps a bounded recent sample window, then
-publishes an exponentially weighted moving average. Loss is the fraction of
-heartbeat sequence numbers that miss the measurement window. Congestion is the
-bounded outbound-frame queue occupancy observed before a frame is accepted by
-the carrier.
+即使可共享，目标、授权范围、参数和路由代次也必须兼容。数据可以共用，订阅身份、顺序、取消和失败仍然独立。D 取消时 C 应继续接收；最后一个消费者离开才释放上游。慢消费者耗尽自己的队列时，应结束该订阅并报告原因，不能让所有人一起等待，也不能静默丢掉中间事件。
 
-Advertisements are emitted on a material change and at a fixed refresh
-interval. The material-change threshold, integer quantisation, and refresh
-period prevent telemetry from turning the persistence synchronisation log into
-a heartbeat transport. The Space topology control plane carries the most
-recent advertisement to every member.
-
-An edge is eligible only when all of these facts hold:
-
-```text
-both endpoints are current Space members
-the advertisement has not expired
-the local source endpoint is an active direct Peer Link
-the edge has a valid channel epoch and sequence
-```
-
-The final rule for the local source protects routing from a stale topology
-projection. Every remote intermediate node performs the same eligibility check
-before forwarding.
-
-## Weighted Route Selection
-
-The router computes a directed shortest-path tree with Dijkstra's algorithm.
-The graph contains the eligible advertisements. Edge cost is an integer and is
-stable for all nodes that hold the same link-state generation:
-
-```text
-cost(u, v) = 1000
-           + 10 * smoothedRttMs(u, v)
-           + 25 * lossPermille(u, v)
-           + 10 * congestionPermille(u, v)
-```
-
-The base cost prevents a long chain of individually low-latency links from
-winning through accumulated rounding noise. The coefficient values are
-configuration constants, not protocol fields. Each route result contains:
-
-```text
-RouteDecision {
-  destinationNodeId
-  nextHopNodeId
-  totalCost
-  topologyGeneration
-}
-```
-
-At equal total cost, choose the lexicographically smallest first hop. This
-makes independent routers converge on the same path and makes tests
-deterministic. A route lookup with no eligible path returns an unreachable
-error; it never invents an edge from membership or a stale advertisement.
-
-`RoutedCoreRequest.ttl` remains a hard loop bound. The initial TTL is the
-number of eligible vertices, and each forwarding hop reduces it by one.
-
-The router recomputes a route for a new call, Watch open, or Push open. An
-opened Watch and Push retain their existing physical path for their lifetime.
-This keeps event order intact and avoids silently moving a live stream between
-two sources.
-
-## Distribution Classes
-
-A Watch route declares one distribution class in generated Core route metadata:
-
-```text
-Unicast
-SnapshotShared
-```
-
-`Unicast` is used for execution events, tool streams, deltas, append-only
-logs, and any sequence where a later subscriber must observe the complete
-history. It always opens an independent upstream stream.
-
-`SnapshotShared` is used for a state projection that has a complete current
-snapshot and subsequent replacements. A newly attached subscriber receives the
-latest cached snapshot before it receives later changes. A route cannot enter
-this class merely because two serialized requests look equal.
-
-The generated declaration is the only authority for this classification. The
-transport does not infer it from object ids, method names, argument names, or
-event payloads.
-
-## Shared Watch Tree
-
-Every router owns a `SharedWatchHub`. A `SnapshotShared` entry is keyed by:
-
-```text
-(spaceId, targetNodeId, routeKind, target, propertyName,
- canonicalArguments, topologyGeneration)
-```
-
-`canonicalArguments` is the structured Link codec representation with the
-request id excluded. The Core Value map already has deterministic key order;
-the key uses its encoded bytes, not a text search or a substring convention.
-
-The entry owns exactly one upstream Watch and contains:
-
-```text
-SharedWatchEntry {
-  latestSnapshot
-  upstreamSubscription
-  downstreamSubscribers
-  routeDecision
-}
-```
-
-The first consumer opens the upstream Watch along the weighted route. A
-consumer entering after a snapshot has been stored receives that snapshot on
-its own logical subscription id. Changed events are copied to every active
-consumer in source order. Completed events close every consumer and remove the
-entry. The final consumer cancellation closes the upstream Watch and removes
-the entry.
-
-Each downstream subscriber has a bounded event queue. Reaching its bound closes
-that logical subscription with `PEER_WATCH_CONSUMER_SLOW`; it does not delay the
-source or other consumers. Queue occupancy contributes to the link congestion
-measurement used by future route decisions.
-
-The topology formed by these entries is a reverse shortest-path tree rooted at
-the source. In this topology:
-
-```text
-source A -- B -- C
-             \
-              D
-```
-
-simultaneous equivalent state subscriptions from C and D create one A-to-B
-upstream stream and two B-to-consumer streams. A source event crosses A-B once.
-
-## Control Plane and Data Plane
-
-The control plane remains individual and authenticated:
-
-```text
-CoreLinkWatchRequest::Open, CoreLinkWatchRequest::Close, route errors, and LinkAdvertisement
-```
-
-The data plane may be shared only after the `SnapshotShared` declaration has
-been checked:
-
-```text
-CoreEvent snapshot and changed events
-```
-
-Each downstream event is rewritten with that consumer's logical request id.
-The original source order is retained within every consumer stream.
-
-## Implementation Boundaries
-
-| Module | Responsibility |
-| --- | --- |
-| `operit-peer-link/connection` | Heartbeat echo, local measurements, bounded frame queues, per-consumer event delivery. |
-| `operit-store/CoreSpaceStore` | One persisted topology record containing direct peers and link metrics, expiry filtering, directed Dijkstra, deterministic route decisions. |
-| `operit-node-runtime/CoreNodeRouter` | Select a route for new operations and own the `SharedWatchHub`. |
-| `operit-link` and route code generation | Declare `Unicast` or `SnapshotShared` for each true Core Watch route. |
-
-## Verification Topologies
-
-1. A direct high-latency edge and a two-hop low-latency path: Dijkstra chooses
-   the lower total cost path.
-2. Equal-cost paths: every node chooses the same lexicographically selected
-   first hop.
-3. An expired advertisement or inactive local Peer Link: the route is absent.
-4. C and D subscribe through B to the same `SnapshotShared` source at A: B
-   holds one upstream Watch and sends each event once across A-B.
-5. A later state subscriber receives the cached snapshot before a subsequent
-   changed event.
-6. Two `Unicast` subscribers receive independent complete streams.
-7. A slow shared subscriber closes without delaying a healthy consumer.
-8. A carrier close ends the affected tree branch and leaves unrelated
-   subscriptions intact.
-
-## Persistence Synchronization Fan-Out
-
-The persistent synchronization worker first exchanges the authenticated Space
-projection through direct pairings. After that exchange, it enumerates every
-current Space member that is reachable through the weighted route graph and
-performs the normal vector-clock exchange with that member. A multi-hop member
-therefore participates in anti-entropy directly through the existing routed
-Core call path; it is not required to have an outbound pairing record on the
-origin device.
-
-Direct-peer topology and link-quality measurements live in one Space-owned
-topology entity. Removing a direct Peer Link removes its topology edge and its
-quality measurement. A measurement without a current topology edge cannot
-create an eligible route.
+实时分发解决在线观察者之间的重复传输。[持久化同步](sync-architecture.md)还要处理离线节点未见过的历史，不能把中继节点收到一条事件当作所有成员都已提交。

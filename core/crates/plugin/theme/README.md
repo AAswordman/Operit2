@@ -16,4 +16,4 @@ Template resource declarations contain only `path` and `mediaType`. File sizes a
 
 The package-level optional `license` field references an agreement text inside the ToolPkg. Templates have no platform list, agreement field, API version or application-version requirement.
 
-See [template definitions](../../../../docs/theme-v1-contract.md) and [renderer checks](SECURITY.md).
+See [renderer checks](SECURITY.md).

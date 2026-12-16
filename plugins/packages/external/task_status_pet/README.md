@@ -41,7 +41,7 @@ Windows、macOS、Android、Linux/X11 使用宿主系统悬浮接口；Android �
 
 这些日志不输出聊天正文、审批参数或动画资源内容。原始 Flutter 广播用于诊断和需要平台事实的高级插件；任务猫只接收宿主去重后的应用生命周期。主界面隐藏不代表 runtime 终止，`detached` 不再被误当作进程退出。
 
-工作素材来自用户提供的蓝猫 APNG。其余五种动作使用用户确认的 Python 序列帧。素材来源和初版设计记录见 [设计记录](../../../../docs/design/task-status-cat-v1/prompts.md)。
+工作素材来自用户提供的蓝猫 APNG。其余五种动作使用用户确认的 Python 序列帧。
 
 ## 检查与打包
 

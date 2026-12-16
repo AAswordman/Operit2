@@ -16,5 +16,3 @@ Native filesystem providers are backend adapters. Their locator-based API is
 restricted to platform code and VFS implementation by `operit-tools`' native
 filesystem boundary check. Core services cannot extract backend locators or
 collect physical storage roots.
-
-See [VFS and host boundaries](../../../../docs/vfs-host-boundaries.md).

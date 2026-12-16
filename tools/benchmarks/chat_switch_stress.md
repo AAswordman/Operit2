@@ -70,8 +70,6 @@ ordinary before/after timing run. Native events and watch callbacks must be
 drained by the test's pump loop; awaiting them inside a blocked fake-async test
 zone can introduce a harness-only stall.
 
-See [the rendering change and measured results](../../docs/chat-rendering-performance.md)
-for the November 2026 investigation and the boundaries of those measurements.
 
 The tool case also waits for the real change-review plugin's 32-file summary and
 records `afterMessageSurfaceMs` separately from body readiness. This exposes

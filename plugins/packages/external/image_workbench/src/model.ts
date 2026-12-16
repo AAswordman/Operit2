@@ -26,6 +26,15 @@ export interface ImageRequest {
   file_name?: string;
 }
 
+export interface EditRequest {
+  image: string;
+  mask?: string;
+  prompt: string;
+  model?: string;
+  size?: string;
+  file_name?: string;
+}
+
 export interface VideoRequest {
   provider: 'xai';
   prompt: string;
@@ -44,6 +53,8 @@ export interface GeneratedAsset {
 }
 
 export interface GenerationResult {
+  id: string;
+  source?: string;
   provider: ProviderId;
   kind: 'image' | 'video';
   prompt: string;
@@ -57,4 +68,20 @@ export interface ToolResponse<T> {
   success: boolean;
   message: string;
   data?: T;
+}
+
+export type GenerationOperation = 'image' | 'edit' | 'video';
+export interface GenerationJob {
+  id: string;
+  operation: GenerationOperation;
+  status: 'queued' | 'running' | 'completed' | 'failed';
+  created_at: number;
+  started_at?: number;
+  finished_at?: number;
+  ratio: number;
+  result?: GenerationResult;
+  error?: string;
+}
+export interface GenerationTicket extends GenerationJob {
+  xml: string;
 }

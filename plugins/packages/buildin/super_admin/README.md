@@ -36,9 +36,7 @@ literal text, `control=enter` submits a line, and `control=ctrl,input=c` sends
 Ctrl+C. Text plus `control=enter` can be sent together. Screen reads do not wait
 for a command to finish. Interactive input has no per-command managed exit code.
 
-Both modes use the same Host PTY implementation. Platform details, the bounded
-output-drain policy, Windows temporary scripts and browser image requirements
-are documented in [terminal command execution](../../../../docs/terminal-command-execution.md).
+Both modes use the same Host PTY implementation.
 
 ## Idle cleanup
 

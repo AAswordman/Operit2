@@ -17,6 +17,7 @@ class MarketSortMenu extends StatelessWidget {
     required this.clients,
     required this.onChanged,
     this.categories,
+    this.type,
     this.compact = false,
   });
 
@@ -25,6 +26,7 @@ class MarketSortMenu extends StatelessWidget {
   final ValueChanged<MarketFilters> onChanged;
   final List<MarketCategoryInfo>? categories;
   final bool compact;
+  final String? type;
 
   @override
   Widget build(BuildContext context) {
@@ -38,6 +40,7 @@ class MarketSortMenu extends StatelessWidget {
         constraints: const BoxConstraints(maxWidth: 640),
         builder: (context) => MarketFilterPanel(
           initialFilters: filters,
+          type: type,
           clients: clients,
           categories: categories,
         ),
@@ -45,15 +48,19 @@ class MarketSortMenu extends StatelessWidget {
       if (context.mounted && selected != null) onChanged(selected);
     }
 
-    final label = l10n.marketFilterSummary(
+    final summary = l10n.marketFilterSummary(
       marketSortLabel(filters.sort, l10n),
       marketTimeRangeLabel(filters.timeRange, l10n),
     );
+    final label = filters.v2Only ? '$summary · API v2' : summary;
     return compact
         ? IconButton(
             tooltip: label,
             onPressed: open,
-            icon: const Icon(Icons.sort_rounded, size: 20),
+            icon: Badge(
+              isLabelVisible: filters.v2Only,
+              child: const Icon(Icons.sort_rounded, size: 20),
+            ),
           )
         : Tooltip(
             message: label,
@@ -70,6 +77,7 @@ class MarketSortMenu extends StatelessWidget {
                     const Icon(Icons.sort_rounded, size: 20),
                     const SizedBox(width: 6),
                     Text(marketSortLabel(filters.sort, l10n)),
+                    if (filters.v2Only) const Text(' · API v2'),
                   ],
                 ),
               ),
@@ -82,11 +90,13 @@ class MarketFilterPanel extends StatefulWidget {
   const MarketFilterPanel({
     super.key,
     required this.initialFilters,
+    this.type,
     required this.clients,
     this.categories,
   });
 
   final MarketFilters initialFilters;
+  final String? type;
   final GeneratedCoreProxyClients clients;
   final List<MarketCategoryInfo>? categories;
 
@@ -122,12 +132,14 @@ class _MarketFilterPanelState extends State<MarketFilterPanel> {
     MarketTimeRange? timeRange,
     String? categoryId,
     bool category = false,
+    bool? v2Only,
   }) {
     setState(
       () => _draft = MarketFilters(
         sort: _draft.sort,
         timeRange: timeRange ?? _draft.timeRange,
         categoryId: category ? categoryId : _draft.categoryId,
+        v2Only: v2Only ?? _draft.v2Only,
       ),
     );
   }
@@ -254,6 +266,19 @@ class _MarketFilterPanelState extends State<MarketFilterPanel> {
                         ),
                       ),
                     ),
+                    if (widget.type == null || marketTypeHasApi(widget.type!))
+                      section(l10n.marketFilterApiVersion, [
+                        choice(
+                          l10n.messageLocatorAll,
+                          !_draft.v2Only,
+                          () => _set(v2Only: false),
+                        ),
+                        choice(
+                          'API v2',
+                          _draft.v2Only,
+                          () => _set(v2Only: true),
+                        ),
+                      ]),
                     section(l10n.marketFilterCategory, [
                       choice(
                         l10n.marketFilterAllCategories,

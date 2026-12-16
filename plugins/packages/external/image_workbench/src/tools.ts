@@ -7,11 +7,18 @@
     "en": "Image Workbench"
   },
   "description": {
-    "zh": "统一生图工具。通过provider选择服务；可先调用list_methods查询支持的参数。生成结果统一返回assets文件列表和markdown引用。",
-    "en": "Unified image generation. Select a provider and inspect list_methods for supported options. All methods return assets and Markdown."
+    "zh": "提交后台生图或编辑任务，立即返回 id、status 和 xml。把返回的 xml 原样输出给用户即可展示实时进度和成图；需要检查结果再回复时可用 wait_generation，禁止重复提交同一任务。",
+    "en": "Submit background image jobs and immediately receive id, status and xml. Emit the returned XML to show progress and results. Use wait_generation when results are needed before replying; never resubmit a pending job."
   },
   "category": "Draw",
   "env": [
+    {"name":"IMAGE_PROVIDER","description":{"zh":"默认生图服务","en":"Preferred image provider"},"required":false},
+    {"name":"OPENAI_IMAGE_MODEL","description":{"zh":"OpenAI 生图和编辑模型","en":"OpenAI image model"},"required":false},
+    {"name":"QWEN_IMAGE_MODEL","description":{"zh":"通义生图模型","en":"Qwen image model"},"required":false},
+    {"name":"ZHIPU_IMAGE_MODEL","description":{"zh":"智谱生图模型","en":"Zhipu image model"},"required":false},
+    {"name":"XAI_IMAGE_MODEL","description":{"zh":"xAI 生图模型","en":"xAI image model"},"required":false},
+    {"name":"MINIMAX_IMAGE_MODEL","description":{"zh":"MiniMax 生图模型","en":"MiniMax image model"},"required":false},
+    {"name":"NANOBANANA_IMAGE_MODEL","description":{"zh":"Nano Banana 生图模型","en":"Nano Banana model"},"required":false},
     {
       "name": "OPENAI_API_KEY",
       "description": {
@@ -112,9 +119,10 @@
     },
     {
       "name": "generate_image",
+      "display": {"label":{"zh":"提交生图任务","en":"Submit image job"},"icon":"image"},
       "description": {
-        "zh": "统一生成图片。通过provider选择方式，使用统一参数。返回已保存的VFS文件列表assets和markdown图片引用。",
-        "en": "Generate images with shared parameters and return saved VFS assets and Markdown references."
+        "zh": "提交新图任务后立即返回。省略 provider 和 model 使用保存的配置。横图、竖图须按服务支持的参数传 size 或 aspect_ratio，让预览与生成比例一致。可直接输出返回的 xml，也可先 wait_generation 等待。修改已有图用 edit_image。",
+        "en": "Queue an image and return immediately. Omit provider and model to use saved settings. For landscape or portrait, specify size or aspect_ratio as supported by the provider to match the preview. Emit the returned XML or await wait_generation. Use edit_image to modify existing images."
       },
       "parameters": [
         {
@@ -124,7 +132,7 @@
             "en": "生图方式：openai、qwen、zhipu、xai、minimax、nanobanana"
           },
           "type": "string",
-          "required": true
+          "required": false
         },
         {
           "name": "prompt",
@@ -237,6 +245,32 @@
       ]
     },
     {
+      "name": "edit_image",
+      "display": {"label":{"zh":"提交改图任务","en":"Submit edit job"},"icon":"edit"},
+      "description": {"zh":"提交 OpenAI 兼容编辑任务后立即返回 id 和 xml。用户提供蒙版时必须原样传入 image 和 mask 路径；修改透明区域，保留其他部分。可直接输出 xml，或先 wait_generation。","en":"Queue an OpenAI-compatible edit and return id and xml immediately. Pass image and mask paths unchanged. Emit the XML or use wait_generation before replying."},
+      "parameters": [
+        {"name":"prompt","type":"string","required":true,"description":{"zh":"修改要求","en":"Edit instructions"}},
+        {"name":"image","type":"string","required":true,"description":{"zh":"原图 VFS 路径","en":"Source image VFS path"}},
+        {"name":"mask","type":"string","required":false,"description":{"zh":"同尺寸透明 PNG 蒙版 VFS 路径","en":"Matching alpha PNG mask VFS path"}},
+        {"name":"model","type":"string","required":false,"description":{"zh":"编辑模型","en":"Edit model"}},
+        {"name":"size","type":"string","required":false,"description":{"zh":"输出尺寸，如 1024x1024","en":"Output size, e.g. 1024x1024"}},
+        {"name":"file_name","type":"string","required":false,"description":{"zh":"保存名称","en":"Output name"}}
+      ]
+    },
+    {
+      "name": "get_generation",
+      "description": {"zh":"读取已有任务当前状态，不等待、不重提生成；完成时包含结果。","en":"Read an existing task without waiting or regenerating. Includes the result when completed."},
+      "parameters": [{"name":"id","type":"string","required":true,"description":{"zh":"生成任务 ID","en":"Generation task ID"}}]
+    },
+    {
+      "name": "wait_generation",
+      "description": {"zh":"异步等待已有生成任务。超时仍返回同一 id 的当前状态和 xml，不取消、不重提。长等待可能由宿主返回 execution_id，继续使用 package_wait 观察。","en":"Wait for an existing job. Timeout returns the same ID, current status and XML without cancellation or resubmission. Long waits may return a host execution_id; continue with package_wait."},
+      "parameters": [
+        {"name":"id","type":"string","required":true,"description":{"zh":"生成任务 ID","en":"Generation task ID"}},
+        {"name":"timeout_ms","type":"number","required":false,"description":{"zh":"等待毫秒数，0–120000，默认30000","en":"Wait duration, 0–120000 ms, default 30000"}}
+      ]
+    },
+    {
       "name": "generate_video",
       "description": {
         "zh": "通过xAI生成或编辑视频，结果使用与图片相同的assets文件列表结构。",
@@ -330,20 +364,40 @@
 }
 */
 
-import { generateImage, generateVideo, listMethods } from './service';
-import type { ImageRequest, VideoRequest } from './model';
+import { listMethods, prepareEdit, prepareImage, prepareVideo } from './service';
+import { providerById } from './catalog';
+import { enqueueGeneration, jobTicket, readJob, waitGeneration } from './jobs';
+import { readSetting } from './settings';
+import type { EditRequest, ImageRequest, VideoRequest } from './model';
 
 /** Lists real provider capabilities and credential readiness without submitting generation requests. */
-export function list_methods() {
-  return { success: true, message: '可用生图方式', data: listMethods() };
+export async function list_methods() {
+  return { success: true, message: '可用生图方式', data: await listMethods() };
 }
 
 /** Generates images through the shared service used by the workbench. */
-export async function generate_image(params: ImageRequest) {
-  return { success: true, message: '图片已生成并保存。', data: await generateImage(params) };
+export async function generate_image(params: Omit<ImageRequest, 'provider'> & { provider?: string }) {
+  const provider = params.provider === undefined ? await readSetting('IMAGE_PROVIDER') : params.provider;
+  if (!provider) throw new Error('请在生图工作台保存默认服务，或指定 provider。');
+  return { success: true, message: '任务已提交。输出返回的 xml 展示进度，或使用 wait_generation 等待结果。', data: await enqueueGeneration('image', await prepareImage({ ...params, provider: providerById(provider).id })) };
+}
+
+/** Creates a separate gallery version using the user's optional selection mask. */
+export async function edit_image(params: EditRequest) {
+  return { success: true, message: '编辑任务已提交。输出返回的 xml，或使用 wait_generation 等待新版本。', data: await enqueueGeneration('edit', await prepareEdit(params)) };
+}
+
+/** Reads a task without joining the model to its execution. */
+export async function get_generation({ id }: { id: string }) {
+  return { success: true, message: '生成任务状态', data: await jobTicket(await readJob(id)) };
+}
+
+/** Exposes an explicit, bounded wait that never creates a second generation. */
+export async function wait_generation({ id, timeout_ms }: { id: string; timeout_ms?: number }) {
+  return { success: true, message: '生成任务状态', data: await waitGeneration(id, timeout_ms) };
 }
 
 /** Retains xAI video generation through the same provider and asset vocabulary. */
 export async function generate_video(params: VideoRequest) {
-  return { success: true, message: '视频已生成并保存。', data: await generateVideo(params) };
+  return { success: true, message: '视频任务已提交。输出返回的 xml，或使用 wait_generation 等待结果。', data: await enqueueGeneration('video', await prepareVideo(params)) };
 }

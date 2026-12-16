@@ -7,8 +7,8 @@ interface Task { code: number; msg?: string; data?: { id?: string; status?: stri
 export async function generateImage(input: ResolvedImageRequest): Promise<ProviderResult> {
   if (input.resolution && (input.model !== 'nano-banana-pro' || !['1K', '2K', '4K'].includes(input.resolution))) throw new Error('1K、2K、4K 分辨率仅适用于 nano-banana-pro。');
   const urls = await referenceUrls(input.reference_images);
-  const key = apiKey('NANOBANANA_API_KEY');
-  const url = endpoint('NANOBANANA_API_BASE_URL', 'https://grsai.dakka.com.cn', '/v1', 'draw/nano-banana');
+  const key = await apiKey('NANOBANANA_API_KEY');
+  const url = await endpoint('NANOBANANA_API_BASE_URL', 'https://grsai.dakka.com.cn', '/v1', 'draw/nano-banana');
   const created = await request<Task>(url, key, { model: input.model, prompt: input.prompt, webHook: '-1', shutProgress: false, ...(input.aspect_ratio ? { aspectRatio: input.aspect_ratio } : {}), ...(input.resolution ? { imageSize: input.resolution } : {}), ...(urls.length ? { urls } : {}) });
   if (created.code !== 0) throw new Error(`Nano Banana：${created.msg}`);
   const id = requiredString(created.data?.id, '任务 ID');

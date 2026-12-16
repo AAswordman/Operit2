@@ -3688,6 +3688,7 @@
   "marketFilterPeriod": "Période",
   "marketFilterUpdatedHelp": "Filtrez selon la date de dernière mise à jour.",
   "marketFilterCategory": "Catégorie",
+  "marketFilterApiVersion": "Version de l’API",
   "marketFilterAllCategories": "Toutes les catégories",
   "marketFilterCategoryRetry": "Impossible de charger les catégories. Réessayer.",
   "marketFilterReset": "Réinitialiser",

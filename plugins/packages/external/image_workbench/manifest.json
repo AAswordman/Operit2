@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "toolpkg_id": "com.operit.image_workbench",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "api_version": "2.0.0",
   "main": "dist/main.js",
   "display_name": {
@@ -9,8 +9,8 @@
     "en": "Image Workbench", "ru": "Студия изображений"
   },
   "description": {
-    "zh": "在一个工作台中使用 OpenAI、通义千问、智谱、xAI、MiniMax 和 Nano Banana，配置密钥、文生图、参考图生图和查看生成结果。",
-    "en": "One workbench for OpenAI, Qwen, Zhipu, xAI, MiniMax and Nano Banana, with provider settings, generation and previews.", "ru": "Генерация и просмотр изображений через OpenAI, Qwen, Zhipu, xAI, MiniMax и Nano Banana. Настройки отдельные для каждого провайдера."
+    "zh": "在对话中生成图片，点开圈选后交给 AI 修改。支持六种生图服务、OpenAI 兼容编辑接口与空间作品库。",
+    "en": "Background image generation with live XML previews in chat, lasso editing, OpenAI-compatible edits and a synchronized gallery.", "ru": "Фоновая генерация с XML-превью в чате, выделение областей, редактирование через OpenAI и общая галерея."
   },
   "logo": "package_logo",
   "enabled_by_default": false,

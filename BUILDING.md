@@ -12,7 +12,7 @@ apps/flutter/app          Flutter app entry
 core/crates               Shared Rust runtime crates
 hosts                     Native host implementations
 tools/release             Release build and publish scripts
-docs/release-versioning.md Version, tag, channel, and asset naming rules
+tools/release/RELEASE_SPEC.md Version, tag, channel, and asset naming rules
 ```
 
 ## Requirements
@@ -598,7 +598,7 @@ apps/flutter/app/pubspec.yaml
 Version, tag, build number, and updater asset rules are defined in:
 
 ```text
-docs/release-versioning.md
+tools/release/RELEASE_SPEC.md
 ```
 
 ## Flutter App

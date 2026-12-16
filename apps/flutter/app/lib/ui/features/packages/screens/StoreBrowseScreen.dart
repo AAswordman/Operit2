@@ -17,6 +17,7 @@ import '../components/StoreVisuals.dart';
 import '../market/MarketInstallStateStore.dart';
 import '../market/ArtifactMarketSupport.dart';
 import '../market/MarketFilters.dart';
+import '../market/MarketCatalog.dart';
 import '../components/MarketSortMenu.dart';
 
 export '../components/MarketSortMenu.dart' show MarketSortMenu;
@@ -67,6 +68,7 @@ class _StoreBrowseScreenState extends State<StoreBrowseScreen> {
         MarketSortMenu(
           clients: widget.clients,
           filters: _filters,
+          type: widget.type,
           onChanged: (filters) => setState(() => _filters = filters),
         ),
       ],
@@ -78,6 +80,7 @@ class _StoreBrowseScreenState extends State<StoreBrowseScreen> {
           categoryId: _filters.categoryId,
           sort: _filters.sort,
           timeRange: _filters.timeRange,
+          v2Only: _filters.v2Only,
         ),
       ),
     );
@@ -93,16 +96,19 @@ class StoreMarketListing extends StatefulWidget {
     this.type,
     this.categoryId,
     this.timeRange,
+    this.v2Only = false,
   });
 
   final GeneratedCoreProxyClients clients;
   final MarketSortOption sort;
   final MarketTimeRange? timeRange;
+  final bool v2Only;
 
   MarketFilters get filters => MarketFilters(
     sort: sort,
     timeRange: timeRange ?? MarketFilters.forSort(sort).timeRange,
     categoryId: categoryId,
+    v2Only: v2Only,
   );
   final String? type;
   final String? categoryId;
@@ -123,6 +129,8 @@ class _StoreMarketListingState extends State<StoreMarketListing> {
   String? _error;
   int _generation = 0;
   final Set<String> _revealed = <String>{};
+  final _pages = <int, Future<core_proxy.MarketListPage>>{};
+  Future<MarketSnapshot>? _snapshot;
 
   GeneratedApplicationMarketStatsApiServiceCoreProxy get _market =>
       widget.clients.application.marketStatsApiService();
@@ -137,10 +145,15 @@ class _StoreMarketListingState extends State<StoreMarketListing> {
   @override
   void didUpdateWidget(covariant StoreMarketListing oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.sort != widget.sort ||
+    final scopeChanged =
+        oldWidget.sort != widget.sort ||
         oldWidget.type != widget.type ||
-        oldWidget.categoryId != widget.categoryId ||
-        oldWidget.timeRange != widget.timeRange) {
+        oldWidget.categoryId != widget.categoryId;
+    if (scopeChanged) {
+      _pages.clear();
+      _snapshot = null;
+    }
+    if (scopeChanged || oldWidget.filters != widget.filters) {
       unawaited(_reload());
     }
   }
@@ -151,12 +164,29 @@ class _StoreMarketListingState extends State<StoreMarketListing> {
     super.dispose();
   }
 
-  Future<core_proxy.MarketListPage> _loadPage(int page) => loadMarketPage(
-    _market,
-    filters: widget.filters,
-    type: widget.type,
-    page: page,
-  );
+  /// Local period and API changes reuse pages from the same server scope.
+  Future<core_proxy.MarketListPage> _loadPage(int page) async {
+    if (widget.type == null &&
+        widget.categoryId == null &&
+        widget.sort == MarketSortOption.updated) {
+      final snapshot = await (_snapshot ??= MarketCatalog.of(
+        widget.clients,
+      ).open());
+      return snapshot.page(page);
+    }
+    final request = _pages[page] ??= loadMarketPage(
+      _market,
+      filters: widget.filters,
+      type: widget.type,
+      page: page,
+    );
+    try {
+      return await request;
+    } catch (_) {
+      if (identical(_pages[page], request)) _pages.remove(page);
+      rethrow;
+    }
+  }
 
   Future<void> _reload() async {
     final generation = ++_generation;
@@ -169,11 +199,10 @@ class _StoreMarketListingState extends State<StoreMarketListing> {
     });
     try {
       final filters = widget.filters;
-      if (filters.timeRange != MarketTimeRange.all) {
-        final items = await loadMarketPeriodEntries(
-          _market,
+      if (filters.timeRange != MarketTimeRange.all || filters.v2Only) {
+        final items = await loadFilteredMarketEntries(
+          _loadPage,
           filters: filters,
-          type: widget.type,
           isCancelled: () => !mounted || generation != _generation,
         );
         if (!mounted || generation != _generation) return;
@@ -195,6 +224,7 @@ class _StoreMarketListingState extends State<StoreMarketListing> {
     } catch (error, stackTrace) {
       debugPrint('Failed to load market listing: $error\n$stackTrace');
       if (!mounted || generation != _generation) return;
+      _snapshot = null;
       setState(() {
         _error = error.toString();
         _loading = false;

@@ -3582,6 +3582,7 @@
   "marketFilterPeriod": "时间范围",
   "marketFilterUpdatedHelp": "按最近更新时间筛选内容。",
   "marketFilterCategory": "内容分类",
+  "marketFilterApiVersion": "API 版本",
   "marketFilterAllCategories": "全部分类",
   "marketFilterCategoryRetry": "分类加载失败，重试",
   "marketFilterReset": "重置",

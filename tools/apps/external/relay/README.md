@@ -204,6 +204,5 @@ Both pairing methods negotiate the same paths on desktop, Android, iOS, OpenHarm
   SCTP output to drain before releasing DTLS/ICE sockets, so the final reply is
   not lost by an immediate close.
 
-See [the architecture](../../../../docs/self-hosted-relay.md) for source ownership and
-the wire lifecycle. Local real-socket tests verify direct transport and relay
+Local real-socket tests verify direct transport and relay
 selection; deployment-specific Internet success rates require real network testing.

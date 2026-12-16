@@ -58,5 +58,3 @@ generator configuration is in `ui-theme.gradle`. The Host UI opens inside Operit
 wireless pairing discovers the pairing port and accepts the six-digit code directly
 in the notification while Android's pairing dialog remains visible. There is no
 second manager APK or a manual port/code form in the home screen.
-
-See [integration and device checks](../../../../docs/android-embedded-shizuku.md).

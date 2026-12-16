@@ -42,7 +42,7 @@ void main() {
     expect(failure.kind, ThemeAssetFailureKind.missing);
     expect(failure.cause, isA<StateError>());
     expect(failure.details, contains(reference));
-    expect(bridge.calls.map((call) => call.methodName), ['readBase64Chunk']);
+    expect(bridge.calls.map((call) => call.methodName), ['readBytes']);
     expect(bridge.files, isEmpty);
   });
 
@@ -79,7 +79,7 @@ void main() {
     expect(cause.code, 'STORAGE_READ_FAILED');
     expect(cause.backtrace, 'original Rust diagnostic');
     expect(await assets.readBytes(intact), _imageBytes());
-    expect(bridge.calls.every((call) => call.methodName == 'readBase64Chunk'), isTrue);
+    expect(bridge.calls.every((call) => call.methodName == 'readBytes'), isTrue);
     expect(bridge.files.keys, [intact]);
   });
 
@@ -119,7 +119,7 @@ void main() {
     expect(bridge.files, isEmpty);
   });
 
-  test('large images retain content-addressed import and bounded readback', () async {
+  test('original image readback preserves the full asset in a single call', () async {
     final bridge = _AssetStorageBridge();
     final bytes = (BytesBuilder()..add(_imageBytes())..add(List.filled(3 * 1024 * 1024, 32))).takeBytes();
     final assets = store(bridge);
@@ -134,9 +134,8 @@ void main() {
     expect(imported.bytes, bytes);
     expect(await assets.readBytes(imported.storagePath), bytes);
     final reads = bridge.calls.where((call) => call.methodName.startsWith('read')).toList();
-    expect(reads.map((call) => call.methodName), everyElement('readBase64Chunk'));
-    expect(reads.map((call) => (call.args as Map)['offset']), [0, 1048576, 2097152, 3145728, bytes.length]);
-    expect(reads.map((call) => (call.args as Map)['length']), everyElement(1024 * 1024));
+    expect(reads.single.methodName, 'readBytes');
+    expect(reads.single.args, {'path': imported.storagePath});
   });
 
   test('a failed resource write keeps the Core cause and existing assets', () async {
@@ -172,7 +171,7 @@ void main() {
     final notice = AppToastController.instance.notices.value.single;
     expect(notice.actionLabel, AppLocalizationContext.current.settingsAppearanceAssetRetry);
     expect(notice.text, AppLocalizationContext.current.settingsAppearanceAssetBackgroundFailed('later.svg'));
-    expect(bridge.calls.where((c) => c.methodName == 'readBase64Chunk' && (c.args as Map)['offset'] == 0), hasLength(1));
+    expect(bridge.calls.where((c) => c.methodName == 'readBytes'), hasLength(1));
 
     bridge.files[reference] = _imageBytes();
     notice.onAction!();
@@ -180,7 +179,7 @@ void main() {
     expect(diagnostics.failures, isEmpty);
     expect(AppToastController.instance.notices.value, isEmpty);
     expect(diagnostics.retryEpoch(reference), 1);
-    expect(bridge.calls.where((c) => c.methodName == 'readBase64Chunk' && (c.args as Map)['offset'] == 0), hasLength(2));
+    expect(bridge.calls.where((c) => c.methodName == 'readBytes'), hasLength(2));
     expect(tester.state(find.byType(EditableText)), same(input));
     expect(find.text('Keep this draft'), findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -224,7 +223,7 @@ void main() {
     await _finishRendering(tester);
     expect(find.text(message), findsNothing);
     expect(find.text('Preview content stays mounted'), findsOneWidget);
-    expect(bridge.calls.where((c) => c.methodName == 'readBase64Chunk' && (c.args as Map)['offset'] == 0), hasLength(2));
+    expect(bridge.calls.where((c) => c.methodName == 'readBytes'), hasLength(2));
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -314,15 +313,11 @@ class _AssetStorageBridge extends OperitRuntimeBridge {
     final args = request.args as Map;
     final Object? result;
     switch (request.methodName) {
-      case 'readBase64Chunk':
+      case 'readBytes':
         final reference = args['path'] as String;
         final error = readErrors[reference];
         if (error != null) return _errorFrame(error);
-        final bytes = files[reference];
-        result = bytes == null ? null : base64Encode(Uint8List.sublistView(
-          bytes, args['offset'] as int,
-          ((args['offset'] as int) + (args['length'] as int)).clamp(0, bytes.length),
-        ));
+        result = files[reference];
       case 'themeAssetsDirPath':
         result = 'runtime/data/user_assets/theme';
       default:

@@ -390,9 +390,7 @@ class _ToolPkgXmlRenderBridge extends StatefulWidget {
 }
 
 class _ToolPkgXmlRenderBridgeState extends State<_ToolPkgXmlRenderBridge> {
-  static const GeneratedCoreProxyClients _clients = GeneratedCoreProxyClients(
-    ProxyCoreRuntimeBridge(),
-  );
+  late GeneratedCoreProxyClients _clients;
 
   late Future<Object?> _renderFuture;
   StreamSubscription<int>? _revisionSubscription;
@@ -403,6 +401,7 @@ class _ToolPkgXmlRenderBridgeState extends State<_ToolPkgXmlRenderBridge> {
   @override
   void initState() {
     super.initState();
+    _bindClients();
     _renderFuture = _loadRender();
     _subscribeToRegistry();
   }
@@ -412,6 +411,7 @@ class _ToolPkgXmlRenderBridgeState extends State<_ToolPkgXmlRenderBridge> {
   void didUpdateWidget(covariant _ToolPkgXmlRenderBridge oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.chatCore != widget.chatCore) {
+      _bindClients();
       _subscribeToRegistry();
       _renderGeneration++;
     }
@@ -421,6 +421,13 @@ class _ToolPkgXmlRenderBridgeState extends State<_ToolPkgXmlRenderBridge> {
         oldWidget.chatId != widget.chatId) {
       _renderFuture = _loadRender();
     }
+  }
+
+  /// Keeps embedded plugin metadata, files and sessions on the chat's selected runtime bridge.
+  void _bindClients() {
+    _clients = GeneratedCoreProxyClients(
+      widget.chatCore?.bridge ?? const ProxyCoreRuntimeBridge(),
+    );
   }
 
   /// Invalidates cached XML output only after the runtime publishes committed hooks.
@@ -498,7 +505,7 @@ class _ToolPkgXmlRenderBridgeState extends State<_ToolPkgXmlRenderBridge> {
                 : _requiredJsonObject(data['moduleSpec'], 'moduleSpec');
             return SelectionContainer.disabled(
               child: _ToolPkgXmlComposeDslRender(
-                key: ValueKey((containerPackageName, screen)),
+                key: ValueKey((containerPackageName, screen, _clients.bridge)),
                 clients: _clients,
                 containerPackageName: containerPackageName,
                 screen: screen,

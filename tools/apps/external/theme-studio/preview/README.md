@@ -27,4 +27,4 @@ Check the shared UI package from `apps/flutter/app` with the project's FVM SDK:
 fvm dart analyze ../packages/operit_ui
 ```
 
-See [`docs/theme-studio-protocol-v1.md`](../../../../../docs/theme-studio-protocol-v1.md) and [`tools/apps/external/theme-studio/studio/README.md`](../studio/README.md).
+See [`tools/apps/external/theme-studio/studio/README.md`](../studio/README.md).

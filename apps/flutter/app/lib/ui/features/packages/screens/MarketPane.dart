@@ -20,6 +20,8 @@ import '../market/MarketInstallStateStore.dart';
 import '../market/ArtifactMarketSupport.dart';
 import '../market/MarketRecommendations.dart';
 import '../market/MarketFilters.dart';
+import '../market/MarketCatalog.dart';
+import '../market/MarketSearch.dart';
 import '../model/ExtensionCatalogController.dart';
 import '../model/GitHubAccountState.dart';
 import 'StoreBrowseScreen.dart';
@@ -59,7 +61,11 @@ class _MarketPaneState extends State<MarketPane> {
       const <core_proxy.MarketEntrySummary>[];
   List<core_proxy.MarketCategoryInfo> _categories =
       const <core_proxy.MarketCategoryInfo>[];
-  List<core_proxy.MarketEntrySummary>? _allEntries;
+  late final _catalog = MarketCatalog.of(_clients);
+  MarketSnapshot? _searchSnapshot;
+  StoreKind? _searchKind;
+  bool _searchV2Only = false;
+  int _searchGeneration = 0;
   bool _searchLoading = false;
   String? _searchError;
 
@@ -90,10 +96,14 @@ class _MarketPaneState extends State<MarketPane> {
   @override
   void didUpdateWidget(covariant MarketPane oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.query.trim().isNotEmpty &&
-        _allEntries == null &&
-        !_searchLoading) {
+    if (widget.query.trim().isNotEmpty && oldWidget.query.trim().isEmpty) {
+      _searchKind = null;
+      _searchV2Only = false;
       unawaited(_loadAllEntries());
+    } else if (widget.query.trim().isEmpty &&
+        oldWidget.query.trim().isNotEmpty) {
+      _searchGeneration++;
+      _searchSnapshot = null;
     }
   }
 
@@ -129,7 +139,8 @@ class _MarketPaneState extends State<MarketPane> {
     if (changed && mounted) setState(() {});
   }
 
-  Future<void> _loadHome() async {
+  /// Shares the updated feed with search without preloading the whole market.
+  Future<void> _loadHome({bool refresh = false}) async {
     final generation = ++_homeGeneration;
     setState(() {
       _homeLoading = true;
@@ -137,13 +148,14 @@ class _MarketPaneState extends State<MarketPane> {
     });
     try {
       final results = await Future.wait<Object>(<Future<Object>>[
-        _market.getListPage(sort: 'updated', page: 1),
+        _catalog.open(refresh: refresh),
         _market.getListPage(sort: 'downloads', page: 1),
         _market.getListPage(sort: 'likes', page: 1),
         _market.getManifest(),
       ]);
       if (!mounted || generation != _homeGeneration) return;
-      final recent = results[0] as core_proxy.MarketListPage;
+      final snapshot = results[0] as MarketSnapshot;
+      final recent = snapshot.first;
       final candidates = recent.items;
       setState(() {
         _recent = recent.items;
@@ -154,9 +166,9 @@ class _MarketPaneState extends State<MarketPane> {
         _homeLoading = false;
       });
       final extra = await Future.wait([
-        for (var page = 2; page <= math.min(3, marketPageCount(recent)); page++)
-          _market
-              .getListPage(sort: 'updated', page: page)
+        for (var page = 2; page <= math.min(3, snapshot.pageCount); page++)
+          snapshot
+              .page(page)
               .then(
                 (result) => result.items,
                 onError: (Object error, StackTrace stackTrace) {
@@ -184,30 +196,25 @@ class _MarketPaneState extends State<MarketPane> {
     }
   }
 
-  /// Loads every listing page once so typed queries can match the whole market.
-  Future<void> _loadAllEntries() async {
+  /// Publishes partial matches while missing pages load, independent of the query.
+  Future<void> _loadAllEntries({bool refresh = false}) async {
+    final generation = ++_searchGeneration;
+
+    /// Stops scheduling requests after the user closes or replaces the search.
+    bool cancelled() => !mounted || generation != _searchGeneration;
     setState(() {
       _searchLoading = true;
       _searchError = null;
     });
     try {
-      final entries = <core_proxy.MarketEntrySummary>[];
-      var page = 1;
-      var pageCount = 1;
-      do {
-        final result = await _market.getListPage(sort: 'updated', page: page);
-        entries.addAll(result.items);
-        pageCount = marketPageCount(result);
-        page += 1;
-      } while (page <= pageCount);
-      if (!mounted) return;
-      setState(() {
-        _allEntries = entries;
-        _searchLoading = false;
-      });
+      final snapshot = await _catalog.open(refresh: refresh);
+      if (cancelled()) return;
+      setState(() => _searchSnapshot = snapshot);
+      await snapshot.complete(onPage: _onChanged, cancelled: cancelled);
+      if (!cancelled()) setState(() => _searchLoading = false);
     } catch (error, stackTrace) {
       debugPrint('Failed to load market for search: $error\n$stackTrace');
-      if (!mounted) return;
+      if (cancelled()) return;
       setState(() {
         _searchError = error.toString();
         _searchLoading = false;
@@ -246,7 +253,7 @@ class _MarketPaneState extends State<MarketPane> {
     final Widget body;
     final String bodyKey;
     if (query.isNotEmpty) {
-      body = _buildSearch(context, query.toLowerCase());
+      body = _buildSearch(context, query);
       bodyKey = 'search';
     } else if (kind != null) {
       body = StoreMarketListing(
@@ -254,6 +261,7 @@ class _MarketPaneState extends State<MarketPane> {
         sort: _kindFilters.sort,
         timeRange: _kindFilters.timeRange,
         categoryId: _kindFilters.categoryId,
+        v2Only: _kindFilters.v2Only,
         type: kind.marketType,
       );
       bodyKey = 'kind:${kind.id}';
@@ -288,7 +296,28 @@ class _MarketPaneState extends State<MarketPane> {
 
   /// Keeps action labels only when the filter row has room for the tabs.
   Widget _buildFilterBar(BuildContext context, {required bool searching}) {
-    final kind = _kind;
+    final kind = searching ? _searchKind : _kind;
+
+    /// Keeps browsing filters independent of new, market-wide searches.
+    void selectKind(StoreKind? value) => setState(() {
+      if (searching) {
+        _searchKind = value;
+        if (value != null && !marketTypeHasApi(value.marketType)) {
+          _searchV2Only = false;
+        }
+      } else {
+        _kind = value;
+        if (value != null &&
+            !marketTypeHasApi(value.marketType) &&
+            _kindFilters.v2Only) {
+          _kindFilters = MarketFilters(
+            sort: _kindFilters.sort,
+            timeRange: _kindFilters.timeRange,
+            categoryId: _kindFilters.categoryId,
+          );
+        }
+      }
+    });
     return LayoutBuilder(
       builder: (context, constraints) {
         final padding = storeSliverPadding(
@@ -317,15 +346,26 @@ class _MarketPaneState extends State<MarketPane> {
                             ? Icons.apps_rounded
                             : Icons.local_fire_department_outlined,
                         selected: kind == null,
-                        onSelected: () => setState(() => _kind = null),
+                        onSelected: () => selectKind(null),
                       ),
+                      if (searching &&
+                          (kind == null ||
+                              marketTypeHasApi(kind.marketType))) ...[
+                        const SizedBox(width: 8),
+                        StoreFilterChip(
+                          label: 'API v2',
+                          selected: _searchV2Only,
+                          onSelected: () =>
+                              setState(() => _searchV2Only = !_searchV2Only),
+                        ),
+                      ],
                       for (final option in StoreKind.values) ...<Widget>[
                         const SizedBox(width: 8),
                         StoreFilterChip(
                           label: option.label,
                           icon: option.icon,
                           selected: identical(kind, option),
-                          onSelected: () => setState(() => _kind = option),
+                          onSelected: () => selectKind(option),
                         ),
                       ],
                     ],
@@ -335,6 +375,7 @@ class _MarketPaneState extends State<MarketPane> {
               if (showSort)
                 MarketSortMenu(
                   clients: _clients,
+                  type: kind.marketType,
                   categories: _categories.isEmpty ? null : _categories,
                   filters: _kindFilters,
                   compact: compactActions,
@@ -358,7 +399,7 @@ class _MarketPaneState extends State<MarketPane> {
         await Future.wait<void>(<Future<void>>[
           _installState.refresh(),
           _controller.refresh(),
-          _loadHome(),
+          _loadHome(refresh: true),
         ]);
       },
       child: LayoutBuilder(
@@ -556,33 +597,28 @@ class _MarketPaneState extends State<MarketPane> {
 
   // ------------------------------------------------------------------- search
 
+  /// Applies local filters and relevance ranking to every currently available page.
   Widget _buildSearch(BuildContext context, String query) {
-    final kind = _kind;
+    final kind = _searchKind;
+    final search = MarketSearch(query);
+
+    /// Matches both catalog and marketplace names for the selected type.
     bool kindMatches(String value) =>
         kind == null || identical(StoreKind.of(value), kind);
-    final official = _official
-        .where(
-          (candidate) =>
-              kindMatches(candidate.kind) &&
-              <String>[
-                candidate.displayName,
-                candidate.id,
-                candidate.description,
-              ].any((value) => value.toLowerCase().contains(query)),
-        )
-        .toList(growable: false);
-    final market = (_allEntries ?? const <core_proxy.MarketEntrySummary>[])
-        .where(
-          (entry) =>
-              kindMatches(entry.type) &&
-              <String>[
-                entry.title,
-                entry.id,
-                entry.description,
-                marketEntryPublisher(entry),
-              ].any((value) => value.toLowerCase().contains(query)),
-        )
-        .toList(growable: false);
+    final official = search.official(
+      _official.where(
+        (candidate) => !_searchV2Only && kindMatches(candidate.kind),
+      ),
+    );
+    final entries =
+        _searchSnapshot?.entries ?? const <core_proxy.MarketEntrySummary>[];
+    final market = search.market(
+      entries.where(
+        (entry) =>
+            kindMatches(entry.type) &&
+            (!_searchV2Only || marketV2ApiVersion(entry) != null),
+      ),
+    );
     return LayoutBuilder(
       builder: (context, constraints) {
         final padding = storeSliverPadding(
@@ -595,83 +631,120 @@ class _MarketPaneState extends State<MarketPane> {
           crossAxisSpacing: 16,
           mainAxisSpacing: 4,
         );
-        return CustomScrollView(
-          slivers: <Widget>[
-            if (official.isNotEmpty) ...<Widget>[
+        return RefreshIndicator(
+          onRefresh: () => _loadAllEntries(refresh: true),
+          child: CustomScrollView(
+            key: ValueKey((query, kind, _searchV2Only)),
+            physics: const AlwaysScrollableScrollPhysics(),
+            slivers: <Widget>[
+              if (official.isNotEmpty) ...<Widget>[
+                _searchHeader(
+                  padding,
+                  context.l10n.uiMarketPaneTitle,
+                  official.length,
+                ),
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(
+                    padding.left,
+                    0,
+                    padding.right,
+                    0,
+                  ),
+                  sliver: SliverGrid(
+                    gridDelegate: grid,
+                    delegate: SliverChildBuilderDelegate(
+                      (context, index) => _candidateRow(official[index]),
+                      childCount: official.length,
+                    ),
+                  ),
+                ),
+              ],
               _searchHeader(
                 padding,
-                context.l10n.uiMarketPaneTitle,
-                official.length,
+                context.l10n.uiStoreCardsChildren,
+                _searchLoading || _searchError != null ? null : market.length,
               ),
-              SliverPadding(
-                padding: EdgeInsets.fromLTRB(padding.left, 0, padding.right, 0),
-                sliver: SliverGrid(
-                  gridDelegate: grid,
-                  delegate: SliverChildBuilderDelegate(
-                    (context, index) => _candidateRow(official[index]),
-                    childCount: official.length,
+              if (_searchLoading && market.isNotEmpty)
+                SliverPadding(
+                  padding: EdgeInsets.symmetric(horizontal: padding.left),
+                  sliver: const SliverToBoxAdapter(
+                    child: LinearProgressIndicator(),
                   ),
                 ),
-              ),
+              if (_searchLoading && market.isEmpty)
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(
+                    padding.left,
+                    0,
+                    padding.right,
+                    0,
+                  ),
+                  sliver: const SliverToBoxAdapter(
+                    child: StoreListSkeleton(rows: 4),
+                  ),
+                )
+              else if (_searchError != null)
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(
+                    padding.left,
+                    0,
+                    padding.right,
+                    0,
+                  ),
+                  sliver: SliverToBoxAdapter(
+                    child: StoreNoticeCard(
+                      icon: Icons.cloud_off_rounded,
+                      tone: StoreNoticeTone.error,
+                      title: context.l10n.uiMarketPaneTitle2,
+                      message: _searchError,
+                      action: TextButton(
+                        onPressed: _loadAllEntries,
+                        child: Text(context.l10n.retry),
+                      ),
+                    ),
+                  ),
+                )
+              else if (market.isEmpty && !_searchLoading)
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(
+                    padding.left,
+                    8,
+                    padding.right,
+                    0,
+                  ),
+                  sliver: SliverToBoxAdapter(
+                    child: Text(
+                      context.l10n.uiMarketPaneChild(
+                        (widget.query.trim()).toString(),
+                      ),
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ),
+              if (market.isNotEmpty)
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(
+                    padding.left,
+                    0,
+                    padding.right,
+                    0,
+                  ),
+                  sliver: SliverGrid(
+                    gridDelegate: grid,
+                    delegate: SliverChildBuilderDelegate(
+                      (context, index) => StoreMarketRow(
+                        entry: market[index],
+                        installState: _installState,
+                      ),
+                      childCount: market.length,
+                    ),
+                  ),
+                ),
+              const SliverToBoxAdapter(child: SizedBox(height: 48)),
             ],
-            _searchHeader(
-              padding,
-              context.l10n.uiStoreCardsChildren,
-              _searchLoading ? null : market.length,
-            ),
-            if (_searchLoading)
-              SliverPadding(
-                padding: EdgeInsets.fromLTRB(padding.left, 0, padding.right, 0),
-                sliver: const SliverToBoxAdapter(
-                  child: StoreListSkeleton(rows: 4),
-                ),
-              )
-            else if (_searchError != null)
-              SliverPadding(
-                padding: EdgeInsets.fromLTRB(padding.left, 0, padding.right, 0),
-                sliver: SliverToBoxAdapter(
-                  child: StoreNoticeCard(
-                    icon: Icons.cloud_off_rounded,
-                    tone: StoreNoticeTone.error,
-                    title: context.l10n.uiMarketPaneTitle2,
-                    message: _searchError,
-                    action: TextButton(
-                      onPressed: _loadAllEntries,
-                      child: Text(context.l10n.retry),
-                    ),
-                  ),
-                ),
-              )
-            else if (market.isEmpty)
-              SliverPadding(
-                padding: EdgeInsets.fromLTRB(padding.left, 8, padding.right, 0),
-                sliver: SliverToBoxAdapter(
-                  child: Text(
-                    context.l10n.uiMarketPaneChild(
-                      (widget.query.trim()).toString(),
-                    ),
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ),
-              )
-            else
-              SliverPadding(
-                padding: EdgeInsets.fromLTRB(padding.left, 0, padding.right, 0),
-                sliver: SliverGrid(
-                  gridDelegate: grid,
-                  delegate: SliverChildBuilderDelegate(
-                    (context, index) => StoreMarketRow(
-                      entry: market[index],
-                      installState: _installState,
-                    ),
-                    childCount: market.length,
-                  ),
-                ),
-              ),
-            const SliverToBoxAdapter(child: SizedBox(height: 48)),
-          ],
+          ),
         );
       },
     );

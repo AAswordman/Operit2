@@ -1,15 +1,29 @@
-import type { Provider, ProviderId, ImageRequest, VideoRequest } from './model';
+import type { Provider, ProviderId, ImageRequest, VideoRequest, EditRequest } from './model';
 import { providerName } from './lang.js';
 
 export const PACKAGE_NAME = 'image_workbench';
 export const PROVIDERS: Provider[] = [
-  { id: 'openai', model: 'gpt-image-1', apiKey: 'OPENAI_API_KEY', endpointKey: 'OPENAI_API_BASE_URL', endpoint: 'https://api.openai.com', options: ['size'] },
+  { id: 'openai', model: 'gpt-image-2', apiKey: 'OPENAI_API_KEY', endpointKey: 'OPENAI_API_BASE_URL', endpoint: 'https://api.openai.com', options: ['size'] },
   { id: 'qwen', model: 'qwen-image-plus', apiKey: 'DASHSCOPE_API_KEY', endpointKey: 'DASHSCOPE_API_BASE_URL', endpoint: 'https://dashscope.aliyuncs.com', options: ['size', 'count', 'negative_prompt', 'optimize_prompt', 'watermark'] },
   { id: 'zhipu', model: 'glm-image', apiKey: 'ZHIPU_API_KEY', options: ['size'] },
   { id: 'xai', model: 'grok-2-image-1212', apiKey: 'XAI_API_KEY', options: ['size'] },
   { id: 'minimax', model: 'image-01', apiKey: 'MINIMAX_API_KEY', endpointKey: 'MINIMAX_API_BASE_URL', endpoint: 'https://api.minimaxi.com', options: ['size', 'aspect_ratio', 'count', 'optimize_prompt', 'watermark', 'seed', 'reference_images'] },
   { id: 'nanobanana', model: 'nano-banana-pro', apiKey: 'NANOBANANA_API_KEY', endpointKey: 'NANOBANANA_API_BASE_URL', endpoint: 'https://grsai.dakka.com.cn', options: ['aspect_ratio', 'resolution', 'reference_images'] },
 ];
+
+/** Names the saved image model independently of video and API credentials. */
+export function modelKey(provider: Provider): string {
+  return `${provider.id.toUpperCase()}_IMAGE_MODEL`;
+}
+
+/** Rejects invalid image parts before a paid multipart submission. */
+export function validateEdit(input: EditRequest): void {
+  const { image, mask, ...options } = input;
+  if ('provider' in options) throw new Error('图片编辑不支持 provider 参数。');
+  validateImageRequest({ ...options, provider: 'openai' });
+  if (typeof image !== 'string' || !/^\/[^\r\n]+\.(png|jpe?g|webp)$/i.test(image)) throw new Error('原图需要是 PNG、JPEG 或 WebP 的 VFS 文件。');
+  if (mask !== undefined && (typeof mask !== 'string' || !/^\/[^\r\n]+\.png$/i.test(mask) || mask === image)) throw new Error('蒙版需要是独立的透明 PNG 文件。');
+}
 
 /** Resolves a provider by its exact public identifier. */
 export function providerById(id: string): Provider {
@@ -22,7 +36,7 @@ export function providerById(id: string): Provider {
 function validateCommon(input: { prompt: string; model?: string; file_name?: string }): void {
   if (typeof input.prompt !== 'string' || !input.prompt.trim()) throw new Error('请填写提示词。');
   if (input.model !== undefined && (typeof input.model !== 'string' || !input.model.trim())) throw new Error('模型名称不能为空。');
-  if (input.file_name !== undefined && (typeof input.file_name !== 'string' || !input.file_name.trim() || /[\\/:*?"<>|]/.test(input.file_name) || ['.', '..'].includes(input.file_name.trim()))) throw new Error('保存名称不能为空或包含目录与特殊字符。');
+  if (input.file_name !== undefined && (typeof input.file_name !== 'string' || !input.file_name.trim() || /[\\/:*?"<>|\r\n]/.test(input.file_name) || ['.', '..'].includes(input.file_name.trim()))) throw new Error('保存名称不能为空或包含目录与特殊字符。');
 }
 
 /** Validates shared input before any provider can issue a request or upload a file. */

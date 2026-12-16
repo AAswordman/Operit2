@@ -8,6 +8,7 @@ import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../market/MarketInstallStateStore.dart';
+import '../market/MarketFilters.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import 'ExtensionAvatar.dart';
 import 'MarketEntryAvatar.dart';
@@ -73,26 +74,23 @@ class _MarketStats extends StatelessWidget {
     final theme = Theme.of(context);
     final foreground = color ?? theme.colorScheme.onSurfaceVariant;
     final style = theme.textTheme.labelSmall?.copyWith(color: foreground);
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        Icon(Icons.download_rounded, size: 14, color: foreground),
-        const SizedBox(width: 3),
-        Text(storeCompactCount(marketEntryDownloads(entry)), style: style),
-        const SizedBox(width: 10),
-        Icon(Icons.favorite_rounded, size: 13, color: foreground),
-        const SizedBox(width: 3),
-        Text(storeCompactCount(marketEntryLikes(entry)), style: style),
-      ],
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: AlignmentDirectional.centerStart,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(Icons.download_rounded, size: 14, color: foreground),
+          const SizedBox(width: 3),
+          Text(storeCompactCount(marketEntryDownloads(entry)), style: style),
+          const SizedBox(width: 10),
+          Icon(Icons.favorite_rounded, size: 13, color: foreground),
+          const SizedBox(width: 3),
+          Text(storeCompactCount(marketEntryLikes(entry)), style: style),
+        ],
+      ),
     );
   }
-}
-
-/// Returns the declared v2 contract displayed by the market badge.
-String? _marketV2ApiVersion(core_proxy.MarketEntrySummary entry) {
-  if (!const {'script', 'package', 'toolpkg'}.contains(entry.type)) return null;
-  final version = entry.latestVersion?.apiVersion?.trim();
-  return const {'2.0.0', '2.0.1'}.contains(version) ? version : null;
 }
 
 /// Keeps the API marker on the avatar without clipping its kind badge.
@@ -112,7 +110,7 @@ class _MarketAvatar extends StatelessWidget {
       kind: kind,
       size: size,
     );
-    final apiVersion = _marketV2ApiVersion(entry);
+    final apiVersion = marketV2ApiVersion(entry);
     if (apiVersion == null) {
       return avatar;
     }
@@ -541,7 +539,7 @@ class StoreFeaturedBanner extends StatelessWidget {
                     ],
                   ),
                 ),
-                if (_marketV2ApiVersion(entry) case final apiVersion?)
+                if (marketV2ApiVersion(entry) case final apiVersion?)
                   Positioned(
                     top: 0,
                     left: 0,

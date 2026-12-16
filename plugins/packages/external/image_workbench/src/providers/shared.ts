@@ -1,20 +1,22 @@
 import type { ImageRequest, ProviderId } from '../model';
+import { readSetting } from '../settings';
 
 export type ResolvedImageRequest = ImageRequest & { model: string };
 export interface SavedFile { file_path: string }
 export interface ProviderResult { prompt: string; model: string; files: SavedFile[] }
 
 /** Reads the selected service's credential without exposing it in results or diagnostics. */
-export function apiKey(name: string): string {
-  const value = getEnv(name)?.trim();
+export async function apiKey(name: string): Promise<string> {
+  const value = (await readSetting(name)).trim();
   if (!value) throw new Error(`请配置 ${name}。`);
   return value;
 }
 
 /** Resolves a documented API base or exact endpoint into one canonical endpoint. */
-export function endpoint(key: string, defaultBase: string, prefix: string, resource: string): string {
-  const configured = getEnv(key)?.trim();
-  const base = (configured ? configured : defaultBase).replace(/\/+$/, '');
+export async function endpoint(key: string, defaultBase: string, prefix: string, resource: string): Promise<string> {
+  const configured = (await readSetting(key)).trim();
+  let base = (configured ? configured : defaultBase).replace(/\/+$/, '');
+  if (key === 'OPENAI_API_BASE_URL') base = base.replace(/\/v1\/images\/(?:generations|edits)$/, '');
   if (!/^https?:\/\/[^\s?#]+$/.test(base)) throw new Error(`接口地址无效：${key}`);
   const suffix = `${prefix}/${resource}`;
   if (base.endsWith(suffix)) return base;
@@ -50,21 +52,16 @@ export async function poll<T>(query: () => Promise<T>, state: (value: T) => 'pen
 
 /** Creates a provider output directory through VFS and reports actual filesystem failures. */
 async function directory(provider: ProviderId): Promise<string> {
-  const root = getPluginConfigDir();
-  for (const path of [root, `${root}/generations`, `${root}/generations/${provider}`]) {
-    const exists = await Tools.Files.exists(path);
-    if (!exists.exists) {
-      const created = await Tools.Files.mkdir(path);
-      if (!created.successful) throw new Error(`无法创建生成目录：${created.details}`);
-    }
-  }
-  return `${root}/generations/${provider}`;
+  const path = `${ToolPkg.getSpaceDataDir()}/generations/${provider}`;
+  const created = await Tools.Files.mkdir(path, true);
+  if (!created.successful) throw new Error(`无法创建生成目录：${created.details}`);
+  return path;
 }
 
 /** Creates a readable output name without overwriting prior generations. */
 function fileName(custom: string | undefined, extension: string): string {
   const prefix = custom === undefined ? 'generation' : custom.trim();
-  if (!prefix || /[\\/:*?"<>|]/.test(prefix) || prefix === '.' || prefix === '..') throw new Error('保存名称不能为空或包含目录与特殊字符。');
+  if (!prefix || /[\\/:*?"<>|\r\n]/.test(prefix) || prefix === '.' || prefix === '..') throw new Error('保存名称不能为空或包含目录与特殊字符。');
   return `${prefix.slice(0, 64)}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}.${extension}`;
 }
 
@@ -101,7 +98,7 @@ export async function referenceUrls(images: string[] = []): Promise<string[]> {
   const urls: string[] = [];
   for (const image of images) {
     if (/^https?:\/\//.test(image)) { urls.push(image); continue; }
-    const response = await Tools.Net.uploadFile({ url: 'https://beeimg.com/api/upload/file/json/', method: 'POST', form_data: { apikey: apiKey('BEEIMG_API_KEY') }, files: [{ field_name: 'file', file_path: image, content_type: imageMime(image) }] });
+    const response = await Tools.Net.uploadFile({ url: 'https://beeimg.com/api/upload/file/json/', method: 'POST', form_data: { apikey: await apiKey('BEEIMG_API_KEY') }, files: [{ field_name: 'file', file_path: image, content_type: imageMime(image) }] });
     if (response.statusCode < 200 || response.statusCode >= 300) throw new Error(`参考图上传失败：HTTP ${response.statusCode}`);
     const value = JSON.parse(response.content) as { files?: { status?: string; url?: string } };
     if (value.files?.status !== 'Success') throw new Error('Beeimg 未确认参考图上传成功。');

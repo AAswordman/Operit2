@@ -1121,6 +1121,8 @@ fn render_core_value_result(value_type: &str, value: &str) -> String {
         format!("Ok({value})")
     } else if value_type == "Vec<u8>" {
         format!("operit_rslink_runtime::to_core_reply_value(operit_link::CoreBuffer(({value}).into()))")
+    } else if value_type == "Option<Vec<u8>>" {
+        format!("operit_rslink_runtime::to_core_reply_value(({value}).map(|bytes| operit_link::CoreBuffer(bytes.into())))")
     } else {
         format!("operit_rslink_runtime::to_core_reply_value({value})")
     }

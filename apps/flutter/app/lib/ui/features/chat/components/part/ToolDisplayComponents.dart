@@ -347,6 +347,7 @@ IconData toolDisplayIcon(String? icon) => switch (icon) {
   'file' => Icons.description_outlined,
   'folder' => Icons.folder_outlined,
   'edit' => Icons.edit_outlined,
+  'image' => Icons.image_outlined,
   'delete' => Icons.delete_outline,
   'search' => Icons.search,
   'terminal' => Icons.terminal,

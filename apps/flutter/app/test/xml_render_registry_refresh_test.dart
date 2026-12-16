@@ -13,6 +13,25 @@ import 'package:operit2/ui/features/chat/components/part/CustomXmlRenderer.dart'
 
 /// Verifies committed hook changes refresh XML that is already mounted in chat.
 void main() {
+  testWidgets('XML plugin resolution uses the same bridge as the owning chat', (
+    tester,
+  ) async {
+    final bridge = _XmlBridge();
+    addTearDown(bridge.dispose);
+    bridge.result = const <String, Object?>{
+      'kind': 'composeDsl',
+      'containerPackageName': 'com.operit.image_workbench',
+      'screen': 'dist/ui/chat.ui.js',
+      'state': <String, Object?>{'taskId': '1000-example'},
+      'memo': <String, Object?>{},
+    };
+    await tester.pumpWidget(_surface(bridge));
+    await tester.pumpAndSettle();
+    expect(bridge.resolvedOwners, ['com.operit.image_workbench']);
+    await tester.pumpWidget(const SizedBox());
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'existing unhandled XML refreshes after hook registration and removal',
     (tester) async {
@@ -189,10 +208,17 @@ class _XmlBridge extends OperitRuntimeBridge {
   int renderCalls = 0;
   Object? result;
   Completer<Object?>? pending;
+  final resolvedOwners = <String>[];
 
   /// Encodes XML output using the production call envelope.
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
+    if (request.methodName == 'getToolPkgContainerRuntime') {
+      resolvedOwners.add(
+        (request.args as Map)['containerPackageName'] as String,
+      );
+      return encodeCoreLink({'Ok': null});
+    }
     if (request.methodName != 'renderToolPkgXml') {
       throw StateError('Unexpected call: ${request.methodName}');
     }

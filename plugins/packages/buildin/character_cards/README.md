@@ -167,8 +167,7 @@ Browser tests exercise this canvas with
 
 ## Current Chat integration review
 
-The current send/control contract is documented in `docs/chat-send-api.md` at the
-repository root: one non-streaming send, one semantic async iterable, and one
+The send/control contract exposes one non-streaming send, one semantic async iterable, and one
 owner/chat cancellation method. The group transport no longer exposes native
 execution handles or requires author-owned native finalization. Generic SDK
 lifecycle/settings/JSON declarations now match the current role-plugin source.

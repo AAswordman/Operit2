@@ -55,4 +55,4 @@ KernelSU 默认的“卸载模块”策略会让应用进程看不到挂载的�
 
 普通 App 为 `Operit2`（`app.operit`），模块客户端为 `Operit2 (Module)`（`app.operit.module`），可以同时安装和运行，无需卸载普通 App。两者的 Android 私有数据与 Core 相互独立，模块业务数据位于 `/data/adb/operit2`，更新模块时保留该目录。旧版同包名模块 APK 必须重新构建；从旧模块升级后，数据分区中的普通 App 可以继续保留，不自动迁移其数据。
 
-后台使用 `app_process` 启动模块入口、加载共享 JNI 库，由 Android Host 以真实 Root UID 装配 Core。Flutter Activity 连接这个 Core。详细进程边界、数据目录与验收限制见 [架构说明](../../docs/android-module-architecture.md)。
+后台使用 `app_process` 启动模块入口、加载共享 JNI 库，由 Android Host 以真实 Root UID 装配 Core。Flutter Activity 连接这个 Core。

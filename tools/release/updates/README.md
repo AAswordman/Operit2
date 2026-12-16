@@ -33,8 +33,7 @@ For APK deltas, create a dedicated release environment once with
 `uv venv --managed-python --python 3.12.11 tools/release/.venv`. Run `tools/release/updates/apk.py`
 with its Python to check the raw DEFLATE output before a release. Python builds linked to
 zlib-ng can decode APKs but emit different bytes at the same level. Both generation and
-restoration check a known standard-zlib stream independently of the APK inputs. See
-[local release commands](../../../docs/incremental-updates.md#本地制作和发布).
+restoration check a known standard-zlib stream independently of the APK inputs.
 
 APK releases use schema 4 and the `O2PATCH4\0` envelope. The generator expands changed
 DEFLATE entries before matching native libraries and DEX bytes. Unchanged compressed

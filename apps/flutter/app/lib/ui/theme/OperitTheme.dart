@@ -1329,6 +1329,10 @@ class _OperitThemePreviewState extends State<OperitThemePreview> {
           controller: _controller,
           child: ThemeAssetScope(
             resolver: _resolver,
+            thumbnails: switch (_resolver) {
+              ThemeAssetStore store => store.thumbnails,
+              _ => null,
+            },
             diagnostics: _assetDiagnostics,
             child: Theme(
               data: buildOperitThemeData(

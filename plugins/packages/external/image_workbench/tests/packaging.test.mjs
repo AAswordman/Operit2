@@ -10,7 +10,7 @@ import { composeStreamFixture } from '../../../../../tools/tests/support/compose
 
 /** Loads the installed archive with the same module ownership tags used by the production SDK. */
 function installed(files, registrationOnly) {
-  const context = vm.createContext({ getLang: () => 'zh-CN', console, Tools: { SoftwareSettings: { readEnvironmentVariable: async () => ({ exists: false, value: null }) } },
+  const context = vm.createContext({ getLang: () => 'zh-CN', console, AbortController, Tools: { SoftwareSettings: { readEnvironmentVariable: async () => ({ exists: false, value: null }) } },
     __operitCurrentCallId: 'workbench-registration', __operitGetCallState: () => ({ params: { toolPkgId: 'com.operit.image_workbench', __operit_toolpkg_api_version: '2.0.0' } }) });
   context.__operitExpose = (name, value) => { context[name] = value; };
   vm.runInContext(readSdkScript('ToolPkgApiRuntimeScript.rs'), context);
@@ -44,15 +44,24 @@ test('the real archive has one tool namespace, registers both entries and render
   assert.equal(manifest.enabled_by_default, false);
   assert.deepEqual(manifest.subpackages, [{ id: 'image_workbench', entry: 'dist/tools.js' }]);
   const metadata = JSON.parse(decoder.decode(files['dist/tools.js']).match(/^\/\* METADATA\s*([\s\S]*?)\*\//)[1]);
-  assert.deepEqual(metadata.tools.map(tool => tool.name), ['list_methods', 'generate_image', 'generate_video']);
+  assert.deepEqual(metadata.tools.map(tool => tool.name), ['list_methods', 'generate_image', 'edit_image', 'get_generation', 'wait_generation', 'generate_video']);
+  assert.ok(metadata.tools.every(tool => tool.display?.resultRenderer !== 'xml'));
   assert.ok(metadata.env.every(item => item.required === false));
   const registration = installed(files, true);
   assert.equal(registration.load(manifest.main).registerToolPkg(), true);
   const capture = registration.context.__operitToolPkgRegistrationCapture;
+  assert.deepEqual(Array.from(capture.xmlRenderPlugins, value => JSON.parse(value).tag), ['image-workbench']);
+  assert.equal(capture.hostEventHooks.length, 1);
+  assert.ok(files['dist/ui/chat.ui.js']);
   const routes = Array.from(capture.uiRoutes, value => JSON.parse(value));
   assert.equal(routes.length, 1);
   assert.deepEqual(Array.from(capture.navigationEntries, value => JSON.parse(value).surface), ['main_sidebar_plugins', 'toolbox']);
   const runtime = installed(files, false), route = routes[0];
+  for (const ending of ['></image-workbench>', '/>']) {
+    const render = id => runtime.load(manifest.main).renderImage({ eventPayload: { tagName: 'image-workbench', chatId: 'chat', xmlContent: `<image-workbench id="${id}"${ending}` } });
+    assert.deepEqual({ ...render('123-abc').composeDsl.state }, { chatId: 'chat', taskId: '123-abc' });
+    assert.equal(render('../file').handled, false);
+  }
   runtime.context.module = { exports: runtime.load(route.screen) };
   vm.runInContext(readSdkScript('ToolPkgComposeDslRuntimeScript.rs'), runtime.context);
   const fixture = composeStreamFixture(runtime.context); fixture.adapt();

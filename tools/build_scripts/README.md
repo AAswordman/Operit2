@@ -43,8 +43,6 @@ is process-local and does not rewrite the standalone CLI's `storage.json`.
 On macOS, the App's linked Core handles `gateway` before Flutter initialization;
 no second statically linked CLI Core is packaged. Gateway host assembly reuses
 the platform's complete native Host bundle, including screen capture and input.
-Latency measurements and reproduction instructions are in
-`docs/pr599-runtime-gateway-validation.md`.
 
 - `build_flutter_<platform>.py`: Flutter builds for Android, iOS, Linux, macOS,
   OpenHarmony, and Windows.

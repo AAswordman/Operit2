@@ -51,7 +51,7 @@ Rust 或 Flutter bridge 改动也应按照 [BUILDING.md](BUILDING.md) 中对应�
 
 ## 分支和提交
 
-1. 从最新的默认分支创建主题分支，每个分支聚焦一个问题。
+1. 日常贡献从 `main` 创建主题分支，PR 默认合回 `main`。只有维护者确认阻塞当前发布或需要修复已发布版本时，才从对应发布线创建修复分支，规则见[发布规范](tools/release/RELEASE_SPEC.md)。
 2. 提交信息使用简短、祈使语气的英文主题，推荐采用 `type(scope): summary` 格式，例如 `fix(cli): preserve chat attachments`。
 3. 将格式化、重命名和功能改动分开提交，便于审查。
 4. 首次贡献时，按照 [CLA.md](CLA.md) 的签署步骤，在 PR 中发表独立的同意评论，并明确协议版本、协议文本提交 SHA 和贡献范围。后续贡献沿用已签署版本；协议实质性变更时需要重新取得同意。

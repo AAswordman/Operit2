@@ -21,7 +21,7 @@ def verify_encoder() -> None:
         raise RuntimeError(
             f"Incompatible APK patch encoder: Python zlib {zlib.ZLIB_RUNTIME_VERSION} does not "
             "match Android's standard zlib level 6. Run 'uv venv --managed-python --python "
-            "3.12.11 tools/release/.venv' and use that environment's Python (docs/incremental-updates.md)."
+            "3.12.11 tools/release/.venv' and use that environment's Python (tools/release/updates/README.md)."
         )
 
 

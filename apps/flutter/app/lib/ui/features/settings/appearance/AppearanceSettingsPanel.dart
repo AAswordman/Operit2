@@ -85,13 +85,23 @@ class AppearanceSettingsPanel extends StatelessWidget {
     return ThemeConfigurationControl(
       clients: clients,
       onAppearanceChanged: OperitTheme.of(context).reloadTheme,
-      onEdit: (name) => Navigator.of(context).push<void>(
-        MaterialPageRoute<void>(
-          builder: (context) => ThemeGlassSurfaceGroup(
-            child: _AppearanceThemeEditor(themeName: name),
+      onEdit: (name) {
+        final assets = ThemeAssetStore(
+          runtimeStorage: clients.repositoryRuntimeStorageRepository,
+        );
+        return Navigator.of(context).push<void>(
+          MaterialPageRoute<void>(
+            builder: (context) => ThemeAssetScope(
+              resolver: assets,
+              thumbnails: assets.thumbnails,
+              diagnostics: ThemeAssetScope.diagnosticsOf(context),
+              child: ThemeGlassSurfaceGroup(
+                child: _AppearanceThemeEditor(themeName: name),
+              ),
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }

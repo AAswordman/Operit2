@@ -5,8 +5,8 @@ interface Task { output?: { task_id?: string; task_status?: string; results?: { 
 
 /** Creates one DashScope job, polls its declared status and saves every returned image. */
 export async function generateImage(input: ResolvedImageRequest): Promise<ProviderResult> {
-  const url = endpoint('DASHSCOPE_API_BASE_URL', 'https://dashscope.aliyuncs.com', '/api/v1', 'services/aigc/text2image/image-synthesis');
-  const key = apiKey('DASHSCOPE_API_KEY');
+  const url = await endpoint('DASHSCOPE_API_BASE_URL', 'https://dashscope.aliyuncs.com', '/api/v1', 'services/aigc/text2image/image-synthesis');
+  const key = await apiKey('DASHSCOPE_API_KEY');
   const parameters = { n: input.count === undefined ? 1 : input.count, ...(input.size ? { size: input.size.replace('x', '*') } : {}), ...(input.negative_prompt ? { negative_prompt: input.negative_prompt } : {}), ...(input.optimize_prompt === undefined ? {} : { prompt_extend: input.optimize_prompt }), ...(input.watermark === undefined ? {} : { watermark: input.watermark }) };
   const created = await request<Task>(url, key, { model: input.model, input: { prompt: input.prompt }, parameters }, { 'X-DashScope-Async': 'enable' });
   const id = requiredString(created.output?.task_id, 'task_id');

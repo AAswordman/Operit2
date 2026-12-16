@@ -21,7 +21,7 @@ async function sources(directory) {
 /** Bundles the registration, shared tool service and standalone native Compose page. */
 export async function bundles() {
   const files = {};
-  for (const entry of ['main', 'tools', 'ui/workbench.ui']) {
+  for (const entry of ['main', 'tools', 'ui/workbench.ui', 'ui/chat.ui']) {
     const source = await readFile(path.join(root, `src/${entry}.ts`), 'utf8');
     const metadata = entry === 'tools' ? source.match(/^\/\* METADATA[\s\S]*?\*\//)?.[0] : undefined;
     if (entry === 'tools' && !metadata) throw new Error('Missing unified tool metadata');

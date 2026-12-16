@@ -10,10 +10,14 @@ use crate::ImagePoolManager::{
     ImageOutputFormat, ImageRegistrationOptions, DEFAULT_JPEG_QUALITY, DEFAULT_MAX_LONG_EDGE,
     DEFAULT_SCALE_PERCENT,
 };
+use operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost;
+use tokio::sync::{oneshot, Semaphore};
 
 pub(crate) const MAX_SOURCE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_PIXELS: u64 = 64 * 1024 * 1024;
 const MAX_DECODE_BYTES: u64 = 256 * 1024 * 1024;
+const THUMBNAIL_EDGE: u32 = 1024;
+static THUMBNAIL_SLOT: Semaphore = Semaphore::const_new(1);
 
 /// Encoded model input whose metadata describes the final pixels and bytes.
 pub(crate) struct PreparedImage {
@@ -28,6 +32,23 @@ pub(crate) struct PreparedImage {
 pub struct ImageBitmapLimiter;
 
 impl ImageBitmapLimiter {
+    /// Reads and shrinks one source at a time on the host's background executor.
+    pub async fn read_thumbnail(
+        read: impl FnOnce() -> Result<Vec<u8>, String> + Send + 'static,
+    ) -> Result<Vec<u8>, String> {
+        let permit = THUMBNAIL_SLOT.acquire().await.map_err(|error| error.to_string())?;
+        let (sender, receiver) = oneshot::channel();
+        defaultHostRuntimeTaskSchedulerHost()
+            .scheduleHostRuntimeTask("image-thumbnail", Box::new(move || {
+                let _permit = permit;
+                if !sender.is_closed() {
+                    let _ = sender.send(read().and_then(thumbnail));
+                }
+            }))
+            .map_err(|error| error.message)?;
+        receiver.await.map_err(|error| error.to_string())?
+    }
+
     /// Encodes an oriented, full-resolution image for a host OCR decoder.
     pub fn prepare_ocr_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
         let options = ImageRegistrationOptions {
@@ -97,6 +118,25 @@ impl ImageBitmapLimiter {
             height,
         })
     }
+}
+
+/// Preserves orientation and transparency without enlarging small images.
+fn thumbnail(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    let mut image = decode(&bytes, true)?;
+    drop(bytes);
+    if image.width().max(image.height()) > THUMBNAIL_EDGE {
+        image = image.thumbnail(THUMBNAIL_EDGE, THUMBNAIL_EDGE);
+    }
+    let mut output = Vec::new();
+    if image.has_alpha() && image.to_rgba8().pixels().any(|pixel| pixel[3] != 255) {
+        image.write_to(&mut Cursor::new(&mut output), ImageFormat::Png)
+            .map_err(|error| error.to_string())?;
+    } else {
+        JpegEncoder::new_with_quality(&mut output, DEFAULT_JPEG_QUALITY as u8)
+            .encode_image(&image.into_rgb8())
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(output)
 }
 
 /// Selects the decoder by file content, without relying on the supplied MIME type.

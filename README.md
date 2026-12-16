@@ -165,11 +165,8 @@ See [`BUILDING.md`](BUILDING.md) for complete environment, signing, release, and
 ### CLI/TUI
 
 Terminal profiles and other application settings can be managed from the CLI.
-See [CLI settings and UI parity](docs/cli-settings.md) for commands and Windows WSL examples.
-See [CLI workspaces](docs/cli-workspaces.md) to create a workspace, mount the current
-folder, and bind chats by workspace ID.
 `operit2 acp` serves chats as an [ACP](https://agentclientprotocol.com) agent over stdio
-for editor clients; see [ACP agent frontend](docs/acp-agent-frontend.md).
+for editor clients.
 
 Run from the repository root:
 
@@ -201,8 +198,6 @@ fvm flutter run -d windows
 
 `windows` is only an example device name. Android, Linux, macOS, iOS, OpenHarmony, and browser modes each require their own platform toolchains, and their Host capabilities are not identical.
 
-See [Operit2 Debug](docs/operit2-debug.md) for side-by-side development builds and platform signing instructions.
-
 ### Web Access Development
 
 ```powershell
@@ -229,7 +224,7 @@ core/
 hosts/                   Android, Windows, Linux, Apple, Web, and board Host implementations
 plugins/                 ToolPkg, Skill, SDK types, and plugin development tools
 tools/                   Build, release, Web, and development helper scripts
-docs/                    Architecture, permission, Link, migration, and version documentation
+docs/                    Architecture and design principles
 ```
 
 ## Documentation
@@ -244,7 +239,7 @@ docs/                    Architecture, permission, Link, migration, and version 
 - [Platform Host implementation boundaries](hosts/README.md)
 - [Web Access frontend and deployment requirements](apps/flutter/app/web/README.md)
 - [Plugin author documentation](plugins/docs/README.md)
-- [Versions, tags, channels, and release assets](docs/release-versioning.md)
+- [Versions, tags, channels, and release assets](tools/release/RELEASE_SPEC.md)
 - [Documentation index](docs/README.md)
 
 Architecture documents that are marked as a "target", "plan", or "direction of evolution" do not mean that all platforms have implemented them. To determine current actual behavior, use the source code, command help output, build results, and runtime results on the target platform as the source of truth.

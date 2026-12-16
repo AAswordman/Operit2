@@ -6,6 +6,7 @@ use base64::Engine;
 use operit_util::stream::ReverseStream::ReverseStream;
 
 use operit_util::OperitPaths;
+use operit_util::ImageBitmapLimiter::ImageBitmapLimiter;
 use operit_util::RuntimeStorageLayout::{
     runtimeStorageOwnership, RuntimeStorageOwnership, RUNTIME_APPLICATION_ZOOM_PATH,
     RUNTIME_SYNC_DIR_PATH,
@@ -41,14 +42,25 @@ impl RuntimeStorageRepository {
     #[allow(non_snake_case)]
     /// Reads a runtime storage object and returns its base64 representation.
     pub fn readBase64(&self, path: String) -> Result<Option<String>, String> {
-        let storageHost = self.storageHost.clone();
-        if !storageHost.exists(&path).map_err(|error| error.message)? {
+        Ok(self.readBytes(path)?.map(|bytes| STANDARD.encode(bytes)))
+    }
+
+    #[allow(non_snake_case)]
+    /// Reads an optional storage object as a single binary Link buffer.
+    pub fn readBytes(&self, path: String) -> Result<Option<Vec<u8>>, String> {
+        if !self.storageHost.exists(&path).map_err(|error| error.message)? {
             return Ok(None);
         }
-        let bytes = storageHost
-            .readBytes(&path)
-            .map_err(|error| error.message)?;
-        Ok(Some(STANDARD.encode(bytes)))
+        self.storageHost.readBytes(&path).map(Some).map_err(|error| error.message)
+    }
+
+    #[allow(non_snake_case)]
+    /// Returns a compressed display thumbnail without transporting the source image.
+    pub async fn readImageThumbnail(&self, path: String) -> Result<Vec<u8>, String> {
+        let storage = self.storageHost.clone();
+        ImageBitmapLimiter::read_thumbnail(move || {
+            storage.readBytes(&path).map_err(|error| error.message)
+        }).await
     }
 
     #[allow(non_snake_case)]

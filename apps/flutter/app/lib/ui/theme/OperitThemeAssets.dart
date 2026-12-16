@@ -40,6 +40,12 @@ class ThemeAssetStore implements ThemeMediaAssetResolver {
 
   final ThemeFontRegistry _fontRegistry;
 
+  static final _thumbnails = Expando<_ThemeThumbnailResolver>();
+
+  /// Shares Flutter's image cache across previews backed by the same runtime.
+  ThemeAssetResolver get thumbnails => _thumbnails[_runtimeStorage.bridge] ??=
+      _ThemeThumbnailResolver(_runtimeStorage);
+
   /// Reads bounded VFS frames without a whole-file Base64 allocation.
   @override
   Stream<Uint8List> readStream(String reference) async* {
@@ -108,8 +114,16 @@ class ThemeAssetStore implements ThemeMediaAssetResolver {
   }
 
   /// Reads saved fonts in bounded frames, including fonts imported before this version.
-  Future<Uint8List> readFontBytes(String storagePath) =>
-      readBytes(storagePath, maxBytes: themePrivateFontMaxBytes);
+  Future<Uint8List> readFontBytes(String storagePath) async {
+    final content = BytesBuilder(copy: false);
+    await for (final bytes in readStream(storagePath)) {
+      if (content.length + bytes.length > themePrivateFontMaxBytes) {
+        throw StateError('Theme asset byte budget exceeded: $storagePath');
+      }
+      content.add(bytes);
+    }
+    return content.takeBytes();
+  }
 
   static const int _chunkBytes = 1024 * 1024;
 
@@ -191,18 +205,46 @@ class ThemeAssetStore implements ThemeMediaAssetResolver {
     }
   }
 
-  /// Reads imported theme asset bytes from runtime storage.
+  /// Reads an original image once for full-size display or recropping.
   @override
-  Future<Uint8List> readBytes(String storagePath, {int? maxBytes}) async {
-    final content = BytesBuilder(copy: false);
-    await for (final bytes in readStream(storagePath)) {
-      if (maxBytes != null && content.length + bytes.length > maxBytes) {
-        throw StateError('Theme asset byte budget exceeded: $storagePath');
+  Future<Uint8List> readBytes(String storagePath) async {
+    final requestStack = StackTrace.current;
+    var kind = ThemeAssetFailureKind.read;
+    try {
+      final bytes = await _runtimeStorage.readBytes(path: storagePath);
+      if (bytes == null) {
+        kind = ThemeAssetFailureKind.missing;
+        throw StateError('Theme asset is missing: $storagePath');
       }
-      content.add(bytes);
+      if (bytes.isEmpty) {
+        kind = ThemeAssetFailureKind.empty;
+        throw StateError('Theme asset is empty: $storagePath');
+      }
+      return bytes;
+    } catch (error, stack) {
+      throw ThemeAssetFailure.capture(
+        reference: storagePath,
+        stage: ThemeAssetStage.read,
+        kind: kind,
+        cause: error,
+        originalStackTrace: stack,
+        requestStackTrace: requestStack,
+        byteLength: 0,
+      );
     }
-    return content.takeBytes();
   }
+}
+
+/// Requests only the compressed preview from the runtime storage owner.
+class _ThemeThumbnailResolver implements ThemeAssetResolver {
+  const _ThemeThumbnailResolver(this.storage);
+
+  final GeneratedRepositoryRuntimeStorageRepositoryCoreProxy storage;
+
+  /// Transfers one binary thumbnail without a Base64 copy of the source.
+  @override
+  Future<Uint8List> readBytes(String reference) =>
+      storage.readImageThumbnail(path: reference);
 }
 
 class ThemeAssetImage extends StatelessWidget {

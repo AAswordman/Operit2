@@ -41,8 +41,6 @@ See `core/CRATE_BOUNDARIES.md` for the full dependency direction.
 Every asynchronous handoff selects the exact call's complete `JsCallContext`, including its Host,
 module resources, environment and cancellation budget. Pending and detached work retain their own
 context until cleanup, and nested execution restores the enclosing realm's capabilities.
-See [JavaScript call context ownership](../../../../docs/js-call-context.md) for the lifecycle,
-historical cause and regression coverage.
 
 Each call also owns its output channel: ordinary scripts deliver text, including JSON
 serialization of `emit(object)`, while Compose delivers transferred binary frames.

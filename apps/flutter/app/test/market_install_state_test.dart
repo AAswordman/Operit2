@@ -33,6 +33,8 @@ import 'package:operit2/ui/common/components/AnimatedLazyIndexedStack.dart';
 
 /// Verifies market installation state, market search and the entry detail.
 void main() {
+  setUp(() => UserPreferencesManager.appLanguage.value = AppLanguage.chinese);
+  tearDown(() => UserPreferencesManager.appLanguage.value = AppLanguage.system);
   final entry = _entry();
 
   testWidgets('ranking returns with loaded pages, sort and scroll intact', (
@@ -644,12 +646,58 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Plugin'), findsOneWidget);
     expect(find.text('Later plugin'), findsOneWidget);
+    final requests = List.of(bridge.listPages);
+    expect(requests.where((page) => page == 2), [2]);
 
     await tester.pumpWidget(_market(bridge, query: 'later'));
     await tester.pumpAndSettle();
     expect(find.text('Plugin'), findsNothing);
     expect(find.text('Later plugin'), findsOneWidget);
+    expect(bridge.listPages, requests);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('partial search stays usable and retries only the failed page', (
+    tester,
+  ) async {
+    final waiting = Completer<Map<String, Object?>>();
+    var failed = true;
+    final bridge = _MarketBridge()
+      ..listPageLoader = (page) async {
+        if (page == 4 && failed) return waiting.future;
+        return _marketPage(page, 4, [
+          MarketEntrySummary.fromJson({
+            'id': 'row$page',
+            'title': 'Plugin $page',
+            'type': 'package',
+            'author': {'login': 'maker'},
+            'publisher': {'login': 'publisher'},
+            'latestVersion': {'apiVersion': page == 2 ? '2.0.1' : '1.0.0'},
+          }),
+        ]);
+      };
+    await tester.pumpWidget(_market(bridge, query: '@maker'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.text('Plugin 2'), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    await tester.tap(find.text('API v2'));
+    await tester.pump();
+    expect(find.text('Plugin 2'), findsOneWidget);
+    expect(find.text('Plugin 1'), findsNothing);
+    waiting.completeError(StateError('page four unavailable'));
+    await tester.pumpAndSettle();
+    expect(find.text('Plugin 2'), findsOneWidget);
+    expect(find.textContaining('page four unavailable'), findsOneWidget);
+    final calls = bridge.listPages.length;
+    failed = false;
+    await tester.tap(find.text(AppLocalizationContext.current.retry));
+    await tester.pumpAndSettle();
+    expect(bridge.listPages.skip(calls), [4]);
+    await tester.tap(find.text('API v2'));
+    await tester.pumpAndSettle();
+    expect(find.text('Plugin 4'), findsOneWidget);
+    expect(bridge.listPages.skip(calls), [4]);
   });
 
   testWidgets('market rows install inline without any popup', (tester) async {

@@ -1,5 +1,7 @@
 // ignore_for_file: file_names
 
+import 'package:pub_semver/pub_semver.dart';
+
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart';
@@ -8,6 +10,22 @@ import 'MarketStatsSupport.dart';
 export 'MarketStatsSupport.dart';
 
 enum MarketTimeRange { week, month, all }
+
+/// Only scripts and ToolPkg packages declare a host API contract.
+bool marketTypeHasApi(String type) =>
+    const {'script', 'package', 'toolpkg'}.contains(type);
+
+/// Only the current artifact's declared API determines its badge and filter.
+String? marketV2ApiVersion(MarketEntrySummary entry) {
+  if (!marketTypeHasApi(entry.type)) return null;
+  final value = entry.latestVersion?.apiVersion?.trim();
+  if (value == null || value.isEmpty) return null;
+  try {
+    return Version.parse(value).major == 2 ? value : null;
+  } on FormatException {
+    return null;
+  }
+}
 
 /// Returns the localized publication period.
 String marketTimeRangeLabel(MarketTimeRange range, AppLocalizations l10n) =>
@@ -37,28 +55,35 @@ class MarketFilters {
     this.sort = MarketSortOption.updated,
     this.timeRange = MarketTimeRange.all,
     this.categoryId,
+    this.v2Only = false,
   });
 
-  factory MarketFilters.forSort(MarketSortOption sort, {String? categoryId}) =>
-      MarketFilters(
-        sort: sort,
-        timeRange: sort == MarketSortOption.updated
-            ? MarketTimeRange.all
-            : MarketTimeRange.month,
-        categoryId: categoryId,
-      );
+  factory MarketFilters.forSort(
+    MarketSortOption sort, {
+    String? categoryId,
+    bool v2Only = false,
+  }) => MarketFilters(
+    sort: sort,
+    v2Only: v2Only,
+    timeRange: sort == MarketSortOption.updated
+        ? MarketTimeRange.all
+        : MarketTimeRange.month,
+    categoryId: categoryId,
+  );
 
   final MarketSortOption sort;
   final MarketTimeRange timeRange;
   final String? categoryId;
+  final bool v2Only;
 
   /// Selecting a different ranking starts with its useful default period.
   MarketFilters withSort(MarketSortOption value) => value == sort
       ? this
-      : MarketFilters.forSort(value, categoryId: categoryId);
+      : MarketFilters.forSort(value, categoryId: categoryId, v2Only: v2Only);
 
   bool matches(MarketEntrySummary entry, DateTime now) {
     if (categoryId != null && entry.categoryId != categoryId) return false;
+    if (v2Only && marketV2ApiVersion(entry) == null) return false;
     if (timeRange == MarketTimeRange.all) return true;
     // Rankings use the first publication, so updates cannot re-enter old
     // cumulative leaders into a recent-content ranking. Never fall back to an
@@ -79,22 +104,21 @@ class MarketFilters {
       other is MarketFilters &&
       sort == other.sort &&
       timeRange == other.timeRange &&
+      v2Only == other.v2Only &&
       categoryId == other.categoryId;
 
   @override
-  int get hashCode => Object.hash(sort, timeRange, categoryId);
+  int get hashCode => Object.hash(sort, timeRange, categoryId, v2Only);
 }
 
 int marketPageCount(MarketListPage page) => page.pageSize <= 0
     ? page.page
     : ((page.total + page.pageSize - 1) ~/ page.pageSize).clamp(1, 1 << 31);
 
-/// Keeps the server's ranking order and checks every page, including pages
-/// containing no matches. Static feeds currently have no period-count endpoint.
-Future<List<MarketEntrySummary>> loadMarketPeriodEntries(
-  GeneratedApplicationMarketStatsApiServiceCoreProxy market, {
+/// Scans every page in ranking order for filters not supported by static feeds.
+Future<List<MarketEntrySummary>> loadFilteredMarketEntries(
+  Future<MarketListPage> Function(int) readPage, {
   required MarketFilters filters,
-  String? type,
   DateTime? now,
   bool Function()? isCancelled,
 }) async {
@@ -103,12 +127,7 @@ Future<List<MarketEntrySummary>> loadMarketPeriodEntries(
   var pageCount = 1;
   for (var page = 1; page <= pageCount; page++) {
     if (isCancelled?.call() ?? false) return const [];
-    final result = await loadMarketPage(
-      market,
-      filters: filters,
-      type: type,
-      page: page,
-    );
+    final result = await readPage(page);
     pageCount = marketPageCount(result);
     for (final entry in result.items) {
       if (filters.matches(entry, snapshot)) entries[entry.id] = entry;

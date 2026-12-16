@@ -131,7 +131,6 @@ Core 使用路径时验证订阅恢复、迟到结果隔离和非幂等动作不
 
 - 本文维护职责和状态边界。
 - [空间架构](../../docs/core-node-space-binding-architecture.md)维护 CoreNode、Binding 和业务复制。
-- [网络控制](../../docs/cli-network-control.md)维护命令、角色、成员操作及配置交换。
 - [固件说明](../boards/esp32/README.md)维护板卡限制、构建和设备实现。
 - [编辑器说明](../boards/esp32/editor/README.md)维护本机工具、模拟器和验证入口。
 - [插件指南](../../plugins/docs/edge-plugin-guide.md)维护设备协议接入；

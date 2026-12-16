@@ -185,5 +185,3 @@ $$
 $$
 
 强制校正保证最终内容相等；迁移等价式与业务合并规则另由业务测试验证。
-
-实现入口：[Transaction.rs](../core/crates/persistence/store/src/Transaction.rs)。

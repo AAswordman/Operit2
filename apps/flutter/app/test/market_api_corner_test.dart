@@ -1,6 +1,10 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
+import 'package:operit2/core/link/CoreLinkCodec.dart';
+import 'package:operit2/core/link/CoreLinkProtocol.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
@@ -9,19 +13,37 @@ import 'package:operit2/ui/features/packages/components/StoreCards.dart';
 import 'package:operit2/ui/features/packages/market/MarketInstallStateStore.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 
-class _UnusedBridge extends OperitRuntimeBridge {
+class _BadgeBridge extends OperitRuntimeBridge {
+  /// Supplies the installation state observed by each live market row.
+  @override
+  Future<Uint8List> callBytes(CoreCallRequest request) async => encodeCoreLink({
+    'Ok': switch (request.methodName) {
+      'getInstalledMarketVersions' => <String, String>{},
+      'getPublishablePackageSources' => <Object?>[],
+      _ => throw StateError(request.methodName),
+    },
+  });
+
+  /// No installs occur during the badge layout checks.
+  @override
+  Stream<CoreEvent> watchStream(CoreWatchRequest request) =>
+      const Stream.empty();
+
   @override
   dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
 }
 
 void main() {
-  for (final brightness in Brightness.values) {
-    final apiVersion = brightness == Brightness.light ? '2.0.0' : '2.0.1';
+  for (final (brightness, apiVersion) in [
+    (Brightness.light, '2.0.0'),
+    (Brightness.dark, '2.0.1'),
+    (Brightness.light, '2.10.0'),
+  ]) {
     testWidgets(
       'API $apiVersion corners stay on banner and avatars in ${brightness.name}',
       (tester) async {
         final installState = MarketInstallStateStore.of(
-          GeneratedCoreProxyClients(_UnusedBridge()),
+          GeneratedCoreProxyClients(_BadgeBridge()),
         );
         final entry = MarketEntrySummary.fromJson({
           'id': 'modern',
@@ -78,9 +100,7 @@ void main() {
       await tester.pumpWidget(
         _testApp(
           entry,
-          MarketInstallStateStore.of(
-            GeneratedCoreProxyClients(_UnusedBridge()),
-          ),
+          MarketInstallStateStore.of(GeneratedCoreProxyClients(_BadgeBridge())),
           Brightness.light,
         ),
       );
