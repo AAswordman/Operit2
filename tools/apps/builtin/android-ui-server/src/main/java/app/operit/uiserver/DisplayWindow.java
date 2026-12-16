@@ -37,7 +37,7 @@ import java.util.function.IntConsumer;
 import java.util.UUID;
 import org.json.JSONObject;
 
-/** Owns one native floating window and its direct virtual-display Surface. */
+/** Owns one independently rendered application display and its native floating preview. */
 final class DisplayWindow implements SurfaceHolder.Callback {
     private static final int TYPE_APPLICATION_OVERLAY = 2038;
     private static final int SUPPORTS_TOUCH = 1 << 6;
@@ -75,13 +75,12 @@ final class DisplayWindow implements SurfaceHolder.Callback {
     private final int displayWidth;
     private final int displayHeight;
     private final int density;
-    private final Handler main = new Handler(Looper.getMainLooper());
     private VirtualDisplay display;
+    private DisplayOutput output;
     private PowerManager.WakeLock displayAwake;
     private VirtualDisplay videoMirror;
     private Surface videoSurface;
     private WindowInputReceiver receiver;
-    private Runnable created;
     private boolean attached;
     private boolean closed;
     private boolean minimized;
@@ -220,67 +219,19 @@ final class DisplayWindow implements SurfaceHolder.Callback {
         } catch (Exception error) { report(error); }
     }
 
-    /** Attaches the floating window and bounds asynchronous Surface initialization. */
+    /** Starts the hosted display independently of whether Android shows its floating preview. */
     void open(Runnable created) {
-        this.created = created;
         try {
+            createDisplay();
             manager.addView(chrome.root, layout);
             attached = true;
             receiver = new WindowInputReceiver(chrome.root, context.takeInputChannel());
             Insets insets = context.floatingInsets();
             area.inset(insets);
             positionInitially();
-            main.postDelayed(() -> {
-                if (!ready.isDone() || ready.isCancelled()) {
-                    ready.completeExceptionally(new IllegalStateException("Android did not create the window Surface"));
-                    close();
-                }
-            }, 9000);
-        } catch (RuntimeException error) {
-            ready.completeExceptionally(error);
-            close();
-            throw error;
-        }
-    }
-
-    /** Connects virtual-display output directly to the native window Surface. */
-    @Override public void surfaceCreated(SurfaceHolder holder) {
-        if (closed) return;
-        if (ready.isCancelled()) { close(); return; }
-        try {
-            if (display == null) {
-                int flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
-                        | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
-                        | SUPPORTS_TOUCH | DESTROY_CONTENT_ON_REMOVAL | TRUSTED;
-                if (Build.VERSION.SDK_INT >= 33) flags |= OWN_DISPLAY_GROUP | ALWAYS_UNLOCKED | TOUCH_FEEDBACK_DISABLED;
-                if (Build.VERSION.SDK_INT >= 34) flags |= OWN_FOCUS;
-                DisplayManager displays = (DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE);
-                display = displays.createVirtualDisplay("Operit: " + packageName, displayWidth, displayHeight, density,
-                        holder.getSurface(), flags);
-                if (display == null) throw new IllegalStateException("Android rejected virtual display creation");
-                if (Build.VERSION.SDK_INT >= 33) {
-                    PowerManager power = context.getSystemService(PowerManager.class);
-                    displayAwake = (PowerManager.WakeLock) PowerManager.class.getMethod("newWakeLock",
-                            int.class, String.class, int.class).invoke(power,
-                            PowerManager.SCREEN_BRIGHT_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP,
-                            "Operit:hosted-display", displayId());
-                    displayAwake.acquire();
-                }
-                Object windowService = Class.forName("android.view.WindowManagerGlobal")
-                        .getMethod("getWindowManagerService").invoke(null);
-                if (Build.VERSION.SDK_INT >= 31) {
-                    Class.forName("android.view.IWindowManager").getMethod("setDisplayImePolicy", int.class, int.class)
-                            .invoke(windowService, displayId(), 0);
-                } else {
-                    Class.forName("android.view.IWindowManager").getMethod("setShouldShowIme", int.class, boolean.class)
-                            .invoke(windowService, displayId(), true);
-                }
-                created.run();
-                launch(component);
-                ready.complete(describe());
-            } else {
-                display.setSurface(holder.getSurface());
-            }
+            created.run();
+            launch(component);
+            ready.complete(describe());
         } catch (Exception error) {
             ready.completeExceptionally(error);
             report(error);
@@ -288,12 +239,51 @@ final class DisplayWindow implements SurfaceHolder.Callback {
         }
     }
 
+    /** Allocates a display whose activity and power state do not depend on the preview's Surface. */
+    private void createDisplay() throws Exception {
+        int flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
+                | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+                | SUPPORTS_TOUCH | DESTROY_CONTENT_ON_REMOVAL | TRUSTED;
+        if (Build.VERSION.SDK_INT >= 33) flags |= OWN_DISPLAY_GROUP | ALWAYS_UNLOCKED | TOUCH_FEEDBACK_DISABLED;
+        if (Build.VERSION.SDK_INT >= 34) flags |= OWN_FOCUS;
+        DisplayManager displays = (DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE);
+        output = new DisplayOutput(displayWidth, displayHeight, new Handler(Looper.getMainLooper()));
+        display = displays.createVirtualDisplay("Operit: " + packageName, displayWidth, displayHeight, density,
+                output.surface(), flags);
+        if (display == null) throw new IllegalStateException("Android rejected virtual display creation");
+        if (Build.VERSION.SDK_INT >= 33) {
+            PowerManager power = context.getSystemService(PowerManager.class);
+            displayAwake = (PowerManager.WakeLock) PowerManager.class.getMethod("newWakeLock",
+                    int.class, String.class, int.class).invoke(power,
+                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                    "Operit:hosted-display", displayId());
+            displayAwake.acquire();
+        }
+        Object windowService = Class.forName("android.view.WindowManagerGlobal")
+                .getMethod("getWindowManagerService").invoke(null);
+        if (Build.VERSION.SDK_INT >= 31) {
+            Class.forName("android.view.IWindowManager").getMethod("setDisplayImePolicy", int.class, int.class)
+                    .invoke(windowService, displayId(), 0);
+        } else {
+            Class.forName("android.view.IWindowManager").getMethod("setShouldShowIme", int.class, boolean.class)
+                    .invoke(windowService, displayId(), true);
+        }
+    }
+
+    /** Mirrors the hosted display into the physical preview without replacing its GPU output. */
+    @Override public void surfaceCreated(SurfaceHolder holder) {
+        if (closed) return;
+        if (ready.isCancelled()) { close(); return; }
+        try { output.attachPreview(displayId(), surface.getSurfaceControl()); }
+        catch (Exception error) { ready.completeExceptionally(error); report(error); close(); }
+    }
+
     /** Keeps buffer dimensions independent of the floating window's on-screen dimensions. */
     @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) { }
 
-    /** Disconnects production when the native Surface is destroyed. */
+    /** Detaches a hidden or destroyed preview without putting its hosted application to sleep. */
     @Override public void surfaceDestroyed(SurfaceHolder holder) {
-        if (display != null) display.setSurface(null);
+        if (output != null) output.detachPreview();
     }
 
     /** Starts or brings the requested application into this display's task namespace. */
@@ -593,6 +583,7 @@ final class DisplayWindow implements SurfaceHolder.Callback {
                 releasing.release();
             }
         } finally {
+            if (output != null) { output.close(); output = null; }
             if (receiver != null) { receiver.dispose(); receiver = null; }
             if (attached) { attached = false; manager.removeViewImmediate(chrome.root); }
         }

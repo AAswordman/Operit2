@@ -66,10 +66,13 @@ never receives old sessions through a replacement connection.
 
 Each application has its own `DisplayWindow` and opaque UUID window identity.
 Repeated launches of an app use its existing display. The server owns the handles,
-SurfaceView, VirtualDisplay and input injection. VirtualDisplay writes directly
-to the SurfaceView's Surface. Private Binder protocol 4 also accepts one native
+SurfaceView, VirtualDisplay and input injection. Each VirtualDisplay owns a permanent
+PRIVATE GPU buffer consumer. Buffers are acquired and released without reading
+pixels on the CPU. The SurfaceView parents a WindowManager display-layer mirror;
+destroying or hiding the preview removes only that mirror. The application's
+display output, tasks, snapshots and input remain available. Private Binder protocol 4 also accepts one native
 video consumer Surface for an exact hosted display. DisplayManager mirrors that
-display to the consumer without replacing the original window's Surface. The
+display to the consumer without replacing the permanent GPU output. The
 Android Host owns EGL scaling and the hardware codec; Binder carries the native
 Surface handle, not encoded video packets or screenshots. Detach releases only
 the mirror, preserving the source display/tasks. WindowManager recording is not
@@ -104,6 +107,19 @@ subsystem but does not register an installed AccessibilityService or require a
 user-enabled companion. Existing accessibility services remain active. Password
 text stays masked. Display-wide native input and snapshots do not open that
 semantic connection. Android framework/security restrictions still apply.
+
+The shell endpoint shares display-power ownership between automation, native
+windows, remote video and manual control. On a sleeping primary display it wakes
+Android's logical UI and powers off only the physical panel through SurfaceControl.
+Still capture, video and native input therefore use an interactive display while
+the phone remains dark. Read-only surface requests hold a transient lease; closing
+one long-lived session preserves other owners. The last owner returns a dark device
+to sleep before restoring normal panel power management. Display transitions use
+Looper callbacks rather than blocking the window thread. Power checks inspect the
+primary display itself because an awake virtual display group can make the global
+PowerManager report interactive while the primary group is asleep. An insecure
+keyguard is dismissed through WindowManager; secure keyguards retain normal Android
+authentication and secure-window capture restrictions.
 
 Private Binder protocol 4 appends executeAutomation to the existing endpoint;
 large trees and still snapshots travel through a pipe. Separate snapshot and input
@@ -204,6 +220,19 @@ for `classes.dex` and run on Android 11 and a current Android release.
 
 Repository contract checks validate packaging and identity/interface boundaries;
 they do not replace these device checks.
+
+After building the normal window payload and installing the existing test owner,
+`tools/tests/run_android_window_smoke.py --sdk <Android SDK> --display-power`
+compiles an isolated regression against the current production Java sources.
+Start with the phone asleep. The default test does not issue a preparatory wake
+command. `--start-awake` explicitly wakes the phone to check that beginning automation
+while bright preserves that state. The tests check SurfaceFlinger's sampled physical power mode,
+nonblank primary snapshots and remote-video mirror pixels, real primary and headless taps delivered to the test
+activity without a physical preview, independent video/manual leases, another
+system sleep, and final power restoration. It writes evidence to
+`core/target/android-display-power-smoke/{awake,asleep}/evidence.json`, with captured
+screenshots alongside it, and does not replace Operit. Sampled power checks cannot
+prove the absence of a brief physical flash during wake or power restoration.
 
 `tools/tests/run_android_window_smoke.py --sdk <Android SDK>` builds a small
 debug-only test owner, signed with the normal Android debug keystore. Install the

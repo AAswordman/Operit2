@@ -204,14 +204,16 @@ internal class AndroidUiAutomation(
         if (operation == "begin_surface_control") {
             check(manualControl == null) { "Another page already controls this device" }
             val privileged = uiServer.isAuthorized()
-            readSelectedProvider(JSONObject().put("operation", "release_surface_input").put("parameters", JSONObject()), privileged)
+            readSelectedProvider(JSONObject().put("operation", if (privileged) "begin_surface_control" else "release_surface_input")
+                .put("parameters", JSONObject()), privileged)
             manualPrivileged = privileged
             manualControl = java.util.UUID.randomUUID().toString()
             return@synchronized JSONObject().put("controlId", manualControl)
         }
         if (operation == "end_surface_control") {
             if (manualControl != parameters.getString("control_id")) return@synchronized JSONObject()
-            try { readProviderResponse(JSONObject().put("operation", "release_surface_input").put("parameters", JSONObject())) }
+            try { readProviderResponse(JSONObject().put("operation", if (manualPrivileged == true) "end_surface_control" else "release_surface_input")
+                .put("parameters", JSONObject())) }
             finally { manualControl = null; manualPrivileged = null }
             return@synchronized JSONObject()
         }
@@ -226,6 +228,7 @@ internal class AndroidUiAutomation(
         }
         if (operation == "focus_window" && !parameters.has("window_id")) {
             if (parameters.optBoolean("close_windows", false)) uiServer.closeWindows()
+            uiServer.finishAutomation()
             selectedWindowId = null
             return@synchronized JSONObject()
         }

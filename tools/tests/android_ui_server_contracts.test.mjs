@@ -79,16 +79,43 @@ test('Root and Shizuku use the existing Host shell identity boundary before the 
 
 test('the tmp process owns direct Surfaces and preserves full native event streams', () => {
   const directory = new URL(payload + 'src/main/java/app/operit/uiserver/', root);
-  const java = readdirSync(directory).filter(name => name.endsWith('.java') && name !== 'ShellUiAutomation.java')
+  const java = readdirSync(directory).filter(name => name.endsWith('.java') && !['ShellUiAutomation.java', 'DisplayOutput.java'].includes(name))
     .map(name => readFileSync(new URL(name, directory), 'utf8')).join('\n');
   assert.doesNotMatch(java, /MediaCodec|ImageReader|Bitmap|VideoSink|Base64/);
-  assert.match(java, /createVirtualDisplay\([\s\S]*?holder\.getSurface\(\), flags\)/);
+  assert.match(java, /createVirtualDisplay\([\s\S]*?output\.surface\(\), flags\)/);
   assert.match(java, /MotionEvent\.obtain\(original\)/);
   assert.match(java, /event\.transform\(matrix\)/);
   assert.match(java, /setDisplay\.invoke\(event, displayId\)/);
   assert.match(java, /ACTION_DOWN, KeyEvent\.ACTION_UP/);
   assert.match(java, /setDisplayImePolicy/);
   assert.match(java, /setShouldShowIme/);
+});
+
+test('hosted output survives preview destruction without CPU pixel transport or display replacement', () => {
+  const window = source(payload + 'src/main/java/app/operit/uiserver/DisplayWindow.java');
+  const output = source(payload + 'src/main/java/app/operit/uiserver/DisplayOutput.java');
+  assert.match(output, /ImageFormat\.PRIVATE, 2, HardwareBuffer\.USAGE_GPU_SAMPLED_IMAGE/);
+  assert.match(output, /image\.close\(\)/);
+  assert.doesNotMatch(output, /getPlanes|getHardwareBuffer|Bitmap|ByteBuffer|USAGE_CPU/);
+  assert.match(output, /transaction\.reparent\(mirror, parent\)\.setVisibility\(mirror, true\)\.apply\(\)/);
+  assert.match(window, /output\.attachPreview\(displayId\(\), surface\.getSurfaceControl\(\)\)/);
+  const destroy = window.slice(window.indexOf('void surfaceDestroyed'), window.indexOf('/** Starts or brings'));
+  assert.match(destroy, /output\.detachPreview\(\)/);
+  assert.doesNotMatch(window, /display\.setSurface\(/);
+  assert.doesNotMatch(destroy, /display\.release|output\.close/);
+});
+
+test('screen-off sessions share asynchronous power ownership and preserve secure keyguard policy', () => {
+  const power = source(payload + 'src/main/java/app/operit/uiserver/ShellDisplayPower.java');
+  const main = source(payload + 'src/main/java/app/operit/uiserver/UiServerMain.java');
+  assert.match(power, /primary\.getState\(\) == Display\.STATE_OFF/);
+  assert.match(power, /dark && keyguard\.isKeyguardLocked\(\) && !keyguard\.isKeyguardSecure\(\)/);
+  assert.match(power, /main\.postDelayed\(poll, 32\)/);
+  assert.doesNotMatch(power, /Thread\.sleep|\.await\(|synchronized/);
+  assert.match(main, /case "prepare_surface_video": case "check_surface_video": lease = "video"/);
+  assert.match(main, /displayPower\.release\("manual"\)/);
+  assert.match(main, /displayPower\.release\("video"\)/);
+  assert.match(main, /displayPower\.close\(/);
 });
 
 test('nonce, caller identity and Binder death bind all windows to one live owner', () => {

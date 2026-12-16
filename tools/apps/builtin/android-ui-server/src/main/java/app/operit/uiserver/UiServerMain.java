@@ -33,6 +33,7 @@ public final class UiServerMain {
     private final BitSet dockSlots = new BitSet();
     private final ShellContext context;
     private final DisplayInput input;
+    private final ShellDisplayPower displayPower;
     private final int ownerUid;
     private volatile IBinder owner;
     private volatile boolean stopping;
@@ -94,6 +95,7 @@ public final class UiServerMain {
         context = ShellContext.create(ownerUid, ownerPackage);
         input = new DisplayInput();
         automation = new ShellUiAutomation(context, input);
+        displayPower = new ShellDisplayPower(context, main);
     }
 
     private final IUiServer.Stub binder = new IUiServer.Stub() {
@@ -158,21 +160,7 @@ public final class UiServerMain {
                     String operation = request.getString("operation");
                     ExecutorService worker = operation.equals("capture_surface") || operation.equals("capture_screenshot")
                             ? captureWorker : automationWorker;
-                    worker.execute(() -> {
-                        try (java.io.Writer writer = new java.io.OutputStreamWriter(
-                                new ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]), java.nio.charset.StandardCharsets.UTF_8)) {
-                            JSONObject response;
-                            try {
-                                response = new JSONObject().put("success", true).put("data", automation.execute(request));
-                            } catch (Exception error) {
-                                Log.e("OperitUiServer", "Privileged UI operation failed", error);
-                                Throwable cause = error;
-                                while (cause instanceof InvocationTargetException && cause.getCause() != null) cause = cause.getCause();
-                                response = new JSONObject().put("success", false).put("error", cause.toString());
-                            }
-                            writer.write(response.toString());
-                        } catch (Exception error) { Log.e("OperitUiServer", "UI response pipe failed", error); }
-                    });
+                    main.post(() -> prepareAutomation(request, worker, pipe[1]));
                 } catch (Exception error) {
                     try { pipe[0].close(); } catch (Exception cleanup) { error.addSuppressed(cleanup); }
                     try { pipe[1].close(); } catch (Exception cleanup) { error.addSuppressed(cleanup); }
@@ -182,6 +170,65 @@ public final class UiServerMain {
             } catch (java.io.IOException error) { throw new IllegalStateException("Could not create UI response pipe", error); }
         }
     };
+
+    /** Shares display readiness across still capture, hardware video and native input sessions. */
+    private void prepareAutomation(JSONObject request, ExecutorService worker, ParcelFileDescriptor output) {
+        String operation = request.optString("operation");
+        String lease;
+        switch (operation) {
+            case "list_displays": case "release_surface_input": case "end_surface_control": case "end_ui_operation":
+                lease = null; break;
+            case "begin_surface_control": case "interact_surface": lease = "manual"; break;
+            case "prepare_surface_video": case "check_surface_video": lease = "video"; break;
+            case "capture_surface": case "list_windows": case "get_window_frame":
+                lease = "read:" + java.util.UUID.randomUUID(); break;
+            default: lease = "automation"; break;
+        }
+        Runnable execute = () -> respondAutomation(request, worker, output, lease, null);
+        if (lease == null) execute.run();
+        else displayPower.run(lease, execute,
+                error -> respondAutomation(request, worker, output, lease, error));
+    }
+
+    /** Closes pending pipes when shutdown cancels readiness before an operation reaches its worker. */
+    private void respondAutomation(JSONObject request, ExecutorService worker, ParcelFileDescriptor output, String lease, Exception error) {
+        if (stopping) {
+            try { output.close(); }
+            catch (java.io.IOException cleanup) { Log.e("OperitUiServer", "Cancelled UI pipe cleanup failed", cleanup); }
+            return;
+        }
+        worker.execute(() -> automationResponse(request, output, lease, error));
+    }
+
+    /** Writes one streamed response and ends exactly the power lease owned by that operation. */
+    private void automationResponse(JSONObject request, ParcelFileDescriptor output, String lease, Exception preparationError) {
+        String operation = request.optString("operation");
+        boolean succeeded = false;
+        try (java.io.Writer writer = new java.io.OutputStreamWriter(
+                new ParcelFileDescriptor.AutoCloseOutputStream(output), java.nio.charset.StandardCharsets.UTF_8)) {
+            JSONObject response;
+            try {
+                if (preparationError != null) throw preparationError;
+                response = new JSONObject().put("success", true).put("data", automation.execute(request));
+                succeeded = true;
+            } catch (Exception error) {
+                Log.e("OperitUiServer", "Privileged UI operation failed", error);
+                Throwable cause = error;
+                while (cause instanceof InvocationTargetException && cause.getCause() != null) cause = cause.getCause();
+                response = new JSONObject().put("success", false).put("error", cause.toString());
+            }
+            writer.write(response.toString());
+        } catch (Exception error) { Log.e("OperitUiServer", "UI response pipe failed", error); }
+        finally {
+            boolean failed = !succeeded;
+            main.post(() -> {
+                if (lease != null && lease.startsWith("read:")) displayPower.release(lease);
+                if (operation.equals("end_surface_control") || failed && operation.equals("begin_surface_control")) displayPower.release("manual");
+                if (operation.equals("end_ui_operation")) displayPower.release("automation");
+                if (failed && operation.equals("prepare_surface_video")) displayPower.release("video");
+            });
+        }
+    }
 
     /** Serializes native display mirroring with creation and destruction of its source window. */
     private void videoSurface(String windowId, android.view.Surface surface) {
@@ -194,6 +241,7 @@ public final class UiServerMain {
                 for (DisplayWindow candidate : windows.values()) if (candidate.windowId.equals(windowId)) { selected = candidate; break; }
                 if (selected == null) {
                     if (surface == null) automation.detachVideoSurface(windowId); else automation.attachVideoSurface(windowId, surface);
+                    if (surface == null) displayPower.release("video");
                     if (!result.complete(new JSONObject()) && surface != null) automation.detachVideoSurface(windowId);
                 } else {
                     if (surface == null) selected.detachVideoSurface(); else selected.attachVideoSurface(surface);
@@ -229,18 +277,10 @@ public final class UiServerMain {
     private void dispatch(JSONObject request, CompletableFuture<JSONObject> result) throws Exception {
         String operation = request.getString("operation");
         if (operation.equals("launch")) {
-            String component = request.getString("component");
-            String packageName = android.content.ComponentName.unflattenFromString(component).getPackageName();
-            for (DisplayWindow window : windows.values()) {
-                if (window.packageName.equals(packageName)) {
-                    window.launch(component);
-                    result.complete(window.describe());
-                    return;
-                }
-            }
-            DisplayWindow window = new DisplayWindow(context, input, component, result, windows::remove,
-                    dockSlots, this::bringToFront);
-            window.open(() -> windows.put(window.displayId(), window));
+            displayPower.run("windows", () -> {
+                try { launchWindow(request, result); }
+                catch (Exception error) { result.completeExceptionally(error); if (windows.isEmpty()) displayPower.release("windows"); }
+            }, error -> { result.completeExceptionally(error); if (windows.isEmpty()) displayPower.release("windows"); });
             return;
         }
         if (operation.equals("windows")) {
@@ -251,6 +291,8 @@ public final class UiServerMain {
         }
         if (operation.equals("close_windows")) {
             for (DisplayWindow window : new ArrayList<>(windows.values())) window.close();
+            displayPower.release("windows");
+            displayPower.release("automation");
         } else if (operation.equals("close_package")) {
             for (DisplayWindow window : new ArrayList<>(windows.values())) {
                 if (window.packageName.equals(request.getString("packageName"))) window.close();
@@ -274,6 +316,25 @@ public final class UiServerMain {
         result.complete(new JSONObject());
     }
 
+    /** Launches the hosted application after preparing the primary display's logical state. */
+    private void launchWindow(JSONObject request, CompletableFuture<JSONObject> result) throws Exception {
+        if (stopping || result.isCancelled()) { if (windows.isEmpty()) displayPower.release("windows"); return; }
+        String component = request.getString("component");
+        String packageName = android.content.ComponentName.unflattenFromString(component).getPackageName();
+        for (DisplayWindow window : windows.values()) {
+            if (window.packageName.equals(packageName)) {
+                window.launch(component);
+                result.complete(window.describe());
+                return;
+            }
+        }
+        DisplayWindow window = new DisplayWindow(context, input, component, result, id -> {
+            windows.remove(id);
+            if (windows.isEmpty()) displayPower.release("windows");
+        }, dockSlots, this::bringToFront);
+        window.open(() -> windows.put(window.displayId(), window));
+    }
+
     /** Preserves the current Surface whenever the requested window is already on top. */
     private void bringToFront(DisplayWindow window) {
         DisplayWindow front = null;
@@ -292,13 +353,16 @@ public final class UiServerMain {
         try { automation.closeVideoSurfaces(); }
         catch (Exception error) { Log.e("OperitUiServer", "Shell video cleanup failed", error); }
         captureWorker.shutdownNow();
-        try {
-            automationWorker.submit(() -> {
-                try { automation.close(); }
-                catch (Exception error) { Log.e("OperitUiServer", "Privileged UI cleanup failed", error); }
-            }).get(3, TimeUnit.SECONDS);
-        } catch (Exception error) { Log.e("OperitUiServer", "UI worker did not finish cleanup", error); }
-        finally { automationWorker.shutdownNow(); }
+        automationWorker.execute(() -> {
+            try { automation.close(); }
+            catch (Exception error) { Log.e("OperitUiServer", "Privileged UI cleanup failed", error); }
+            finally { main.post(this::finishShutdown); }
+        });
+        automationWorker.shutdown();
+    }
+
+    /** Destroys native windows and restores panel power after the input worker has finished cleanup. */
+    private void finishShutdown() {
         for (DisplayWindow window : new ArrayList<>(windows.values())) {
             try { window.close(); }
             catch (Exception error) { Log.e("OperitUiServer", "Window cleanup failed", error); }
@@ -306,6 +370,6 @@ public final class UiServerMain {
         try { context.closeProviders(); }
         catch (Exception error) { Log.e("OperitUiServer", "Shell provider cleanup failed", error); }
         if (owner != null) owner.unlinkToDeath(death, 0);
-        Looper.getMainLooper().quitSafely();
+        displayPower.close(() -> Looper.getMainLooper().quitSafely());
     }
 }

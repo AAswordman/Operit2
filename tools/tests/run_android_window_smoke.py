@@ -259,6 +259,55 @@ def verify(output):
     print("PASS: direct Surface, physical touch, per-display trees/input, inertial drag, both resize corners, resize-to-dock, touch/Binder restore, same-task fullscreen, owner cleanup")
 
 
+def verify_display_power(root, sdk, start_awake):
+    """Checks production shell power and headless input on a sleeping device without replacing Operit."""
+    output = root / "core/target/android-display-power-smoke" / ("awake" if start_awake else "asleep")
+    classes = output / "classes"
+    classes.mkdir(parents=True, exist_ok=True)
+    platform = sdk / "platforms/android-35/android.jar"
+    build_tools = sdk / "build-tools/35.0.0"
+    generated = root / "apps/flutter/app/build/windowServer"
+    stubs = generated / "framework-stubs/window-framework-stubs.jar"
+    sources = sorted((root / "tools/apps/builtin/android-ui-server/src/main/java/app/operit/uiserver").glob("*.java"))
+    sources += [generated / "generated/aidl_source_output_dir/debug/out/app/operit/windowserver/IUiServer.java",
+                root / "tools/tests/fixtures/android_window_smoke/ShellDisplayPowerSmoke.java"]
+    run(["javac", "-source", "17", "-target", "17", "-classpath", os.pathsep.join(map(str, [platform, stubs])),
+         "-d", classes, *sources])
+    archive = output / "classes.jar"
+    with zipfile.ZipFile(archive, "w") as jar:
+        for path in classes.rglob("*.class"):
+            jar.write(path, path.relative_to(classes).as_posix())
+    dex = output / "smoke.jar"
+    run([build_tools / "d8.bat", "--lib", platform, "--min-api", "30", "--output", dex, archive])
+    remote = "/data/local/tmp/operit-display-power-smoke.jar"
+    remote_evidence = "/data/local/tmp/operit-display-power-evidence"
+    run(["adb", "push", dex, remote])
+    try:
+        shell("mkdir", "-p", remote_evidence)
+        shell("am", "force-stop", "app.operit.windowsmoke")
+        shell("run-as", "app.operit.windowsmoke", "rm", "-f", "files/background-clicks")
+        if start_awake:
+            shell("input", "keyevent", "224")
+            shell("wm", "dismiss-keyguard")
+        shell("am", "start", "-W", "-n", "app.operit.windowsmoke/.SmokeActivity")
+        mode = "awake" if start_awake else "asleep"
+        result = subprocess.run(["adb", "shell", f"CLASSPATH={remote} app_process64 / app.operit.uiserver.ShellDisplayPowerSmoke {mode} {remote_evidence}"],
+                                capture_output=True, text=True, encoding="utf-8", timeout=35)
+        print(result.stdout)
+        records = [line.removeprefix("DISPLAY_POWER_SMOKE: ") for line in result.stdout.splitlines()
+                   if line.startswith("DISPLAY_POWER_SMOKE: ")]
+        if len(records) != 1:
+            raise RuntimeError(f"Display-power device regression failed: {result.stderr}")
+        evidence = json.loads(records[0])
+        (output / "evidence.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")
+        for name in ["primary-start", "headless-start", "primary-after-sleep", "headless-after-sleep"]:
+            run(["adb", "pull", f"{remote_evidence}/{name}.png", output / f"{name}.png"])
+        if result.returncode != 0 or not evidence.get("passed"):
+            raise RuntimeError(evidence)
+    finally:
+        shell("rm", remote)
+
+
 def main():
     """Builds and installs the tiny test owner without an accessibility companion."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -268,9 +317,16 @@ def main():
     parser.add_argument("--start-server", action="store_true")
     parser.add_argument("--screenshot", type=Path)
     parser.add_argument("--verify", action="store_true")
+    parser.add_argument("--display-power", action="store_true", help="Check primary and headless capture/input with the phone already asleep")
+    parser.add_argument("--start-awake", action="store_true", help="Start the display-power regression with the physical screen on")
     parser.add_argument("--owner-probe", action="store_true", help="Build a debug-only instrumentation of the installed app's real owner channel")
     arguments = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
+    if arguments.display_power:
+        if arguments.sdk is None:
+            parser.error("--sdk is required for --display-power")
+        verify_display_power(root, arguments.sdk, arguments.start_awake)
+        return
     if arguments.verify:
         verify(root / "tools/release/work/android-window-smoke/floating-window")
         return
