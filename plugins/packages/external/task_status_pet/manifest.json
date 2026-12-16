@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "toolpkg_id": "com.operit.task_status_pet",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "api_version": "2.0.0",
   "main": "dist/main.js",
   "display_name": { "zh": "任务状态猫", "en": "Task Status Cat", "ru": "Кот-индикатор задач"},
@@ -14,6 +14,10 @@
     { "key": "approval", "path": "resources/approval.webp", "mime": "image/webp" },
     { "key": "completed", "path": "resources/completed.webp", "mime": "image/webp" },
     { "key": "idle", "path": "resources/idle.webp", "mime": "image/webp" },
-    { "key": "error", "path": "resources/error.webp", "mime": "image/webp" }
+    { "key": "error", "path": "resources/error.webp", "mime": "image/webp" },
+    { "key": "wake", "path": "resources/wake.webp", "mime": "image/webp" },
+    { "key": "lower", "path": "resources/lower.webp", "mime": "image/webp" },
+    { "key": "retry", "path": "resources/retry.webp", "mime": "image/webp" },
+    { "key": "settle", "path": "resources/settle.webp", "mime": "image/webp" }
   ]
 }

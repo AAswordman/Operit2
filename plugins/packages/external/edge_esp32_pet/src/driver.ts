@@ -24,7 +24,8 @@ async function inspect(node: Node): Promise<ConnectedDevice> {
   const caps = await sceneCall(node.nodeId, 'capabilities');
   if (caps.protocol !== 1 || caps.configuration?.transient !== true || caps.animation?.local !== true || caps.formats?.pack !== 'ESP1' || caps.formats?.compressedAsset !== 'ESR1' ||
       !(caps.limits?.packBytes >= Math.max(...PACKS.map(pack => pack.bytes)) && caps.limits?.cacheBytes >= 16384 && caps.limits?.packs >= 2 &&
-        caps.animation?.maxFrames >= 15 && caps.formats?.paletteMax >= 33 && caps.limits?.assetsPerPack >= 1 &&
+        caps.animation?.maxFrames >= Math.max(...PACKS.map(pack => pack.frames)) &&
+        caps.formats?.paletteMax >= Math.max(...PACKS.map(pack => pack.colors)) && caps.limits?.assetsPerPack >= 1 &&
         caps.screen?.width >= 231 && caps.screen?.height - caps.reserved?.h >= 201)) throw Error('设备场景接口或容量不支持任务猫');
   return { target: { nodeId: node.nodeId, label: node.displayName }, model: node.model };
 }
@@ -47,7 +48,7 @@ export async function connectDevice(nodeId: unknown): Promise<ConnectedDevice> {
 }
 
 function owned(id: string): boolean {
-  return PACKS.some(pack => pack.id === id) || id === 'task-cat-v1-0' || id === 'task-cat-v1-1';
+  return PACKS.some(pack => pack.id === id || id === `task-cat-v2-${pack.moods[0]}`) || id === 'task-cat-v1-0' || id === 'task-cat-v1-1';
 }
 
 /** Synchronizes only a selected device that is currently reachable in this Space. */

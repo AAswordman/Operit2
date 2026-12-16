@@ -36,6 +36,7 @@ import MethodChannel, {
 import runtimeNative from 'liboperit_runtime_ohos.so';
 import resourceManager from '@ohos.resourceManager';
 import { requestClipboardPaste } from './OperitClipboardPasteDialog';
+import { hostInteractionMode } from './OperitHostInteraction';
 
 const CHANNEL = 'operit/runtime';
 const OHOS_VROOT_RAWFILE_DIRECTORY = 'ohos-linux';
@@ -434,6 +435,9 @@ export class OperitRuntimeChannel {
   onMethodCall(call: MethodCall, result: MethodResult): void {
     try {
       switch (call.method) {
+        case 'hostInteractionMode':
+          result.success(hostInteractionMode());
+          return;
         case 'notificationActivationInitial':
           result.success(OperitRuntimeChannel.takePendingNotificationActivation());
           return;

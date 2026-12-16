@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
+import 'package:operit2/core/host/HostInteractionProfile.dart';
 import 'package:operit2/core/link/CoreLinkProtocol.dart';
 import 'package:operit2/core/logging/ClientLogger.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
@@ -20,7 +21,9 @@ void main() {
   setUp(ClientLogger.initialize);
   setUp(() {
     UserPreferencesManager.enterSendsMessage.value = null;
+    HostInteraction.debugProfile = HostInteractionProfile.desktop;
   });
+  tearDown(() => HostInteraction.debugProfile = null);
   final platforms = TargetPlatformVariant(TargetPlatform.values.toSet());
   for (final classic in <bool>[false, true]) {
     final style = classic ? 'Classic' : 'Agent';
@@ -49,8 +52,10 @@ void main() {
             expect(tester.state(find.byType(EditableText)), same(editor));
             expect(controller.value, previousValue);
             expect(
-              tester.widget<TextField>(find.byKey(const ValueKey('chat.input')))
-                  .focusNode!.hasFocus,
+              tester
+                  .widget<TextField>(find.byKey(const ValueKey('chat.input')))
+                  .focusNode!
+                  .hasFocus,
               isTrue,
             );
             for (final width in <double>[
@@ -90,9 +95,9 @@ void main() {
           navigationTabletBreakpoint - 1,
           navigationTabletBreakpoint,
         ]) {
-          final desktop = useTabletLayoutForWidth(width);
+          const desktop = true;
           testWidgets(
-            '$style ${key.keyLabel} expanded=$expanded desktop=$desktop follows display layout',
+            '$style ${key.keyLabel} expanded=$expanded desktop=$desktop width=$width follows device interaction',
             (tester) async {
               final controller = TextEditingController();
               var sends = 0;
@@ -263,7 +268,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 600));
     }, variant: platforms);
     testWidgets(
-      '$style follows display layout changes without losing draft',
+      '$style desktop keeps Enter sending across window sizes without losing draft',
       (tester) async {
         final controller = TextEditingController();
         var sends = 0;
@@ -276,13 +281,40 @@ void main() {
         tester.view.physicalSize = Size(navigationTabletBreakpoint - 1, 800);
         await tester.pumpAndSettle();
         await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-        expect(controller.text, 'draft\n');
-        expect(sends, 0);
+        expect(controller.text, 'draft');
+        expect(sends, 1);
 
         tester.view.physicalSize = Size(navigationTabletBreakpoint, 800);
         await tester.pumpAndSettle();
         await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-        expect(controller.text, 'draft\n');
+        expect(controller.text, 'draft');
+        expect(sends, 2);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(milliseconds: 600));
+      },
+      variant: platforms,
+    );
+    testWidgets(
+      '$style touch device keeps Enter multiline across window sizes',
+      (tester) async {
+        HostInteraction.debugProfile = HostInteractionProfile.touch;
+        final controller = TextEditingController();
+        var sends = 0;
+        await _pumpComposer(tester, classic, controller, () => sends++);
+        await tester.enterText(
+          find.byKey(const ValueKey('chat.input')),
+          'draft',
+        );
+        for (final width in <double>[402, 1280]) {
+          tester.view.physicalSize = Size(width, 800);
+          await tester.pumpAndSettle();
+          await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        }
+        expect(controller.text, 'draft\n\n');
+        expect(sends, 0);
+        UserPreferencesManager.enterSendsMessage.value = true;
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
         expect(sends, 1);
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump(const Duration(milliseconds: 600));
@@ -300,7 +332,7 @@ Future<void> _pumpComposer(
   VoidCallback onSend, {
   double width = 1280,
 }) async {
-  // Display layout controls sending independently of the operating system.
+  // Resizing must not change the host's keyboard interaction defaults.
   tester.view.physicalSize = Size(width, 800);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);

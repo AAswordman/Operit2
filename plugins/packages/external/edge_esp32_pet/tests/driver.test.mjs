@@ -46,7 +46,7 @@ test('failed capability probe is reported and disconnected nodes cannot be selec
 test('uploads only the next mood at native pixel scale and reuses its cached pack',async()=>{
   const f=fixture();await f.driver.sendMood({nodeId:'esp',label:'Cat'},'thinking');
   assert.equal(f.calls.filter(c=>c.method==='pack.commit').length,1);
-  const apply=f.calls.at(-1);assert.equal(apply.method,'config.show');assert.equal(apply.args.layers[0].asset,'task-cat-v2-thinking:cat');
+  const apply=f.calls.at(-1);assert.equal(apply.method,'config.show');assert.equal(apply.args.layers[0].asset,'task-cat-v3-thinking:cat');
   assert.equal(apply.args.layers[0].play,true);assert.equal(apply.args.layers[0].scale,3);
   assert(f.calls.every(c=>JSON.stringify({v:1,...c.args}).length<=1024));
   const pack=packs.find(p=>p.moods.includes('thinking'));
@@ -60,6 +60,19 @@ test('reclaims only owned resources and keeps an active scene until new assets c
   assert.deepEqual(f.calls.filter(c=>c.method==='pack.remove').map(c=>c.args.packId),['task-cat-v1-0']);
   assert(f.calls.findIndex(c=>c.method==='pack.commit')<f.calls.findIndex(c=>c.method==='config.show'));
 });
+test('switches an active previous-generation cat before freeing its pack',async()=>{
+  const context=fixture();
+  const target={nodeId:'esp',label:'Cat'};
+  await context.driver.sendMood(target,'working');
+  const previous='task-cat-v2-working';
+  context.calls.at(-1).args.layers[0].asset=`${previous}:cat`;
+  context.caps.cache.packs=[{id:previous,sha256:'old'}];
+  context.calls.length=0;
+  await context.driver.sendMood(target,'working');
+  assert.equal(context.calls.find(call=>call.method==='pack.begin').args.packId,'task-cat-v3-working');
+  assert.deepEqual(context.calls.slice(-2).map(call=>call.method),['config.show','pack.remove']);
+  assert.equal(context.calls.at(-1).args.packId,previous);
+});
 test('failed upload aborts without displaying incomplete resources',async()=>{
   const f=fixture([],'pack.chunk');await assert.rejects(f.driver.sendMood({nodeId:'esp',label:'Cat'},'idle'),/pack.chunk/);
   assert.equal(f.calls.at(-1).method,'pack.abort');assert(!f.calls.some(c=>c.method==='config.show'));
@@ -68,21 +81,24 @@ test('disconnect leaves another plugin scene intact',async()=>{
   const f=fixture();await f.driver.releaseScene({nodeId:'esp',label:'Cat'});
   assert.deepEqual(f.calls.map(c=>c.method),['config.read']);
 });
-test('compressed original assets obey limits, hashes and complete five-frame sampling',async()=>{
+test('film key poses match the packaged data and fit the scene decoder',async()=>{
   const {createHash}=await import('node:crypto');
   const {decodePacks}=await import('../../../../../edge/boards/esp32/editor/web/scene-renderer.ts');
-  const expected={idle:12,working:10,thinking:8,approval:15,completed:7,error:11};
+  const expected={idle:15,working:15,thinking:12,approval:12,completed:9,error:12};
   for(const p of packs){
     const bytes=Buffer.concat(p.chunks.map(c=>Buffer.from(c.data,'base64')));
+    assert.deepEqual(bytes,readFileSync(new URL(`../resources/cat-${p.moods[0]}.esp`,import.meta.url)));
     assert.equal(bytes.length,p.bytes);assert(bytes.length<=8192);
     assert.equal(createHash('sha256').update(bytes).digest('hex'),p.sha256);
     assert.equal(bytes.subarray(0,4).toString(),'ESP1');assert.equal(bytes[4],1);
     assert.equal(bytes.subarray(6,9).toString(),'cat');
     const data=bytes.subarray(11);assert.equal(bytes.readUInt16LE(9),data.length);
     assert.equal(data.subarray(0,4).toString(),'ESR1');assert.equal(data[4],77);assert.equal(data[5],67);
-    assert.equal(data[6],expected[p.moods[0]]);assert(data[7]<=64);assert.equal(data.readUInt16LE(8),333);
+    assert.equal(data[6],expected[p.moods[0]]);assert.equal(data[6],p.frames);assert(p.frames<=16);
+    assert.equal(data[7],p.colors);assert(p.colors<=64);assert.equal(data.readUInt16LE(8),333);
     const asset=decodePacks([{id:p.id,data:bytes.toString('base64')}]).get(`${p.id}:cat`);
     assert.equal(asset.indices.length,77*67*expected[p.moods[0]]);
+    assert.notDeepEqual(asset.indices.slice(0,77*67),asset.indices.slice(77*67,2*77*67));
     assert(asset.indices.every(index=>index<asset.palette.length));
   }
   assert.equal(packs.length,6);

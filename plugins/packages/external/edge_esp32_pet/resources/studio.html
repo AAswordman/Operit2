@@ -7,7 +7,7 @@
 </style>
 <h1>ESP32 任务猫</h1><p>任务在本机运行，猫在 ESP32 上陪你。关闭此页仍会同步任务状态。</p>
 <section><strong id="state">正在识别设备…</strong><div id="devices"></div><p id="issues"></p><button id="refresh">刷新设备</button><button id="disconnect">停止展示</button></section>
-<section><strong>工作 · 思考 · 待批准 · 完成 · 空闲 · 异常</strong><p>先在本机的「设备空间」配对 ESP32，并加入同一空间。只有一台在线设备时自动连接，多台时点击选择。</p><p>此试验版使用任务状态猫的精简像素动画，每种状态保留两帧。首次连接会上传素材，请等待设备确认。</p></section>
+<section><strong>工作 · 思考 · 待批准 · 完成 · 空闲 · 异常</strong><p>先在本机的「设备空间」配对 ESP32，并加入同一空间。只有一台在线设备时自动连接，多台时点击选择。</p><p>设备会在本地播放任务状态猫的精简动画。首次连接会上传素材，请等待设备确认。</p></section>
 <script>
 const $=id=>document.getElementById(id);
 async function request(action,nodeId){const raw=await Esp32Studio.request({action,nodeId});const result=typeof raw==='string'?JSON.parse(raw):raw;if(!result.ok)throw Error(result.error);return result.data;}

@@ -182,6 +182,7 @@ apps/flutter/app/ohos/entry/src/main/resources/rawfile/ohos-vroot/
 apps/flutter/app/ohos/entry/src/main/resources/rawfile/ohos-linux/
 
 # Plugin packaging outputs
+plugins/packages/external/edge_esp32_pet/resources/cat-*.esp
 plugins/packages/buildin/character_cards/resources/character-memory.html
 plugins/packages/buildin/workflow/resources/workflow.html
 plugins/packages/external/music_studio/resources/studio.html

@@ -50,7 +50,7 @@ const zh = {
   sizeSummary: "{0} · {1} {2}",
   dragHint: "按住拖动；点击查看详情。多任务共用一只猫，待批准请求优先显示。单次完成动作 3 秒后转入空闲。",
   platformHint: "Windows、macOS、Android、X11 使用系统悬浮能力；iOS、Web、OHOS、Wayland 当前只能在应用内显示。后台执行仍受宿主进程生命周期约束。",
-  storageHint: "只保存六个无损透明动画 WebP，不携带序列图集和预览副本。",
+  storageHint: "六种动作和四段衔接均使用透明无损 WebP，不携带图集和预览副本。",
 };
 
 type Messages = { [K in keyof typeof zh]: string };
@@ -106,7 +106,7 @@ const en: Messages = {
   sizeSummary: "{0} · {1} {2}",
   dragHint: "Press and hold to drag; tap to view details. Multiple tasks share one cat, and pending approvals take priority. A single completed action returns to idle after 3 seconds.",
   platformHint: "Windows, macOS, Android and X11 use the system overlay; iOS, Web, OHOS and Wayland can only show it in-app. Background execution is still bound by the host process lifecycle.",
-  storageHint: "Stores only six lossless transparent animated WebPs, with no sprite sheets or preview copies.",
+  storageHint: "Six actions and four transitions use lossless transparent WebP, with no sprite sheets or preview copies.",
 };
 
 const ru: Messages = {
@@ -160,7 +160,7 @@ const ru: Messages = {
   sizeSummary: "{0} · {1} {2}",
   dragHint: "Удерживайте кота, чтобы переместить его, или нажмите для просмотра. Для всех задач используется один кот. Запросы подтверждения показываются первыми. Через 3 секунды после завершения кот переходит в режим ожидания.",
   platformHint: "В Windows, macOS, Android и X11 кот может появляться поверх других приложений. В iOS, веб-версии, OHOS и Wayland он виден только внутри Operit. Фоновая работа зависит от того, разрешает ли система приложению продолжать выполнение.",
-  storageHint: "В комплект входят только шесть прозрачных анимаций WebP без потерь, без атласов кадров и копий для предпросмотра.",
+  storageHint: "Шесть действий и четыре перехода в прозрачном WebP без потерь, без атласов и копий для предпросмотра.",
 };
 
 const messages: Record<string, Messages> = { zh, en, ru };

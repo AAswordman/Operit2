@@ -2,6 +2,7 @@ import { FlutterAbility, FlutterEngine } from '@ohos/flutter_ohos';
 import MethodChannel from '@ohos/flutter_ohos/src/main/ets/plugin/common/MethodChannel';
 import runtimeNative from 'liboperit_runtime_ohos.so';
 import FileSelectorOhosPlugin from 'file_selector_ohos';
+import { hostInteractionMode } from './OperitHostInteraction';
 
 interface RescueLaunchMode {
   rescue: boolean;
@@ -28,8 +29,12 @@ export default class DataRescueAbility extends FlutterAbility {
     this.rescueChannel = new MethodChannel(flutterEngine.getDartExecutor(), 'operit/runtime');
     this.rescueChannel.setMethodCallHandler({
       onMethodCall: (call, result): void => {
-        if (call.method !== 'dataRescue') { result.notImplemented(); return; }
         try {
+          if (call.method === 'hostInteractionMode') {
+            result.success(hostInteractionMode());
+            return;
+          }
+          if (call.method !== 'dataRescue') { result.notImplemented(); return; }
           const encoded = call.args as string;
           const command = JSON.parse(encoded) as Record<string, string>;
           if (command['operation'] === 'launchMode') {

@@ -1,4 +1,11 @@
 import { DEFAULTS, PET_ROUTE, DETAILS_ROUTE, selectView, validateSettings, type Task, type Settings, type Mood, type Request, type Status, type View } from "./model";
+import { EXITS } from "./transitions";
+
+type Exit = (typeof EXITS)[keyof typeof EXITS];
+export type Clip = Mood | Exit["clip"];
+type Selection = { clip: Clip; duration?: number };
+type Playback = { clip: Clip; startedAt: number; cancelExit?: () => void };
+const exits: Partial<Record<Clip, Exit>> = EXITS;
 
 export interface Port {
   log(level: "info" | "debug" | "error", event: string, fields: Record<string, unknown>): void;
@@ -6,12 +13,13 @@ export interface Port {
   save(settings: Settings): Promise<void>;
   snapshot(): Promise<Task[]>;
   approvals(): Promise<ToolPkg.ToolPermissionRequest[]>;
-  resource(mood: Mood): Promise<string>;
+  resource(clip: Clip): Promise<string>;
   capabilities(): Promise<{ scope: string; permissionGranted: boolean }>;
   windows(): Promise<ToolPkg.FloatingWindowInfo[]>;
   set(id: string, content: ToolPkg.FloatingWindowContent | null): Promise<string>;
   respond(chatId: string, requestId: string, decision: ToolPkg.ToolPermissionDecision): Promise<void>;
   switchChat(chatId: string): Promise<unknown>;
+  now(): number;
   schedule(work: () => void, delay: number): () => void;
 }
 
@@ -29,7 +37,7 @@ export class PetService {
   private ready = false;
   private terminated = false;
   private sequence = 0;
-  private visual = "";
+  private playing: Playback | null = null;
   private presentation = "closed";
   private position: Pick<ToolPkg.FloatingWindowOptions, "x" | "y"> | null = null;
   private tail: Promise<unknown> = Promise.resolve();
@@ -93,11 +101,58 @@ export class PetService {
     return selectView([...this.tasks.values()], this.approvals, this.completed, this.sequence);
   }
 
-  /** Reconciles plugin-owned windows while leaving geometry and playback with the host. */
+  /** Leaves a pose only inside its authored window, without retargeting an exit in flight. */
+  private selectClip(mood: Mood): Selection {
+    const current = this.playing;
+    if (!current || current.clip === mood) return { clip: mood };
+    if (current.cancelExit) return current;
+    const exit = exits[current.clip];
+    if (exit) {
+      const elapsed = this.port.now() - current.startedAt;
+      const phase = current.clip === "completed" ? elapsed : elapsed % exit.period;
+      if (phase >= exit.start && phase < exit.end) return exit;
+    }
+    return { clip: mood };
+  }
+
+  /** Starts the clock after the host shows the clip and resolves the latest target at its end. */
+  private startPlayback(selection: Selection): void {
+    const playing: Playback = { clip: selection.clip, startedAt: this.port.now() };
+    this.playing = playing;
+    if (selection.duration === undefined) return;
+    playing.cancelExit = this.port.schedule(() => {
+      void this.enqueue(async () => {
+        if (this.playing !== playing) return;
+        this.playing = null;
+        await this.render();
+      }, "exit").catch(error => console.error("[task-status-pet]", error));
+    }, selection.duration);
+  }
+
+  /** Invalidates callbacks already queued when the host releases a window. */
+  private stopPlayback(): void {
+    this.playing?.cancelExit?.();
+    this.playing = null;
+  }
+
+  /** Gives a visible celebration its full duration and expires completions hidden by other tasks. */
+  private scheduleCompletion(): void {
+    const chatId = this.completed;
+    if (chatId === null || this.finish || this.terminated) return;
+    const cancel = this.port.schedule(() => {
+      void this.enqueue(async () => {
+        if (this.finish !== cancel) return;
+        if (this.tasks.get(chatId)?.state === "completed") this.tasks.delete(chatId);
+        this.completed = null; this.finish = null;
+        await this.render();
+      }, "completed").catch(error => console.error("[task-status-pet]", error));
+    }, EXITS.completed.period);
+    this.finish = cancel;
+  }
+
+  /** Updates task information immediately while keeping the current clip's playback identity. */
   private async render(): Promise<void> {
     const view = this.view();
-    const visual = `${view.mood}:${view.chatId}`;
-    if (visual !== this.visual) { this.visual = visual; this.sequence++; view.sequence = this.sequence; }
     const reason = this.terminated ? "terminated" : !this.settings.enabled ? "disabled" : this.dismissed ? "dismissed"
       : !this.manual && this.settings.backgroundOnly && !this.background ? "foreground"
       : view.mood === "idle" && !this.settings.keepIdle && !this.manual ? "idle-disabled"
@@ -114,11 +169,19 @@ export class PetService {
       const cat = (await this.port.windows()).find(window => window.id === "cat");
       if (cat) this.position = { x: cat.options.x, y: cat.options.y };
     }
-    this.presentation = await this.measure(visible ? "cat.set" : "cat.close", async () => this.port.set("cat", visible ? {
+    const selection = visible ? this.selectClip(view.mood) : null;
+    if (selection && selection.clip !== this.playing?.clip) view.sequence++;
+    this.presentation = await this.measure(visible ? "cat.set" : "cat.close", async () => this.port.set("cat", selection ? {
       route: PET_ROUTE,
-      state: { view, sprite: await this.measure(`resource.${view.mood}`, () => this.port.resource(view.mood), this.presentation === "shown" ? "debug" : "info") },
+      state: { view, sprite: await this.measure(`resource.${selection.clip}`, () => this.port.resource(selection.clip), this.presentation === "shown" ? "debug" : "info") },
       options: { ...(this.presentation !== "shown" ? this.position : null), width: this.settings.width, height: this.settings.width + 32, alwaysOnTop: true, focusable: false, draggable: true },
     } : null), (visible ? this.presentation === "shown" : this.presentation === "closed") ? "debug" : "info");
+    if (!selection || this.presentation !== "shown") this.stopPlayback();
+    else if (view.sequence !== this.sequence) {
+      this.sequence = view.sequence;
+      this.startPlayback(selection);
+    }
+    if (view.mood !== "completed" || !this.playing?.cancelExit) this.scheduleCompletion();
     if (this.details && !this.terminated && this.settings.enabled && !this.dismissed) {
       await this.port.set("details", { route: DETAILS_ROUTE, state: { view }, options: { width: 360, height: 460, alwaysOnTop: true, focusable: false, draggable: true } });
     } else { this.details = false; await this.port.set("details", null); }
@@ -137,15 +200,9 @@ export class PetService {
       });
       else this.tasks.delete(event.chatId);
       if (event.isActive) { this.completed = null; this.finish?.(); this.finish = null; }
-      if (event.state === "completed") {
+      if (event.state === "completed" && this.completed !== event.chatId) {
         this.completed = event.chatId;
-        this.finish?.();
-        this.finish = this.port.schedule(() => {
-          void this.enqueue(async () => {
-            if (this.tasks.get(event.chatId)?.state === "completed") this.tasks.delete(event.chatId);
-            this.completed = null; this.finish = null; await this.render();
-          }).catch(error => console.error("[task-status-pet]", error));
-        }, 3000);
+        this.finish?.(); this.finish = null;
       }
       await this.render();
     }, "runtime", { state: event.state, activeTasks: event.activeChatIds.length });
@@ -162,6 +219,8 @@ export class PetService {
       if (event === "application_on_terminate") {
         this.terminated = true; this.details = false;
         this.position = null;
+        this.stopPlayback();
+        this.completed = null;
         this.finish?.(); this.finish = null;
         await this.port.set("cat", null); await this.port.set("details", null);
         this.presentation = "closed";

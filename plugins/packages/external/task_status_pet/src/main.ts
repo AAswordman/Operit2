@@ -1,9 +1,9 @@
-import { CHANNEL, DEFAULTS, PET_ROUTE, DETAILS_ROUTE, SETTINGS_ROUTE, type Mood, type Request, type Status, type Settings, type Task } from "./model";
-import { PetService } from "./service";
+import { CHANNEL, DEFAULTS, PET_ROUTE, DETAILS_ROUTE, SETTINGS_ROUTE, type Request, type Status, type Settings, type Task } from "./model";
+import { PetService, type Clip } from "./service";
 import { petScreen, detailsScreen, settingsScreen } from "./ui";
 
 let service: PetService | null = null;
-const resources = new Map<Mood, Promise<string>>();
+const resources = new Map<Clip, Promise<string>>();
 
 /** Reads saved controls exclusively in the retained main runtime. */
 async function configuration(): Promise<{ settings: Settings }> {
@@ -37,10 +37,10 @@ function owner(): PetService {
     snapshot,
     /** Queries the shared approval broker using the authenticated plugin identity. */
     approvals() { return ToolPkg.toolPermissions.list(); },
-    /** Resolves each of the six packaged animations only once. */
-    resource(mood) {
-      let promise = resources.get(mood);
-      if (!promise) { promise = ToolPkg.readResource(mood); resources.set(mood, promise); }
+    /** Resolves each mood or exit clip once, when first played. */
+    resource(clip) {
+      let promise = resources.get(clip);
+      if (!promise) { promise = ToolPkg.readResource(clip); resources.set(clip, promise); }
       return promise;
     },
     /** Reports the actual system or application scope. */
@@ -53,7 +53,8 @@ function owner(): PetService {
     respond(chatId, requestId, decision) { return ToolPkg.toolPermissions.respond(chatId, requestId, decision); },
     /** Selects the user's requested conversation without sending a message. */
     switchChat(chatId) { return Tools.Chat.switchTo(chatId); },
-    /** Schedules only the completion transition, never animation frames. */
+    now: Date.now,
+    /** Schedules clip boundaries, never individual animation frames. */
     schedule(work, delay) { const timer = setTimeout(work, delay); return () => clearTimeout(timer); },
   });
   return service;

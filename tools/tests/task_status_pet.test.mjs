@@ -10,11 +10,19 @@ import { composeStreamFixture } from './support/compose_stream_fixture.mjs';
 const require = createRequire(import.meta.url);
 const { PetService } = require('../../plugins/packages/external/task_status_pet/dist/service.js');
 const { DEFAULTS, selectView } = require('../../plugins/packages/external/task_status_pet/dist/model.js');
+const { EXITS } = require('../../plugins/packages/external/task_status_pet/dist/transitions.js');
+const previousLocale = globalThis.getLang;
+globalThis.getLang = () => 'zh';
+test.after(() => {
+  if (previousLocale === undefined) delete globalThis.getLang;
+  else globalThis.getLang = previousLocale;
+});
 
 /** Creates an isolated main owner with observable host calls and deterministic completion time. */
 function fixture(settings = {}) {
   const calls = [], decisions = [], timers = [], switches = [], logs = [];
   let pending = [], saved = { ...DEFAULTS, ...settings }, storedTasks = [], resourceFailure = false;
+  let clock = 0;
   const windows = new Map();
   const port = {
     log(level, event, fields) { logs.push({ level, ...fields, event }); },
@@ -41,9 +49,24 @@ function fixture(settings = {}) {
       decisions.push({ chatId, requestId, decision }); pending = pending.filter(item => item !== request);
     },
     async switchChat(id) { switches.push(id); },
-    schedule(work) { const timer = { work, cancelled: false }; timers.push(timer); return () => { timer.cancelled = true; }; },
+    /** Reports the simulated playback clock without advancing queued callbacks. */
+    now() { return clock; },
+    /** Records the deadline so cancellation races can be reproduced deterministically. */
+    schedule(work, delay) {
+      const timer = { work, delay, due: clock + delay, cancelled: false };
+      timers.push(timer);
+      return () => { timer.cancelled = true; };
+    },
   };
   return { service: new PetService(port), calls, decisions, timers, switches, logs, port, windows,
+    /** Advances the clip phase independently from delivery of host events. */
+    advance(duration) { clock += duration; },
+    /** Delivers even a stale callback and drains the serial queue without requesting a render. */
+    async fire(timer) {
+      clock = Math.max(clock, timer.due);
+      timer.work();
+      await this.service.enqueue(async () => {});
+    },
     /** Moves the native surface without notifying the plugin state machine. */
     drag(x, y) { Object.assign(windows.get('cat').options, { x, y }); },
     pending(value) { pending = value; }, snapshot(value) { storedTasks = value; },
@@ -72,8 +95,8 @@ function settingsUi(owner, screen = 'settingsScreen') {
       return owner.service.request(request);
     } } },
     require(name) {
-      assert.equal(name, './model');
-      return require('../../plugins/packages/external/task_status_pet/dist/model.js');
+      assert.ok(['./model', './lang.js'].includes(name));
+      return require(`../../plugins/packages/external/task_status_pet/dist/${name}`);
     },
   });
   context.exports = context.module.exports;
@@ -251,13 +274,122 @@ test('approval takes precedence and removal restores active work without changin
   assert.equal(f.latest().state.view.mood, 'working');
 });
 
+/** Interrupts an authored pose at a known phase with a live working task. */
+async function interruptPose(mood, elapsed) {
+  const owner = fixture({ backgroundOnly: false });
+  if (mood === 'idle') await owner.service.request({ kind: 'status' });
+  else if (mood === 'approval') {
+    await owner.service.runtime(runtime('a', 'receiving', ['a']));
+    await owner.service.permissions([approval()]);
+  } else await owner.service.runtime(runtime('a', mood));
+  assert.equal(owner.latest().state.sprite, `vfs:/cat/${mood}.webp`);
+  owner.advance(elapsed);
+  if (mood === 'approval') await owner.service.permissions([]);
+  else await owner.service.runtime(runtime('a', 'receiving', ['a']));
+  return owner;
+}
+
+test('exits use half-open pose windows and only looping moods wrap to the next cycle', async () => {
+  for (const [mood, exit] of Object.entries(EXITS)) {
+    for (const [elapsed, clip] of [
+      [exit.start - 1, 'working'], [exit.start, exit.clip], [exit.end - 1, exit.clip], [exit.end, 'working'],
+      [exit.period + exit.start, mood === 'completed' ? 'working' : exit.clip],
+    ]) {
+      const owner = await interruptPose(mood, elapsed);
+      const { view, sprite } = owner.latest().state;
+      assert.equal(view.mood, 'working');
+      assert.equal(sprite, `vfs:/cat/${clip}.webp`, `${mood} at ${elapsed}ms`);
+      const active = owner.timers.filter(timer => !timer.cancelled);
+      assert.equal(active.length, clip === 'working' ? 0 : 1);
+      if (clip !== 'working') {
+        assert.equal(active[0].delay, exit.duration);
+        await owner.fire(active[0]);
+        assert.equal(owner.latest().state.sprite, 'vfs:/cat/working.webp');
+        assert.equal(owner.latest().state.view.sequence, view.sequence + 1);
+      }
+    }
+  }
+});
+
+test('a single wake plays through newer tasks, approvals and refreshes before taking the latest target', async () => {
+  const owner = await interruptPose('idle', EXITS.idle.start);
+  const first = owner.latest().state;
+  const firstImage = uiNodes(settingsUi(owner, 'petScreen').render(first).tree).find(node => node.type === 'Image');
+  await owner.service.runtime(runtime('b', 'error'));
+  assert.equal(owner.latest().state.view.mood, 'error');
+  const request = { ...approval('next'), chatId: 'c' };
+  await owner.service.permissions([request]);
+  await owner.service.request({ kind: 'details' });
+  await owner.service.request({ kind: 'status' });
+  const last = owner.latest().state;
+  const lastImage = uiNodes(settingsUi(owner, 'petScreen').render(last).tree).find(node => node.type === 'Image');
+  assert.equal(last.view.chatId, 'c');
+  assert.deepEqual(last.view.approvals, [request]);
+  assert.equal(owner.calls.filter(call => call.id === 'details').at(-1).content.state.view.mood, 'approval');
+  assert.equal(last.sprite, 'vfs:/cat/wake.webp');
+  assert.equal(last.view.sequence, first.view.sequence);
+  assert.equal(lastImage.props.animationKey, firstImage.props.animationKey);
+  assert.equal(owner.timers.length, 1);
+  await owner.fire(owner.timers[0]);
+  assert.equal(owner.latest().state.sprite, 'vfs:/cat/approval.webp');
+  assert.equal(owner.latest().state.view.sequence, first.view.sequence + 1);
+});
+
+test('the pose clock starts on shown, not during the host open or on later status updates', async () => {
+  const owner = fixture({ backgroundOnly: false });
+  const set = owner.port.set;
+  owner.port.set = async (id, content) => {
+    if (id === 'cat') owner.advance(EXITS.idle.start);
+    return set(id, content);
+  };
+  await owner.service.request({ kind: 'show' });
+  owner.port.set = set;
+  await owner.service.runtime(runtime('a', 'receiving', ['a']));
+  assert.equal(owner.latest().state.sprite, 'vfs:/cat/working.webp');
+  await owner.service.runtime(runtime('a', 'idle'));
+  owner.advance(EXITS.idle.start - 1);
+  await owner.service.request({ kind: 'status' });
+  owner.advance(1);
+  await owner.service.runtime(runtime('a', 'completed'));
+  assert.deepEqual(owner.timers.map(timer => timer.delay), [EXITS.idle.duration]);
+  await owner.fire(owner.timers[0]);
+  assert.equal(owner.latest().state.sprite, 'vfs:/cat/completed.webp');
+  const finish = owner.timers.at(-1);
+  assert.equal(finish.delay, EXITS.completed.period);
+  await owner.service.request({ kind: 'status' });
+  assert.equal(owner.timers.length, 2);
+  await owner.fire(finish);
+  assert.equal(owner.latest().state.sprite, 'vfs:/cat/idle.webp');
+});
+
+test('closing a surface invalidates its exit callback even after reopening', async () => {
+  for (const reason of ['hide', 'disable', 'foreground', 'terminate']) {
+    const owner = fixture();
+    await owner.service.lifecycle('application_on_background');
+    owner.advance(EXITS.idle.start);
+    await owner.service.runtime(runtime('a', 'receiving', ['a']));
+    const wake = owner.timers[0];
+    if (reason === 'hide') await owner.service.request({ kind: 'hide' });
+    else if (reason === 'disable') await owner.service.request({ kind: 'save', settings: { ...DEFAULTS, enabled: false } });
+    else await owner.service.lifecycle(`application_on_${reason}`);
+    assert.equal(owner.latest(), null);
+    assert.equal(wake.cancelled, true, reason);
+    if (reason === 'terminate') await owner.service.lifecycle('application_on_create');
+    if (reason === 'disable') await owner.service.request({ kind: 'save', settings: DEFAULTS });
+    await owner.service.request({ kind: 'show' });
+    assert.equal(owner.latest().state.sprite, 'vfs:/cat/working.webp');
+    const calls = owner.calls.length;
+    await owner.fire(wake);
+    assert.equal(owner.calls.length, calls, reason);
+  }
+});
+
 test('completion switches to idle after one action and a new task cancels that transition', async () => {
   const f = fixture({ backgroundOnly: false });
   await f.service.runtime(runtime('a', 'receiving', ['a']));
   await f.service.runtime(runtime('a', 'completed'));
   assert.equal(f.latest().state.view.mood, 'completed');
-  f.timers.at(-1).work();
-  await f.service.request({ kind: 'status' });
+  await f.fire(f.timers.at(-1));
   assert.equal(f.latest().state.view.mood, 'idle');
   await f.service.runtime(runtime('a', 'completed'));
   await f.service.runtime(runtime('b', 'receiving', ['b']));
@@ -370,17 +502,40 @@ test('a stale approval never outranks the current broker snapshot after ordered 
   assert.equal(selectView([{ chatId: 'a', state: 'error', active: false, message: 'failed' }], [approval()], null, 0).mood, 'approval');
 });
 
-test('plugin ships only six animated WebP assets with no atlas or poster copies', () => {
+test('plugin ships six moods and four timed one-shot exits without atlas or poster copies', () => {
   const root = new URL('../../plugins/packages/external/task_status_pet/', import.meta.url);
   const manifest = JSON.parse(readFileSync(new URL('manifest.json', root)));
   const resources = readdirSync(new URL('resources/', root)).sort();
-  assert.equal(resources.length, 6);
-  assert.deepEqual(resources, manifest.resources.map(resource => resource.path.split('/').at(-1)).sort());
+  const moods = ['working', 'thinking', 'approval', 'completed', 'idle', 'error'];
+  const exits = { idle: 'wake', approval: 'lower', error: 'retry', completed: 'settle' };
+  assert.deepEqual(Object.fromEntries(Object.entries(EXITS).map(([mood, exit]) => [mood, exit.clip])), exits);
+  const clips = [...moods, ...Object.values(exits)].sort();
+  assert.deepEqual(resources, clips.map(clip => `${clip}.webp`));
+  assert.deepEqual(manifest.resources.map(resource => resource.key).sort(), clips);
+  const durations = new Map();
   for (const resource of manifest.resources) {
+    assert.equal(resource.path, `resources/${resource.key}.webp`);
+    assert.equal(resource.mime, 'image/webp');
     const bytes = readFileSync(new URL(resource.path, root));
     assert.equal(bytes.toString('ascii', 0, 4), 'RIFF');
     assert.equal(bytes.toString('ascii', 8, 12), 'WEBP');
-    assert.ok(bytes.indexOf(Buffer.from('ANIM')) > 0);
+    let loops, duration = 0;
+    for (let offset = 12; offset < bytes.length;) {
+      const chunk = bytes.toString('ascii', offset, offset + 4);
+      const length = bytes.readUInt32LE(offset + 4);
+      if (chunk === 'ANIM') loops = bytes.readUInt16LE(offset + 12);
+      if (chunk === 'ANMF') duration += bytes.readUIntLE(offset + 20, 3);
+      offset += 8 + length + (length % 2);
+    }
+    const once = resource.key === 'completed' || Object.values(exits).includes(resource.key);
+    assert.equal(loops, once ? 1 : 0, resource.key);
+    assert.ok(duration > 0, resource.key);
+    durations.set(resource.key, duration);
+  }
+  for (const [mood, exit] of Object.entries(EXITS)) {
+    assert.equal(durations.get(mood), exit.period, mood);
+    assert.equal(durations.get(exit.clip), exit.duration, exit.clip);
+    assert.ok(0 <= exit.start && exit.start < exit.end && exit.end <= exit.period);
   }
 });
 

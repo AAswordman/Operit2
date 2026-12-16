@@ -17,7 +17,7 @@ export function petScreen(ctx: ComposeDslContext): ComposeNode {
     catch (error) { setError(String(error)); }
   }
   return ctx.UI.Column({ fillMaxSize: true, horizontalAlignment: "center", spacing: 0 }, [
-    ctx.UI.Image({ key: "task-cat", uri: sprite, animationKey: `${view.mood}:${view.sequence}`, contentScale: "fit", fillMaxWidth: true, weight: 1,
+    ctx.UI.Image({ key: "task-cat", uri: sprite, animationKey: `task-cat:${view.sequence}`, contentScale: "fit", fillMaxWidth: true, weight: 1,
       contentDescription: format("petDescription", moodLabel(view.mood)), modifier: ctx.Modifier.tapGestures({ onTap: open }) }),
     ctx.UI.Box({ height: 32, fillMaxWidth: true, contentAlignment: "center", modifier: ctx.Modifier.tapGestures({ onTap: open }) }, [
       ctx.UI.Column({ fillMaxWidth: true, horizontalAlignment: "center", spacing: 0,

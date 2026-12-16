@@ -1,4 +1,4 @@
-"""Sample the original cat every five frames, preserving its native pixel grid.
+"""Select the film cat's key poses at the board's playback rate.
 
 ESR1 shares identical scanlines across frames and run-length encodes palette
 indices. Colors are converted only to the screen's RGB565; no quantization.
@@ -13,7 +13,14 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parent
 SOURCE = ROOT.with_name('task_status_pet') / 'resources'
-MOODS = ('idle', 'working', 'thinking', 'approval', 'completed', 'error')
+POSE_TIMES_MS = {
+    'idle': (0, 550, 1500, 2400, 2520, 2650, 2850, 3160, 3860, 4350, 5950, 7120, 13400, 14370, 14550),
+    'working': (0, 100, 220, 420, 670, 750, 1150, 1700, 3000, 3640, 4300, 4510, 4960, 5350, 6290),
+    'thinking': (0, 420, 820, 1250, 2160, 2620, 3350, 4300, 4900, 5400, 6220, 7160),
+    'approval': (0, 230, 370, 620, 910, 1740, 2050, 3140, 4520, 4990, 5830, 6320),
+    'completed': (0, 350, 690, 1020, 1340, 1680, 2010, 2370, 2690),
+    'error': (0, 240, 520, 1045, 1410, 1730, 2080, 2710, 3400, 3760, 4370, 5240),
+}
 # The source artwork uses 8x8 blocks. Shared bounds preserve pose alignment.
 CROP = (64, 56, 680, 592)
 WIDTH, HEIGHT = 77, 67
@@ -21,15 +28,17 @@ FRAME_MS = 333
 
 
 def sampled_frames(mood):
-    source = Image.open(SOURCE / f'{mood}.webp')
-    frames = []
-    for i in range(0, source.n_frames, 5):
-        source.seek(i)
-        frame = source.convert('RGBA')
-        left, top, right, bottom = frame.getbbox()
-        assert left >= CROP[0] and top >= CROP[1] and right <= CROP[2] and bottom <= CROP[3]
-        frames.append(frame.crop(CROP).resize((WIDTH, HEIGHT), Image.Resampling.NEAREST))
-    return frames
+    """Sample by elapsed time so merged holds cannot swallow a key press or a blink."""
+    with Image.open(SOURCE / f'{mood}.webp') as source:
+        source.load()
+        for moment in POSE_TIMES_MS[mood]:
+            while moment >= source.info['timestamp'] + source.info['duration']:
+                source.seek(source.tell() + 1)
+                source.load()
+            frame = source.convert('RGBA')
+            left, top, right, bottom = frame.getbbox()
+            assert left >= CROP[0] and top >= CROP[1] and right <= CROP[2] and bottom <= CROP[3]
+            yield frame.crop(CROP).resize((WIDTH, HEIGHT), Image.Resampling.NEAREST)
 
 
 def color(pixel):
@@ -72,13 +81,13 @@ def asset(mood):
 
 def build():
     packs = []
-    for mood in MOODS:
+    for mood in POSE_TIMES_MS:
         image = asset(mood)
         data = b'ESP1\x01\x03cat' + struct.pack('<H', len(image)) + image
         assert len(data) <= 8192, (mood, len(data))
-        packs.append({'id': f'task-cat-v2-{mood}', 'bytes': len(data),
+        packs.append({'id': f'task-cat-v3-{mood}', 'bytes': len(data),
                       'sha256': hashlib.sha256(data).hexdigest(), 'moods': [mood],
-                      'width': WIDTH, 'height': HEIGHT, 'frames': image[6], 'frameMs': FRAME_MS,
+                      'width': WIDTH, 'height': HEIGHT, 'frames': image[6], 'colors': image[7], 'frameMs': FRAME_MS,
                       'chunks': [{'offset': offset, 'data': base64.b64encode(data[offset:offset+256]).decode()}
                                  for offset in range(0, len(data), 256)]})
         (ROOT / 'resources' / f'cat-{mood}.esp').write_bytes(data)

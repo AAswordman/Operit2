@@ -4,10 +4,10 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../../../core/host/HostInteractionProfile.dart';
 import '../../../../data/preferences/UserPreferencesManager.dart';
 import '../../../../data/preferences/VoiceInputPreferences.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
-import '../../../main/layout/NavigationLayoutMetrics.dart';
 import '../components/SettingsSatinControls.dart';
 import 'AppLanguageControl.dart';
 
@@ -57,7 +57,7 @@ class GlobalBehaviorSettingsPanel extends StatelessWidget {
               icon: Icons.keyboard_return_rounded,
               title: l10n.settingsGlobalBehaviorEnterSendsMessage,
               subtitle: l10n.settingsGlobalBehaviorEnterSendsMessageDescription,
-              value: enabled ?? useTabletLayoutForContext(context),
+              value: enabled ?? HostInteraction.usesDesktopInteraction,
               minHeight: isWide ? 78 : null,
               onChanged: (value) => unawaited(
                 const UserPreferencesManager().saveEnterSendsMessage(value),

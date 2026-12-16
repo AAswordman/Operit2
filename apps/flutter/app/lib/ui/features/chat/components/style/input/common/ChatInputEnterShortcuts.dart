@@ -3,8 +3,8 @@
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import '../../../../../../../core/host/HostInteractionProfile.dart';
 import '../../../../../../../data/preferences/UserPreferencesManager.dart';
-import '../../../../../../main/layout/NavigationLayoutMetrics.dart';
 
 /// Shares the configurable Enter behavior across composers.
 class ChatInputEnterShortcuts extends StatelessWidget {
@@ -34,7 +34,7 @@ class ChatInputEnterShortcuts extends StatelessWidget {
     return ValueListenableBuilder<bool?>(
       valueListenable: UserPreferencesManager.enterSendsMessage,
       builder: (context, enabled, child) => _buildShortcuts(
-        !inputExpanded && (enabled ?? useTabletLayoutForContext(context)),
+        !inputExpanded && (enabled ?? HostInteraction.usesDesktopInteraction),
         child!,
       ),
       child: child,
