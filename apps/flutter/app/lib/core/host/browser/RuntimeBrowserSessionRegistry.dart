@@ -278,36 +278,23 @@ class RuntimeBrowserSessionRegistry extends ChangeNotifier {
     controls.selectTab(sessionId);
   }
 
-  /// Closes a registered browser tab.
-  void closeTab(String sessionId) {
-    final session = _sessions[sessionId];
-    if (session == null) {
-      throw StateError('Browser session is not registered');
-    }
-    final controls = _sessionControls[sessionId];
-    if (controls == null) {
-      throw StateError('Browser session controls are not registered');
-    }
-    controls.closeTab(sessionId);
-  }
-
-  /// Closes the active browser tab.
-  void closeActiveTab() {
+  /// Automation must enter Core so it can publish closed and retire watchers.
+  /// The inbound Core close command still invokes the owner controls directly.
+  Future<void> closeActiveTab(
+    Future<void> Function(String) closeSession,
+  ) async {
     final sessionId = _activeSessionId;
     if (sessionId == null) {
       throw StateError('No active browser session');
     }
-    closeTab(sessionId);
+    await closeSession(sessionId);
   }
 
-  /// Closes every registered browser tab.
-  void closeAllTabs() {
-    final sessionIds = _sessions.values
-        .map((session) => session.sessionId)
-        .toList(growable: false);
-    for (final sessionId in sessionIds) {
-      if (_sessions.containsKey(sessionId)) {
-        closeTab(sessionId);
+  /// Close only the initial snapshot; other tabs can change between awaits.
+  Future<void> closeAllTabs(Future<void> Function(String) closeSession) async {
+    for (final id in _sessions.keys.toList(growable: false)) {
+      if (_sessions.containsKey(id)) {
+        await closeSession(id);
       }
     }
   }

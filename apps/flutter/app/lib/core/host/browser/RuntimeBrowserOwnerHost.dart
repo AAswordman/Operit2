@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:operit2/core/browser/BrowserAutomationBridge.dart';
 import 'package:operit2/core/browser/BrowserAutomationModels.dart';
+import 'package:operit2/core/browser/BrowserSessions.dart';
 import 'package:operit2/core/host/browser/RuntimeBrowserOwnerSurfaceHost.dart';
 import 'package:webview_all/webview_all.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
@@ -42,6 +43,7 @@ class RuntimeBrowserOwnerHost extends StatefulWidget {
 }
 
 class _RuntimeBrowserOwnerHostState extends State<RuntimeBrowserOwnerHost> {
+  final _localSessions = BrowserSessions();
   final RuntimeBrowserSessionRegistry _registry =
       RuntimeBrowserSessionRegistry.instance;
   final RuntimeBrowserOwner _browserSessionStore = RuntimeBrowserOwner.instance;
@@ -301,10 +303,10 @@ class _RuntimeBrowserOwnerHostState extends State<RuntimeBrowserOwnerHost> {
         await _registry.navigateBack();
         return 'OK';
       case 'browser_close':
-        _registry.closeActiveTab();
+        await _registry.closeActiveTab(_localSessions.close);
         return 'OK';
       case 'browser_close_all':
-        _registry.closeAllTabs();
+        await _registry.closeAllTabs(_localSessions.close);
         return 'OK';
       case 'browser_tabs':
         return _handleTabs(request);
@@ -435,13 +437,13 @@ class _RuntimeBrowserOwnerHostState extends State<RuntimeBrowserOwnerHost> {
       case 'close':
         final indexText = _optional(params, 'index');
         if (indexText == null) {
-          _registry.closeActiveTab();
+          await _registry.closeActiveTab(_localSessions.close);
           return 'OK';
         }
         final index = int.parse(indexText);
         final tabs = _registry.listTabs();
         final tab = tabs[index];
-        _registry.closeTab(tab['sessionId'] as String);
+        await _localSessions.close(tab['sessionId'] as String);
         return 'OK';
     }
     throw StateError('Unsupported browser tab action: $action');

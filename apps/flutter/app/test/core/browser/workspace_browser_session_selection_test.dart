@@ -312,6 +312,30 @@ void main() {
     },
   );
 
+  test('owner closed events remove tabs without a toolbar command', () async {
+    await store.attachSession(_session('second'));
+    for (final id in ['first', 'second']) {
+      sessions.events.add(
+        RuntimeBrowserStreamEvent(
+          sequence: id == 'first' ? 1 : 2,
+          sessionId: id,
+          eventType: 'closed',
+          session: _session(id),
+          resultJson: '',
+          frameData: Uint8List(0),
+          frameCodec: null,
+          frameWidth: null,
+          frameHeight: null,
+          error: null,
+        ),
+      );
+      expect(store.tabById(id), isNull);
+      if (id == 'first') expect(store.currentTab?.id, 'second');
+    }
+    expect(store.sessionCount.value, 0);
+    expect(sessions.events.hasListener, isFalse);
+  });
+
   test(
     'owner download events update the displayed list and controls reach the owner',
     () async {
