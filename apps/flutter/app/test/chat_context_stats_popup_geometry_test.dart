@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
@@ -15,6 +16,46 @@ import 'package:operit2/ui/features/chat/viewmodel/ChatViewModel.dart';
 
 /// Keeps the real context menu inside the primary pane of a split workspace.
 void main() {
+  testWidgets('context menu has a stable Chinese name and an accessible modal close', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: ChatContextStatsTopBarButton(
+            viewModel: ChatViewModel(bridge: _PendingStatsBridge()),
+            currentChatId: null,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final button = find.semantics.byLabel('上下文统计与设备');
+    expect(button, findsOne);
+    final closed = button.evaluate().single.getSemanticsData();
+    expect(closed.flagsCollection.isButton, isTrue);
+    expect(closed.flagsCollection.isExpanded, ui.Tristate.isFalse);
+    expect(closed.value, isNotEmpty);
+    tester.semantics.tap(button);
+    await tester.pumpAndSettle();
+    expect(find.text('上下文占用'), findsOneWidget);
+    // The modal must hide its anchor and expose its own accessible Close button.
+    expect(button, findsNothing);
+    final close = find.semantics.byLabel(MaterialLocalizations.of(
+      tester.element(find.byType(OperitModalOverlay)),
+    ).closeButtonTooltip);
+    expect(close, findsOne);
+    tester.semantics.tap(close);
+    await tester.pumpAndSettle();
+    expect(find.text('上下文占用'), findsNothing);
+    expect(button, findsOne);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 5));
+  });
+
   for (final direction in TextDirection.values) {
     for (final screenWidth in <double>[400, 900, 1440]) {
       testWidgets(

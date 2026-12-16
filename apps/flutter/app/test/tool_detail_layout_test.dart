@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -56,6 +58,59 @@ ToolCallRow _directory({
 
 /// Guards tool expansion density, payload access, and narrow-screen layout.
 void main() {
+  testWidgets('tool header exposes status and one accessible disclosure', (
+    tester,
+  ) async {
+    await tester.pumpWidget(_host(_directory()));
+    final header = find.semantics.byLabel(RegExp(r'List\s+/operitapp/workspaces/11111'));
+    expect(header, findsOne);
+    expect(find.semantics.byLabel('List'), findsNothing);
+    final closed = header.evaluate().single.getSemanticsData();
+    expect(closed.value, 'Completed');
+    expect(closed.hint, 'Expand tool details');
+    expect(closed.flagsCollection.isButton, isTrue);
+    expect(closed.flagsCollection.isExpanded, ui.Tristate.isFalse);
+    expect(closed.hasAction(ui.SemanticsAction.expand), isTrue);
+    tester.semantics.tap(header);
+    await tester.pumpAndSettle();
+
+    final opened = header.evaluate().single.getSemanticsData();
+    expect(opened.flagsCollection.isExpanded, ui.Tristate.isTrue);
+    expect(opened.hint, 'Collapse tool details');
+    expect(find.semantics.byValue('document_1.txt'), findsOne);
+    tester.semantics.performAction(header, ui.SemanticsAction.collapse);
+    await tester.pumpAndSettle();
+    expect(find.text('document_1.txt'), findsNothing);
+  });
+
+  testWidgets('a tool without details reports status without a tap action', (
+    tester,
+  ) async {
+    for (final running in [true, false]) {
+      await tester.pumpWidget(
+        _host(
+          ToolCallRow(
+            presentation: ToolPresentation.fromCall(
+              'Ping',
+              '',
+              isSuccess: false,
+            ),
+            isStreaming: running,
+          ),
+        ),
+      );
+      final data = find.semantics
+          .byLabel('Ping')
+          .evaluate()
+          .single
+          .getSemanticsData();
+      expect(data.value, running ? 'Tool running...' : 'Failed');
+      expect(data.flagsCollection.isButton, isFalse);
+      expect(data.flagsCollection.isExpanded, ui.Tristate.none);
+      expect(data.hasAction(ui.SemanticsAction.tap), isFalse);
+    }
+  });
+
   testWidgets('tool body animates in and remains mounted while folding', (
     tester,
   ) async {

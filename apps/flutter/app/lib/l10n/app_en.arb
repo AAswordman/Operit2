@@ -7142,5 +7142,8 @@
   "settingsModelBalanceProtocolLegacyOpenAi": "OpenAI Billing legacy",
   "settingsModelBalanceProtocolCustomJson": "Custom HTTP JSON",
   "settingsModelBalanceProtocolOff": "Disabled",
-  "settingsModelBalanceHintNeedKey": "Add an API key to check balance"
+  "settingsModelBalanceHintNeedKey": "Add an API key to check balance",
+  "chatContextStatsAndDevices": "Context statistics and devices",
+  "toolDetailsExpandHint": "Expand tool details",
+  "toolDetailsCollapseHint": "Collapse tool details"
 }

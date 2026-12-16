@@ -5045,5 +5045,8 @@
   "settingsModelBalanceProtocolLegacyOpenAi": "Facturation OpenAI",
   "settingsModelBalanceProtocolCustomJson": "HTTP JSON personnalisé",
   "settingsModelBalanceProtocolOff": "Désactivé",
-  "settingsModelBalanceHintNeedKey": "Ajoutez une clé API pour vérifier"
+  "settingsModelBalanceHintNeedKey": "Ajoutez une clé API pour vérifier",
+  "chatContextStatsAndDevices": "Statistiques du contexte et appareils",
+  "toolDetailsExpandHint": "Développer les détails de l’outil",
+  "toolDetailsCollapseHint": "Réduire les détails de l’outil"
 }

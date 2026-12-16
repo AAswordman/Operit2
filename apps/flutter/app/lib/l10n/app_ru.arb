@@ -5780,5 +5780,8 @@
   "settingsModelBalanceProtocolLegacyOpenAi": "OpenAI Billing (устар.)",
   "settingsModelBalanceProtocolCustomJson": "Свой HTTP JSON",
   "settingsModelBalanceProtocolOff": "Отключено",
-  "settingsModelBalanceHintNeedKey": "Добавьте API-ключ для проверки"
+  "settingsModelBalanceHintNeedKey": "Добавьте API-ключ для проверки",
+  "chatContextStatsAndDevices": "Статистика контекста и устройства",
+  "toolDetailsExpandHint": "Развернуть сведения об инструменте",
+  "toolDetailsCollapseHint": "Свернуть сведения об инструменте"
 }

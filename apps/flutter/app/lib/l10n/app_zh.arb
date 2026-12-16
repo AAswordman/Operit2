@@ -4939,5 +4939,8 @@
   "settingsModelBalanceProtocolLegacyOpenAi": "OpenAI Billing 兼容",
   "settingsModelBalanceProtocolCustomJson": "自定义 HTTP JSON",
   "settingsModelBalanceProtocolOff": "不查询",
-  "settingsModelBalanceHintNeedKey": "填写 API Key 后即可查询"
+  "settingsModelBalanceHintNeedKey": "填写 API Key 后即可查询",
+  "chatContextStatsAndDevices": "上下文统计与设备",
+  "toolDetailsExpandHint": "展开工具详情",
+  "toolDetailsCollapseHint": "收起工具详情"
 }
