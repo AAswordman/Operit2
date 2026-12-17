@@ -45,6 +45,10 @@ class EnhancedTableBlock extends StatefulWidget {
 
 class _EnhancedTableBlockState extends State<EnhancedTableBlock> {
   final _scrollController = ScrollController();
+  late var _parsed = _parseTable(widget.tableText);
+  final _nodes = <String, Future<List<MarkdownNodeStable>>>{};
+  var _cells =
+      <(String, TextAlign, TextStyle?, Color), _MarkdownTableCellText>{};
   Timer? _copiedResetTimer;
   bool _copied = false;
 
@@ -52,7 +56,14 @@ class _EnhancedTableBlockState extends State<EnhancedTableBlock> {
   @override
   void didUpdateWidget(covariant EnhancedTableBlock oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.splitMarkdownContent != widget.splitMarkdownContent) {
+      _nodes.clear();
+      _cells.clear();
+    }
     if (oldWidget.tableText != widget.tableText) {
+      _parsed = _parseTable(widget.tableText);
+      final retained = _parsed.rows.expand((row) => row).toSet();
+      _nodes.removeWhere((text, _) => !retained.contains(text));
       _copiedResetTimer?.cancel();
       _copied = false;
     }
@@ -81,9 +92,10 @@ class _EnhancedTableBlockState extends State<EnhancedTableBlock> {
   /// Keeps controls outside the scrolling, selectable cell content.
   @override
   Widget build(BuildContext context) {
-    final parsed = _parseTable(widget.tableText);
-    final rows = parsed.rows;
-    final alignments = parsed.alignments;
+    final rows = _parsed.rows;
+    final alignments = _parsed.alignments;
+    final previous = _cells;
+    _cells = {};
     if (rows.isEmpty) {
       return const SizedBox.shrink();
     }
@@ -123,6 +135,36 @@ class _EnhancedTableBlockState extends State<EnhancedTableBlock> {
     );
     const copyButtonSize = 24.0;
     const copyButtonInset = 4.0;
+
+    /// Shares immutable cell configurations while each element owns its gestures.
+    Widget cell(int row, int column) {
+      final text = column < rows[row].length ? rows[row][column] : '';
+      final align = column < alignments.length
+          ? alignments[column]
+          : TextAlign.left;
+      final style = row == 0 ? headerTextStyle : bodyTextStyle;
+      final key = (text, align, style, widget.textColor);
+      return _cells.putIfAbsent(
+        key,
+        () =>
+            previous[key] ??
+            _MarkdownTableCellText(
+              text: text,
+              textAlign: align,
+              style: style,
+              textColor: widget.textColor,
+              nodes: _nodes.putIfAbsent(
+                text,
+                () => text.isEmpty
+                    ? Future.value(const [])
+                    : widget
+                          .splitMarkdownContent(text)
+                          .then(markdownNodesFromEvents),
+              ),
+            ),
+      );
+    }
+
     final table = Table(
       key: ValueKey(maxColumns),
       defaultColumnWidth: const _MarkdownTableColumnWidth(),
@@ -152,17 +194,7 @@ class _EnhancedTableBlockState extends State<EnhancedTableBlock> {
                           : tableCellHorizontalPadding,
                       tableCellVerticalPadding,
                     ),
-                    child: _MarkdownTableCellText(
-                      splitMarkdownContent: widget.splitMarkdownContent,
-                      text: columnIndex < rows[rowIndex].length
-                          ? rows[rowIndex][columnIndex]
-                          : '',
-                      textColor: widget.textColor,
-                      style: rowIndex == 0 ? headerTextStyle : bodyTextStyle,
-                      textAlign: columnIndex < alignments.length
-                          ? alignments[columnIndex]
-                          : TextAlign.left,
-                    ),
+                    child: cell(rowIndex, columnIndex),
                   ),
                 ),
             ],
@@ -339,14 +371,14 @@ class _MarkdownTableCellText extends StatefulWidget {
     required this.textColor,
     required this.style,
     required this.textAlign,
-    required this.splitMarkdownContent,
+    required this.nodes,
   });
 
   final String text;
   final Color textColor;
   final TextStyle? style;
   final TextAlign textAlign;
-  final MarkdownContentSplitter splitMarkdownContent;
+  final Future<List<MarkdownNodeStable>> nodes;
 
   @override
   State<_MarkdownTableCellText> createState() => _MarkdownTableCellTextState();
@@ -354,27 +386,6 @@ class _MarkdownTableCellText extends StatefulWidget {
 
 class _MarkdownTableCellTextState extends State<_MarkdownTableCellText> {
   final MarkdownLinkGestureOwner _gestures = MarkdownLinkGestureOwner();
-  late Future<List<MarkdownNodeStable>> _nodes;
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  @override
-  void didUpdateWidget(covariant _MarkdownTableCellText oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.text != widget.text) _load();
-  }
-
-  void _load() {
-    _nodes = widget.text.isEmpty
-        ? Future.value(const [])
-        : widget
-              .splitMarkdownContent(widget.text)
-              .then(markdownNodesFromEvents);
-  }
 
   @override
   void dispose() {
@@ -386,7 +397,7 @@ class _MarkdownTableCellTextState extends State<_MarkdownTableCellText> {
   @override
   Widget build(BuildContext context) => FutureBuilder<List<MarkdownNodeStable>>(
     key: ValueKey(widget.text),
-    future: _nodes,
+    future: widget.nodes,
     builder: (context, snapshot) {
       _gestures.beginFrame();
       try {

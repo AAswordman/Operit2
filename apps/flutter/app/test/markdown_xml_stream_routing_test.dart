@@ -13,6 +13,56 @@ import 'package:operit2/ui/common/markdown/StreamMarkdownRendererState.dart';
 void main() {
   setUpAll(ClientLogger.initialize);
 
+  test(
+    'replay compacts text runs without changing live events or rollback',
+    () async {
+      final replay = ReplayMarkdownEventStream();
+      final live = replay.stream.toList();
+      final events = [
+        _event('markdownBlockStart', blockId: 1),
+        _event('markdownInlineStart', blockId: 1, inlineId: 1),
+        for (var index = 0; index < 5000; index++) ...[
+          _event('chunk', value: '中文'),
+          _event('markdownInlineChunk', blockId: 1, inlineId: 1, value: '中文'),
+        ],
+      ];
+      events.forEach(replay.add);
+      expect(replay.history, hasLength(4));
+      final boundary = [
+        _event('savepoint', id: 's'),
+        _event(
+          'markdownInlineChunk',
+          blockId: 1,
+          inlineId: 1,
+          value: 'discard',
+        ),
+        _event('rollback', id: 's'),
+        for (final text in ['\r', '\n', 'kept', '\uD800', '\uDC00'])
+          _event('markdownInlineChunk', blockId: 1, inlineId: 1, value: text),
+        _event('completed'),
+      ];
+      boundary.forEach(replay.add);
+      replay.close();
+      final original = await live;
+      expect(original, [...events, ...boundary]);
+
+      /// Compares actual parser state for a live subscription and a late reader.
+      (String, String) parse(List<Object> source) {
+        final state = StreamMarkdownRendererState();
+        source.forEach(state.applyEvent);
+        return (
+          state.collectedContent.toString(),
+          state.nodes.single.children.single.content.toString(),
+        );
+      }
+
+      final restored = parse(await replay.stream.toList());
+      expect(restored, parse(original));
+      expect(restored.$1, '中文' * 5000);
+      expect(restored.$2, endsWith('kept��'));
+    },
+  );
+
   testWidgets('ordinary XML updates locally and switches sources on rollback', (
     tester,
   ) async {

@@ -72,8 +72,18 @@ class _EnhancedCodeBlockState extends State<EnhancedCodeBlock> {
   void didUpdateWidget(covariant EnhancedCodeBlock oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.code != widget.code) {
-      _code = sanitizeUtf16(widget.code);
-      _lines = _code.split('\n');
+      final code = sanitizeUtf16(widget.code);
+      // Preserve complete lines but publish a new list for the selection delegate.
+      if (code.startsWith(_code)) {
+        final start = _code.length - _lines.last.length;
+        _lines = [
+          ..._lines.take(_lines.length - 1),
+          ...code.substring(start).split('\n'),
+        ];
+      } else {
+        _lines = code.split('\n');
+      }
+      _code = code;
     }
   }
 

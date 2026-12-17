@@ -199,6 +199,42 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('batch replay and gradual growth keep only nearby rows mounted', (
+    tester,
+  ) async {
+    final rows = <int, BuildContext>{};
+
+    /// Counts elements still owned by the sliver, including its keep-alive bucket.
+    Widget activity(int count) => _renderGroup(
+      [for (var i = 0; i < count; i++) i.isEven ? _tool : _think],
+      body: List.generate(
+        count,
+        (index) => Builder(
+          builder: (context) {
+            rows[index] = context;
+            return SizedBox(height: 30, child: Text('item $index'));
+          },
+        ),
+      ),
+    );
+
+    for (final counts in [
+      [4, 120],
+      [for (var count = 1; count <= 120; count++) count],
+    ]) {
+      rows.clear();
+      for (final count in counts) {
+        await tester.pumpWidget(activity(count));
+        await tester.pump();
+      }
+      await tester.pump(const Duration(milliseconds: 900));
+      expect(find.text('item 119'), findsOneWidget);
+      if (counts.length == 2) expect(rows.length, lessThan(40));
+      expect(rows.values.where((row) => row.mounted).length, lessThan(40));
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+
   testWidgets('completed activity opens at the beginning of the group', (
     tester,
   ) async {

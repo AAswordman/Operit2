@@ -11,6 +11,46 @@ import 'package:operit2/ui/features/chat/components/part/ToolDisplayComponents.d
 
 /// Verifies the established XML tool display normalization.
 void main() {
+  testWidgets('only a manually toggled tool keeps its offscreen state', (
+    tester,
+  ) async {
+    final scroll = ScrollController();
+    addTearDown(scroll.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: ListView.builder(
+            controller: scroll,
+            itemCount: 120,
+            itemBuilder: (_, index) => ToolCallRow(
+              presentation: ToolPresentation.fromCall(
+                'read_$index',
+                '<param name="path">README.md</param>',
+                result: 'Contents $index',
+                isSuccess: true,
+              ),
+              isStreaming: false,
+            ),
+          ),
+        ),
+      ),
+    );
+    final first = tester.element(find.byType(ToolCallRow).first);
+    final second = tester.element(find.byType(ToolCallRow).at(1));
+    await tester.tap(find.text('read_0'));
+    await tester.pumpAndSettle();
+    scroll.jumpTo(scroll.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    expect(first.mounted, isTrue);
+    expect(second.mounted, isFalse);
+    scroll.jumpTo(0);
+    await tester.pumpAndSettle();
+    expect(tester.element(find.byType(ToolCallRow).first), same(first));
+    expect(find.byKey(const ValueKey('tool-details')), findsOneWidget);
+  });
+
   testWidgets('tool records expose independent status and disclosure actions', (
     tester,
   ) async {

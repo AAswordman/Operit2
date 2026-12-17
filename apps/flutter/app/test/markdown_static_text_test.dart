@@ -24,6 +24,28 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('only the unfinished paragraph keeps the reveal animation', (
+    tester,
+  ) async {
+    final prefix = '中文 👩‍💻\n\n' * 120;
+    await tester.pumpWidget(_host(_node('${prefix}e', streaming: true)));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(
+      _host(_node('${prefix}e\u0301👩', streaming: true)),
+    );
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(
+      _host(_node('${prefix}e\u0301👩‍💻!', streaming: true)),
+    );
+    await tester.pumpAndSettle();
+    final reveal = tester.widget<MarkdownTextReveal>(
+      find.byType(MarkdownTextReveal),
+    );
+    expect(reveal.text, 'e\u0301👩‍💻!');
+    expect(reveal.animation.value - reveal.revealOffset, 3);
+    expect(find.byType(RichText), findsNWidgets(121));
+  });
+
   testWidgets('paragraph nodes keep their identities while the tail streams', (
     tester,
   ) async {

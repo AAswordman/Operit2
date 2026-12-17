@@ -842,19 +842,73 @@ class ReplayMarkdownEventStream {
   }
 
   final List<Object> _history = <Object>[];
+  // Raw source and inline text feed independent accumulators in applyEvent.
+  // Keep only the current run of each until a structural event or a snapshot.
+  final _runs = <String, (core_proxy.MarkdownStreamEvent, StringBuffer)>{};
   final StreamController<Object> _controller =
       StreamController<Object>.broadcast();
   bool _closed = false;
   late final Stream<Object> stream = _buildStream();
 
-  List<Object> get history => _history;
+  List<Object> get history {
+    _flushRuns();
+    return _history;
+  }
+
+  /// Compacts replay only. Live listeners still receive every original event.
+  void _record(Object event) {
+    if (event is! core_proxy.MarkdownStreamEvent ||
+        event.parentBlockId != null ||
+        event.xml != null ||
+        event.value == null ||
+        (event.eventType != 'chunk' &&
+            event.eventType != 'markdownInlineChunk')) {
+      _flushRuns();
+      _history.add(event);
+      return;
+    }
+    final previous = _runs[event.eventType]?.$1;
+    if (previous != null &&
+        (previous.chatId != event.chatId ||
+            previous.blockId != event.blockId ||
+            previous.inlineId != event.inlineId ||
+            previous.nodeType != event.nodeType ||
+            previous.headerLevel != event.headerLevel ||
+            previous.id != event.id)) {
+      _flushRuns();
+    }
+    final run = _runs.putIfAbsent(
+      event.eventType,
+      () => (event, StringBuffer()),
+    );
+    run.$2.write(_markdownEventText(event)!);
+  }
+
+  /// Freezes text at the same boundaries used by the node builder.
+  void _flushRuns() {
+    for (final (event, text) in _runs.values) {
+      _history.add(
+        core_proxy.MarkdownStreamEvent(
+          chatId: event.chatId,
+          eventType: event.eventType,
+          id: event.id,
+          value: text.toString(),
+          blockId: event.blockId,
+          inlineId: event.inlineId,
+          nodeType: event.nodeType,
+          headerLevel: event.headerLevel,
+        ),
+      );
+    }
+    _runs.clear();
+  }
 
   /// Reports whether this part has received its completion boundary.
   bool get isClosed => _closed;
 
   Stream<Object> _buildStream() {
     return Stream<Object>.multi((controller) {
-      for (final event in _history) {
+      for (final event in history) {
         controller.add(event);
       }
       final subscription = _controller.stream.listen(
@@ -870,7 +924,7 @@ class ReplayMarkdownEventStream {
     if (_closed) {
       return;
     }
-    _history.add(event);
+    _record(event);
     _controller.add(event);
   }
 
@@ -878,6 +932,7 @@ class ReplayMarkdownEventStream {
     if (_closed) {
       return;
     }
+    _flushRuns();
     _closed = true;
     _controller.close();
   }

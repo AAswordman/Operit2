@@ -279,6 +279,7 @@ class _StreamMarkdownRendererState extends State<StreamMarkdownRenderer> {
             }
           },
           onDone: () {
+            if (_streamDone) return;
             if (mounted) {
               setState(_completeLiveStreamRender);
             } else {
@@ -365,6 +366,8 @@ class _StreamMarkdownRendererState extends State<StreamMarkdownRenderer> {
         _streamDone = false;
         break;
       case 'completed':
+        // applyEvent has already finalized the node builder.
+        _streamDone = true;
         if (mounted) {
           setState(_completeLiveStreamRender);
         } else {

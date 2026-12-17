@@ -70,27 +70,33 @@ class RenderMarkdownTextReveal extends RenderBox
     required int? nextRevealOffset,
     required bool showCursor,
   }) : _animation = animation,
-       _text = text,
        _revealOffset = revealOffset,
        _nextRevealOffset = nextRevealOffset,
        _showCursor = showCursor {
-    _updateCharacterOffsets();
+    _updateCharacterOffsets(text);
   }
 
   Animation<double> _animation;
-  String _text;
+  String _text = '';
   int _revealOffset;
   int? _nextRevealOffset;
   bool _showCursor;
-  List<int> _characterOffsets = const [];
+  final _characterOffsets = <int>[0];
   RenderParagraph? _paragraph;
 
-  void _updateCharacterOffsets() {
-    var offset = 0;
-    _characterOffsets = [
-      0,
-      for (final character in _text.characters) offset += character.length,
-    ];
+  /// Revisit the last cluster because combining marks and ZWJ can extend it.
+  void _updateCharacterOffsets(String text) {
+    if (_characterOffsets.length > 1 && text.startsWith(_text)) {
+      _characterOffsets.removeLast();
+    } else {
+      _characterOffsets.length = 1;
+    }
+    var offset = _characterOffsets.last;
+    for (final character in text.substring(offset).characters) {
+      offset += character.length;
+      _characterOffsets.add(offset);
+    }
+    _text = text;
   }
 
   void update(
@@ -106,8 +112,7 @@ class RenderMarkdownTextReveal extends RenderBox
       if (attached) _animation.addListener(markNeedsPaint);
     }
     if (text != _text) {
-      _text = text;
-      _updateCharacterOffsets();
+      _updateCharacterOffsets(text);
     }
     _revealOffset = revealOffset;
     _nextRevealOffset = nextRevealOffset;

@@ -175,6 +175,8 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
   bool _wasExecutionActive = false;
   bool _followLatest = true;
   int _bodyOrigin = 0;
+  int _previousToolCount = 0;
+  bool _bodyTouched = false;
   bool _scrollScheduled = false;
   ScrollDirection _bodyScrollDirection = ScrollDirection.idle;
   final Set<int> _activeBodyScrollPointers = <int>{};
@@ -220,6 +222,7 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
 
   /// Holds off queued jumps while touch or trackpad gestures take ownership.
   void _handleBodyPointerStart(PointerEvent event) {
+    _bodyTouched = true;
     _activeBodyScrollPointers.add(event.pointer);
   }
 
@@ -281,17 +284,26 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
     // A centered viewport needs a bounded height. Tool headers alone give
     // a lower bound even when a plugin hides an entire thinking entry.
     final fillsViewport = toolCount * headerHeight >= _maxBodyHeight;
+    // A replay may arrive in batches after a short first frame. Anchor the
+    // first full batch before layout, but never move an interactive viewport.
+    final firstFullBatch =
+        _bodyOrigin == 0 &&
+        !_bodyTouched &&
+        _followLatest &&
+        (toolCount - _previousToolCount) * headerHeight >= _maxBodyHeight &&
+        _bodyScrollController.hasClients &&
+        _bodyScrollController.position.hasContentDimensions &&
+        _bodyScrollController.position.maxScrollExtent == 0;
+    _previousToolCount = toolCount;
     if (!fillsViewport) {
       _bodyOrigin = 0;
     } else if (!_bodyScrollController.hasClients ||
+        firstFullBatch ||
         _bodyOrigin > children.length) {
       _bodyOrigin = live ? children.length : 0;
     }
     final origin = _bodyOrigin;
     const center = ValueKey('activity-tail');
-
-    /// Keeps row state and accessibility indices in chronological order.
-    Widget row(int index) => _KeepAliveGroupItem(child: children[index]);
 
     return Padding(
       padding: const EdgeInsets.only(right: 14),
@@ -306,7 +318,7 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
           if (origin > 0)
             SliverList(
               delegate: SliverChildBuilderDelegate(
-                (_, index) => row(origin - index - 1),
+                (_, index) => children[origin - index - 1],
                 childCount: origin,
                 semanticIndexCallback: (_, index) => origin - index - 1,
               ),
@@ -314,7 +326,7 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
           SliverList(
             key: center,
             delegate: SliverChildBuilderDelegate(
-              (_, index) => row(origin + index),
+              (_, index) => children[origin + index],
               childCount: children.length - origin,
               semanticIndexOffset: origin,
             ),
@@ -622,27 +634,6 @@ bool _isToolGroupingSeparatorNode(MarkdownNodeStable node) {
 /// Includes only XML nodes in the visible body of a tool group.
 bool _renderToolGroupXmlNode(MarkdownNodeStable node) {
   return node.type == MarkdownNodeType.xmlBlock;
-}
-
-class _KeepAliveGroupItem extends StatefulWidget {
-  const _KeepAliveGroupItem({required this.child});
-
-  final Widget child;
-
-  @override
-  State<_KeepAliveGroupItem> createState() => _KeepAliveGroupItemState();
-}
-
-class _KeepAliveGroupItemState extends State<_KeepAliveGroupItem>
-    with AutomaticKeepAliveClientMixin {
-  @override
-  bool get wantKeepAlive => true;
-
-  @override
-  Widget build(BuildContext context) {
-    super.build(context);
-    return widget.child;
-  }
 }
 
 /// Formats execution or stopwatch duration into compact human-readable text

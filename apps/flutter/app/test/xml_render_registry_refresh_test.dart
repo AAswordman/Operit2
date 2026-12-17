@@ -70,6 +70,32 @@ void main() {
     },
   );
 
+  testWidgets('only an explicit registry miss skips later XML transfers', (
+    tester,
+  ) async {
+    final bridge = _XmlBridge()..result = const {'kind': 'unregistered'};
+    addTearDown(bridge.dispose);
+    await tester.pumpWidget(_surface(bridge));
+    await tester.pumpAndSettle();
+    for (var index = 0; index < 7; index++) {
+      await tester.pumpWidget(_surface(bridge, body: 'updated $index'));
+      await tester.pumpAndSettle();
+    }
+    expect(bridge.renderCalls, 1);
+    expect(find.text('updated 6'), findsOneWidget);
+    // A registered hook may decline this input but accept the next one.
+    bridge.result = null;
+    bridge.emitRevision(1);
+    await tester.pumpAndSettle();
+    expect(bridge.renderCalls, 2);
+    bridge.result = const {'kind': 'text', 'text': 'handled later'};
+    await tester.pumpWidget(_surface(bridge, body: 'eligible'));
+    await tester.pumpAndSettle();
+    expect(bridge.renderCalls, 3);
+    expect(find.textContaining('handled later'), findsWidgets);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('initial registry snapshot invalidates an in-flight render', (
     tester,
   ) async {
@@ -155,14 +181,14 @@ void main() {
 }
 
 /// Builds unchanged XML around an explicitly selected chat runtime proxy.
-Widget _surface(_XmlBridge bridge) {
+Widget _surface(_XmlBridge bridge, {String body = 'original body'}) {
   return MaterialApp(
     home: Scaffold(
       body: ChatRuntimeScope(
         chatCore: bridge.clients.chatRuntimeHolderMain,
         chatId: 'chat',
         child: CustomXmlRenderer(
-          xmlContent: '<refresh_probe>original body</refresh_probe>',
+          xmlContent: '<refresh_probe>$body</refresh_probe>',
           isStreaming: false,
           textColor: Colors.black,
           splitMarkdownContent: _splitText,

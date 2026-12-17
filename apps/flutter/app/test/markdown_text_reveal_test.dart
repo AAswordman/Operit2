@@ -69,6 +69,26 @@ Widget _host({
 }
 
 void main() {
+  testWidgets('appending across grapheme joins matches a fresh cursor layout', (
+    tester,
+  ) async {
+    for (final (prefix, suffix) in [
+      ('e', '\u0301abc'),
+      ('👩', '‍💻abc'),
+      ('🇨', '🇳abc'),
+      ('a long string', ''),
+    ]) {
+      const progress = AlwaysStoppedAnimation<double>(1);
+      final text = suffix.isEmpty ? 'ab' : '$prefix$suffix';
+      await tester.pumpWidget(_host(animation: progress, text: prefix));
+      await tester.pumpWidget(_host(animation: progress, text: text));
+      final position = tester.getTopLeft(find.byKey(_cursorKey));
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpWidget(_host(animation: progress, text: text));
+      expect(tester.getTopLeft(find.byKey(_cursorKey)), position);
+    }
+  });
+
   testWidgets(
     'reveal frames move the cursor without relayout or semantics churn',
     (tester) async {

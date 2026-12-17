@@ -443,9 +443,13 @@ class ToolCallRow extends StatefulWidget {
   State<ToolCallRow> createState() => _ToolCallRowState();
 }
 
-class _ToolCallRowState extends State<ToolCallRow> {
+class _ToolCallRowState extends State<ToolCallRow>
+    with AutomaticKeepAliveClientMixin {
   bool _expanded = false;
   bool _userToggled = false;
+
+  @override
+  bool get wantKeepAlive => _userToggled;
 
   @override
   void initState() {
@@ -465,6 +469,7 @@ class _ToolCallRowState extends State<ToolCallRow> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final presentation = widget.presentation;
     final theme = Theme.of(context);
     final l10n = context.l10n;
@@ -482,12 +487,14 @@ class _ToolCallRowState extends State<ToolCallRow> {
     final color = presentation.isSuccess == false
         ? theme.colorScheme.error
         : theme.colorScheme.onSurfaceVariant;
+
     /// Toggles details through the same action for pointer and accessibility input.
     void toggleDetails() {
       setState(() {
         _expanded = !_expanded;
         _userToggled = true;
       });
+      updateKeepAlive();
     }
 
     final content = Column(
@@ -504,8 +511,12 @@ class _ToolCallRowState extends State<ToolCallRow> {
               : _expanded
               ? l10n.toolDetailsCollapseHint
               : l10n.toolDetailsExpandHint,
-          onExpand: presentation.hasDetails && !_expanded ? toggleDetails : null,
-          onCollapse: presentation.hasDetails && _expanded ? toggleDetails : null,
+          onExpand: presentation.hasDetails && !_expanded
+              ? toggleDetails
+              : null,
+          onCollapse: presentation.hasDetails && _expanded
+              ? toggleDetails
+              : null,
           child: InkWell(
             onTap: presentation.hasDetails ? toggleDetails : null,
             child: Padding(

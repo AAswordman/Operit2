@@ -139,12 +139,14 @@ async fn renderXml(
         .hooks
         .lock()
         .expect("toolpkg xml render hook mutex poisoned")
-        .clone()
-        .into_iter()
+        .iter()
         .filter(|hook| hook.tag == normalizedTag)
+        .cloned()
         .collect::<Vec<_>>();
     if hooks.is_empty() {
-        return Value::Null;
+        // A registry miss is valid until the next revision. Null remains a
+        // content-specific decision by registered hooks and must not be cached.
+        return serde_json::json!({ "kind": "unregistered" });
     }
     let manager = runtime.package_manager();
     for hook in hooks {

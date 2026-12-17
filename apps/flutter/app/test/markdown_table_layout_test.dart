@@ -3,18 +3,41 @@ import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/ui/common/components/RetainedPage.dart';
 import 'package:operit2/ui/common/markdown/EnhancedTableBlock.dart';
+import 'package:operit2/ui/common/markdown/MarkdownLatexBlock.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 
 import 'support/semantic_markdown_fixture.dart';
 
 /// Verifies table sizing with indivisible math and wrapping prose.
 void main() {
+  testWidgets('shares cell parsing only within the current table and parser', (
+    tester,
+  ) async {
+    final calls = <String>[];
+
+    /// Counts requests made through the actual table splitter.
+    Future<List<MarkdownStreamEvent>> parse(String source) {
+      calls.add(source);
+      return _splitCell(source);
+    }
+
+    const header = '| A | B |\n|---|---|\n';
+    final table = header + '| a | b |\n' * 12;
+    await _pumpTable(tester, table, split: parse);
+    expect(calls, ['A', 'B', 'a', 'b']);
+    expect(find.text('a'), findsNWidgets(12));
+    await _pumpTable(tester, '$table| a | c |', split: parse);
+    expect(calls, ['A', 'B', 'a', 'b', 'c']);
+    await _pumpTable(tester, table, split: (text) => parse('new $text'));
+    expect(find.text('new a'), findsNWidgets(12));
+    expect(calls.length, 9);
+  });
+
   testWidgets(
     'mouse dragging the bottom scrollbar moves the table and keeps copy fixed',
     (tester) async {
@@ -231,16 +254,39 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('long formulas fit their columns and remain scrollable', (
-    tester,
-  ) async {
+  testWidgets('breakable formulas wrap inside their cells', (tester) async {
     final formula = List.filled(24, r'\frac{x_i^2+y_i^2}{1+z_i^2}').join('+');
     await _pumpTable(
       tester,
       '| 公式 | 指数 |\n| --- | --- |\n| \$$formula\$ | ★★★★★ |',
     );
+    final math = find.byType(MarkdownInlineLatex);
+    final box = tester.renderObject<RenderBox>(math);
+    expect(
+      box.getMaxIntrinsicWidth(double.infinity),
+      greaterThan(tableMaxColumnWidth),
+    );
+    expect(box.size.width, lessThanOrEqualTo(tableMaxColumnWidth));
+    expect(
+      tester.getRect(math).right,
+      lessThanOrEqualTo(
+        tester.getRect(find.text('★★★★★', findRichText: true)).left,
+      ),
+    );
+    expect(tester.takeException(), isNull);
+  });
 
-    final math = find.byType(Math);
+  testWidgets('indivisible formulas fit their columns and remain scrollable', (
+    tester,
+  ) async {
+    final formula = List.filled(24, r'\frac{x_i^2+y_i^2}{1+z_i^2}').join();
+    await _pumpTable(
+      tester,
+      '| 公式 | 指数 |\n| --- | --- |\n| \$$formula\$ | ★★★★★ |',
+    );
+
+    // One inline formula can contain several independently breakable Math runs.
+    final math = find.byType(MarkdownInlineLatex);
     final mathBox = tester.renderObject<RenderBox>(math);
     final naturalWidth = mathBox.getMaxIntrinsicWidth(double.infinity);
     expect(naturalWidth, greaterThan(tableMaxColumnWidth));

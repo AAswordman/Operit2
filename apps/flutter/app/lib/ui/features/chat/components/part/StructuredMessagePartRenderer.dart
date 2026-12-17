@@ -67,6 +67,23 @@ class _StreamingStructuredMessageRendererState
   StreamSubscription<Object>? _subscription;
   Stream<Object>? _source;
   List<core_proxy.MessagePart> _parts = [];
+  final Map<String, int> _partIndices = {};
+
+  /// Restores lookup order together with the canonical snapshot.
+  void _replaceParts(Iterable<core_proxy.MessagePart> parts) {
+    _parts = List.of(parts);
+    _partIndices.clear();
+    for (var index = 0; index < _parts.length; index++) {
+      _partIndices[_parts[index].partId] = index;
+    }
+  }
+
+  /// Adds a new part in arrival order without scanning prior activity.
+  void _appendPart(core_proxy.MessagePart part) {
+    _partIndices[part.partId] = _parts.length;
+    _parts.add(part);
+  }
+
   final Map<String, StringBuffer> _textBuffers = {};
   final Set<String> _dirtyText = {};
   final Map<String, int> _activityStarts = {};
@@ -86,7 +103,7 @@ class _StreamingStructuredMessageRendererState
   @override
   void initState() {
     super.initState();
-    _parts = List.of(widget.parts);
+    _replaceParts(widget.parts);
     _attach(widget.contentStream);
   }
 
@@ -115,7 +132,7 @@ class _StreamingStructuredMessageRendererState
           _markdownStreams.remove(part.partId)?.close();
         }
       }
-      _parts = List.of(widget.parts);
+      _replaceParts(widget.parts);
       _textBuffers.clear();
       _dirtyText.clear();
       _done = true;
@@ -132,7 +149,7 @@ class _StreamingStructuredMessageRendererState
     _source = source;
     _done = false;
     _error = null;
-    _parts = [];
+    _replaceParts(const []);
     _clearPartViews();
     _textBuffers.clear();
     _dirtyText.clear();
@@ -191,24 +208,22 @@ class _StreamingStructuredMessageRendererState
             _textBuffers.remove(part.partId);
             _dirtyText.remove(part.partId);
             _ensureMarkdown(part);
-            final index = _parts.indexWhere(
-              (existing) => existing.partId == part.partId,
-            );
-            if (index < 0) {
-              _parts.add(part);
+            final index = _partIndices[part.partId];
+            if (index == null) {
+              _appendPart(part);
             } else {
               _parts[index] = part;
             }
           case 'text_delta':
             final id = event.partId;
-            final index = _parts.indexWhere((part) => part.partId == id);
-            if (index < 0 &&
+            final index = _partIndices[id];
+            if (index == null &&
                 event.kind == core_proxy.MessagePartKind.toolCall) {
               throw StateError(
                 'Argument deltas require an announced tool call',
               );
             }
-            final part = index < 0
+            final part = index == null
                 ? core_proxy.MessagePart(
                     partId: id,
                     sequence: _parts.length,
@@ -219,7 +234,8 @@ class _StreamingStructuredMessageRendererState
                     attributes: const {},
                   )
                 : _parts[index];
-            if (index < 0 ||
+            if (index == null ||
+                part.content.isEmpty && event.text.isNotEmpty ||
                 part.content.trim().isEmpty && event.text.trim().isNotEmpty) {
               _layoutDirty = true;
             }
@@ -228,7 +244,13 @@ class _StreamingStructuredMessageRendererState
                 .write(event.text);
             _dirtyText.add(id);
             _ensureMarkdown(part);
-            if (index < 0) _parts.add(part);
+            if (index == null) _appendPart(part);
+            // The mounted Markdown surface consumes its own native events.
+            // Materialize semantic text at the next layout, checkpoint or end.
+            if (!_layoutDirty &&
+                part.kind == core_proxy.MessagePartKind.markdown) {
+              return;
+            }
           case 'checkpoint':
             _flushText();
             _checkpoints[event.value! as String] = List.of(_parts);
@@ -239,7 +261,7 @@ class _StreamingStructuredMessageRendererState
             if (saved == null) {
               throw StateError('Unknown semantic checkpoint: $id');
             }
-            _parts = List.of(saved);
+            _replaceParts(saved);
             _textBuffers.clear();
             _dirtyText.clear();
             final retained = {for (final part in _parts) part.partId};
@@ -248,7 +270,7 @@ class _StreamingStructuredMessageRendererState
               if (!retained.contains(id)) _markdownStreams.remove(id)!.close();
             }
           case 'round_committed':
-            break;
+            _checkpoints.clear();
           case 'timing':
             if (event.completed) {
               _activityCompletedAtMs = event.atMs;
@@ -291,9 +313,9 @@ class _StreamingStructuredMessageRendererState
   /// Materializes changed text only for a rendered frame or an immutable checkpoint.
   void _flushText() {
     if (_dirtyText.isEmpty) return;
-    for (var index = 0; index < _parts.length; index++) {
+    for (final id in _dirtyText) {
+      final index = _partIndices[id]!;
       final part = _parts[index];
-      if (!_dirtyText.remove(part.partId)) continue;
       _parts[index] = core_proxy.MessagePart(
         partId: part.partId,
         sequence: part.sequence,
@@ -326,6 +348,7 @@ class _StreamingStructuredMessageRendererState
         );
       }
     }
+    _dirtyText.clear();
   }
 
   /// Buffers native Markdown events until the corresponding keyed surface attaches.

@@ -52,33 +52,45 @@ class _ParsedCodeBlock {
   final String language;
 }
 
+/// Reads the two fence lines without splitting and rejoining the whole body.
 _ParsedCodeBlock _parseCodeBlock(String text) {
-  final lines = text.replaceAll('\r\n', '\n').split('\n');
-  final opening = RegExp(r'^( {0,3})(`{3,})([^`]*)$').firstMatch(lines.first);
+  final source = text.replaceAll('\r\n', '\n');
+  final newline = source.indexOf('\n');
+  final first = newline < 0 ? source : source.substring(0, newline);
+  final opening = RegExp(r'^( {0,3})(`{3,})([^`]*)$').firstMatch(first);
   if (opening == null) {
-    return _ParsedCodeBlock(code: lines.join('\n'), language: '');
+    return _ParsedCodeBlock(code: source, language: '');
   }
   final indent = opening.group(1)!.length;
   final fenceLength = opening.group(2)!.length;
-  var end = lines.length;
-  final lastLine = lines.last.isEmpty ? end - 2 : end - 1;
-  if (lastLine >= 1) {
+  final start = newline < 0 ? source.length : newline + 1;
+  var end = source.length;
+  final lastEnd = source.endsWith('\n') ? end - 1 : end;
+  if (lastEnd > start) {
+    final separator = source.lastIndexOf('\n', lastEnd - 1);
     final closing = RegExp(
       r'^ {0,3}(`{3,})[ \t\r]*$',
-    ).firstMatch(lines[lastLine]);
+    ).firstMatch(source.substring(separator + 1, lastEnd));
     if (closing != null && closing.group(1)!.length >= fenceLength) {
-      end = lastLine;
+      end = separator < start ? start : separator;
     }
   }
-  final codeLines = lines.sublist(1, end).map((line) {
-    var removed = 0;
-    while (removed < indent && removed < line.length && line[removed] == ' ') {
-      removed++;
-    }
-    return line.substring(removed);
-  });
+  final body = source.substring(start, end);
   return _ParsedCodeBlock(
-    code: codeLines.join('\n'),
+    code: indent == 0
+        ? body
+        : body
+              .split('\n')
+              .map((line) {
+                var removed = 0;
+                while (removed < indent &&
+                    removed < line.length &&
+                    line[removed] == ' ') {
+                  removed++;
+                }
+                return line.substring(removed);
+              })
+              .join('\n'),
     language: opening.group(3)!.trim(),
   );
 }
@@ -152,8 +164,10 @@ class _MarkdownTextState extends State<_MarkdownText>
       _revealAnimation = null;
       return;
     }
-    final targetLength = _markdownVisibleLength(widget.text, widget.children);
     final previousAnimation = _revealAnimation;
+    final targetLength = _visibleLength(
+      previousAnimation == null ? null : oldWidget,
+    );
     final previousValue = previousAnimation != null
         ? previousAnimation.value
         : oldWidget == null
@@ -172,6 +186,33 @@ class _MarkdownTextState extends State<_MarkdownText>
     }
     _targetLength = targetLength;
     _animateRevealTo(targetLength, previousValue);
+  }
+
+  /// Returns the single text run whose graphemes determine the entire reveal.
+  String? _singleRun(_MarkdownText node) {
+    if (node.children.isEmpty) return node.text;
+    if (node.children.length != 1) return null;
+    final child = node.children.single;
+    return child.children.isEmpty &&
+            child.type != MarkdownNodeType.inlineLatex &&
+            child.type != MarkdownNodeType.footnoteReference
+        ? child.content
+        : null;
+  }
+
+  /// Counts only the changed suffix, including the cluster across the join.
+  int _visibleLength(_MarkdownText? previous) {
+    final before = previous == null ? null : _singleRun(previous);
+    final after = _singleRun(widget);
+    if (before != null &&
+        before.isNotEmpty &&
+        after != null &&
+        after.startsWith(before)) {
+      if (after.length == before.length) return _targetLength;
+      final start = before.length - before.characters.last.length;
+      return _targetLength - 1 + after.substring(start).characters.length;
+    }
+    return _markdownVisibleLength(widget.text, widget.children);
   }
 
   /// Allocates an animation controller only after typing actually starts.
@@ -640,8 +681,14 @@ class _MarkdownRichTextState extends State<_MarkdownRichText> {
     /// Builds completed paragraphs directly and wraps only live text in reveal.
     Widget buildParagraphContent(int index) {
       final paragraph = _paragraphs[index];
-      final isLast = index == _paragraphs.length - 1;
-      if (widget.animation != null && _containsInteractiveSpan(paragraph.span)) {
+      final nextOffset = index + 1 < _paragraphs.length
+          ? _paragraphs[index + 1].revealOffset
+          : null;
+      final animation =
+          nextOffset != null && (widget.animation?.value ?? 0) >= nextOffset
+          ? null
+          : widget.animation;
+      if (animation != null && _containsInteractiveSpan(paragraph.span)) {
         _liveLinkKeys.putIfAbsent(index, () => GlobalKey());
       }
       final text = Text.rich(
@@ -651,7 +698,6 @@ class _MarkdownRichTextState extends State<_MarkdownRichText> {
         textHeightBehavior: _markdownTextHeightBehavior,
         strutStyle: strutStyle,
       );
-      final animation = widget.animation;
       if (animation == null &&
           (pressShield == null || !_containsInteractiveSpan(paragraph.span))) {
         return text;
@@ -668,9 +714,7 @@ class _MarkdownRichTextState extends State<_MarkdownRichText> {
             animation: animation,
             text: paragraph.span.toPlainText(includeSemanticsLabels: false),
             revealOffset: paragraph.revealOffset,
-            nextRevealOffset: isLast
-                ? null
-                : _paragraphs[index + 1].revealOffset,
+            nextRevealOffset: nextOffset,
             showCursor: true,
             paragraph: shielded,
             cursor: const StreamingCursor(blink: false),
@@ -778,7 +822,7 @@ List<_MarkdownTextParagraph> _markdownTextParagraphs(
         revealOffset,
       ),
     );
-    if (trackRevealOffsets) {
+    if (trackRevealOffsets && to < end) {
       revealOffset += text.substring(from, to).characters.length;
     }
     previousEnd = to;
