@@ -2018,12 +2018,12 @@ impl SyncOperationStore {
     }
 
     #[cfg(not(feature = "sqlite-journal"))]
-    fn storeOriginals(&self, _operations: &[SyncOperation], _pending: bool) -> Result<(), SyncOperationStoreError> {
+    fn storeOriginals(&self, _operations: &[SyncOperation], _pending: bool) -> Result<bool, SyncOperationStoreError> {
         Err(SyncOperationStoreError::Message("SQLite transaction journals require the sqlite-journal feature".into()))
     }
 
     #[cfg(feature = "sqlite-journal")]
-    fn storeOriginals(&self, operations: &[SyncOperation], pending: bool) -> Result<(), SyncOperationStoreError> {
+    fn storeOriginals(&self, operations: &[SyncOperation], pending: bool) -> Result<bool, SyncOperationStoreError> {
         for operation in operations.iter().filter(|operation|!pending || !operation.isSqlOwned()) {
             crate::SyncBlobIo::verify_transaction(self.storageHost.as_ref(),&self.rootPath,operation).map_err(SyncOperationStoreError::Message)?;
         }
@@ -2031,11 +2031,12 @@ impl SyncOperationStore {
             .then(PreferencesEncryption::load_or_create).transpose()
             .map_err(|error| SyncOperationStoreError::Message(error.to_string()))?;
         self.withJournal(|journal| journal.transaction(|tx| {
+            let mut changed = false;
             for operation in operations.iter().filter(|operation|!pending || !operation.isSqlOwned()) {
                 let stored = self.encodeOperationPayloadWithEncryption(operation, encryption.as_ref())?;
-                crate::Transaction::Journal::put(tx, operation, &stored, pending, |content, fingerprint| self.canonicalStoredFingerprint(content, fingerprint))?;
+                changed |= crate::Transaction::Journal::put(tx, operation, &stored, pending, |content, fingerprint| self.canonicalStoredFingerprint(content, fingerprint))?;
             }
-            Ok(())
+            Ok(changed)
         }))
     }
 
@@ -2115,10 +2116,14 @@ impl SyncOperationStore {
         }
         if operations.is_empty() { return Ok(()); }
         let control = beginControlWrite(&self.storageHost, &self.rootPath, operations.iter().any(|op| op.domain == NETWORK_CONTROL_SYNC_DOMAIN))?;
-        self.storeOriginals(operations, false)?;
+        if let Some(control) = &control {
+            if control.contains_journal_batch(operations)? { return Ok(()); }
+        }
+        let changed = self.storeOriginals(operations, false)?;
         if let Some(control) = &control { control.update(|model| model.append_journal(operations))?; }
         drop(control);
-        publishSyncMutation();
+        // Replaying an unchanged snapshot must not schedule another sync cycle.
+        if changed { publishSyncMutation(); }
         Ok(())
     }
 
