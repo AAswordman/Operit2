@@ -54,10 +54,15 @@
         return copy(value, 0);
     }
 
-    /** Captures the request once in its final host-owned representation. */
+    // Engines without native request capsules use the same strict snapshot as
+    // the SDK. Capture the implementation before any plugin code can run.
+    var captureToolParams = typeof root.__operitHostSnapshotJsonObject === 'function'
+        ? root.__operitHostSnapshotJsonObject : snapshotJsonObject;
+
+    /** Captures the request before it crosses the asynchronous host boundary. */
     function clonePlainObject(value) {
         if (value === undefined) return {};
-        return root.__operitHostSnapshotJsonObject(value);
+        return captureToolParams(value);
     }
 
     /** Rejects callback streaming that the tool execution host does not implement. */
