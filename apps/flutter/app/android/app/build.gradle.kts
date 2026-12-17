@@ -29,7 +29,7 @@ configurations.configureEach {
         if (requested.group == "io.flutter" &&
             (requested.name.startsWith("flutter_embedding_") ||
                 requested.name.startsWith("arm64_v8a_"))) {
-            useVersion("1.0.0-42d3d75a-operit.20-5d6b7a93a")
+            useVersion("1.0.0-42d3d75a-operit.21-56ca9a0d2")
         }
     }
 }
