@@ -1,6 +1,6 @@
 // Generated from operit-plugin-sdk Rust declarations.
 
-import type { AutomationExecutionResultData, SimplifiedUINode, UIActionResultData, UIPageResultData } from "./results";
+import type { SimplifiedUINode, UIActionResultData, UIPageResultData } from "./results";
 
 /**
  * Inspects the active accessible surface and performs element or coordinate interactions.
@@ -87,6 +87,11 @@ export namespace UI {
   }
 
   /**
+   * Captures an explicit window or the desktop. Sample-only frames never enter the media pool.
+   * @since ToolPkg API 2.0.1
+   */
+  function captureFrame(include_image: boolean, window_id?: string): Promise<Frame>;
+  /**
    * Click on an element
    * Multiple call patterns supported:
    * - clickElement(resourceId: string): Click by resource ID
@@ -157,14 +162,6 @@ export namespace UI {
    */
   function pressKey(keyCode: string): Promise<UIActionResultData>;
   /**
-   * Run the built-in UI automation subagent.
-   * @param intent - High-level task description for the subagent, such as opening an app and sending a message.
-   * @param maxSteps - Optional maximum number of steps (default 20).
-   * @param agentId - Optional agent id to reuse the same virtual screen session.
-   * @param targetApp - Optional target app name/package name used for virtual display prewarm.
-   */
-  function runSubAgent(intent: string, maxSteps?: number, agentId?: string, targetApp?: string): Promise<AutomationExecutionResultData>;
-  /**
    * Set text in input field
    * @param text - Text to input
    */
@@ -183,6 +180,24 @@ export namespace UI {
    * @param y - Y coordinate
    */
   function tap(x: number, y: number): Promise<UIActionResultData>;
+  /**
+   * Describes one surface observation in both model pixels and native input coordinates.
+   */
+  export interface Frame {
+    width: number;
+    height: number;
+    sourceWidth: number;
+    sourceHeight: number;
+    /**
+     * Row-major 32 by 24 luma samples for local frame comparisons.
+     */
+    luma: number[];
+    /**
+     * Registered in-memory image only when explicitly requested.
+     */
+    imageLink?: string;
+  }
+
 }
 
 /**

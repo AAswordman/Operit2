@@ -416,21 +416,23 @@ const STT_STREAM_FRAME_BYTES: usize = STT_STREAM_SAMPLE_RATE as usize / 50 * 2;
 /// Mean squared sample above which one frame counts as audible, about -39 dBFS.
 const STT_STREAM_AUDIBLE_MEAN_SQUARE: i64 = 360 * 360;
 
-/// Consecutive audible frames that open a phrase, 160 ms.
-const STT_STREAM_SPEECH_FRAMES: u32 = 8;
+/// Require 160 ms of voiced frames within 240 ms, allowing brief gaps between syllables.
+const STT_STREAM_SPEECH_FRAMES: usize = 8;
+const STT_STREAM_ONSET_WINDOW: usize = 12;
 
 /// Frames kept ahead of a phrase so its first syllables are not clipped, 240 ms.
 const STT_STREAM_PRE_ROLL_FRAMES: usize = 12;
 
 /// Frames held before a phrase opens: the pre-roll plus the speech opening it.
 const STT_STREAM_HISTORY_FRAMES: usize =
-    STT_STREAM_PRE_ROLL_FRAMES + STT_STREAM_SPEECH_FRAMES as usize;
+    STT_STREAM_PRE_ROLL_FRAMES + STT_STREAM_ONSET_WINDOW;
 
 /// Consecutive silent frames that close a phrase, 500 ms.
 const STT_STREAM_PHRASE_SILENCE_FRAMES: usize = 25;
 
-/// Silent frames kept behind a closed phrase for recognition context, 200 ms.
-const STT_STREAM_PHRASE_TAIL_FRAMES: usize = 10;
+/// Local streaming decoders need trailing context to emit their final tokens.
+/// Pad in memory without extending the 500 ms end-of-speech deadline.
+const STT_STREAM_PHRASE_TAIL_FRAMES: usize = 40;
 
 /// Frames after which uninterrupted speech is cut at its quietest frame, 12 s.
 const STT_STREAM_MAX_PHRASE_FRAMES: usize = 600;
@@ -692,7 +694,6 @@ struct SttPhraseSegmenter {
     history: VecDeque<(i64, Vec<u8>)>,
     phrase: Vec<u8>,
     energies: VecDeque<i64>,
-    loud: u32,
     quiet: usize,
     open: bool,
 }
@@ -731,18 +732,18 @@ impl SttPhraseSegmenter {
         let meanSquare = frameMeanSquare(&frame);
         let audible = meanSquare > STT_STREAM_AUDIBLE_MEAN_SQUARE;
         if !self.open {
-            self.loud = if audible { self.loud + 1 } else { 0 };
             self.history.push_back((meanSquare, frame));
             while self.history.len() > STT_STREAM_HISTORY_FRAMES {
                 self.history.pop_front();
             }
-            if self.loud < STT_STREAM_SPEECH_FRAMES {
-                return None;
-            }
+            let (onset, _) = self.history.iter().enumerate().rev()
+                .take(STT_STREAM_ONSET_WINDOW)
+                .filter(|(_, (energy, _))| *energy > STT_STREAM_AUDIBLE_MEAN_SQUARE)
+                .nth(STT_STREAM_SPEECH_FRAMES - 1)?;
             self.open = true;
-            self.loud = 0;
             self.quiet = 0;
-            for (energy, bytes) in std::mem::take(&mut self.history) {
+            let start = onset.saturating_sub(STT_STREAM_PRE_ROLL_FRAMES);
+            for (energy, bytes) in std::mem::take(&mut self.history).into_iter().skip(start) {
                 self.energies.push_back(energy);
                 self.phrase.extend_from_slice(&bytes);
             }
@@ -756,11 +757,7 @@ impl SttPhraseSegmenter {
             self.quiet += 1;
         }
         if self.quiet >= STT_STREAM_PHRASE_SILENCE_FRAMES {
-            let keepFrames =
-                self.energies.len() - STT_STREAM_PHRASE_SILENCE_FRAMES + STT_STREAM_PHRASE_TAIL_FRAMES;
-            let phrase = self.phrase[..keepFrames * STT_STREAM_FRAME_BYTES].to_vec();
-            self.reset();
-            return Some(phrase);
+            return Some(self.finish());
         }
         if self.energies.len() >= STT_STREAM_MAX_PHRASE_FRAMES {
             let searchStart = self.energies.len() - STT_STREAM_CUT_SEARCH_FRAMES;
@@ -772,26 +769,27 @@ impl SttPhraseSegmenter {
             self.phrase.drain(..cutBytes);
             self.energies.drain(..=cutFrame);
             self.quiet = 0;
-            return Some(phrase);
+            return Some(Self::withDecoderTail(phrase, 0));
         }
         None
     }
 
-    /// Forgets the open phrase so that the next speech starts a fresh one.
-    fn reset(&mut self) {
-        self.history.clear();
-        self.phrase.clear();
-        self.energies.clear();
-        self.loud = 0;
-        self.quiet = 0;
-        self.open = false;
+    /// Supplies lookahead only to the local decoder, never to the pause detector.
+    fn withDecoderTail(mut phrase: Vec<u8>, quiet: usize) -> Vec<u8> {
+        if !phrase.is_empty() {
+            let padding = STT_STREAM_PHRASE_TAIL_FRAMES.saturating_sub(quiet);
+            phrase.resize(phrase.len() + padding * STT_STREAM_FRAME_BYTES, 0);
+        }
+        phrase
     }
 
-    /// Returns the phrase still being spoken when the stream ends.
+    /// Preserves every complete PCM sample when capture stops between analysis frames.
     fn finish(&mut self) -> Vec<u8> {
-        let phrase = std::mem::take(&mut self.phrase);
-        self.reset();
-        phrase
+        let mut last = std::mem::take(self);
+        if last.open {
+            last.phrase.extend_from_slice(&last.leftover[..last.leftover.len() / 2 * 2]);
+        }
+        Self::withDecoderTail(last.phrase, last.quiet)
     }
 }
 
@@ -862,14 +860,45 @@ mod stream_session_tests {
         assert!(segmenter.push(&pcm(40, 1200)).is_empty());
         let phrases = segmenter.push(&pcm(25, 0));
         assert_eq!(phrases.len(), 1);
-        assert_eq!(phrases[0].len(), (12 + 40 + 10) * STT_STREAM_FRAME_BYTES);
+        assert_eq!(phrases[0].len(), (12 + 40 + STT_STREAM_PHRASE_TAIL_FRAMES) * STT_STREAM_FRAME_BYTES);
         assert!(segmenter.push(&pcm(20, 0)).is_empty());
         assert!(segmenter.push(&pcm(30, 1200)).is_empty());
         assert_eq!(
             segmenter.finish().len(),
-            (12 + 30) * STT_STREAM_FRAME_BYTES
+            (12 + 30 + STT_STREAM_PHRASE_TAIL_FRAMES) * STT_STREAM_FRAME_BYTES
         );
         assert!(segmenter.finish().is_empty());
+    }
+
+    /// Tests a short command whose first two syllables straddle a brief consonant.
+    #[test]
+    fn segmenter_preserves_gapped_onset_and_flushes_without_extra_delay() {
+        let mut segmenter = SttPhraseSegmenter::default();
+        let mut speech = pcm(4, 1300);
+        speech.extend(pcm(1, 0));
+        speech.extend(pcm(6, 1500));
+        assert!(segmenter.push(&speech).is_empty());
+        assert!(segmenter.push(&pcm(24, 0)).is_empty());
+        let mut expected = speech;
+        expected.extend(pcm(40, 0));
+        assert_eq!(segmenter.push(&pcm(1, 0)), vec![expected]);
+        assert!(segmenter.finish().is_empty());
+    }
+
+    /// Keeps the last short fragment on stop and ignores isolated noise spikes.
+    #[test]
+    fn segmenter_preserves_pcm_tail_but_rejects_sparse_noise() {
+        let mut segmenter = SttPhraseSegmenter::default();
+        for _ in 0..10 {
+            assert!(segmenter.push(&pcm(1, 1100)).is_empty());
+            assert!(segmenter.push(&pcm(3, 0)).is_empty());
+        }
+        assert!(segmenter.finish().is_empty());
+        let mut speech = pcm(10, 1200);
+        speech.extend_from_slice(&[8, 9, 10, 11]);
+        segmenter.push(&speech);
+        speech.extend(pcm(40, 0));
+        assert_eq!(segmenter.finish(), speech);
     }
 
     #[test]
@@ -884,7 +913,7 @@ mod stream_session_tests {
         assert_eq!(phrases.len(), 1);
         assert_eq!(
             phrases[0].len(),
-            (3 + 20 + 10) * STT_STREAM_FRAME_BYTES
+            (3 + 20 + STT_STREAM_PHRASE_TAIL_FRAMES) * STT_STREAM_FRAME_BYTES
         );
     }
 
@@ -903,11 +932,11 @@ mod stream_session_tests {
         assert_eq!(phrases.len(), 1);
         assert_eq!(
             phrases[0].len(),
-            STT_STREAM_MAX_PHRASE_FRAMES * STT_STREAM_FRAME_BYTES
+            (STT_STREAM_MAX_PHRASE_FRAMES + STT_STREAM_PHRASE_TAIL_FRAMES) * STT_STREAM_FRAME_BYTES
         );
         assert_eq!(
             segmenter.finish().len(),
-            12 * STT_STREAM_FRAME_BYTES
+            (12 + STT_STREAM_PHRASE_TAIL_FRAMES) * STT_STREAM_FRAME_BYTES
         );
     }
 

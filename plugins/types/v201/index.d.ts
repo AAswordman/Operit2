@@ -47,7 +47,6 @@ import {
     TerminalStreamEventData as _TerminalStreamEventData,
     HiddenTerminalCommandResultData as _HiddenTerminalCommandResultData,
     MusicPlaybackResultData as _MusicPlaybackResultData,
-    AutomationExecutionResultData as _AutomationExecutionResultData,
     FilePartContentData as _FilePartContentData,
     FileApplyResultData as _FileApplyResultData,
     GrepResultData as _GrepResultData,
@@ -203,7 +202,6 @@ declare global {
     type TerminalStreamEventData = _TerminalStreamEventData;
     type HiddenTerminalCommandResultData = _HiddenTerminalCommandResultData;
     type MusicPlaybackResultData = _MusicPlaybackResultData;
-    type AutomationExecutionResultData = _AutomationExecutionResultData;
     type FilePartContentData = _FilePartContentData;
     type FileApplyResultData = _FileApplyResultData;
     type GrepResultData = _GrepResultData;

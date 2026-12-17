@@ -45,6 +45,10 @@ pub struct ModelsSummary {
     pub providerTypeId: String,
     pub endpoint: String,
     pub modelId: String,
+    /// Effective function bindings, including functions following the chat model.
+    /// An omitted field carries no binding information.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub functions: Option<Vec<String>>,
     pub capabilities: ModelsCapabilities,
     pub pricing: JsNullable<ModelsPricing>,
 }
@@ -52,4 +56,39 @@ pub struct ModelsSummary {
 pub trait ModelsHost: Send + Sync {
     /// Returns complete provider/model summaries, capabilities and pricing.
     fn listSummaries(&self) -> JsFuture<ModelsListSummariesResultData>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ModelsSummary;
+    use serde_json::json;
+
+    /// Accepts and preserves legacy summaries that omit function bindings.
+    #[test]
+    fn model_summary_function_bindings_are_optional() {
+        let mut wire = json!({
+            "providerId": "provider",
+            "providerName": "Provider",
+            "providerTypeId": "test",
+            "endpoint": "https://example.invalid",
+            "modelId": "model",
+            "capabilities": {
+                "directImage": false,
+                "directAudio": false,
+                "directVideo": false,
+                "toolCall": false
+            },
+            "pricing": null
+        });
+        let legacy: ModelsSummary = serde_json::from_value(wire.clone()).unwrap();
+        assert!(legacy.functions.is_none());
+        assert_eq!(serde_json::to_value(legacy).unwrap(), wire);
+
+        for functions in [vec![], vec!["CHAT".to_owned()]] {
+            wire["functions"] = json!(functions);
+            let current: ModelsSummary = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(current.functions.as_ref(), Some(&functions));
+            assert_eq!(serde_json::to_value(current).unwrap(), wire);
+        }
+    }
 }

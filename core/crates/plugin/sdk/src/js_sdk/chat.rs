@@ -509,6 +509,10 @@ pub trait ChatHost: Send + Sync {
     /// Calls a configured functional model without adding a turn to chat history.
     /// @since ToolPkg API 2.0.0
     fn call(&self, options: ChatCallOptions) -> JsFuture<ChatCallResultData>;
+    /// Streams the latest complete visible text so far, excluding reasoning and tools.
+    /// Snapshots replace earlier text. Closing the iterator cancels this functional request.
+    /// @since ToolPkg API 2.0.1
+    fn callStreaming(&self, options: ChatCallOptions) -> JsAsyncIterable<String>;
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 /// Selects the application surface that owns a chat turn.

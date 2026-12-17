@@ -14,6 +14,36 @@ class ToolPkgChatUiCatalog {
   final GeneratedCoreProxyClients clients;
   final bool useEnglish;
 
+  /// Discovers an enabled receiver while a tool runs, without exposing the draft or audio.
+  Stream<({String id, Future<bool> Function(String) send})?> watchVoiceInput(
+    String chatId,
+  ) async* {
+    const api = 'chat.voice.input';
+    final owners = await _owners(api);
+    if (owners.isEmpty) return;
+    while (true) {
+      final targets = <({String id, Future<bool> Function(String) send})>[];
+      for (final owner in owners) {
+        final response = await _invoke(owner, api, {'chatId': chatId});
+        final id = _object(response, api)['id'];
+        if (id == null) continue;
+        if (id is! String || id.isEmpty) {
+          throw const FormatException('Invalid voice input receiver.');
+        }
+        targets.add((
+          id: '$owner/$id',
+          send: (phrase) async => _object(await _invoke(owner, api, {
+            'chatId': chatId,
+            'id': id,
+            'phrase': phrase,
+          }), api)['accepted'] == true,
+        ));
+      }
+      yield targets.length == 1 ? targets.single : null;
+      await Future<void>.delayed(const Duration(milliseconds: 650));
+    }
+  }
+
   /// Reads model rules from the actual execution configuration owner for this chat.
   Future<ChatModelSelection> loadModelSelection({
     required String? chatId,

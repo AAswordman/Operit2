@@ -428,11 +428,21 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
         &self,
     ) -> Result<Vec<operit_plugin_sdk::js_sdk::models::ModelsSummary>, String>
     {
-        let summaries = self.modelConfigManager()
+        let manager = self.modelConfigManager();
+        let bindings = crate::data::preferences::FunctionalConfigManager::FunctionalConfigManager::forModelConfig(manager.clone())
+            .effectiveBindings().map_err(|error| error.to_string())?;
+        let summaries = manager
             .getAllModelSummaries()
             .map_err(|error| error.to_string())?;
-        serde_json::from_value(serde_json::to_value(summaries).map_err(|error| error.to_string())?)
-            .map_err(|error| error.to_string())
+        let mut models: Vec<operit_plugin_sdk::js_sdk::models::ModelsSummary> =
+            serde_json::from_value(serde_json::to_value(summaries).map_err(|error| error.to_string())?)
+                .map_err(|error| error.to_string())?;
+        for model in &mut models {
+            model.functions = Some(bindings.iter().filter(|(_, binding)| {
+                model.providerId == binding.providerId && model.modelId == binding.modelId
+            }).map(|(role, _)| (*role).to_owned()).collect());
+        }
+        Ok(models)
     }
 
     /// Synthesizes speech with the selected provider and waits for its audio.
@@ -762,6 +772,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
         Box::pin(async move {
             let output = self
                 .callChatModel(RuntimeChatCallRequest {
+                    snapshots: None,
                     functionType: FunctionType::CHAT,
                     turns: vec![
                         PromptTurn { parts: Vec::new(),
@@ -1123,6 +1134,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                 provider.provider_model()
             };
             let startedAtMs = operit_host_api::TimeUtils::currentTimeMillis();
+            let stream = request.snapshots.is_some();
             let mut firstOutputAtMs = None::<i64>;
             let mut response = {
                 let mut provider = aiService.lock().await;
@@ -1135,7 +1147,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                             modelConfig.thinkingLevel,
                             request.enableThinking,
                         ),
-                        stream: false,
+                        stream,
                         available_tools: Vec::new(),
                         preserve_think_in_history: true,
                         enable_retry: false,
@@ -1155,7 +1167,17 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
             let mut eventError = None;
             response.collect(&mut |event| {
                 if event.has_model_output() && firstOutputAtMs.is_none() { firstOutputAtMs = Some(operit_host_api::TimeUtils::currentTimeMillis()); }
-                if eventError.is_none() { eventError = state.apply(&event).err(); }
+                if eventError.is_some() { return; }
+                eventError = state.apply(&event).err();
+                if let Some(snapshots) = &request.snapshots {
+                    if eventError.is_some() { return; }
+                    let text: String = state.parts().iter()
+                        .filter(|part| part.kind == operit_model::MessagePart::MessagePartKind::Markdown)
+                        .map(|part| part.content.as_str()).collect();
+                    if snapshots.borrow().as_ref() != Ok(&text) {
+                        let _ = snapshots.send_replace(Ok(text));
+                    }
+                }
             }).await;
             if let Some(error) = eventError { return Err(error); }
             let output = operit_model::MessagePartCodec::MessagePartCodec::assistantMarkup(state.parts());
@@ -1227,7 +1249,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                             ),
                             estimatedCost,
                             currency,
-                            stream: false,
+                            stream,
                         },
                     )
                     .map_err(|error| error.to_string())?;

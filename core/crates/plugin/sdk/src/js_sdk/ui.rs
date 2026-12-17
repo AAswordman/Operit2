@@ -87,6 +87,9 @@ pub struct UIWindowList {
 }
 /// Inspects the active accessible surface and performs element or coordinate interactions.
 pub trait UIHost: Send + Sync {
+    /// Captures an explicit window or the desktop. Sample-only frames never enter the media pool.
+    /// @since ToolPkg API 2.0.1
+    fn captureFrame(&self, include_image: bool, window_id: Option<String>) -> JsFuture<UIFrame>;
     /// Lists native windows with stable IDs, titles, bounds and focus state.
     fn listWindows(&self) -> JsFuture<UIWindowList>;
     /// Selects a native window; omit the ID to clear selection, and pass close_windows to release hosted screens.
@@ -202,23 +205,19 @@ pub trait UIHost: Send + Sync {
     ) -> JsFuture<UIActionResultData>;
 }
 
-/// Declares the separate high-level automation agent API.
-pub trait UIAgentHost: Send + Sync {
-    ///
-    ///Run the built-in UI automation subagent.
-    ///@param intent - High-level task description for the subagent, such as opening an app and sending a message.
-    ///@param maxSteps - Optional maximum number of steps (default 20).
-    ///@param agentId - Optional agent id to reuse the same virtual screen session.
-    ///@param targetApp - Optional target app name/package name used for virtual display prewarm.
-    ///
-    fn runSubAgent(
-        &self,
-        intent: String,
-        maxSteps: Option<f64>,
-        agentId: Option<String>,
-        targetApp: Option<String>,
-    ) -> JsFuture<AutomationExecutionResultData>;
+/// Describes one surface observation in both model pixels and native input coordinates.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UIFrame {
+    pub width: u32,
+    pub height: u32,
+    pub sourceWidth: u32,
+    pub sourceHeight: u32,
+    /// Row-major 32 by 24 luma samples for local frame comparisons.
+    pub luma: Vec<u8>,
+    /// Registered in-memory image only when explicitly requested.
+    pub imageLink: Option<String>,
 }
+
 /// Contains the center coordinates derived from a UI node's bounds.
 pub struct UINodeCenterPoint {
     /// Contains the horizontal center coordinate.

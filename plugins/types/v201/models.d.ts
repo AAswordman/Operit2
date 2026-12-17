@@ -48,6 +48,11 @@ export namespace Models {
     providerTypeId: string;
     endpoint: string;
     modelId: string;
+    /**
+     * Effective function bindings, including functions following the chat model.
+     * An omitted field carries no binding information.
+     */
+    functions?: string[];
     capabilities: Capabilities;
     pricing: Pricing | null;
   }

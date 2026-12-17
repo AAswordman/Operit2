@@ -81,6 +81,7 @@ pub struct JsToolApiVariant {
 #[rustfmt::skip]
 pub const JS_TOOL_BINDINGS: &[JsToolBinding] = &[
     JsToolBinding { namespace: "UI", method: "listWindows", target: BuiltinToolName::ListWindows, strict_arguments: false, facade: JsToolFacade::Promise, fixed_parameters: &[] },
+    JsToolBinding { namespace: "UI", method: "captureFrame", target: BuiltinToolName::CaptureUiFrame, strict_arguments: false, facade: JsToolFacade::Promise, fixed_parameters: &[] },
     JsToolBinding { namespace: "UI", method: "focusWindow", target: BuiltinToolName::FocusWindow, strict_arguments: false, facade: JsToolFacade::Promise, fixed_parameters: &[] },
     JsToolBinding { namespace: "UI", method: "getPageInfo", target: BuiltinToolName::GetPageInfo, strict_arguments: false, facade: JsToolFacade::Promise, fixed_parameters: &[] },
     JsToolBinding { namespace: "UI", method: "tap", target: BuiltinToolName::Tap, strict_arguments: false, facade: JsToolFacade::Promise, fixed_parameters: &[] },
@@ -97,6 +98,7 @@ pub const JS_TOOL_BINDINGS: &[JsToolBinding] = &[
     JsToolBinding { namespace: "Chat", method: "getMessages", target: BuiltinToolName::GetChatMessages, strict_arguments: false, facade: JsToolFacade::Promise, fixed_parameters: &[] },
     JsToolBinding { namespace: "Chat", method: "getMessagesRange", target: BuiltinToolName::GetChatMessagesRange, strict_arguments: false, facade: JsToolFacade::Promise, fixed_parameters: &[] },
     JsToolBinding { namespace: "Chat", method: "call", target: BuiltinToolName::CallChatModel, strict_arguments: false, facade: JsToolFacade::Promise, fixed_parameters: &[] },
+    JsToolBinding { namespace: "Chat", method: "callStreaming", target: BuiltinToolName::ChatObserve, strict_arguments: true, facade: JsToolFacade::AsyncIterator, fixed_parameters: &[("op", "open_call")] },
     JsToolBinding { namespace: "Chat", method: "listAll", target: BuiltinToolName::ListChats, strict_arguments: false, facade: JsToolFacade::Promise, fixed_parameters: &[("list_all", "true")] },
     JsToolBinding { namespace: "Chat", method: "listChats", target: BuiltinToolName::ListChats, strict_arguments: false, facade: JsToolFacade::Promise, fixed_parameters: &[] },
     JsToolBinding { namespace: "Chat", method: "startService", target: BuiltinToolName::StartChatService, strict_arguments: false, facade: JsToolFacade::Promise, fixed_parameters: &[] },
@@ -247,6 +249,8 @@ pub const JS_TOOL_BINDINGS: &[JsToolBinding] = &[
 
 /// Contains every versioned implementation applied to generated Tools methods.
 pub const JS_TOOL_API_VARIANTS: &[JsToolApiVariant] = &[
+    JsToolApiVariant { namespace: "UI", method: "captureFrame", since: "2.0.1", until: None, arguments: None },
+    JsToolApiVariant { namespace: "Chat", method: "callStreaming", since: "2.0.1", until: None, arguments: None },
     JsToolApiVariant { namespace: "Chat", method: "listScheduledMessages", since: "2.0.0", until: None, arguments: None },
     JsToolApiVariant { namespace: "Chat", method: "cancelScheduledMessage", since: "2.0.0", until: None, arguments: None },
     JsToolApiVariant { namespace: "Chat", method: "scheduleMessage", since: "2.0.0", until: None, arguments: None },

@@ -18,6 +18,13 @@ const source = `module.exports.default = function(ctx) {
   return ctx.UI.Button({ onClick: () => setCount(count + 1) }, [ctx.UI.Text({ text: count })]);
 };`;
 
+test('device UI operations in screen callbacks remain ordinary SDK calls', () => {
+  const code = 'return ctx.UI.Button({ onClick: () => Tools.UI.focusWindow("w") }, ctx.UI.Text({text:"Run"}));';
+  const artifact = compileComposeModule(code, 'test:automation.js');
+  assert.match(artifact, /Tools\.UI\.focusWindow\("w"\)/);
+  assert.doesNotMatch(artifact, /evaluate\(Tools,/);
+});
+
 test('build artifact is deterministic, portable, idempotent and loads without parser or lowering', () => {
   const artifact = compileComposeModule(source, 'test:screen.js');
   assert.match(artifact, /^\/\/ @operit-compose-artifact 4\n/);

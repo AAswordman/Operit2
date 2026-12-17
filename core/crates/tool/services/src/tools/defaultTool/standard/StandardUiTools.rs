@@ -29,6 +29,21 @@ impl UiToolExecutor {
         {
             return Err("This UI interface addresses the active surface; explicit display selection is not supported".into());
         }
+        if tool.name == "capture_ui_frame" {
+            let mut include_image = None;
+            let mut window = None;
+            for param in &tool.parameters {
+                match param.name.as_str() {
+                    "window_id" if window.is_none() && !param.value.trim().is_empty() => window = Some(param.value.as_str()),
+                    "include_image" if include_image.is_none() => include_image = Some(param.value.parse::<bool>().map_err(|e| e.to_string())?),
+                    _ => return Err(format!("Invalid frame argument: {}", param.name)),
+                }
+            }
+            let include_image = include_image.ok_or("include_image is required")?;
+            let frame = host.capture_surface(window, if include_image { 896 } else { 256 }, 80)
+                .await.map_err(|error| error.message)?;
+            return frame_result(frame, include_image);
+        }
         if tool.name == "list_windows" {
             if !tool.parameters.is_empty() {
                 return Err("list_windows accepts no parameters".into());
@@ -183,6 +198,26 @@ fn plugin_node(node: UiNode) -> SimplifiedUINode {
     }
 }
 
+/// Samples native frames locally and registers only images that the planner will consume.
+fn frame_result(frame: operit_host_api::UiAutomation::UiSurfaceFrame, include_image: bool) -> Result<ToolResultData, String> {
+    use operit_util::{ImagePoolManager::ImagePoolManager, MediaLinkBuilder::MediaLinkBuilder};
+    let image = image::load_from_memory(&frame.bytes).map_err(|error| error.to_string())?;
+    if (image.width(), image.height()) != (frame.width, frame.height) || frame.source_width == 0 || frame.source_height == 0 {
+        return Err("Invalid surface frame dimensions".into());
+    }
+    let luma = image.thumbnail_exact(32, 24).into_luma8().into_raw();
+    let mut result = operit_plugin_sdk::js_sdk::ui::UIFrame {
+        width: image.width(), height: image.height(), sourceWidth: frame.source_width, sourceHeight: frame.source_height,
+        luma, imageLink: None,
+    };
+    if include_image {
+        let id = ImagePoolManager::add_surface_frame(&frame)?;
+        result.imageLink = Some(MediaLinkBuilder::image(&id));
+    }
+    let value = serde_json::to_value(result).map_err(|e| e.to_string())?;
+    Ok(ToolResultData::JsonResultData(JsonResultData { value }))
+}
+
 impl AsyncToolExecutor for UiToolExecutor {
     /// Performs semantic validation before any input is sent to the host.
     fn validateParameters(&self, _tool: &AITool) -> ToolValidationResult {
@@ -194,7 +229,7 @@ impl AsyncToolExecutor for UiToolExecutor {
     /// Marks inspection as read access and every input action as write access.
     fn accessSpec(&self, tool: &AITool) -> Result<ToolAccessSpec, String> {
         Ok(ToolAccessSpec {
-            effect: if matches!(tool.name.as_str(), "get_page_info" | "list_windows") {
+            effect: if matches!(tool.name.as_str(), "get_page_info" | "list_windows" | "capture_ui_frame") {
                 ToolEffect::READ
             } else {
                 ToolEffect::WRITE
@@ -395,6 +430,22 @@ mod tests {
 
     struct FakeHost {
         actions: Mutex<Vec<(String, Value)>>,
+    }
+
+    /// Sample-only captures preserve source coordinates and never produce a model link.
+    #[test]
+    fn sampled_frame_preserves_input_scale() {
+        let image = image::GrayImage::from_pixel(64, 48, image::Luma([80]));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        let frame = operit_host_api::UiAutomation::UiSurfaceFrame {
+            bytes: bytes.into_inner(), width: 64, height: 48, source_width: 128, source_height: 96,
+        };
+        let ToolResultData::JsonResultData(result) = frame_result(frame, false).unwrap() else { panic!("Expected frame") };
+        assert_eq!(result.value["width"], 64);
+        assert_eq!(result.value["sourceWidth"], 128);
+        assert_eq!(result.value["luma"], serde_json::json!(vec![80; 32 * 24]));
+        assert!(result.value["imageLink"].is_null());
     }
     #[operit_host_api::async_trait]
     impl UiAutomationHost for FakeHost {

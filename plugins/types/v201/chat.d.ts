@@ -302,6 +302,12 @@ export namespace Chat {
    */
   function call(options: CallOptions): Promise<ChatCallResultData>;
   /**
+   * Streams the latest complete visible text so far, excluding reasoning and tools.
+   * Snapshots replace earlier text. Closing the iterator cancels this functional request.
+   * @since ToolPkg API 2.0.1
+   */
+  function callStreaming(options: CallOptions): AsyncIterable<string>;
+  /**
    * Cancels only the calling plugin's execution captured in the specified conversation.
    */
   function cancel(chatId: string): Promise<ChatCancelResultData>;

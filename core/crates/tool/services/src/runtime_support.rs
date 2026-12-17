@@ -151,6 +151,8 @@ pub struct RuntimeChatSendRequest {
 #[derive(Clone, Debug)]
 #[allow(non_snake_case)]
 pub struct RuntimeChatCallRequest {
+    /// Publishes coalesced visible text only for streaming functional calls.
+    pub snapshots: Option<tokio::sync::watch::Sender<Result<String, String>>>,
     pub functionType: operit_model::FunctionType::FunctionType,
     pub turns: Vec<operit_model::PromptTurn::PromptTurn>,
     pub recordTokenUsage: bool,

@@ -31,70 +31,6 @@ export interface PresentedResultData {
 export type ToolResultData = PresentedResultData | UIPageResultData | UIActionResultData | JsonResultData | EdgePortResultData | BooleanResultData | StringResultData | SleepResultData | EnvironmentVariableReadResultData | EnvironmentVariableWriteResultData | ModelsListSummariesResultData | TtsSynthesizeResultData | TtsSpeakResultData | SttTranscribeResultData | TtsListConfigsResultData | TtsGetCurrentConfigIdResultData | TtsSetCurrentConfigIdResultData | ThemeListConfigsResultData | ThemeApplyConfigResultData | IntResultData | BinaryResultData | FilePartContentData | DirectoryListingData | FileContentData | BinaryFileContentData | FileExistsData | FileInfoData | FileOperationData | FileApplyResultData | StorageRequestResultData | WebSocketResultData | HttpResponseData | HttpStreamEventData | SystemSettingData | AppOperationData | AppListData | AppUsageTimeResultData | NotificationData | LocationData | DeviceInfoResultData | ChatServiceStartResultData | ChatCreationResultData | ChatListResultData | ChatFindResultData | AgentStatusResultData | ChatSwitchResultData | ChatTitleUpdateResultData | ChatDeleteResultData | MessageSendResultData | ChatSendMessageResultData | ChatObservationResultData | ChatPreparedDeliveryResultData | ChatScheduledMessagesResultData | ChatScheduleMessageResultData | ChatCancelScheduledMessageResultData | ChatCancelResultData | ChatReadExtensionResultData | ChatWriteExtensionResultData | ChatDeleteExtensionResultData | ChatCallResultData | ChatMessagesResultData | VisitWebResultData | TerminalInfoResultData | TerminalCommandResultData | TerminalStreamEventData | TerminalObservationResultData | HiddenTerminalCommandResultData | TerminalSessionCreationResultData | TerminalSessionCloseResultData | TerminalSessionScreenResultData | MusicPlaybackResultData | BluetoothStateData | BluetoothBondedDevicesData | BluetoothScanResultData | BluetoothSessionData | BluetoothTransferData | BluetoothReadData | BluetoothBleServicesData | BluetoothBleNotificationData | CatalogReadToolSourcesResultData | MediaRegistrationResultData | FindFilesResultData | GrepResultData;
 
 /**
- * Captures the UI node and Android surface reached when an automation run finishes.
- */
-export interface AutomationExecutionFinalState {
-  /**
-   * Identifies the final automation node.
-   */
-  nodeId: string;
-  /**
-   * Identifies the package shown in the final state.
-   */
-  packageName: string;
-  /**
-   * Identifies the activity shown in the final state.
-   */
-  activityName: string;
-}
-
-/**
- * Records an automation or UI subagent invocation, its session, outcome, logs, and final state.
- */
-export interface AutomationExecutionResultData {
-  /**
-   * Function name of the automation or subagent
-   */
-  functionName: string;
-  /**
-   * Parameters provided to the automation
-   */
-  providedParameters: Record<string, string>;
-  /**
-   * Optional agent id used for this run (can be reused to keep operating on the same virtual screen session)
-   */
-  agentId?: string | null;
-  /**
-   * Optional virtual display id associated with the agent session
-   */
-  displayId?: number | null;
-  /**
-   * Whether the execution succeeded
-   */
-  executionSuccess: boolean;
-  /**
-   * Detailed execution message and action logs
-   */
-  executionMessage: string;
-  /**
-   * Optional error message when execution fails
-   */
-  executionError?: string | null;
-  /**
-   * Final UI state information, if available
-   */
-  finalState?: AutomationExecutionFinalState | null;
-  /**
-   * Number of steps executed
-   */
-  executionSteps: number;
-  /**
-   * Formats the automation result for tool output.
-   */
-  toString(): string;
-}
-
-/**
  * Represents one serializable UI hierarchy node with accessibility metadata and child nodes.
  */
 export interface SimplifiedUINode {
@@ -1045,7 +981,7 @@ export interface ChatSendMessageResultData {
 /**
  * Describes the concrete resource result for an observation operation.
  */
-export type ChatObservationResultData = { op: "open"; handle: string; } | { op: "next"; event: Chat.SendEvent | null; } | { op: "close"; };
+export type ChatObservationResultData = { op: "open"; handle: string; } | { op: "next"; event: Chat.SendEvent | null; } | { op: "call"; event: string | null; } | { op: "close"; };
 
 /**
  * Reports cancellation of the calling owner's active Chat execution.

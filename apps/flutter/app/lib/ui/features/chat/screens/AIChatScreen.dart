@@ -301,6 +301,8 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   final FocusNode _inputFocusNode = FocusNode();
   final ScrollController _scrollController = ScrollController();
   final _messageNavigation = ChatMessageNavigationController();
+  String? _voiceToolChatId;
+  StreamSubscription<ChatVoiceTarget?>? _voiceTargets;
   late final ChatVoiceInputSession _voiceInput = ChatVoiceInputSession(
     core: CoreChatVoiceInput(_viewModel.clients.servicesSttRecognitionService),
     selectedConfigId: () =>
@@ -492,6 +494,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     _workspacesSubscription?.cancel();
     unawaited(_chatUiCatalogSubscription?.cancel());
     PluginHotReload.revision.removeListener(_requestChatUiContextRefresh);
+    unawaited(_voiceTargets?.cancel());
     _voiceInput.dispose();
     _topBarController?.clearActions(owner: _topBarActionsOwner);
     _topBarController?.clearTitleContent(owner: _topBarTitleOwner);
@@ -1238,7 +1241,6 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     required String content,
   }) {
     final l10n = context.l10n;
-    final useEnglish = _useEnglishSlashCommands();
     return showDialog<void>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -2235,6 +2237,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
 
   /// Rebinds the two per-chat Core watches after the selected chat changes.
   void _bindChatFlows(String? chatId) {
+    _watchToolVoice(null);
     _requestedChatFlowChatId = chatId;
     IncomingAttachmentService.instance.clearComposer(this);
     _chatSelectionGeneration += 1;
@@ -2380,6 +2383,12 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       _loading = state.isLoading;
       _inputProcessingState = state.inputProcessingState;
     }
+    _watchToolVoice(
+      _inputProcessingState.tag == 'ExecutingTool' ||
+              _inputProcessingState.tag == 'ToolProgress'
+          ? _currentChatId
+          : null,
+    );
     _hasOlderDisplayHistory = state.hasOlderDisplayHistory;
     _hasNewerDisplayHistory = state.hasNewerDisplayHistory;
     _isLoadingDisplayWindow = state.isLoadingDisplayWindow;
@@ -2588,6 +2597,23 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     _messageController.clear();
     _inputFocusNode.unfocus();
     _startSendMessageText(submittedText, chatId);
+  }
+
+  /// Watches plugin receivers only for the selected chat's active tool call.
+  void _watchToolVoice(String? chatId) {
+    if (_voiceToolChatId == chatId) return;
+    _voiceToolChatId = chatId;
+    unawaited(_voiceTargets?.cancel());
+    _voiceTargets = null;
+    _voiceInput.setTarget(null);
+    if (chatId == null) return;
+    _voiceTargets = ToolPkgChatUiCatalog(clients: _viewModel.clients)
+        .watchVoiceInput(chatId)
+        .listen(_voiceInput.setTarget, onError: (Object error, StackTrace stack) {
+          _voiceInput.setTarget(null);
+          ClientLogger.e('Voice receiver discovery failed',
+              tag: 'ChatVoice', error: error, stackTrace: stack);
+        });
   }
 
   /// Replaces the draft with a finished voice transcript and refocuses it.
@@ -3013,6 +3039,9 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
 
   /// Requests display context after a durable plugin or package catalog change.
   void _requestChatUiContextRefresh() {
+    final chatId = _voiceToolChatId;
+    _watchToolVoice(null);
+    _watchToolVoice(chatId);
     unawaited(_reloadChatUiContext());
   }
 

@@ -24,6 +24,32 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(ClientLogger.initialize);
 
+  test('a revised transcript cannot replay an earlier instruction', () async {
+    final sent = <String>[];
+    final phrases = ChatVoicePhrases((id: 'tool', send: (phrase) async {
+      sent.add(phrase);
+      return true;
+    }));
+    await phrases.consume('Open calculator');
+    await phrases.consume('Open browser');
+    await phrases.consume('Open browser now');
+    expect(sent, ['Open calculator']);
+  });
+
+  test('a rejected phrase cancels pending delivery in the same recording', () async {
+    final sent = <String>[];
+    final gate = Completer<bool>();
+    final phrases = ChatVoicePhrases((id: 'tool', send: (phrase) async {
+      sent.add(phrase);
+      return gate.future;
+    }));
+    unawaited(phrases.consume('first'));
+    final pending = phrases.consume('first second');
+    gate.complete(false);
+    await pending;
+    expect(sent, ['first']);
+  });
+
   group('chatVoiceTokensOf', () {
     for (final (text, words, spaced) in [
       (
@@ -68,6 +94,7 @@ void main() {
     late FakeChatVoiceInputCore core;
     late ChatVoiceInputSession session;
     late List<String> committed;
+    late List<String> commands;
     late Future<int> Function() loadSettings;
     String? configId;
     var disposed = false;
@@ -79,6 +106,7 @@ void main() {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       core = FakeChatVoiceInputCore();
       committed = [];
+      commands = [];
       configId = 'local-stt';
       disposed = false;
       loadSettings = () async => 0;
@@ -96,11 +124,78 @@ void main() {
     });
 
     /// Opens the fake microphone and allows the capture callbacks to attach.
-    Future<void> start() async {
-      await session.start();
+    Future<void> start({bool guide = false}) async {
+      if (guide) {
+        session.setTarget((id: 'tool-1', send: (phrase) async {
+          commands.add(phrase);
+          return true;
+        }));
+      }
+      await session.start(receiver: guide ? session.target.value : null);
       await microphone.started.future;
       await Future<void>.delayed(Duration.zero);
     }
+
+    test('committed phrases reach the selected tool before recording stops', () async {
+      core.finalTranscript = '打开计算器 点击七 点击八';
+      await start(guide: true);
+      microphone.emit(10, 1200);
+      core.partials.add('打开计算器');
+      core.partials.add('打开计算器');
+      core.partials.add('打开计算器 点击七');
+      await _waitFor(() => commands.length == 2);
+      expect(session.phase, ChatVoiceInputPhase.listening);
+      expect(core.finished, isEmpty);
+      await session.stop();
+      await _waitFor(() => session.phase == ChatVoiceInputPhase.idle);
+      expect(commands, ['打开计算器', '点击七', '点击八']);
+      expect(committed, isEmpty);
+    });
+
+    test('changing tools revokes the recording before the final tail', () async {
+      core.finalTranscript = '打开计算器 点击七';
+      await start(guide: true);
+      microphone.emit(10, 1200);
+      core.partials.add('打开计算器');
+      await _waitFor(() => commands.isNotEmpty);
+      session.setTarget(null);
+      await _waitFor(() => session.phase == ChatVoiceInputPhase.idle);
+      expect(commands, ['打开计算器']);
+      expect(committed, isEmpty);
+    });
+
+    test('receiver failure releases the microphone and cancels STT', () async {
+      session.setTarget((id: 'tool', send: (_) async => throw StateError('gone')));
+      await session.start(receiver: session.target.value);
+      await microphone.started.future;
+      core.partials.add('继续');
+      await _waitFor(() => session.phase == ChatVoiceInputPhase.error);
+      await _waitFor(() => microphone.samples.isClosed);
+      expect(core.cancelled, ['session-local-stt']);
+      expect(committed, isEmpty);
+    });
+
+    test('only the selected tool receives a final-only transcript', () async {
+      core.finalTranscript = '切换到另一个标签';
+      await start(guide: true);
+      microphone.emit(10, 1200);
+      await session.stop();
+      await _waitFor(() => session.phase == ChatVoiceInputPhase.idle);
+      expect(commands, [core.finalTranscript]);
+      expect(committed, isEmpty);
+    });
+
+    test('ordinary dictation never activates a tool through spoken words', () async {
+      core.finalTranscript = '边说边做，打开计算器';
+      await start();
+      microphone.emit(10, 1200);
+      core.partials.add(core.finalTranscript);
+      await _waitFor(() => session.tokens.isNotEmpty);
+      await session.stop();
+      await _waitFor(() => committed.isNotEmpty);
+      expect(commands, isEmpty);
+      expect(committed, [core.finalTranscript]);
+    });
 
     test('streams words and commits the transcript', () async {
       core.finalTranscript = 'remind me to water the ferns';
@@ -116,6 +211,7 @@ void main() {
       await _waitFor(() => session.phase == ChatVoiceInputPhase.idle);
       expect(core.finished, ['session-local-stt']);
       expect(committed, [core.finalTranscript]);
+      expect(commands, isEmpty);
     });
 
     for (final seconds in [0, 1, 3, 10]) {

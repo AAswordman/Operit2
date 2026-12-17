@@ -156,16 +156,6 @@ final class ShellUiAutomation implements AutoCloseable {
             case "prepare_surface_video": return prepareVideo(target);
             case "get_window_frame": return new JSONObject().put("left", target.bounds.left).put("top", target.bounds.top)
                     .put("width", target.bounds.width()).put("height", target.bounds.height());
-            case "get_page_info": {
-                if (target.id == null) target = semanticTarget(null, target.display);
-                AccessibilityNodeInfo root = root(target);
-                try {
-                    return new JSONObject().put("windowId", target.id).put("displayId", target.display)
-                            .put("packageName", text(root.getPackageName())).put("activityName", target.title)
-                            .put("scope", parameters.has("window_id") || parameters.has("display_id") ? "window" : "desktop")
-                            .put("truncated", false).put("uiElements", node(root, target.origin));
-                } finally { root.recycle(); }
-            }
             case "capture_screenshot": case "capture_surface": return screenshot(target, parameters, operation.equals("capture_surface"));
             case "focus_window": focus(target); break;
             case "tap": case "long_press": case "swipe": gesture(target, operation, parameters); break;
@@ -321,15 +311,65 @@ final class ShellUiAutomation implements AutoCloseable {
     private Target semanticTarget(String id, int display) throws Exception {
         List<AccessibilityWindowInfo> windows = windows();
         try {
-            AccessibilityWindowInfo selected = null;
-            for (AccessibilityWindowInfo candidate : windows) {
-                boolean matches = id != null ? Integer.toString(candidate.getId()).equals(id)
-                        : candidate.getDisplayId() == display && (display == Display.DEFAULT_DISPLAY ? candidate.isActive()
-                        : candidate.getType() == AccessibilityWindowInfo.TYPE_APPLICATION);
-                if (matches && (selected == null || candidate.getLayer() > selected.getLayer())) selected = candidate;
-            }
+            AccessibilityWindowInfo selected = selectWindow(windows, id, display);
             if (selected == null) throw new IllegalStateException("The selected Android window is unavailable; refresh list_windows");
             return new Target(selected, id != null);
+        } finally { for (AccessibilityWindowInfo window : windows) window.recycle(); }
+    }
+
+    /** Selects the upper application on exactly the requested display, or an explicit window. */
+    private static AccessibilityWindowInfo selectWindow(List<AccessibilityWindowInfo> windows, String id, int display) {
+        AccessibilityWindowInfo selected = null;
+        for (AccessibilityWindowInfo candidate : windows) {
+            boolean matches = id != null ? Integer.toString(candidate.getId()).equals(id)
+                    : candidate.getDisplayId() == display && (display == Display.DEFAULT_DISPLAY ? candidate.isActive()
+                    : candidate.getType() == AccessibilityWindowInfo.TYPE_APPLICATION);
+            if (matches && (selected == null || candidate.getLayer() > selected.getLayer())) selected = candidate;
+        }
+        return selected;
+    }
+
+    /** Reads identity and root together. Only a live virtual display may be between activities. */
+    JSONObject pageSnapshot(JSONObject parameters) throws Exception {
+        if (stopping) throw new IllegalStateException("Android UI server is stopping");
+        String id = parameters.has("window_id") ? parameters.getString("window_id") : null;
+        int display = parameters.optInt("display_id", Display.DEFAULT_DISPLAY);
+        boolean hosted = id == null && display != Display.DEFAULT_DISPLAY;
+        Display screen = hosted ? context.getSystemService(DisplayManager.class).getDisplay(display) : null;
+        if (hosted && screen == null)
+            throw new IllegalStateException("The selected Android display has closed");
+        List<AccessibilityWindowInfo> windows = windows();
+        try {
+            AccessibilityWindowInfo window = selectWindow(windows, id, display);
+            if (window == null) {
+                if (hosted) return null;
+                throw new IllegalStateException("The selected Android window is unavailable; refresh list_windows");
+            }
+            AccessibilityNodeInfo root = window.getRoot();
+            if (root == null) {
+                if (hosted) return null;
+                throw new IllegalStateException("The selected Android window has no UI tree");
+            }
+            try {
+                // A window can already expose the next activity while all its nodes
+                // still use the slide-in offset. Identical cached frames are not readiness.
+                if (hosted) {
+                    DisplayMetrics metrics = new DisplayMetrics();
+                    screen.getRealMetrics(metrics);
+                    Rect bounds = new Rect();
+                    root.getBoundsInScreen(bounds);
+                    if (bounds.isEmpty() || !new Rect(0, 0, metrics.widthPixels, metrics.heightPixels).contains(bounds)) {
+                        if (Build.VERSION.SDK_INT >= 34) semantic().clearCache();
+                        else root.refresh();
+                        return null;
+                    }
+                }
+                Target target = new Target(window, id != null);
+                return new JSONObject().put("windowId", target.id).put("displayId", target.display)
+                        .put("packageName", text(root.getPackageName())).put("activityName", target.title)
+                        .put("scope", id != null || parameters.has("display_id") ? "window" : "desktop")
+                        .put("truncated", false).put("uiElements", node(root, target.origin));
+            } finally { root.recycle(); }
         } finally { for (AccessibilityWindowInfo window : windows) window.recycle(); }
     }
 
@@ -467,7 +507,14 @@ final class ShellUiAutomation implements AutoCloseable {
         boolean swipe = operation.equals("swipe");
         float[] start = point(target, parameters.getDouble(swipe ? "start_x" : "x"), parameters.getDouble(swipe ? "start_y" : "y"));
         float[] end = swipe ? point(target, parameters.getDouble("end_x"), parameters.getDouble("end_y")) : start;
-        long duration = swipe ? parameters.getLong("duration") : operation.equals("long_press") ? 600 : 50;
+        // A tap is a pair of ordered events. Only a swipe or long press needs a held interval.
+        if (operation.equals("tap")) {
+            long down = SystemClock.uptimeMillis();
+            touch(target.display, MotionEvent.ACTION_DOWN, down, start[0], start[1]);
+            touch(target.display, MotionEvent.ACTION_UP, down, start[0], start[1]);
+            return;
+        }
+        long duration = swipe ? parameters.getLong("duration") : 600;
         if (duration < 1 || duration > 60000) throw new IllegalArgumentException("Gesture duration must be 1..60000 milliseconds");
         long down = SystemClock.uptimeMillis(); float x = start[0], y = start[1];
         touch(target.display, MotionEvent.ACTION_DOWN, down, x, y);

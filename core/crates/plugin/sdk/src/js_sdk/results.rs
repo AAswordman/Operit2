@@ -326,61 +326,6 @@ pub fn stringResultData(value: impl Into<String>) -> ToolResultData {
     })
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-/// Captures the UI node and Android surface reached when an automation run finishes.
-pub struct AutomationExecutionFinalState {
-    /// Identifies the final automation node.
-    #[serde(rename = "nodeId")]
-    pub node_id: String,
-    /// Identifies the package shown in the final state.
-    #[serde(rename = "packageName")]
-    pub package_name: String,
-    /// Identifies the activity shown in the final state.
-    #[serde(rename = "activityName")]
-    pub activity_name: String,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-/// Records an automation or UI subagent invocation, its session, outcome, logs, and final state.
-pub struct AutomationExecutionResultData {
-    #[serde(rename = "functionName")]
-    ///Function name of the automation or subagent
-    pub function_name: String,
-    #[serde(rename = "providedParameters")]
-    ///Parameters provided to the automation
-    pub provided_parameters: BTreeMap<String, String>,
-    #[serde(rename = "agentId")]
-    #[serde(default, skip_serializing_if = "JsOptional::is_undefined")]
-    ///Optional agent id used for this run (can be reused to keep operating on the same virtual screen session)
-    pub agent_id: JsOptional<String>,
-    #[serde(rename = "displayId")]
-    #[serde(default, skip_serializing_if = "JsOptional::is_undefined")]
-    ///Optional virtual display id associated with the agent session
-    pub display_id: JsOptional<f64>,
-    #[serde(rename = "executionSuccess")]
-    ///Whether the execution succeeded
-    pub execution_success: bool,
-    #[serde(rename = "executionMessage")]
-    ///Detailed execution message and action logs
-    pub execution_message: String,
-    #[serde(rename = "executionError")]
-    #[serde(default, skip_serializing_if = "JsOptional::is_undefined")]
-    ///Optional error message when execution fails
-    pub execution_error: JsOptional<String>,
-    #[serde(rename = "finalState")]
-    #[serde(default, skip_serializing_if = "JsOptional::is_undefined")]
-    ///Final UI state information, if available
-    pub final_state: JsOptional<AutomationExecutionFinalState>,
-    #[serde(rename = "executionSteps")]
-    ///Number of steps executed
-    pub execution_steps: f64,
-}
-impl AutomationExecutionResultData {
-    /// Formats the automation result for tool output.
-    #[allow(non_snake_case)]
-    pub fn toString(&self) -> String {
-        self.execution_message.clone()
-    }
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
 /// Represents one serializable UI hierarchy node with accessibility metadata and child nodes.
 pub struct SimplifiedUINode {
     #[serde(rename = "className")]
@@ -1631,6 +1576,9 @@ pub enum ChatObservationResultData {
     Next {
         event: JsNullable<ChatSendEvent>,
     },
+    /// Delivers a functional model snapshot, or null after successful completion.
+    #[serde(rename = "call")]
+    Call { event: JsNullable<String> },
     #[serde(rename = "close")]
     Close,
 }

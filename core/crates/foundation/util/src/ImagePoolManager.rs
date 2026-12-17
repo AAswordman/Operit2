@@ -131,6 +131,23 @@ impl ImagePoolManager {
         })
     }
 
+    /// Retains an already decoded native screen frame without a second lossy encode.
+    pub fn add_surface_frame(frame: &operit_host_api::UiAutomation::UiSurfaceFrame) -> Result<String, String> {
+        if frame.bytes.len() > MAX_SOURCE_BYTES || frame.width == 0 || frame.height == 0 {
+            return Err("Invalid surface frame size".into());
+        }
+        let format = image::guess_format(&frame.bytes).map_err(|error| error.to_string())?;
+        if !matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg) {
+            return Err("Expected a JPEG or PNG surface frame".into());
+        }
+        Ok(Self::insert(ImageData {
+            base64: encode_base64(&frame.bytes),
+            mime_type: format.to_mime_type().into(),
+            width: frame.width as i32,
+            height: frame.height as i32,
+        }))
+    }
+
     /// Registers an image from base64 data.
     pub fn add_image_from_base64(
         base64: &str,

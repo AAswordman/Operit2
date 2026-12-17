@@ -504,6 +504,7 @@ impl StandardFileSystemTools {
             intent,
         );
         let request = RuntimeChatCallRequest {
+            snapshots: None,
             functionType: FunctionType::IMAGE_RECOGNITION,
             turns: vec![
                 PromptTurn::new(PromptTurnKind::SYSTEM, IMAGE_RECOGNITION_SYSTEM_PROMPT),

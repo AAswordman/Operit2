@@ -1,12 +1,13 @@
 {
   "schema_version": 1,
   "toolpkg_id": "com.operit.ui_automation",
-  "version": "1.0.0",
-  "api_version": "2.0.0",
+  "version": "1.2.14",
+  "api_version": "2.0.1",
   "main": "dist/main.js",
+  "public_api": "src/api.ts",
   "display_name": { "zh": "UI 自动化", "en": "UI Automation", "ru": "Управление интерфейсом"},
   "description": {
-    "zh": "让 AI 读取和操作系统界面，操作时自动显示悬浮状态球和边框，并通过 complete_ui_operation 释放宿主屏幕、关闭小窗和提示。",
+    "zh": "在主对话中说出任务，自动选择快速流式或普通串行操作。侧边栏显示当前模式、模型和可用情况。",
     "en": "Lets the AI read and operate device interfaces with an activity overlay. complete_ui_operation releases hosted screens, viewing windows and the overlay.", "ru": "Позволяет ИИ читать экран устройства и взаимодействовать с элементами интерфейса. После завершения закрываются открытые экраны, окна просмотра и индикатор действий."
   },
   "logo": "package_logo",

@@ -1404,6 +1404,7 @@ fn tool_leading_symbol(tool_name: &str) -> &'static str {
         BuiltinToolName::ListWindows
         | BuiltinToolName::FocusWindow
         | BuiltinToolName::GetPageInfo
+        | BuiltinToolName::CaptureUiFrame
         | BuiltinToolName::Tap
         | BuiltinToolName::LongPress
         | BuiltinToolName::ClickElement

@@ -35,7 +35,8 @@ var OperitComposeCompiler = function () {
     if (member.type !== 'MemberExpression' || member.computed || member.optional) return null;
     var registry = member.object;
     if (registry.type !== 'MemberExpression' || registry.computed || registry.optional || registry.property.name !== 'UI') return null;
-    return registry.object.type === 'Identifier' ? registry.object : null;
+    // Tools.UI is the SDK device service. It never creates Compose nodes.
+    return registry.object.type === 'Identifier' && registry.object.name !== 'Tools' ? registry.object : null;
   }
 
   /// Transforms only parsed UI construction calls and leaves user control flow and side effects intact.

@@ -440,7 +440,14 @@ function __operitInvokeToolsBinding(namespace, method, toolName, overloads, args
         // Argument checks and result facades never select another native execution path.
         let make_function = |signature: &str, overloads: &str| -> Result<String, Box<dyn Error>> {
             match binding.facade.as_str() {
-                "AsyncIterator" => Ok(format!("function({signature}) {{ if (arguments.length !== 1) throw new Error(\"{namespace}.{method} requires exactly one request\"); return __operitCreateToolStream(\"{}\", {signature}); }}", binding.tool)),
+                "AsyncIterator" => {
+                    let operation = match binding.fixed_parameters.as_slice() {
+                        [] => String::new(),
+                        [(key, value)] if key == "op" => format!(", {value:?}"),
+                        _ => return Err("Stream bindings accept only a fixed opening operation".into()),
+                    };
+                    Ok(format!("function({signature}) {{ if (arguments.length !== 1) throw new Error(\"{namespace}.{method} requires exactly one request\"); return __operitCreateToolStream(\"{}\", {signature}{operation}); }}", binding.tool))
+                }
                 "TerminalCallback" => Ok("function(sessionId, command, options) { return __operitExecTerminalStreaming(sessionId, command, options); }".to_string()),
                 "TerminalOpen" => Ok("function(request) { if (arguments.length !== 1) throw new TypeError('Terminal open requires one request'); return __operitOpenTerminal(request); }".to_string()),
                 "TerminalRun" => Ok("function(request) { if (arguments.length !== 1) throw new TypeError('Terminal run requires one request'); return __operitRunTerminal(request); }".to_string()),

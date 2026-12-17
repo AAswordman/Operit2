@@ -32,7 +32,7 @@ use serde_json::{json, Value};
 
 use super::ToolArguments::{decodeArguments, requireExactIdentifier, RequestArguments};
 use operit_plugin_sdk::js_sdk::chat::{
-    ChatExtensionTarget, ChatSendAttachment, ChatSendEvent, ChatSendRequest,
+    ChatCallOptions, ChatExtensionTarget, ChatSendAttachment, ChatSendEvent, ChatSendRequest,
 };
 use operit_plugin_sdk::js_sdk::core::JsonObject;
 
@@ -554,6 +554,7 @@ impl StandardChatManagerTool {
             Err(error) => return toolError(tool, error),
         };
         let request = RuntimeChatCallRequest {
+            snapshots: None,
             functionType,
             turns,
             recordTokenUsage,
@@ -1615,6 +1616,7 @@ impl SharedToolExecutor for PluginChatToolExecutor {
                         request.validate()?;
                         ToolEffect::WRITE
                     }
+                    ChatObservationRequest::OpenCall { .. } => ToolEffect::READ,
                     ChatObservationRequest::Next { handle }
                     | ChatObservationRequest::Close { handle } => {
                         requireExactIdentifier(handle)?;
@@ -1719,6 +1721,9 @@ impl SharedToolExecutor for PluginChatToolExecutor {
 #[derive(serde::Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum ChatObservationRequest {
+    OpenCall {
+        request: ChatCallOptions,
+    },
     Open {
         request: ChatSendRequest,
     },
@@ -1758,6 +1763,75 @@ pub(crate) async fn executePluginChatSend(
     }
 }
 
+/// Keeps functional requests and persisted chat sends scoped to the same authenticated engine.
+#[derive(Clone)]
+pub(crate) enum ChatObservation {
+    Send(operit_plugin_sdk::js_sdk::JsAsyncIterable<ChatSendEvent>),
+    Call {
+        updates: Arc<tokio::sync::Mutex<tokio::sync::watch::Receiver<Result<String, String>>>>,
+        cancel: tokio::sync::watch::Sender<()>,
+    },
+}
+
+impl ChatObservation {
+    /// Starts a non-persistent provider request and retains at most its latest visible snapshot.
+    fn call(options: ChatCallOptions, runtime: Arc<dyn ToolRuntimeSupport>) -> Result<Self, String> {
+        let (snapshots, updates) = tokio::sync::watch::channel(Ok(String::new()));
+        let (cancel, mut cancelled) = tokio::sync::watch::channel(());
+        let request = RuntimeChatCallRequest {
+            functionType: parseFunctionType(options.functionType)?,
+            turns: parsePromptTurns(serde_json::to_string(&options.turns).map_err(|e| e.to_string())?)?,
+            recordTokenUsage: options.recordTokenUsage.unwrap_or(true),
+            enableThinking: options.enableThinking.unwrap_or(false),
+            snapshots: Some(snapshots.clone()),
+        };
+        let context = ToolExecutionManager::currentToolRuntimeContext();
+        operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost()
+            .scheduleHostRuntimeAsyncTask("functional-model-stream", Box::new(move || Box::pin(async move {
+                let call = async {
+                    let future = runtime.callChatModel(request);
+                    match context {
+                        Some(context) => ToolExecutionManager::scopeToolRuntimeContext(context, future).await,
+                        None => future.await,
+                    }
+                };
+                tokio::select! {
+                    biased;
+                    _ = cancelled.changed() => (),
+                    result = call => if let Err(error) = result {
+                        let _ = snapshots.send_replace(Err(error));
+                    },
+                }
+            }))).map_err(|error| error.to_string())?;
+        Ok(Self::Call { updates: Arc::new(tokio::sync::Mutex::new(updates)), cancel })
+    }
+
+    /// Pulls the last pending revision before reporting end of stream.
+    async fn next(&self) -> Result<ChatObservationResultData, String> {
+        match self {
+            Self::Send(stream) => Ok(ChatObservationResultData::Next {
+                event: JsNullable::from_option(stream.next().await.map_err(|error| error.to_string())?),
+            }),
+            Self::Call { updates, .. } => {
+                let mut receiver = updates.lock().await;
+                let event = match receiver.changed().await {
+                    Ok(()) => Some(receiver.borrow_and_update().clone()?),
+                    Err(_) => None,
+                };
+                Ok(ChatObservationResultData::Call { event: JsNullable::from_option(event) })
+            }
+        }
+    }
+
+    /// Detaches persisted sends and cancels uncommitted functional inference, waking pending pulls.
+    async fn close(self) -> Result<(), String> {
+        match self {
+            Self::Send(stream) => stream.close().await.map_err(|error| error.to_string()),
+            Self::Call { cancel, .. } => { cancel.send_replace(()); Ok(()) }
+        }
+    }
+}
+
 /// Operates on the authenticated caller's observation without holding the registry lock across a pull.
 pub(crate) async fn executePluginChatObservation(
     request: ChatObservationRequest,
@@ -1765,48 +1839,48 @@ pub(crate) async fn executePluginChatObservation(
 ) -> Result<ChatObservationResultData, String> {
     let owner = context.requirePluginOwner()?;
     let host = context.host();
-    match request {
-        ChatObservationRequest::Open { request } => {
-            let stream = host
-                .runtimeSupport()
-                .openPluginChatMessage(&owner, request, true)?;
-            let handle = uuid::Uuid::new_v4().to_string();
-            host.chatObservations
-                .lock()
-                .map_err(|_| "Chat observation registry mutex poisoned")?
-                .insert(handle.clone(), stream);
-            Ok(ChatObservationResultData::Open { handle })
-        }
+    let stream = match request {
+        ChatObservationRequest::Open { request } => ChatObservation::Send(
+            host.runtimeSupport().openPluginChatMessage(&owner, request, true)?
+        ),
+        ChatObservationRequest::OpenCall { request } => ChatObservation::call(request, host.runtimeSupport())?,
         ChatObservationRequest::Next { handle } => {
-            let stream = host
-                .chatObservations
-                .lock()
-                .map_err(|_| "Chat observation registry mutex poisoned")?
-                .get(&handle)
-                .cloned()
+            let stream = host.chatObservations.lock().await.get(&handle).cloned()
                 .ok_or("Unknown Chat observation")?;
-            Ok(ChatObservationResultData::Next {
-                event: JsNullable::from_option(
-                    stream.next().await.map_err(|error| error.to_string())?,
-                ),
-            })
+            return stream.next().await;
         }
         ChatObservationRequest::Close { handle } => {
-            let stream = host
-                .chatObservations
-                .lock()
-                .map_err(|_| "Chat observation registry mutex poisoned")?
-                .remove(&handle)
+            let stream = host.chatObservations.lock().await.remove(&handle)
                 .ok_or("Unknown Chat observation")?;
-            stream.close().await.map_err(|error| error.to_string())?;
-            Ok(ChatObservationResultData::Close)
+            stream.close().await?;
+            return Ok(ChatObservationResultData::Close);
         }
-    }
+    };
+    let handle = uuid::Uuid::new_v4().to_string();
+    host.chatObservations.lock().await.insert(handle.clone(), stream);
+    Ok(ChatObservationResultData::Open { handle })
 }
 
 #[cfg(test)]
 mod chat_call_output_tests {
     use super::*;
+
+    /// Slow readers receive one current replacement, including the final frame before EOF.
+    #[tokio::test]
+    async fn functional_stream_keeps_latest_snapshot_and_terminal_error() {
+        let (publisher, updates) = tokio::sync::watch::channel(Ok(String::new()));
+        let (cancel, mut cancelled) = tokio::sync::watch::channel(());
+        let stream = ChatObservation::Call { updates: Arc::new(tokio::sync::Mutex::new(updates)), cancel };
+        publisher.send(Ok("cli".into())).unwrap();
+        publisher.send(Ok("click 1 2\n".into())).unwrap();
+        assert!(matches!(stream.next().await.unwrap(), ChatObservationResultData::Call { event: JsNullable::Value(text) } if text == "click 1 2\n"));
+        publisher.send(Err("provider failed".into())).unwrap();
+        assert_eq!(stream.next().await.err().as_deref(), Some("provider failed"));
+        drop(publisher);
+        assert!(matches!(stream.next().await.unwrap(), ChatObservationResultData::Call { event: JsNullable::Null }));
+        stream.close().await.unwrap();
+        cancelled.changed().await.unwrap();
+    }
 
     /// Keeps functional JSON separate from thinking and metadata while retaining provider metadata.
     #[test]

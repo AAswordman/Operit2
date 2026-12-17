@@ -156,6 +156,9 @@ fn registerPublicTools(handler: &mut AIToolHandler, context: &HostManager) {
     handler.registerBuiltinTool(BuiltinToolName::PackageWait,
         RegisteredToolExecutor::Shared(Arc::new(crate::PackageExecution::PackageWaitExecutor)),
         ToolRegistrationVisibility::PUBLIC);
+    handler.registerBuiltinTool(BuiltinToolName::CaptureUiFrame, RegisteredToolExecutor::Asynchronous(Box::new(
+        crate::tools::defaultTool::standard::StandardUiTools::UiToolExecutor { host: context.uiAutomationHost.clone() }
+    )), ToolRegistrationVisibility::INTERNAL);
     for name in [BuiltinToolName::ListWindows, BuiltinToolName::FocusWindow, BuiltinToolName::GetPageInfo, BuiltinToolName::Tap, BuiltinToolName::LongPress,
         BuiltinToolName::ClickElement, BuiltinToolName::SetInputText, BuiltinToolName::PressKey, BuiltinToolName::Swipe] {
         handler.registerBuiltinTool(name, RegisteredToolExecutor::Asynchronous(Box::new(

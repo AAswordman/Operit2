@@ -1,3 +1,5 @@
+import type { VoiceInputRequest, VoiceInputResult } from "./api";
+
 export const INDICATOR_ROUTE = "toolpkg:com.operit.ui_automation:ui:indicator";
 
 const WINDOW_ID = "automation-activity";
@@ -8,6 +10,31 @@ const AUTOMATION_TOOLS = new Set([
 type Bounds = { left: number; top: number; right: number; bottom: number };
 type Surface = { id: string; bounds?: Bounds; visible: boolean };
 const activeChats = new Map<string, string | undefined>();
+const voiceTargets = new Map<string, string>();
+// An aborted planner must not be replaced by individual clicks in the same response.
+const failedTurns = new Set<string>();
+
+/** Publishes a single live tool receiver per chat, scoped to this invocation. */
+export function attachVoice(chatId: string, id: string): void {
+  if (!activeChats.has(chatId) || voiceTargets.has(chatId)) throw Error("当前对话无法接入语音引导");
+  voiceTargets.set(chatId, id);
+}
+
+/** Prevents a finishing invocation from detaching its successor. */
+export function detachVoice(chatId: string, id: string): void {
+  if (voiceTargets.get(chatId) === id) voiceTargets.delete(chatId);
+}
+
+/** Offers only the running operation to the host and rejects stale recording targets. */
+export async function voiceInput(event: ToolPkg.PublicApiEvent<VoiceInputRequest>): Promise<VoiceInputResult> {
+  if (event.callerPackage !== "host") throw Error("Voice input requires the host composer");
+  const { chatId, id, phrase } = event.payload;
+  const active = voiceTargets.get(chatId);
+  if (id === undefined && phrase === undefined) return { id: active ?? null };
+  if (!active || id !== active || typeof phrase !== "string" || !phrase.trim()) return { accepted: false };
+  return { accepted: await ToolPkg.ipc.call<string, boolean>("ui_automation.guide." + active, phrase.trim()) };
+}
+
 const surfaces = new Map<string, Surface>();
 let serial = 0;
 let visibility: "unknown" | "foreground" | "background" | "detached" = "unknown";
@@ -27,6 +54,7 @@ function enqueue(action: () => Promise<void>): Promise<void> {
 export function beginOperation(chatId: string, windowId?: string | null): Promise<void> {
   return enqueue(async () => {
     if (!chatId?.trim()) throw new Error("UI operation requires a chat context");
+    if (failedTurns.has(chatId)) throw Error("本轮 UI 自动化已停止，禁止改用基础工具或重新启动。请报告进度并等待用户下一条消息。");
     if (visibility === "detached") return;
     activeChats.set(chatId, windowId === null ? undefined : windowId?.trim() || activeChats.get(chatId));
     await reconcile();
@@ -34,10 +62,12 @@ export function beginOperation(chatId: string, windowId?: string | null): Promis
 }
 
 /** Releases only this chat's target, including retries after host errors. */
-export function completeOperation(chatId: string, closeWindows = false): Promise<void> {
+export function completeOperation(chatId: string, closeWindows = false, failed = false): Promise<void> {
   return enqueue(async () => {
     if (!chatId?.trim()) throw new Error("UI operation requires a chat context");
+    if (failed && activeChats.has(chatId)) failedTurns.add(chatId);
     closeWindowsPending ||= closeWindows || activeChats.has(chatId);
+    voiceTargets.delete(chatId);
     activeChats.delete(chatId);
     await releaseScreens();
     await reconcile();
@@ -150,7 +180,10 @@ export async function onToolLifecycle(event: ToolPkg.ToolLifecycleHookEvent): Pr
 
 export async function onChatState(event: ToolPkg.ChatRuntimeHookEvent): Promise<void> {
   const { chatId, isActive } = event.eventPayload;
-  if (!isActive) await completeOperation(chatId);
+  if (!isActive) {
+    await completeOperation(chatId);
+    failedTurns.delete(chatId);
+  }
 }
 
 export async function onAppLifecycle(event: ToolPkg.AppLifecycleHookEvent): Promise<void> {
@@ -160,6 +193,8 @@ export async function onAppLifecycle(event: ToolPkg.AppLifecycleHookEvent): Prom
     visibility = next;
     if (next === "detached") {
       closeWindowsPending ||= activeChats.size > 0;
+      voiceTargets.clear();
+      failedTurns.clear();
       activeChats.clear();
       await releaseScreens();
     }

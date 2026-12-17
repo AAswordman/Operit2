@@ -221,6 +221,36 @@ test('authorized shell automation uses a private streamed endpoint and never req
   assert.match(main, /\? captureWorker : automationWorker/);
 });
 
+test('one page read waits only for a live virtual display to publish its next root', () => {
+  const main = source(payload + 'src/main/java/app/operit/uiserver/UiServerMain.java');
+  const shell = source(payload + 'src/main/java/app/operit/uiserver/ShellUiAutomation.java');
+  const read = shell.slice(shell.indexOf('JSONObject pageSnapshot('), shell.indexOf('private AccessibilityNodeInfo root('));
+  assert.match(read, /hosted = id == null && display != Display\.DEFAULT_DISPLAY/);
+  assert.match(read, /hosted && screen == null/);
+  assert.match(read, /root\.getBoundsInScreen\(bounds\)/);
+  assert.match(read, /metrics\.widthPixels, metrics\.heightPixels\)\.contains\(bounds\)/);
+  assert.match(read, /Build\.VERSION\.SDK_INT >= 34\) semantic\(\)\.clearCache\(\)/);
+  assert.ok(read.indexOf('contains(bounds)') < read.indexOf('node(root, target.origin)'));
+  assert.match(read, /selectWindow\(windows, id, display\)/);
+  assert.match(read, /window\.getRoot\(\)/);
+  assert.equal(read.match(/windows\(\)/g)?.length, 1);
+  assert.equal(read.match(/if \(hosted\) return null/g)?.length, 2);
+  assert.match(main, /"get_page_info"\.equals\(request\.optString\("operation"\)\)/);
+  const pending = main.slice(main.indexOf('private void schedulePage('), main.indexOf('private void automationResponse('));
+  assert.match(pending, /SystemClock\.uptimeMillis\(\) >= deadline/);
+  assert.match(pending, /main\.postDelayed\(\(\) -> schedulePage\(request, output, lease, deadline\)/);
+  assert.doesNotMatch(pending, /Thread\.sleep|automation\.execute/);
+});
+
+test('a shell tap posts an ordered down and up without a hold interval', () => {
+  const shell = source(payload + 'src/main/java/app/operit/uiserver/ShellUiAutomation.java');
+  const gesture = shell.slice(shell.indexOf('private void gesture('), shell.indexOf('private void touch('));
+  const tap = gesture.slice(gesture.indexOf('if (operation.equals("tap"))'), gesture.indexOf('long duration ='));
+  assert.match(tap, /ACTION_DOWN, down, start\[0\], start\[1\][\s\S]+ACTION_UP, down, start\[0\], start\[1\][\s\S]+return;/);
+  assert.doesNotMatch(tap, /sleep|wait\(/);
+  assert.match(gesture, /swipe \? parameters\.getLong\("duration"\) : 600/);
+});
+
 test('shell input preserves exact displays, native hover and physical state without an accessibility gesture dependency', () => {
   const shell = source(payload + 'src/main/java/app/operit/uiserver/ShellUiAutomation.java');
   assert.match(shell, /UiAutomation\.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES/);

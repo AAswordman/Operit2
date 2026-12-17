@@ -6,6 +6,7 @@ use super::results::*;
 #[operit_plugin_sdk_macros::tool_display]
 pub struct ToolResultMap {
     pub list_windows: JsonResultData,
+    pub capture_ui_frame: JsonResultData,
     pub focus_window: UIActionResultData,
     pub get_page_info: UIPageResultData,
     pub tap: UIActionResultData,

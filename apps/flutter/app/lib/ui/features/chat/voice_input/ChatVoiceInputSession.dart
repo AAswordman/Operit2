@@ -141,6 +141,36 @@ List<ChatVoiceToken> chatVoiceTokensAfter(
   return List<ChatVoiceToken>.unmodifiable(result);
 }
 
+/// A live plugin invocation. The receiver expires when its task ends.
+typedef ChatVoiceTarget = ({String id, Future<bool> Function(String) send});
+
+/// Delivers only new, committed text in order, including the final tail.
+class ChatVoicePhrases {
+  ChatVoicePhrases(this.target);
+
+  final ChatVoiceTarget target;
+  String _accepted = '';
+  Future<void> _pending = Future<void>.value();
+  bool closed = false;
+
+  /// Stops on transcript revision or rejection instead of replaying a command.
+  Future<void> consume(String text) {
+    if (closed) return _pending;
+    if (!text.startsWith(_accepted)) {
+      closed = true;
+      return _pending;
+    }
+    final phrase = text.substring(_accepted.length).trim();
+    _accepted = text;
+    if (phrase.isNotEmpty) {
+      _pending = _pending.then((_) async {
+        if (!closed && !await target.send(phrase)) closed = true;
+      });
+    }
+    return _pending;
+  }
+}
+
 /// Runs one voice input session: it streams microphone audio to Core, shows
 /// recognized words as they arrive and hands the final transcript to [commit].
 class ChatVoiceInputSession extends ChangeNotifier {
@@ -183,6 +213,18 @@ class ChatVoiceInputSession extends ChangeNotifier {
   final Future<String?> Function() _selectedConfigId;
   final Future<int> Function()? _loadSettings;
   final void Function(String text) _commit;
+  final target = ValueNotifier<ChatVoiceTarget?>(null);
+  ChatVoicePhrases? _phrases;
+
+  /// Revokes a recording immediately when its originating tool or chat goes away.
+  void setTarget(ChatVoiceTarget? next) {
+    if (next?.id == target.value?.id) return;
+    target.value = next;
+    if (_phrases != null) {
+      _phrases!.closed = true;
+      unawaited(stop());
+    }
+  }
   final Stopwatch _elapsed = Stopwatch();
   final BytesBuilder _pendingPcm = BytesBuilder();
 
@@ -218,7 +260,8 @@ class ChatVoiceInputSession extends ChangeNotifier {
   double get level => _capture?.level ?? 0.0;
 
   /// Starts listening. A notice or error from an earlier session is cleared.
-  Future<void> start() async {
+  Future<void> start({ChatVoiceTarget? receiver}) async {
+    if (receiver != null && receiver.id != target.value?.id) return;
     if (_phase != ChatVoiceInputPhase.idle &&
         _phase != ChatVoiceInputPhase.empty &&
         _phase != ChatVoiceInputPhase.error) {
@@ -231,6 +274,7 @@ class ChatVoiceInputSession extends ChangeNotifier {
     _problem = null;
     _transcript = null;
     _recognizedText = null;
+    _phrases = receiver == null ? null : ChatVoicePhrases(receiver);
     _pushError = null;
     _pendingPcm.clear();
     _finishing = false;
@@ -254,7 +298,9 @@ class ChatVoiceInputSession extends ChangeNotifier {
       _partialTexts = _core
           .streamPartialText(sessionId: sessionId)
           .listen(
-            _handlePartialText,
+            (text) {
+              if (generation == _generation) _handlePartialText(text);
+            },
             onError: (Object error, StackTrace stackTrace) => ClientLogger.e(
               'speech partial text failed',
               tag: _logTag,
@@ -331,6 +377,8 @@ class ChatVoiceInputSession extends ChangeNotifier {
     _emptyTimer?.cancel();
     unawaited(_capture?.finish(discard: true));
     unawaited(_releaseCore());
+    _phrases?.closed = true;
+    target.dispose();
     super.dispose();
   }
 
@@ -343,6 +391,25 @@ class ChatVoiceInputSession extends ChangeNotifier {
   /// Shows words Core recognized while the user is still speaking.
   void _handlePartialText(String text) {
     if (_phase != ChatVoiceInputPhase.listening) return;
+    final phrases = _phrases;
+    if (phrases != null) {
+      final generation = _generation;
+      unawaited(
+        phrases.consume(text).then<void>(
+          (_) {
+            if (generation == _generation && phrases.closed) unawaited(stop());
+          },
+          onError: (Object error, StackTrace stack) {
+            if (generation != _generation || phrases.closed) return;
+            phrases.closed = true;
+            _generation++;
+            unawaited(_capture?.finish(discard: true));
+            _capture = null;
+            _fail(ChatVoiceInputProblem.failed(error), stack);
+          },
+        ),
+      );
+    }
     _showTokens(_tokensFor(text));
   }
 
@@ -445,6 +512,16 @@ class ChatVoiceInputSession extends ChangeNotifier {
 
   /// Reveals the final transcript and commits it once its last word settled.
   Future<void> _deliver(String transcript, int generation) async {
+    final phrases = _phrases;
+    if (phrases != null) {
+      try {
+        await phrases.consume(transcript);
+        if (generation == _generation) _setPhase(ChatVoiceInputPhase.idle);
+      } catch (error, stack) {
+        if (generation == _generation) _fail(ChatVoiceInputProblem.failed(error), stack);
+      }
+      return;
+    }
     final tokens = _tokensFor(transcript);
     if (tokens.isEmpty) {
       _setPhase(ChatVoiceInputPhase.empty);

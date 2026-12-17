@@ -287,6 +287,14 @@ impl FunctionalConfigManager {
         }
     }
 
+    /// Resolves all roles from one preferences snapshot, including follow-chat assignments.
+    pub(crate) fn effectiveBindings(&self) -> Result<Vec<(&'static str, FunctionModelBinding)>, FunctionalConfigError> {
+        let bindings = self.functionModelBindingFlow()?.first()?;
+        Ok(Self::functionTypeValues().into_iter().filter_map(|role| {
+            Self::resolveBinding(&bindings, &role).map(|binding| (Self::functionTypeName(role), binding))
+        }).collect())
+    }
+
     /// Reads the effective model binding for one runtime function.
     pub fn getModelBindingForFunction(
         &self,

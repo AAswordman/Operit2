@@ -1106,6 +1106,7 @@ class _InputBody extends StatelessWidget {
       action: Row(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
+          if (showCancelAction) ChatToolVoiceButton(session: voiceInput),
           if (showQueueAction &&
               onGuideMessage != null &&
               onInterruptAndSendMessage != null)

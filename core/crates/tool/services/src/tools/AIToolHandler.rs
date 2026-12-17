@@ -16,8 +16,7 @@ use operit_plugin_sdk::javascript::{
     JsToolNameResolutionRequest, JsToolPkgIpcRequest,
     JsToolPkgResourceRequest, JsToolPkgWasmRequest, JsToolPkgWasmResult, ToolPkgConfigScope,
 };
-use operit_plugin_sdk::js_sdk::chat::ChatSendEvent;
-use operit_plugin_sdk::js_sdk::JsAsyncIterable;
+use crate::tools::defaultTool::standard::StandardChatManagerTool::ChatObservation;
 use operit_plugin_sdk::js_sdk::tool_types::BuiltinToolName;
 use operit_plugin_sdk::package::ToolPackage;
 use operit_store::RuntimeStorePaths::RuntimeStorePaths;
@@ -97,7 +96,7 @@ pub struct AIToolHandler {
     pub(crate) webSocketSession: super::defaultTool::standard::StandardWebSocketTools::WebSocketSession,
     pub(crate) storageSession: operit_store::PluginStorage::PluginStorageSession,
     pub(crate) deviceTransportScope: Arc<crate::tools::DeviceTools::DeviceTransportScope>,
-    pub(crate) chatObservations: Arc<Mutex<BTreeMap<String, JsAsyncIterable<ChatSendEvent>>>>,
+    pub(crate) chatObservations: Arc<tokio::sync::Mutex<BTreeMap<String, ChatObservation>>>,
     pub(crate) coreRoutePushes: Arc<Mutex<BTreeMap<String, Arc<CoreRoutePush>>>>,
     pub(crate) coreRouteWatches: Arc<Mutex<BTreeMap<String, Arc<CoreRouteWatch>>>>,
     httpResponseStreams: Arc<Mutex<BTreeMap<String, Arc<Mutex<JsHttpStreamState>>>>>,
@@ -245,7 +244,7 @@ impl AIToolHandler {
             authenticatedExtensionOwner: None,
             invocationSnapshot: crate::ToolExecutionManager::ToolInvocationSnapshot::default(),
             deviceTransportScope: Default::default(),
-            chatObservations: Arc::new(Mutex::new(BTreeMap::new())),
+            chatObservations: Default::default(),
             httpResponseStreams: Arc::new(Mutex::new(BTreeMap::new())),
             coreRoutePushes: Default::default(),
             coreRouteWatches: Arc::new(Mutex::new(BTreeMap::new())),
@@ -1425,7 +1424,7 @@ impl JsExecutionHost for AIToolHandler {
         host.webSocketSession = Default::default();
         host.storageSession = operit_store::PluginStorage::PluginStorageSession::default();
         host.deviceTransportScope = Default::default();
-        host.chatObservations = Arc::new(Mutex::new(BTreeMap::new()));
+        host.chatObservations = Default::default();
         host.coreRoutePushes = Default::default();
         host.coreRouteWatches = Arc::new(Mutex::new(BTreeMap::new()));
         Ok(Arc::new(host))

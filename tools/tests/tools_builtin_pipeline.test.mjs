@@ -5,14 +5,14 @@ import test from 'node:test';
 import { installScopedHostRuntime, installGeneratedToolsRuntime, domainToolResult } from './fixtures/scoped_host_runtime.mjs';
 
 /** Uses freshly generated production Tools and the real toolCall structured transport. */
-function fixture() {
+function fixture(version = '2.0.0') {
   const sandbox = vm.createContext({});
   const registry = installScopedHostRuntime(sandbox);
   const calls = [];
   sandbox.__operitNativeCallToolStructured = registry.binding((requestId, type, name, parameters) => {
     calls.push({ requestId, type, name, parameters });
   });
-  installGeneratedToolsRuntime(sandbox);
+  installGeneratedToolsRuntime(sandbox, version);
   vm.runInContext(`
     var originalToolCall = toolCall;
     var toolCallInvocations = [];
@@ -80,6 +80,32 @@ test('all former Runtime operations invoke toolCall and the ordinary structured 
     assert.deepEqual(structuredClone(await promise), domainToolResult(name, result, parameters));
     assert.equal(f.sandbox.refs, 0);
   }
+});
+
+/** Uses the generated 2.0.1 binding and one shared observation transport for functional inference. */
+test('functional snapshots and sample-only UI frames use typed tool bindings', async () => {
+  const f = fixture('2.0.1');
+  const frame = f.run("Tools.UI.captureFrame(false, 'editor:1')");
+  assert.equal(f.calls[0].name, 'capture_ui_frame');
+  assert.equal(f.calls[0].parameters.include_image, false);
+  assert.equal(f.calls[0].parameters.window_id, 'editor:1');
+  f.registry.settle(f.calls[0].requestId, {success:true,data:{width:320}}, false);
+  assert.equal((await frame).width, 320);
+  f.run("var stream = Tools.Chat.callStreaming({functionType:'UI_CONTROLLER', turns:[{kind:'USER',content:'task'}]})");
+  const next = f.run('stream.next()');
+  assert.equal(f.calls[1].name, 'chat_observe');
+  assert.equal(f.calls[1].parameters.observation.op, 'open_call');
+  assert.equal(f.calls[1].parameters.observation.request.functionType, 'UI_CONTROLLER');
+  f.registry.settle(f.calls[1].requestId, {success:true,data:{op:'open',handle:'model'}}, false);
+  await new Promise(resolve => setImmediate(resolve));
+  f.registry.settle(f.calls[2].requestId, {success:true,data:{op:'call',event:'click 2 3\n'}}, false);
+  assert.equal((await next).value, 'click 2 3\n');
+  const closing = f.run('stream.return()');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.calls[3].parameters.observation.op, 'close');
+  f.registry.settle(f.calls[3].requestId, {success:true,data:{op:'close'}}, false);
+  await closing;
+  assert.equal(f.sandbox.refs, 0);
 });
 
 /** Streaming resource operations use the same toolCall entry and preserve lazy admission. */

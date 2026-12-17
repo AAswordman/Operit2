@@ -1,6 +1,6 @@
 /* METADATA
 {
-    "api_version": "2.0.0",
+    "api_version": "2.0.1",
     "name": "Automatic_ui_base",
     "display_name": {
         "zh": "自动化基础工具",
@@ -13,6 +13,20 @@
     "category": "Automatic",
     "enabledByDefault": true,
     "tools": [
+        {
+            "name": "operate_ui",
+            "description": {
+                "zh": "用户要求操作应用时，把整个跨页面任务一次交给此工具，包含设置修改、后续操作和结果核验。不要拆成逐键调用。小窗由宿主自动创建，task 只写应用内目标，保留用户指定菜单路径的原文和顺序。传入用户的具体任务以及 package_name（启动应用并选择其窗口）或 window_id（已打开窗口）。自动选择快速流式或普通串行，逐步回报。params 内不要放 timeout_ms。若返回 running，等待同一个执行完成。已核验的结果直接报告，无需再次截图。不得用于发送、支付、删除或输入隐私信息。完成后调用 complete_ui_operation。",
+                "en": "For app operations delegate the entire task including navigation, subsequent actions and verification in a single call. Do not split into individual tool calls. The host creates the window. Supply only in-app goals and preserve exact requested path labels in order. Pass a concrete task and either package_name to launch and select the app or window_id for an existing window. Automatically uses streaming or serial control with progress. Keep timeout_ms out of params. Wait on the same execution if running. Report its verified result without another capture. Never send, pay, delete or enter secrets. Call complete_ui_operation afterwards."
+            },
+            "parameters": [
+                { "name": "task", "type": "string", "required": true, "description": { "zh": "具体操作及可验证的目标", "en": "Specific task and observable outcome" } },
+                { "name": "window_id", "type": "string", "required": false, "description": { "zh": "已有窗口 ID", "en": "Existing window ID" } },
+                { "name": "package_name", "type": "string", "required": false, "description": { "zh": "要启动的应用标识", "en": "Application identifier to launch" } },
+                { "name": "preview", "type": "boolean", "required": false, "description": { "zh": "仅预演已有窗口的下一步", "en": "Preview the next step in an existing window" } }
+            ],
+            "display": { "label": { "zh": "操作应用", "en": "Operate app" }, "icon": "touch_app", "targetParameter": "task" }
+        },
         {
             "name": "usage_advice",
             "description": {
@@ -420,6 +434,8 @@
 }
 */
 
+import { AutomationSession, automationMode, launchWindow } from "./freefall";
+
 const UIAutomationTools = (() => {
 
     type ToolResponse = {
@@ -531,6 +547,40 @@ const UIAutomationTools = (() => {
         return { success: true, message: '滑动操作成功', data: result };
     }
 
+    /** Runs a bounded, visible operation under the current chat tool's cancellation scope. */
+    async function operate_ui(params: { task: string; window_id?: string; package_name?: string; preview?: boolean }): Promise<ToolResponse> {
+        const task = params.task?.trim(), id = params.package_name?.trim(), selected = params.window_id?.trim();
+        const chatId = getChatId();
+        if (!task || !chatId) throw Error("需要主对话和明确的操作任务");
+        if (!!id === !!selected || (params.preview && id)) throw Error("请选择一个窗口或应用，预演仅支持已有窗口");
+        const mode = await automationMode();
+        const target = id ? await launchWindow(id) : selected;
+        await markTarget(target);
+        const session = new AutomationSession(target, !!params.preview, line => sendIntermediateResult(line), async () => {
+            throw Error("需要用户确认回车操作");
+        }, mode.mode, mode.role);
+        const receiver = { chatId, id: Date.now().toString(36) + "-" + Math.random().toString(36).slice(2) };
+        const unsubscribe = !params.preview && ToolPkg.ipc.on<string, boolean>(
+            "ui_automation.guide." + receiver.id, phrase => session.guide(phrase));
+        try {
+            if (unsubscribe) await ToolPkg.ipc.call("ui_automation.attach", receiver, { targetRuntime: "main" });
+            sendIntermediateResult(mode.mode === "fast" ? "快速流式 · " + mode.model : "普通串行 · " + mode.model);
+            const message = session.reportToChat(await session.run(task, !!id));
+            return { success: true, message, data: { windowId: target, mode: mode.mode, model: mode.model, metrics: session.metrics, timing: session.timing, result: message } };
+        } catch (error: unknown) {
+            const reason = error instanceof Error ? error.message : String(error);
+            if (!params.preview && mode.mode === "fast") {
+                await ToolPkg.ipc.call("ui_automation.complete", { chatId, closeWindows: true, failed: true }, { targetRuntime: "main" });
+            }
+            return { success: false, data: { mode: mode.mode, metrics: session.metrics, timing: session.timing }, message: session.reportToChat(reason + "。本次操作已停止，请调用 complete_ui_operation 并报告进度，不要重发任务或改用逐步点击。") };
+        } finally {
+            if (unsubscribe) {
+                unsubscribe();
+                await ToolPkg.ipc.call("ui_automation.detach", receiver, { targetRuntime: "main" });
+            }
+        }
+    }
+
     /** Launches exactly the requested app and preserves the platform operation outcome. */
     async function app_launch(params: { package_name: string }): Promise<ToolResponse> {
         if (!params.package_name?.trim()) throw new Error('必须提供 package_name 参数');
@@ -579,6 +629,7 @@ const UIAutomationTools = (() => {
     }
 
     return {
+        operate_ui: asTool(operate_ui),
         complete_ui_operation: asTool(complete_ui_operation, false),
         list_windows: asTool(list_windows),
         focus_window: asTool(focus_window, true, params => params.window_id),
@@ -596,6 +647,7 @@ const UIAutomationTools = (() => {
     };
 })();
 
+exports.operate_ui = UIAutomationTools.operate_ui;
 exports.get_page_info = UIAutomationTools.get_page_info;
 exports.complete_ui_operation = UIAutomationTools.complete_ui_operation;
 exports.list_windows = UIAutomationTools.list_windows;
