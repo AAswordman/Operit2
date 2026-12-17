@@ -302,8 +302,8 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
       _AiSetupStartMode.chatRestore => <_AiSetupPage>[
         ...commonPages,
         _AiSetupPage.permission,
-        _AiSetupPage.backup,
         _AiSetupPage.restore,
+        _AiSetupPage.backup,
         _AiSetupPage.model,
       ],
     };
@@ -637,11 +637,6 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
   }
 
   Future<void> _goToNextPage() async {
-    if (_chatRestoreBusy) return;
-    if (_isRestorePage) {
-      if (_chatBackupRestored) await _animateToPage(_modelPageIndex);
-      return;
-    }
     if (_currentPage == _introPageIndex) {
       await _advanceFromIntro();
       return;
@@ -650,20 +645,12 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
       await _acceptAgreement();
       return;
     }
-    if (_isPermissionPage) {
-      await _animateToPage(_pages.indexOf(_AiSetupPage.backup));
+    if (_isPermissionPage || _isRestorePage || _isBackupPage) {
+      await _advancePage();
       return;
     }
     if (_isStoragePage) {
       await _confirmStorageLocation();
-      return;
-    }
-    if (_isBackupPage) {
-      if (ChatBackupService.instance.directory == null ||
-          ChatBackupService.instance.needsDirectory) {
-        return;
-      }
-      await _advanceAfterBackup();
       return;
     }
     if (_isModePage) {
@@ -690,14 +677,8 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
     );
   }
 
-  /// Continues the chosen setup branch after selecting or deferring backups.
-  Future<void> _advanceAfterBackup() =>
-      _animateToPage(switch (_selectedStartMode!) {
-        _AiSetupStartMode.quickStart => _modelPageIndex,
-        _AiSetupStartMode.operit1Import => _importPageIndex,
-        _AiSetupStartMode.deviceSpace => _deviceSpacePageIndex,
-        _AiSetupStartMode.chatRestore => _pages.indexOf(_AiSetupPage.restore),
-      });
+  /// Follows the page order of the selected setup branch.
+  Future<void> _advancePage() => _animateToPage(_currentPage + 1);
 
   /// Selects a new runtime root directory.
   Future<void> _selectRuntimeRoot() => _selectStorageRoot(true);
@@ -1073,9 +1054,10 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
             _selectedModelId!.isNotEmpty);
     final importReady = !_isImportPage || _operit1Ready;
     final deviceSpaceReady = !_isDeviceSpacePage || !_deviceSpaceDiscoveryBusy;
+    final backup = ChatBackupService.instance;
+    final backupReady = backup.directory != null && !backup.needsDirectory;
     final canGoForward =
         !_chatRestoreBusy &&
-        (!_isRestorePage || _chatBackupRestored) &&
         !_savingModel &&
         !_loadingModels &&
         !_operit1Busy &&
@@ -1088,9 +1070,7 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
         modeReady &&
         modelReady &&
         importReady &&
-        (!_isBackupPage ||
-            (ChatBackupService.instance.directory != null &&
-                !ChatBackupService.instance.needsDirectory)) &&
+        (!_isBackupPage || backupReady) &&
         deviceSpaceReady;
     final introActive = _currentPage == _introPageIndex;
     final showChrome = !introActive;
@@ -1166,7 +1146,7 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
                                     child: SingleChildScrollView(
                                       padding: const EdgeInsets.all(16),
                                       child: ChatBackupDirectoryPanel(
-                                        onDeferred: _advanceAfterBackup,
+                                        onDeferred: _advancePage,
                                         onSelected: () {
                                           if (mounted) setState(() {});
                                         },
@@ -1187,6 +1167,7 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
                                   return SingleChildScrollView(
                                     padding: const EdgeInsets.all(16),
                                     child: ChatBackupRestorePanel(
+                                      restored: _chatBackupRestored,
                                       onRestored: () {
                                         if (mounted) {
                                           setState(
@@ -1273,13 +1254,13 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
                           !_chatRestoreBusy &&
                           _agreementAccepted &&
                           _storageConfirmed &&
-                          ((ChatBackupService.instance.directory != null &&
-                                  !ChatBackupService.instance.needsDirectory) ||
-                              ChatBackupService.instance.promptDeferred),
+                          (backupReady || backup.promptDeferred),
                       isAgreementPage: _isAgreementPage,
                       isPermissionPage: _isPermissionPage,
                       onBack: _goToPreviousPage,
-                      onPrimary: _primaryAction,
+                      onPrimary: _isRestorePage && !_chatBackupRestored
+                          ? null
+                          : _goToNextPage,
                       onSkip: () {
                         widget.onSkip();
                       },
@@ -1360,12 +1341,6 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
       return l10n.onboardingPermissions;
     }
     return l10n.onboardingWelcome;
-  }
-
-  VoidCallback get _primaryAction {
-    return () {
-      _goToNextPage();
-    };
   }
 
   BoxDecoration _backgroundDecoration(
@@ -1501,7 +1476,7 @@ class _AiSetupSharedChrome extends StatelessWidget {
   final bool isAgreementPage;
   final bool isPermissionPage;
   final VoidCallback onBack;
-  final VoidCallback onPrimary;
+  final VoidCallback? onPrimary;
   final VoidCallback onSkip;
 
   @override
@@ -1723,54 +1698,55 @@ class _AiSetupSharedChrome extends StatelessWidget {
                 ),
               ),
             ),
-            Positioned(
-              left: buttonLeft,
-              top: buttonTop,
-              width: buttonWidth,
-              height: buttonHeight,
-              child: Opacity(
-                opacity: bodyProgress,
-                child: FilledButton(
-                  onPressed: canGoForward ? onPrimary : null,
-                  style: FilledButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(18),
-                    ),
-                  ),
-                  child: AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 180),
-                    child: Row(
-                      key: ValueKey<String>(
-                        introActive && chromeProgress < 0.5
-                            ? 'intro-action'
-                            : primaryActionLabel,
+            if (onPrimary != null)
+              Positioned(
+                left: buttonLeft,
+                top: buttonTop,
+                width: buttonWidth,
+                height: buttonHeight,
+                child: Opacity(
+                  opacity: bodyProgress,
+                  child: FilledButton(
+                    onPressed: canGoForward ? onPrimary : null,
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(18),
                       ),
-                      mainAxisSize: MainAxisSize.min,
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: <Widget>[
-                        Flexible(
-                          child: Text(
-                            introActive && chromeProgress < 0.5
-                                ? l10n.onboardingStart
-                                : primaryActionLabel,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
+                    ),
+                    child: AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 180),
+                      child: Row(
+                        key: ValueKey<String>(
+                          introActive && chromeProgress < 0.5
+                              ? 'intro-action'
+                              : primaryActionLabel,
+                        ),
+                        mainAxisSize: MainAxisSize.min,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: <Widget>[
+                          Flexible(
+                            child: Text(
+                              introActive && chromeProgress < 0.5
+                                  ? l10n.onboardingStart
+                                  : primaryActionLabel,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: 6),
-                        Icon(
-                          isAgreementPage || isPermissionPage
-                              ? Icons.check_rounded
-                              : Icons.arrow_forward_rounded,
-                          size: 18,
-                        ),
-                      ],
+                          const SizedBox(width: 6),
+                          Icon(
+                            isAgreementPage || isPermissionPage
+                                ? Icons.check_rounded
+                                : Icons.arrow_forward_rounded,
+                            size: 18,
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
           ],
         );
       },

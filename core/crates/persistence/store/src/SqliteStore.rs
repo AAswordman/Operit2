@@ -125,6 +125,17 @@ impl SqliteStore {
         if guard.is_none() {
             return Err(SqliteStoreError::Message("SQLite database is closed".into()));
         }
+        self.reopenAfter(&mut guard, copy)
+    }
+
+    /// Restores the saved file even if the rejected replacement could not be opened.
+    pub fn undoFileReplacement(&self, undo: impl FnOnce() -> Result<(), SqliteStoreError>) -> Result<(), SqliteStoreError> {
+        let mut guard = self.connection.lock().map_err(|_| SqliteStoreError::MutexPoisoned)?;
+        self.reopenAfter(&mut guard, undo)
+    }
+
+    /// Keeps all file operations and connection initialization inside the same exclusive access.
+    fn reopenAfter<T>(&self, guard: &mut Option<Box<dyn RuntimeSqliteConnection>>, copy: impl FnOnce() -> Result<T, SqliteStoreError>) -> Result<T, SqliteStoreError> {
         drop(guard.take());
         let result = copy();
         let connection = self.sqliteHost.openSqliteDatabase(&self.storagePath)?;

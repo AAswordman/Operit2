@@ -47,10 +47,11 @@ final class IOSFolderAccessStore {
     for url in activeURLs.values { stopAccessing(url) }
   }
 
+  /// Refreshes a newly selected folder even when its old bookmark has the same path.
   func rememberSelection(_ url: URL, persist: Bool = true) throws -> URL {
     // Standardize only the lookup key. Rebuilding the selected URL can discard its grant.
     let path = url.standardizedFileURL.path
-    if activeURLs[path] != nil { return url }
+    if !persist, activeURLs[path] != nil { return url }
     let scoped = startAccessing(url)
     if !scoped {
       if persist {
@@ -70,7 +71,9 @@ final class IOSFolderAccessStore {
         saved[path] = data
         defaults.set(saved, forKey: bookmarkKey)
       }
-      if scoped { activeURLs[path] = url }
+      if scoped, let previous = activeURLs.updateValue(url, forKey: path) {
+        stopAccessing(previous)
+      }
       return url
     } catch {
       if scoped { stopAccessing(url) }

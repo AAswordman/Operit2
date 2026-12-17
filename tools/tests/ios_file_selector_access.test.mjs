@@ -18,7 +18,7 @@ test('iOS selected-file access and persistent directory grants', { skip: process
       '-o', binary,
     ], { encoding: 'utf8', timeout: 60000 });
     const output = execFileSync(binary, { encoding: 'utf8', timeout: 30000 });
-    assert.match(output, /Executed 6 tests, with 0 failures/);
+    assert.match(output, /Executed 7 tests, with 0 failures/);
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }

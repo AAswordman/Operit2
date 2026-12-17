@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:operit2/core/backup/ChatBackupDirectoryStorage.dart';
+import 'package:file_selector/file_selector.dart' show XTypeGroup;
 import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -17,6 +18,7 @@ import 'package:operit2/core/runtime/RuntimeBootstrapManager.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 import 'package:operit2/ui/common/ChatBackupDirectoryPanel.dart';
+import 'package:operit2/ui/common/ChatBackupRestorePanel.dart';
 import 'package:operit2/ui/features/settings/data/DataSettingsPanel.dart';
 
 /// Exercises upgrade prompting, directory loss, daily deduplication and safe retention.
@@ -43,13 +45,19 @@ void main() {
 
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
+  /// Shares the registered picker fixture between folder and document selection.
+  _ExternalFolderPicker installPicker() {
+    final original = OperitFolderAccessPlatform.instance;
+    final picker = _ExternalFolderPicker();
+    OperitFolderAccessPlatform.instance = picker;
+    addTearDown(() => OperitFolderAccessPlatform.instance = original);
+    return picker;
+  }
+
   test(
     'backup selection mounts the shared folder source and stores only its VFS path',
     () async {
-      final original = OperitFolderAccessPlatform.instance;
-      final picker = _ExternalFolderPicker();
-      OperitFolderAccessPlatform.instance = picker;
-      addTearDown(() => OperitFolderAccessPlatform.instance = original);
+      final picker = installPicker();
       final bridge = _MountBridge();
       final service = ChatBackupService(
         clients: GeneratedCoreProxyClients(bridge),
@@ -71,15 +79,42 @@ void main() {
     },
   );
 
+  test(
+    'one document streams through the generated proxy without a folder grant',
+    () async {
+      final picker = installPicker();
+      final bridge = _RestoreBridge();
+      final service = ChatBackupService(
+        clients: GeneratedCoreProxyClients(bridge),
+      );
+      final result = await service.restoreSnapshot(
+        confirm: (name, preview) async {
+          expect(name, 'old.sqlite');
+          expect(preview.messages, 3);
+          expect(bridge.calls.last, 'inspectBackup');
+          return true;
+        },
+      );
+      expect(result?.chats, 1);
+      expect(bridge.calls, [
+        'createFile',
+        'writeFile',
+        'close',
+        'inspectBackup',
+        'restoreChatDatabase',
+      ]);
+      expect(bridge.sizes, [selectedFileChunkBytes, 7]);
+      expect(picker.selections, 0);
+      service.dispose();
+    },
+  );
+
   for (final brightness in Brightness.values) {
     testWidgets(
       'missing directory shows an opaque $brightness dialog and returns to the mounted app after selection',
       (tester) async {
         final storage = _DirectoryStorage();
-        final service = ChatBackupService(
-          storage: storage,
-          clients: GeneratedCoreProxyClients(_ChatBridge()),
-        );
+        final service = ChatBackupService(storage: storage);
         final theme = buildOperitThemeData(
           ColorScheme.fromSeed(seedColor: Colors.blue, brightness: brightness),
           ThemePreferenceDefaults.snapshot,
@@ -195,11 +230,7 @@ void main() {
     'valid selection survives root edits and checks revoked access even after daily success',
     () async {
       final storage = _DirectoryStorage();
-      final bridge = _ChatBridge();
-      final service = ChatBackupService(
-        storage: storage,
-        clients: GeneratedCoreProxyClients(bridge),
-      );
+      final service = ChatBackupService(storage: storage);
       expect(await service.selectDirectory(), isTrue);
       final saved = manager.config.chatBackupDirectory;
       expect(
@@ -331,11 +362,7 @@ void main() {
     'retention keeps ten current-identity backups including legacy manual files',
     () async {
       final storage = _DirectoryStorage();
-      final bridge = _ChatBridge();
-      final service = ChatBackupService(
-        storage: storage,
-        clients: GeneratedCoreProxyClients(bridge),
-      );
+      final service = ChatBackupService(storage: storage);
       await service.selectDirectory();
       final prefix = 'operit-chats-${manager.activeIdentity.id}-';
       for (var day = 1; day <= 12; day++) {
@@ -651,6 +678,17 @@ void main() {
       await tester.pumpAndSettle();
       expect(manager.config.chatBackupDirectory, configured);
       expect(storage.lists.last, source.path);
+      expect(find.textContaining('+expr+'), findsNothing);
+      expect(
+        find.textContaining(
+          MaterialLocalizations.of(
+            tester.element(find.byType(ChatBackupRestorePanel)),
+          ).formatMediumDate(
+            DateTime.fromMillisecondsSinceEpoch(1767268800000),
+          ),
+        ),
+        findsOneWidget,
+      );
       expect(find.text('Another folder'), findsOneWidget);
       expect(
         tester
@@ -693,6 +731,115 @@ void main() {
     },
   );
 
+  /// Hosts the setup and restore panels with the same localized controls.
+  Future<void> showPanel(WidgetTester tester, Widget panel) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(body: panel),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('onboarding does not create or prune backups on selection', (
+    tester,
+  ) async {
+    final storage = _DirectoryStorage();
+    final service = ChatBackupService(storage: storage);
+    await showPanel(tester, ChatBackupDirectoryPanel(service: service));
+    await tester.runAsync(() async {
+      await tester.tap(find.text('选择备份目录'));
+      await Future<void>.delayed(Duration.zero);
+    });
+    await tester.pumpAndSettle();
+    expect(service.directory, isNotNull);
+    expect(storage.lists, isEmpty);
+    expect(storage.creates, 0);
+    expect(storage.removed, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+    service.dispose();
+  });
+
+  testWidgets(
+    'direct restore warns before replacing chats with an empty backup',
+    (tester) async {
+      final storage = _DirectoryStorage()
+        ..picked = '/private/renamed.sqlite'
+        ..preview = const ChatBackupPreview(
+          chats: 0,
+          messages: 0,
+          bytes: 1000000,
+        );
+      final service = ChatBackupService(storage: storage);
+      var completed = 0;
+      await showPanel(
+        tester,
+        ChatBackupRestorePanel(service: service, onRestored: () => completed++),
+      );
+      final l10n = AppLocalizations.of(
+        tester.element(find.byType(ChatBackupRestorePanel)),
+      )!;
+      await tester.tap(find.text(l10n.chatRestoreChooseFile));
+      await tester.pumpAndSettle();
+      expect(find.text(l10n.chatRestoreNoChats), findsOneWidget);
+      expect(find.text(l10n.chatRestoreSummary(0, 0, '1.00')), findsOneWidget);
+      expect(storage.restored, isEmpty);
+      await tester.tap(find.text(l10n.cancel));
+      await tester.pumpAndSettle();
+      expect(completed, 0);
+      expect(storage.discarded, [storage.picked]);
+      await tester.tap(find.text(l10n.chatRestoreChooseFile));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(l10n.chatRestoreReplaceEmpty));
+      await tester.pumpAndSettle();
+      expect(storage.restored, ['renamed.sqlite']);
+      expect(completed, 1);
+      expect(storage.lists, isEmpty);
+      expect(storage.discarded, [storage.picked]);
+      expect(manager.config.chatBackupDirectory, isNull);
+      expect(find.text(l10n.chatRestoreSuccess), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      service.dispose();
+    },
+  );
+
+  test(
+    'cancellation, inspection failure and resume cannot replace or create backups',
+    () async {
+      final storage = _DirectoryStorage();
+      final service = ChatBackupService(storage: storage);
+      await service.selectDirectory();
+      expect(
+        await service.restoreSnapshot(
+          confirm: (_, _) async => fail('Cancelled'),
+        ),
+        isNull,
+      );
+      storage.picked = '/private/old.sqlite';
+      storage.inspectionFailure = const FormatException('Bad database');
+      await expectLater(
+        service.restoreSnapshot(confirm: (_, _) async => fail('Invalid')),
+        throwsFormatException,
+      );
+      storage.inspectionFailure = null;
+      await service.restoreSnapshot(
+        confirm: (_, _) async {
+          await service.checkAndBackup();
+          return false;
+        },
+      );
+      expect(storage.creates, 0);
+      expect(storage.discarded, hasLength(2));
+      expect(storage.restored, isEmpty);
+      await service.checkAndBackup();
+      expect(storage.creates, 1);
+      service.dispose();
+    },
+  );
+
   test(
     'listing reads filenames and restoring copies only the selected backup',
     () async {
@@ -711,7 +858,10 @@ void main() {
       ]);
       expect(service.error, isNull);
       storage.failWrite = true;
-      await service.restoreSnapshot(source, old);
+      await service.restoreSnapshot(
+        backup: (source: source, name: old),
+        confirm: (name, preview) async => name == old && preview.chats == 2,
+      );
       expect(storage.restored, [old]);
       expect(storage.creates, 0);
       expect(storage.files, hasLength(3));
@@ -783,16 +933,44 @@ class _DirectoryStorage implements PersistentDirectoryStorage {
     return files.keys.toList();
   }
 
+  String? picked;
+  final discarded = <String>[];
+  ChatBackupPreview preview = const ChatBackupPreview(
+    chats: 2,
+    messages: 3,
+    bytes: 1000000,
+  );
+  Object? inspectionFailure;
+
+  /// Models choosing one file without access to its parent.
+  @override
+  Future<String?> pickBackup() async => picked;
+
+  /// Stages only the chosen directory entry.
+  @override
+  Future<String> stage(PersistentDirectory directory, String name) async {
+    restoreSource = directory.path;
+    return '/staged/$name';
+  }
+
+  /// Provides the counts displayed before confirmation.
+  @override
+  Future<ChatBackupPreview> inspect(String path) async {
+    final failure = inspectionFailure;
+    if (failure != null) throw failure;
+    return preview;
+  }
+
   /// Records exactly one restore without creating another backup.
   @override
-  Future<ChatBackupSnapshot> restore(
-    PersistentDirectory directory,
-    String name,
-  ) async {
-    restored.add(name);
-    restoreSource = directory.path;
-    return files[name]!;
+  Future<void> restore(String path, ChatBackupPreview preview) async {
+    expect(preview, same(this.preview));
+    restored.add(path.split('/').last);
   }
+
+  /// Tracks cleanup independently from deletion of external backups.
+  @override
+  Future<void> discard(String path) async => discarded.add(path);
 
   /// Records only explicit retention deletions.
   @override
@@ -830,6 +1008,19 @@ class _ChatBridge extends OperitRuntimeBridge {
 /// Supplies an authorized local source without invoking a workspace document picker.
 class _ExternalFolderPicker extends OperitFolderAccessPlatform {
   int selections = 0;
+
+  /// Supplies an individually selectable document larger than one reverse-stream chunk.
+  @override
+  Future<SelectedFileInput?> pickSnapshotInput({
+    required List<XTypeGroup> acceptedTypeGroups,
+  }) async {
+    expect(acceptedTypeGroups.single.extensions, ['sqlite']);
+    return SelectedFileInput.fromStream(
+      name: 'old.sqlite',
+      byteLength: selectedFileChunkBytes + 7,
+      stream: Stream.value(Uint8List(selectedFileChunkBytes + 7)),
+    );
+  }
 
   /// Returns an authorized resource without exposing a native filesystem path.
   @override
@@ -882,4 +1073,54 @@ class _MountBridge extends _ChatBridge {
         throw StateError('Unexpected mount call: ${request.methodName}');
     }
   }
+}
+
+/// Exercises file selection and application restore through their real generated clients.
+class _RestoreBridge extends _ChatBridge implements CorePushSink {
+  static const path = '/private/old.sqlite';
+  final calls = <String>[];
+  final sizes = <int>[];
+
+  /// Verifies the preview and the commit refer to exactly the same staged file.
+  @override
+  Future<Uint8List> callBytes(CoreCallRequest request) async {
+    calls.add(request.methodName);
+    final args = request.args as Map<String, Object?>;
+    if (request.methodName == 'createFile') {
+      expect(args['fileName'], 'old.sqlite');
+      return encodeCoreLink({'Ok': path});
+    }
+    expect(args['path'], path);
+    const preview = {
+      'chats': 1,
+      'messages': 3,
+      'bytes': selectedFileChunkBytes + 7,
+    };
+    if (request.methodName == 'inspectBackup') {
+      return encodeCoreLink({'Ok': preview});
+    }
+    if (request.methodName == 'restoreChatDatabase') {
+      expect(args['preview'], preview);
+    }
+    return encodeCoreLink({'Ok': null});
+  }
+
+  /// Captures the bounded transfer and its declared size.
+  @override
+  Future<CorePushSink> push(CorePushRequest request) async {
+    calls.add(request.methodName);
+    expect(request.args, {
+      'path': path,
+      'expectedByteLength': selectedFileChunkBytes + 7,
+    });
+    return this;
+  }
+
+  /// Records the actual chunk boundaries.
+  @override
+  Future<void> add(Object? args) async => sizes.add((args as Uint8List).length);
+
+  /// Finishes the staged document before validation.
+  @override
+  Future<void> close() async => calls.add('close');
 }

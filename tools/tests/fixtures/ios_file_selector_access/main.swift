@@ -89,6 +89,31 @@ final class IOSFolderAccessStoreTests {
     expectEqual(saved?[directory.standardizedFileURL.path], bookmark)
   }
 
+  /// A failed refresh leaves the previous grant active, and a successful one replaces it.
+  func testSelectingSameFolderRefreshesGrant() throws {
+    var starts = 0
+    var stops = 0
+    var store: IOSFolderAccessStore? = IOSFolderAccessStore(
+      defaults: defaults,
+      startAccessing: { _ in starts += 1; return true },
+      stopAccessing: { _ in stops += 1 },
+      makeBookmark: { _ in
+        if starts == 2 { throw NSError(domain: "test", code: 2) }
+        return Data([UInt8(starts)])
+      }
+    )
+    _ = try store!.rememberSelection(directory)
+    expectThrows(try store!.rememberSelection(directory))
+    expectEqual(stops, 1)
+    _ = try store!.rememberSelection(directory)
+    expectEqual(starts, 3)
+    expectEqual(stops, 2)
+    let saved = defaults.dictionary(forKey: "operit.selectedResourceBookmarks") as? [String: Data]
+    expectEqual(saved?[directory.standardizedFileURL.path], Data([3]))
+    store = nil
+    expectEqual(stops, 3)
+  }
+
   func testFailedBookmarkReleasesScopeAndCanRetry() throws {
     var starts = 0
     var stops = 0
@@ -111,6 +136,7 @@ let tests: [(String, (IOSFolderAccessStoreTests) -> () throws -> Void)] = [
   ("unreadable files fail", IOSFolderAccessStoreTests.testUnreadableFileStillFails),
   ("original URL and balanced scopes", IOSFolderAccessStoreTests.testOriginalURLIsUsedAndScopeIsBalanced),
   ("directory grants remain required", IOSFolderAccessStoreTests.testDirectoryStillRequiresAnAuthorizedGrant),
+  ("same folder renews its grant", IOSFolderAccessStoreTests.testSelectingSameFolderRefreshesGrant),
   ("directory bookmarks persist", IOSFolderAccessStoreTests.testDirectoryPersistsBookmark),
   ("failed bookmarks release scopes", IOSFolderAccessStoreTests.testFailedBookmarkReleasesScopeAndCanRetry),
 ]

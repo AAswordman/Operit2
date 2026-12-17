@@ -130,6 +130,39 @@ impl AppDatabase {
         &self.store
     }
 
+    /// Opens a private selection without registering it or initializing an empty database.
+    pub fn openBackup(
+        host: Arc<dyn operit_host_api::RuntimeSqliteHost>,
+        storagePath: &str,
+    ) -> Result<Self, SqliteStoreError> {
+        let store = SqliteStore::openWithHost(host, storagePath)?;
+        if store.getUserVersion()? == 0 {
+            return Err(SqliteStoreError::Message("Select an Operit database backup (.sqlite)".into()));
+        }
+        Ok(Self { store })
+    }
+
+    /// Reads the same DAO totals before and after a restore.
+    pub fn chatCounts(&self) -> Result<(i32, i32), SqliteStoreError> {
+        Ok((self.chatDao().getTotalChatCount()?, self.messageDao().getTotalMessageCount()?))
+    }
+
+    /// Checks and migrates the confirmed private copy before the live database is closed.
+    pub fn prepareRestore(&self) -> Result<(), AppDatabaseError> {
+        let integrity: String = self.store.queryScalar("PRAGMA quick_check(1)", vec![])?;
+        if integrity != "ok" {
+            return Err(SqliteStoreError::Message(format!("Damaged database backup: {integrity}")).into());
+        }
+        self.openWithMigrations()?;
+        // Prepare the chat reader columns without loading message bodies, even for empty backups.
+        self.store.queryRows(
+            "SELECT c.id, c.title, c.pinned, c.displayOrder, m.chatId, m.timestamp, m.selectedVariantIndex,
+                    v.chatId, v.variantIndex, p.chatId, p.content
+             FROM chats c, messages m, message_variants v, message_parts p LIMIT 0", vec![],
+        )?;
+        Ok(())
+    }
+
     /// Replaces the closed database file, then opens its schema and refreshes live readers.
     pub fn restoreDatabaseFile(&self, copy: impl FnOnce() -> Result<(), SqliteStoreError>) -> Result<(), AppDatabaseError> {
         self.store.withIdleConversations(|| self.store.withDatabaseFile(copy))?;

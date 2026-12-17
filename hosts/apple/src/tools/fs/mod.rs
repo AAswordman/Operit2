@@ -189,14 +189,14 @@ impl FileSystemHost for AppleFileSystemHost {
     fn fileExists(&self, path: &str) -> HostResult<FileExistence> {
         self.validatePath(path, "path")?;
         let target = Path::new(path);
-        if !target.exists() {
-            return Ok(FileExistence {
-                exists: false,
-                isDirectory: false,
-                size: 0,
-            });
-        }
-        let metadata = fs::metadata(target)?;
+        // Keep provider and sandbox errors distinct from a missing file.
+        let metadata = match fs::metadata(target) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(FileExistence { exists: false, isDirectory: false, size: 0 });
+            }
+            Err(error) => return Err(HostError::from(error)),
+        };
         Ok(FileExistence {
             exists: true,
             isDirectory: metadata.is_dir(),

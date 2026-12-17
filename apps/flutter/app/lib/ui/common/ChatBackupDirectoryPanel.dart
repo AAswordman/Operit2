@@ -29,12 +29,20 @@ class _ChatBackupDirectoryPanelState extends State<ChatBackupDirectoryPanel> {
   ChatBackupService get _service =>
       widget.service ?? ChatBackupService.instance;
 
-  /// Revalidates a stored directory when onboarding or repair opens this panel.
+  /// Checks a saved destination without running retention or copying the initial database.
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) unawaited(_service.checkAndBackup());
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted || _service.directory != null || _service.needsDirectory) {
+        return;
+      }
+      setState(() => _busy = true);
+      try {
+        await _service.validateDirectory();
+      } finally {
+        if (mounted) setState(() => _busy = false);
+      }
     });
   }
 
@@ -44,7 +52,6 @@ class _ChatBackupDirectoryPanelState extends State<ChatBackupDirectoryPanel> {
     try {
       if (await _service.selectDirectory()) {
         widget.onSelected?.call();
-        unawaited(_service.checkAndBackup());
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -205,6 +212,7 @@ class _ChatBackupHostState extends State<ChatBackupHost>
                       child: ChatBackupDirectoryPanel(
                         service: _service,
                         onDeferred: _changed,
+                        onSelected: _check,
                       ),
                     ),
                   ),

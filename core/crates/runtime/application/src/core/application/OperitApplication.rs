@@ -16,6 +16,7 @@ use crate::plugins::toolpkg::ToolPkgChatComposerSlotBridge::ToolPkgChatComposerS
 use crate::plugins::toolpkg::ToolPkgHookBridgeSupport::ToolPkgBridgeRuntime;
 use crate::plugins::toolpkg::ToolPkgInputMenuToggleBridge::ToolPkgInputMenuToggleBridge;
 use crate::plugins::PluginRegistry::PluginRegistry;
+use crate::services::ChatBackupDirectoryService::{ChatBackupDirectoryService, ChatBackupPreview};
 use crate::services::ProviderCheckinService::ProviderCheckinService;
 use crate::services::ProviderRuntimeSupportService::ProviderRuntimeSupportService;
 use crate::services::ToolPkgProviderAuthService::ToolPkgProviderAuthService;
@@ -1272,6 +1273,17 @@ impl OperitApplication {
             ),
         );
         Ok(serde_json::json!({ "applied": true }))
+    }
+
+    /// Installs the inspected file and refreshes open chat windows belonging to this runtime.
+    pub async fn restoreChatDatabase(&self, path: String, preview: ChatBackupPreview) -> Result<(), String> {
+        let backup = ChatBackupDirectoryService::getInstance(&self.hostManager)?;
+        let mut holder = self.chatRuntimeHolder.lock().await;
+        backup.restoreSelectedFile(path, preview)?;
+        for core in holder.cores.values_mut() {
+            core.chatHistoryDelegate.reloadRestoredChats()?;
+        }
+        Ok(())
     }
 
     /// Opens the database owned by this application, independent of process defaults.

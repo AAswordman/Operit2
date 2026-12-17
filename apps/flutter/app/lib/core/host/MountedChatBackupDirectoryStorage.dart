@@ -1,7 +1,9 @@
 // ignore_for_file: file_names
 
 import 'dart:convert';
+import 'package:file_selector/file_selector.dart' show XTypeGroup;
 import 'package:operit_folder_access/operit_folder_access.dart';
+import '../logging/ClientLogger.dart';
 import '../proxy/generated/CoreProxyClients.g.dart';
 import '../proxy/generated/CoreProxyModels.g.dart';
 import '../backup/ChatBackupDirectoryStorage.dart';
@@ -52,15 +54,67 @@ class MountedChatBackupDirectoryStorage implements PersistentDirectoryStorage {
       .servicesChatBackupDirectoryService
       .listBackups(directory: directory.path);
 
-  /// Copies the selected backup over the closed database inside Core.
+  /// Streams one document through the registered picker without mounting its parent.
   @override
-  Future<ChatBackupSnapshot> restore(
-    PersistentDirectory directory,
-    String name,
-  ) => clients.servicesChatBackupDirectoryService.restoreBackup(
-    directory: directory.path,
-    name: name,
-  );
+  Future<String?> pickBackup() async {
+    final input = await SelectedFileInput.pickSnapshot(
+      acceptedTypeGroups: const [
+        XTypeGroup(label: 'Operit SQLite', extensions: ['sqlite']),
+      ],
+    );
+    if (input == null) return null;
+    final files = clients.servicesFileSelectionService;
+    String? path;
+    try {
+      try {
+        final size = input.byteLength;
+        if (size == null) throw const FormatException('Unknown backup size');
+        path = await files.createFile(fileName: input.name);
+        await files.writeFile(
+          path: path,
+          expectedByteLength: size,
+          bytes: input.chunks(),
+        );
+      } finally {
+        await input.close();
+      }
+      return path;
+    } catch (_) {
+      if (path != null) await discard(path);
+      rethrow;
+    }
+  }
+
+  /// Copies a mounted backup once before previewing it.
+  @override
+  Future<String> stage(PersistentDirectory directory, String name) => clients
+      .servicesChatBackupDirectoryService
+      .stageBackup(directory: directory.path, name: name);
+
+  /// Reads the chat and message totals from the staged copy.
+  @override
+  Future<ChatBackupPreview> inspect(String path) =>
+      clients.servicesChatBackupDirectoryService.inspectBackup(path: path);
+
+  /// Commits the exact selection shown in the confirmation dialog.
+  @override
+  Future<void> restore(String path, ChatBackupPreview preview) =>
+      clients.application.restoreChatDatabase(path: path, preview: preview);
+
+  /// Deletes a private selection without touching the external backup.
+  @override
+  Future<void> discard(String path) async {
+    try {
+      await clients.servicesFileSelectionService.deleteFile(path: path);
+    } catch (error, stack) {
+      ClientLogger.e(
+        'Cannot release staged backup',
+        tag: 'ChatBackup',
+        error: error,
+        stackTrace: stack,
+      );
+    }
+  }
 
   /// Removes a file selected by the application's retention policy.
   @override

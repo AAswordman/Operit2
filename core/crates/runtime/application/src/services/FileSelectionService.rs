@@ -36,11 +36,7 @@ impl FileSelectionService {
 
     /// Allocates a VFS destination while preserving the selected display filename.
     pub fn createFile(&self, fileName: String) -> Result<String, String> {
-        validateFileName(&fileName)?;
-        Ok(format!(
-            "{VFS_SELECTION_ROOT}{}/{fileName}",
-            Uuid::new_v4().simple()
-        ))
+        selectionPath(&fileName)
     }
 
     /// Commits a selected file only after its bounded stream matches the declared size.
@@ -128,8 +124,14 @@ fn validateFileName(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Allocates a private staged file for a selected document or a mounted backup.
+pub(crate) fn selectionPath(fileName: &str) -> Result<String, String> {
+    validateFileName(fileName)?;
+    Ok(format!("{VFS_SELECTION_ROOT}{}/{fileName}", Uuid::new_v4().simple()))
+}
+
 /// Restricts streamed writes and cleanup to the file-selection temporary directory.
-fn selectionStoragePath(path: &str) -> Result<String, String> {
+pub(crate) fn selectionStoragePath(path: &str) -> Result<String, String> {
     let relative = path
         .strip_prefix(VFS_SELECTION_ROOT)
         .ok_or("Selected file path is outside its VFS directory")?;

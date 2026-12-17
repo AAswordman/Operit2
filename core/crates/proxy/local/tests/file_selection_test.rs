@@ -82,12 +82,57 @@ fn backup_directory_publication_and_missing_directory_checks() {
     assert_eq!(fixture.backup.listBackups(directory.clone()).unwrap().len(), 3);
     assert!(std::fs::read(selected.join(valid)).unwrap().starts_with(b"SQLite format 3\0"));
     database.store().execute("UPDATE chats SET title='After backup'", vec![]).unwrap();
-    assert!(fixture.backup.restoreBackup(directory.clone(), "operit-chats-missing-789.sqlite".into()).is_err());
+    assert!(fixture.backup.stageBackup(directory.clone(), "operit-chats-missing-789.sqlite".into()).is_err());
     assert_eq!(database.store().queryScalar::<String>("SELECT title FROM chats", vec![]).unwrap(), "After backup");
+    // Listing a plausible filename is not sufficient proof of a usable SQLite backup.
+    let invalid = fixture.backup.stageBackup(directory.clone(), name.into()).unwrap();
+    assert!(fixture.backup.inspectBackup(invalid.clone()).is_err());
+    fixture.service.deleteFile(invalid).unwrap();
+    let empty = fixture.service.createFile("empty.sqlite".into()).unwrap();
+    fixture.vfs.writeFile(&empty, "", false).unwrap();
+    assert!(fixture.backup.inspectBackup(empty.clone()).is_err());
+    fixture.service.deleteFile(empty).unwrap();
+    assert!(fixture.backup.inspectBackup("/operitapp/data/database/operit2.sqlite".into()).is_err());
+    let staged = fixture.backup.stageBackup(directory.clone(), valid.into()).unwrap();
+    let mut preview = fixture.backup.inspectBackup(staged.clone()).unwrap();
+    assert_eq!((preview.chats, preview.messages), (1, 0));
+    assert!(preview.bytes > 0);
+    preview.bytes += 1;
+    assert!(fixture.backup.restoreSelectedFile(staged.clone(), preview.clone()).is_err());
+    assert!(fixture.vfs.fileExists(&staged).unwrap().exists);
+    preview.bytes -= 1;
+    preview.chats = 0;
+    assert!(fixture.backup.restoreSelectedFile(staged.clone(), preview).is_err());
+    fixture.service.deleteFile(staged).unwrap();
+    assert_eq!(database.store().queryScalar::<String>("SELECT title FROM chats", vec![]).unwrap(), "After backup");
+    // A failure initializing synchronization after the file swap must put the original back.
+    let broken = fixture.backup.stageBackup(directory.clone(), valid.into()).unwrap();
+    let key = operit_store::RuntimeStorageHost::runtimeStoragePath(std::path::Path::new(&broken));
+    let mut connection = operit_host_api::RuntimeSqliteHost::openSqliteDatabase(fixture.storage.as_ref(), &key).unwrap();
+    connection.executeBatch("DROP TABLE sync_sql_operations").unwrap();
+    drop(connection);
+    let preview = fixture.backup.inspectBackup(broken.clone()).unwrap();
+    assert!(fixture.backup.restoreSelectedFile(broken.clone(), preview).is_err());
+    fixture.service.deleteFile(broken).unwrap();
+    assert_eq!(database.store().queryScalar::<String>("SELECT title FROM chats", vec![]).unwrap(), "After backup");
+    assert!(database.store().tableExists("sync_sql_operations").unwrap());
+    let restore = || {
+        let path = fixture.backup.stageBackup(directory.clone(), valid.into()).unwrap();
+        let preview = fixture.backup.inspectBackup(path.clone()).unwrap();
+        let result = fixture.backup.restoreSelectedFile(path.clone(), preview);
+        fixture.service.deleteFile(path).unwrap();
+        result
+    };
     let lease = database.store().beginChatExecution("backup-chat").unwrap();
-    assert!(fixture.backup.restoreBackup(directory.clone(), valid.into()).is_err());
+    assert!(restore().is_err());
     lease.release().unwrap();
-    fixture.backup.restoreBackup(directory.clone(),valid.into()).unwrap();
+    // An individually picked and renamed file needs neither a folder grant nor a timestamp.
+    let picked = fixture.service.createFile("my chats.sqlite".into()).unwrap();
+    fixture.vfs.copyFile(&format!("{directory}/{valid}"), &picked, false).unwrap();
+    let preview = fixture.backup.inspectBackup(picked.clone()).unwrap();
+    fixture.backup.restoreSelectedFile(picked.clone(), preview).unwrap();
+    assert!(!fixture.vfs.fileExists(&picked).unwrap().exists);
+    assert!(selected.join(valid).exists());
     assert_eq!(database.store().queryScalar::<String>("SELECT title FROM chats", vec![]).unwrap(), "Snapshot");
     assert!(operit_store::sync::SqlChatSyncStore::SqlChatSyncStore::newWithStorage(fixture.storage.clone(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default(), &database).unwrap().restoration().unwrap().is_some());
     assert_eq!(database.store().queryScalar::<i64>("SELECT count(*) FROM _operit_transaction_initialization", vec![]).unwrap(), 0);
@@ -96,11 +141,11 @@ fn backup_directory_publication_and_missing_directory_checks() {
     ).unwrap();
     database.chatDao().insertChat(operit_model::ChatEntity::ChatEntity::new("after-restore-chat".into(), "Later".into(), 2)).unwrap();
     manager.setCurrentChatId("after-restore-chat".into()).unwrap();
-    fixture.backup.restoreBackup(directory.clone(), valid.into()).unwrap();
+    restore().unwrap();
     assert!(!manager.chatExists("after-restore-chat".into()).unwrap());
     assert_eq!(manager.currentChatIdFlow().unwrap(), None);
     manager.setCurrentChatId("backup-chat".into()).unwrap();
-    fixture.backup.restoreBackup(directory.clone(), valid.into()).unwrap();
+    restore().unwrap();
     assert_eq!(manager.currentChatIdFlow().unwrap().as_deref(), Some("backup-chat"));
     assert!(fixture.backup.removeBackup(directory.clone(), "unrelated.txt".into()).is_err());
     assert!(fixture.backup.createBackup(directory.clone(), "operit-chats-../escape.sqlite".into()).is_err());
@@ -108,7 +153,49 @@ fn backup_directory_publication_and_missing_directory_checks() {
     assert!(fixture.backup.checkDirectory(directory).is_err());
     assert!(!selected.exists());
     assert_eq!(std::fs::read_to_string(fixture.root.join("moved-backups/unrelated.txt")).unwrap(), "keep");
-    operit_store::db::AppDatabase::AppDatabase::closeDatabase();
+}
+
+/// A restored chat can keep its ID and metadata while every open message window changes.
+#[tokio::test]
+async fn restore_refreshes_open_chat_with_unchanged_id() {
+    use operit_host_native_common::NativeHostJavaScriptRuntimeHost;
+    use operit_runtime::core::application::OperitApplication::OperitApplication;
+    use operit_model::ChatMessage::ChatMessage;
+
+    let fixture = Fixture::new();
+    let application = OperitApplication::newWithContext(HostManager {
+        fileSystemHost: Some(Arc::new(PosixFileSystemHost::new())),
+        runtimeStorageHost: Some(fixture.storage.clone()),
+        runtimeSqliteHost: Some(fixture.storage.clone()),
+        hostRuntimeTaskSchedulerHost: Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new())),
+        hostJavaScriptRuntimeHost: Some(Arc::new(NativeHostJavaScriptRuntimeHost::new())),
+        ..HostManager::default()
+    });
+    let selected = fixture.root.join("restore-open-chat");
+    std::fs::create_dir(&selected).unwrap();
+    let directory = fixture.service.mountDirectory(serde_json::json!({
+        "namespace": "/virtual/local/folders", "backend": "native", "root": selected, "name": "Backup"
+    }).to_string()).unwrap();
+    let name = "operit-chats-previous-123.sqlite";
+    let messages = {
+        let mut holder = application.chatRuntimeHolder.lock().await;
+        let history = &mut holder.coreForTarget("main").unwrap().chatHistoryDelegate;
+        let manager = &history.chatHistoryManager;
+        let draft = manager.newChatDraft("Same chat".into(), Default::default(), None, None).unwrap();
+        let id = manager.commitChatDraft(draft, None).unwrap().id;
+        manager.addMessage(id.clone(), ChatMessage::new_with_markdown_timestamp("user".into(), "before".into(), 123)).unwrap();
+        fixture.backup.createBackup(directory.clone(), name.into()).unwrap();
+        manager.addMessage(id.clone(), ChatMessage::new_with_markdown_timestamp("user".into(), "after".into(), 456)).unwrap();
+        history.openChatHistory(id.clone(), true).unwrap();
+        history.chatMessageFlowForChat(id)
+    };
+    assert_eq!(messages.value().len(), 2);
+    let staged = fixture.backup.stageBackup(directory, name.into()).unwrap();
+    let preview = fixture.backup.inspectBackup(staged.clone()).unwrap();
+    assert_eq!((preview.chats, preview.messages), (1, 1));
+    application.restoreChatDatabase(staged, preview).await.unwrap();
+    assert_eq!(messages.value().len(), 1);
+    assert_eq!(messages.value()[0].timestamp, 123);
 }
 
 /// Reads imported JSON through the same VFS surface used by file tools.

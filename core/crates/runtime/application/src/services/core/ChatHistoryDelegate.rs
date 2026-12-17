@@ -1251,6 +1251,29 @@ impl ChatHistoryDelegate {
         self.reloadCurrentChatDisplayHistory(chatId);
     }
 
+    /// Replaces cached message windows after a full restore, including unchanged chat IDs.
+    pub(crate) fn reloadRestoredChats(&mut self) -> Result<(), String> {
+        let current = self.currentChatIdFlow.value();
+        let opened = self.chatMessageFlowsByChatId.lock()
+            .map_err(|_| "Chat message flow registry is unavailable")?
+            .clone();
+        self.chatConfigurationsFlow.set_value(HashMap::new());
+        for (id, flow) in opened {
+            if current.as_ref() != Some(&id) {
+                flow.set_value(self.collectNewestDisplayPages(id, None)?);
+            }
+        }
+        if let Some(id) = current {
+            if self.chatHistoryManager.chatExists(id.clone()).map_err(|e| e.to_string())? {
+                self.clearCurrentChatHistoryInMemory();
+                self.openChatHistory(id, false)?;
+            } else {
+                self.clearDeletedChatState(id)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Refreshes one opened chat flow from the persisted database snapshot.
     pub fn refreshChatMessagesFromPersistence(&mut self, chatId: String) {
         let currentChatId = self.currentChatIdFlow.value();

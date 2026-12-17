@@ -547,6 +547,8 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
                 Text(context.l10n.uiDataRescueAppChildren),
                 const SizedBox(height: 16),
                 Text(context.l10n.uiDataRescueAppChildren2),
+                const SizedBox(height: 12),
+                Text(context.l10n.dataRescueZipOnly),
                 const SizedBox(height: 20),
                 Wrap(
                   spacing: 12,
