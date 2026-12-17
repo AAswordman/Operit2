@@ -111,7 +111,10 @@ fn continuation(events: Vec<operit_model::AiResponseStream::AiResponseEvent>, id
     let mut parts = crate::chat::llmprovider::ProviderResponse::response_parts(events);
     parts.push(MessagePart::nativeToolCall("call".into(), id.into(), "list_files".into(), operit_model::MessagePartData::ToolCallArguments::from_provider(json!({"path":"/workspace"})).unwrap()));
     parts.push(MessagePart::toolResult("result".into(), 9, Some(id.into()), "list_files".into(), "success".into(), "workspace result".into()));
-    let messages = StructuredToolCallBridge::buildMessagesValueForProvider(&[PromptTurn::from_parts(PromptTurnKind::ASSISTANT, parts)], true, true);
+    let history = [PromptTurn::from_parts(PromptTurnKind::ASSISTANT, parts)];
+    let messages = StructuredToolCallBridge::buildResponsesMessages(
+        StructuredToolCallBridge::compileHistoryForProvider(&history, true), true, true,
+    );
     DeepseekResponsesPayloadAdapter::to_responses_request(json!({"messages":messages}))
 }
 
@@ -215,5 +218,71 @@ fn responses_replay_each_turn_once_with_default_settings() {
         assert_eq!(input[5]["content"][0]["text"], "second");
         assert_eq!(input[6]["content"], "done");
         assert_eq!(input.len(), 8);
+    }
+}
+
+/// Internal part size must never change the request or the compaction threshold.
+#[tokio::test]
+async fn tool_round_estimates_use_only_the_selected_protocol_input() {
+    use crate::chat::llmprovider::AIService::AIService;
+    use crate::chat::llmprovider::ProviderMediaTestSupport::send_request;
+    use operit_model::MessagePart::MessagePart;
+    use operit_util::ChatUtils::ChatUtils;
+
+    let mut history = vec![PromptTurn::new(PromptTurnKind::USER, "inspect")];
+    for index in 0..20 {
+        let id = format!("call-{index}");
+        let parts = vec![
+            MessagePart::thinking("thought".into(), 0, "think".into()),
+            MessagePart::toolCall("call".into(), 1, id.clone(), "list_files".into(),
+                [("path".into(), ".".into())].into()),
+            MessagePart::toolResult("result".into(), 2, Some(id), "list_files".into(),
+                "success".into(), "directory".into()),
+        ];
+        history.push(PromptTurn::from_parts(PromptTurnKind::ASSISTANT, parts));
+    }
+    let mut request = send_request(history);
+    request.available_tools.push(ToolPrompt::new("list_files".into(), "List a directory".into()));
+    let mut noisy = request.chat_history.clone();
+    for turn in &mut noisy[1..] {
+        let call = &mut turn.parts[1];
+        call.partId = "internal".repeat(100);
+        call.providerData.providerCallId = Some("opaque".repeat(100));
+        call.providerData.geminiThoughtSignature = Some("signature".repeat(100));
+        let result = &mut turn.parts[2];
+        result.attributes.insert("display".into(), "ui".repeat(500));
+        result.attributes.insert("model_content".into(), result.content.clone());
+        result.content = "rendered".repeat(500);
+    }
+    for route in ["chat/completions", "responses"] {
+        for native in [true, false] {
+            let provider = DeepseekProvider::new(
+                format!("https://fixture.invalid/v1/{route}"), String::new().into(), "test".into(),
+                "DEEPSEEK".into(), Vec::new(), false, false, false, Vec::new(), native, test_runtime_context(),
+            );
+            let tools = &request.available_tools;
+            let expected = provider.create_request_body(&request).unwrap();
+            let estimate = provider.calculate_input_tokens(&request.chat_history, tools).await.unwrap();
+            assert_eq!(provider.calculate_input_tokens(&noisy, tools).await.unwrap(), estimate);
+            let mut replay = send_request(noisy.clone());
+            replay.available_tools = tools.clone();
+            assert_eq!(provider.create_request_body(&replay).unwrap(), expected);
+            assert!(!expected.to_string().contains("operit_provider_data"));
+            assert_eq!(provider.input_token_count(), 0);
+            if native {
+                let declarations = ChatUtils::estimate_token_count(&expected["tools"].to_string());
+                let argument_text = r#"list_files{"path":"."}"#;
+                let round = if route == "responses" {
+                    ChatUtils::estimate_token_count("think") + ChatUtils::estimate_token_count(argument_text)
+                } else {
+                    ChatUtils::estimate_token_count(&format!("think{argument_text}"))
+                };
+                assert_eq!(estimate, declarations + ChatUtils::estimate_token_count("inspect")
+                    + 20 * (round + ChatUtils::estimate_token_count("directory")));
+            } else {
+                assert!(expected.get("tools").is_none());
+                assert_eq!(provider.calculate_input_tokens(&noisy, &[]).await.unwrap(), estimate);
+            }
+        }
     }
 }

@@ -1022,24 +1022,12 @@ impl AIService for OpenAIResponsesProvider {
         chat_history: &[PromptTurn],
         available_tools: &[ToolPrompt],
     ) -> Result<i64, AiServiceError> {
-        // Responses requests use the same OpenAI-compatible history/tool shape
-        // and token cache as the parent transport. Delegate the preflight
-        // estimate instead of falling back to AIService's default
-        // ProviderNotImplemented implementation.
-        let parent = OpenAIProvider::new_with_capabilities(
-            self.responsesApiEndpoint.clone(),
-            self.key_getter.clone(),
-            self.modelName.clone(),
-            "OPENAI_RESPONSES_PARENT".to_string(),
-            self.customHeaders.clone(),
-            self.supportsVision,
-            self.supportsAudio,
-            self.supportsVideo,
-            self.enableToolCall,
-        )
-
-        .with_responses_api(true);
-        AIService::calculate_input_tokens(&parent, chat_history, available_tools).await
+        let parent = self.parentProvider();
+        let mut fields = Map::new();
+        parent.add_model_input(&mut fields, chat_history, available_tools, false);
+        let mut body = OpenAIResponsesPayloadAdapter::to_responses_request(Value::Object(fields));
+        if self.open_ai_web_search_enabled() { append_web_search_tool(&mut body); }
+        Ok(parent.estimate_request(&body))
     }
 
     /// Sends an OpenAI Responses request through a failure-aware cold stream.

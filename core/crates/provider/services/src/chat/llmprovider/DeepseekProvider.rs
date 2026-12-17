@@ -10,7 +10,7 @@ use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use super::OpenAIProvider::{OpenAIProvider, ResponsesStreamProtocol};
+use super::OpenAIProvider::{OpenAIProvider, RequestTokenInput, ResponsesStreamProtocol};
 use super::OpenAIResponsesProvider::{
     append_web_search_tool, build_responses_web_search_chunks, provider_metadata,
     OpenAIResponsesPayloadAdapter, ParsedResponseOutput,
@@ -444,7 +444,7 @@ impl DeepseekProvider {
                 }
             }
         }
-        let mut messages = StructuredToolCallBridge::buildMessagesValueFromCompiled(history, true, true);
+        let mut messages = StructuredToolCallBridge::buildResponsesMessages(history, true, true);
         self.open_ai_parent(true).rewrite_message_media_content(&mut messages);
         messages
     }
@@ -454,54 +454,43 @@ impl DeepseekProvider {
         &self,
         request: &SendMessageRequest,
     ) -> Result<Value, AiServiceError> {
-        if self.uses_responses_protocol()? {
-            let request_object = if self.enable_tool_call {
-                let mut parent = self.open_ai_parent(true);
-                parent.preserve_reasoning_content = true;
-                parent.create_request_body_without_thinking(request)?
-            } else {
-                let mut fields = Map::new();
-                fields.insert("model".into(), json!(self.model_name));
-                fields.insert("stream".into(), json!(request.stream));
-                self.apply_model_parameters(&mut fields, &request.model_parameters);
-                fields.insert("messages".into(), self.xml_responses_messages(&request.chat_history));
-                Value::Object(fields)
-            };
-            let mut responses_request =
-                DeepseekResponsesPayloadAdapter::to_responses_request(request_object);
-            ThinkingDialect::DeepSeekResponses.apply(&mut responses_request, &request.thinking)?;
-            if self.web_search_enabled() {
-                append_web_search_tool(&mut responses_request);
-            }
-            return Ok(responses_request);
+        let responses = self.uses_responses_protocol()?;
+        let mut body = json!({"model": self.model_name, "stream": request.stream});
+        if !responses {
+            if request.stream { body["stream_options"] = json!({"include_usage": true}); }
+            ThinkingDialect::ChatThinkingType.apply(&mut body, &request.thinking)?;
         }
+        let Value::Object(mut fields) = body else { unreachable!("request is an object") };
+        self.apply_model_parameters(&mut fields, &request.model_parameters);
+        let mut body = self.model_input(fields, &request.chat_history, &request.available_tools, responses)?;
+        if responses { ThinkingDialect::DeepSeekResponses.apply(&mut body, &request.thinking)?; }
+        Ok(body)
+    }
 
-        let mut json_object = Map::new();
-        let effectiveEnableToolCall = self.enable_tool_call && !request.available_tools.is_empty();
-        json_object.insert("model".to_string(), json!(self.model_name));
-        json_object.insert(
-            "messages".to_string(),
-            self.build_messages_with_reasoning(
-                &request.chat_history,
-                self.enable_tool_call,
-            )?,
-        );
-        json_object.insert("stream".to_string(), json!(request.stream));
-        if request.stream {
-            json_object.insert("stream_options".to_string(), json!({"include_usage": true}));
+    /// Projects history and declarations through the selected DeepSeek protocol for both callers.
+    fn model_input(
+        &self,
+        mut fields: Map<String, Value>,
+        history: &[PromptTurn],
+        tools: &[ToolPrompt],
+        responses: bool,
+    ) -> Result<Value, AiServiceError> {
+        if responses {
+            if self.enable_tool_call {
+                self.open_ai_parent(true).add_model_input(&mut fields, history, tools, true);
+            } else {
+                fields.insert("messages".into(), self.xml_responses_messages(history));
+            }
+            let mut body = DeepseekResponsesPayloadAdapter::to_responses_request(Value::Object(fields));
+            if self.web_search_enabled() { append_web_search_tool(&mut body); }
+            return Ok(body);
         }
-        let mut request_object = Value::Object(json_object);
-        ThinkingDialect::ChatThinkingType.apply(&mut request_object, &request.thinking)?;
-        let json_object = request_object
-            .as_object_mut()
-            .expect("thinking request remains an object");
-        self.apply_model_parameters(json_object, &request.model_parameters);
-        if effectiveEnableToolCall {
-            let tools = StructuredToolCallBridge::buildToolsArray(Some(&request.available_tools));
-            json_object.insert("tools".to_string(), tools);
-            json_object.insert("tool_choice".to_string(), json!("auto"));
+        fields.insert("messages".into(), self.build_messages_with_reasoning(history, self.enable_tool_call)?);
+        if self.enable_tool_call && !tools.is_empty() {
+            fields.insert("tools".into(), StructuredToolCallBridge::buildToolsArray(Some(tools)));
+            fields.insert("tool_choice".into(), json!("auto"));
         }
-        Ok(request_object)
+        Ok(Value::Object(fields))
     }
 
     /// Resolves the DeepSeek wire protocol from the configured endpoint path.
@@ -525,38 +514,6 @@ impl DeepseekProvider {
         let mut messages = StructuredToolCallBridge::buildMessagesWithReasoning(history, true, useToolCall);
         self.open_ai_parent(false).rewrite_message_media_content(&mut messages);
         Ok(messages)
-    }
-
-    fn calculate_and_store_input_tokens(
-        &self,
-        provider_ready_history: &[PromptTurn],
-        tools_json: Option<&str>,
-        preserve_think_in_history: bool,
-        update_state: bool,
-    ) -> i64 {
-        let comparableHistory = provider_ready_history
-            .iter()
-            .map(|turn| {
-                let role = turn.role().to_string();
-                let parts: Vec<_> = turn.parts.iter().filter(|part| preserve_think_in_history || part.kind != operit_model::MessagePart::MessagePartKind::Thinking).collect();
-                let content = format!("{}{}", turn.content, serde_json::to_string(&parts).expect("semantic history serializes"));
-                (role, content)
-            })
-            .collect::<Vec<_>>();
-        if let Ok(mut state) = self.state.lock() {
-            let tokenCount = state.tokenCacheManager.calculate_input_tokens(
-                &comparableHistory,
-                tools_json,
-                update_state,
-            );
-            if update_state {
-                state.inputTokenCount = state.tokenCacheManager.total_input_token_count();
-                state.cachedInputTokenCount = state.tokenCacheManager.cached_input_token_count();
-            }
-            tokenCount
-        } else {
-            0
-        }
     }
 
     fn apply_model_parameters(
@@ -800,11 +757,6 @@ impl AIService for DeepseekProvider {
                 operit_util::AppLogger::VERBOSE_LEVEL_3,
             );
             let mut parent = self.open_ai_parent(self.uses_responses_protocol()?);
-            parent.apply_token_counts(TokenCounts {
-                input: self.input_token_count(),
-                cached_input: self.cached_input_token_count(),
-                output: 0,
-            });
             let mut result = parent.send_prepared_request(request, request_body).await?;
             AppLogger::v_with_level(
                 PROVIDER_TRANSPORT_LOG_TAG,
@@ -882,22 +834,11 @@ impl AIService for DeepseekProvider {
         chat_history: &[PromptTurn],
         available_tools: &[ToolPrompt],
     ) -> Result<i64, AiServiceError> {
-        let useToolCall = self.enable_tool_call;
-        let providerReadyHistory =
-            StructuredToolCallBridge::compileHistoryForProvider(chat_history, useToolCall);
-        let toolsJson = if available_tools.is_empty() {
-            None
-        } else {
-            Some(StructuredToolCallBridge::buildToolsArray(Some(available_tools)).to_string())
-        };
-        Ok(
-            self.calculate_and_store_input_tokens(
-                &providerReadyHistory,
-                toolsJson.as_deref(),
-                true,
-                false,
-            ),
-        )
+        let responses = self.uses_responses_protocol()?;
+        let body = self.model_input(Map::new(), chat_history, available_tools, responses)?;
+        let input = RequestTokenInput::from_request(&body, responses);
+        let mut state = self.state.lock().expect("DeepseekProvider state mutex poisoned");
+        Ok(input.count(&mut state.tokenCacheManager, false))
     }
 }
 

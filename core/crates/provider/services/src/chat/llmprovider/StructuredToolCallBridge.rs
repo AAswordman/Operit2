@@ -9,6 +9,10 @@ use super::ProviderResponse::is_tool_history_boundary;
 /// Compiles provider-neutral semantic history once and maps fields into vendor requests.
 pub struct StructuredToolCallBridge;
 
+/// Only the Responses adapter consumes continuation items from the intermediate messages.
+#[derive(Clone, Copy, PartialEq)]
+enum MessageFormat { Chat, ReasoningChat, Responses }
+
 impl StructuredToolCallBridge {
     /// Serializes native tool declarations for token accounting.
     pub fn buildToolsJson(tools: Option<&[ToolPrompt]>) -> Option<String> {
@@ -110,16 +114,22 @@ impl StructuredToolCallBridge {
 
     /// Encodes already compiled semantic turns without another history normalization pass.
     pub fn buildMessagesValueFromCompiled(history: Vec<PromptTurn>, preserveThinking: bool, native: bool) -> Value {
-        Self::encodeMessages(history, preserveThinking, native, false)
+        Self::encodeMessages(history, preserveThinking, native, MessageFormat::Chat)
     }
 
     /// Replays reasoning in the required vendor field for either native or XML tool protocols.
     pub(crate) fn buildMessagesWithReasoning(history: Vec<PromptTurn>, preserveThinking: bool, native: bool) -> Value {
-        Self::encodeMessages(history, preserveThinking, native, true)
+        Self::encodeMessages(history, preserveThinking, native, MessageFormat::ReasoningChat)
+    }
+
+    /// Keeps continuation records private to the Responses conversion step.
+    pub(crate) fn buildResponsesMessages(history: Vec<PromptTurn>, preserveThinking: bool, native: bool) -> Value {
+        Self::encodeMessages(history, preserveThinking, native, MessageFormat::Responses)
     }
 
     /// Keeps thinking replay independent of the selected tool-call representation.
-    fn encodeMessages(history: Vec<PromptTurn>, preserveThinking: bool, native: bool, reasoningField: bool) -> Value {
+    fn encodeMessages(history: Vec<PromptTurn>, preserveThinking: bool, native: bool, format: MessageFormat) -> Value {
+        let reasoningField = format == MessageFormat::ReasoningChat;
         let mut messages = Vec::new();
         for turn in history {
             let role = match turn.kind {
@@ -155,7 +165,15 @@ impl StructuredToolCallBridge {
             let mut calls = Vec::new();
             let mut providerData = Vec::new();
             for part in turn.parts {
-                if !part.providerData.is_empty() { providerData.push(part.providerData.clone()); }
+                if format == MessageFormat::Responses && role == "assistant" {
+                    let data = &part.providerData;
+                    if !data.responsesReasoning.is_empty() || !data.responsesOutputItems.is_empty() {
+                        providerData.push(json!({
+                            "responsesReasoning": data.responsesReasoning,
+                            "responsesOutputItems": data.responsesOutputItems,
+                        }));
+                    }
+                }
                 match part.kind {
                     MessagePartKind::Markdown | MessagePartKind::Status => text.push_str(&part.content),
                     MessagePartKind::Thinking if preserveThinking => reasoning.push_str(&part.content),
@@ -169,7 +187,7 @@ impl StructuredToolCallBridge {
             if role == "assistant" && text.is_empty() && reasoning.is_empty() && calls.is_empty() && providerData.is_empty() { continue; }
             if !reasoning.is_empty() { message["reasoning_content"] = json!(reasoning); }
             if !calls.is_empty() { message["tool_calls"] = json!(calls); }
-            if !providerData.is_empty() { message["operit_provider_data"] = json!(providerData); }
+            if !providerData.is_empty() { message["operit_provider_data"] = Value::Array(providerData); }
             if reasoningField && role == "assistant" {
                 message["reasoning_content"] = json!(reasoning);
                 if text.trim().is_empty() {

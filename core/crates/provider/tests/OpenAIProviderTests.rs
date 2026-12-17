@@ -530,3 +530,42 @@ async fn cancelled_and_successful_requests_do_not_report_terminal_failure() {
         assert_eq!(ensure_response_completed(&output), expected.map_or(Ok(()), Err));
     }
 }
+
+/// Chat preflight follows the actual reasoning policy and ignores unrelated protocol state.
+#[tokio::test]
+async fn estimates_follow_chat_reasoning_and_model_content() {
+    use crate::chat::llmprovider::AIService::AIService;
+    use crate::chat::llmprovider::ProviderMediaTestSupport::send_request;
+    use operit_model::MessagePart::MessagePart;
+    use operit_util::ChatUtils::ChatUtils;
+
+    let mut provider = testProvider();
+    let mut prose = MessagePart::markdown("private".repeat(200), 1, "answer".into());
+    prose.providerData.providerCallId = Some("internal".repeat(500));
+    let request = send_request(vec![PromptTurn::from_parts(PromptTurnKind::ASSISTANT, vec![
+        MessagePart::thinking("thought".into(), 0, "reasoning".into()), prose,
+    ])]);
+    for preserve in [false, true] {
+        provider.preserve_reasoning_content = preserve;
+        let body = provider.create_request_body(&request).unwrap();
+        assert!(body["messages"][0].get("operit_provider_data").is_none());
+        let text = if preserve { "reasoninganswer" } else { "answer" };
+        let estimate = provider.calculate_input_tokens(&request.chat_history, &[]).await.unwrap();
+        assert_eq!(estimate, ChatUtils::estimate_token_count(text));
+        assert_eq!(estimate, provider.estimate_request(&body));
+        assert_eq!(provider.input_token_count(), 0);
+    }
+}
+
+/// Large binary attachments and encrypted continuation state must not be counted as text.
+#[test]
+fn estimates_skip_binary_and_encrypted_content() {
+    let provider = testProvider().with_responses_api(true);
+    let body = json!({"input":[
+        {"role":"user","content":[{"type":"input_text","text":"hello"},
+            {"type":"input_image","image_url":"x".repeat(10000)}]},
+        {"type":"reasoning","encrypted_content":"y".repeat(10000),"summary":[]},
+        {"type":"function_call_output","call_id":"call","output":[{"type":"input_text","text":"done"}]}
+    ]});
+    assert_eq!(provider.estimate_request(&body), 3);
+}
