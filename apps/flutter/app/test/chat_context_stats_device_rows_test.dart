@@ -258,7 +258,7 @@ void main() {
       expect(find.byTooltip('5826 / 1000000'), findsOneWidget);
 
       bridge.currentWindowSize = 129774;
-      await tester.pump(const Duration(seconds: 4));
+      bridge.revisions.add(1);
       await tester.pumpAndSettle();
       expect(find.byTooltip('129774 / 1000000'), findsOneWidget);
       expect(find.textContaining('13%'), findsOneWidget);
@@ -284,7 +284,7 @@ void main() {
       expect(find.text('无法加载设备信息'), findsOneWidget);
 
       bridge.currentWindowSize = 129774;
-      await tester.pump(const Duration(seconds: 4));
+      bridge.revisions.add(1);
       await tester.pumpAndSettle();
       expect(find.byTooltip('129774 / 1000000'), findsOneWidget);
       expect(find.textContaining('13%'), findsOneWidget);
@@ -305,7 +305,7 @@ void main() {
     expect(find.byTooltip('本机 · macos-arm64'), findsOneWidget);
 
     bridge.summaryError = null;
-    await tester.pump(const Duration(seconds: 4));
+    bridge.revisions.add(1);
     await tester.pumpAndSettle();
     expect(find.byTooltip('5826 / 1000000'), findsOneWidget);
     expect(find.text('无法加载上下文信息'), findsNothing);
@@ -472,7 +472,7 @@ void main() {
     },
   );
 
-  testWidgets('context summary polling waits until compaction finishes', (
+  testWidgets('context updates during compaction and never polls while idle', (
     tester,
   ) async {
     final bridge = _DeviceStatsBridge('local');
@@ -483,16 +483,19 @@ void main() {
 
     await tester.pumpWidget(_app(bridge, processingState: processingState));
     await tester.pump();
-    expect(bridge.summaryCalls, 0);
-
+    expect(bridge.summaryCalls, 1);
+    await tester.pump(const Duration(seconds: 12));
+    expect(bridge.summaryCalls, 1);
+    bridge.revisions.add(1);
+    await tester.pump();
+    expect(bridge.summaryCalls, 2);
     processingState.value = InputProcessingState.idle();
     await tester.pump();
-    await tester.pump();
-    expect(bridge.summaryCalls, 1);
+    expect(bridge.summaryCalls, 3);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('a summary poll already in flight stays quiet during compaction', (
+  testWidgets('a summary read already in flight stays quiet during compaction', (
     tester,
   ) async {
     final gate = Completer<void>();
@@ -604,7 +607,7 @@ void main() {
   );
 
   testWidgets(
-    'a failed poll keeps the snapshot visible with an error and allows retry',
+    'a failed read keeps the snapshot visible with an error and allows retry',
     (tester) async {
       final bridge = _DeviceStatsBridge('local');
       await tester.pumpWidget(_app(bridge));
@@ -614,7 +617,7 @@ void main() {
       expect(find.byTooltip('5826 / 1000000'), findsOneWidget);
 
       bridge.summaryError = StateError('Context lookup failed');
-      await tester.pump(const Duration(seconds: 4));
+      bridge.revisions.add(1);
       await tester.pumpAndSettle();
       expect(find.byTooltip('5826 / 1000000'), findsOneWidget);
       expect(find.text('无法加载上下文信息'), findsOneWidget);
@@ -630,7 +633,7 @@ void main() {
     },
   );
 
-  testWidgets('a hung summary times out and later polls recover', (
+  testWidgets('a hung summary times out and a later revision recovers', (
     tester,
   ) async {
     final gate = Completer<void>();
@@ -653,7 +656,7 @@ void main() {
 
     bridge.summaryGate = null;
     bridge.currentWindowSize = 129774;
-    await tester.pump(const Duration(seconds: 4));
+    bridge.revisions.add(1);
     await tester.pumpAndSettle();
     expect(find.byTooltip('129774 / 1000000'), findsOneWidget);
     expect(find.text('无法加载上下文信息'), findsNothing);
@@ -860,6 +863,7 @@ class _DeviceStatsBridge extends OperitRuntimeBridge {
   Object? topologyError;
   Completer<void>? summaryGate;
   Object? summaryError;
+  final revisions = StreamController<int>.broadcast();
   int summaryCalls = 0;
   int topologyCalls = 0;
   int compactCalls = 0;
@@ -941,6 +945,7 @@ class _DeviceStatsBridge extends OperitRuntimeBridge {
   @override
   Stream<CoreEvent> watchStream(CoreWatchRequest request) =>
       switch (request.propertyName) {
+        'chatContextRevisionFlow' => _revisions(request),
         'spaceSyncProgressFlow' => syncEvents.stream.map(
           (items) =>
               _event(request, items.map((item) => item.toJson()).toList()),
@@ -948,6 +953,12 @@ class _DeviceStatsBridge extends OperitRuntimeBridge {
         'deviceSpaceSnapshotFlow' => _spaceSnapshots(request),
         _ => Stream.value(_event(request, status.toJson())),
       };
+
+  /// Replays the current revision and forwards live changes.
+  Stream<CoreEvent> _revisions(CoreWatchRequest request) async* {
+    yield _event(request, 0);
+    yield* revisions.stream.map((value) => _event(request, value));
+  }
 
   /// Keeps the current Space subscribed until the widget releases the watch.
   Stream<CoreEvent> _spaceSnapshots(CoreWatchRequest request) async* {

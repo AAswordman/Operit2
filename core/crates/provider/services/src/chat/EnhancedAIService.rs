@@ -91,8 +91,7 @@ pub struct EnhancedAIService {
     pub conversation_service: ConversationService,
     pub tool_handler: AIToolHandler,
     pub input_processing_state: MutableStateFlow<InputProcessingState>,
-    pub request_window_estimate_flow: MutableStateFlow<Option<i64>>,
-    pub request_window_breakdown_flow: MutableStateFlow<Option<ContextWindowBreakdown>>,
+    pub request_window_estimate_flow: MutableStateFlow<Option<(i64, Option<ContextWindowBreakdown>)>>,
     pub api_preferences: ApiPreferencesMirror,
     pub tool_processing_scope: ToolProcessingScopeMirror,
     pub package_manager: PackageManagerMirror,
@@ -893,7 +892,6 @@ impl EnhancedAIService {
             tool_handler,
             input_processing_state: mutableStateFlow(InputProcessingState::Idle),
             request_window_estimate_flow: mutableStateFlow(None),
-            request_window_breakdown_flow: mutableStateFlow(None),
             api_preferences: ApiPreferencesMirror,
             tool_processing_scope: ToolProcessingScopeMirror,
             package_manager: PackageManagerMirror,
@@ -977,9 +975,7 @@ impl EnhancedAIService {
             shared.request_window_estimate = Some(windowSize);
             shared.request_window_breakdown = breakdown;
         }
-        self.request_window_breakdown_flow.set_value(breakdown);
-        self.request_window_estimate_flow
-            .set_value(Some(windowSize));
+        self.request_window_estimate_flow.set_value(Some((windowSize, breakdown)));
     }
 
     pub async fn estimatePreparedRequestWindow(
@@ -1669,13 +1665,9 @@ impl EnhancedAIService {
     }
 
     #[allow(non_snake_case)]
-    pub fn requestWindowEstimateFlow(&self) -> MutableStateFlow<Option<i64>> {
+    /// Publishes the size and its breakdown as one request snapshot.
+    pub fn requestWindowEstimateFlow(&self) -> MutableStateFlow<Option<(i64, Option<ContextWindowBreakdown>)>> {
         self.request_window_estimate_flow.clone()
-    }
-
-    #[allow(non_snake_case)]
-    pub fn requestWindowBreakdownFlow(&self) -> MutableStateFlow<Option<ContextWindowBreakdown>> {
-        self.request_window_breakdown_flow.clone()
     }
 
     /// Sends a user message through the prompt, provider, and tool loop.
@@ -3252,7 +3244,6 @@ impl Clone for EnhancedAIService {
             tool_handler: self.tool_handler.clone(),
             input_processing_state: self.input_processing_state.clone(),
             request_window_estimate_flow: self.request_window_estimate_flow.clone(),
-            request_window_breakdown_flow: self.request_window_breakdown_flow.clone(),
             api_preferences: self.api_preferences.clone(),
             tool_processing_scope: self.tool_processing_scope.clone(),
             package_manager: self.package_manager.clone(),

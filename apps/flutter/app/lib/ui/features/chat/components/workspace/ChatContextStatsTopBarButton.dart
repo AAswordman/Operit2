@@ -50,14 +50,15 @@ class _ChatContextStatsTopBarButtonState
     extends State<ChatContextStatsTopBarButton> {
   final GlobalKey _menuAnchorKey = GlobalKey();
   OverlayEntry? _menuEntry;
-  Timer? _refreshTimer;
+  StreamSubscription<int>? _contextSubscription;
+  int _summaryRequest = 0;
   Timer? _compactBannerTimer;
   Timer? _routeBannerTimer;
   StreamSubscription<core_proxy.BindingRouteStatus?>? _routeSubscription;
   core_proxy.ChatInputMenuSummary? _summary;
   core_proxy.RuntimeDeviceSpaceTopology? _topology;
   core_proxy.BindingRouteStatus? _bindingStatus;
-  bool _pollingSummary = false;
+  bool _refreshingSummary = false;
   bool _pollingTopology = false;
   bool _topologyFailed = false;
   bool _loading = true;
@@ -91,13 +92,7 @@ class _ChatContextStatsTopBarButtonState
     _attachSpace();
     widget.processingStateListenable?.addListener(_onProcessingStateChanged);
     _bindRouteStatus();
-    unawaited(_loadAllData());
-    _refreshTimer = Timer.periodic(const Duration(seconds: 4), (_) {
-      if (AppVisibilityService.instance.value == AppVisibility.hidden) {
-        return;
-      }
-      unawaited(_loadAllData());
-    });
+    _bindContext();
     AppVisibilityService.instance.addListener(_onVisibilityChanged);
   }
 
@@ -120,7 +115,7 @@ class _ChatContextStatsTopBarButtonState
       _requestEpoch++;
       _compactBannerTimer?.cancel();
       _routeBannerTimer?.cancel();
-      _pollingSummary = false;
+      _refreshingSummary = false;
       _pollingTopology = false;
       _topologyFailed = false;
       _summary = null;
@@ -137,7 +132,7 @@ class _ChatContextStatsTopBarButtonState
       _recentSwitchedDeviceName = null;
       _switchError = null;
       _bindRouteStatus();
-      unawaited(_loadAllData());
+      _bindContext();
     }
   }
 
@@ -150,7 +145,7 @@ class _ChatContextStatsTopBarButtonState
     _detachSpace();
     widget.processingStateListenable?.removeListener(_onProcessingStateChanged);
     AppVisibilityService.instance.removeListener(_onVisibilityChanged);
-    _refreshTimer?.cancel();
+    _contextSubscription?.cancel();
     _compactBannerTimer?.cancel();
     _routeBannerTimer?.cancel();
     _routeSubscription?.cancel();
@@ -280,43 +275,59 @@ class _ChatContextStatsTopBarButtonState
     ]);
   }
 
-  /// Bounds each poll and keeps the last snapshot alongside any refresh error.
-  Future<void> _loadSummary() async {
-    if (_pollingSummary ||
-        _compacting ||
-        _processingState.tag == 'Summarizing') {
-      return;
-    }
-    setState(() => _pollingSummary = true);
+  /// Replaces the subscription when the chat or its runtime changes.
+  void _bindContext() {
+    _contextSubscription?.cancel();
     final epoch = _requestEpoch;
+    _contextSubscription = widget.viewModel
+        .watchContextRevision(widget.currentChatId)
+        .listen((_) {
+          if (mounted && epoch == _requestEpoch) unawaited(_loadSummary());
+        }, onError: (Object error, StackTrace stack) {
+          if (!mounted || epoch != _requestEpoch) return;
+          ClientLogger.e('Context subscription failed', tag: 'ChatContextStats',
+              error: error, stackTrace: stack);
+          setState(() {
+            _loading = false;
+            _loadFailed = true;
+          });
+        });
+    unawaited(_loadTopology());
+    unawaited(_loadObservedSync());
+  }
+
+  /// Only the newest read may update the displayed snapshot.
+  Future<void> _loadSummary() async {
+    final request = ++_summaryRequest;
+    final epoch = _requestEpoch;
+    setState(() => _refreshingSummary = true);
     try {
       final summary = await widget.viewModel.chatCore
           .chatInputMenuSummary(chatId: widget.currentChatId)
           .timeout(const Duration(seconds: 5));
-      if (!mounted || epoch != _requestEpoch) return;
+      if (!mounted || epoch != _requestEpoch || request != _summaryRequest) return;
       setState(() {
         _summary = summary;
         _loading = false;
         _loadFailed = false;
       });
     } catch (error, stackTrace) {
-      if (!mounted || epoch != _requestEpoch) return;
-      final summarizing = _compacting || _processingState.tag == 'Summarizing';
-      if (!summarizing && !_loadFailed) {
-        ClientLogger.e(
-          'Failed to load chat context summary chatId=${widget.currentChatId}',
-          tag: 'ChatContextStats',
-          error: error,
-          stackTrace: stackTrace,
-        );
-      }
-      // Keep the last snapshot; the panel displays the refresh error alongside it.
+      if (!mounted || epoch != _requestEpoch || request != _summaryRequest) return;
+      if (_compacting || _processingState.tag == 'Summarizing') return;
+      ClientLogger.e(
+        'Failed to load chat context summary chatId=${widget.currentChatId}',
+        tag: 'ChatContextStats',
+        error: error,
+        stackTrace: stackTrace,
+      );
       setState(() {
-        _loading = summarizing && _summary == null;
-        if (!summarizing) _loadFailed = true;
+        _loading = false;
+        _loadFailed = true;
       });
     } finally {
-      if (epoch == _requestEpoch) _pollingSummary = false;
+      if (mounted && epoch == _requestEpoch && request == _summaryRequest) {
+        setState(() => _refreshingSummary = false);
+      }
     }
   }
 
@@ -418,6 +429,7 @@ class _ChatContextStatsTopBarButtonState
       _recentSwitchedDeviceName = null;
       _switchError = null;
     });
+    _menuEntry?.markNeedsBuild();
     try {
       final service = widget.viewModel.clients.server.runtimeRemoteLinkService;
       final status = await service.changeChatExecutionDevice(
@@ -439,7 +451,7 @@ class _ChatContextStatsTopBarButtonState
         if (!mounted || epoch != _requestEpoch) return;
         setState(() => _recentSwitchedDeviceName = null);
       });
-      unawaited(_loadAllData());
+      _bindContext();
     } catch (error) {
       if (!mounted || epoch != _requestEpoch) return;
       setState(
@@ -511,7 +523,9 @@ class _ChatContextStatsTopBarButtonState
     _menuEntry = OverlayEntry(builder: _buildMenu);
     Overlay.of(context).insert(_menuEntry!);
     setState(() => _isOpen = true);
-    unawaited(_loadAllData());
+    if (!_refreshingSummary) unawaited(_loadSummary());
+    unawaited(_loadTopology());
+    unawaited(_loadObservedSync());
   }
 
   /// Builds the live menu in its owning pane's overlay coordinate space.
@@ -568,7 +582,7 @@ class _ChatContextStatsTopBarButtonState
                             setState(() => _contextVisualMode = mode),
                         onCompactPressed: _triggerCompaction,
                         onRefreshPressed: _loadAllData,
-                        pollingSummary: _pollingSummary,
+                        pollingSummary: _refreshingSummary,
                       ),
                       const Divider(height: 12),
                       DecentralizedFiberTopologyPanel(

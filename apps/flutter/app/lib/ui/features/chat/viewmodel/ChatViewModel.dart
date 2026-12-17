@@ -215,6 +215,12 @@ class ChatViewModel {
     return _observationChat.chatMessagesFlow(chatId: chatId);
   }
 
+  /// Emits the initial revision and subsequent context changes for this chat.
+  Stream<int> watchContextRevision(String? chatId) {
+    if (chatId == null || chatId.trim().isEmpty) return Stream.value(0);
+    return _observationChat.chatContextRevisionFlow(chatId: chatId);
+  }
+
   /// Watches runtime state for one explicit main-runtime chat id.
   Stream<core_proxy.ChatState> watchChatState(String chatId) {
     return _observationChat.chatStateFlow(chatId: chatId);

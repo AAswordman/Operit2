@@ -609,13 +609,8 @@ impl ChatServiceCore {
                     .find(|chat| chat.id == chatId)
                 {
                     // Navigation restores counters without invalidating a computed context.
-                    let breakdown = delegate.tokenStatisticsDelegate
-                        .getLastContextBreakdown(Some(chat.id.clone()));
-                    let windowSize = if breakdown.is_some() {
-                        delegate.tokenStatisticsDelegate.getLastCurrentWindowSize(Some(chat.id.clone()))
-                    } else {
-                        chat.currentWindowSize
-                    };
+                    let (windowSize, breakdown) = delegate.tokenStatisticsDelegate
+                        .windowFlow(chat.id.clone()).value().1.unwrap_or((chat.currentWindowSize, None));
                     delegate.tokenStatisticsDelegate.setTokenCountsWithBreakdown(
                         Some(chat.id),
                         chat.inputTokens,
@@ -3295,6 +3290,16 @@ impl ChatServiceCore {
             .triggerToggleForFlutter(toggleId, chatId, Some("main".into()))
     }
 
+    /// Invalidates the selected chat's summary after each live or persisted window change.
+    #[allow(non_snake_case)]
+    #[operit_route_macros::operit_core_route(binding = chatId)]
+    pub async fn chatContextRevisionFlow(&self, chatId: String) -> StateFlow<i64> {
+        match self.getTokenStatisticsDelegate() {
+            Some(stats) => stats.windowFlow(chatId).asStateFlow().map(|state| state.0),
+            None => mutableStateFlow(0).asStateFlow(),
+        }
+    }
+
     /// Captures shared accounting handles and releases the receiver before cold prompt estimation.
     #[operit_route_macros::operit_core_route(binding = chatId)]
     pub fn chatInputMenuSummary(
@@ -3323,21 +3328,9 @@ impl ChatServiceCore {
                     .map_err(|e| e.to_string())?,
                 None => None,
             };
-            // A non-zero live estimate tracks every request/tool round and is reseeded on each
-            // persisted write, so it is never older than the row; zero means a cold cache.
-            let mut liveWindowSize = if chatId.is_some() {
-                statistics.as_ref()
-                    .map(|delegate| delegate.getLastCurrentWindowSize(chatId.clone()))
-                    .unwrap_or(0)
-            } else {
-                0
-            };
-            let liveBreakdown = if chatId.is_some() {
-                statistics.as_ref()
-                    .and_then(|delegate| delegate.getLastContextBreakdown(chatId.clone()))
-            } else {
-                None
-            };
+            let flow = chatId.as_ref().and_then(|id| statistics.as_ref().map(|stats| stats.windowFlow(id.clone())));
+            let initial = flow.as_ref().map(|flow| flow.value()).unwrap_or_default();
+            let (mut liveWindowSize, liveBreakdown) = initial.1.unwrap_or_default();
             let persistedWindowSize = chat.as_ref().map(|c| c.currentWindowSize).unwrap_or(0);
             let breakdown = if liveBreakdown.is_some() {
                 liveBreakdown
@@ -3362,12 +3355,9 @@ impl ChatServiceCore {
                         {
                             Ok((windowSize, computedBreakdown)) => {
                                 liveWindowSize = windowSize;
-                                if let Some(delegate) = statistics.as_ref() {
-                                    delegate.cacheContextBreakdown(
-                                        Some(id.clone()),
-                                        windowSize,
-                                        computedBreakdown,
-                                    );
+                                if let Some(flow) = &flow {
+                                    // A cold read must never overwrite a newer tool round or invalidation.
+                                    flow.compare_and_set(initial, (initial.0, Some((windowSize, computedBreakdown))));
                                 }
                                 computedBreakdown
                             }
@@ -3389,6 +3379,8 @@ impl ChatServiceCore {
             } else {
                 None
             };
+            let (liveWindowSize, breakdown) = flow.as_ref().and_then(|flow| flow.value().1)
+                .unwrap_or((liveWindowSize, breakdown));
             let summaryThresholdRatio = if config.summary.enableSummary {
                 let ratio = config.summary.tokenThresholdRatio();
                 (ratio.is_finite() && ratio > 0.0).then_some(ratio)

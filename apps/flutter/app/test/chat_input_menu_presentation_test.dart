@@ -1032,6 +1032,9 @@ class _ContextBridge extends OperitRuntimeBridge {
   /// Replays selected-chat state and routes real registered DSL action events.
   @override
   Stream<CoreEvent> watchStream(CoreWatchRequest request) {
+    if (request.propertyName == 'chatContextRevisionFlow') {
+      return Stream.value(_event(request, 0));
+    }
     if (request.propertyName == 'currentChatIdFlow') {
       return Stream<CoreEvent>.multi((controller) {
         final subscription = _selections.stream.listen(

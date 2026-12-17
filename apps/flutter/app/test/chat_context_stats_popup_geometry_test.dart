@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
 import 'package:operit2/core/link/CoreLinkProtocol.dart';
+import 'package:operit2/core/logging/ClientLogger.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/common/components/AdaptiveSidePanel.dart';
 import 'package:operit2/ui/common/components/OperitModalOverlay.dart';
@@ -15,6 +16,7 @@ import 'package:operit2/ui/features/chat/viewmodel/ChatViewModel.dart';
 
 /// Keeps the real context menu inside the primary pane of a split workspace.
 void main() {
+  setUpAll(ClientLogger.initialize);
   testWidgets('context menu has a stable Chinese name and an accessible modal close', (
     tester,
   ) async {

@@ -700,8 +700,17 @@ class _MenuBridge extends OperitRuntimeBridge {
   Future<CoreEvent> watchSnapshot(CoreWatchRequest request) =>
       throw UnimplementedError();
 
-  /// Rejects stream operations outside the generic menu and permission test scope.
+  /// Emits the initial context revision for native menu statistics.
   @override
-  Stream<CoreEvent> watchStream(CoreWatchRequest request) =>
-      throw UnimplementedError();
+  Stream<CoreEvent> watchStream(CoreWatchRequest request) {
+    if (request.propertyName != 'chatContextRevisionFlow') throw UnimplementedError();
+    return Stream.value(CoreEvent.raw(
+      requestId: request.requestId,
+      target: request.target,
+      propertyName: request.propertyName,
+      kind: 'Snapshot',
+      decodeValue: decodeCoreLink<Object?>,
+      valueBytes: encodeCoreLink(0),
+    ));
+  }
 }

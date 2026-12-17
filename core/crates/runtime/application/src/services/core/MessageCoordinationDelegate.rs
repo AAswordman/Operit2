@@ -880,9 +880,10 @@ impl MessageCoordinationDelegate {
                 .loadChatHistory(chatId.to_string())
                 .map_err(|error| error.to_string())?
                 .ok_or_else(|| format!("Chat does not exist: {chatId}"))?;
+            let window = self.tokenStatisticsDelegate.contextWindowSize(chatId, chat.currentWindowSize);
             if !messages.is_empty()
                 && AIMessageManager::shouldGenerateSummary(
-                    chat.currentWindowSize,
+                    window,
                     maxTokens,
                     policy.tokenUsageThreshold,
                     true,
@@ -900,7 +901,7 @@ impl MessageCoordinationDelegate {
                         chatModelIdOverride: Some(modelId),
                         autoContinue: false,
                         trigger: Some(SummaryTriggerContext {
-                            current_tokens: chat.currentWindowSize,
+                            current_tokens: window,
                             max_tokens: maxTokens,
                             token_usage_threshold: policy.tokenUsageThreshold,
                             trigger_point: SummaryTriggerPoint::BeforeSend,
@@ -932,16 +933,17 @@ impl MessageCoordinationDelegate {
             chatId: Some(chatId.clone()), executionParticipantId: Some(participantId),
             ..SendMessageOptions::new()
         }).await.map_err(|error| error.to_string())?;
-        // For a single participant, use the same persisted window as before-send.
+        // For a single participant, use the same live window as before-send.
         // Rebuilding the stable window can include tools absent from the completed request.
         // In a group, a single persisted window cannot represent all participants.
         let window = if configuration.participants.len() == 1 {
-            self.chatHistoryDelegate
+            let persisted = self.chatHistoryDelegate
                 .chatHistoryManager
                 .loadChatHistory(chatId.clone())
                 .map_err(|error| error.to_string())?
                 .ok_or_else(|| format!("Chat does not exist: {chatId}"))?
-                .currentWindowSize
+                .currentWindowSize;
+            self.tokenStatisticsDelegate.contextWindowSize(&chatId, persisted)
         } else {
             self.refreshStableContextWindow(
                 service, Some(chatId.clone()), None, Some(PromptFunctionType::CHAT), None, None,

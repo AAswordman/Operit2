@@ -5,6 +5,9 @@ use operit_model::ContextWindowBreakdown::ContextWindowBreakdown;
 use operit_providers::chat::EnhancedAIService::EnhancedAIService;
 use operit_store::PreferencesDataStore::{mutableStateFlow, MutableStateFlow, StateFlow};
 
+type WindowSnapshot = (i64, Option<ContextWindowBreakdown>);
+type WindowState = (i64, Option<WindowSnapshot>);
+
 #[derive(Clone)]
 pub struct TokenStatisticsDelegate {
     pub cumulativeInputTokens: i64,
@@ -19,8 +22,7 @@ pub struct TokenStatisticsDelegate {
     pub cumulativeInputTokensByChatKey: HashMap<String, i64>,
     pub cumulativeOutputTokensByChatKey: HashMap<String, i64>,
     // Sends and summaries run on deep-cloned workers; estimates must reach the owning Core.
-    pub lastWindowSizeByChatKey: Arc<Mutex<HashMap<String, i64>>>,
-    pub lastBreakdownByChatKey: Arc<Mutex<HashMap<String, ContextWindowBreakdown>>>,
+    windows: Arc<Mutex<HashMap<String, MutableStateFlow<WindowState>>>>,
     pub perRequestTokenCountByChatKey: HashMap<String, Option<(i64, i64)>>,
     pub activeChatId: Option<String>,
 }
@@ -39,8 +41,7 @@ impl TokenStatisticsDelegate {
             lastCurrentWindowSize: 0,
             cumulativeInputTokensByChatKey: HashMap::new(),
             cumulativeOutputTokensByChatKey: HashMap::new(),
-            lastWindowSizeByChatKey: Arc::new(Mutex::new(HashMap::new())),
-            lastBreakdownByChatKey: Arc::new(Mutex::new(HashMap::new())),
+            windows: Arc::new(Mutex::new(HashMap::new())),
             perRequestTokenCountByChatKey: HashMap::new(),
             activeChatId: None,
         }
@@ -68,7 +69,7 @@ impl TokenStatisticsDelegate {
             .get(&key)
             .copied()
             .unwrap_or(0);
-        let window = self.windowCache().get(&key).copied().unwrap_or(0);
+        let window = self.windowFlow(key.clone()).value().1.map_or(0, |snapshot| snapshot.0);
         let perRequest = self
             .perRequestTokenCountByChatKey
             .get(&key)
@@ -98,18 +99,13 @@ impl TokenStatisticsDelegate {
     pub fn bindChatService(&mut self, chatId: Option<String>, service: &EnhancedAIService) {
         let key = Self::chatKey(chatId.as_ref());
         self.handlePerRequestCounts(key.clone(), service.getPerRequestTokenCounts());
-        self.handleRequestWindowBreakdown(key.clone(), service.getRequestWindowBreakdown());
-        self.handleRequestWindowEstimate(key.clone(), service.getRequestWindowEstimate());
         let mut delegate = self.clone();
-        let estimateKey = key.clone();
         let flow = service.requestWindowEstimateFlow();
-        flow.subscribe(move |windowSize| {
-            delegate.handleRequestWindowEstimate(estimateKey.clone(), windowSize);
-        });
-        let mut breakdownDelegate = self.clone();
-        let breakdownFlow = service.requestWindowBreakdownFlow();
-        breakdownFlow.subscribe(move |breakdown| {
-            breakdownDelegate.handleRequestWindowBreakdown(key.clone(), breakdown);
+        // StateFlow replays its current snapshot when subscribed.
+        flow.subscribe(move |estimate| {
+            if let Some(snapshot) = estimate {
+                delegate.handleRequestWindowEstimate(key.clone(), snapshot);
+            }
         });
     }
 
@@ -127,27 +123,12 @@ impl TokenStatisticsDelegate {
     }
 
     #[allow(non_snake_case)]
-    fn handleRequestWindowEstimate(&mut self, key: String, windowSize: Option<i64>) {
-        if let Some(windowSize) = windowSize {
-            self.windowCache().insert(key.clone(), windowSize);
-            if self.isActiveKey(&key) {
-                self.currentWindowSize = windowSize;
-                self.currentWindowSizeFlow.set_value(windowSize);
-                self.lastCurrentWindowSize = windowSize;
-            }
-        }
-    }
-
-    #[allow(non_snake_case)]
-    fn handleRequestWindowBreakdown(
-        &mut self,
-        key: String,
-        breakdown: Option<ContextWindowBreakdown>,
-    ) {
-        if let Some(breakdown) = breakdown {
-            self.breakdownCache().insert(key, breakdown);
-        } else {
-            self.breakdownCache().remove(&key);
+    fn handleRequestWindowEstimate(&mut self, key: String, snapshot: WindowSnapshot) {
+        self.windowFlow(key.clone()).update(|state| *state = (state.0 + 1, Some(snapshot)));
+        if self.isActiveKey(&key) {
+            self.currentWindowSize = snapshot.0;
+            self.currentWindowSizeFlow.set_value(snapshot.0);
+            self.lastCurrentWindowSize = snapshot.0;
         }
     }
 
@@ -164,8 +145,10 @@ impl TokenStatisticsDelegate {
         self.lastCurrentWindowSize = 0;
         self.cumulativeInputTokensByChatKey.clear();
         self.cumulativeOutputTokensByChatKey.clear();
-        self.windowCache().clear();
-        self.breakdownCache().clear();
+        let flows: Vec<_> = self.windows.lock().unwrap().values().cloned().collect();
+        for flow in flows {
+            flow.update(|state| *state = (state.0 + 1, None));
+        }
         self.perRequestTokenCountByChatKey.clear();
         if let Some(service) = service {
             service.resetTokenCounters();
@@ -232,8 +215,7 @@ impl TokenStatisticsDelegate {
             .insert(key.clone(), inputTokens);
         self.cumulativeOutputTokensByChatKey
             .insert(key.clone(), outputTokens);
-        self.handleRequestWindowBreakdown(key.clone(), breakdown);
-        self.handleRequestWindowEstimate(key.clone(), Some(windowSize));
+        self.handleRequestWindowEstimate(key.clone(), (windowSize, breakdown));
         if self.isActiveKey(&key) {
             self.cumulativeInputTokens = inputTokens;
             self.cumulativeOutputTokens = outputTokens;
@@ -243,32 +225,21 @@ impl TokenStatisticsDelegate {
     }
 
     #[allow(non_snake_case)]
-    pub fn cacheContextBreakdown(
-        &self,
-        chatId: Option<String>,
-        windowSize: i64,
-        breakdown: Option<ContextWindowBreakdown>,
-    ) {
-        let key = Self::chatKey(chatId.as_ref().or(self.activeChatId.as_ref()));
-        self.windowCache().insert(key.clone(), windowSize);
-        if let Some(breakdown) = breakdown {
-            self.breakdownCache().insert(key, breakdown);
-        } else {
-            self.breakdownCache().remove(&key);
-        }
-    }
-
-    #[allow(non_snake_case)]
     pub fn clearContextBreakdown(&self, chatId: Option<String>) {
         let key = Self::chatKey(chatId.as_ref().or(self.activeChatId.as_ref()));
-        self.windowCache().remove(&key);
-        self.breakdownCache().remove(&key);
+        self.windowFlow(key).update(|state| *state = (state.0 + 1, None));
     }
 
-    #[allow(non_snake_case)]
-    pub fn getLastContextBreakdown(&self, chatId: Option<String>) -> Option<ContextWindowBreakdown> {
+    /// Shares a revision and an atomic window snapshot across workers for one chat.
+    pub(crate) fn windowFlow(&self, key: String) -> MutableStateFlow<WindowState> {
+        self.windows.lock().expect("window cache poisoned")
+            .entry(key).or_insert_with(|| mutableStateFlow((0, None))).clone()
+    }
+
+    #[cfg(test)]
+    fn getLastContextBreakdown(&self, chatId: Option<String>) -> Option<ContextWindowBreakdown> {
         let key = Self::chatKey(chatId.as_ref().or(self.activeChatId.as_ref()));
-        self.breakdownCache().get(&key).copied()
+        self.windowFlow(key).value().1.and_then(|snapshot| snapshot.1)
     }
 
     #[allow(non_snake_case)]
@@ -286,24 +257,16 @@ impl TokenStatisticsDelegate {
         )
     }
 
+    /// Use the same request window for the panel and automatic compression checks.
+    pub(crate) fn contextWindowSize(&self, chatId: &str, persisted: i64) -> i64 {
+        let live = self.getLastCurrentWindowSize(Some(chatId.to_owned()));
+        if live > 0 { live } else { persisted }
+    }
+
     #[allow(non_snake_case)]
     pub fn getLastCurrentWindowSize(&self, chatId: Option<String>) -> i64 {
         let key = Self::chatKey(chatId.as_ref().or(self.activeChatId.as_ref()));
-        self.windowCache().get(&key).copied().unwrap_or(0)
-    }
-
-    fn windowCache(&self) -> std::sync::MutexGuard<'_, HashMap<String, i64>> {
-        self.lastWindowSizeByChatKey
-            .lock()
-            .expect("token statistics window cache mutex poisoned")
-    }
-
-    fn breakdownCache(
-        &self,
-    ) -> std::sync::MutexGuard<'_, HashMap<String, ContextWindowBreakdown>> {
-        self.lastBreakdownByChatKey
-            .lock()
-            .expect("token statistics breakdown cache mutex poisoned")
+        self.windowFlow(key).value().1.map_or(0, |snapshot| snapshot.0)
     }
 
     #[allow(non_snake_case)]
@@ -341,7 +304,16 @@ mod window_cache_sharing_tests {
     fn worker_clone_estimates_reach_the_owning_delegate() {
         let owner = TokenStatisticsDelegate::new();
         let mut worker = owner.clone();
-        worker.handleRequestWindowEstimate("chat-a".into(), Some(5000));
+        let a = owner.windowFlow("chat-a".into());
+        let b = owner.windowFlow("chat-b".into());
+        let cold = a.value();
+        assert_eq!(owner.contextWindowSize("chat-a", 123), 123);
+        worker.handleRequestWindowEstimate("chat-a".into(), (5000, None));
+        assert!(!a.compare_and_set(cold, (0, Some((100, None)))));
+        assert_eq!(a.value(), (1, Some((5000, None))));
+        assert_eq!(b.value(), (0, None));
+        assert_eq!(owner.contextWindowSize("chat-a", 123), 5000);
+        assert_eq!(owner.contextWindowSize("chat-b", 123), 123);
         assert_eq!(owner.getLastCurrentWindowSize(Some("chat-a".into())), 5000);
 
         let mut compressionWorker = owner.clone();
