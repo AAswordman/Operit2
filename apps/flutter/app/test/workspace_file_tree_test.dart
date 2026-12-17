@@ -86,6 +86,16 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('an unavailable preview displays the file operation error', (
+    tester,
+  ) async {
+    await mount(tester, open: (_) async => throw StateError('device offline'));
+    await tester.tap(find.text('README.md'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('device offline'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('long press opens compact actions without opening the file', (
     tester,
   ) async {

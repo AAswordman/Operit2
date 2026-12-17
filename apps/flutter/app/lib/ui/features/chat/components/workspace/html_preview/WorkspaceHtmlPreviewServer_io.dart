@@ -2,8 +2,70 @@
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 
+import '../file_preview/WorkspaceMediaSource.dart';
 import 'WorkspaceHtmlPreviewServer.dart';
+
+/// Gives one player a private, short-lived loopback URL for a single resource.
+Future<WorkspaceMediaSource> serveWorkspaceMedia(
+  WorkspaceMediaFile media,
+) async {
+  final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+  final random = Random.secure();
+  final token = List.generate(
+    16,
+    (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+  ).join();
+  final uri = Uri(
+    scheme: 'http',
+    host: server.address.address,
+    port: server.port,
+    pathSegments: [token, 'media.${media.extension}'],
+  );
+  var closed = false;
+  server.listen((request) async {
+    final response = request.response;
+    var disconnected = false;
+    unawaited(
+      response.done.then<void>(
+        (_) => disconnected = true,
+        onError: (Object _) => disconnected = true,
+      ),
+    );
+    try {
+      if (request.uri.path != uri.path) {
+        response.statusCode = HttpStatus.notFound;
+      } else if (request.method != 'GET' && request.method != 'HEAD') {
+        response.statusCode = HttpStatus.methodNotAllowed;
+      } else {
+        final range = media.describe(
+          request.headers[HttpHeaders.rangeHeader]?.join(','),
+        );
+        response.statusCode = range.status;
+        range.headers.forEach(response.headers.set);
+        if (request.method == 'GET') {
+          var offset = range.start;
+          while (!closed && !disconnected && offset <= range.end) {
+            final bytes = await media.block(offset, range.end);
+            if (closed || disconnected) return;
+            response.add(bytes);
+            await response.flush();
+            offset += bytes.length;
+          }
+        }
+      }
+      await response.close();
+    } on Object {
+      // Terminate an incomplete response when seeking, disconnecting, or losing the source.
+      if (!closed && !disconnected) response.deadline = Duration.zero;
+    }
+  });
+  return WorkspaceMediaSource(uri, () async {
+    closed = true;
+    await server.close(force: true);
+  });
+}
 
 class WorkspaceHtmlPreviewServerImpl implements WorkspaceHtmlPreviewServer {
   WorkspaceHtmlPreviewServerImpl({required this.onReadWorkspaceFileBytes}) {

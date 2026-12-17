@@ -9,6 +9,8 @@ import '../../../core/logging/ClientLogger.dart';
 import '../interactions/MessagePressShield.dart';
 import 'MarkdownImageRenderer.dart';
 import 'MarkdownLink.dart';
+import 'MarkdownFileScope.dart';
+import '../../features/chat/components/workspace/file_preview/WorkspaceMediaSource.dart';
 
 const Set<String> _markdownAudioExtensions = <String>{
   'mp3',
@@ -31,7 +33,7 @@ bool isLikelyAudioUrl(String url) {
   return _markdownAudioExtensions.contains(extension);
 }
 
-class MarkdownAudioRenderer extends StatefulWidget {
+class MarkdownAudioRenderer extends StatelessWidget {
   const MarkdownAudioRenderer({
     super.key,
     required this.audioMarkdown,
@@ -41,12 +43,43 @@ class MarkdownAudioRenderer extends StatefulWidget {
   final String audioMarkdown;
   final Color textColor;
 
+  /// Keep the player only while the media address and owner remain the same.
   @override
-  State<MarkdownAudioRenderer> createState() => _MarkdownAudioRendererState();
+  Widget build(BuildContext context) {
+    final scope = MarkdownFileScope.maybeOf(context);
+    final url = extractMarkdownImageUrl(audioMarkdown);
+    if (!isCompleteImageMarkdown(audioMarkdown) || !isLikelyAudioUrl(url)) {
+      return const SizedBox.shrink();
+    }
+    return _MarkdownAudioPlayer(
+      key: ValueKey((
+        url,
+        scope?.basePath,
+        scope?.nodeId,
+        scope?.clients.bridge,
+      )),
+      audioMarkdown: audioMarkdown,
+      scope: scope,
+    );
+  }
 }
 
-class _MarkdownAudioRendererState extends State<MarkdownAudioRenderer> {
+class _MarkdownAudioPlayer extends StatefulWidget {
+  const _MarkdownAudioPlayer({
+    super.key,
+    required this.audioMarkdown,
+    required this.scope,
+  });
+  final String audioMarkdown;
+  final MarkdownFileScope? scope;
+
+  @override
+  State<_MarkdownAudioPlayer> createState() => _MarkdownAudioRendererState();
+}
+
+class _MarkdownAudioRendererState extends State<_MarkdownAudioPlayer> {
   late final AudioPlayer _player;
+  WorkspaceMediaSource? _source;
   StreamSubscription<Duration>? _durationSubscription;
   StreamSubscription<Duration>? _positionSubscription;
   StreamSubscription<PlayerState>? _stateSubscription;
@@ -79,42 +112,19 @@ class _MarkdownAudioRendererState extends State<MarkdownAudioRenderer> {
     });
   }
 
-  @override
-  void didUpdateWidget(covariant MarkdownAudioRenderer oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.audioMarkdown != widget.audioMarkdown) {
-      setState(() {
-        _duration = Duration.zero;
-        _position = Duration.zero;
-        _playerState = PlayerState.stopped;
-        _failed = false;
-      });
-      unawaited(_setSource(extractMarkdownImageUrl(widget.audioMarkdown)));
-    }
-  }
-
+  /// Resolves and prepares the audio resource owned by this message.
   Future<void> _setSource(String audioUrl) async {
-    await Future<void>.value();
-    if (!mounted) {
-      return;
-    }
-    final uri = Uri.tryParse(audioUrl);
-    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
-      if (mounted) {
-        setState(() {
-          _failed = true;
-        });
-      }
-      return;
-    }
     try {
-      await _player.setSourceUrl(audioUrl);
-      if (mounted) {
-        setState(() {
-          _failed = false;
-        });
+      final source = await openMarkdownMedia(audioUrl, widget.scope);
+      if (!mounted) {
+        await source.close();
+        return;
       }
+      _source = source;
+      await _player.setSourceUrl(source.uri.toString());
     } catch (error, stackTrace) {
+      await _source?.close();
+      _source = null;
       ClientLogger.w(
         'Cannot load markdown audio: $audioUrl',
         tag: 'MarkdownAudio',
@@ -131,6 +141,7 @@ class _MarkdownAudioRendererState extends State<MarkdownAudioRenderer> {
 
   @override
   void dispose() {
+    unawaited(_source?.close());
     unawaited(_durationSubscription?.cancel());
     unawaited(_positionSubscription?.cancel());
     unawaited(_stateSubscription?.cancel());
@@ -165,16 +176,8 @@ class _MarkdownAudioRendererState extends State<MarkdownAudioRenderer> {
 
   @override
   Widget build(BuildContext context) {
-    if (!isCompleteImageMarkdown(widget.audioMarkdown)) {
-      return const SizedBox.shrink();
-    }
-
     final audioAlt = extractMarkdownImageAlt(widget.audioMarkdown);
     final audioUrl = extractMarkdownImageUrl(widget.audioMarkdown);
-    if (audioUrl.isEmpty || !isLikelyAudioUrl(audioUrl)) {
-      return const SizedBox.shrink();
-    }
-
     final theme = Theme.of(context);
     final maxSeconds = _duration.inMilliseconds <= 0
         ? 1.0

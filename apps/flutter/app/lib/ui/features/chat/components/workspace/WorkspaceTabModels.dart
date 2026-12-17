@@ -6,6 +6,7 @@ import '../../../../common/contributions/PluginWorkspacePresentation.dart';
 import 'file_preview/WorkspaceTextDocument.dart';
 import 'WorkspaceArtifactOwner.dart';
 import 'WorkspaceFileOpener.dart';
+import 'WorkspaceFileAccess.dart';
 
 export 'WorkspaceFileOpener.dart'
     show
@@ -38,6 +39,7 @@ class WorkspaceTab {
     this.textDocument,
     this.previewKind,
     this.fileOpener,
+    this.fileAccess,
     this.url,
     this.userAgent,
     this.headers,
@@ -65,6 +67,7 @@ class WorkspaceTab {
   final WorkspaceTextDocument? textDocument;
   final WorkspaceFilePreviewKind? previewKind;
   final WorkspaceFileOpener? fileOpener;
+  final WorkspaceFileAccess? fileAccess;
   final String? url;
   final String? userAgent;
   final Map<String, String>? headers;
@@ -97,8 +100,9 @@ class WorkspaceTab {
   /// Switches file presentation while keeping the tab's identity and draft.
   WorkspaceTab withFileOpener(
     WorkspaceFileOpener? opener,
-    WorkspaceTextDocument? document,
-  ) => WorkspaceTab(
+    WorkspaceTextDocument? document, {
+    WorkspaceFileAccess? access,
+  }) => WorkspaceTab(
     kind: kind,
     title: title,
     icon: icon,
@@ -108,6 +112,7 @@ class WorkspaceTab {
     previewKind: previewKind,
     textDocument: document,
     fileOpener: opener,
+    fileAccess: access ?? fileAccess,
     identityToken: identityToken,
     owner: owner,
   );
@@ -130,6 +135,7 @@ class WorkspaceTab {
       textDocument: textDocument,
       previewKind: preview,
       fileOpener: fileOpener,
+      fileAccess: fileAccess,
       identityToken: identityToken,
       owner: owner,
     );

@@ -11,6 +11,7 @@ import 'package:operit2/ui/common/contributions/EmbeddedPluginSurfaceCatalog.dar
 import 'package:operit2/ui/common/contributions/PluginWorkspacePresentation.dart';
 import 'package:operit2/ui/features/chat/components/workspace/WorkspaceSession.dart';
 import 'package:operit2/ui/features/chat/components/workspace/WorkspaceTabModels.dart';
+import 'package:operit2/ui/features/chat/components/workspace/WorkspaceFileAccess.dart';
 import 'package:operit2/ui/features/chat/components/workspace/WorkspaceFileOpener.dart';
 import 'package:operit2/ui/main/navigation/ToolPkgCatalogChangeBus.dart';
 
@@ -189,7 +190,7 @@ void main() {
         toolPkgId: owner,
         entryId: id,
         routeId: '$owner:route',
-        params: {'extensions': extensions},
+        params: {'extensions': extensions, 'maxBytes': 128 * 1024 * 1024},
         surface: 'workspace_file',
         title: id,
         description: '',
@@ -244,28 +245,61 @@ void main() {
         'chatId': 'chat-a',
       });
       expect(bridge.ownersRead, 3);
-      final openers = WorkspaceFileOpener.forFile('Report.DOCX', matches);
+      final openers = WorkspaceFileOpener.forFile('Report.DOCX', matches, 32);
       expect(openers.first.kind, WorkspaceFilePreviewKind.word);
-      expect(openers.skip(1).map((opener) => opener.plugin), matches);
-      final sourceOpeners = WorkspaceFileOpener.forFile('index.php', matches);
-      expect(sourceOpeners.map((opener) => opener.plugin), [...matches, null]);
-      expect(sourceOpeners.last.kind, WorkspaceFilePreviewKind.text);
+      expect(openers.skip(1).map((opener) => opener.plugin), [
+        ...matches,
+        null,
+      ]);
+      expect(openers.last.kind, WorkspaceFilePreviewKind.binary);
+      const limit = 128 * 1024 * 1024;
+      final large = WorkspaceFileOpener.forFile('Report.DOCX', matches, limit);
+      expect(large.first.plugin, matches.first);
+      final huge = WorkspaceFileOpener.forFile(
+        'Report.DOCX',
+        matches,
+        limit + 1,
+      );
+      expect(huge.single.kind, WorkspaceFilePreviewKind.binary);
+      expect(huge.single.exceedsLimit, isTrue);
+      final sourceOpeners = WorkspaceFileOpener.forFile(
+        'index.php',
+        matches,
+        32,
+      );
+      expect(sourceOpeners.map((opener) => opener.plugin), [
+        ...matches,
+        null,
+        null,
+      ]);
+      expect(sourceOpeners[matches.length].kind, WorkspaceFilePreviewKind.text);
       expect(
         sourceOpeners.first.weight,
         greaterThan(sourceOpeners.last.weight),
       );
-      final htmlOpeners = WorkspaceFileOpener.forFile('index.html', matches);
+      final htmlOpeners = WorkspaceFileOpener.forFile(
+        'index.html',
+        matches,
+        32,
+      );
       expect(htmlOpeners.first.kind, WorkspaceFilePreviewKind.html);
       expect(
         htmlOpeners.skip(1).take(matches.length).map((opener) => opener.plugin),
         matches,
       );
-      expect(htmlOpeners.last.kind, WorkspaceFilePreviewKind.text);
-      final svgOpeners = WorkspaceFileOpener.forFile('icon.svg', matches);
+      expect(
+        htmlOpeners[1 + matches.length].kind,
+        WorkspaceFilePreviewKind.text,
+      );
+      final svgOpeners = WorkspaceFileOpener.forFile('icon.svg', matches, 32);
       expect(svgOpeners.first.kind, WorkspaceFilePreviewKind.image);
-      expect(svgOpeners.last.kind, WorkspaceFilePreviewKind.text);
+      expect(
+        svgOpeners[1 + matches.length].kind,
+        WorkspaceFilePreviewKind.text,
+      );
       final sourceSession = WorkspaceSession();
       await sourceSession.openFile(
+        inspect: () async => WorkspaceFileAccess(32),
         path: '/files/index.php',
         relativePath: 'index.php',
         readText: (_) async => throw StateError('Unexpected text read'),
@@ -275,6 +309,7 @@ void main() {
       sourceSession.dispose();
       final session = WorkspaceSession();
       await session.openFile(
+        inspect: () async => WorkspaceFileAccess(32),
         path: '/files/Report.DOCX',
         relativePath: 'folder/Report.DOCX',
         readText: (_) async => throw StateError('Unexpected text read'),

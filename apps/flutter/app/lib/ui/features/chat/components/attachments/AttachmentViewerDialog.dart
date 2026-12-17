@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'dart:convert';
+import 'package:file_selector/file_selector.dart';
 
 import 'package:flutter/material.dart';
 import 'package:operit2/ui/common/markdown/MarkdownCodeTypeface.dart';
@@ -14,6 +15,7 @@ import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 import '../../../packages/screens/ComposeDslImageSource.dart';
 import '../style/input/common/ChatAttachmentImagePreview.dart';
 import '../workspace/file_preview/WorkspaceMediaPreviewWidgets.dart';
+import '../workspace/file_preview/WorkspaceMediaSource.dart';
 
 const GeneratedCoreProxyClients _attachmentMediaClients =
     GeneratedCoreProxyClients(
@@ -684,57 +686,57 @@ class _GeneralAttachmentViewer extends StatelessWidget {
   }
 }
 
-/// Loads audio or video bytes from a media pool id or an ordinary attachment path.
+/// Streams file-backed attachments and retains support for in-memory media pool ids.
 class _MediaPoolAttachmentPreview extends StatelessWidget {
   const _MediaPoolAttachmentPreview({required this.attachment});
 
   final ChatAttachment attachment;
 
+  /// Binds playback to the selected attachment rather than the dialog lifetime.
   @override
-  Widget build(BuildContext context) {
-    return FutureBuilder<Uint8List>(
-      future: _readAttachmentMediaBytes(attachment),
-      builder: (context, snapshot) {
-        if (snapshot.hasError) {
-          return Text(
-            snapshot.error.toString(),
-            style: Theme.of(context).textTheme.bodySmall,
+  Widget build(BuildContext context) => WorkspaceMediaPreview(
+    key: ValueKey((
+      attachment.id,
+      attachment.path,
+      attachment.nodeId,
+      attachment.mediaPoolType,
+    )),
+    open: _open,
+    title: attachment.filename,
+    video: attachment.mimeType.startsWith('video/'),
+    error: (error) =>
+        Text(error.toString(), style: Theme.of(context).textTheme.bodySmall),
+  );
+
+  /// Preserves the storage owner and routing hints of each attachment type.
+  Future<WorkspaceMediaSource> _open() async {
+    if (attachment.mediaPoolType != null) {
+      final data = await _attachmentMediaClients
+          .servicesRuntimeHostInteractionService
+          .getMediaPoolData(
+            mediaType: attachment.mediaPoolType!,
+            id: attachment.id,
           );
-        }
-        if (!snapshot.hasData) {
-          return const Center(child: CircularProgressIndicator());
-        }
-        final bytes = snapshot.requireData;
-        if (attachment.mimeType.startsWith('audio/')) {
-          return WorkspaceAudioPreview(
-            bytes: bytes,
-            title: attachment.filename,
-          );
-        }
-        return WorkspaceVideoPreview(
-          bytes: bytes,
-          fileName: attachment.filename,
-        );
-      },
+      return WorkspaceMediaSource.fromFile(
+        XFile.fromData(base64Decode(data.base64), mimeType: data.mimeType),
+        attachment.filename,
+      );
+    }
+    final path = attachment.path ?? attachment.id;
+    final address = composeDslVfsImagePath(path);
+    if (address != null) {
+      return WorkspaceMediaSource.open(
+        address,
+        sourceNode: attachment.nodeId,
+        preferLocal: true,
+      );
+    }
+    final uri = Uri.tryParse(path);
+    return WorkspaceMediaSource.fromFile(
+      XFile(uri?.scheme == 'file' ? uri!.toFilePath() : path),
+      attachment.filename,
     );
   }
-}
-
-/// Reads attachment media bytes through the runtime pool bridge or file host.
-Future<Uint8List> _readAttachmentMediaBytes(ChatAttachment attachment) async {
-  if (attachment.mediaPoolType != null) {
-    final data = await _attachmentMediaClients
-        .servicesRuntimeHostInteractionService
-        .getMediaPoolData(
-          mediaType: attachment.mediaPoolType!,
-          id: attachment.id,
-        );
-    return base64Decode(data.base64);
-  }
-  return readChatAttachmentFileBytes(
-    attachment.path ?? attachment.id,
-    sourceNodeId: attachment.nodeId,
-  );
 }
 
 bool isTextLikeMimeType(String mimeType) {

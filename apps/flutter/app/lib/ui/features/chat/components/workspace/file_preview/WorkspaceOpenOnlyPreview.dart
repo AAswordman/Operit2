@@ -7,6 +7,18 @@ import 'package:operit2/l10n/AppLocalization.dart';
 import '../WorkspaceTabModels.dart';
 import 'WorkspaceExternalOpenAction.dart';
 
+/// Formats the stored byte count independently of the decoded preview.
+String _fileSize(int bytes) {
+  var value = bytes.toDouble();
+  for (final unit in ['B', 'KiB', 'MiB', 'GiB', 'TiB']) {
+    if (value < 1024 || unit == 'TiB') {
+      return '${value.toStringAsFixed(value % 1 == 0 ? 0 : 1)} $unit';
+    }
+    value /= 1024;
+  }
+  throw StateError('Invalid file size');
+}
+
 class WorkspaceOpenOnlyPreview extends StatelessWidget {
   const WorkspaceOpenOnlyPreview({
     super.key,
@@ -57,7 +69,7 @@ class WorkspaceOpenOnlyPreviewBody extends StatelessWidget {
     final l10n = context.l10n;
     final filePath = tab.filePath;
     return Center(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -66,6 +78,9 @@ class WorkspaceOpenOnlyPreviewBody extends StatelessWidget {
             const SizedBox(height: 12),
             Text(
               title,
+              textAlign: TextAlign.center,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
               style: theme.textTheme.titleMedium?.copyWith(
                 color: theme.colorScheme.onSurface,
                 fontWeight: OperitFontWeight.bold,
@@ -73,7 +88,9 @@ class WorkspaceOpenOnlyPreviewBody extends StatelessWidget {
             ),
             const SizedBox(height: 6),
             Text(
-              detail,
+              tab.fileAccess == null
+                  ? detail
+                  : '${_fileSize(tab.fileAccess!.size)} · $detail',
               textAlign: TextAlign.center,
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
@@ -81,23 +98,20 @@ class WorkspaceOpenOnlyPreviewBody extends StatelessWidget {
             ),
             if (filePath != null) ...<Widget>[
               const SizedBox(height: 16),
-              WorkspaceExternalOpenAction(
+              WorkspaceLocalFileAction(
+                tab: tab,
                 identity: (tab.identityToken, filePath, tab.absolutePath),
-                builder: (context, opening, run) => FilledButton.icon(
-                  onPressed: opening
-                      ? null
-                      : () => run(() => onOpenWorkspaceFile(filePath)),
-                  icon: opening
-                      ? const SizedBox.square(
-                          dimension: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.open_in_new),
-                  label: Text(
-                    opening ? l10n.workspaceFileOpening : l10n.openFile,
-                  ),
-                ),
+                open: () =>
+                    onOpenWorkspaceFile(tab.fileAccess?.localPath ?? filePath),
               ),
+              if (tab.fileAccess?.download != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  l10n.workspaceTemporaryCopy,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodySmall,
+                ),
+              ],
             ],
           ],
         ),

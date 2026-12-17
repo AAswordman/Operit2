@@ -26,14 +26,36 @@ enum WorkspaceFilePreviewKind {
 class WorkspaceFileOpener {
   /// Registers one official Dart renderer as a built-in opening method.
   const WorkspaceFileOpener.builtIn(WorkspaceFilePreviewKind this.kind)
-    : plugin = null;
+    : plugin = null,
+      exceedsLimit = false;
+
+  /// Keeps file details and the local action available for every format.
+  const WorkspaceFileOpener.details(this.exceedsLimit)
+    : kind = WorkspaceFilePreviewKind.binary,
+      plugin = null;
 
   /// Registers a plugin application alongside the built-in opening methods.
   const WorkspaceFileOpener.plugin(PluginWorkspacePresentation this.plugin)
-    : kind = null;
+    : kind = null,
+      exceedsLimit = false;
 
   final WorkspaceFilePreviewKind? kind;
   final PluginWorkspacePresentation? plugin;
+  final bool exceedsLimit;
+
+  /// Only readers that materialize the entire file need an input budget.
+  int? get maxBytes => switch (kind) {
+    null => plugin!.maxBytes,
+    WorkspaceFilePreviewKind.binary ||
+    WorkspaceFilePreviewKind.audio ||
+    WorkspaceFilePreviewKind.video => null,
+    WorkspaceFilePreviewKind.text ||
+    WorkspaceFilePreviewKind.markdown ||
+    WorkspaceFilePreviewKind.html => 8 * 1024 * 1024,
+    WorkspaceFilePreviewKind.image ||
+    WorkspaceFilePreviewKind.pdf => 32 * 1024 * 1024,
+    _ => 16 * 1024 * 1024,
+  };
 
   static const _weights = <WorkspaceFilePreviewKind?, int>{
     WorkspaceFilePreviewKind.image: 200,
@@ -46,6 +68,7 @@ class WorkspaceFileOpener {
     WorkspaceFilePreviewKind.html: 200,
     WorkspaceFilePreviewKind.markdown: 200,
     WorkspaceFilePreviewKind.text: 0,
+    WorkspaceFilePreviewKind.binary: -100,
     null: 100,
   };
 
@@ -74,9 +97,7 @@ class WorkspaceFileOpener {
         WorkspaceFilePreviewKind.word => l10n.wordPreview,
         WorkspaceFilePreviewKind.spreadsheet => l10n.spreadsheetPreview,
         WorkspaceFilePreviewKind.presentation => l10n.presentationPreview,
-        WorkspaceFilePreviewKind.binary => throw StateError(
-          'No binary renderer',
-        ),
+        WorkspaceFilePreviewKind.binary => l10n.workspaceFileDetails,
       };
 
   /// Lists only built-in applications that support the file's actual format.
@@ -95,14 +116,25 @@ class WorkspaceFileOpener {
     ]);
   }
 
-  /// Combines official Dart applications and registered plugin applications.
+  /// Applies the same size constraints to automatic selection and the manual menu.
   static List<WorkspaceFileOpener> forFile(
     String path,
     List<PluginWorkspacePresentation> plugins,
-  ) => _rank([
-    ...builtInsForPath(path),
-    for (final plugin in plugins) WorkspaceFileOpener.plugin(plugin),
-  ]);
+    int size,
+  ) {
+    final candidates = [
+      ...builtInsForPath(path),
+      for (final plugin in plugins) WorkspaceFileOpener.plugin(plugin),
+    ];
+    final allowed = candidates.where((opener) {
+      final limit = opener.maxBytes;
+      return limit == null || size <= limit;
+    }).toList();
+    allowed.add(
+      WorkspaceFileOpener.details(candidates.isNotEmpty && allowed.isEmpty),
+    );
+    return _rank(allowed);
+  }
 
   /// Sorts all applications by weight while retaining declared order for ties.
   static List<WorkspaceFileOpener> _rank(List<WorkspaceFileOpener> openers) {

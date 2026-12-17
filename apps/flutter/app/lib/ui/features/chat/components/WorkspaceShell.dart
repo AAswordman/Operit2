@@ -16,6 +16,7 @@ import '../viewmodel/WorkspaceFileModels.dart';
 import 'workspace/WorkspaceLayoutMetrics.dart';
 import 'workspace/WorkspacePanel.dart';
 import 'workspace/WorkspaceSession.dart';
+import 'workspace/WorkspaceFileAccess.dart';
 import 'workspace/WorkspaceSessionStore.dart';
 
 class WorkspaceShell extends StatelessWidget {
@@ -77,6 +78,7 @@ class WorkspaceShell extends StatelessWidget {
     await workspaceSession.openFile(
       path: resolved,
       relativePath: resolved,
+      inspect: () => WorkspaceFileAccess.inspect(_clients, resolved),
       readText: onReadWorkspaceTextFile,
       resolveOpeners: () => PluginWorkspacePresentation.forFile(
         clients: _clients,

@@ -1,12 +1,12 @@
 // ignore_for_file: file_names
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
 
-import '../../features/packages/screens/ComposeDslImageSource.dart';
-import '../../../core/proxy/generated/CoreProxyClients.g.dart';
-import '../../../core/runtime/RuntimeFileBytes.dart';
 import '../../../core/logging/ClientLogger.dart';
+import '../../features/chat/components/workspace/file_preview/WorkspaceMediaSource.dart';
 import '../interactions/MessagePressShield.dart';
 import 'MarkdownFileScope.dart';
 import 'MarkdownAudioRenderer.dart';
@@ -31,39 +31,6 @@ bool isLikelyVideoUrl(String url) {
   return _markdownVideoExtensions.contains(extension);
 }
 
-/// Resolves local and VFS videos through the same file host as attachments.
-Future<Uri> resolveMarkdownVideoUri(
-  String source, {
-  String? basePath,
-  String? nodeId,
-  GeneratedCoreProxyClients clients = imageSourceClients,
-}) async {
-  final uri = Uri.tryParse(source);
-  if (uri != null &&
-      (uri.scheme == 'http' || uri.scheme == 'https' || uri.scheme == 'data')) {
-    return uri;
-  }
-  final bytes = await readRuntimeFileBytes(
-    clients,
-    markdownFileLinkPath(source) ?? source,
-    directory: basePath,
-    sourceNode: nodeId,
-    preferLocal: true,
-  );
-  final extension = normalizeMarkdownMediaUrl(source).split('.').last;
-  final mimeType = switch (extension) {
-    'mp4' || 'm4v' => 'video/mp4',
-    'webm' => 'video/webm',
-    'mkv' => 'video/x-matroska',
-    'mov' => 'video/quicktime',
-    '3gp' => 'video/3gpp',
-    'avi' => 'video/x-msvideo',
-    'ogv' => 'video/ogg',
-    _ => throw UnsupportedError('Unsupported Markdown video: $source'),
-  };
-  return Uri.dataFromBytes(bytes, mimeType: mimeType);
-}
-
 class MarkdownVideoRenderer extends StatefulWidget {
   const MarkdownVideoRenderer({
     super.key,
@@ -82,6 +49,7 @@ class MarkdownVideoRenderer extends StatefulWidget {
 
 class _MarkdownVideoRendererState extends State<MarkdownVideoRenderer> {
   VideoPlayerController? _controller;
+  WorkspaceMediaSource? _source;
   Future<void>? _initializeFuture;
   bool _failed = false;
   MarkdownFileScope? _scope;
@@ -123,15 +91,13 @@ class _MarkdownVideoRendererState extends State<MarkdownVideoRenderer> {
   Future<void> _initializeController(String videoUrl, int generation) async {
     VideoPlayerController? controller;
     try {
-      final scope = _scope;
-      final uri = await resolveMarkdownVideoUri(
-        videoUrl,
-        basePath: scope?.basePath,
-        nodeId: scope?.nodeId,
-        clients: scope?.clients ?? imageSourceClients,
-      );
-      if (!mounted || generation != _loadGeneration) return;
-      controller = VideoPlayerController.networkUrl(uri);
+      final source = await openMarkdownMedia(videoUrl, _scope);
+      if (!mounted || generation != _loadGeneration) {
+        await source.close();
+        return;
+      }
+      _source = source;
+      controller = VideoPlayerController.networkUrl(source.uri);
       await controller.initialize();
       if (!mounted || generation != _loadGeneration) {
         await controller.dispose();
@@ -142,6 +108,8 @@ class _MarkdownVideoRendererState extends State<MarkdownVideoRenderer> {
     } catch (error, stackTrace) {
       await controller?.dispose();
       if (!mounted || generation != _loadGeneration) return;
+      unawaited(_source?.close());
+      _source = null;
       ClientLogger.w(
         'Cannot load markdown video: $videoUrl',
         tag: 'MarkdownVideo',
@@ -166,6 +134,8 @@ class _MarkdownVideoRendererState extends State<MarkdownVideoRenderer> {
   /// Invalidates pending loads and releases the active player.
   void _releaseController() {
     _loadGeneration++;
+    unawaited(_source?.close());
+    _source = null;
     final controller = _controller;
     _controller = null;
     _initializeFuture = null;

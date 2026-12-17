@@ -161,11 +161,17 @@ class _WorkspaceFileTreeState extends State<WorkspaceFileTree> {
     return rows;
   }
 
-  void _activate(WorkspaceFileEntry entry) {
+  /// Keeps metadata and read failures in the originating file tree.
+  Future<void> _activate(WorkspaceFileEntry entry) async {
     _focus.requestFocus();
     setState(() => _selected = entry.relativePath);
     if (!entry.isDirectory) {
-      widget.onOpenFile(entry);
+      final generation = _generation;
+      try {
+        await widget.onOpenFile(entry);
+      } catch (error) {
+        if (mounted && generation == _generation) _showError(error);
+      }
       return;
     }
     _toggleDirectory(entry.relativePath);

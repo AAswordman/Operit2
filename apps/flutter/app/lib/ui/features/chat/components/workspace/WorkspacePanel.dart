@@ -36,6 +36,7 @@ import 'WorkspaceOverviewContributionCatalog.dart';
 import 'WorkspaceTabContent.dart';
 import 'WorkspaceTabModels.dart';
 import 'WorkspaceFileOpener.dart';
+import 'WorkspaceFileAccess.dart';
 import 'WorkspaceArtifactOwner.dart';
 import 'WorkspaceArtifactPicker.dart';
 import 'WorkspaceDeviceSessionPicker.dart';
@@ -2372,6 +2373,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
   Future<void> _openFileTab(WorkspaceFileEntry entry) => _session.openFile(
     path: entry.path,
     relativePath: entry.relativePath,
+    inspect: () => WorkspaceFileAccess.inspect(_coreClients, entry.path),
     readText: widget.onReadWorkspaceTextFile,
     resolveOpeners: () => _fileOpeners(entry.path, entry.relativePath),
   );
@@ -2393,9 +2395,13 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     if (path == null) return;
     final chatId = widget.currentChatId;
     try {
+      final address = tab.absolutePath!;
+      final access = await WorkspaceFileAccess.inspect(_coreClients, address);
+      if (!mounted || chatId != widget.currentChatId) return;
       final openers = WorkspaceFileOpener.forFile(
-        path,
-        await _fileOpeners(tab.absolutePath ?? path, path),
+        address,
+        await _fileOpeners(address, path),
+        access.size,
       );
       if (!mounted ||
           !_containsWorkspaceTab(tab) ||
@@ -2418,7 +2424,12 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
           !_containsWorkspaceTab(tab)) {
         return;
       }
-      if (selected.identity == current) return;
+      final previous = tab.fileAccess;
+      final unchanged =
+          previous != null &&
+          previous.size == access.size &&
+          (previous.download == null) == (access.download == null);
+      if (selected.identity == current && unchanged) return;
       final opener = selected.plugin;
       if (_session.dirtyPluginFiles.contains(tab) &&
           (!await _confirmDiscardPluginFile() || !mounted)) {
@@ -2453,7 +2464,11 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
       if (index < 0) return;
       setState(() {
         _session.dirtyPluginFiles.remove(tab);
-        tabs[index] = tab.withFileOpener(selected, document);
+        tabs[index] = tab.withFileOpener(
+          selected,
+          document,
+          access: unchanged ? previous : access,
+        );
         _setSelectedIndexForPane(pane, index);
       });
     } catch (error) {

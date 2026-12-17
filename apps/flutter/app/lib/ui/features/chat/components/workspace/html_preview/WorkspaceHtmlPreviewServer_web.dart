@@ -1,8 +1,54 @@
 // ignore_for_file: file_names
 
 import 'dart:convert';
+import 'dart:js_interop';
 
+import '../file_preview/WorkspaceMediaSource.dart';
 import 'WorkspaceHtmlPreviewServer.dart';
+
+/// Registers only the active file's range callbacks with the browser Host.
+@JS('operitMedia.open')
+external JSPromise<JSString> _openMedia(
+  JSString extension,
+  JSFunction describe,
+  JSFunction read,
+);
+
+/// Revokes a player URL and its access to the page's VFS.
+@JS('operitMedia.close')
+external void _closeMedia(JSString url);
+
+/// Publishes the same range contract through a browser-controlled URL.
+Future<WorkspaceMediaSource> serveWorkspaceMedia(
+  WorkspaceMediaFile media,
+) async {
+  /// Describes the response without fetching the requested body.
+  JSAny? describe(JSString? header) {
+    final range = media.describe(header?.toDart);
+    return {
+      'status': range.status,
+      'headers': range.headers,
+      'start': range.start,
+      'end': range.end,
+    }.jsify();
+  }
+
+  /// Transfers exactly one requested block back to the worker.
+  JSPromise<JSUint8Array> read(JSNumber start, JSNumber end) => media
+      .block(start.toDartInt, end.toDartInt)
+      .then((bytes) => bytes.toJS)
+      .toJS;
+
+  final url = await _openMedia(
+    media.extension.toJS,
+    describe.toJS,
+    read.toJS,
+  ).toDart;
+  return WorkspaceMediaSource(
+    Uri.parse(url.toDart),
+    () async => _closeMedia(url),
+  );
+}
 
 class WorkspaceHtmlPreviewServerImpl implements WorkspaceHtmlPreviewServer {
   WorkspaceHtmlPreviewServerImpl({required this.onReadWorkspaceFileBytes});
