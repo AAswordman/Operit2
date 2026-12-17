@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager, nullcontext
 import base64
 import hashlib
 import json
@@ -10,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 import urllib.parse
 import urllib.request
@@ -579,8 +581,38 @@ def _discover_vm_service() -> str:
             f"found {len(candidates)}"
         )
     discovered = next(iter(candidates))
-    print(f"AUTO-DISCOVERED-VM-SERVICE: {discovered}")
+    print("Found the Flutter development service")
     return discovered
+
+
+@contextmanager
+def _android_service(serial: str):
+    """Forward just the selected Operit Debug VM and remove only our own forwarding rule."""
+    command = ["adb", "-s", serial] if serial else ["adb", "-d"]
+
+    def adb(*args: str) -> str:
+        """Run adb without logging the private VM address."""
+        return subprocess.check_output([*command, *args], timeout=30, encoding="utf-8", errors="replace").strip()
+
+    adb("shell", "am", "start", "-W", "-n", "app.operit.debug/app.operit.MainActivity")
+    deadline = time.monotonic() + 12
+    while True:
+        pid = adb("shell", "pidof", "app.operit.debug")
+        if not pid.isdigit():
+            raise RuntimeError("Expected one running Operit Debug process")
+        logs = adb("logcat", "-d", "--pid=" + pid, "flutter:I", "*:S")
+        matches = re.findall(r"Dart VM service is listening on http://127\.0\.0\.1:(\d+)(/[^\s]+)", logs)
+        if matches:
+            break
+        if time.monotonic() >= deadline:
+            raise RuntimeError("Operit Debug VM address unavailable. Restart Debug or pass --vm-service.")
+        time.sleep(0.25)
+    remote, path = matches[-1]
+    port = adb("forward", "tcp:0", "tcp:" + remote)
+    try:
+        yield "http://127.0.0.1:" + port + path
+    finally:
+        adb("forward", "--remove", "tcp:" + port)
 
 
 # Uploads packages and waits for the running application's reload acknowledgement.
@@ -594,6 +626,7 @@ def _maybe_hot_reload_output(
     disabled: bool,
     timeout_seconds: float,
     vm_service: str | None,
+    install: Path | None = None,
 ) -> None:
     if dry_run or disabled:
         return
@@ -623,12 +656,24 @@ def _maybe_hot_reload_output(
     if len(isolates) != 1:
         raise RuntimeError("Expected exactly one app isolate with ext.operit.reloadPlugins; restart the debug app with the new endpoint")
     isolate_id = isolates[0]
-    call("ext.operit.reloadPlugins", isolateId=isolate_id, action="begin")
-    for artifact in _iter_signature_files(_collect_hot_reload_outputs(output_dir)):
-        content = base64.b64encode(artifact.read_bytes()).decode("ascii")
+    begin = call("ext.operit.reloadPlugins", isolateId=isolate_id, action="begin")
+    if install and not begin.get("verifiedToolPkgImport"):
+        raise RuntimeError("The running Debug app lacks verified ToolPkg import. Update the Debug host once.")
+    artifacts = [install] if install else _iter_signature_files(_collect_hot_reload_outputs(output_dir))
+    for artifact in artifacts:
+        raw = artifact.read_bytes()
+        content = base64.b64encode(raw).decode("ascii")
         for offset in range(0, len(content), 24000):
             call("ext.operit.reloadPlugins", isolateId=isolate_id, action="chunk",
                  name=artifact.name, content=content[offset:offset + 24000])
+    if install:
+        digest = hashlib.sha256(raw).hexdigest()
+        result = call("ext.operit.reloadPlugins", isolateId=isolate_id, action="install",
+                      name=install.name, sha256=digest)
+        if result.get("sha256") != digest or not result.get("ok") or not result.get("package"):
+            raise RuntimeError("Core did not confirm the active ToolPkg bytes")
+        print(f"HOT-RELOAD-DONE: {result['package']} v{result['version']} sha256={digest}")
+        return
     call("ext.operit.reloadPlugins", isolateId=isolate_id, action="commit")
     signature = _compute_hot_reload_signature(output_dir)
     state_file = source_dir / HOT_RELOAD_STATE_FILE
@@ -890,9 +935,10 @@ def _delete_unplanned_outputs(output_dir: Path, planned_names: set[str], *, dry_
 # Synchronizes one plugin source directory into its runtime output directory.
 def _sync(
     source_dir: Path, output_dir: Path, *, dry_run: bool, jobs: int = DEFAULT_JOBS,
+    selected: SyncPlanItem | None = None,
 ) -> tuple[int, int, int]:
     repo_root = _repo_root()
-    plans = _collect_sync_plan(source_dir)
+    plans = [selected] if selected else _collect_sync_plan(source_dir)
     _prebuild_plans(repo_root, source_dir, plans, dry_run=dry_run, jobs=jobs)
     state_file = source_dir / ".sync_state.json"
     state = _load_state(state_file)
@@ -901,7 +947,7 @@ def _sync(
         output_dir.mkdir(parents=True, exist_ok=True)
 
     planned_names = {plan.destination_name for plan in plans}
-    deleted = _delete_unplanned_outputs(output_dir, planned_names, dry_run=dry_run)
+    deleted = 0 if selected else _delete_unplanned_outputs(output_dir, planned_names, dry_run=dry_run)
     # Writes each independent artifact to its own destination after successful prebuilds.
     def sync_plan(plan: SyncPlanItem) -> tuple[int, int, dict[str, str]]:
         destination = output_dir / plan.destination_name
@@ -965,6 +1011,32 @@ def _stage_flutter_assets(source_dir: Path, output_dir: Path, *, dry_run: bool) 
             _copy_if_changed(source, destination)
 
 
+def _deploy_toolpkg(args: argparse.Namespace) -> None:
+    """Build one ToolPkg into isolated output and verify it through the running Core importer."""
+    start = time.monotonic()
+    scopes = {"all": ("buildin", "external", "examples"), "runtime": ("buildin", "external")}
+    matches = [plan for scope in scopes.get(args.source, (args.source,))
+               for plan in _collect_sync_plan(_plugin_packages_root() / scope)
+               if plan.destination_name == args.package.removesuffix(".toolpkg") + ".toolpkg"]
+    if len(matches) != 1:
+        raise ValueError(f"Expected one matching ToolPkg for {args.package!r} in {args.source}, found {len(matches)}")
+    plan = matches[0]
+    source = plan.source.parent
+    output = _plugins_root() / ".out" / "debug" / source.name / plan.destination_name.removesuffix(".toolpkg")
+    if plan.mode == "copy-script-toolpkg":
+        _prepare_corepack(dry_run=args.dry_run)
+    _sync(source, output, dry_run=args.dry_run, jobs=1, selected=plan)
+    if args.dry_run:
+        return
+    built = time.monotonic()
+    service = _android_service(args.android) if args.android is not None else nullcontext(args.vm_service)
+    with service as vm:
+        _maybe_hot_reload_output(source, output, state_key="", label=plan.destination_name,
+                                 dry_run=False, disabled=False, timeout_seconds=args.hot_reload_timeout,
+                                 vm_service=vm, install=output / plan.destination_name)
+    print(f"Build {built-start:.2f}s, install and verify {time.monotonic()-built:.2f}s")
+
+
 # Parses a positive concurrency limit before starting any build commands.
 def _positive_jobs(value: str) -> int:
     jobs = int(value)
@@ -1012,9 +1084,21 @@ def _sync_main() -> int:
     parser.add_argument("--no-hot-reload", action="store_true")
     parser.add_argument("--flutter-assets", action="store_true",
                         help="Stage prepared runtime packages in Flutter's application assets.")
-    parser.add_argument("--vm-service", help="Authenticated VM Service URL printed by fvm flutter run")
-    parser.add_argument("--hot-reload-timeout", type=float, default=5.0)
+    parser.add_argument("--package", help="Build and install one ToolPkg by folder name, with Core readback")
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument("--vm-service", help="Authenticated VM Service URL printed by fvm flutter run")
+    target.add_argument("--android", nargs="?", const="", metavar="SERIAL", help="Target Operit Debug via adb")
+    parser.add_argument("--hot-reload-timeout", type=float)
     args = parser.parse_args()
+    if args.hot_reload_timeout is None:
+        args.hot_reload_timeout = 30.0 if args.package else 5.0
+    if args.android is not None and not args.package:
+        parser.error("--android requires --package")
+    if args.package:
+        if args.no_hot_reload or args.flutter_assets:
+            parser.error("--package installs directly and cannot be combined with asset staging or --no-hot-reload")
+        _deploy_toolpkg(args)
+        return 0
     if not args.dry_run:
         maintain_build_cache(repo_root)
 

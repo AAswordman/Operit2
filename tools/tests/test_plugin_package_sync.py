@@ -1,6 +1,8 @@
 """Verify ToolPkg identity depends on file contents rather than filesystem metadata."""
 
+import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -28,6 +30,69 @@ class PluginPackageSyncTests(unittest.TestCase):
         patcher = patch.object(SYNC, "maintain_build_cache")
         patcher.start()
         self.addCleanup(patcher.stop)
+
+    # A package-only deployment must never stage, prune or compile other packages.
+    def test_single_toolpkg_build_is_isolated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            source = root / "packages" / "buildin"
+            for name in ("first", "second"):
+                (source / name).mkdir(parents=True)
+                (source / name / "manifest.json").write_text("{}", encoding="utf-8")
+            output = root / ".out" / "debug" / "buildin" / "first"
+            output.mkdir(parents=True)
+            sibling = output / "second.toolpkg"
+            sibling.write_bytes(b"old")
+            with patch.object(SYNC, "_repo_root", return_value=root), \
+                    patch.object(SYNC, "_plugins_root", return_value=root), \
+                    patch.object(SYNC, "_generate_plugin_sdk_types") as generate, \
+                    patch.object(SYNC, "_validate_plugin_packages") as validate, \
+                    patch.object(SYNC, "_maybe_hot_reload_output") as publish, \
+                    patch.object(sys, "argv", ["sync", "--source", "buildin", "--package", "first"]):
+                self.assertEqual(SYNC._sync_main(), 0)
+            generate.assert_not_called()
+            validate.assert_not_called()
+            publish.assert_called_once()
+            self.assertEqual(publish.call_args.kwargs["install"], output / "first.toolpkg")
+            self.assertTrue(zipfile.is_zipfile(output / "first.toolpkg"))
+            self.assertEqual(sibling.read_bytes(), b"old")
+
+    # A bulk-only endpoint or a stale readback must never report a successful install.
+    def test_verified_install_requires_matching_core_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "test.toolpkg"
+            archive.write_bytes(b"test")
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            options = dict(state_key="", label="test", dry_run=False, disabled=False, timeout_seconds=1,
+                           vm_service="http://localhost:1/", install=archive)
+            for mode in ("legacy", "stale", "ok"):
+                replies = [{"isolates": [{"id": "test"}]}, {"extensionRPCs": ["ext.operit.reloadPlugins"]},
+                           {"verifiedToolPkgImport": mode != "legacy"}, {"ok": True},
+                           {"ok": True, "sha256": digest if mode == "ok" else "old",
+                            "package": "test", "version": "1"}]
+                responses = [io.BytesIO(json.dumps({"result": reply}).encode()) for reply in replies]
+                with patch.object(SYNC.urllib.request, "urlopen", side_effect=responses) as rpc:
+                    if mode == "ok":
+                        SYNC._maybe_hot_reload_output(root, root, **options)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "lacks verified|did not confirm"):
+                            SYNC._maybe_hot_reload_output(root, root, **options)
+                    self.assertEqual(rpc.call_count, 3 if mode == "legacy" else 5)
+                    if mode != "legacy":
+                        self.assertIn("action=install", rpc.call_args.args[0])
+                        self.assertIn("sha256=" + digest, rpc.call_args.args[0])
+
+    # A failed publish must release only the forwarding rule allocated for this run.
+    def test_android_service_removes_only_its_forward(self):
+        logs = "Dart VM service is listening on http://127.0.0.1:7890/test/"
+        with patch.object(subprocess, "check_output", side_effect=["", "123", logs, "4321", ""]) as adb:
+            with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                with SYNC._android_service("phone") as service:
+                    self.assertEqual(service, "http://127.0.0.1:4321/test/")
+                    raise RuntimeError("interrupted")
+            self.assertEqual(adb.call_args.args[0], ["adb", "-s", "phone", "forward", "--remove", "tcp:4321"])
 
     # Separate lockfiles must not overwrite unhashed cdylib dependencies in the product cache.
     def test_host_codegen_isolates_core_target_and_normalizes_flags(self):
