@@ -175,6 +175,17 @@ impl AppDatabase {
     fn openWithMigrations(&self) -> Result<(), AppDatabaseError> {
         let currentVersion = self.store.getUserVersion()?;
         if currentVersion == DATABASE_VERSION {
+            // An alternate release line stamped 34 before the typed message-part migration.
+            // Probe metadata only. Never replay a conversion over typed arguments.
+            let current = self.store.queryScalar::<i64>(
+                "SELECT (SELECT count(*) FROM pragma_table_info('message_parts') WHERE name IN ('argumentsJson','providerDataJson','incomplete')) = 3
+                    AND (SELECT count(*) FROM pragma_table_info('sync_sql_message_part_rows') WHERE name IN ('argumentsJson','providerDataJson','incomplete')) = 3
+                    AND EXISTS (SELECT 1 FROM pragma_table_info('usage_request_records') WHERE name='reportedUsage')",
+                sqliteParams![],
+            )?;
+            if current == 0 {
+                MIGRATION_33_34(self)?;
+            }
             return Ok(());
         }
         if currentVersion > DATABASE_VERSION {
@@ -1475,41 +1486,47 @@ fn MIGRATION_29_30(database: &AppDatabase) -> Result<(), SqliteStoreError> {
 #[allow(non_snake_case)]
 fn MIGRATION_30_31(database: &AppDatabase) -> Result<(), SqliteStoreError> {
     database.store.transaction(|transaction| {
-        let rows = transaction.queryRows("PRAGMA table_info(\"usage_request_records\")", Vec::new())?;
-        let existing: std::collections::HashSet<String> = rows
-            .into_iter()
-            .map(|row| row.get::<_, String>("name"))
-            .collect::<Result<_, _>>()?;
-        for (column, ddl) in [
-            ("cacheWriteTokens", "ALTER TABLE usage_request_records ADD COLUMN cacheWriteTokens INTEGER NOT NULL DEFAULT 0"),
-            ("reasoningTokens", "ALTER TABLE usage_request_records ADD COLUMN reasoningTokens INTEGER NOT NULL DEFAULT 0"),
-            ("waitDurationMs", "ALTER TABLE usage_request_records ADD COLUMN waitDurationMs INTEGER NOT NULL DEFAULT 0"),
-            ("outputDurationMs", "ALTER TABLE usage_request_records ADD COLUMN outputDurationMs INTEGER NOT NULL DEFAULT 0"),
-            ("totalDurationMs", "ALTER TABLE usage_request_records ADD COLUMN totalDurationMs INTEGER NOT NULL DEFAULT 0"),
-            ("status", "ALTER TABLE usage_request_records ADD COLUMN status TEXT NOT NULL DEFAULT 'COMPLETED'"),
-            ("originNodeId", "ALTER TABLE usage_request_records ADD COLUMN originNodeId TEXT NOT NULL DEFAULT ''"),
-            ("providerId", "ALTER TABLE usage_request_records ADD COLUMN providerId TEXT NOT NULL DEFAULT ''"),
-            ("keyId", "ALTER TABLE usage_request_records ADD COLUMN keyId TEXT NOT NULL DEFAULT ''"),
-            ("keyFingerprint", "ALTER TABLE usage_request_records ADD COLUMN keyFingerprint TEXT NOT NULL DEFAULT ''"),
-            ("estimatedCost", "ALTER TABLE usage_request_records ADD COLUMN estimatedCost REAL NOT NULL DEFAULT 0.0"),
-            ("currency", "ALTER TABLE usage_request_records ADD COLUMN currency TEXT NOT NULL DEFAULT ''"),
-            ("stream", "ALTER TABLE usage_request_records ADD COLUMN stream INTEGER NOT NULL DEFAULT 0"),
-        ] {
-            if !existing.contains(column) {
-                transaction.execute(ddl, Vec::new())?;
-            }
-        }
-        transaction.execute(
-            "CREATE INDEX IF NOT EXISTS index_usage_request_records_originNodeId ON usage_request_records(originNodeId)",
-            Vec::new(),
-        )?;
-        transaction.execute(
-            "CREATE INDEX IF NOT EXISTS index_usage_request_records_providerId ON usage_request_records(providerId)",
-            Vec::new(),
-        )?;
+        ensureUsageMetrics(transaction)?;
         transaction.execute("PRAGMA user_version = 31", Vec::new())?;
         Ok(())
     })
+}
+
+/// Backfill legacy metric columns without changing the database version or stored counts.
+fn ensureUsageMetrics(transaction: &mut crate::SqliteStore::SqliteTransaction<'_>) -> Result<(), SqliteStoreError> {
+    let rows = transaction.queryRows("PRAGMA table_info(\"usage_request_records\")", Vec::new())?;
+    let existing: std::collections::HashSet<String> = rows
+        .into_iter()
+        .map(|row| row.get::<_, String>("name"))
+        .collect::<Result<_, _>>()?;
+    for (column, ddl) in [
+        ("cacheWriteTokens", "ALTER TABLE usage_request_records ADD COLUMN cacheWriteTokens INTEGER NOT NULL DEFAULT 0"),
+        ("reasoningTokens", "ALTER TABLE usage_request_records ADD COLUMN reasoningTokens INTEGER NOT NULL DEFAULT 0"),
+        ("waitDurationMs", "ALTER TABLE usage_request_records ADD COLUMN waitDurationMs INTEGER NOT NULL DEFAULT 0"),
+        ("outputDurationMs", "ALTER TABLE usage_request_records ADD COLUMN outputDurationMs INTEGER NOT NULL DEFAULT 0"),
+        ("totalDurationMs", "ALTER TABLE usage_request_records ADD COLUMN totalDurationMs INTEGER NOT NULL DEFAULT 0"),
+        ("status", "ALTER TABLE usage_request_records ADD COLUMN status TEXT NOT NULL DEFAULT 'COMPLETED'"),
+        ("originNodeId", "ALTER TABLE usage_request_records ADD COLUMN originNodeId TEXT NOT NULL DEFAULT ''"),
+        ("providerId", "ALTER TABLE usage_request_records ADD COLUMN providerId TEXT NOT NULL DEFAULT ''"),
+        ("keyId", "ALTER TABLE usage_request_records ADD COLUMN keyId TEXT NOT NULL DEFAULT ''"),
+        ("keyFingerprint", "ALTER TABLE usage_request_records ADD COLUMN keyFingerprint TEXT NOT NULL DEFAULT ''"),
+        ("estimatedCost", "ALTER TABLE usage_request_records ADD COLUMN estimatedCost REAL NOT NULL DEFAULT 0.0"),
+        ("currency", "ALTER TABLE usage_request_records ADD COLUMN currency TEXT NOT NULL DEFAULT ''"),
+        ("stream", "ALTER TABLE usage_request_records ADD COLUMN stream INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        if !existing.contains(column) {
+            transaction.execute(ddl, Vec::new())?;
+        }
+    }
+    transaction.execute(
+        "CREATE INDEX IF NOT EXISTS index_usage_request_records_originNodeId ON usage_request_records(originNodeId)",
+        Vec::new(),
+    )?;
+    transaction.execute(
+        "CREATE INDEX IF NOT EXISTS index_usage_request_records_providerId ON usage_request_records(providerId)",
+        Vec::new(),
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1544,7 +1561,24 @@ fn MIGRATION_32_33(database: &AppDatabase) -> Result<(), SqliteStoreError> {
 #[allow(non_snake_case)]
 fn MIGRATION_33_34(database: &AppDatabase) -> Result<(), SqliteStoreError> {
     database.store.transaction(|transaction| {
-        migrateMessagePartTables(transaction, &[("message_parts", "''"), ("sync_sql_message_part_rows", "opId")])?;
+        ensureUsageMetrics(transaction)?;
+        let report = transaction.queryRows("SELECT 1 FROM pragma_table_info('usage_request_records') WHERE name='reportedUsage'", sqliteParams![])?;
+        if report.is_empty() {
+            transaction.execute("ALTER TABLE usage_request_records ADD COLUMN reportedUsage TEXT", sqliteParams![])?;
+        }
+        transaction.execute("CREATE TABLE IF NOT EXISTS usage_reset_watermark (id INTEGER PRIMARY KEY CHECK(id = 1), beforeMs INTEGER NOT NULL)", sqliteParams![])?;
+
+        for (table, operation) in [("message_parts", "''"), ("sync_sql_message_part_rows", "opId")] {
+            let columns = transaction.queryRows(
+                "SELECT name FROM pragma_table_info(?1) WHERE name IN ('argumentsJson','providerDataJson','incomplete')",
+                sqliteParams![table],
+            )?;
+            match columns.len() {
+                0 => migrateMessagePartTables(transaction, &[(table, operation)])?,
+                3 => (),
+                _ => return Err(SqliteStoreError::Message(format!("Incomplete version 34 schema in {table}"))),
+            }
+        }
         transaction.execute("UPDATE sync_sql_operations SET schemaVersion=9 WHERE domain='chat' AND schemaVersion IN (7,8)", sqliteParams![])?;
         transaction.execute("PRAGMA user_version = 34", sqliteParams![])?;
         Ok(())
