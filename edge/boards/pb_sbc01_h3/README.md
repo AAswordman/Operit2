@@ -25,7 +25,19 @@ cargo test --manifest-path hosts/common/operit-host-native-scheduler/Cargo.toml 
   --target armv7-unknown-linux-gnueabihf javascript_runtime -- --test-threads=1
 ```
 
-For deployment, link against a sysroot matching the board's glibc. Verify a
+Use the board sysroot for both C compilation and linking. On Ubuntu 18.04
+boards with glibc 2.27, a newer cross compiler may emit references to
+`__clock_gettime64` and `__localtime64_r` that the board cannot resolve.
+If using such headers, select the board's 32-bit time ABI for the C dependencies
+before building QuickJS and bundled SQLite.
+
+```bash
+export CFLAGS_armv7_unknown_linux_gnueabihf="-D_TIME_BITS=32"
+export LIBSQLITE3_FLAGS="-D_TIME_BITS=32"
+```
+
+These settings are specific to old board images. Prefer a matching toolchain
+and sysroot on current distributions. Verify a
 read-only plugin call on the board after pairing. A replicated package file
 alone does not prove that its registration script executed.
 
