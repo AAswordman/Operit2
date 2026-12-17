@@ -46,12 +46,46 @@ impl SharedToolExecutor for StorageToolExecutor {
     }
 }
 
+#[path = "storage_admission.rs"]
+mod storage_admission;
+
+/// Count serialized bytes without keeping a second copy of the request.
+fn requestBytes(request: &StorageRequest) -> Result<usize, String> {
+    struct Counter(usize);
+    impl std::io::Write for Counter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(bytes.len());
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+    let mut counter = Counter(0);
+    serde_json::to_writer(&mut counter, request).map_err(|error| error.to_string())?;
+    Ok(counter.0)
+}
+
 /// Executes plugin storage through the current engine's owned session and runtime Hosts.
 pub(crate) async fn executePluginStorage(
     mut request: StorageRequest,
     context: &ToolInvocationContext,
 ) -> Result<StorageRequestResultData, String> {
-    context.requirePluginOwner()?;
+    static GATE: std::sync::OnceLock<storage_admission::Gate> = std::sync::OnceLock::new();
+    let owner = context.requirePluginOwner()?;
+    let registry = context.host().getOrCreatePackageManager();
+    let generation = || registry.lock().map(|r| r.storage_registry_generation())
+        .map_err(|_| "Package manager mutex poisoned".to_string());
+    let before = generation()?;
+    let key = format!("{:p}:{owner}", std::sync::Arc::as_ptr(&registry));
+    let write = !matches!(&request, StorageRequest::Query { .. } | StorageRequest::Get { .. }
+        | StorageRequest::GetMany { .. } | StorageRequest::List { .. } | StorageRequest::Changes { .. }
+        | StorageRequest::PreferencesData { .. });
+    // Waiting callers own their request. No detached work is submitted on cancellation.
+    let _permit = GATE.get_or_init(Default::default).acquire(key, requestBytes(&request)?, write).await?;
+    if context.requirePluginOwner()? != owner || !std::sync::Arc::ptr_eq(&registry, &context.host().getOrCreatePackageManager())
+        || generation()? != before
+    {
+        return Err("storage_owner_changed".into());
+    }
     let hosts = context.host().getContext();
     let storage = hosts
         .runtimeStorageHost

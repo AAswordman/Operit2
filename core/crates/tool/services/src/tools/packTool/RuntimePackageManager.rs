@@ -512,6 +512,11 @@ impl RuntimePackageManager {
         self.packageRegistryReadiness.clone()
     }
 
+    /// A queued storage request must not outlive its package registration scan.
+    pub(crate) fn storage_registry_generation(&self) -> u64 {
+        self.registryScanGeneration
+    }
+
     /// Waits outside the manager lock and clones only a completed canonical registration snapshot.
     #[allow(non_snake_case)]
     pub async fn readySnapshot(manager: Arc<Mutex<Self>>) -> Result<Self, String> {
