@@ -175,6 +175,64 @@ async fn exercise_workspaces() {
         shown["workspace"]["folders"],
         mounted["workspace"]["folders"]
     );
+    let local = execute(
+        &mut app,
+        &[
+            "workspace",
+            "local",
+            &id,
+            "project",
+            "--native",
+            &other_native,
+        ],
+    )
+    .await
+    .unwrap();
+    let local_path = local["workspace"]["folders"][0]["path"].as_str().unwrap();
+    assert_eq!(
+        VfsPath::splitNodePath(local_path).unwrap().1,
+        VfsPath::nativePathToVfs(&other_native).unwrap()
+    );
+    let shown = execute(&mut app, &["workspace", "show", &id])
+        .await
+        .unwrap();
+    assert_eq!(shown["workspace"]["folders"], local["workspace"]["folders"]);
+    assert!(execute(
+        &mut app,
+        &["workspace", "local", &id, "project", "--native", &missing]
+    )
+    .await
+    .is_err());
+    std::fs::write(other.join("sentinel.txt"), "local edits").unwrap();
+    let check = ["workspace", "compare", &id, "project", "sentinel.txt"];
+    let compared = execute(&mut app, &check).await.unwrap();
+    assert_eq!(compared["status"], "different");
+    let mut conflict = check.to_vec();
+    let unknown = "0".repeat(64);
+    conflict.extend(["--base", &unknown]);
+    assert_eq!(
+        execute(&mut app, &conflict).await.unwrap()["status"],
+        "conflict"
+    );
+    assert_eq!(
+        std::fs::read(other.join("sentinel.txt")).unwrap(),
+        b"local edits"
+    );
+    assert!(execute(
+        &mut app,
+        &["workspace", "compare", &id, "project", "../other"]
+    )
+    .await
+    .is_err());
+    std::fs::remove_file(other.join("sentinel.txt")).unwrap();
+    assert!(execute(&mut app, &check).await.is_err());
+    let cleared = execute(&mut app, &["workspace", "local", &id, "project", "--clear"])
+        .await
+        .unwrap();
+    assert_eq!(
+        cleared["workspace"]["folders"],
+        mounted["workspace"]["folders"]
+    );
     let duplicate = execute(
         &mut app,
         &[

@@ -3764,6 +3764,15 @@ pub trait FileSystemHost: Send + Sync {
     fn deleteFile(&self, path: &str, recursive: bool) -> HostResult<()>;
     fn fileExists(&self, path: &str) -> HostResult<FileExistence>;
     fn moveFile(&self, source: &str, destination: &str) -> HostResult<()>;
+    /// Fail closed on mounts without checked, non-link file access.
+    fn syncEntry(&self, _root: &str, _path: &str) -> HostResult<FileExistence> {
+        Err(HostError::new("This host cannot verify workspace paths"))
+    }
+    /// Publish only against the reviewed bytes (None means create only). Return the recovery leaf.
+    fn syncPublish(&self, _root: &str, _path: &str, _expected: Option<&[u8]>, _bytes: &[u8], _recovery: &str) -> HostResult<Option<String>> {
+        Err(HostError::new("This host cannot publish workspace changes"))
+    }
+
     fn copyFile(&self, source: &str, destination: &str, recursive: bool) -> HostResult<()>;
     fn makeDirectory(&self, path: &str, createParents: bool) -> HostResult<()>;
     fn findFiles(&self, request: FindFilesRequest) -> HostResult<Vec<String>>;

@@ -86,6 +86,8 @@ pub(crate) mod transaction_test_host;
 #[path = "FileSyncPolicy.rs"]
 pub mod FileSyncPolicy;
 #[cfg(feature = "full")]
+pub mod workspace_exchange;
+#[cfg(feature = "full")]
 #[path = "ChatOutputStore.rs"]
 pub mod ChatOutputStore;
 

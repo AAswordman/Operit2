@@ -359,7 +359,10 @@ impl WorkspaceService {
     /// Lists every persisted workspace independently from chat history.
     #[allow(non_snake_case)]
     pub fn listWorkspaces(&self) -> Result<Vec<Workspace>, String> {
-        self.workspaceStore.getAll().map_err(|error| error.to_string())
+        self.workspaceStore
+            .localWorkspacesFlow()
+            .first()
+            .map_err(|error| error.to_string())
     }
 
     /// Deletes, copies or moves an entry within the chat's workspace roots.
@@ -556,7 +559,10 @@ impl WorkspaceService {
             .map_err(|error| error.to_string())?
             .ok_or_else(|| format!("Chat does not exist: {chatId}"))?;
         match chat.workspaceId {
-            Some(id) => self.workspaceStore.getById(&id).map_err(|error| error.to_string()),
+            Some(id) => self
+                .workspaceStore
+                .getLocalById(&id)
+                .map_err(|error| error.to_string()),
             None => Ok(None),
         }
     }

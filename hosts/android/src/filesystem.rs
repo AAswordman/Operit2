@@ -153,6 +153,18 @@ impl FileSystemHost for AndroidFileSystemHost {
         self.inner.fileExists(path)
     }
 
+    fn syncEntry(&self, root: &str, path: &str) -> HostResult<FileExistence> {
+        if isResource(root)? || isResource(path)? {
+            return Err(HostError::new("Workspace sync requires native directories"));
+        }
+        self.inner.syncEntry(root, path)
+    }
+
+    fn syncPublish(&self, root: &str, path: &str, expected: Option<&[u8]>, bytes: &[u8], recovery: &str) -> HostResult<Option<String>> {
+        self.syncEntry(root, path)?;
+        self.inner.syncPublish(root, path, expected, bytes, recovery)
+    }
+
     fn moveFile(&self, source: &str, destination: &str) -> HostResult<()> {
         if isResource(source)? || isResource(destination)? {
             let value = crate::document_filesystem::call(json!({"operation": "moveFile", "source": source, "destination": destination, "recursive": true}))?;

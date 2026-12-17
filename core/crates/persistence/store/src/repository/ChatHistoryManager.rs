@@ -371,7 +371,7 @@ impl ChatHistoryManager {
         let syncStore = SqlChatSyncStore::newWithStorage(storageHost.clone(), paths.clone(), &database)?;
         let bindingStore =
             CoreNodeBindingStore::new(storageHost.clone()).map_err(ChatHistoryManagerError::IllegalState)?;
-        let workspacesFlow = workspaceStore.allWorkspacesFlow();
+        let workspacesFlow = workspaceStore.localWorkspacesFlow();
         let workspaceStateFlow = workspacesFlow.stateIn(
             CoroutineScope,
             SharingStarted::Lazily,
@@ -572,7 +572,7 @@ impl ChatHistoryManager {
     pub fn loadChatHistories(&self) -> ChatHistoryManagerResult<Vec<ChatHistory>> {
         let messageCounts = self.chatDao.getMessageCountsByChatIdDirectly()?;
         Ok(attachWorkspaceNames(
-            self.workspaceStore.getAll()?,
+            self.workspaceStore.localWorkspacesFlow().first()?,
             self.chatDao.getAllChatsDirectly()?,
             &messageCounts,
         ))
@@ -1601,14 +1601,24 @@ impl ChatHistoryManager {
         Ok(())
     }
 
-    /// Loads every persisted workspace.
+    /// Links only the executing node's working copy. Shared metadata is never rewritten.
+    pub fn setLocalWorkspaceCopy(
+        &self,
+        id: &str,
+        name: &str,
+        target: Option<&str>,
+    ) -> ChatHistoryManagerResult<Workspace> {
+        Ok(self.workspaceStore.setLocalCopy(id, name, target)?)
+    }
+
+    /// Loads every workspace as seen by this node.
     pub fn listWorkspaces(&self) -> ChatHistoryManagerResult<Vec<Workspace>> {
-        Ok(self.workspaceStore.getAll()?)
+        Ok(self.workspaceStore.localWorkspacesFlow().first()?)
     }
 
     /// Loads one workspace by id.
     pub fn getWorkspace(&self, workspaceId: &str) -> ChatHistoryManagerResult<Option<Workspace>> {
-        Ok(self.workspaceStore.getById(workspaceId)?)
+        Ok(self.workspaceStore.getLocalById(workspaceId)?)
     }
 
     /// Loads the workspace bound to a chat.
@@ -1619,7 +1629,7 @@ impl ChatHistoryManager {
         let Some(workspaceId) = chat.workspaceId else {
             return Ok(None);
         };
-        Ok(self.workspaceStore.getById(&workspaceId)?)
+        Ok(self.workspaceStore.getLocalById(&workspaceId)?)
     }
 
     /// Creates a named workspace with the supplied folders.

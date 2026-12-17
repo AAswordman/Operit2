@@ -1,5 +1,8 @@
 use std::collections::BTreeMap;
 
+#[path = "workspace_sync.rs"]
+mod workspace_sync;
+
 use crate::output::CoreCommandOutput;
 use operit_host_api::HostManager::HostManager;
 use operit_host_api::{ManagedRuntimeProgram, RuntimePathAction, RuntimeProcessRequest};
@@ -48,6 +51,9 @@ pub async fn run_workspace_command(
     match args[0].as_str() {
         "create" => create_workspace(application, &args[1..], output).await,
         "show" => show_workspace(application, &args[1..], output),
+        "sync" => workspace_sync::run(application, &args[1..], output).await,
+        "compare" => compare_workspace_copy(application, &args[1..], output).await,
+        "local" => workspace_local_copy(application, &args[1..], output).await,
         "mount" => mount_workspace(application, &args[1..], output).await,
         "unmount" => unmount_workspace(application, &args[1..], output),
         "primary" => set_primary_folder(application, &args[1..], output),
@@ -388,6 +394,163 @@ async fn mount_workspace(
     })?;
     print_workspace(&workspace, output);
     Ok(())
+}
+
+/// Override only this device's view, without writing a shared mount or copying data.
+async fn workspace_local_copy(
+    application: &OperitApplication,
+    args: &[String],
+    output: &mut CoreCommandOutput,
+) -> Result<(), String> {
+    let (id, name, target) = match args {
+        [id, name, clear] if clear == "--clear" => (id, name, None),
+        [id, name, kind, path] => {
+            let local = folder_source_path(kind, path)?;
+            if VfsPath::splitNodePath(&local).is_some() || VfsPath::managedStoragePath(&local).is_some() {
+                return Err("Select an unqualified local external directory".into());
+            }
+            let target = qualify_folder_path(application, &local)?;
+            validate_folder(application, &target).await?;
+            (id, name, Some(target))
+        }
+        _ => return Err("usage: operit2 workspace local <workspace-id> <folder-name> {--native <dir> | --vfs <dir> | --clear}".into()),
+    };
+    let workspace = edit_workspace(application, |manager| {
+        manager.setLocalWorkspaceCopy(id, name, target.as_deref())
+    })?;
+    print_workspace(&workspace, output);
+    output.push_stdout_line(
+        "Local directory selection only. File contents have not been synchronized.",
+    );
+    Ok(())
+}
+
+/// Read one explicitly selected file, without scanning the external project.
+async fn copy_digest(
+    application: &OperitApplication,
+    root: &str,
+    relative: &str,
+) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let address = VfsPath::resolveAddress(Some(root), relative)?;
+    if !address.starts_with(&format!("{}/", root.trim_end_matches('/'))) {
+        return Err("File is outside the workspace mount".into());
+    }
+    let stat = application
+        .toolHandler
+        .clone()
+        .executeTool(AITool {
+            name: "file_exists".into(),
+            parameters: vec![ToolParameter {
+                name: "path".into(),
+                value: address.clone(),
+            }],
+        })
+        .await;
+    if !stat.success {
+        return Err(stat
+            .error
+            .unwrap_or_else(|| "Cannot check file on owning device".into()));
+    }
+    let ToolResultData::FileExistsData(info) = stat.result else {
+        return Err("Invalid file metadata".into());
+    };
+    if !info.exists || info.isDirectory || !(0..=4_194_304).contains(&info.size) {
+        return Err("Expected an accessible file of at most 4 MiB".into());
+    }
+    let data = application
+        .workspaceService()
+        .readFileBytes(address, None, None, false, false)
+        .await?;
+    if data.len() as i64 != info.size {
+        return Err("File size changed while reading. Compare again.".into());
+    }
+    Ok(format!("{:x}", Sha256::digest(&data[..])))
+}
+
+fn compare_state(local: &str, source: &str, base: Option<&str>) -> &'static str {
+    if local == source {
+        "equal"
+    } else if let Some(base) = base {
+        if base == local {
+            "source_changed"
+        } else if base == source {
+            "local_changed"
+        } else {
+            "conflict"
+        }
+    } else {
+        "different"
+    }
+}
+
+/// Compare one file against the original node. Only a caller-supplied common digest proves ancestry.
+async fn compare_workspace_copy(
+    application: &OperitApplication,
+    args: &[String],
+    output: &mut CoreCommandOutput,
+) -> Result<(), String> {
+    let (id, name, relative, base) = match args {
+        [id, name, file] => (id, name, file, None),
+        [id, name, file, flag, hash]
+            if flag == "--base" && hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) =>
+        {
+            (id, name, file, Some(hash.to_ascii_lowercase()))
+        }
+        _ => return Err("usage: operit2 workspace compare <workspace-id> <folder-name> <relative-file> [--base <sha256>]".into()),
+    };
+    if relative.is_empty()
+        || relative.contains(':')
+        || VfsPath::normalizeRelativePath(relative)? != *relative
+    {
+        return Err("Expected a canonical relative file path".into());
+    }
+    let storage = application
+        .hostManager
+        .runtimeStorageHost
+        .clone()
+        .ok_or("Workspace storage is unavailable")?;
+    let store =
+        operit_store::repository::WorkspacePreferenceStore::WorkspacePreferenceStore::withStorage(
+            storage,
+        );
+    let shared = store
+        .getById(id)
+        .map_err(|e| e.to_string())?
+        .ok_or("Unknown workspace")?;
+    let local = get_workspace(application, id)?;
+    let source = &shared
+        .folderByName(name)
+        .ok_or("Unknown source folder")?
+        .path;
+    let target = &local.folderByName(name).ok_or("Unknown local folder")?.path;
+    if source == target {
+        return Err("Select a separate local copy first".into());
+    }
+    let a = copy_digest(application, target, relative)
+        .await
+        .map_err(|e| format!("Local copy: {e}"))?;
+    let b = copy_digest(application, source, relative)
+        .await
+        .map_err(|e| format!("Source: {e}"))?;
+    if get_workspace(application, id)? != local
+        || store.getById(id).map_err(|e| e.to_string())?.as_ref() != Some(&shared)
+    {
+        return Err("Workspace changed. Compare again.".into());
+    }
+    let state = compare_state(&a, &b, base.as_deref());
+    output.push_stdout_line(format!("{relative} {state} [local {a}, source {b}]"));
+    output.setJsonStdout(json!({"file":relative,"status":state,"localSha256":a,"sourceSha256":b}));
+    Ok(())
+}
+
+#[test]
+fn concurrent_changes_are_never_ordered_by_timestamp() {
+    assert_eq!(compare_state("x", "x", None), "equal");
+    assert_eq!(compare_state("x", "y", None), "different");
+    assert_eq!(compare_state("x", "y", Some("z")), "conflict");
+    assert_eq!(compare_state("x", "y", Some("y")), "local_changed");
+    assert_eq!(compare_state("x", "y", Some("x")), "source_changed");
 }
 
 /// Unmounts a folder while preserving its files and requiring one remaining working directory.
@@ -932,6 +1095,9 @@ fn print_workspace_usage(output: &mut CoreCommandOutput) {
         "operit2 workspace create <name> [--native <directory> | --vfs <directory>]",
         "operit2 workspace show <workspace-id>",
         "operit2 workspace mount <workspace-id> <folder-name> <--native|--vfs> <directory> [--primary]",
+        "operit2 workspace sync <workspace-id> <folder-name> <relative-file|subtree|.> [--apply <review-sha256>]",
+        "operit2 workspace compare <workspace-id> <folder-name> <relative-file> [--base <sha256>]",
+        "operit2 workspace local <workspace-id> <folder-name> {--native <dir> | --vfs <dir> | --clear}",
         "operit2 workspace unmount <workspace-id> <folder-name>",
         "operit2 workspace primary <workspace-id> <folder-name>",
         "operit2 workspace bind <chat-id> <workspace-id>",

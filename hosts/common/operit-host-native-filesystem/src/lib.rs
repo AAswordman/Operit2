@@ -1,4 +1,5 @@
 mod grep;
+mod workspace_sync;
 mod bundled_resources;
 #[cfg(test)]
 mod copy_tests;
@@ -306,6 +307,17 @@ impl FileSystemHost for PosixFileSystemHost {
             isDirectory: metadata.is_dir(),
             size: metadata.len() as i64,
         })
+    }
+
+    fn syncEntry(&self, root: &str, path: &str) -> HostResult<FileExistence> {
+        self.validatePath(root, "root")?;
+        self.validatePath(path, "path")?;
+        workspace_sync::entry(Path::new(root), Path::new(path))
+    }
+
+    fn syncPublish(&self, root: &str, path: &str, expected: Option<&[u8]>, bytes: &[u8], recovery: &str) -> HostResult<Option<String>> {
+        self.syncEntry(root, path)?;
+        workspace_sync::publish(Path::new(root), Path::new(path), expected, bytes, recovery)
     }
 
     fn moveFile(&self, source: &str, destination: &str) -> HostResult<()> {

@@ -375,6 +375,29 @@ impl VisualFileSystem {
         crate::FileChanges::publish(&[&source.physicalPath, &destination.physicalPath])
     }
 
+    /// Check both the logical mount and each backing path component, including missing targets.
+    pub fn syncEntry(&self, root: &str, path: &str) -> Result<FileExistence, String> {
+        if path != root && !self.isWithin(root, path)? {
+            return Err("Sync path left the workspace mount".into());
+        }
+        let root = self.resolvePath(root)?.nativePath()?;
+        let path = self.resolvePath(path)?.nativePath()?;
+        self.host.syncEntry(&root, &path).map_err(hostErrorMessage)
+    }
+
+    /// Apply the receiver's checked write and notify VFS watchers only after publication.
+    pub fn syncPublish(&self, root: &str, path: &str, expected: Option<&[u8]>, bytes: &[u8]) -> Result<Option<String>, String> {
+        if path == root || !self.isWithin(root, path)? {
+            return Err("Invalid workspace destination".into());
+        }
+        let root = self.resolvePath(root)?.nativePath()?;
+        let path = self.resolvePath(path)?.nativePath()?;
+        let backup = format!(".operit-previous-{}", uuid::Uuid::new_v4());
+        let result = self.host.syncPublish(&root, &path, expected, bytes, &backup).map_err(hostErrorMessage)?;
+        crate::FileChanges::publish(&[&path])?;
+        Ok(result)
+    }
+
     /// Copies a file or directory between two mapped host paths.
     #[allow(non_snake_case)]
     pub fn copyFile(&self, source: &str, destination: &str, recursive: bool) -> Result<(), String> {

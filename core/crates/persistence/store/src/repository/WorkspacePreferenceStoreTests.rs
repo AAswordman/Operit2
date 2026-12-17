@@ -214,3 +214,110 @@ fn workspace_schema_one_failure_preserves_the_entire_previous_snapshot() {
     assert!(WorkspacePreferenceStore::withStorage(crate::RuntimeStorageHost::defaultRuntimeStorageHost()).getAll().is_err());
     assert_eq!(legacy.data().unwrap(), before);
 }
+
+/// A replica must never travel through the workspace record or shadow a different mount.
+#[test]
+fn local_workspace_copy_is_scoped_to_node_workspace_and_source() {
+    let _guard = DATABASE_MUTEX.lock().unwrap();
+    let _fixture = openTestStore("workspace-local-copy");
+    let host = crate::RuntimeStorageHost::defaultRuntimeStorageHost();
+    let identity = crate::CoreNodeIdentityStore::CoreNodeIdentityStore::new(host.clone());
+    identity.writeNodeId("phone-b".into()).unwrap();
+    let store = WorkspacePreferenceStore::withStorage(host.clone());
+    let mut shared = workspaceFixture("project-1", "project");
+    shared.folders[0].path = "phone-a://virtual/android/source".into();
+    let mut other = shared.clone();
+    other.id = "project-2".into();
+    store.upsert(shared.clone()).unwrap();
+    store.upsert(other.clone()).unwrap();
+    let copy = "phone-b://virtual/android/copy";
+    let before = store.dataStore.data().unwrap();
+    let local = store
+        .setLocalCopy(&shared.id, "project", Some(copy))
+        .unwrap();
+    assert_eq!(local.primaryFolder().path, copy);
+    assert_eq!(
+        store
+            .dataStore
+            .data()
+            .unwrap()
+            .get(&WorkspacePreferenceStore::workspaceDataKey(&shared.id)),
+        before.get(&WorkspacePreferenceStore::workspaceDataKey(&shared.id))
+    );
+    assert_eq!(store.getById(&shared.id).unwrap(), Some(shared.clone()));
+    assert_eq!(store.getLocalById(&other.id).unwrap(), Some(other));
+    let reopened = WorkspacePreferenceStore::withStorage(host.clone());
+    assert_eq!(
+        reopened.getLocalById(&shared.id).unwrap(),
+        Some(local.clone())
+    );
+    assert!(reopened
+        .localWorkspacesFlow()
+        .first()
+        .unwrap()
+        .contains(&local));
+    identity.writeNodeId("phone-c".into()).unwrap();
+    assert_eq!(
+        store.getLocalById(&shared.id).unwrap(),
+        Some(shared.clone())
+    );
+    identity.writeNodeId("phone-b".into()).unwrap();
+    shared.name = "renamed".into();
+    store.upsert(shared.clone()).unwrap();
+    assert_eq!(
+        store
+            .getLocalById(&shared.id)
+            .unwrap()
+            .unwrap()
+            .primaryFolder()
+            .path,
+        copy
+    );
+    shared.folders[0].path = "phone-a://virtual/android/moved".into();
+    store.upsert(shared.clone()).unwrap();
+    assert_eq!(
+        store.getLocalById(&shared.id).unwrap(),
+        Some(shared.clone())
+    );
+    store
+        .setLocalCopy(&shared.id, "project", Some(copy))
+        .unwrap();
+    assert_eq!(
+        store.setLocalCopy(&shared.id, "project", None).unwrap(),
+        shared
+    );
+    assert_eq!(store.getLocalById(&shared.id).unwrap(), Some(shared));
+}
+
+#[test]
+fn local_workspace_copy_rejects_remote_managed_or_duplicate_destinations() {
+    let _guard = DATABASE_MUTEX.lock().unwrap();
+    let _fixture = openTestStore("workspace-local-copy-invalid");
+    let host = crate::RuntimeStorageHost::defaultRuntimeStorageHost();
+    crate::CoreNodeIdentityStore::CoreNodeIdentityStore::new(host.clone())
+        .writeNodeId("phone-b".into())
+        .unwrap();
+    let store = WorkspacePreferenceStore::withStorage(host);
+    let mut shared = workspaceFixture("monorepo", "managed");
+    for (name, path) in [
+        ("app", "phone-a://virtual/android/app"),
+        ("sdk", "phone-b://virtual/android/sdk"),
+    ] {
+        shared.folders.push(WorkspaceFolder {
+            name: name.into(),
+            path: path.into(),
+        });
+    }
+    store.upsert(shared.clone()).unwrap();
+    for (name, target) in [
+        ("managed", "phone-b://virtual/android/app"),
+        ("missing", "phone-b://virtual/android/app"),
+        ("app", "phone-a://virtual/android/other"),
+        ("app", "phone-b://operitapp/workspaces/x"),
+        ("app", "phone-b://virtual/android/sdk"),
+        ("app", "/virtual/android/app"),
+    ] {
+        assert!(store.setLocalCopy(&shared.id, name, Some(target)).is_err());
+    }
+    assert_eq!(store.getLocalById(&shared.id).unwrap(), Some(shared));
+}

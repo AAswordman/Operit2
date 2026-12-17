@@ -37,7 +37,13 @@ pub const FS_TRANSFER_COMMIT_TOOL: &str = "__fs_transfer_commit";
 pub const FS_READ_CHUNK_TOOL: &str = "__fs_read_chunk";
 pub const FS_PUSH_FILE_TOOL: &str = "__fs_push_file";
 
+#[path = "workspace_transfer.rs"]
+mod workspace_transfer;
+use workspace_transfer::Guard;
+pub const FS_MANIFEST_TOOL: &str = "__fs_workspace_manifest_v1";
+
 struct TransferSession {
+    guard: Option<Guard>,
     filesystem: VisualFileSystem,
     tempPath: String,
     destinationPath: String,
@@ -116,6 +122,7 @@ pub enum FileTransferOperation {
     Chunk,
     Commit,
     ReadChunk,
+    Manifest,
     PushFile,
 }
 
@@ -131,6 +138,7 @@ impl operit_tools::ToolExecutionManager::AsyncToolExecutor for FileTransferExecu
             FileTransferOperation::Begin => &["destination_path", "expected_size"],
             FileTransferOperation::Chunk => &["transfer_id", "offset", "content_base64"],
             FileTransferOperation::Commit => &["transfer_id", "expected_sha256"],
+            FileTransferOperation::Manifest => &["workspace_root", "scope"],
             FileTransferOperation::ReadChunk => &["source_path", "offset", "length"],
             FileTransferOperation::PushFile => {
                 &["target_node_id", "source_path", "destination_path"]
@@ -154,7 +162,7 @@ impl operit_tools::ToolExecutionManager::AsyncToolExecutor for FileTransferExecu
     fn accessSpec(&self, _tool: &AITool) -> Result<ToolAccessSpec, String> {
         Ok(ToolAccessSpec {
             effect: match self.operation {
-                FileTransferOperation::ReadChunk => ToolEffect::READ,
+                FileTransferOperation::ReadChunk | FileTransferOperation::Manifest => ToolEffect::READ,
                 _ => ToolEffect::WRITE,
             },
             boundary: ToolBoundary::None,
@@ -168,12 +176,10 @@ impl operit_tools::ToolExecutionManager::AsyncToolExecutor for FileTransferExecu
         _context: &'a ToolInvocationContext,
     ) -> ToolInvocationFuture<'a> {
         Box::pin(async move {
-            let result = match self.operation {
-                FileTransferOperation::Begin => self.tools.fsTransferBegin(tool),
-                FileTransferOperation::Chunk => self.tools.fsTransferChunk(tool),
-                FileTransferOperation::Commit => self.tools.fsTransferCommit(tool),
-                FileTransferOperation::ReadChunk => self.tools.fsReadChunk(tool),
-                FileTransferOperation::PushFile => self.tools.fsPushFileAsync(tool).await,
+            let result = if self.operation == FileTransferOperation::PushFile {
+                self.tools.fsPushFileAsync(tool).await
+            } else {
+                self.tools.workspace_step(self.operation, tool).await
             };
             vec![result]
         })
@@ -204,6 +210,11 @@ impl StandardFileSystemTools {
             return toolError(tool, "expected_size must not be negative".to_string());
         }
         let vfs = self.transferVfs();
+        let guard = match Guard::parse(tool, &vfs, &destinationPath, expectedSize) {
+            Ok(guard) => guard,
+            Err(e) => return toolError(tool, e),
+        };
+        let guarded = guard.is_some();
         let destination = match vfs.file(&destinationPath) {
             Ok(file) => file,
             Err(error) => return toolError(tool, format!("Invalid destination: {error}")),
@@ -226,6 +237,7 @@ impl StandardFileSystemTools {
         sessions().lock().expect("transfer sessions mutex poisoned").insert(
             transferId.clone(),
             TransferSession {
+                guard,
                 filesystem: vfs,
                 tempPath,
                 destinationPath: destinationPath.clone(),
@@ -240,6 +252,7 @@ impl StandardFileSystemTools {
             jsonResult(serde_json::json!({
                 "transferId": transferId,
                 "destination": destinationPath,
+                "guardedV1": guarded,
             })),
         )
     }
@@ -317,6 +330,15 @@ impl StandardFileSystemTools {
                 tool,
                 format!("SHA-256 mismatch: expected {expectedSha256}, received {actualSha256}"),
             );
+        }
+        if let Some(guard) = &session.guard {
+            let result = guard.publish(&session, &actualSha256);
+            let cleanup = session.filesystem.deleteFile(&session.tempPath, false);
+            return match (result, cleanup) {
+                (Ok(data), Ok(_)) => toolData(tool, jsonResult(data)),
+                (Err(e), _) => toolError(tool, e),
+                (_, Err(e)) => toolError(tool, format!("Published but temporary file cleanup failed: {e}")),
+            };
         }
         if let Err(error) = session.filesystem.moveFile(&session.tempPath, &session.destinationPath)
         {
