@@ -1,0 +1,5 @@
+"data_rescue.title" = "Восстановление данных";
+"data_rescue.reopen_message" = "Полностью закройте Operit, затем снова откройте восстановление данных через быстрое действие на экране «Домой».";
+"data_rescue.acknowledge" = "Понятно";
+"incoming_file.unavailable" = "Группа приложений Operit2 для приёма файлов недоступна.";
+"incoming_file.invalid" = "Отправленный объект нельзя прочитать как файл.";

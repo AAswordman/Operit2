@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="operit_external_title">Внешний Shizuku</string>
+    <string name="operit_external_description">Если вы уже используете Shizuku, запустите его, подключитесь и предоставьте доступ Operit. Пользователи Sui могут подключиться ниже. При переключении встроенная служба остановится; внешнюю службу запускает её собственное приложение.</string>
+    <string name="operit_external_authorize">Подключиться и предоставить доступ</string>
+    <string name="operit_use_sui">Использовать Sui</string>
+    <string name="operit_stop_service">Остановить службу</string>
+    <string name="operit_pairing_guide">Руководство по сопряжению</string>
+    <string name="operit_wireless_description">Права root не нужны. Выполните сопряжение один раз, затем запустите встроенную службу. Восстановление при загрузке включается автоматически и сохраняет разрешение на сопряжение. Для восстановления система должна разрешать беспроводную отладку в текущей сети Wi-Fi. Остановка службы также выключает автоматическое восстановление.</string>
+    <string name="operit_root_description">Запустите встроенную службу с правами root. Восстановление при загрузке включается автоматически и отключается при остановке службы.</string>
+    <string name="operit_computer_description">Выполните команду на подключённом компьютере, чтобы запустить встроенную службу. Для восстановления при загрузке будет использоваться беспроводная отладка. Сначала выполните сопряжение устройства выше. Отдельный переключатель восстановления не нужен.</string>
+    <string name="operit_service_choose_activation">Выберите способ запуска ниже</string>
+    <string name="operit_service_needs_authorization">Ожидание разрешения</string>
+    <string name="operit_service_authorized">Доступ предоставлен</string>
+    <string name="operit_service_recovery_ready">Доступ предоставлен · Автоматическое восстановление включено</string>
+    <string name="operit_service_recovery_pending">Доступ предоставлен · Подготовка автоматического восстановления</string>
+</resources>

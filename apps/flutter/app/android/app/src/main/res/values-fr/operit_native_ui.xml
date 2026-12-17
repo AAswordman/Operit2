@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="operit_install_permission_missing">Autorisez Operit à installer des applications, puis réessayez.</string>
+    <string name="operit_automation_requires_android8">L’automatisation de l’interface nécessite Android 8.0 ou une version ultérieure.</string>
+    <string name="operit_accessibility_signatures_differ">La signature de l’application Operit2 Accessibility installée diffère de celle d’Operit. Désinstallez Operit2 Accessibility dans les paramètres système des applications, puis revenez ici pour accorder l’accès.</string>
+    <string name="operit_allow_package_installs">Autorisez Operit à installer des applications, puis revenez pour poursuivre l’installation. Le programme d’installation est conservé : inutile de le télécharger à nouveau.</string>
+    <string name="operit_confirm_system_installer">Le programme d’installation est ouvert. Confirmez l’installation dans la fenêtre système.</string>
+    <string name="operit_allow_storage_access">Autorisez la gestion des fichiers, puis confirmez le dossier de stockage.</string>
+    <string name="operit_runtime_preparing">Préparation de l’environnement local</string>
+    <string name="operit_runtime_preparing_assets">Préparation des ressources de l’environnement local</string>
+    <string name="operit_runtime_initializing">Démarrage du service principal local</string>
+    <string name="operit_runtime_ready">Environnement local prêt</string>
+    <string name="operit_runtime_failed">Impossible de démarrer l’environnement local</string>
+    <string name="operit_enable_accessibility_in_settings">Dans les autorisations de l’application, accordez l’accès à l’automatisation de l’interface, puis installez et activez Operit2 Accessibility.</string>
+    <string name="operit_runtime_connecting">Connexion au noyau du module</string>
+    <string name="operit_music_channel">Lecture multimédia Operit</string>
+    <string name="operit_music_controls">Commandes de lecture Operit</string>
+    <string name="operit_music_player">Lecteur Operit</string>
+    <string name="operit_shizuku_denied">Le service Shizuku externe a refusé l’autorisation</string>
+    <string name="operit_shizuku_embedded">Shizuku intégré</string>
+    <string name="operit_shizuku_external">Shizuku externe</string>
+    <string name="operit_shizuku_stopping">Arrêt du service intégré</string>
+    <string name="operit_shizuku_wireless_android11">L’association sans fil nécessite Android 11 ou une version ultérieure</string>
+    <string name="operit_shizuku_discovering">Recherche et démarrage de Shizuku intégré</string>
+    <string name="operit_shizuku_starting">Démarrage de Shizuku intégré</string>
+    <string name="operit_shizuku_connecting">Connexion au service externe</string>
+    <string name="operit_shizuku_start_external">Démarrez Shizuku externe, puis connectez-vous et accordez l’autorisation</string>
+    <string name="operit_working">Traitement en cours…</string>
+    <string name="operit_operation_failed">Impossible de terminer l’opération</string>
+    <string name="operit_restore_channel">Rétablissement du service système</string>
+    <string name="operit_restoring_service">Operit rétablit le service système intégré</string>
+    <string name="operit_restore_using_adb">Rétablissement via ADB associé, sans accès root</string>
+    <string name="operit_waiting_to_restore">Le service système d’Operit est en attente de rétablissement</string>
+</resources>
