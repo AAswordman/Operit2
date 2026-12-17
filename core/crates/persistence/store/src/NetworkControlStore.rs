@@ -43,11 +43,31 @@ fn replica_record(operation: &SyncOperation) -> Result<Box<serde_json::value::Ra
 impl SpaceControlManifest {
     /// Derives the scheduling boundary from a complete, unique replica snapshot.
     pub fn from_replica(space: &str, commands: &[SyncOperation]) -> Result<Self, String> {
+        Self::replica_revision(space, commands, None)
+    }
+
+    /// Older replicas serialized local commands in declaration order and
+    /// received payloads in sorted map order. Reproduce that encoding only if
+    /// every typed round trip preserves the entire immutable payload.
+    pub fn legacy_replica(space: &str, commands: &[SyncOperation], author: &str) -> Result<Self, String> {
+        Self::replica_revision(space, commands, Some(author))
+    }
+
+    fn replica_revision(space: &str, commands: &[SyncOperation], author: Option<&str>) -> Result<Self, String> {
         let sorted: BTreeMap<_, _> = commands.iter().map(|op| (&op.opId, op)).collect();
         if sorted.len() != commands.len() { return Err("Duplicate control operation id".into()); }
         let mut hash = Self::start(space);
         for (id, op) in sorted {
-            Self::record(&mut hash, id, &replica_record(op)?);
+            let encoded = if author == Some(op.originDeviceId.as_str()) {
+                let record = decodeControlOperation(op)?;
+                if serde_json::to_value(&record).map_err(|e| e.to_string())? != op.payload {
+                    return Err("Legacy command encoding would change the payload".into());
+                }
+                serde_json::value::to_raw_value(&op.with_payload(record)).map_err(|e| e.to_string())?
+            } else {
+                replica_record(op)?
+            };
+            Self::record(&mut hash, id, &encoded);
         }
         Ok(Self::finish(hash, commands.len()))
     }

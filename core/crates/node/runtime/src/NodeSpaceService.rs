@@ -358,6 +358,10 @@ pub trait NodeSpaceContext: Send + Sync {
     fn peers(&self) -> Result<Arc<dyn RuntimePeerService>, String>;
     fn localNodeId(&self) -> String;
     fn isSpaceEndpoint(&self) -> bool { false }
+    /// Endpoints always correlate pages with the stored byte-exact revision.
+    fn controlExportRevision(&self, _peer: &str, manifest: &operit_store::NetworkControlStore::SpaceControlManifest) -> String {
+        manifest.revision.clone()
+    }
     fn nodeIsReachable(&self, node: &str) -> Result<bool, String>;
     async fn callNode(&self, node: String, request: CoreCallRequest) -> CoreCallResponse;
     async fn afterJoined(&self, _peer: String) -> Result<(), String> { Ok(()) }
@@ -374,7 +378,7 @@ pub(crate) fn dispatchPeerSpaceCall(
     match request.methodName.as_str() {
         "projectionProtocol" => space_projection::negotiate(service, request.args),
         "snapshotHeader" => toCoreValue(space_projection::header(service, peer)?).map_err(|error| error.to_string()),
-        "snapshotControlPage" => space_projection::controlPage(service, request.args),
+        "snapshotControlPage" => space_projection::controlPage(service, peer, request.args),
         "observeSpaceProjection" => space_projection::observeProjection(service, peer, request.args),
         "snapshot" => peerSpaceSnapshotForPeer(service, peer)?.intoCoreValue(),
         "deviceSpace" => toCoreValue(service.spaceStore().initialize()?).map_err(|e| e.to_string()),

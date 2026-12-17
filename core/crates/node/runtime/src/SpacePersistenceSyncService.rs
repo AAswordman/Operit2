@@ -736,6 +736,15 @@ impl SpacePersistenceSyncService {
         Ok(format!("digest:{digest}"))
     }
 
+    /// Advertise the same independently computed revision to the old reader.
+    /// A local change invalidates the mapping before another page can be read.
+    pub(crate) fn exportRevision(&self, peer: &str, manifest: &SpaceControlManifest) -> String {
+        let gates = self.state.peerGates.lock().unwrap_or_else(|err| err.into_inner());
+        gates.get(peer).and_then(|gate| gate.equivalentControl.as_ref())
+            .filter(|(ours, _)| ours == manifest)
+            .map(|(_, legacy)| legacy.clone()).unwrap_or_else(|| manifest.revision.clone())
+    }
+
     /// Checks pairing-authorized authority metadata before any Space-scoped clock probe.
     async fn pairedPeerPassRequired(
         &self,
@@ -1128,7 +1137,13 @@ impl SpacePersistenceSyncService {
         let equivalent = match referenceRevision.as_ref() {
             Some(remote) if sameControl => {
                 let manifest = SpaceControlManifest::from_replica(&local.space.spaceId, &local.controlOperations)?;
-                (manifest.revision != *remote).then(|| (manifest, remote.clone()))
+                if manifest.revision == *remote {
+                    None
+                } else {
+                    SpaceControlManifest::legacy_replica(&local.space.spaceId, &local.controlOperations, peerNodeId)
+                        .ok().filter(|legacy| legacy.revision == *remote)
+                        .map(|legacy| (manifest, legacy.revision))
+                }
             }
             _ => None,
         };

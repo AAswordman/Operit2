@@ -2430,6 +2430,30 @@ fn controlTestCommand(
     operation
 }
 
+/// The backwards-compatible revision is calculated from local data. It can
+/// never discard unknown command fields to match an older serializer.
+#[test]
+fn legacy_control_revision_reproduces_author_order_without_dropping_fields() {
+    use crate::NetworkControlStore::{NetworkControlCommandRecord, NetworkControlStore, SpaceControlManifest};
+    use sha2::{Digest, Sha256};
+    let store = NetworkControlStore::new(Arc::new(MemoryStorageHost::default())).unwrap();
+    let space = store.bootstrapCurrentSpace().unwrap().spaceId;
+    let mut op = store.admitMember("phone".into()).unwrap();
+    let record: NetworkControlCommandRecord = serde_json::from_value(op.payload.clone()).unwrap();
+    let bytes = serde_json::to_vec(&op.with_payload(record)).unwrap();
+    let mut hash = Sha256::new();
+    hash.update(b"operit.endpoint-control-export.v1\0");
+    for field in [space.as_bytes(), op.opId.as_bytes(), bytes.as_slice()] {
+        hash.update((field.len() as u64).to_be_bytes());
+        hash.update(field);
+    }
+    let revision = |op: &SyncOperation| SpaceControlManifest::legacy_replica(
+        &space, std::slice::from_ref(op), &op.originDeviceId);
+    assert_eq!(revision(&op).unwrap().revision, format!("{:x}", hash.finalize()));
+    op.payload["futureField"] = json!(true);
+    assert!(revision(&op).is_err());
+}
+
 /// Full replicas must converge across JSON map implementations. Exact content
 /// and cursor correlation still matter when the command set changes.
 #[test]
