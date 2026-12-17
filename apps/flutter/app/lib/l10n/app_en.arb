@@ -7196,5 +7196,122 @@
   "drawerDeleteWorkspaceMissingRecordConfirm": "This workspace's project record is missing. Unbind all conversations from this workspace and remove it from the sidebar?\n\nConversations and files will be kept.",
   "drawerDeleteWorkspaceConfirm": "Delete workspace \"{name}\"?\n\nFiles in internal shared and non-shared workspaces that are not used by other workspaces will be deleted, and all conversation bindings and folder mounts will be removed. Conversations and files in external mounted folders will be kept.",
   "@drawerDeleteWorkspaceConfirm": {"placeholders": {"name": {"type": "String"}}},
-  "drawerNoAvailableWorkspaces": "No workspaces available"
+  "drawerNoAvailableWorkspaces": "No workspaces available",
+  "appUpdateBaseMismatch": "The selected installer does not match. Please select the original installer for version {baseVersion} matching the current platform, architecture, and installation method, with the exact same file contents.",
+  "@appUpdateBaseMismatch": {
+    "placeholders": {
+      "baseVersion": {
+        "type": "String"
+      }
+    }
+  },
+  "appUpdateBaseValidationFailed": "Unable to verify the installer. Please make sure the file is readable and select it again.",
+  "appUpdateCancelDownloadFailed": "Failed to cancel download: {error}",
+  "@appUpdateCancelDownloadFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "appUpdatePackageMissing": "The downloaded installer was cleaned up. Please download it again.",
+  "appUpdateUnrecognizedInstallState": "Core returned an unrecognized installation state",
+  "appUpdateUnrecognizedPlan": "Core returned an unrecognized update plan",
+  "deviceSurfaceConnectingControlReason": "Connecting remote control, please wait.",
+  "deviceSurfaceInactiveReason": "Remote control view is not active. Return to the screen before operating.",
+  "deviceSurfaceInputChannelBlocked": "Input channel blocked; control has been released.",
+  "deviceSurfaceReleaseDecoderFailed": "Failed to release video decoder: {error}",
+  "@deviceSurfaceReleaseDecoderFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "deviceSurfaceReleasingControlReason": "Releasing previous control session, please wait before taking over again.",
+  "deviceSurfaceViewOnlyReason": "View-only mode. Take over control from the remote control menu.",
+  "hostCannotOpenSystemShare": "Unable to open system share sheet",
+  "hostIncomingAttachmentFailed": "Unable to receive attachment: {error}",
+  "@hostIncomingAttachmentFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "hostPermissionAccessibilityDescription": "On Android 11 or later, you can use an authorized Shizuku or Root UI server without enabling an accessibility service. To use accessibility instead, grant permission to install the companion and enable it in system settings.",
+  "hostPermissionAccessibilityTitle": "UI automation",
+  "hostPermissionAppListDescription": "Operit needs Android package visibility to list, start, and stop apps.",
+  "hostPermissionAppListTitle": "App list",
+  "hostPermissionBatteryOptimizationDescription": "Supports background sync, collaboration, and long-running tasks. “Granted” means Android battery optimization is off for Operit. If Android still pauses the app in the background, open settings and set its battery usage to “Unrestricted”.",
+  "hostPermissionBatteryOptimizationTitle": "Background tasks",
+  "hostPermissionBluetoothDescription": "Allow Bluetooth scanning and connections so Operit can find and connect to devices.",
+  "hostPermissionBluetoothTitle": "Bluetooth connections",
+  "hostPermissionFileManagementDescription": "Allow Operit to read and write in the Android shared storage folders you select.",
+  "hostPermissionFileManagementTitle": "File management",
+  "hostPermissionLocationDescription": "Some ways of discovering nearby devices require Android location access.",
+  "hostPermissionLocationTitle": "Location for nearby devices",
+  "hostPermissionNotificationsDescription": "Allow Operit to show notifications for foreground services, task progress, and tool results.",
+  "hostPermissionNotificationsTitle": "Notifications",
+  "hostPermissionOverlayDescription": "Allow Operit to show its floating shortcut over other apps.",
+  "hostPermissionOverlayTitle": "Floating shortcut",
+  "hostPermissionRootDescription": "Set a custom path to the su executable if needed. Granting access lets Operit use Android features that require Root.",
+  "hostPermissionRootTitle": "Root",
+  "hostPermissionShizukuDescription": "Manage the built-in system service. Activate it with Root or wireless debugging, or use external Shizuku or Sui instead.",
+  "hostPermissionShizukuTitle": "Shizuku",
+  "hostPermissionUsageStatsDescription": "Allow access to usage data so Operit can read how long apps were in the foreground.",
+  "hostPermissionUsageStatsTitle": "App usage statistics",
+  "hostPermissionWriteSettingsDescription": "Allow Operit to change the Android settings that apps are permitted to modify.",
+  "hostPermissionWriteSettingsTitle": "Modify system settings",
+  "hostSpeechRecordingTooShort": "Recording is too short. Please finish speaking before stopping.",
+  "trayExitApp": "Quit {appName}",
+  "@trayExitApp": {
+    "placeholders": {
+      "appName": {
+        "type": "String"
+      }
+    }
+  },
+  "trayExitKeepCore": "Quit UI (keep core running)",
+  "trayOpenApp": "Open {appName}",
+  "@trayOpenApp": {
+    "placeholders": {
+      "appName": {
+        "type": "String"
+      }
+    }
+  },
+  "workspaceThisDevice": "This device",
+  "workspaceUserscriptRan": "Ran on {url}",
+  "@workspaceUserscriptRan": {"placeholders": {"url": {"type": "String"}}},
+  "folderPickerChooseFolder": "Choose a folder",
+  "folderPickerStorageLocations": "Storage locations",
+  "folderPickerNewFolder": "New folder",
+  "folderPickerSearchFoldersHere": "Search folders here",
+  "folderPickerCannotAccessLocation": "Cannot access this location",
+  "folderPickerFolderEmpty": "This folder is empty",
+  "folderPickerNoMatchingFolders": "No matching folders",
+  "folderPickerSelectedLocation": "Selected location",
+  "folderPickerLocationReadOnly": "This location is read-only",
+  "folderPickerUseThisFolder": "Use this folder",
+  "folderPickerFolderName": "Folder name",
+  "folderPickerEnterValidFolderName": "Enter a valid folder name",
+  "drawerDragConversation": "Drag conversation",
+  "workspaceUserscriptUnnamed": "Untitled script",
+  "hostPermissionWindowsAdminTitle": "Administrator privileges",
+  "hostPermissionWindowsAdminDescription": "Granting permission closes Operit and restarts it as administrator. Cancelling keeps the current app open.",
+  "hostPermissionAppleNotificationsTitle": "Notifications",
+  "hostPermissionAppleNotificationsDescription": "Allow Operit to notify you when an AI reply is ready or a tool needs approval.",
+  "hostPermissionMacScreenRecordingTitle": "Screen recording",
+  "hostPermissionMacScreenRecordingDescription": "Allows viewing and sharing this Mac’s screen. If prompted after granting access, quit and reopen Operit.",
+  "hostPermissionMacAccessibilityTitle": "Accessibility and remote control",
+  "hostPermissionMacAccessibilityDescription": "Allows remote mouse and keyboard control and access to window information. Requires the desktop edition without sandboxing.",
+  "hostPermissionMacAutomationTitle": "App interface automation",
+  "hostPermissionMacAutomationDescription": "Allows the AI to use System Events to read and interact with app interfaces. Remote screen control can run without this permission. Requires the desktop edition without sandboxing.",
+  "hostPermissionLinuxRootTitle": "Root or service account",
+  "hostPermissionLinuxRootDescription": "Shows the host’s system account privileges. Elevation is managed by the system or deployment administrator.",
+  "hostPermissionOhosLocationTitle": "Location access",
+  "hostPermissionOhosLocationDescription": "Allows the host to read the device location and discover nearby devices that require location access.",
+  "hostPermissionOhosBluetoothTitle": "Bluetooth access",
+  "hostPermissionOhosBluetoothDescription": "Allows the host to find, connect to, and exchange data with Bluetooth Classic and BLE devices."
 }

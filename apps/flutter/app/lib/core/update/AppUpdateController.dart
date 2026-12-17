@@ -3,6 +3,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../../l10n/AppLocalization.dart';
 import '../application/OperitBuildIdentity.dart';
 import '../logging/ClientLogger.dart';
 import 'AppUpdateModels.dart';
@@ -375,10 +376,11 @@ class AppUpdateController extends ChangeNotifier {
         accepted = true;
       }
     } on AppUpdateBaseMismatch {
-      error =
-          '所选安装包不符合要求。请选择版本 ${plan!.baseVersion} 对应当前平台、架构和安装方式的原始安装包，文件内容须与当时安装的包一致。';
+      error = AppLocalizationContext.current.appUpdateBaseMismatch(
+        '${plan!.baseVersion}',
+      );
     } catch (exception, stack) {
-      error = '无法完成安装包校验，请确认文件可读取后重新选择。';
+      error = AppLocalizationContext.current.appUpdateBaseValidationFailed;
       ClientLogger.w(
         'Update base verification failed',
         tag: 'AppUpdate',
@@ -541,7 +543,9 @@ class AppUpdateController extends ChangeNotifier {
     try {
       await _backend.cancelDownload();
     } catch (exception, stack) {
-      error = '取消下载失败：$exception';
+      error = AppLocalizationContext.current.appUpdateCancelDownloadFailed(
+        '$exception',
+      );
       ClientLogger.w(
         'Application update cancellation failed',
         tag: 'AppUpdate',

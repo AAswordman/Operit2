@@ -120,6 +120,18 @@ void main() {
     },
   );
 
+  testWidgets('notification permission uses the app language', (tester) async {
+    UserPreferencesManager.appLanguage.value = AppLanguage.french;
+    await pumpSettings(tester);
+    expect(
+      find.text(
+        'Autorise Operit à vous avertir lorsqu’une réponse de l’IA '
+        'est prête ou qu’un outil demande votre accord.',
+      ),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('disabled mode is selectable and persisted', (tester) async {
     final bridge = _SettingsBridge(requirementAction);
     await pumpSettings(tester, bridge: bridge);

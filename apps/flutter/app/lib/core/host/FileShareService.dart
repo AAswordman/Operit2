@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../../l10n/AppLocalization.dart';
+
 /// Shares generated files through the local system share sheet.
 class FileShareService {
   FileShareService._();
@@ -27,7 +29,10 @@ class FileShareService {
             'title': name,
           });
       if (response?['success'] != true) {
-        throw StateError(response?['error']?.toString() ?? '无法打开系统分享');
+        throw StateError(
+          response?['error']?.toString() ??
+              AppLocalizationContext.current.hostCannotOpenSystemShare,
+        );
       }
       return;
     }

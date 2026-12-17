@@ -1074,7 +1074,8 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
           builder: (_, title, _) => Text(
             context.l10n.uiWorkspaceDeviceSurfaceContentBuilder(
               (title).toString(),
-              (widget.owner?.deviceName ?? '本设备').toString(),
+              (widget.owner?.deviceName ?? context.l10n.workspaceThisDevice)
+                  .toString(),
             ),
             overflow: TextOverflow.ellipsis,
           ),

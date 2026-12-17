@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:record/record.dart';
 
+import '../../l10n/AppLocalization.dart';
 import '../logging/ClientLogger.dart';
 
 class RecordedAudio {
@@ -205,7 +206,9 @@ class LocalSpeechRecorder {
       throw StateError('The recorded PCM16 stream has an incomplete sample');
     }
     if (pcmBytes.length < _minimumPcmBytes) {
-      throw StateError('录音时间过短，请说完后再停止');
+      throw StateError(
+        AppLocalizationContext.current.hostSpeechRecordingTooShort,
+      );
     }
     final timestamp = DateTime.now().microsecondsSinceEpoch;
     return RecordedAudio(

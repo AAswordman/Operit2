@@ -215,6 +215,16 @@ class KeepAlivePlugin final : public flutter::Plugin {
     ResetTrayRecovery();
   }
 
+  /// Replaces only the native menu text without changing action IDs or leases.
+  void UpdateMenuLabels(const Map& arguments) {
+    const auto open = Wide(String(arguments, "openLabel"));
+    const auto exit_keep_core = Wide(String(arguments, "exitKeepCoreLabel"));
+    const auto exit = Wide(String(arguments, "exitLabel"));
+    open_ = open;
+    exit_keep_core_ = exit_keep_core;
+    exit_ = exit;
+  }
+
   /// Binds each Dart lifetime to the retained engine window and its single tray icon.
   void Initialize(const Map& arguments) {
     auto* view = registrar_->GetView();
@@ -223,9 +233,7 @@ class KeepAlivePlugin final : public flutter::Plugin {
     if (window == nullptr) throw std::runtime_error("Main window is unavailable");
     if (initialized_ && window != window_) throw std::logic_error("Keep-alive window ownership changed");
     const auto title = Wide(String(arguments, "applicationName"));
-    const auto open = Wide(String(arguments, "openLabel"));
-    const auto exit_keep_core = Wide(String(arguments, "exitKeepCoreLabel"));
-    const auto exit = Wide(String(arguments, "exitLabel"));
+    UpdateMenuLabels(arguments);
     const auto taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
     if (taskbar_created == 0) throw std::runtime_error("Unable to register shell lifecycle message");
     NOTIFYICONDATAW tray{};
@@ -250,9 +258,6 @@ class KeepAlivePlugin final : public flutter::Plugin {
     }
     window_ = window;
     title_ = title;
-    open_ = open;
-    exit_keep_core_ = exit_keep_core;
-    exit_ = exit;
     taskbar_created_ = taskbar_created;
     tray_ = tray;
     if (!modify_tray) {
@@ -455,6 +460,12 @@ class KeepAlivePlugin final : public flutter::Plugin {
         // Dart stops the gateway before calling this; close the window last.
         result->Success();
         Exit();
+        return;
+      }
+      if (method == "updateMenuLabels") {
+        if (!initialized_) throw std::logic_error("Keep-alive is not initialized");
+        UpdateMenuLabels(*arguments);
+        result->Success();
         return;
       }
       if (method == "publishWork") {

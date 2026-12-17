@@ -142,6 +142,8 @@ Widget _presetPreview(ThemeColorPreset preset, Brightness brightness) {
             ),
             const SizedBox(height: 28),
             ThemeUnifiedCreateBar(
+              conversationLabel: '新建对话',
+              groupTooltip: '新建分组',
               onCreateConversation: _noOp,
               onCreateGroup: _noOp,
             ),

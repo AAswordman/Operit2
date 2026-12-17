@@ -55,10 +55,10 @@ void main() {
         );
         expect(
           tester
-              .getSemantics(find.byTooltip('正在运行'))
+              .getSemantics(find.byTooltip('Running'))
               .getSemanticsData()
               .tooltip,
-          '正在运行',
+          'Running',
         );
         await tester.pumpWidget(const SizedBox.shrink());
       } finally {
@@ -102,6 +102,7 @@ Widget _host(
     child: _BuildProbe(
       counts: counts,
       child: ThemeConversationStatusHandle(
+        tooltip: 'Running',
         isRunning: true,
         selected: false,
         hovered: false,

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
+import 'WorkspaceUserscriptMetadataParser.dart';
 import 'WorkspaceUserscriptModels.dart';
 import 'WorkspaceUserscriptStore.dart';
 
@@ -172,7 +173,13 @@ class _WorkspaceUserscriptSheetState extends State<WorkspaceUserscriptSheet> {
                           widget.onChanged();
                           setState(() {});
                         },
-                        title: Text(script.metadata.name),
+                        title: Text(
+                          workspaceUserscriptDisplayName(
+                            script.metadata,
+                            script.source,
+                            context.l10n,
+                          ),
+                        ),
                         subtitle: Text(
                           [
                             if (script.metadata.version.isNotEmpty)
@@ -551,7 +558,11 @@ class _UserscriptInstallPreviewDialog extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               Text(
-                metadata.name,
+                workspaceUserscriptDisplayName(
+                  metadata,
+                  preview.source,
+                  context.l10n,
+                ),
                 style: theme.textTheme.titleMedium?.copyWith(
                   fontWeight: OperitFontWeight.bold,
                 ),

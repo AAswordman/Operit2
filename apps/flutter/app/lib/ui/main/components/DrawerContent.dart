@@ -1453,6 +1453,9 @@ class _BottomThemeToggleButton extends StatelessWidget {
   Widget build(BuildContext context) => ThemeBottomThemeToggleButton(
     appearance: appearance,
     darkThemeActive: darkThemeActive,
+    tooltip: darkThemeActive
+        ? context.l10n.uiCollapsedDrawerContentTooltip2
+        : context.l10n.uiCollapsedDrawerContentTooltip3,
     onToggle: onToggle,
   );
 }

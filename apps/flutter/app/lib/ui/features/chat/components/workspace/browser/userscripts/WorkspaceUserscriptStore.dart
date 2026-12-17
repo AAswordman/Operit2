@@ -98,7 +98,11 @@ class WorkspaceUserscriptStore {
       _items.insert(0, item);
     }
     addLog(
-      metadata.name,
+      workspaceUserscriptDisplayName(
+        preview.metadata,
+        preview.source,
+        AppLocalizationContext.current,
+      ),
       AppLocalizationContext
           .current
           .uiWorkspaceUserscriptStoreInstallFromPreview,
@@ -132,7 +136,11 @@ class WorkspaceUserscriptStore {
       resourceUrls: resourceUrls,
     );
     addLog(
-      item.metadata.name,
+      workspaceUserscriptDisplayName(
+        item.metadata,
+        item.source,
+        AppLocalizationContext.current,
+      ),
       AppLocalizationContext
           .current
           .uiWorkspaceUserscriptStoreRefreshDependencies,
@@ -168,7 +176,11 @@ class WorkspaceUserscriptStore {
         updateUri.host.isNotEmpty &&
         sourceUri.host != updateUri.host) {
       addLog(
-        item.metadata.name,
+        workspaceUserscriptDisplayName(
+          item.metadata,
+          item.source,
+          AppLocalizationContext.current,
+        ),
         AppLocalizationContext
             .current
             .uiWorkspaceUserscriptStoreCheckAndInstallUpdate,
@@ -179,7 +191,11 @@ class WorkspaceUserscriptStore {
     final preview = createInstallPreview(response.body, sourceUrl: updateUrl);
     if (preview.metadata.version == item.metadata.version) {
       addLog(
-        item.metadata.name,
+        workspaceUserscriptDisplayName(
+          item.metadata,
+          item.source,
+          AppLocalizationContext.current,
+        ),
         AppLocalizationContext
             .current
             .uiWorkspaceUserscriptStoreCheckAndInstallUpdate2,
@@ -189,7 +205,11 @@ class WorkspaceUserscriptStore {
     final updated = installFromPreview(preview);
     await refreshDependencies(updated.id);
     addLog(
-      updated.metadata.name,
+      workspaceUserscriptDisplayName(
+        updated.metadata,
+        updated.source,
+        AppLocalizationContext.current,
+      ),
       AppLocalizationContext.current
           .uiWorkspaceUserscriptStoreCheckAndInstallUpdate3(
             (updated.metadata.version).toString(),

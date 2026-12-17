@@ -4,6 +4,7 @@ import 'dart:async';
 
 import 'package:operit_folder_access/operit_folder_access.dart';
 
+import '../../l10n/AppLocalization.dart';
 import '../logging/ClientLogger.dart';
 import 'AppToastController.dart';
 
@@ -109,6 +110,8 @@ class IncomingAttachmentService {
       error: error,
       stackTrace: stack,
     );
-    AppToastController.instance.show('无法接收附件: $error');
+    AppToastController.instance.show(
+      AppLocalizationContext.current.hostIncomingAttachmentFailed('$error'),
+    );
   }
 }

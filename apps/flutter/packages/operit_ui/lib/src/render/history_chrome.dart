@@ -61,6 +61,7 @@ class ThemeConversationStatusHandle extends StatelessWidget {
   const ThemeConversationStatusHandle({
     super.key,
     required this.isRunning,
+    required this.tooltip,
     required this.selected,
     required this.hovered,
     required this.appearance,
@@ -69,6 +70,7 @@ class ThemeConversationStatusHandle extends StatelessWidget {
   });
 
   final bool isRunning;
+  final String tooltip;
   final bool selected;
   final bool hovered;
   final ThemeDrawerPalette appearance;
@@ -84,9 +86,7 @@ class ThemeConversationStatusHandle extends StatelessWidget {
         : appearance.itemColor.withValues(alpha: hovered ? 0.65 : 0.30);
     final activeColor = appearance.statusAvailableColor;
     return Tooltip(
-      message: Localizations.maybeLocaleOf(context)?.languageCode == 'ru'
-          ? (isRunning ? 'Выполняется' : 'Перетащить чат')
-          : (isRunning ? '正在运行' : '拖动对话'),
+      message: tooltip,
       child: RepaintBoundary(
         child: SizedBox(
           key: isRunning

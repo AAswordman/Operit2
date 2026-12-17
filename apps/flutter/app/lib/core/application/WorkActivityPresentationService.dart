@@ -11,6 +11,7 @@ import '../bridge/ProxyCoreRuntimeBridge.dart';
 import '../logging/ClientLogger.dart';
 import '../notifications/NotificationActivationService.dart';
 import '../proxy/generated/CoreProxyClients.g.dart';
+import 'OperitBuildIdentity.dart';
 
 /// Connects process work information to native system surfaces.
 class WorkActivityPresentationService with WidgetsBindingObserver {
@@ -26,6 +27,16 @@ class WorkActivityPresentationService with WidgetsBindingObserver {
     AppLocalizationContext.current,
   );
   String? _localeName;
+
+  /// Resolves desktop process actions using the active application language.
+  static KeepAliveMenuLabels get trayLabels {
+    final text = AppLocalizationContext.current;
+    return (
+      openLabel: text.trayOpenApp(operitAppDisplayName),
+      exitKeepCoreLabel: text.trayExitKeepCore,
+      exitLabel: text.trayExitApp(operitAppDisplayName),
+    );
+  }
 
   /// Builds complete display wording from the application's resolved locale.
   static WorkPresentationLabels _labelsFor(AppLocalizations text) =>
@@ -67,6 +78,7 @@ class WorkActivityPresentationService with WidgetsBindingObserver {
     if (_localeName == text.localeName) return;
     _localeName = text.localeName;
     labels = _labelsFor(text);
+    _refreshTrayLabels();
     final current = snapshot.value;
     final host = capabilities.value;
     if (current != null &&
@@ -82,6 +94,16 @@ class WorkActivityPresentationService with WidgetsBindingObserver {
         }),
       );
     }
+  }
+
+  /// Refreshes the host menu even when there are no work items to publish.
+  void _refreshTrayLabels() {
+    if (capabilities.value?.surface != WorkSystemSurface.tray) return;
+    unawaited(
+      OperitKeepAlive.instance
+          .updateMenuLabels(trayLabels)
+          .catchError(_reportError),
+    );
   }
 
   final ValueNotifier<WorkActivitySnapshot?> snapshot = ValueNotifier(null);
@@ -103,6 +125,7 @@ class WorkActivityPresentationService with WidgetsBindingObserver {
     _refreshLanguage();
     capabilities.value = await OperitKeepAlive.instance
         .workPresentationCapabilities();
+    _refreshTrayLabels();
     _presentationErrors = OperitKeepAlive.instance.workErrors.listen((message) {
       _reportError(StateError(message), StackTrace.current);
     });

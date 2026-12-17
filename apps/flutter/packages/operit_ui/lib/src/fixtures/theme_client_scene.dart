@@ -163,6 +163,8 @@ class _PreviewSidebar extends StatelessWidget {
             children: <Widget>[
               Expanded(
                 child: ThemeUnifiedCreateBar(
+                  conversationLabel: '新建对话',
+                  groupTooltip: '新建分组',
                   surfaceStyle: appearance.buttonSurfaceStyle,
                   onCreateConversation: () {},
                   onCreateGroup: () {},
@@ -249,6 +251,7 @@ class _PreviewSidebar extends StatelessWidget {
               ThemeBottomThemeToggleButton(
                 appearance: appearance,
                 darkThemeActive: dark,
+                tooltip: dark ? '切换白天模式' : '切换黑夜模式',
                 onToggle: () {},
               ),
             ],
@@ -350,6 +353,7 @@ class _PreviewConversationItem extends StatelessWidget {
       active: false,
       appearance: appearance,
       leading: ThemeConversationStatusHandle(
+        tooltip: '拖动对话',
         isRunning: false,
         selected: selected,
         hovered: false,
