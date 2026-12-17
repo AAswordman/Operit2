@@ -539,6 +539,8 @@ interface RuntimeWorkerStorageBridge {
   setModifiedAt(prefix: string, path: string, modifiedAt: number): void;
   read(prefix: string, path: string): Uint8Array;
   readRange(prefix: string, path: string, offset: number, length: number): Uint8Array;
+  fileSize(prefix: string, path: string): number;
+  move(fromPrefix: string, from: string, toPrefix: string, to: string): void;
   write(prefix: string, path: string, content: Uint8Array): void;
   append(prefix: string, path: string, content: Uint8Array): void;
   /** Flushes one existing record through its worker-owned OPFS handles. */
@@ -1905,6 +1907,15 @@ interface ModelInstallWorkerError {
     return rows;
   }
 
+  /** Reads metadata from the owning storage index without materializing file contents. */
+  function fileSize(path: string): number {
+    if (!isRuntimeWorker()) return storageCache.get(key(filePrefix, path))!.byteLength;
+    const storage = runtimeGlobal.__operitRuntimeWorkerStorage;
+    if (!storage) throw new Error("runtime worker OPFS storage is not installed");
+    const address = workerStorageAddress(filePrefix, path);
+    return storage.fileSize(address.prefix, address.path);
+  }
+
   function fileInfo(path: string): {
     path: string;
     exists: boolean;
@@ -1919,12 +1930,11 @@ interface ModelInstallWorkerError {
     const isFile = storageHasFile(filePrefix, path);
     const isDirectory = !isFile && fileDirectoryExists(path);
     const exists = isFile || isDirectory;
-    const bytes = isFile ? storageRead(filePrefix, path) : new Uint8Array();
     return {
       path,
       exists,
       fileType: isFile ? "file" : isDirectory ? "directory" : "missing",
-      size: bytes.length,
+      size: isFile ? fileSize(path) : 0,
       permissions: "rw",
       owner: "web",
       group: "web",
@@ -4547,6 +4557,10 @@ exec /bin/sh ${session.launch.command === null ? "-i" : "-c " + quote(session.la
       readFileBytes(path: string): Uint8Array {
         return storageRead(filePrefix, path);
       },
+      /** Reads only the interval requested by the VFS media player. */
+      readFileBytesRange(path: string, offset: number, length: number): Uint8Array {
+        return storageReadRange(filePrefix, path, offset, length);
+      },
       writeFile(path: string, content: string, append: boolean): void {
         const previous = append && storageExists(filePrefix, path)
           ? textDecoder.decode(storageRead(filePrefix, path))
@@ -4564,18 +4578,15 @@ exec /bin/sh ${session.launch.command === null ? "-i" : "-c " + quote(session.la
         deleteFileDirectory(path, recursive);
       },
       fileExists(path: string) {
-        const isFile = storageHasFile(filePrefix, path);
-        const isDirectory = !isFile && fileDirectoryExists(path);
-        return {
-          exists: isFile || isDirectory,
-          isDirectory,
-          size: isFile ? storageRead(filePrefix, path).length : 0,
-        };
+        const info = fileInfo(path);
+        return { exists: info.exists, isDirectory: info.fileType === "directory", size: info.size };
       },
       moveFile(source: string, destination: string): void {
-        const content = storageRead(filePrefix, source);
-        storageWrite(filePrefix, destination, content);
-        storageDelete(filePrefix, source, false);
+        const storage = runtimeGlobal.__operitRuntimeWorkerStorage;
+        if (!storage) throw new Error("runtime worker OPFS storage is not installed");
+        const from = workerStorageAddress(filePrefix, source);
+        const to = workerStorageAddress(filePrefix, destination);
+        storage.move(from.prefix, from.path, to.prefix, to.path);
       },
       copyFile(source: string, destination: string, recursive: boolean): void {
         copyFileSystemEntry(source, destination, recursive);
@@ -4602,9 +4613,17 @@ exec /bin/sh ${session.launch.command === null ? "-i" : "-c " + quote(session.la
         }
         // Bytes belong to the worker's OPFS store, presentation belongs to the UI page.
         const host = runtimeGlobal.__operitHost as {
-          filePresentation: { openFile(path: string, bytes: Uint8Array): void };
+          filePresentation: { openFile(path: string, file: Blob): void };
         };
-        host.filePresentation.openFile(path, storageRead(filePrefix, path));
+        const size = fileSize(path);
+        const parts: Blob[] = [];
+        for (let offset = 0; offset < size; offset += 512 * 1024) {
+          const length = Math.min(512 * 1024, size - offset);
+          const block = storageReadRange(filePrefix, path, offset, length);
+          if (block.byteLength !== length) throw new Error("File changed while opening");
+          parts.push(new Blob([blobPart(block)]));
+        }
+        host.filePresentation.openFile(path, new Blob(parts));
       },
       shareFile() {},
     }),
