@@ -174,6 +174,7 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
   bool? _userOverride;
   bool _wasExecutionActive = false;
   bool _followLatest = true;
+  int _bodyOrigin = 0;
   bool _scrollScheduled = false;
   ScrollDirection _bodyScrollDirection = ScrollDirection.idle;
   final Set<int> _activeBodyScrollPointers = <int>{};
@@ -265,6 +266,62 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
       _scheduleFollowLatest();
     }
     return false;
+  }
+
+  /// Keeps the initial tail at a fixed origin, just like the chat transcript.
+  /// Later rows grow forward without renumbering any mounted history rows.
+  Widget _buildBodyList(
+    List<Widget> children,
+    int toolCount, {
+    required bool live,
+  }) {
+    final headerHeight =
+        ChatActivityRowStyle.iconSize +
+        ChatActivityRowStyle.headerPadding.vertical;
+    // A centered viewport needs a bounded height. Tool headers alone give
+    // a lower bound even when a plugin hides an entire thinking entry.
+    final fillsViewport = toolCount * headerHeight >= _maxBodyHeight;
+    if (!fillsViewport) {
+      _bodyOrigin = 0;
+    } else if (!_bodyScrollController.hasClients ||
+        _bodyOrigin > children.length) {
+      _bodyOrigin = live ? children.length : 0;
+    }
+    final origin = _bodyOrigin;
+    const center = ValueKey('activity-tail');
+
+    /// Keeps row state and accessibility indices in chronological order.
+    Widget row(int index) => _KeepAliveGroupItem(child: children[index]);
+
+    return Padding(
+      padding: const EdgeInsets.only(right: 14),
+      child: CustomScrollView(
+        controller: _bodyScrollController,
+        primary: false,
+        shrinkWrap: origin == 0,
+        center: origin == 0 ? null : center,
+        anchor: origin == 0 ? 0 : 1,
+        semanticChildCount: children.length,
+        slivers: [
+          if (origin > 0)
+            SliverList(
+              delegate: SliverChildBuilderDelegate(
+                (_, index) => row(origin - index - 1),
+                childCount: origin,
+                semanticIndexCallback: (_, index) => origin - index - 1,
+              ),
+            ),
+          SliverList(
+            key: center,
+            delegate: SliverChildBuilderDelegate(
+              (_, index) => row(origin + index),
+              childCount: children.length - origin,
+              semanticIndexOffset: origin,
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -449,15 +506,10 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
                           onPointerPanZoomEnd: _handleBodyPointerEnd,
                           child: Scrollbar(
                             controller: _bodyScrollController,
-                            child: ListView(
-                              controller: _bodyScrollController,
-                              primary: false,
-                              shrinkWrap: true,
-                              padding: const EdgeInsets.only(right: 14),
-                              children: <Widget>[
-                                for (final child in bodyChildren)
-                                  _KeepAliveGroupItem(child: child),
-                              ],
+                            child: _buildBodyList(
+                              bodyChildren,
+                              toolCount,
+                              live: isExecutionActive,
                             ),
                           ),
                         ),
