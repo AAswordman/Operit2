@@ -12,6 +12,12 @@ use std::process::ExitCode;
 #[cfg(target_os = "linux")]
 #[tokio::main]
 async fn main() -> ExitCode {
+    #[cfg(all(target_arch = "arm", target_env = "gnu", target_abi = "eabihf"))]
+    if std::env::args_os().skip(1).eq([std::ffi::OsStr::new("--quickjs-notices")]) {
+        print!("{}", include_str!("../QUICKJS_NOTICES.txt"));
+        return ExitCode::SUCCESS;
+    }
+
     match app::run().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

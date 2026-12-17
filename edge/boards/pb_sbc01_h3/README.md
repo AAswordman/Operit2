@@ -15,6 +15,11 @@ realm in QuickJS on the existing worker. Other desktop targets still use V8.
 The H3 ARM build uses rustls HTTP without TLS impersonation profiles and
 omits the native LLM backend. It still uses the regular Core and device space.
 
+The ARMv7 GNU hard-float executable embeds [the QuickJS third-party notices](QUICKJS_NOTICES.txt).
+Run `./operit-pb-sbc01-h3 --quickjs-notices` to print them without starting Core.
+Keep the notices with the executable when redistributing it. If you package
+the engine separately, include the notice file in that distribution as well.
+
 With the Rust target, an armhf cross compiler and QEMU user emulation installed,
 run the shared host contract tests from the repository root on Linux.
 
