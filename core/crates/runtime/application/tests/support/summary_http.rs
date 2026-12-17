@@ -5,7 +5,7 @@ type ResponseCallbacks = (HttpStreamChunkCallback, HttpStreamClosedCallback);
 
 /// Holds one actual provider response until the test changes the source conversation.
 #[derive(Default)]
-pub(crate) struct SummaryHttpHost(pub Mutex<Option<ResponseCallbacks>>, pub tokio::sync::Notify);
+pub(crate) struct SummaryHttpHost(pub Mutex<Option<ResponseCallbacks>>, pub tokio::sync::Notify, pub std::sync::atomic::AtomicBool);
 
 impl HttpStreamHost for SummaryHttpHost {
     /// Requires the provider's metadata-aware HTTP boundary.
@@ -30,11 +30,12 @@ impl HttpStreamHost for SummaryHttpHost {
         closed: HttpStreamClosedCallback,
     ) -> HostResult<()> {
         assert_eq!(request.url, "https://summary.invalid/v1/chat/completions");
+        let limit = self.2.swap(false, std::sync::atomic::Ordering::SeqCst);
         head(HttpResponseHead {
             finalUrl: request.url,
-            statusCode: 200,
-            statusMessage: "OK".into(),
-            headers: vec![("Content-Type".into(), "text/event-stream".into())],
+            statusCode: if limit { 400 } else { 200 },
+            statusMessage: if limit { "Bad Request" } else { "OK" }.into(),
+            headers: vec![("Content-Type".into(), if limit { "application/json" } else { "text/event-stream" }.into())],
         });
         assert!(self.0.lock().unwrap().replace((chunk, closed)).is_none());
         self.1.notify_one();

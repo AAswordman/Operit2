@@ -265,7 +265,7 @@ impl ConversationService {
         let modelParameters = if sameModel { context.model_parameters } else { summaryConfig.parameters.clone() };
         let thinking = if sameModel { context.thinking } else { RequestThinking::default() };
         let availableTools = context.available_tools;
-        let mut summaryHistory = context.history;
+        let mut summaryHistory = summarySourceHistory(context.history, sameModel);
         let mut systemPrompt = summaryHistory.iter().find(|turn| turn.kind == PromptTurnKind::SYSTEM)
             .map(|turn| turn.content.clone()).unwrap_or_default();
         let serializedModelParameters = serializeSummaryHookModelParameters(&modelParameters);
@@ -400,8 +400,10 @@ impl ConversationService {
             )
         };
         operit_util::AppLogger::AppLogger::i("ConversationService", &format!(
-            "chat.summary.usage providerModel={} sameConversationModel={} inputTokens={} cachedInputTokens={} outputTokens={}",
+            "chat.summary.usage providerModel={} sameConversationModel={} inputTokens={} cachedInputTokens={} outputTokens={} reportedInput={:?} reportedOutput={:?}",
             providerModel, sameModel, usage.input, usage.cached_input, usage.output,
+            reportedUsage.as_ref().and_then(|counts| counts.totalInputTokens),
+            reportedUsage.as_ref().and_then(|counts| counts.outputTokens),
         ));
 
         let afterGenerateContext =
@@ -437,7 +439,7 @@ impl ConversationService {
             "SummaryHookContext.summary_result must be present after after_generate_summary",
         );
         summaryContent = ChatMarkupRegex::remove_meta_tags(&summaryContent);
-        validateSummaryContent(&summaryContent)?;
+        validateSummaryContent(&summaryContent, &providerModel)?;
         if let Some(reported) = &reportedUsage {
             self.runtime_context.support().updateTokensForProviderModel(
                 &providerModel,
@@ -705,6 +707,19 @@ fn insert_option(target: &mut BTreeMap<String, String>, key: &str, value: Option
     }
 }
 
+/// Keep the cached prefix for the original binding. A different model must not
+/// replay the source model's reasoning, even when its protocol enables replay.
+fn summarySourceHistory(mut history: Vec<PromptTurn>, sameModel: bool) -> Vec<PromptTurn> {
+    if !sameModel {
+        history.retain_mut(|turn| {
+            let before = turn.parts.len();
+            turn.parts.retain(|part| part.kind != operit_model::MessagePart::MessagePartKind::Thinking);
+            before == 0 || !turn.parts.is_empty() || !turn.content.is_empty()
+        });
+    }
+    history
+}
+
 /// Preserves explicit prepared-history edits and rebuilds only changed source components.
 #[allow(non_snake_case)]
 fn reconcileSummaryPreparedHistory(
@@ -742,11 +757,9 @@ fn buildSummaryPreparedHistory(
 }
 
 #[allow(non_snake_case)]
-fn validateSummaryContent(summary: &str) -> Result<(), AiServiceError> {
+fn validateSummaryContent(summary: &str, provider: &str) -> Result<(), AiServiceError> {
     if summary.trim().is_empty() {
-        return Err(AiServiceError::RequestFailed(
-            "Compaction checkpoint was empty".to_string(),
-        ));
+        return Err(AiServiceError::EmptySummary(provider.to_owned()));
     }
     Ok(())
 }
@@ -975,9 +988,9 @@ mod summary_tests {
             "## 进展\n已完成检查，等待用户选择。",
             "Custom summary from a plugin",
         ] {
-            assert!(validateSummaryContent(summary).is_ok());
+            assert!(validateSummaryContent(summary, "fixture").is_ok());
         }
-        assert!(validateSummaryContent(" \n\t").is_err());
+        assert!(validateSummaryContent(" \n\t", "fixture").is_err());
     }
 
     /// Keeps previous checkpoints in history while appending either language's summary directive.
@@ -1023,6 +1036,39 @@ mod summary_tests {
         assert_eq!(&prepared[..history.len()], history.as_slice());
         assert_eq!(prepared.len(), history.len() + 1);
         assert_eq!(prepared.last().unwrap().kind, PromptTurnKind::USER);
+    }
+
+    /// A different summary binding receives the same tool exchange without private reasoning.
+    #[test]
+    fn cross_model_summary_keeps_tool_exchange_without_replaying_thinking() {
+        use crate::chat::llmprovider::OpenAIProvider::OpenAIProvider;
+        use crate::chat::llmprovider::ProviderMediaTestSupport::send_request;
+        use operit_model::MessagePart::MessagePart;
+
+        let thought = MessagePart::thinking("thought".into(), 0, "private".repeat(1000));
+        let history = vec![
+            PromptTurn::from_parts(PromptTurnKind::ASSISTANT, vec![thought.clone()]),
+            PromptTurn::from_parts(PromptTurnKind::ASSISTANT, vec![
+                thought, MessagePart::markdown("body".into(), 1, "answer".into()),
+                MessagePart::toolCall("tool".into(), 2, "call".into(), "read_file".into(), Default::default()),
+            ]),
+            PromptTurn::from_parts(PromptTurnKind::TOOL_RESULT, vec![
+                MessagePart::toolResult("result".into(), 0, Some("call".into()), "read_file".into(), "success".into(), "file text".into()),
+            ]),
+        ];
+        assert_eq!(summarySourceHistory(history.clone(), true), history);
+        let provider = OpenAIProvider::new_with_capabilities_and_reasoning(
+            "https://fixture.invalid/chat/completions".into(), String::new().into(), "fixture".into(),
+            "OPENCODE".into(), Vec::new(), false, false, false, true, true,
+        );
+        let body = provider.create_request_body(&send_request(summarySourceHistory(history, false))).unwrap();
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["reasoning_content"], "");
+        assert_eq!(messages[0]["content"], "answer");
+        assert_eq!(messages[0]["tool_calls"][0]["id"], "call");
+        assert_eq!(messages[1]["tool_call_id"], "call");
+        assert_eq!(messages[1]["content"], "file text");
     }
 
     /// Exercises real provider serializers rather than comparing only internal message structs.

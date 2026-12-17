@@ -1255,6 +1255,14 @@ impl OpenAIProvider {
         {
             return;
         }
+        if state.regularContentDeltaCount == 0 && !self.hasOpenToolCalls(state) {
+            AppLogger::v_with_level(
+                "ProviderTransport",
+                &format!("provider.stream.no_text providerModel={} finishReason={:?} hasModelOutput={}",
+                    self.provider_model(), normalizedFinishReason, state.hasModelOutput),
+                operit_util::AppLogger::VERBOSE_LEVEL_3,
+            );
+        }
         state.streamCompletionConfirmed = true;
 
         if self.hasOpenToolCalls(state) {
@@ -2156,7 +2164,7 @@ impl OpenAIProvider {
                                     let status = response.status();
                                     if !status.is_success() {
                                         let body = provider.readResponseText(response).await?;
-                                        return Err(AiServiceError::RequestFailed(format!("{status}: {body}")));
+                                        return Err(completionHttpError(status, body));
                                     }
                                     provider
                                         .read_streaming_response(
@@ -2183,7 +2191,7 @@ impl OpenAIProvider {
                                             error,
                                         ),
                                     );
-                                    if !enable_retry
+                                    if !enable_retry || matches!(error, AiServiceError::ContextLimit(_))
                                         || retryCount
                                             > super::LlmRetryPolicy::LlmRetryPolicy::MAX_RETRY_ATTEMPTS
                                     {
@@ -2269,7 +2277,7 @@ impl OpenAIProvider {
                         let status = response.status();
                         if !status.is_success() {
                             let message = self.readResponseText(response).await?;
-                            return Err(AiServiceError::RequestFailed(format!("{status}: {message}")));
+                            return Err(completionHttpError(status, message));
                         }
                         let json = self.readResponseJson(response).await?;
                         if let Some(usage) = json.get("usage") {
@@ -2285,7 +2293,7 @@ impl OpenAIProvider {
                     }
                     Err(error) => {
                         let errorText = retry_error_text(&error);
-                        if !enable_retry {
+                        if !enable_retry || matches!(error, AiServiceError::ContextLimit(_)) {
                             return Err(error);
                         }
                         let newRetryCount = retryCount + 1;
@@ -2425,6 +2433,27 @@ fn extract_native_tool_calls(value: &Value) -> Result<Vec<AiResponseEvent>, AiSe
         Some(calls) => super::ProviderResponse::native_tool_calls(calls),
         None => Ok(Vec::new()),
     }
+}
+
+/// Recognize explicit context errors and the exact OpenAI diagnostic used by generic gateways.
+fn completionHttpError(status: http::StatusCode, body: String) -> AiServiceError {
+    if matches!(status.as_u16(), 400 | 413 | 422) {
+        if let Ok(payload) = serde_json::from_str::<Value>(&body) {
+            let error = &payload["error"];
+            let limit = error["message"].as_str()
+                .and_then(|message| message.strip_prefix("This model's maximum context length is "))
+                .and_then(|suffix| suffix.split_once(" tokens."))
+                .and_then(|(number, _)| number.parse::<u64>().ok())
+                .filter(|number| *number > 0);
+            if let Some(limit) = limit {
+                return AiServiceError::ContextLimit(limit.to_string());
+            }
+            if matches!(error["code"].as_str(), Some("context_length_exceeded" | "context_window_exceeded")) {
+                return AiServiceError::ContextLimit(String::new());
+            }
+        }
+    }
+    AiServiceError::RequestFailed(format!("{status}: {body}"))
 }
 
 /// Records a final request failure before closing channels; cancellation remains a separate lifecycle.

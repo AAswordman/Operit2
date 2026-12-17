@@ -65,8 +65,12 @@ fn generated_summary_follows_source_chat_and_rejects_edited_history() {
                 "contextKey":"fixture", "historyPolicy":{"isolateParticipants":false,"labelUserMessages":false},
                 "profile":profile,"participants":[profile],"executionData":{"version":1}})).unwrap();
             configuration.extensionOwner = MODEL_CONFIGURATION_OWNER.into();
+            database.chatDao().insertChat(ChatEntity::new("blank".into(), "Blank".into(), 1)).unwrap();
+            let blank = app.chatRuntimeHolder.lock().await.getCore(ChatRuntimeSlot::MAIN)
+                .compactChat(Some("blank".into()));
+            assert_eq!(blank.await, Ok(false));
             let mut failures = Vec::new();
-            for scenario in ["navigation", "edit", "variant", "append"] {
+            for scenario in ["limit", "empty-auto", "empty", "navigation", "edit", "variant", "append"] {
                 let source = format!("source-{scenario}");
                 let other = format!("other-{scenario}");
                 for id in [&source, &other] {
@@ -87,8 +91,42 @@ fn generated_summary_follows_source_chat_and_rejects_edited_history() {
                     chatId: source.clone(), configuration: configuration.clone(),
                     participantId: Some("model:chat".into()), promptFunctionType: PromptFunctionType::CHAT,
                     chatProviderIdOverride: Some("fixture".into()), chatModelIdOverride: Some("fixture-model".into()),
-                    autoContinue: false, trigger: None,
+                    autoContinue: scenario == "empty-auto", trigger: None,
                 };
+                if matches!(scenario, "empty" | "empty-auto" | "limit") {
+                    let limit = scenario == "limit";
+                    http.2.store(limit, std::sync::atomic::Ordering::SeqCst);
+                    let pending = async {
+                        if request.autoContinue {
+                            coordinator.launchSummary(&service, input, request)?.await.map(|_| true)
+                        } else {
+                            let pending = app.chatRuntimeHolder.lock().await.getCore(ChatRuntimeSlot::MAIN)
+                                .compactChat(Some(source.clone()));
+                            pending.await
+                        }
+                    };
+                    let response = async {
+                        http.1.notified().await;
+                        let (chunk, closed) = http.0.lock().unwrap().take().unwrap();
+                        if limit {
+                            chunk(br#"{"error":{"message":"This model's maximum context length is 1048576 tokens. However, you requested 1049578 tokens.","code":"invalid_request_error"}}"#.to_vec());
+                        } else {
+                            chunk(b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_vec());
+                        }
+                        closed(Ok(()));
+                    };
+                    let result = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+                        tokio::pin!(pending);
+                        tokio::select! {
+                            result = &mut pending => result,
+                            _ = response => pending.await,
+                        }
+                    }).await.unwrap();
+                    let expected = if limit { "chat.context.limit:1048576" } else { "chat.summary.empty:OPENAI_GENERIC:fixture-model" };
+                    assert_eq!(result, Err(expected.to_owned()));
+                    assert_eq!(manager.loadChatMessagesRange(source.clone(), "asc".into(), 0, 100).unwrap().len(), 2);
+                    continue;
+                }
                 let generated = coordinator.generateAndStoreSummary(&mut service, input, request, None, Arc::new(|error| panic!("{error}")));
                 tokio::pin!(generated);
                 tokio::select! {

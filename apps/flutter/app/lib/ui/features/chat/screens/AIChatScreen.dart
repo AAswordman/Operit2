@@ -21,6 +21,7 @@ import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../data/preferences/UserPreferencesManager.dart';
 import '../../../../data/preferences/VoiceInputPreferences.dart';
+import '../components/ChatCompactionMessage.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../common/contributions/ChatAttachmentResult.dart';
 import '../../../common/contributions/EmbeddedContributionDialog.dart';
@@ -1035,7 +1036,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       _showLocalToast(
         compacted
             ? context.l10n.uiAIChatScreenCompactCurrentChat2
-            : context.l10n.uiAIChatScreenCompactCurrentChat3,
+            : context.l10n.uiChatContextStatsTopBarButtonTriggerCompaction,
       );
     } catch (error, stackTrace) {
       ClientLogger.e(
@@ -1046,7 +1047,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       );
       if (mounted) {
         _showLocalToast(
-          context.l10n.uiAIChatScreenCompactCurrentChat4((error).toString()),
+          chatCompactionMessage(context.l10n, error) ?? context.l10n.chatCompactionFailed,
         );
       }
     }
@@ -2919,7 +2920,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         debugPrint('Failed to insert summary: $error\n$stackTrace');
         if (mounted) {
           _showLocalToast(
-            context.l10n.chatInsertSummaryError(error.toString()),
+            chatCompactionMessage(context.l10n, error) ?? context.l10n.chatCompactionFailed,
           );
         }
         return false;

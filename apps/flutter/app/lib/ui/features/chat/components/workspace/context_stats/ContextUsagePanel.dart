@@ -82,8 +82,6 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
           const SizedBox(height: 6),
           Text(
             error,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
             style: theme.textTheme.bodySmall?.copyWith(color: colors.error),
           ),
         ],

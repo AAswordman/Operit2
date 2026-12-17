@@ -569,3 +569,18 @@ fn estimates_skip_binary_and_encrypted_content() {
     ]});
     assert_eq!(provider.estimate_request(&body), 3);
 }
+
+/// Captures the gateway diagnostic with a generic code and rejects unrelated HTTP 400s.
+#[test]
+fn context_limit_preserves_the_advertised_window() {
+    let classify = |error| super::completionHttpError(http::StatusCode::BAD_REQUEST,
+        serde_json::json!({"error": error}).to_string());
+    let limit = classify(serde_json::json!({
+        "code": "invalid_request_error",
+        "message": "This model's maximum context length is 1048576 tokens. However, you requested 1049578 tokens (1049577 in the messages, 1 in the completion)."
+    }));
+    assert_eq!(limit.to_string(), "chat.context.limit:1048576");
+    assert_eq!(classify(serde_json::json!({"code":"context_length_exceeded"})).to_string(), "chat.context.limit:");
+    assert!(matches!(classify(serde_json::json!({"code":"invalid_request_error","message":"Bad model"})),
+        super::AiServiceError::RequestFailed(_)));
+}

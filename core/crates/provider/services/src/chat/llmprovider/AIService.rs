@@ -106,8 +106,22 @@ pub enum AiServiceError {
     ConnectionFailed(String),
     #[error("request failed: {0}")]
     RequestFailed(String),
+    #[error("chat.context.limit:{0}")]
+    ContextLimit(String),
+    #[error("Summary model {0} returned no usable summary")]
+    EmptySummary(String),
     #[error("token calculation failed: {0}")]
     TokenCalculationFailed(String),
+}
+
+impl AiServiceError {
+    /// Restore the structured limit code across the text-only stream failure boundary.
+    fn streamFailure(message: String) -> Self {
+        match message.strip_prefix("chat.context.limit:") {
+            Some(limit) if limit.is_empty() || limit.parse::<u64>().is_ok() => Self::ContextLimit(limit.into()),
+            _ => Self::RequestFailed(message),
+        }
+    }
 }
 
 /// Creates a closed semantic response from decoded provider events.
@@ -145,7 +159,7 @@ pub async fn collect_response_text_observed(
         }
         if failure.is_none() { failure = state.apply(&event).err(); }
     }).await;
-    if let Some(error) = stream.terminal_failure().or(failure) { return Err(AiServiceError::RequestFailed(error)); }
+    if let Some(error) = stream.terminal_failure().or(failure) { return Err(AiServiceError::streamFailure(error)); }
     if state.parts().iter().any(|part| part.kind == MessagePartKind::ToolCall) {
         return Err(AiServiceError::RequestFailed("Text-only response attempted to call a tool".into()));
     }
@@ -155,7 +169,7 @@ pub async fn collect_response_text_observed(
 /// Rejects failed producers before interpreting a response as a completed model round.
 pub fn ensure_response_completed(stream: &dyn AiResponseStream) -> Result<(), AiServiceError> {
     match stream.terminal_failure() {
-        Some(error) => Err(AiServiceError::RequestFailed(error)),
+        Some(error) => Err(AiServiceError::streamFailure(error)),
         None => Ok(()),
     }
 }

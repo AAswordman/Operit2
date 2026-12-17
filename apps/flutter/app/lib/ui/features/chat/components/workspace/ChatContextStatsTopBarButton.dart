@@ -10,6 +10,7 @@ import '../../../../../core/application/AppVisibilityService.dart';
 import '../../../../../core/logging/ClientLogger.dart';
 import '../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
+import '../ChatCompactionMessage.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../common/device/DeviceSpaceState.dart';
 import '../../../../common/components/OperitModalOverlay.dart';
@@ -403,10 +404,8 @@ class _ChatContextStatsTopBarButtonState
     } catch (error) {
       if (!mounted || epoch != _requestEpoch) return;
       setState(
-        () => _compactError = context.l10n
-            .uiChatContextStatsTopBarButtonTriggerCompaction2(
-              (error).toString(),
-            ),
+        () => _compactError = chatCompactionMessage(context.l10n, error) ??
+            context.l10n.chatCompactionFailed,
       );
     } finally {
       if (mounted && epoch == _requestEpoch) {

@@ -1666,13 +1666,13 @@ impl ChatServiceCore {
     #[allow(non_snake_case)]
     pub async fn insertSummary(&mut self, message: ChatMessage) -> bool {
         if message.sender != "user" && message.sender != "ai" {
-            return self.summaryInsertionFailed(None, "只能在用户或 AI 消息处插入总结".to_string());
+            return self.summaryInsertionFailed(None, "chat.summary.position".to_string());
         }
         let Some(currentChatId) = self.chatHistoryDelegate.currentChatIdFlow.value() else {
-            return self.summaryInsertionFailed(None, "当前没有打开的对话".to_string());
+            return self.summaryInsertionFailed(None, "chat.summary.unavailable".to_string());
         };
         let Some(mut enhancedAiService) = self.newEnhancedAiServiceForChat(&currentChatId) else {
-            return self.summaryInsertionFailed(Some(currentChatId), "AI 服务尚未就绪".to_string());
+            return self.summaryInsertionFailed(Some(currentChatId), "chat.summary.unavailable".to_string());
         };
         self.messageProcessingDelegate
             .setInputProcessingStateForChat(
@@ -1698,7 +1698,7 @@ impl ChatServiceCore {
             .filter(|message| matches!(message.sender.as_str(), "user" | "ai" | "switch"))
             .collect::<Vec<_>>();
         if messagesToSummarize.is_empty() {
-            return self.summaryInsertionFailed(Some(currentChatId), "所选位置之前没有可总结的消息".to_string());
+            return self.summaryInsertionFailed(Some(currentChatId), "chat.summary.position".to_string());
         }
         let configuration = match enhancedAiService.resolveChatConfigurationForOptions(
             &operit_providers::chat::EnhancedAIService::SendMessageOptions {
@@ -1714,7 +1714,7 @@ impl ChatServiceCore {
         // Generation must not persist a summary boundary before valid content exists.
         let chat = match self.chatHistoryDelegate.chatHistoryManager.loadChatHistory(currentChatId.clone()) {
             Ok(Some(chat)) => chat,
-            Ok(None) => return self.summaryInsertionFailed(Some(currentChatId), "对话不存在".into()),
+            Ok(None) => return self.summaryInsertionFailed(Some(currentChatId), "chat.summary.unavailable".into()),
             Err(error) => return self.summaryInsertionFailed(Some(currentChatId), error.to_string()),
         };
         let summaryOptions = operit_providers::chat::EnhancedAIService::SummaryConversationOptions {
@@ -1733,11 +1733,12 @@ impl ChatServiceCore {
             None,
             None,
             std::sync::Arc::new(move |error| {
-                summaryToast.set_value(Some(format!("上下文压缩：{error}")));
+                AppLogger::w("ChatSummary", &format!("Summary retry: {error}"));
+                summaryToast.set_value(Some("chat.summary.retry".into()));
             }),
         )
         .await
-        .map_err(|error| error.to_string())
+        .map_err(MessageCoordinationDelegate::summaryErrorMessage)
         .and_then(|summary| summary.ok_or_else(|| "No valid conversation summary was generated".to_string()))
         {
             Ok(summaryMessage) => summaryMessage,
@@ -1755,7 +1756,7 @@ impl ChatServiceCore {
             None,
         ) {
             Ok(Some(_)) => {},
-            Ok(None) => return self.summaryInsertionFailed(Some(currentChatId), "所选位置无法插入总结，请检查相邻位置是否已有总结".to_string()),
+            Ok(None) => return self.summaryInsertionFailed(Some(currentChatId), "chat.summary.position".to_string()),
             Err(error) => return self.summaryInsertionFailed(Some(currentChatId), error),
         }
         if let Some(delegate) = self.messageCoordinationDelegate.as_mut() {
@@ -1786,8 +1787,14 @@ impl ChatServiceCore {
             self.messageProcessingDelegate
                 .setInputProcessingStateForChat(chatId, InputProcessingState::Idle);
         }
-        self.messageProcessingDelegate
-            .showToast(format!("插入总结失败：{reason}"));
+        AppLogger::e("ChatSummary", &format!("Summary insertion failed: {reason}"));
+        self.messageProcessingDelegate.showToast(
+            if reason.starts_with("chat.summary.") || reason.starts_with("chat.context.limit:") {
+                reason
+            } else {
+                "chat.summary.failed".into()
+            },
+        );
         false
     }
 
@@ -1823,10 +1830,10 @@ impl ChatServiceCore {
                         targetChatId,
                     )
                     .await,
-                _ => false,
+                _ => Err("chat.summary.unavailable".to_string()),
             };
             executionLease.release().map_err(|error| error.to_string())?;
-            Ok(compacted)
+            compacted
         }
     }
 

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
+import '../../../ChatCompactionMessage.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 
 /// The fixed vertical space reserved at the bottom of the transcript.
@@ -129,7 +130,7 @@ String _inputProcessingMessageText(AppLocalizations l10n, String key) {
     'summary_next_steps' => l10n.summaryStageNext,
     'summary_formatting' => l10n.summaryStageFormatting,
     'chat_compressing_history' => l10n.chatCompressingHistory,
-    _ => key.trim(),
+    _ => chatCompactionMessage(l10n, key) ?? key.trim(),
   };
 }
 

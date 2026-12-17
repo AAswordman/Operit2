@@ -8,6 +8,7 @@ import '../../../../core/host/AppToastController.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import 'ChatToolPermissionPanel.dart';
 import '../../../../data/preferences/UserPreferencesManager.dart';
+import 'ChatCompactionMessage.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
 import '../../../theme/OperitThemeAssets.dart';
@@ -807,7 +808,7 @@ class _ChatNoticeBridgeState extends State<_ChatNoticeBridge> {
     _dismissActive();
     late final int id;
     id = AppToastController.instance.show(
-      message,
+      chatCompactionMessage(context.l10n, message) ?? message,
       onDismissed: () => _handleNoticeDismissed(id),
     );
     _noticeId = id;

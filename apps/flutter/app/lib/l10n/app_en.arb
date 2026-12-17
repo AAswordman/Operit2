@@ -5097,7 +5097,21 @@
       }
     }
   },
-  "uiChatContextStatsTopBarButtonTriggerCompaction": "当前暂无可压缩的上下文历史",
+  "chatContextLimitKnown": "The request is too large. The provider allows {limit} tokens.",
+  "chatContextLimitUnknown": "This request exceeds the model’s context limit.",
+  "chatContextLimitHelp": "Set the maximum context length in model settings to the provider’s actual limit. Do not raise it above that value. For compaction, also check Function model assignment → Summary. Scroll up, press and hold an earlier reply, choose Insert summary, then continue once it succeeds.",
+  "chatCompactionPosition": "Cannot insert a summary here. Choose a user message or AI reply after the last summary, not directly next to it.",
+  "@chatContextLimitKnown": {"placeholders": {"limit": {"type": "String"}}},
+  "chatCompactionEmpty": "{model} returned no usable summary. Your chat is intact. In Function model assignment → Summary, check the context and output limits or select a model with a larger context, then retry.",
+  "chatCompactionBusy": "This chat is being compacted. Wait for it to finish.",
+  "chatCompactionUnavailable": "Chat service is not ready. Reopen the chat and retry compaction.",
+  "chatCompactionConnection": "Cannot reach the summary model. Check your network and the model endpoint, then retry.",
+  "chatCompactionTimeout": "The summary model did not respond within 120 seconds. Check the service or switch summary models and retry.",
+  "chatCompactionCancelled": "Compaction cancelled. Your chat is intact.",
+  "chatCompactionRetry": "The summary request failed. Retrying automatically. No need to start compaction again.",
+  "chatCompactionFailed": "Compaction failed. Check the model under Function model assignment → Summary. If it fails again, export diagnostics and include the time of the error.",
+  "@chatCompactionEmpty": {"placeholders": {"model": {"type": "String"}}},
+  "uiChatContextStatsTopBarButtonTriggerCompaction": "There are no new messages to summarize.",
   "uiChatContextStatsTopBarButtonTriggerCompaction2": "压缩失败：{error}",
   "@uiChatContextStatsTopBarButtonTriggerCompaction2": {
     "description": "UI copy in ui/features/chat/components/workspace/ChatContextStatsTopBarButton.dart",

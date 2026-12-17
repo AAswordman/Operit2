@@ -981,7 +981,25 @@ impl MessageCoordinationDelegate {
             "MessageCoordinationDelegate",
             &format!("Conversation summary failed: {error}"),
         );
-        processing.showToast(format!("上下文压缩失败：{error}"));
+        processing.showToast(if error.starts_with("chat.summary.") || error.starts_with("chat.context.limit:") {
+            error.to_owned()
+        } else {
+            "chat.summary.failed".into()
+        });
+    }
+
+    /// Preserve actionable errors for both manual insertion and full compaction.
+    pub(crate) fn summaryErrorMessage(error: operit_providers::chat::llmprovider::AIService::AiServiceError) -> String {
+        use operit_providers::chat::llmprovider::AIService::AiServiceError;
+        AppLogger::e("MessageCoordinationDelegate", &format!("Summary generation failed: {error}"));
+        match error {
+            AiServiceError::ContextLimit(_) => error.to_string(),
+            AiServiceError::EmptySummary(model) => format!("chat.summary.empty:{model}"),
+            AiServiceError::ConnectionFailed(_) => "chat.summary.connection".into(),
+            AiServiceError::FirstOutputTimeout => "chat.summary.timeout".into(),
+            AiServiceError::RequestCancelled => "chat.summary.cancelled".into(),
+            _ => "chat.summary.failed".into(),
+        }
     }
 
     /// Schedules one cancellable summary through the host and shares its actual completion.
@@ -1057,7 +1075,8 @@ impl MessageCoordinationDelegate {
                         let ownsTask = delegate.summaryTaskForChat(&errorChatId)
                             .is_some_and(|task| Arc::ptr_eq(&task.taskId, &errorTaskId));
                         if ownsTask {
-                            delegate.toastEventFlow.set_value(Some(format!("上下文压缩：{error}")));
+                            AppLogger::w("MessageCoordinationDelegate", &format!("Summary retry: {error}"));
+                            delegate.toastEventFlow.set_value(Some("chat.summary.retry".into()));
                         }
                     });
                     let outcome = Abortable::new(
@@ -1090,7 +1109,7 @@ impl MessageCoordinationDelegate {
                                     );
                                 }
                             }
-                            Err("Conversation summary cancelled".to_string())
+                            Err("chat.summary.cancelled".to_string())
                         }
                     };
                     AppLogger::v_with_level(
@@ -1178,8 +1197,8 @@ impl MessageCoordinationDelegate {
                 enhancedAiService, messages, request.autoContinue, request.chatId.clone(), &request.configuration, summaryOptions, progress, request.trigger, onNonFatalError,
             )
                 .await
-                .map_err(|error| error.to_string())?
-                .ok_or_else(|| "No valid conversation summary was generated".to_string())?;
+                .map_err(Self::summaryErrorMessage)?
+                .ok_or_else(|| "chat.summary.failed".to_string())?;
         if self.chatHistoryDelegate.addSummaryMessage(
             summary,
             beforeTimestamp,
@@ -1217,31 +1236,28 @@ impl MessageCoordinationDelegate {
         &mut self,
         enhancedAiService: &mut EnhancedAIService,
         chatId: String,
-    ) -> bool {
+    ) -> Result<bool, String> {
         if self
             .messageProcessingDelegate
             .summaryTaskForChat(&chatId)
             .is_some()
         {
-            return false;
+            return Err("chat.summary.busy".to_string());
         }
-        let configuration = match enhancedAiService.resolveChatConfigurationForOptions(&SendMessageOptions {
+        let messages = self.chatHistoryDelegate.getRuntimeChatHistory(chatId.clone());
+        if !messages.iter().rev().take_while(|message| message.sender != "summary")
+            .any(|message| matches!(message.sender.as_str(), "user" | "ai"))
+        {
+            return Ok(false);
+        }
+        let configuration = enhancedAiService.resolveChatConfigurationForOptions(&SendMessageOptions {
             chatId: Some(chatId.clone()),
             promptFunctionType: self.currentPromptFunctionType.clone(),
             chatProviderIdOverride: self.currentChatProviderIdOverride.clone(),
             chatModelIdOverride: self.currentChatModelIdOverride.clone(),
             ..SendMessageOptions::new()
-        }).await {
-            Ok(configuration) => configuration,
-            Err(error) => {
-                Self::reportSummaryFailure(&mut self.messageProcessingDelegate, &error.to_string());
-                return false;
-            }
-        };
-        let messages = self
-            .chatHistoryDelegate
-            .getRuntimeChatHistory(chatId.clone());
-        let result = match self.launchSummary(
+        }).await.map_err(|error| error.to_string())?;
+        self.launchSummary(
             enhancedAiService,
             messages,
             ConversationSummaryRequest {
@@ -1254,11 +1270,8 @@ impl MessageCoordinationDelegate {
                 autoContinue: false,
                 trigger: None,
             },
-        ) {
-            Ok(completion) => completion.await,
-            Err(error) => Err(error),
-        };
-        result.is_ok()
+        )?.await?;
+        Ok(true)
     }
 
     /// Compacts a persisted tool round and resumes the same committed user turn after compaction.
@@ -1485,7 +1498,7 @@ mod automatic_summary_tests {
                 // The completed-reply boundary returns unit; mandatory continuation errors remain Results.
                 coordinator.checkSummaryAfterReply(&mut service, "chat".into(), "model:chat".into()).await;
                 assert_eq!(coordinator.messageProcessingDelegate.toastEventFlow.value().as_deref(),
-                    Some("上下文压缩失败：summary provider unavailable"));
+                    Some("chat.summary.failed"));
                 let states = coordinator.messageProcessingDelegate.executionStateByChatIdFlow().value();
                 let state = &states["chat"];
                 assert!(!state.isProcessing());

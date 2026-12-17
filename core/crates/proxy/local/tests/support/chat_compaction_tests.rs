@@ -65,27 +65,35 @@ async fn compaction_keeps_chat_and_model_reads_available() {
         });
         let mut hosts = HostManager::withFileSystemHost(Arc::new(PosixFileSystemHost::new()));
         hosts.runtimeStorageHost = Some(storage.clone());
-        hosts.runtimeSqliteHost = Some(storage);
+        hosts.runtimeSqliteHost = Some(storage.clone());
         hosts.hostSecretStore = Some(Arc::new(TestSecretStore::default()));
         hosts.hostJavaScriptRuntimeHost = Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
         hosts.hostRuntimeTaskSchedulerHost = Some(scheduler.clone());
         let proxy = LocalCoreProxy::new(OperitApplication::newWithContext(hosts));
         let holder = proxy.chatRuntimeHolder();
         let space = operit_node_runtime::SpaceRuntime::SpaceRuntime::new(holder.clone());
-        let models = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
+        let models = ModelConfigManager::withStorage(storage.clone());
         let mut provider = ProviderProfile::new(
-            "compact-provider".into(), "Compact test".into(), ApiProviderType::LOCAL_MODEL, String::new(),
+            "compact-provider".into(), "Compact test".into(), ApiProviderType::OPENAI_GENERIC, "https://summary.invalid/v1/chat/completions".into(),
         );
-        provider.models = vec![ModelProfile::new("compact-model".into())];
+        provider.apiKey = "fixture".into();
+        let mut model = ModelProfile::new("compact-model".into());
+        model.custom = true;
+        provider.models = vec![model];
         models.importAllProvidersFromBackupContent(&serde_json::to_string(&vec![provider]).unwrap()).unwrap();
-        FunctionalConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost()).setModelForFunction(
+        FunctionalConfigManager::withStorage(storage.clone()).setModelForFunction(
             FunctionType::CHAT, "compact-provider".into(), "compact-model".into(),
         ).unwrap();
-        let database = AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), RuntimeStorePaths::default()).unwrap();
+        let database = AppDatabase::getDatabaseWithStorage(storage.clone(), RuntimeStorePaths::default()).unwrap();
 
         for (throughSpace, abandon) in [(false, false), (false, true), (true, false), (true, true)] {
             let chatId = format!("compact-{throughSpace}-{abandon}");
             database.chatDao().insertChat(ChatEntity::new(chatId.clone(), chatId.clone(), 1)).unwrap();
+            holder.lock().await.getCore(operit_runtime::core::chat::ChatRuntimeSlot::ChatRuntimeSlot::MAIN)
+                .chatHistoryDelegate.addMessageToChat(
+                    ChatMessage::new_with_markdown("user".into(), "Summarize this".into()),
+                    Some(chatId.clone()),
+                );
             let target = if throughSpace { operit_link::CORE_INTERNAL_TARGET } else {
                 LocalCoreProxy::generatedTargetForSchema("chatRuntimeHolderMain").unwrap()
             };
@@ -125,7 +133,7 @@ async fn compaction_keeps_chat_and_model_reads_available() {
             } else {
                 scheduler.configurations.lock().unwrap().clear();
                 let response = immediatelyReady(pending).await;
-                assert_eq!(fromCoreValue::<bool>(response.result.unwrap()).unwrap(), false);
+                assert!(response.result.is_err(), "configuration failure must reach the caller");
             }
             database.store().beginChatExecution(&chatId).expect("failure and dropped requests must release execution").release().unwrap();
         }
