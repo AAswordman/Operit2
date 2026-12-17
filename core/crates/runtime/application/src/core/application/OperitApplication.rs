@@ -507,6 +507,7 @@ impl OperitApplication {
             })?;
         let hostManager = self.hostManager.clone();
         let taskReadiness = readiness.clone();
+        let startupScheduler = taskScheduler.clone();
         let startup = move || {
             Box::pin(async move {
                 let loadingGeneration = showPluginLoading();
@@ -528,9 +529,22 @@ impl OperitApplication {
                     .clone()
                     .expect("Plugin startup requires the runtime storage host");
                 let starter = MCPStarter::new(hostManager.clone());
-                let timeoutSeconds = ApiPreferences::withStorage(mcpStorage)
-                    .getMcpStartupTimeoutSeconds()
-                    .expect("api preferences must provide mcp startup timeout seconds");
+                // The first preference read may wait on storage migrations and
+                // concurrent plugin hooks. Keep the startup worker available.
+                let timeout = operit_host_api::runHostComputation(
+                    startupScheduler.as_ref(),
+                    "mcp-startup-preferences",
+                    move || ApiPreferences::withStorage(mcpStorage)
+                        .getMcpStartupTimeoutSeconds()
+                        .map_err(|error| error.to_string()),
+                ).await.map_err(|error| error.message).and_then(|value| value);
+                let timeoutSeconds = match timeout {
+                    Ok(seconds) => seconds,
+                    Err(error) => {
+                        AppLogger::e("PluginStartup", &format!("MCP startup preferences failed: {error}"));
+                        ApiPreferences::DEFAULT_MCP_STARTUP_TIMEOUT_SECONDS
+                    }
+                };
                 AppLogger::trace("PluginStartup", &format!(
                     "event=mcp_start generation={loadingGeneration} timeoutSeconds={timeoutSeconds}",
                 ));
