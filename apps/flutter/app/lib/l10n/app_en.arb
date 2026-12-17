@@ -4872,7 +4872,7 @@
       }
     }
   },
-  "uiChatInputMenuHostContent": "插件操作失败：{error}",
+  "uiChatInputMenuHostContent": "Plugin action failed: {error}",
   "@uiChatInputMenuHostContent": {
     "description": "UI copy in ui/common/contributions/ChatInputMenuHost.dart",
     "placeholders": {
@@ -4881,7 +4881,7 @@
       }
     }
   },
-  "uiChatInputMenuHostChild": "会话插件加载失败：{error}",
+  "uiChatInputMenuHostChild": "Failed to load session plugins: {error}",
   "@uiChatInputMenuHostChild": {
     "description": "UI copy in ui/common/contributions/ChatInputMenuHost.dart",
     "placeholders": {
@@ -4890,7 +4890,7 @@
       }
     }
   },
-  "uiChatModelSelectionLabelUsing": "多模型 · {length} 个角色",
+  "uiChatModelSelectionLabelUsing": "Multi-model · {length} roles",
   "@uiChatModelSelectionLabelUsing": {
     "description": "UI copy in ui/common/contributions/ChatModelSelection.dart",
     "placeholders": {
@@ -4899,7 +4899,7 @@
       }
     }
   },
-  "uiChatModelSelectionLabelUsing2": "固定 · {name}",
+  "uiChatModelSelectionLabelUsing2": "Pinned · {name}",
   "@uiChatModelSelectionLabelUsing2": {
     "description": "UI copy in ui/common/contributions/ChatModelSelection.dart",
     "placeholders": {
@@ -4908,11 +4908,11 @@
       }
     }
   },
-  "uiChatSidebarTabHostLabel": "工作区",
-  "uiCustomXmlRendererCodePlaceholder": " [代码] ",
-  "uiAgentChatInputSectionMessage": "加载中...",
-  "uiAgentChatInputSectionRefreshCurrentModelLabel": "模型配置不可用",
-  "uiAgentInputMenuPopupChildren": "菜单加载失败：{error}",
+  "uiChatSidebarTabHostLabel": "Workspace",
+  "uiCustomXmlRendererCodePlaceholder": " [Code] ",
+  "uiAgentChatInputSectionMessage": "Loading...",
+  "uiAgentChatInputSectionRefreshCurrentModelLabel": "Model config unavailable",
+  "uiAgentInputMenuPopupChildren": "Failed to load menu: {error}",
   "@uiAgentInputMenuPopupChildren": {
     "description": "UI copy in ui/features/chat/components/style/input/agent/AgentInputMenuPopup.dart",
     "placeholders": {
@@ -4921,13 +4921,13 @@
       }
     }
   },
-  "uiAgentInputMenuPopupLabel": "控制",
-  "uiAgentInputMenuPopupChild": "行为",
-  "uiAgentInputMenuPopupChild2": "逐字实时输出响应",
-  "uiAgentInputMenuPopupChild3": "生成完成后整段显示",
-  "uiAgentInputMenuPopupChildren2": "暂无可用插件开关",
-  "uiAgentInputMenuPopupChildren3": "启用快捷插件或绑定角色卡后将显示在此处",
-  "uiAgentInputMenuPopupContextWindowLabel": "{primary} (最大 {rawMaxTokens})",
+  "uiAgentInputMenuPopupLabel": "Controls",
+  "uiAgentInputMenuPopupChild": "Behavior",
+  "uiAgentInputMenuPopupChild2": "Stream response in real time",
+  "uiAgentInputMenuPopupChild3": "Show full response after generation",
+  "uiAgentInputMenuPopupChildren2": "No plugin toggles available",
+  "uiAgentInputMenuPopupChildren3": "Enable quick plugins or bind a character card to show them here",
+  "uiAgentInputMenuPopupContextWindowLabel": "{primary} (max {rawMaxTokens})",
   "@uiAgentInputMenuPopupContextWindowLabel": {
     "description": "UI copy in ui/features/chat/components/style/input/agent/AgentInputMenuPopup.dart",
     "placeholders": {
@@ -4939,14 +4939,14 @@
       }
     }
   },
-  "uiAgentInputMenuPopupLabel2": "完整",
-  "uiAgentInputMenuPopupHint": "仅查看文件与检索",
-  "uiAgentInputMenuPopupHint2": "仅限当前工作区读写",
-  "uiAgentInputMenuPopupHint3": "开放全部工具与终端",
-  "uiAgentModelSelectorPopupContent": "禁止使用autoglm作为对话主模型。对话模型和ui控制模型是分离的，请选择任意一个别的聪明的大模型。",
-  "uiAgentModelSelectorPopupChild": "模型配置不可用，请检查当前会话的模型绑定。",
-  "uiAgentModelSelectorPopupHeaderTitle": "选择模型",
-  "uiAgentModelSelectorPopupChildren": "{name} · {followsGlobal, select, true{跟随全局} other{固定模型}}",
+  "uiAgentInputMenuPopupLabel2": "Full",
+  "uiAgentInputMenuPopupHint": "View files and search only",
+  "uiAgentInputMenuPopupHint2": "Read/write within current workspace only",
+  "uiAgentInputMenuPopupHint3": "Allow all tools and terminal",
+  "uiAgentModelSelectorPopupContent": "Using autoglm as the primary chat model is not allowed. Chat models and UI control models are separate; please choose another capable model.",
+  "uiAgentModelSelectorPopupChild": "Model config unavailable. Please check the model binding for this session.",
+  "uiAgentModelSelectorPopupHeaderTitle": "Select Model",
+  "uiAgentModelSelectorPopupChildren": "{name} · {followsGlobal, select, true{Follow global} other{Pinned model}}",
   "@uiAgentModelSelectorPopupChildren": {
     "description": "UI copy in ui/features/chat/components/style/input/agent/AgentModelSelectorPopup.dart",
     "placeholders": {
@@ -4958,14 +4958,14 @@
       }
     }
   },
-  "uiAgentModelSelectorPopupChildren2": "当前会话包含固定模型。请在角色卡设置中修改绑定，或改为“跟随全局模型”。",
-  "uiAgentModelSelectorPopupMessage": "当前会话模型已更改，请重新选择思考等级。",
-  "uiAgentModelSelectorPopupTitle": "模型:",
-  "uiAgentModelSelectorPopupChild2": "没有可用的模型",
-  "uiAgentModelSelectorPopupChild3": "管理配置",
-  "uiAgentModelSelectorPopupChild4": "配置管理",
-  "uiAgentModelSelectorPopupLabel": "视觉",
-  "uiChatAttachmentMenuPopupContent": "附件操作失败：{error}",
+  "uiAgentModelSelectorPopupChildren2": "This session uses a pinned model. Change the binding in character card settings, or switch to \"Follow global model\".",
+  "uiAgentModelSelectorPopupMessage": "The session model has changed. Please select the thinking level again.",
+  "uiAgentModelSelectorPopupTitle": "Model:",
+  "uiAgentModelSelectorPopupChild2": "No models available",
+  "uiAgentModelSelectorPopupChild3": "Manage configs",
+  "uiAgentModelSelectorPopupChild4": "Config management",
+  "uiAgentModelSelectorPopupLabel": "Vision",
+  "uiChatAttachmentMenuPopupContent": "Attachment action failed: {error}",
   "@uiChatAttachmentMenuPopupContent": {
     "description": "UI copy in ui/features/chat/components/style/input/common/ChatAttachmentMenuPopup.dart",
     "placeholders": {
@@ -4982,7 +4982,7 @@
   "uiChatAttachmentMenuPopupSubtitle4": "Reference bound workspace files",
   "uiChatAttachmentMenuPopupTitle2": "Packages & Skills",
   "uiChatAttachmentMenuPopupTitle3": "Live Device Context",
-  "uiChatAttachmentMenuPopupChildren2": "插件附件入口加载失败：{error}",
+  "uiChatAttachmentMenuPopupChildren2": "Failed to load plugin attachment entries: {error}",
   "@uiChatAttachmentMenuPopupChildren2": {
     "description": "UI copy in ui/features/chat/components/style/input/common/ChatAttachmentMenuPopup.dart",
     "placeholders": {
@@ -5002,12 +5002,12 @@
   "uiEnabledMcpServersDialogItemBuilder2": "Running",
   "uiEnabledMcpServersDialogItemBuilder3": "Enabled",
   "uiEnabledMcpServersDialogChild2": "Package Manager",
-  "uiMentionSuggestionPanelZh": "命令",
-  "uiMentionSuggestionPanelZh2": "暂无可用命令",
-  "uiMentionSuggestionPanelZh3": "没有匹配的命令或工具包",
-  "uiMentionSuggestionPanelZh4": "请先选择对话",
-  "uiMentionSuggestionPanelZh5": "输入名称或路径搜索文件",
-  "uiMentionSuggestionPanelZh6": "没有匹配的文件或文件夹",
+  "uiMentionSuggestionPanelZh": "Commands",
+  "uiMentionSuggestionPanelZh2": "No commands available",
+  "uiMentionSuggestionPanelZh3": "No matching commands or tool packages",
+  "uiMentionSuggestionPanelZh4": "Please select a conversation first",
+  "uiMentionSuggestionPanelZh5": "Enter name or path to search files",
+  "uiMentionSuggestionPanelZh6": "No matching files or folders",
   "uiSlashCommandCatalogTitle": "New chat",
   "uiSlashCommandCatalogDescription": "Start a new conversation",
   "uiSlashCommandCatalogDescription2": "Undo the last user message",
@@ -5020,8 +5020,8 @@
   "uiSlashCommandCatalogDescription7": "View or disable currently enabled MCP servers",
   "uiSlashCommandCatalogTitle4": "Model",
   "uiSlashCommandCatalogDescription8": "Select a different chat model",
-  "uiWorkspaceBrowserMenuSheetTitle": "加载脚本菜单失败",
-  "uiWorkspaceUserscriptCapabilityRegistryWarningReasons": "未知 grant：{unknown}",
+  "uiWorkspaceBrowserMenuSheetTitle": "Failed to load script menu",
+  "uiWorkspaceUserscriptCapabilityRegistryWarningReasons": "Unknown grant: {unknown}",
   "@uiWorkspaceUserscriptCapabilityRegistryWarningReasons": {
     "description": "UI copy in ui/features/chat/components/workspace/browser/userscripts/WorkspaceUserscriptCapabilityRegistry.dart",
     "placeholders": {
@@ -5030,8 +5030,8 @@
       }
     }
   },
-  "uiWorkspaceUserscriptCapabilityRegistryWarningReasons2": "@grant none 不能和其他 grant 同时使用",
-  "uiWorkspaceUserscriptCapabilityRegistryWarningReasons3": "高危能力：{highRisk}",
+  "uiWorkspaceUserscriptCapabilityRegistryWarningReasons2": "@grant none cannot be combined with other grants",
+  "uiWorkspaceUserscriptCapabilityRegistryWarningReasons3": "High-risk capabilities: {highRisk}",
   "@uiWorkspaceUserscriptCapabilityRegistryWarningReasons3": {
     "description": "UI copy in ui/features/chat/components/workspace/browser/userscripts/WorkspaceUserscriptCapabilityRegistry.dart",
     "placeholders": {
@@ -5040,7 +5040,7 @@
       }
     }
   },
-  "uiWorkspaceUserscriptRuntimeInjectForUrl": "已注入 {url}",
+  "uiWorkspaceUserscriptRuntimeInjectForUrl": "Injected into {url}",
   "@uiWorkspaceUserscriptRuntimeInjectForUrl": {
     "description": "UI copy in ui/features/chat/components/workspace/browser/userscripts/WorkspaceUserscriptRuntime.dart",
     "placeholders": {
@@ -5049,12 +5049,12 @@
       }
     }
   },
-  "uiWorkspaceUserscriptSheetTooltip": "从 URL 安装",
-  "uiWorkspaceUserscriptSheetTooltip2": "从工作区文件安装",
-  "uiWorkspaceUserscriptSheetHintText": "粘贴 .user.js 内容",
-  "uiWorkspaceUserscriptSheetChild": "安装脚本",
-  "uiWorkspaceUserscriptSheetChild2": "还没有安装脚本",
-  "uiWorkspaceUserscriptSheetSubtitle": "未知：{script}",
+  "uiWorkspaceUserscriptSheetTooltip": "Install from URL",
+  "uiWorkspaceUserscriptSheetTooltip2": "Install from workspace file",
+  "uiWorkspaceUserscriptSheetHintText": "Paste .user.js content",
+  "uiWorkspaceUserscriptSheetChild": "Install script",
+  "uiWorkspaceUserscriptSheetChild2": "No scripts installed yet",
+  "uiWorkspaceUserscriptSheetSubtitle": "Unknown: {script}",
   "@uiWorkspaceUserscriptSheetSubtitle": {
     "description": "UI copy in ui/features/chat/components/workspace/browser/userscripts/WorkspaceUserscriptSheet.dart",
     "placeholders": {
@@ -5063,12 +5063,12 @@
       }
     }
   },
-  "uiWorkspaceUserscriptSheetChild3": "日志",
-  "uiWorkspaceUserscriptSheetChildren": "页面运行状态",
-  "uiWorkspaceUserscriptSheetChildren2": "当前还没有页面运行记录",
-  "uiWorkspaceUserscriptSheetChildren3": "当前页面菜单",
-  "uiWorkspaceUserscriptSheetTooltip3": "刷新菜单",
-  "uiWorkspaceUserscriptSheetChild4": "加载脚本菜单失败：{error}",
+  "uiWorkspaceUserscriptSheetChild3": "Logs",
+  "uiWorkspaceUserscriptSheetChildren": "Page run status",
+  "uiWorkspaceUserscriptSheetChildren2": "No page run records yet",
+  "uiWorkspaceUserscriptSheetChildren3": "Current page menu",
+  "uiWorkspaceUserscriptSheetTooltip3": "Refresh menu",
+  "uiWorkspaceUserscriptSheetChild4": "Failed to load script menu: {error}",
   "@uiWorkspaceUserscriptSheetChild4": {
     "description": "UI copy in ui/features/chat/components/workspace/browser/userscripts/WorkspaceUserscriptSheet.dart",
     "placeholders": {
@@ -5077,18 +5077,18 @@
       }
     }
   },
-  "uiWorkspaceUserscriptSheetChild5": "当前页面没有脚本菜单",
-  "uiWorkspaceUserscriptSheetLabel": "命名空间",
-  "uiWorkspaceUserscriptSheetLabel2": "匹配",
-  "uiWorkspaceUserscriptSheetLabel3": "包含",
-  "uiWorkspaceUserscriptSheetLabel4": "排除",
-  "uiWorkspaceUserscriptSheetLabel5": "未知能力",
-  "uiWorkspaceUserscriptSheetChildren4": "需要注意",
-  "uiWorkspaceUserscriptStoreInstallFromPreview": "已安装脚本",
-  "uiWorkspaceUserscriptStoreRefreshDependencies": "依赖和资源已缓存",
-  "uiWorkspaceUserscriptStoreCheckAndInstallUpdate": "更新来源和安装来源不一致",
-  "uiWorkspaceUserscriptStoreCheckAndInstallUpdate2": "已经是最新版本",
-  "uiWorkspaceUserscriptStoreCheckAndInstallUpdate3": "已更新到 {version}",
+  "uiWorkspaceUserscriptSheetChild5": "No script menu on current page",
+  "uiWorkspaceUserscriptSheetLabel": "Namespace",
+  "uiWorkspaceUserscriptSheetLabel2": "Match",
+  "uiWorkspaceUserscriptSheetLabel3": "Include",
+  "uiWorkspaceUserscriptSheetLabel4": "Exclude",
+  "uiWorkspaceUserscriptSheetLabel5": "Unknown capabilities",
+  "uiWorkspaceUserscriptSheetChildren4": "Attention required",
+  "uiWorkspaceUserscriptStoreInstallFromPreview": "Script installed",
+  "uiWorkspaceUserscriptStoreRefreshDependencies": "Dependencies and resources cached",
+  "uiWorkspaceUserscriptStoreCheckAndInstallUpdate": "Update source does not match install source",
+  "uiWorkspaceUserscriptStoreCheckAndInstallUpdate2": "Already up to date",
+  "uiWorkspaceUserscriptStoreCheckAndInstallUpdate3": "Updated to {version}",
   "@uiWorkspaceUserscriptStoreCheckAndInstallUpdate3": {
     "description": "UI copy in ui/features/chat/components/workspace/browser/userscripts/WorkspaceUserscriptStore.dart",
     "placeholders": {
@@ -5112,7 +5112,7 @@
   "chatCompactionFailed": "Compaction failed. Check the model under Function model assignment → Summary. If it fails again, export diagnostics and include the time of the error.",
   "@chatCompactionEmpty": {"placeholders": {"model": {"type": "String"}}},
   "uiChatContextStatsTopBarButtonTriggerCompaction": "There are no new messages to summarize.",
-  "uiChatContextStatsTopBarButtonTriggerCompaction2": "压缩失败：{error}",
+  "uiChatContextStatsTopBarButtonTriggerCompaction2": "Compaction failed: {error}",
   "@uiChatContextStatsTopBarButtonTriggerCompaction2": {
     "description": "UI copy in ui/features/chat/components/workspace/ChatContextStatsTopBarButton.dart",
     "placeholders": {
@@ -5121,7 +5121,7 @@
       }
     }
   },
-  "uiChatContextStatsTopBarButtonSwitchExecutionDevice": "切换失败：{error}",
+  "uiChatContextStatsTopBarButtonSwitchExecutionDevice": "Switch failed: {error}",
   "@uiChatContextStatsTopBarButtonSwitchExecutionDevice": {
     "description": "UI copy in ui/features/chat/components/workspace/ChatContextStatsTopBarButton.dart",
     "placeholders": {
@@ -5130,16 +5130,16 @@
       }
     }
   },
-  "uiContextUsagePanelChildren": "上下文占用",
-  "uiContextUsagePanelMessage": "手动压缩当前对话历史为总结检查点",
-  "uiContextUsagePanelMessage2": "当前没有可压缩的上下文窗口",
-  "uiContextUsagePanelChild": "压缩中",
-  "uiContextUsagePanelChild2": "压缩",
-  "uiContextUsagePanelLabel": "系统提示词",
-  "uiContextUsagePanelLabel2": "工具结果",
-  "uiContextUsagePanelLabel3": "会话内容",
-  "uiContextUsagePanelLabel4": "上下文窗口",
-  "uiContextUsagePanelBuildSegmentedView": "入 {inputTokenCount} · 出 {outputTokenCount}",
+  "uiContextUsagePanelChildren": "Context Usage",
+  "uiContextUsagePanelMessage": "Manually compact current conversation history into a summary checkpoint",
+  "uiContextUsagePanelMessage2": "No context window available to compact",
+  "uiContextUsagePanelChild": "Compacting",
+  "uiContextUsagePanelChild2": "Compact",
+  "uiContextUsagePanelLabel": "System prompt",
+  "uiContextUsagePanelLabel2": "Tool results",
+  "uiContextUsagePanelLabel3": "Session content",
+  "uiContextUsagePanelLabel4": "Context window",
+  "uiContextUsagePanelBuildSegmentedView": "In {inputTokenCount} · Out {outputTokenCount}",
   "@uiContextUsagePanelBuildSegmentedView": {
     "description": "UI copy in ui/features/chat/components/workspace/context_stats/ContextUsagePanel.dart",
     "placeholders": {
@@ -5151,8 +5151,8 @@
       }
     }
   },
-  "uiContextUsagePanelBuildSegmentedView2": "压缩后保留关键上下文",
-  "uiContextUsagePanelMessage3": "{used} / {limit}（压缩阈值 · 最大 {rawMaxTokens}）",
+  "uiContextUsagePanelBuildSegmentedView2": "Retains key context after compaction",
+  "uiContextUsagePanelMessage3": "{used} / {limit} (compaction threshold · max {rawMaxTokens})",
   "@uiContextUsagePanelMessage3": {
     "description": "UI copy in ui/features/chat/components/workspace/context_stats/ContextUsagePanel.dart",
     "placeholders": {
@@ -5167,7 +5167,7 @@
       }
     }
   },
-  "uiContextUsagePanelMessage4": "{used} / {hasLimit, select, true{{limit}} other{未设置上限}}",
+  "uiContextUsagePanelMessage4": "{used} / {hasLimit, select, true{{limit}} other{No limit}}",
   "@uiContextUsagePanelMessage4": {
     "description": "UI copy in ui/features/chat/components/workspace/context_stats/ContextUsagePanel.dart",
     "placeholders": {
@@ -5182,8 +5182,8 @@
       }
     }
   },
-  "uiContextUsagePanelText": " / 未设置上限",
-  "uiContextUsagePanelText2": " (最大 {rawMaxTokens})",
+  "uiContextUsagePanelText": " / No limit",
+  "uiContextUsagePanelText2": " (max {rawMaxTokens})",
   "@uiContextUsagePanelText2": {
     "description": "UI copy in ui/features/chat/components/workspace/context_stats/ContextUsagePanel.dart",
     "placeholders": {
@@ -5192,7 +5192,7 @@
       }
     }
   },
-  "uiContextUsagePanelMessage5": "累计输入缓存命中 {cachedTokens} tokens",
+  "uiContextUsagePanelMessage5": "Total input cache hits: {cachedTokens} tokens",
   "@uiContextUsagePanelMessage5": {
     "description": "UI copy in ui/features/chat/components/workspace/context_stats/ContextUsagePanel.dart",
     "placeholders": {
@@ -5201,8 +5201,8 @@
       }
     }
   },
-  "uiContextUsagePanelMessage6": "累计输入缓存命中率",
-  "uiContextUsagePanelChild3": "缓存命中 {cacheRate, select, true{—} other{{cacheRate2}}}",
+  "uiContextUsagePanelMessage6": "Cumulative input cache hit rate",
+  "uiContextUsagePanelChild3": "Cache hit {cacheRate, select, true{—} other{{cacheRate2}}}",
   "@uiContextUsagePanelChild3": {
     "description": "UI copy in ui/features/chat/components/workspace/context_stats/ContextUsagePanel.dart",
     "placeholders": {
@@ -5214,7 +5214,7 @@
       }
     }
   },
-  "uiContextUsagePanelValue": "{used} / {limit} (最大 {rawMaxTokens})",
+  "uiContextUsagePanelValue": "{used} / {limit} (max {rawMaxTokens})",
   "@uiContextUsagePanelValue": {
     "description": "UI copy in ui/features/chat/components/workspace/context_stats/ContextUsagePanel.dart",
     "placeholders": {
@@ -5229,7 +5229,7 @@
       }
     }
   },
-  "uiContextUsagePanelValue2": "{used} / 未设置上限",
+  "uiContextUsagePanelValue2": "{used} / No limit",
   "@uiContextUsagePanelValue2": {
     "description": "UI copy in ui/features/chat/components/workspace/context_stats/ContextUsagePanel.dart",
     "placeholders": {
@@ -5238,20 +5238,20 @@
       }
     }
   },
-  "uiContextUsagePanelLabel5": "可用余量",
-  "uiContextUsagePanelLabel6": "输入 / 输出",
-  "uiContextUsagePanelLabel7": "缓存命中",
-  "uiContextUsagePanelLabel8": "分段",
-  "uiContextUsagePanelLabel9": "仪表",
-  "uiDecentralizedFiberTopologyPanelChild": "节点与路由",
-  "uiDecentralizedFiberTopologyPanelMessage": "切换节点显示（名称 / 任务状态）",
-  "uiDecentralizedFiberTopologyPanelChild2": "名/态",
-  "uiDecentralizedFiberTopologyPanelChild3": "设备名",
-  "uiDecentralizedFiberTopologyPanelChild4": "任务态",
-  "uiDecentralizedFiberTopologyPanelChildren": "执行设备不在当前空间中",
-  "uiDecentralizedFiberTopologyPanelChildren2": "无法读取执行设备状态",
-  "uiDecentralizedFiberTopologyPanelChild5": "其它设备均离线",
-  "uiDecentralizedFiberTopologyPanelLabel": "离线设备 ({length})",
+  "uiContextUsagePanelLabel5": "Available",
+  "uiContextUsagePanelLabel6": "Input / Output",
+  "uiContextUsagePanelLabel7": "Cache hit",
+  "uiContextUsagePanelLabel8": "Segments",
+  "uiContextUsagePanelLabel9": "Gauge",
+  "uiDecentralizedFiberTopologyPanelChild": "Nodes & Routing",
+  "uiDecentralizedFiberTopologyPanelMessage": "Toggle node display (name / task status)",
+  "uiDecentralizedFiberTopologyPanelChild2": "Name/Status",
+  "uiDecentralizedFiberTopologyPanelChild3": "Device name",
+  "uiDecentralizedFiberTopologyPanelChild4": "Task status",
+  "uiDecentralizedFiberTopologyPanelChildren": "Execution device is not in the current space",
+  "uiDecentralizedFiberTopologyPanelChildren2": "Unable to read execution device status",
+  "uiDecentralizedFiberTopologyPanelChild5": "All other devices are offline",
+  "uiDecentralizedFiberTopologyPanelLabel": "Offline devices ({length})",
   "@uiDecentralizedFiberTopologyPanelLabel": {
     "description": "UI copy in ui/features/chat/components/workspace/context_stats/DecentralizedFiberTopologyPanel.dart",
     "placeholders": {
@@ -5260,9 +5260,9 @@
       }
     }
   },
-  "uiDecentralizedFiberTopologyPanelBuildLocalOrb": "当前执行设备",
-  "uiDecentralizedFiberTopologyPanelBuildLocalOrb2": "正在切换",
-  "uiDecentralizedFiberTopologyPanelMessage2": "本机 · {deviceName}",
+  "uiDecentralizedFiberTopologyPanelBuildLocalOrb": "Current execution device",
+  "uiDecentralizedFiberTopologyPanelBuildLocalOrb2": "Switching",
+  "uiDecentralizedFiberTopologyPanelMessage2": "Local · {deviceName}",
   "@uiDecentralizedFiberTopologyPanelMessage2": {
     "description": "UI copy in ui/features/chat/components/workspace/context_stats/DecentralizedFiberTopologyPanel.dart",
     "placeholders": {
@@ -5271,7 +5271,7 @@
       }
     }
   },
-  "uiDecentralizedFiberTopologyPanelBuildPeerCapsule": "交接 → {deviceName}",
+  "uiDecentralizedFiberTopologyPanelBuildPeerCapsule": "Hand off → {deviceName}",
   "@uiDecentralizedFiberTopologyPanelBuildPeerCapsule": {
     "description": "UI copy in ui/features/chat/components/workspace/context_stats/DecentralizedFiberTopologyPanel.dart",
     "placeholders": {
@@ -5280,7 +5280,7 @@
       }
     }
   },
-  "uiDecentralizedFiberTopologyPanelBuildPeerCapsule2": "切换 → {deviceName}",
+  "uiDecentralizedFiberTopologyPanelBuildPeerCapsule2": "Switch → {deviceName}",
   "@uiDecentralizedFiberTopologyPanelBuildPeerCapsule2": {
     "description": "UI copy in ui/features/chat/components/workspace/context_stats/DecentralizedFiberTopologyPanel.dart",
     "placeholders": {
@@ -5289,9 +5289,9 @@
       }
     }
   },
-  "uiDecentralizedFiberTopologyPanelChild6": "调用",
-  "uiDecentralizedFiberTopologyPanelChild7": "运行",
-  "uiDecentralizedFiberTopologyPanelChild8": "{relayHops}跳",
+  "uiDecentralizedFiberTopologyPanelChild6": "Call",
+  "uiDecentralizedFiberTopologyPanelChild7": "Run",
+  "uiDecentralizedFiberTopologyPanelChild8": "{relayHops} hops",
   "@uiDecentralizedFiberTopologyPanelChild8": {
     "description": "UI copy in ui/features/chat/components/workspace/context_stats/DecentralizedFiberTopologyPanel.dart",
     "placeholders": {
@@ -5300,7 +5300,7 @@
       }
     }
   },
-  "uiDecentralizedFiberTopologyPanelConnectionLabel": "在线 · {relayHops} 跳中继",
+  "uiDecentralizedFiberTopologyPanelConnectionLabel": "Online · {relayHops}-hop relay",
   "@uiDecentralizedFiberTopologyPanelConnectionLabel": {
     "description": "UI copy in ui/features/chat/components/workspace/context_stats/DecentralizedFiberTopologyPanel.dart",
     "placeholders": {
@@ -5309,7 +5309,7 @@
       }
     }
   },
-  "uiDecentralizedFiberTopologyPanelActiveTaskText": "执行 · {trim}",
+  "uiDecentralizedFiberTopologyPanelActiveTaskText": "Running · {trim}",
   "@uiDecentralizedFiberTopologyPanelActiveTaskText": {
     "description": "UI copy in ui/features/chat/components/workspace/context_stats/DecentralizedFiberTopologyPanel.dart",
     "placeholders": {
@@ -5318,8 +5318,8 @@
       }
     }
   },
-  "uiDecentralizedFiberTopologyPanelActiveTaskText2": "执行工具中",
-  "uiDecentralizedFiberTopologyPanelActiveTaskText3": "处理 · {trim}",
+  "uiDecentralizedFiberTopologyPanelActiveTaskText2": "Running tool",
+  "uiDecentralizedFiberTopologyPanelActiveTaskText3": "Processing · {trim}",
   "@uiDecentralizedFiberTopologyPanelActiveTaskText3": {
     "description": "UI copy in ui/features/chat/components/workspace/context_stats/DecentralizedFiberTopologyPanel.dart",
     "placeholders": {
@@ -5328,14 +5328,14 @@
       }
     }
   },
-  "uiDecentralizedFiberTopologyPanelActiveTaskText4": "整理工具结果",
-  "uiDecentralizedFiberTopologyPanelActiveTaskText5": "压缩上下文中",
-  "uiDecentralizedFiberTopologyPanelActiveTaskText6": "模型流式输出中",
-  "uiDecentralizedFiberTopologyPanelActiveTaskText7": "连接模型中",
-  "uiDecentralizedFiberTopologyPanelActiveTaskText8": "执行任务计划中",
-  "uiDecentralizedFiberTopologyPanelActiveTaskText9": "处理请求中",
-  "uiDecentralizedFiberTopologyPanelActiveTaskText10": "当前执行核心",
-  "uiDecentralizedFiberTopologyPanelMessage3": "当前 {onlineCount} / {totalCount} 台设备在线",
+  "uiDecentralizedFiberTopologyPanelActiveTaskText4": "Processing tool results",
+  "uiDecentralizedFiberTopologyPanelActiveTaskText5": "Compacting context",
+  "uiDecentralizedFiberTopologyPanelActiveTaskText6": "Streaming model output",
+  "uiDecentralizedFiberTopologyPanelActiveTaskText7": "Connecting to model",
+  "uiDecentralizedFiberTopologyPanelActiveTaskText8": "Executing task plan",
+  "uiDecentralizedFiberTopologyPanelActiveTaskText9": "Processing request",
+  "uiDecentralizedFiberTopologyPanelActiveTaskText10": "Current execution core",
+  "uiDecentralizedFiberTopologyPanelMessage3": "{onlineCount} / {totalCount} devices online",
   "@uiDecentralizedFiberTopologyPanelMessage3": {
     "description": "UI copy in ui/features/chat/components/workspace/context_stats/DecentralizedFiberTopologyPanel.dart",
     "placeholders": {
@@ -5347,8 +5347,8 @@
       }
     }
   },
-  "uiTopBarCapsuleModelsResolve": "节点",
-  "uiTopBarCapsuleModelsLabel": "交接 → {targetShort}",
+  "uiTopBarCapsuleModelsResolve": "Node",
+  "uiTopBarCapsuleModelsLabel": "Hand off → {targetShort}",
   "@uiTopBarCapsuleModelsLabel": {
     "description": "UI copy in ui/features/chat/components/workspace/context_stats/TopBarCapsuleModels.dart",
     "placeholders": {
@@ -5357,7 +5357,7 @@
       }
     }
   },
-  "uiTopBarCapsuleModelsTooltip": "正在将任务路由交接至 {targetShort}",
+  "uiTopBarCapsuleModelsTooltip": "Handing off task routing to {targetShort}",
   "@uiTopBarCapsuleModelsTooltip": {
     "description": "UI copy in ui/features/chat/components/workspace/context_stats/TopBarCapsuleModels.dart",
     "placeholders": {
@@ -5366,7 +5366,7 @@
       }
     }
   },
-  "uiTopBarCapsuleModelsLabel2": "已切换 · {switchedName}",
+  "uiTopBarCapsuleModelsLabel2": "Switched · {switchedName}",
   "@uiTopBarCapsuleModelsLabel2": {
     "description": "UI copy in ui/features/chat/components/workspace/context_stats/TopBarCapsuleModels.dart",
     "placeholders": {
@@ -5375,7 +5375,7 @@
       }
     }
   },
-  "uiTopBarCapsuleModelsTooltip2": "任务已交接至 {switchedName}",
+  "uiTopBarCapsuleModelsTooltip2": "Task handed off to {switchedName}",
   "@uiTopBarCapsuleModelsTooltip2": {
     "description": "UI copy in ui/features/chat/components/workspace/context_stats/TopBarCapsuleModels.dart",
     "placeholders": {
@@ -5384,7 +5384,7 @@
       }
     }
   },
-  "uiTopBarCapsuleModelsResolve2": "压缩完毕 · 省 {saved}",
+  "uiTopBarCapsuleModelsResolve2": "Compacted · saved {saved}",
   "@uiTopBarCapsuleModelsResolve2": {
     "description": "UI copy in ui/features/chat/components/workspace/context_stats/TopBarCapsuleModels.dart",
     "placeholders": {
@@ -5393,9 +5393,9 @@
       }
     }
   },
-  "uiTopBarCapsuleModelsResolve3": "压缩完毕",
-  "uiTopBarCapsuleModelsResolve4": "执行节点",
-  "uiTopBarCapsuleModelsLabel3": "{nodeLabel} · 离线",
+  "uiTopBarCapsuleModelsResolve3": "Compacted",
+  "uiTopBarCapsuleModelsResolve4": "Execution node",
+  "uiTopBarCapsuleModelsLabel3": "{nodeLabel} · Offline",
   "@uiTopBarCapsuleModelsLabel3": {
     "description": "UI copy in ui/features/chat/components/workspace/context_stats/TopBarCapsuleModels.dart",
     "placeholders": {
@@ -5404,7 +5404,7 @@
       }
     }
   },
-  "uiTopBarCapsuleModelsTooltip3": "无法连接到执行节点 {nodeLabel}",
+  "uiTopBarCapsuleModelsTooltip3": "Unable to connect to execution node {nodeLabel}",
   "@uiTopBarCapsuleModelsTooltip3": {
     "description": "UI copy in ui/features/chat/components/workspace/context_stats/TopBarCapsuleModels.dart",
     "placeholders": {
@@ -5413,10 +5413,10 @@
       }
     }
   },
-  "uiTopBarCapsuleModelsCompactLabel": "调用工具",
-  "uiTopBarCapsuleModelsCompactLabel2": "处理结果",
-  "uiTopBarCapsuleModelsResolve5": "会话",
-  "uiTopBarCapsuleModelsLabel4": "{nodeLabel} · 异常",
+  "uiTopBarCapsuleModelsCompactLabel": "Calling tool",
+  "uiTopBarCapsuleModelsCompactLabel2": "Processing results",
+  "uiTopBarCapsuleModelsResolve5": "Session",
+  "uiTopBarCapsuleModelsLabel4": "{nodeLabel} · Error",
   "@uiTopBarCapsuleModelsLabel4": {
     "description": "UI copy in ui/features/chat/components/workspace/context_stats/TopBarCapsuleModels.dart",
     "placeholders": {
@@ -5425,8 +5425,8 @@
       }
     }
   },
-  "uiTopBarCapsuleModelsTooltip4": "执行发生异常",
-  "uiTopBarCapsuleModelsResolve6": "（压缩阈值 {effectiveLimit} / 最大 {rawMaxTokens}）",
+  "uiTopBarCapsuleModelsTooltip4": "Execution error occurred",
+  "uiTopBarCapsuleModelsResolve6": " (compaction threshold {effectiveLimit} / max {rawMaxTokens})",
   "@uiTopBarCapsuleModelsResolve6": {
     "description": "UI copy in ui/features/chat/components/workspace/context_stats/TopBarCapsuleModels.dart",
     "placeholders": {
@@ -5438,7 +5438,7 @@
       }
     }
   },
-  "uiTopBarCapsuleModelsResolve7": " · 缓存命中 {cacheRate}",
+  "uiTopBarCapsuleModelsResolve7": " · Cache hit {cacheRate}",
   "@uiTopBarCapsuleModelsResolve7": {
     "description": "UI copy in ui/features/chat/components/workspace/context_stats/TopBarCapsuleModels.dart",
     "placeholders": {
@@ -5447,7 +5447,7 @@
       }
     }
   },
-  "uiTopBarCapsuleModelsTooltip5": "上下文占用 {pctTooltip}{limitHint}{cacheHint}{ownerShort, select, true{ · {ownerShort2}} other{}}",
+  "uiTopBarCapsuleModelsTooltip5": "Context usage {pctTooltip}{limitHint}{cacheHint}{ownerShort, select, true{ · {ownerShort2}} other{}}",
   "@uiTopBarCapsuleModelsTooltip5": {
     "description": "UI copy in ui/features/chat/components/workspace/context_stats/TopBarCapsuleModels.dart",
     "placeholders": {
@@ -5468,9 +5468,9 @@
       }
     }
   },
-  "uiTopBarCapsuleModelsCompactStageLabel": "正在压缩中…",
-  "uiTopBarCapsuleModelsExecutionActivityLabel": "执行工具",
-  "uiTopBarCapsuleModelsExecutionActivityLabel2": "整理 {trim}",
+  "uiTopBarCapsuleModelsCompactStageLabel": "Compacting...",
+  "uiTopBarCapsuleModelsExecutionActivityLabel": "Running tool",
+  "uiTopBarCapsuleModelsExecutionActivityLabel2": "Processing {trim}",
   "@uiTopBarCapsuleModelsExecutionActivityLabel2": {
     "description": "UI copy in ui/features/chat/components/workspace/context_stats/TopBarCapsuleModels.dart",
     "placeholders": {
@@ -5479,10 +5479,10 @@
       }
     }
   },
-  "uiTopBarCapsuleModelsExecutionActivityLabel3": "连接模型",
-  "uiTopBarCapsuleModelsExecutionActivityLabel4": "执行计划",
-  "uiTopBarCapsuleModelsExecutionActivityLabel5": "运行中",
-  "uiWorkspaceDeviceSurfaceContentShowControlError": "设备控制失败 · {error}",
+  "uiTopBarCapsuleModelsExecutionActivityLabel3": "Connecting to model",
+  "uiTopBarCapsuleModelsExecutionActivityLabel4": "Executing plan",
+  "uiTopBarCapsuleModelsExecutionActivityLabel5": "Running",
+  "uiWorkspaceDeviceSurfaceContentShowControlError": "Device control failed · {error}",
   "@uiWorkspaceDeviceSurfaceContentShowControlError": {
     "description": "UI copy in ui/features/chat/components/workspace/device/WorkspaceDeviceSurfaceContent.dart",
     "placeholders": {
@@ -5491,10 +5491,10 @@
       }
     }
   },
-  "uiWorkspaceDeviceSurfaceContentChild": "设备界面已在独立页面打开",
-  "uiWorkspaceDeviceSurfaceContentTitle": "画面与传输",
+  "uiWorkspaceDeviceSurfaceContentChild": "Device screen is open in a separate page",
+  "uiWorkspaceDeviceSurfaceContentTitle": "Video & Streaming",
   "uiWorkspaceDeviceSurfaceFixed": "Pin view",
-  "uiWorkspaceDeviceSurfaceContentChildren": "帧率上限 {maxFps} FPS",
+  "uiWorkspaceDeviceSurfaceContentChildren": "Max FPS: {maxFps} FPS",
   "@uiWorkspaceDeviceSurfaceContentChildren": {
     "description": "UI copy in ui/features/chat/components/workspace/device/WorkspaceDeviceSurfaceContent.dart",
     "placeholders": {
@@ -5503,7 +5503,7 @@
       }
     }
   },
-  "uiWorkspaceDeviceSurfaceContentChildren2": "最大宽度 {maxWidth}",
+  "uiWorkspaceDeviceSurfaceContentChildren2": "Max width: {maxWidth}",
   "@uiWorkspaceDeviceSurfaceContentChildren2": {
     "description": "UI copy in ui/features/chat/components/workspace/device/WorkspaceDeviceSurfaceContent.dart",
     "placeholders": {
@@ -5512,7 +5512,7 @@
       }
     }
   },
-  "uiWorkspaceDeviceSurfaceContentChildren3": "码率上限 {bandwidthKbps} kbps",
+  "uiWorkspaceDeviceSurfaceContentChildren3": "Max bitrate: {bandwidthKbps} kbps",
   "@uiWorkspaceDeviceSurfaceContentChildren3": {
     "description": "UI copy in ui/features/chat/components/workspace/device/WorkspaceDeviceSurfaceContent.dart",
     "placeholders": {
@@ -5521,15 +5521,15 @@
       }
     }
   },
-  "uiWorkspaceDeviceSurfaceContentChildren4": "码率随传输拥塞自动调整，最高不超过此上限。实际帧率受设备采集能力、网络和画面大小影响。",
-  "uiWorkspaceDeviceSurfaceContentShortcuts": "返回",
-  "uiWorkspaceDeviceSurfaceContentShortcuts2": "最近任务",
-  "uiWorkspaceDeviceSurfaceContentShortcuts3": "回车",
-  "uiWorkspaceDeviceSurfaceContentShortcuts4": "退格",
-  "uiWorkspaceDeviceSurfaceContentShortcuts5": "通知",
-  "uiWorkspaceDeviceSurfaceContentShortcuts6": "快捷设置",
-  "uiWorkspaceDeviceSurfaceContentChild2": "快捷键",
-  "uiWorkspaceDeviceSurfaceContentSelectAction": "主屏幕",
+  "uiWorkspaceDeviceSurfaceContentChildren4": "Bitrate adjusts automatically based on network congestion up to this cap. Actual FPS depends on device capture capability, network, and resolution.",
+  "uiWorkspaceDeviceSurfaceContentShortcuts": "Back",
+  "uiWorkspaceDeviceSurfaceContentShortcuts2": "Recents",
+  "uiWorkspaceDeviceSurfaceContentShortcuts3": "Enter",
+  "uiWorkspaceDeviceSurfaceContentShortcuts4": "Backspace",
+  "uiWorkspaceDeviceSurfaceContentShortcuts5": "Notifications",
+  "uiWorkspaceDeviceSurfaceContentShortcuts6": "Quick Settings",
+  "uiWorkspaceDeviceSurfaceContentChild2": "Shortcuts",
+  "uiWorkspaceDeviceSurfaceContentSelectAction": "Home screen",
   "uiWorkspaceDeviceSurfaceContentBuilder": "{title} · {deviceName}",
   "@uiWorkspaceDeviceSurfaceContentBuilder": {
     "description": "UI copy in ui/features/chat/components/workspace/device/WorkspaceDeviceSurfaceContent.dart",
@@ -5542,39 +5542,39 @@
       }
     }
   },
-  "uiWorkspaceDeviceSurfaceContentBuilder2": "正在接管…",
-  "uiWorkspaceDeviceSurfaceContentBuilder3": "正在释放…",
-  "uiWorkspaceDeviceSurfaceContentBuilder4": "释放控制",
-  "uiWorkspaceDeviceSurfaceContentBuilder5": "重新接管",
-  "uiWorkspaceDeviceSurfaceContentBuilder6": "接管",
-  "uiWorkspaceDeviceSurfaceContentTooltip": "远控操作（控制中）",
-  "uiWorkspaceDeviceSurfaceContentTooltip2": "远控操作",
-  "uiWorkspaceDeviceSurfaceContentChild3": "切换屏幕",
-  "uiWorkspaceDeviceSurfaceContentChild4": "锁定窗口",
-  "uiWorkspaceDeviceSurfaceContentChild5": "更换锁定窗口",
-  "uiWorkspaceDeviceSurfaceContentChild6": "返回主屏幕",
-  "uiWorkspaceDeviceSurfaceContentChild7": "在独立页面打开",
-  "uiWorkspaceDeviceSurfaceContentChild8": "切换为直接触控",
-  "uiWorkspaceDeviceSurfaceContentChild9": "切换为触控板",
-  "uiWorkspaceDeviceSurfaceContentChild10": "正在切换窗口…",
-  "uiWorkspaceDeviceSurfaceContentChild11": "正在连接画面…",
-  "uiWorkspaceDeviceSurfacePickerTitle": "选择设备界面",
-  "uiWorkspaceDeviceSurfacePickerBuilder": "无法读取设备列表",
-  "uiWorkspaceDeviceSurfacePickerBuilder2": "正在查找在线设备…",
-  "uiWorkspaceDeviceSurfacePickerBuilder3": "设备空间暂无在线设备",
-  "uiWorkspaceDeviceSurfacePickerTitle2": "选择屏幕",
-  "uiWorkspaceDeviceSurfacePickerTitle3": "选择窗口",
-  "uiWorkspaceDeviceSurfacePickerBuilder4": "无法读取屏幕列表",
-  "uiWorkspaceDeviceSurfacePickerBuilder5": "无法读取窗口列表",
-  "uiWorkspaceDeviceSurfacePickerBuilder6": "正在读取屏幕…",
-  "uiWorkspaceDeviceSurfacePickerBuilder7": "正在读取窗口…",
-  "uiWorkspaceDeviceSurfacePickerBuilder8": "这台设备没有可用的屏幕",
-  "uiWorkspaceDeviceSurfacePickerBuilder9": "这台设备没有可用的窗口",
-  "uiWorkspaceDeviceSurfacePickerBuild": "未命名窗口",
-  "uiWorkspaceDeviceSurfacePickerBuild2": "当前窗口",
-  "uiWorkspaceDocumentPreviewParsersMessage": "无法读取 Word 文档内容",
-  "uiWorkspaceDocumentPreviewParsersMessage2": "无法读取 PowerPoint 幻灯片内容",
-  "uiWorkspaceDocumentPreviewParsersMessage3": "幻灯片 {index}",
+  "uiWorkspaceDeviceSurfaceContentBuilder2": "Taking control...",
+  "uiWorkspaceDeviceSurfaceContentBuilder3": "Releasing...",
+  "uiWorkspaceDeviceSurfaceContentBuilder4": "Release control",
+  "uiWorkspaceDeviceSurfaceContentBuilder5": "Take control again",
+  "uiWorkspaceDeviceSurfaceContentBuilder6": "Take control",
+  "uiWorkspaceDeviceSurfaceContentTooltip": "Remote controls (active)",
+  "uiWorkspaceDeviceSurfaceContentTooltip2": "Remote controls",
+  "uiWorkspaceDeviceSurfaceContentChild3": "Switch display",
+  "uiWorkspaceDeviceSurfaceContentChild4": "Lock window",
+  "uiWorkspaceDeviceSurfaceContentChild5": "Change locked window",
+  "uiWorkspaceDeviceSurfaceContentChild6": "Return to home screen",
+  "uiWorkspaceDeviceSurfaceContentChild7": "Open in separate page",
+  "uiWorkspaceDeviceSurfaceContentChild8": "Switch to direct touch",
+  "uiWorkspaceDeviceSurfaceContentChild9": "Switch to trackpad",
+  "uiWorkspaceDeviceSurfaceContentChild10": "Switching window...",
+  "uiWorkspaceDeviceSurfaceContentChild11": "Connecting display...",
+  "uiWorkspaceDeviceSurfacePickerTitle": "Select Device Screen",
+  "uiWorkspaceDeviceSurfacePickerBuilder": "Unable to load device list",
+  "uiWorkspaceDeviceSurfacePickerBuilder2": "Searching for online devices...",
+  "uiWorkspaceDeviceSurfacePickerBuilder3": "No online devices in this device space",
+  "uiWorkspaceDeviceSurfacePickerTitle2": "Select Display",
+  "uiWorkspaceDeviceSurfacePickerTitle3": "Select Window",
+  "uiWorkspaceDeviceSurfacePickerBuilder4": "Unable to load display list",
+  "uiWorkspaceDeviceSurfacePickerBuilder5": "Unable to load window list",
+  "uiWorkspaceDeviceSurfacePickerBuilder6": "Loading displays...",
+  "uiWorkspaceDeviceSurfacePickerBuilder7": "Loading windows...",
+  "uiWorkspaceDeviceSurfacePickerBuilder8": "No displays available on this device",
+  "uiWorkspaceDeviceSurfacePickerBuilder9": "No windows available on this device",
+  "uiWorkspaceDeviceSurfacePickerBuild": "Untitled window",
+  "uiWorkspaceDeviceSurfacePickerBuild2": "Current window",
+  "uiWorkspaceDocumentPreviewParsersMessage": "Unable to read Word document content",
+  "uiWorkspaceDocumentPreviewParsersMessage2": "Unable to read PowerPoint slide content",
+  "uiWorkspaceDocumentPreviewParsersMessage3": "Slide {index}",
   "@uiWorkspaceDocumentPreviewParsersMessage3": {
     "description": "UI copy in ui/features/chat/components/workspace/file_preview/WorkspaceDocumentPreviewParsers.dart",
     "placeholders": {
@@ -5583,9 +5583,9 @@
       }
     }
   },
-  "uiWorkspaceDocumentPreviewParsersMessage4": "无法读取 Excel 工作表",
-  "uiWorkspaceTerminalContentChildren": "终端启动失败",
-  "uiWorkspaceTerminalContentOnError": "\r\n[终端连接已结束：{error}]\r\n",
+  "uiWorkspaceDocumentPreviewParsersMessage4": "Unable to read Excel worksheet",
+  "uiWorkspaceTerminalContentChildren": "Failed to start terminal",
+  "uiWorkspaceTerminalContentOnError": "\r\n[Terminal connection closed: {error}]\r\n",
   "@uiWorkspaceTerminalContentOnError": {
     "description": "UI copy in ui/features/chat/components/workspace/terminal/WorkspaceTerminalContent.dart",
     "placeholders": {
@@ -5594,8 +5594,8 @@
       }
     }
   },
-  "uiWorkspaceTerminalLaunchChild": "正在启动终端，首次使用可能需要下载组件…",
-  "uiWorkspaceArtifactOwnerLabel": "{deviceName} · {platform}{isLocal, select, true{ · 本设备} other{}}",
+  "uiWorkspaceTerminalLaunchChild": "Starting terminal; first launch may require downloading components...",
+  "uiWorkspaceArtifactOwnerLabel": "{deviceName} · {platform}{isLocal, select, true{ · This device} other{}}",
   "@uiWorkspaceArtifactOwnerLabel": {
     "description": "UI copy in ui/features/chat/components/workspace/WorkspaceArtifactOwner.dart",
     "placeholders": {
@@ -5610,7 +5610,7 @@
       }
     }
   },
-  "uiWorkspaceArtifactPickerChild": "{platform} · 本设备",
+  "uiWorkspaceArtifactPickerChild": "{platform} · This device",
   "@uiWorkspaceArtifactPickerChild": {
     "description": "UI copy in ui/features/chat/components/workspace/WorkspaceArtifactPicker.dart",
     "placeholders": {
@@ -5619,38 +5619,38 @@
       }
     }
   },
-  "uiWorkspaceDeviceSessionPickerTitle": "添加终端",
-  "uiWorkspaceDeviceSessionPickerTitle2": "添加浏览器页面",
-  "uiWorkspaceDeviceSessionPickerLabel": "新建终端",
-  "uiWorkspaceDeviceSessionPickerLabel2": "新建页面",
-  "uiWorkspaceDeviceSessionPickerBuilder": "无法读取已有会话",
-  "uiWorkspaceDeviceSessionPickerBuilder2": "正在读取已有会话…",
-  "uiWorkspaceDeviceSessionPickerTooltip": "会话操作",
-  "uiWorkspaceDeviceSessionPickerChild": "结束进程",
-  "uiWorkspaceDeviceSessionPickerChild2": "关闭页面",
-  "uiWorkspaceFileBrowserContentLoadCurrentPath": "工作区目录路径必须是相对路径",
-  "uiWorkspaceFileBrowserContentSubmitEditedPath": "路径必须位于当前工作区内",
-  "uiWorkspaceHomeContentBuild": "工作区总览",
-  "uiWorkspaceHomeContentName": "对话产出",
-  "uiWorkspaceHomeContentChildren": "工作区（可选）",
-  "uiWorkspaceHomeContentChild": "设备界面工件",
-  "uiWorkspaceHomeContentTooltip": "打开本设备",
-  "uiWorkspaceHomeContentTooltip2": "设备空间界面",
-  "uiWorkspaceHomeContentChild2": "暂无打开的设备界面",
-  "uiWorkspaceHomeContentChild3": "终端工件",
-  "uiWorkspaceHomeContentTooltip3": "设备空间终端",
-  "uiWorkspaceHomeContentChild4": "暂无运行中的终端会话",
-  "uiWorkspaceHomeContentChild5": "管理全部",
-  "uiWorkspaceHomeContentChild6": "浏览器工件",
-  "uiWorkspaceHomeContentTooltip4": "新建浏览器页面",
-  "uiWorkspaceHomeContentTooltip5": "设备空间浏览器",
-  "uiWorkspaceHomeContentChild7": "暂无打开的浏览器页面",
-  "uiWorkspaceHomeContentChild8": "文件夹",
-  "uiWorkspaceHomeContentChildren2": "正在加载文件夹…",
-  "uiWorkspaceHomeContentChildren3": "暂无挂载的文件夹",
-  "uiWorkspaceHomeContentChild9": "解除绑定",
-  "uiWorkspaceHomeContentText": "正在读取工作区贡献项",
-  "uiWorkspaceHomeContentText2": "工作区贡献项加载失败：{error}",
+  "uiWorkspaceDeviceSessionPickerTitle": "Add Terminal",
+  "uiWorkspaceDeviceSessionPickerTitle2": "Add Browser Page",
+  "uiWorkspaceDeviceSessionPickerLabel": "New terminal",
+  "uiWorkspaceDeviceSessionPickerLabel2": "New page",
+  "uiWorkspaceDeviceSessionPickerBuilder": "Unable to load existing sessions",
+  "uiWorkspaceDeviceSessionPickerBuilder2": "Loading existing sessions...",
+  "uiWorkspaceDeviceSessionPickerTooltip": "Session actions",
+  "uiWorkspaceDeviceSessionPickerChild": "End process",
+  "uiWorkspaceDeviceSessionPickerChild2": "Close page",
+  "uiWorkspaceFileBrowserContentLoadCurrentPath": "Workspace directory path must be relative",
+  "uiWorkspaceFileBrowserContentSubmitEditedPath": "Path must be within the current workspace",
+  "uiWorkspaceHomeContentBuild": "Workspace Overview",
+  "uiWorkspaceHomeContentName": "Chat outputs",
+  "uiWorkspaceHomeContentChildren": "Workspace (optional)",
+  "uiWorkspaceHomeContentChild": "Device screen artifacts",
+  "uiWorkspaceHomeContentTooltip": "Open this device",
+  "uiWorkspaceHomeContentTooltip2": "Device space screens",
+  "uiWorkspaceHomeContentChild2": "No open device screens",
+  "uiWorkspaceHomeContentChild3": "Terminal artifacts",
+  "uiWorkspaceHomeContentTooltip3": "Device space terminals",
+  "uiWorkspaceHomeContentChild4": "No running terminal sessions",
+  "uiWorkspaceHomeContentChild5": "Manage all",
+  "uiWorkspaceHomeContentChild6": "Browser artifacts",
+  "uiWorkspaceHomeContentTooltip4": "New browser page",
+  "uiWorkspaceHomeContentTooltip5": "Device space browsers",
+  "uiWorkspaceHomeContentChild7": "No open browser pages",
+  "uiWorkspaceHomeContentChild8": "Folders",
+  "uiWorkspaceHomeContentChildren2": "Loading folders...",
+  "uiWorkspaceHomeContentChildren3": "No mounted folders",
+  "uiWorkspaceHomeContentChild9": "Unbind",
+  "uiWorkspaceHomeContentText": "Loading workspace contributions",
+  "uiWorkspaceHomeContentText2": "Failed to load workspace contributions: {error}",
   "@uiWorkspaceHomeContentText2": {
     "description": "UI copy in ui/features/chat/components/workspace/WorkspaceHomeContent.dart",
     "placeholders": {
@@ -5659,7 +5659,7 @@
       }
     }
   },
-  "uiWorkspaceHomeContentContent": "贡献项预览失败：{error}",
+  "uiWorkspaceHomeContentContent": "Failed to preview contribution: {error}",
   "@uiWorkspaceHomeContentContent": {
     "description": "UI copy in ui/features/chat/components/workspace/WorkspaceHomeContent.dart",
     "placeholders": {
@@ -5668,7 +5668,7 @@
       }
     }
   },
-  "uiWorkspaceHomeContentBuild2": "{title} · {conversationCount} 个对话",
+  "uiWorkspaceHomeContentBuild2": "{title} · {conversationCount} conversations",
   "@uiWorkspaceHomeContentBuild2": {
     "description": "UI copy in ui/features/chat/components/workspace/WorkspaceHomeContent.dart",
     "placeholders": {
@@ -5680,8 +5680,8 @@
       }
     }
   },
-  "uiWorkspaceInlineDiffMessage": "没有可显示的行级变更",
-  "uiWorkspaceInlineDiffChildren": "{count} 行未更改",
+  "uiWorkspaceInlineDiffMessage": "No line-level changes to display",
+  "uiWorkspaceInlineDiffChildren": "{count} unchanged lines",
   "@uiWorkspaceInlineDiffChildren": {
     "description": "UI copy in ui/features/chat/components/workspace/WorkspaceInlineDiff.dart",
     "placeholders": {
@@ -5690,8 +5690,8 @@
       }
     }
   },
-  "uiWorkspaceInlineDiffChildren2": "尚无文件变更",
-  "uiWorkspacePanelOpenBrowserTabAsync": "打开浏览器失败: {error}",
+  "uiWorkspaceInlineDiffChildren2": "No file changes yet",
+  "uiWorkspacePanelOpenBrowserTabAsync": "Failed to open browser: {error}",
   "@uiWorkspacePanelOpenBrowserTabAsync": {
     "description": "UI copy in ui/features/chat/components/workspace/WorkspacePanel.dart",
     "placeholders": {
@@ -5700,7 +5700,7 @@
       }
     }
   },
-  "uiWorkspacePanelOpenDeviceSurface": "打开设备界面失败: {error}",
+  "uiWorkspacePanelOpenDeviceSurface": "Failed to open device screen: {error}",
   "@uiWorkspacePanelOpenDeviceSurface": {
     "description": "UI copy in ui/features/chat/components/workspace/WorkspacePanel.dart",
     "placeholders": {
@@ -5709,8 +5709,8 @@
       }
     }
   },
-  "uiWorkspacePanelManualTerminalWorkingDirectory": "当前对话的文件目录尚未就绪",
-  "uiWorkspacePanelNextManualTerminalSessionName": "手动终端 {manualTerminalSequence}",
+  "uiWorkspacePanelManualTerminalWorkingDirectory": "The file directory for this conversation is not ready yet",
+  "uiWorkspacePanelNextManualTerminalSessionName": "Manual terminal {manualTerminalSequence}",
   "@uiWorkspacePanelNextManualTerminalSessionName": {
     "description": "UI copy in ui/features/chat/components/workspace/WorkspacePanel.dart",
     "placeholders": {
@@ -5719,9 +5719,9 @@
       }
     }
   },
-  "uiWorkspaceTabContentSubtitle": "终端会话未指定。",
-  "uiWorkspaceTabContentSubtitle2": "visit_web 请求未指定。",
-  "uiWorkspaceTabStripMessage": "设备界面",
+  "uiWorkspaceTabContentSubtitle": "No terminal session specified.",
+  "uiWorkspaceTabContentSubtitle2": "No visit_web request specified.",
+  "uiWorkspaceTabStripMessage": "Device screen",
   "uiAIChatScreenTryHandleSubmittedSlashCommand": "Usage: {usage}",
   "@uiAIChatScreenTryHandleSubmittedSlashCommand": {
     "description": "UI copy in ui/features/chat/screens/AIChatScreen.dart",
@@ -5799,8 +5799,8 @@
   },
   "uiAIChatScreenAttachWorkspaceFileQuote": "Additional information · Document selection",
   "uiAIChatScreenAttachWorkspaceFileQuote2": "Could not attach the selection",
-  "uiChatViewModelRequiredCurrentChatId": "当前没有对话",
-  "uiDeviceSpaceVisualsMessage": "{name} · 本机",
+  "uiChatViewModelRequiredCurrentChatId": "No active conversation",
+  "uiDeviceSpaceVisualsMessage": "{name} · Local",
   "@uiDeviceSpaceVisualsMessage": {
     "description": "UI copy in ui/features/packages/components/DeviceSpaceVisuals.dart",
     "placeholders": {
@@ -5809,7 +5809,7 @@
       }
     }
   },
-  "uiDeviceSpaceVisualsMessage2": "{name} · {online, select, true{在线} other{离线}}",
+  "uiDeviceSpaceVisualsMessage2": "{name} · {online, select, true{Online} other{Offline}}",
   "@uiDeviceSpaceVisualsMessage2": {
     "description": "UI copy in ui/features/packages/components/DeviceSpaceVisuals.dart",
     "placeholders": {
@@ -5821,19 +5821,19 @@
       }
     }
   },
-  "uiExtensionEntryTilesLabel": "AI 可见",
-  "uiExtensionEntryTilesLabel2": "AI 不可见",
-  "uiExtensionEntryTilesLabel3": "启动失败",
-  "uiExtensionEntryTilesLabel4": "配置异常",
-  "uiExtensionEntryTilesLabel5": "依赖异常",
-  "uiExtensionEntryTilesLabel6": "未读取 Agent Card",
-  "uiExtensionEntryTilesLabel7": "未运行",
-  "uiExtensionEntryTilesLabel8": "已停用",
-  "uiExtensionEntryTilesLabel9": "已启用",
-  "uiExtensionEntryTilesText": "有新版本",
-  "uiExtensionEntryTilesMessage": "启用状态会同步到设备空间的其他设备",
-  "uiExtensionEntryTilesChild": "没有简介",
-  "uiExtensionEntryTilesBuild": "子包 {subpackageCount}",
+  "uiExtensionEntryTilesLabel": "Visible to AI",
+  "uiExtensionEntryTilesLabel2": "Hidden from AI",
+  "uiExtensionEntryTilesLabel3": "Start failed",
+  "uiExtensionEntryTilesLabel4": "Config error",
+  "uiExtensionEntryTilesLabel5": "Dependency error",
+  "uiExtensionEntryTilesLabel6": "Agent Card not loaded",
+  "uiExtensionEntryTilesLabel7": "Not running",
+  "uiExtensionEntryTilesLabel8": "Disabled",
+  "uiExtensionEntryTilesLabel9": "Enabled",
+  "uiExtensionEntryTilesText": "Update available",
+  "uiExtensionEntryTilesMessage": "Enabled state syncs to other devices in this device space",
+  "uiExtensionEntryTilesChild": "No description",
+  "uiExtensionEntryTilesBuild": "Subpackages {subpackageCount}",
   "@uiExtensionEntryTilesBuild": {
     "description": "UI copy in ui/features/packages/components/ExtensionEntryTiles.dart",
     "placeholders": {
@@ -5842,9 +5842,9 @@
       }
     }
   },
-  "uiExtensionEntryTilesBuild2": "界面",
-  "uiExtensionEntryTilesBuild3": "侧边栏",
-  "uiExtensionEntryTilesBuild4": "工具 {toolCount}",
+  "uiExtensionEntryTilesBuild2": "UI",
+  "uiExtensionEntryTilesBuild3": "Sidebar",
+  "uiExtensionEntryTilesBuild4": "Tools {toolCount}",
   "@uiExtensionEntryTilesBuild4": {
     "description": "UI copy in ui/features/packages/components/ExtensionEntryTiles.dart",
     "placeholders": {
@@ -5853,9 +5853,9 @@
       }
     }
   },
-  "uiStoreCardsLabel": "获取",
-  "uiStoreCardsChildren": "社区市场",
-  "uiStoreCardsChildren2": "{featured, select, true{精选} other{推荐}} · {label}",
+  "uiStoreCardsLabel": "Get",
+  "uiStoreCardsChildren": "Community Market",
+  "uiStoreCardsChildren2": "{featured, select, true{Featured} other{Recommended}} · {label}",
   "@uiStoreCardsChildren2": {
     "description": "UI copy in ui/features/packages/components/StoreCards.dart",
     "placeholders": {
@@ -5867,19 +5867,19 @@
       }
     }
   },
-  "uiStoreDetailKitChild": "原评论已删除或暂不可用",
-  "uiStoreDetailKitTooltip": "评论操作",
-  "uiStoreDetailKitChild2": "编辑评论",
-  "uiStoreDetailKitChild3": "删除评论",
-  "uiStoreDetailKitChild4": "收起对话",
-  "uiStoreDetailKitChild5": "查看对话",
-  "uiStoreVisualsLabel": "脚本包",
-  "uiStoreVisualsMessage": "本机运行",
-  "uiStoreVisualsMessage2": "Operit 内置",
-  "uiStoreVisualsMessage3": "Operit 官方",
-  "uiStoreVisualsMessage4": "来自市场",
-  "uiStoreVisualsMessage5": "手动导入",
-  "uiStoreVisualsMessage6": "{value}亿",
+  "uiStoreDetailKitChild": "Original comment was deleted or is unavailable",
+  "uiStoreDetailKitTooltip": "Comment actions",
+  "uiStoreDetailKitChild2": "Edit comment",
+  "uiStoreDetailKitChild3": "Delete comment",
+  "uiStoreDetailKitChild4": "Collapse thread",
+  "uiStoreDetailKitChild5": "View thread",
+  "uiStoreVisualsLabel": "Script package",
+  "uiStoreVisualsMessage": "Local",
+  "uiStoreVisualsMessage2": "Operit Built-in",
+  "uiStoreVisualsMessage3": "Operit Official",
+  "uiStoreVisualsMessage4": "From Market",
+  "uiStoreVisualsMessage5": "Manual import",
+  "uiStoreVisualsMessage6": "{value}×100M",
   "@uiStoreVisualsMessage6": {
     "description": "UI copy in ui/features/packages/components/StoreVisuals.dart",
     "placeholders": {
@@ -5888,7 +5888,7 @@
       }
     }
   },
-  "uiStoreVisualsMessage7": "{value}万",
+  "uiStoreVisualsMessage7": "{value}×10k",
   "@uiStoreVisualsMessage7": {
     "description": "UI copy in ui/features/packages/components/StoreVisuals.dart",
     "placeholders": {
@@ -5897,9 +5897,9 @@
       }
     }
   },
-  "uiStoreVisualsLabel2": "查看全部",
-  "uiToolPkgDependencyTreeSourceNames": "当前插件",
-  "uiToolPkgDependencyTreeChildren": "{required, select, true{必需} other{可选}} {ready}/{length}",
+  "uiStoreVisualsLabel2": "View all",
+  "uiToolPkgDependencyTreeSourceNames": "Current plugin",
+  "uiToolPkgDependencyTreeChildren": "{required, select, true{Required} other{Optional}} {ready}/{length}",
   "@uiToolPkgDependencyTreeChildren": {
     "description": "UI copy in ui/features/packages/components/ToolPkgDependencyTree.dart",
     "placeholders": {
@@ -5914,8 +5914,8 @@
       }
     }
   },
-  "uiToolPkgDependencyTreeTitle": "插件依赖",
-  "uiToolPkgDependencyTreeSemanticsLabel": "已满足 {satisfied}，共 {length} 个依赖",
+  "uiToolPkgDependencyTreeTitle": "Plugin Dependencies",
+  "uiToolPkgDependencyTreeSemanticsLabel": "{satisfied} of {length} dependencies satisfied",
   "@uiToolPkgDependencyTreeSemanticsLabel": {
     "description": "UI copy in ui/features/packages/components/ToolPkgDependencyTree.dart",
     "placeholders": {
@@ -5927,7 +5927,7 @@
       }
     }
   },
-  "uiToolPkgDependencyTreeChildren2": "已安装 v{version}",
+  "uiToolPkgDependencyTreeChildren2": "Installed v{version}",
   "@uiToolPkgDependencyTreeChildren2": {
     "description": "UI copy in ui/features/packages/components/ToolPkgDependencyTree.dart",
     "placeholders": {
@@ -5936,7 +5936,7 @@
       }
     }
   },
-  "uiToolPkgDependencyTreeTitle2": "{parentId}{optional, select, true{（可选）} other{需要}}",
+  "uiToolPkgDependencyTreeTitle2": "{parentId} {optional, select, true{(Optional)} other{requires}}",
   "@uiToolPkgDependencyTreeTitle2": {
     "description": "UI copy in ui/features/packages/components/ToolPkgDependencyTree.dart",
     "placeholders": {
@@ -5948,7 +5948,7 @@
       }
     }
   },
-  "uiToolPkgDependencyTreeLabel": "{title}，{label}{repeated, select, true{，共享依赖} other{}}",
+  "uiToolPkgDependencyTreeLabel": "{title}, {label}{repeated, select, true{, shared dependency} other{}}",
   "@uiToolPkgDependencyTreeLabel": {
     "description": "UI copy in ui/features/packages/components/ToolPkgDependencyTree.dart",
     "placeholders": {
@@ -5963,8 +5963,8 @@
       }
     }
   },
-  "uiToolPkgDependencyTreeMessage": "共享依赖，已在树中展开",
-  "uiToolPkgDependencyTreeTooltip": "{title} · {label} · 查看版本要求",
+  "uiToolPkgDependencyTreeMessage": "Shared dependency, already expanded in tree",
+  "uiToolPkgDependencyTreeTooltip": "{title} · {label} · View version requirements",
   "@uiToolPkgDependencyTreeTooltip": {
     "description": "UI copy in ui/features/packages/components/ToolPkgDependencyTree.dart",
     "placeholders": {
@@ -5976,7 +5976,7 @@
       }
     }
   },
-  "uiMCPConfigDialogsTitle": "编辑 {serverId}",
+  "uiMCPConfigDialogsTitle": "Edit {serverId}",
   "@uiMCPConfigDialogsTitle": {
     "description": "UI copy in ui/features/packages/dialogs/MCPConfigDialogs.dart",
     "placeholders": {
@@ -5985,15 +5985,15 @@
       }
     }
   },
-  "uiMCPConfigDialogsLabelText": "简介",
-  "uiMCPConfigDialogsLabel": "远程",
-  "uiMCPConfigDialogsLabelText2": "传输",
-  "uiMCPConfigDialogsHelperText": "每行一个，格式：Name: Value",
-  "uiMCPConfigDialogsHelperText2": "每行一个参数",
-  "uiMCPConfigDialogsLabelText3": "自动批准工具",
-  "uiMCPConfigDialogsHelperText3": "每行一个工具名",
-  "uiMCPConfigDialogsSave": "配置未保存，请检查必填字段。",
-  "uiMCPConfigDialogsParseMapLines": "{label} 格式错误：{line}",
+  "uiMCPConfigDialogsLabelText": "Description",
+  "uiMCPConfigDialogsLabel": "Remote",
+  "uiMCPConfigDialogsLabelText2": "Transport",
+  "uiMCPConfigDialogsHelperText": "One per line, format: Name: Value",
+  "uiMCPConfigDialogsHelperText2": "One argument per line",
+  "uiMCPConfigDialogsLabelText3": "Auto-approve tools",
+  "uiMCPConfigDialogsHelperText3": "One tool name per line",
+  "uiMCPConfigDialogsSave": "Config not saved. Please check required fields.",
+  "uiMCPConfigDialogsParseMapLines": "Invalid {label} format: {line}",
   "@uiMCPConfigDialogsParseMapLines": {
     "description": "UI copy in ui/features/packages/dialogs/MCPConfigDialogs.dart",
     "placeholders": {
@@ -6005,7 +6005,7 @@
       }
     }
   },
-  "uiMCPConfigDialogsParseMapLines2": "{label} 名称不能为空：{line}",
+  "uiMCPConfigDialogsParseMapLines2": "{label} name cannot be empty: {line}",
   "@uiMCPConfigDialogsParseMapLines2": {
     "description": "UI copy in ui/features/packages/dialogs/MCPConfigDialogs.dart",
     "placeholders": {
@@ -6017,18 +6017,18 @@
       }
     }
   },
-  "uiMCPImportDialogTitle": "添加 MCP",
-  "uiMCPImportDialogChildren": "本地部署 MCP 仅保存在本设备，不参与空间同步。",
-  "uiMCPImportDialogChildren2": "远程 MCP 可选择设备空间；包含本地命令的配置仅限本设备。",
-  "uiMCPImportDialogLabelText": "GitHub 仓库 URL",
-  "uiMCPImportDialogChildren3": "简介会在启动并获取工具后生成。",
-  "uiMCPImportDialogChild": "合并",
-  "uiMCPImportDialogChooseConfigScope": "MCP 配置必须包含 mcpServers 对象",
-  "uiMCPImportDialogChooseConfigScope2": "MCP 配置为空",
-  "uiMCPImportDialogChooseConfigScope3": "MCP 服务必须是对象",
-  "uiMCPImportDialogChooseConfigScope4": "MCP 服务必须且只能指定 command 或 url",
-  "uiMCPImportDialogContent": "请粘贴 MCP 配置",
-  "uiMCPImportDialogMergeConfig": "已导入 {count} 个 MCP 服务",
+  "uiMCPImportDialogTitle": "Add MCP",
+  "uiMCPImportDialogChildren": "Locally deployed MCP servers are saved only on this device and do not sync across spaces.",
+  "uiMCPImportDialogChildren2": "Remote MCP servers can use a device space; configs with local commands are limited to this device.",
+  "uiMCPImportDialogLabelText": "GitHub repository URL",
+  "uiMCPImportDialogChildren3": "A description will be generated after starting and fetching tools.",
+  "uiMCPImportDialogChild": "Merge",
+  "uiMCPImportDialogChooseConfigScope": "MCP config must contain an mcpServers object",
+  "uiMCPImportDialogChooseConfigScope2": "MCP config is empty",
+  "uiMCPImportDialogChooseConfigScope3": "MCP server must be an object",
+  "uiMCPImportDialogChooseConfigScope4": "MCP server must specify either command or url, not both",
+  "uiMCPImportDialogContent": "Please paste MCP config",
+  "uiMCPImportDialogMergeConfig": "Imported {count} MCP servers",
   "@uiMCPImportDialogMergeConfig": {
     "description": "UI copy in ui/features/packages/dialogs/MCPImportDialog.dart",
     "placeholders": {
@@ -6037,11 +6037,11 @@
       }
     }
   },
-  "uiMCPImportDialogSuccessMessage": "已安装并启动 MCP",
-  "uiMCPImportDialogServerLifecyclesFromConfig": "MCP 配置必须是 JSON object",
-  "uiMCPImportDialogServerLifecyclesFromConfig2": "MCP 配置缺少 mcpServers",
-  "uiMCPImportDialogServerLifecyclesFromConfig3": "mcpServers 的 key 必须是非空字符串",
-  "uiMCPImportDialogServerLifecyclesFromConfig4": "{rawServerId} 配置必须是 JSON object",
+  "uiMCPImportDialogSuccessMessage": "MCP installed and started",
+  "uiMCPImportDialogServerLifecyclesFromConfig": "MCP config must be a JSON object",
+  "uiMCPImportDialogServerLifecyclesFromConfig2": "MCP config is missing mcpServers",
+  "uiMCPImportDialogServerLifecyclesFromConfig3": "mcpServers keys must be non-empty strings",
+  "uiMCPImportDialogServerLifecyclesFromConfig4": "{rawServerId} config must be a JSON object",
   "@uiMCPImportDialogServerLifecyclesFromConfig4": {
     "description": "UI copy in ui/features/packages/dialogs/MCPImportDialog.dart",
     "placeholders": {
@@ -6050,7 +6050,7 @@
       }
     }
   },
-  "uiMCPImportDialogServerLifecyclesFromConfig5": "{rawServerId} disabled 必须是 bool",
+  "uiMCPImportDialogServerLifecyclesFromConfig5": "{rawServerId} disabled must be a bool",
   "@uiMCPImportDialogServerLifecyclesFromConfig5": {
     "description": "UI copy in ui/features/packages/dialogs/MCPImportDialog.dart",
     "placeholders": {
@@ -6059,11 +6059,11 @@
       }
     }
   },
-  "uiMCPImportDialogOptions": "配置",
-  "uiMCPImportDialogOptions2": "表单",
-  "uiMCPImportDialogLabelText2": "MCP 配置",
-  "uiMCPImportDialogLabelText3": "服务 ID",
-  "uiMCPToolRunDialogError": "缺少必填参数：{missing}",
+  "uiMCPImportDialogOptions": "Config",
+  "uiMCPImportDialogOptions2": "Form",
+  "uiMCPImportDialogLabelText2": "MCP Config",
+  "uiMCPImportDialogLabelText3": "Server ID",
+  "uiMCPToolRunDialogError": "Missing required parameters: {missing}",
   "@uiMCPToolRunDialogError": {
     "description": "UI copy in ui/features/packages/dialogs/MCPToolRunDialog.dart",
     "placeholders": {
@@ -6072,20 +6072,20 @@
       }
     }
   },
-  "uiQuickPluginCreatorDialogConfirm": "请先输入插件需求",
-  "uiQuickPluginCreatorDialogTitle": "快速创作你的插件",
-  "uiQuickPluginCreatorDialogChildren": "插件需求",
-  "uiQuickPluginCreatorDialogChildren2": "确认后会准备并开放 Operit 插件开发套件 Skill、启用 operit_editor 平台编辑工具包，然后跳转聊天并填入需求草稿。发送草稿后才开始开发；本操作不会自动生成、安装或发布插件。",
-  "uiQuickPluginCreatorDialogHintText": "例如：做一个可以批量整理下载目录图片并生成索引的工具",
-  "uiQuickPluginCreatorDialogChild": "准备并前往聊天",
-  "uiArtifactPublishLogoLabelText": "插件 Logo",
-  "uiArtifactPublishLogoBuilder": "Logo 读取失败，无法发布；请检查插件资源后刷新。",
-  "uiArtifactPublishLogoBuilder2": "Logo 类型或大小不符合发布要求，请修改后刷新。",
-  "uiArtifactPublishLogoChild": "此 Logo 会随插件上传，并显示在插件市场中。",
-  "uiMarketCommentPagerLoad": "评论分页大小无效",
-  "uiMarketCommentPagerLoad2": "评论列表已更新，请重试",
-  "uiMarketInstallStateStoreBadgeLabel": "可更新",
-  "uiExtensionCatalogControllerRemove": "移除扩展失败：{id}",
+  "uiQuickPluginCreatorDialogConfirm": "Please enter plugin requirements first",
+  "uiQuickPluginCreatorDialogTitle": "Quickly Create Your Plugin",
+  "uiQuickPluginCreatorDialogChildren": "Plugin requirements",
+  "uiQuickPluginCreatorDialogChildren2": "Confirming will prepare and unlock the Operit plugin dev kit Skill, enable the operit_editor platform editing tool package, and open a chat prefilled with your requirements draft. Development begins only after you send the draft; this action does not automatically generate, install, or publish a plugin.",
+  "uiQuickPluginCreatorDialogHintText": "e.g. Build a tool that batch-organizes images in the Downloads folder and generates an index",
+  "uiQuickPluginCreatorDialogChild": "Prepare & Go to Chat",
+  "uiArtifactPublishLogoLabelText": "Plugin Logo",
+  "uiArtifactPublishLogoBuilder": "Failed to read logo; cannot publish. Check plugin assets and refresh.",
+  "uiArtifactPublishLogoBuilder2": "Logo format or size does not meet publishing requirements. Update it and refresh.",
+  "uiArtifactPublishLogoChild": "This logo will be uploaded with the plugin and displayed in the plugin market.",
+  "uiMarketCommentPagerLoad": "Invalid comment page size",
+  "uiMarketCommentPagerLoad2": "Comment list updated, please try again",
+  "uiMarketInstallStateStoreBadgeLabel": "Update",
+  "uiExtensionCatalogControllerRemove": "Failed to remove extension: {id}",
   "@uiExtensionCatalogControllerRemove": {
     "description": "UI copy in ui/features/packages/model/ExtensionCatalogController.dart",
     "placeholders": {
@@ -6094,7 +6094,7 @@
       }
     }
   },
-  "uiExtensionCatalogControllerRemove2": "删除技能失败：{id}",
+  "uiExtensionCatalogControllerRemove2": "Failed to delete skill: {id}",
   "@uiExtensionCatalogControllerRemove2": {
     "description": "UI copy in ui/features/packages/model/ExtensionCatalogController.dart",
     "placeholders": {
@@ -6103,7 +6103,7 @@
       }
     }
   },
-  "uiExtensionCatalogControllerUpdate": "「{displayName}」没有可用的更新来源。",
+  "uiExtensionCatalogControllerUpdate": "\"{displayName}\" has no available update source.",
   "@uiExtensionCatalogControllerUpdate": {
     "description": "UI copy in ui/features/packages/model/ExtensionCatalogController.dart",
     "placeholders": {
@@ -6121,16 +6121,16 @@
       }
     }
   },
-  "uiToolPkgDependencyGraphLabel": "已满足",
-  "uiToolPkgDependencyGraphLabel2": "版本不满足",
-  "uiToolPkgDependencyGraphLabel3": "依赖未满足",
-  "uiToolPkgDependencyGraphLabel4": "循环依赖",
-  "uiArtifactProjectNodeTreeDialogChild": "暂无可用版本",
-  "uiArtifactPublishScreenPublish": "请选择 GitHub Release 及其资源文件。",
-  "uiArtifactPublishScreenPublish2": "正在检查发布信息",
-  "uiArtifactPublishScreenTitle": "发布完成",
-  "uiArtifactPublishScreenTitle2": "初始化 OperitForge",
-  "uiArtifactPublishScreenContent": "需要在 @{publisherLogin} 下创建公开仓库 {forgeRepoName}，用于保存发布资产。",
+  "uiToolPkgDependencyGraphLabel": "Satisfied",
+  "uiToolPkgDependencyGraphLabel2": "Version mismatch",
+  "uiToolPkgDependencyGraphLabel3": "Unsatisfied",
+  "uiToolPkgDependencyGraphLabel4": "Circular dependency",
+  "uiArtifactProjectNodeTreeDialogChild": "No versions available",
+  "uiArtifactPublishScreenPublish": "Please select a GitHub Release and its asset file.",
+  "uiArtifactPublishScreenPublish2": "Checking publish details",
+  "uiArtifactPublishScreenTitle": "Published",
+  "uiArtifactPublishScreenTitle2": "Initialize OperitForge",
+  "uiArtifactPublishScreenContent": "A public repository {forgeRepoName} must be created under @{publisherLogin} to store release assets.",
   "@uiArtifactPublishScreenContent": {
     "description": "UI copy in ui/features/packages/screens/ArtifactPublishScreen.dart",
     "placeholders": {
@@ -6142,36 +6142,36 @@
       }
     }
   },
-  "uiArtifactPublishScreenChild": "创建并继续",
-  "uiArtifactPublishScreenRetryMarketRegistration": "正在重新登记市场",
-  "uiArtifactPublishScreenTitle3": "发布更新版本",
-  "uiArtifactPublishScreenTitle4": "发布 Artifact",
-  "uiArtifactPublishScreenTitle5": "没有对应的本地 Artifact",
-  "uiArtifactPublishScreenTitle6": "没有可发布的本地 Artifact",
-  "uiArtifactPublishScreenMessage": "当前是基于版本发布，但本地还没有找到同一运行时包。",
-  "uiArtifactPublishScreenMessage2": "安装外部 JS/HJSON 包或 ToolPkg 后再发布。",
-  "uiArtifactPublishScreenLabelText": "本地 Artifact",
-  "uiArtifactPublishScreenLabelText2": "API 版本",
-  "uiArtifactPublishScreenChildren": "发布资源来源",
-  "uiArtifactPublishScreenLabel": "直接发布本地插件",
-  "uiArtifactPublishScreenLabel2": "引用 GitHub Release 资产",
-  "uiArtifactPublishScreenLabelText3": "GitHub 仓库链接",
-  "uiArtifactPublishScreenLabel3": "正在读取 Release",
-  "uiArtifactPublishScreenLabel4": "读取 Release",
-  "uiArtifactPublishScreenLabelText4": "Release 资产",
-  "uiArtifactPublishScreenLabelText5": "显示名称",
-  "uiArtifactPublishScreenHelperText": "基于版本发布时，名字沿用来源版本。",
-  "uiArtifactPublishScreenLabelText6": "详情",
-  "uiArtifactPublishScreenTitle7": "允许所有人发布新版本",
-  "uiArtifactPublishScreenSubtitle": "开启后，登录用户可为该插件提交新版本。",
-  "uiArtifactPublishScreenTitle8": "压缩并混淆插件脚本",
-  "uiArtifactPublishScreenSubtitle2": "开启后会压缩可执行 JavaScript，产物仍可直接导入。",
-  "uiArtifactPublishScreenLabel5": "重试中",
-  "uiArtifactPublishScreenLabel6": "重试市场登记",
-  "uiArtifactPublishScreenLabel7": "发布中",
-  "uiArtifactPublishScreenLabel8": "发布到市场",
-  "uiArtifactPublishScreenChildren2": "为现有 Artifact 发布新版本",
-  "uiArtifactPublishScreenChildren3": "插件名字将沿用 {trim}",
+  "uiArtifactPublishScreenChild": "Create & Continue",
+  "uiArtifactPublishScreenRetryMarketRegistration": "Re-registering in market",
+  "uiArtifactPublishScreenTitle3": "Publish Update",
+  "uiArtifactPublishScreenTitle4": "Publish Artifact",
+  "uiArtifactPublishScreenTitle5": "No matching local Artifact",
+  "uiArtifactPublishScreenTitle6": "No publishable local Artifact",
+  "uiArtifactPublishScreenMessage": "Publishing as an update to an existing version, but no matching local runtime package was found.",
+  "uiArtifactPublishScreenMessage2": "Install an external JS/HJSON package or ToolPkg before publishing.",
+  "uiArtifactPublishScreenLabelText": "Local Artifact",
+  "uiArtifactPublishScreenLabelText2": "API Version",
+  "uiArtifactPublishScreenChildren": "Release asset source",
+  "uiArtifactPublishScreenLabel": "Publish local plugin directly",
+  "uiArtifactPublishScreenLabel2": "Reference GitHub Release asset",
+  "uiArtifactPublishScreenLabelText3": "GitHub repository URL",
+  "uiArtifactPublishScreenLabel3": "Loading releases",
+  "uiArtifactPublishScreenLabel4": "Load releases",
+  "uiArtifactPublishScreenLabelText4": "Release asset",
+  "uiArtifactPublishScreenLabelText5": "Display name",
+  "uiArtifactPublishScreenHelperText": "When publishing based on an existing version, the name is inherited from the source version.",
+  "uiArtifactPublishScreenLabelText6": "Details",
+  "uiArtifactPublishScreenTitle7": "Allow anyone to publish new versions",
+  "uiArtifactPublishScreenSubtitle": "When enabled, signed-in users can submit new versions for this plugin.",
+  "uiArtifactPublishScreenTitle8": "Minify and obfuscate plugin scripts",
+  "uiArtifactPublishScreenSubtitle2": "When enabled, executable JavaScript is minified while remaining directly importable.",
+  "uiArtifactPublishScreenLabel5": "Retrying",
+  "uiArtifactPublishScreenLabel6": "Retry market registration",
+  "uiArtifactPublishScreenLabel7": "Publishing",
+  "uiArtifactPublishScreenLabel8": "Publish to Market",
+  "uiArtifactPublishScreenChildren2": "Publish a new version for an existing Artifact",
+  "uiArtifactPublishScreenChildren3": "Plugin name will remain {trim}",
   "@uiArtifactPublishScreenChildren3": {
     "description": "UI copy in ui/features/packages/screens/ArtifactPublishScreen.dart",
     "placeholders": {
@@ -6180,27 +6180,27 @@
       }
     }
   },
-  "uiArtifactPublishScreenMessage3": "GitHub 仓库链接必须使用 HTTPS。",
-  "uiArtifactPublishScreenMessage4": "GitHub 仓库链接必须指向 github.com。",
-  "uiArtifactPublishScreenMessage5": "GitHub 仓库链接必须包含 owner 和 repository。",
-  "uiArtifactPublishScreenMessage6": "GitHub 仓库链接包含无效的 owner 或 repository。",
-  "uiArtifactPublishScreenMessage7": "所选 GitHub Release 资产不存在。",
-  "uiArtifactPublishScreenMessage8": "插件名称不能为空",
-  "uiArtifactPublishScreenMessage9": "简介不能为空",
-  "uiArtifactPublishScreenMessage10": "详情不能为空",
-  "uiArtifactPublishScreenMessage11": "分类不能为空",
-  "uiArtifactPublishScreenMessage12": "正在读取 GitHub 账号",
-  "uiArtifactPublishScreenMessage13": "正在检查名称和 ID",
-  "uiArtifactPublishScreenMessage14": "正在准备 OperitForge",
-  "uiArtifactPublishScreenMessage15": "正在创建 Release",
-  "uiArtifactPublishScreenMessage16": "正在压缩并处理插件脚本",
-  "uiArtifactPublishScreenMessage17": "正在处理插件资源",
-  "uiArtifactPublishScreenMessage18": "正在上传资源文件",
-  "uiArtifactPublishScreenMessage19": "正在核对 GitHub Release 资产",
-  "uiArtifactPublishScreenMessage20": "所选 GitHub Release 资产与本地插件文件不一致。",
-  "uiArtifactPublishScreenMessage21": "未知的发布资源来源。",
-  "uiArtifactPublishScreenMessage22": "正在登记市场",
-  "uiArtifactPublishScreenMessage23": "名字「{displayName}」已存在。",
+  "uiArtifactPublishScreenMessage3": "GitHub repository URL must use HTTPS.",
+  "uiArtifactPublishScreenMessage4": "GitHub repository URL must point to github.com.",
+  "uiArtifactPublishScreenMessage5": "GitHub repository URL must include owner and repository.",
+  "uiArtifactPublishScreenMessage6": "GitHub repository URL contains an invalid owner or repository.",
+  "uiArtifactPublishScreenMessage7": "Selected GitHub Release asset does not exist.",
+  "uiArtifactPublishScreenMessage8": "Plugin name cannot be empty",
+  "uiArtifactPublishScreenMessage9": "Summary cannot be empty",
+  "uiArtifactPublishScreenMessage10": "Details cannot be empty",
+  "uiArtifactPublishScreenMessage11": "Category cannot be empty",
+  "uiArtifactPublishScreenMessage12": "Reading GitHub account",
+  "uiArtifactPublishScreenMessage13": "Checking name and ID",
+  "uiArtifactPublishScreenMessage14": "Preparing OperitForge",
+  "uiArtifactPublishScreenMessage15": "Creating Release",
+  "uiArtifactPublishScreenMessage16": "Minifying and processing plugin scripts",
+  "uiArtifactPublishScreenMessage17": "Processing plugin assets",
+  "uiArtifactPublishScreenMessage18": "Uploading asset files",
+  "uiArtifactPublishScreenMessage19": "Verifying GitHub Release assets",
+  "uiArtifactPublishScreenMessage20": "Selected GitHub Release asset does not match the local plugin file.",
+  "uiArtifactPublishScreenMessage21": "Unknown publish asset source.",
+  "uiArtifactPublishScreenMessage22": "Registering in Market",
+  "uiArtifactPublishScreenMessage23": "Name \"{displayName}\" already exists.",
   "@uiArtifactPublishScreenMessage23": {
     "description": "UI copy in ui/features/packages/screens/ArtifactPublishScreen.dart",
     "placeholders": {
@@ -6209,7 +6209,7 @@
       }
     }
   },
-  "uiArtifactPublishScreenMessage24": "ID「{runtimePackageId}」已存在。",
+  "uiArtifactPublishScreenMessage24": "ID \"{runtimePackageId}\" already exists.",
   "@uiArtifactPublishScreenMessage24": {
     "description": "UI copy in ui/features/packages/screens/ArtifactPublishScreen.dart",
     "placeholders": {
@@ -6218,7 +6218,7 @@
       }
     }
   },
-  "uiArtifactPublishScreenMessage25": "当前包 ID「{runtimePackageId}」无法生成稳定的市场项目 ID。",
+  "uiArtifactPublishScreenMessage25": "Current package ID \"{runtimePackageId}\" cannot generate a stable Market item ID.",
   "@uiArtifactPublishScreenMessage25": {
     "description": "UI copy in ui/features/packages/screens/ArtifactPublishScreen.dart",
     "placeholders": {
@@ -6227,7 +6227,7 @@
       }
     }
   },
-  "uiExtensionDetailScreenFetchDetails": "包详情不可用：{id}",
+  "uiExtensionDetailScreenFetchDetails": "Package details unavailable: {id}",
   "@uiExtensionDetailScreenFetchDetails": {
     "description": "UI copy in ui/features/packages/screens/ExtensionDetailScreen.dart",
     "placeholders": {
@@ -6236,18 +6236,18 @@
       }
     }
   },
-  "uiExtensionDetailScreenChild": "这个扩展已不在目录中",
-  "uiExtensionDetailScreenChild2": "启用状态在设备空间的所有设备间同步",
-  "uiExtensionDetailScreenTitle": "MCP 服务启动失败",
-  "uiExtensionDetailScreenText": "还没有简介，可以手动填写或让 AI 生成。",
-  "uiExtensionDetailScreenTitle2": "信息",
-  "uiExtensionDetailScreenTitle3": "管理",
-  "uiExtensionDetailScreenLabel": "已自定义",
-  "uiExtensionDetailScreenLabel2": "类型",
-  "uiExtensionDetailScreenLabel3": "位置",
-  "uiExtensionDetailScreenStatusLabel": "异常",
-  "uiExtensionDetailScreenAvailability": "这台设备",
-  "uiExtensionDetailScreenAvailability2": "同步到设备空间的 {length} 台设备，启用状态和配置一起同步；每台设备上的对话都能用它。",
+  "uiExtensionDetailScreenChild": "This extension is no longer in the catalog",
+  "uiExtensionDetailScreenChild2": "Enabled state syncs across all devices in the device space",
+  "uiExtensionDetailScreenTitle": "MCP service failed to start",
+  "uiExtensionDetailScreenText": "No summary yet. Enter one manually or let AI generate it.",
+  "uiExtensionDetailScreenTitle2": "Info",
+  "uiExtensionDetailScreenTitle3": "Manage",
+  "uiExtensionDetailScreenLabel": "Customized",
+  "uiExtensionDetailScreenLabel2": "Type",
+  "uiExtensionDetailScreenLabel3": "Location",
+  "uiExtensionDetailScreenStatusLabel": "Error",
+  "uiExtensionDetailScreenAvailability": "This device",
+  "uiExtensionDetailScreenAvailability2": "Synced to {length} devices in the device space along with enabled state and config; available to conversations on every device.",
   "@uiExtensionDetailScreenAvailability2": {
     "description": "UI copy in ui/features/packages/screens/ExtensionDetailScreen.dart",
     "placeholders": {
@@ -6256,8 +6256,8 @@
       }
     }
   },
-  "uiExtensionDetailScreenAvailability3": "已共享到设备空间，之后加入的设备都会同步它和它的配置。",
-  "uiExtensionDetailScreenAvailability4": "只在{here}上，只有在这里运行的对话能用它。",
+  "uiExtensionDetailScreenAvailability3": "Shared to the device space. Devices joining later will sync it and its config.",
+  "uiExtensionDetailScreenAvailability4": "Only on {here}; only conversations running here can use it.",
   "@uiExtensionDetailScreenAvailability4": {
     "description": "UI copy in ui/features/packages/screens/ExtensionDetailScreen.dart",
     "placeholders": {
@@ -6266,7 +6266,7 @@
       }
     }
   },
-  "uiExtensionDetailScreenAvailability5": "通过本地命令启动的 MCP 只能在{here}上运行，不能共享。",
+  "uiExtensionDetailScreenAvailability5": "MCP started via a local command can only run on {here} and cannot be shared.",
   "@uiExtensionDetailScreenAvailability5": {
     "description": "UI copy in ui/features/packages/screens/ExtensionDetailScreen.dart",
     "placeholders": {
@@ -6275,7 +6275,7 @@
       }
     }
   },
-  "uiExtensionDetailScreenAvailability6": "共享后{name}会同步到设备空间的 {length} 台设备，启用状态和配置里的密钥也会一起同步。",
+  "uiExtensionDetailScreenAvailability6": "Once shared, {name} will sync to {length} devices in the device space, along with its enabled state and secrets in its config.",
   "@uiExtensionDetailScreenAvailability6": {
     "description": "UI copy in ui/features/packages/screens/ExtensionDetailScreen.dart",
     "placeholders": {
@@ -6287,7 +6287,7 @@
       }
     }
   },
-  "uiExtensionDetailScreenAvailability7": "共享后，之后加入设备空间的设备都会同步{name}，配置里的密钥也会一起同步。",
+  "uiExtensionDetailScreenAvailability7": "Once shared, devices joining the device space later will sync {name}, along with secrets in its config.",
   "@uiExtensionDetailScreenAvailability7": {
     "description": "UI copy in ui/features/packages/screens/ExtensionDetailScreen.dart",
     "placeholders": {
@@ -6296,7 +6296,7 @@
       }
     }
   },
-  "uiExtensionDetailScreenAvailability8": "移回本机后，设备空间里的其他设备会移除{name}和它的配置。",
+  "uiExtensionDetailScreenAvailability8": "After moving back to this device, other devices in the device space will remove {name} and its config.",
   "@uiExtensionDetailScreenAvailability8": {
     "description": "UI copy in ui/features/packages/screens/ExtensionDetailScreen.dart",
     "placeholders": {
@@ -6305,21 +6305,21 @@
       }
     }
   },
-  "uiExtensionDetailScreenTitle4": "可用位置",
-  "uiExtensionDetailScreenConfirmLabel": "共享到设备空间",
-  "uiExtensionDetailScreenConfirmLabel2": "移回本机",
-  "uiExtensionDetailScreenTitle5": "详情加载失败",
-  "uiExtensionDetailScreenItems": "包名",
-  "uiExtensionDetailScreenItems2": "尚未读取，首次调用时获取",
-  "uiExtensionDetailScreenItems3": "已读取",
-  "uiExtensionDetailScreenLabel4": "编辑配置",
-  "uiExtensionDetailScreenLabel5": "刷新 Agent Card",
-  "uiExtensionDetailScreenLabel6": "测试任务",
-  "uiExtensionDetailScreenText2": "Agent Card 尚未提供能力说明。",
-  "uiExtensionDetailScreenTitle6": "包工具",
-  "uiExtensionDetailScreenChild3": "send_message · 发送任务与补充消息\nget_task · 查询任务状态和结果\ncancel_task · 请求取消任务",
-  "uiExtensionDetailScreenText3": "这个插件没有子包。",
-  "uiExtensionDetailScreenSubtitle": "{packageName} · {toolCount} 个工具",
+  "uiExtensionDetailScreenTitle4": "Availability",
+  "uiExtensionDetailScreenConfirmLabel": "Share to device space",
+  "uiExtensionDetailScreenConfirmLabel2": "Move back to this device",
+  "uiExtensionDetailScreenTitle5": "Failed to load details",
+  "uiExtensionDetailScreenItems": "Package name",
+  "uiExtensionDetailScreenItems2": "Not loaded yet; fetched on first call",
+  "uiExtensionDetailScreenItems3": "Loaded",
+  "uiExtensionDetailScreenLabel4": "Edit config",
+  "uiExtensionDetailScreenLabel5": "Refresh Agent Card",
+  "uiExtensionDetailScreenLabel6": "Test task",
+  "uiExtensionDetailScreenText2": "Agent Card has not provided capability details yet.",
+  "uiExtensionDetailScreenTitle6": "Package tools",
+  "uiExtensionDetailScreenChild3": "send_message · Send tasks and follow-up messages\nget_task · Check task status and results\ncancel_task · Request task cancellation",
+  "uiExtensionDetailScreenText3": "This plugin has no subpackages.",
+  "uiExtensionDetailScreenSubtitle": "{packageName} · {toolCount} tools",
   "@uiExtensionDetailScreenSubtitle": {
     "description": "UI copy in ui/features/packages/screens/ExtensionDetailScreen.dart",
     "placeholders": {
@@ -6331,17 +6331,17 @@
       }
     }
   },
-  "uiExtensionDetailScreenTitle7": "工作区模板",
-  "uiExtensionDetailScreenTitle8": "桌面小组件",
-  "uiExtensionDetailScreenTitle9": "管理桌面小组件",
-  "uiExtensionDetailScreenSubtitle2": "查看并添加这个插件提供的小组件",
-  "uiExtensionDetailScreenSubtitle3": "启用插件后可用",
-  "uiExtensionDetailScreenTitle10": "包含内容",
-  "uiExtensionDetailScreenLabel7": "资源",
-  "uiExtensionDetailScreenLabel8": "界面模块",
-  "uiExtensionDetailScreenLabel9": "导航入口",
-  "uiExtensionDetailScreenLabel10": "AI 供应商",
-  "uiExtensionDetailScreenSetSubpackageEnabled": "子包状态切换失败：{packageName}",
+  "uiExtensionDetailScreenTitle7": "Workspace templates",
+  "uiExtensionDetailScreenTitle8": "Home screen widgets",
+  "uiExtensionDetailScreenTitle9": "Manage home screen widgets",
+  "uiExtensionDetailScreenSubtitle2": "View and add widgets provided by this plugin",
+  "uiExtensionDetailScreenSubtitle3": "Available after enabling the plugin",
+  "uiExtensionDetailScreenTitle10": "Contents",
+  "uiExtensionDetailScreenLabel7": "Resources",
+  "uiExtensionDetailScreenLabel8": "UI modules",
+  "uiExtensionDetailScreenLabel9": "Navigation entries",
+  "uiExtensionDetailScreenLabel10": "AI providers",
+  "uiExtensionDetailScreenSetSubpackageEnabled": "Failed to toggle subpackage state: {packageName}",
   "@uiExtensionDetailScreenSetSubpackageEnabled": {
     "description": "UI copy in ui/features/packages/screens/ExtensionDetailScreen.dart",
     "placeholders": {
@@ -6350,9 +6350,9 @@
       }
     }
   },
-  "uiExtensionDetailScreenTitle11": "选择要打开的界面",
-  "uiExtensionDetailScreenText4": "这个包没有工具。",
-  "uiExtensionDetailScreenSubtitle4": "条件：{condition}",
+  "uiExtensionDetailScreenTitle11": "Select screen to open",
+  "uiExtensionDetailScreenText4": "This package has no tools.",
+  "uiExtensionDetailScreenSubtitle4": "Condition: {condition}",
   "@uiExtensionDetailScreenSubtitle4": {
     "description": "UI copy in ui/features/packages/screens/ExtensionDetailScreen.dart",
     "placeholders": {
@@ -6361,7 +6361,7 @@
       }
     }
   },
-  "uiExtensionDetailScreenSubtitle5": "{length} 个工具",
+  "uiExtensionDetailScreenSubtitle5": "{length} tools",
   "@uiExtensionDetailScreenSubtitle5": {
     "description": "UI copy in ui/features/packages/screens/ExtensionDetailScreen.dart",
     "placeholders": {
@@ -6370,7 +6370,7 @@
       }
     }
   },
-  "uiExtensionDetailScreenSubtitle6": "排除 {length} 个",
+  "uiExtensionDetailScreenSubtitle6": "Exclude {length}",
   "@uiExtensionDetailScreenSubtitle6": {
     "description": "UI copy in ui/features/packages/screens/ExtensionDetailScreen.dart",
     "placeholders": {
@@ -6379,18 +6379,18 @@
       }
     }
   },
-  "uiExtensionDetailScreenSubtitle7": "继承工具",
-  "uiExtensionDetailScreenText5": "读取不到技能内容。",
-  "uiExtensionDetailScreenSubtitle8": "通过本地命令启动，只在这台设备上运行。",
-  "uiExtensionDetailScreenSubtitle9": "连接远程服务。",
-  "uiExtensionDetailScreenLabel11": "重启",
-  "uiExtensionDetailScreenLabel12": "启动",
-  "uiExtensionDetailScreenText6": "没有可显示的配置。",
-  "uiExtensionDetailScreenText7": "还没有缓存的工具，服务启动后会自动获取。",
-  "uiExtensionDetailScreenMcpConfigItems": "自动批准",
-  "uiExtensionDetailScreenTooltip": "编辑简介",
-  "uiExtensionDetailScreenTooltip2": "让 AI 重新生成简介",
-  "uiExtensionDetailScreenInfoItems": "{source}（已自定义）",
+  "uiExtensionDetailScreenSubtitle7": "Inherited tools",
+  "uiExtensionDetailScreenText5": "Unable to read Skill content.",
+  "uiExtensionDetailScreenSubtitle8": "Started via a local command; runs only on this device.",
+  "uiExtensionDetailScreenSubtitle9": "Connects to a remote service.",
+  "uiExtensionDetailScreenLabel11": "Restart",
+  "uiExtensionDetailScreenLabel12": "Start",
+  "uiExtensionDetailScreenText6": "No configuration to display.",
+  "uiExtensionDetailScreenText7": "No cached tools yet. They will be fetched automatically after the service starts.",
+  "uiExtensionDetailScreenMcpConfigItems": "Auto-approve",
+  "uiExtensionDetailScreenTooltip": "Edit summary",
+  "uiExtensionDetailScreenTooltip2": "Regenerate summary with AI",
+  "uiExtensionDetailScreenInfoItems": "{source} (Customized)",
   "@uiExtensionDetailScreenInfoItems": {
     "description": "UI copy in ui/features/packages/screens/ExtensionDetailScreen.dart",
     "placeholders": {
@@ -6399,10 +6399,10 @@
       }
     }
   },
-  "uiExtensionDetailScreenInfoItems2": "许可证",
-  "uiExtensionDetailScreenInfoItems3": "市场条目",
-  "uiExtensionDetailScreenText8": "内置扩展不能移除，可以停用它。",
-  "uiExtensionDetailScreenManageCard": "卸载{name}的自定义版本，恢复使用内置版本。数据和配置会保留。",
+  "uiExtensionDetailScreenInfoItems2": "License",
+  "uiExtensionDetailScreenInfoItems3": "Market entry",
+  "uiExtensionDetailScreenText8": "Built-in extensions cannot be removed, but can be disabled.",
+  "uiExtensionDetailScreenManageCard": "Uninstall the custom version of {name} and restore the built-in version. Data and config will be kept.",
   "@uiExtensionDetailScreenManageCard": {
     "description": "UI copy in ui/features/packages/screens/ExtensionDetailScreen.dart",
     "placeholders": {
@@ -6411,7 +6411,7 @@
       }
     }
   },
-  "uiExtensionDetailScreenManageCard2": "{name}会从设备空间的所有设备上移除，连同它的文件和配置。此操作不可撤销。",
+  "uiExtensionDetailScreenManageCard2": "{name} will be removed from all devices in the device space, along with its files and config. This cannot be undone.",
   "@uiExtensionDetailScreenManageCard2": {
     "description": "UI copy in ui/features/packages/screens/ExtensionDetailScreen.dart",
     "placeholders": {
@@ -6420,7 +6420,7 @@
       }
     }
   },
-  "uiExtensionDetailScreenManageCard3": "删除{name}和它的文件，移除后需要重新安装才能使用。此操作不可撤销。",
+  "uiExtensionDetailScreenManageCard3": "Delete {name} and its files. You will need to reinstall it to use it again. This cannot be undone.",
   "@uiExtensionDetailScreenManageCard3": {
     "description": "UI copy in ui/features/packages/screens/ExtensionDetailScreen.dart",
     "placeholders": {
@@ -6429,14 +6429,14 @@
       }
     }
   },
-  "uiExtensionDetailScreenConfirmLabel3": "卸载自定义版本",
-  "uiExtensionDetailScreenTitle12": "移除扩展",
-  "uiExtensionDetailScreenSubtitle10": "恢复使用内置版本",
-  "uiExtensionDetailScreenSubtitle11": "删除这个扩展和它的文件",
-  "uiExtensionDetailScreenChild4": "卸载",
-  "uiExtensionDetailScreenTitle13": "重新加载详情",
-  "uiExtensionDetailScreenLabel13": "无需联网",
-  "uiExtensionDetailScreenLabel14": "只能装在{requiredScope}",
+  "uiExtensionDetailScreenConfirmLabel3": "Uninstall custom version",
+  "uiExtensionDetailScreenTitle12": "Remove extension",
+  "uiExtensionDetailScreenSubtitle10": "Restore built-in version",
+  "uiExtensionDetailScreenSubtitle11": "Delete this extension and its files",
+  "uiExtensionDetailScreenChild4": "Uninstall",
+  "uiExtensionDetailScreenTitle13": "Reload details",
+  "uiExtensionDetailScreenLabel13": "Offline",
+  "uiExtensionDetailScreenLabel14": "Can only be installed in {requiredScope}",
   "@uiExtensionDetailScreenLabel14": {
     "description": "UI copy in ui/features/packages/screens/ExtensionDetailScreen.dart",
     "placeholders": {
@@ -6445,16 +6445,16 @@
       }
     }
   },
-  "uiExtensionDetailScreenLabel15": "安装到",
-  "uiExtensionDetailScreenTitle14": "安装位置",
-  "uiExtensionDetailScreenSubtitle12": "同步到设备空间的所有设备，启用状态和配置一起同步，配置里的密钥也会共享；每台设备上的对话都能用它。",
-  "uiExtensionDetailScreenSubtitle13": "只装在这台设备上，只有在这里运行的对话能用它；安装后可以在扩展详情里共享出去。",
-  "uiExtensionDetailScreenItems4": "Operit 官方离线包",
-  "uiExtensionsPaneSubtitle": "同步到设备空间的所有设备，那里的对话都能用",
-  "uiExtensionsPaneSubtitle2": "只在这台设备上，只有在这里运行的对话能用",
-  "uiExtensionsPaneSubtitle3": "本地命令型 MCP，只能在这台设备上运行",
-  "uiExtensionsPaneTitle": "需要处理",
-  "uiExtensionsPaneMcpSummary": "{running} 个运行中",
+  "uiExtensionDetailScreenLabel15": "Install to",
+  "uiExtensionDetailScreenTitle14": "Install location",
+  "uiExtensionDetailScreenSubtitle12": "Syncs to all devices in the device space along with enabled state, config, and secrets in the config; available to conversations on every device.",
+  "uiExtensionDetailScreenSubtitle13": "Installs only on this device for conversations running here; you can share it later from extension details.",
+  "uiExtensionDetailScreenItems4": "Operit official offline package",
+  "uiExtensionsPaneSubtitle": "Synced to all devices in the device space; usable in conversations there",
+  "uiExtensionsPaneSubtitle2": "Only on this device; usable only in conversations running here",
+  "uiExtensionsPaneSubtitle3": "Local command MCP; can only run on this device",
+  "uiExtensionsPaneTitle": "Needs attention",
+  "uiExtensionsPaneMcpSummary": "{running} running",
   "@uiExtensionsPaneMcpSummary": {
     "description": "UI copy in ui/features/packages/screens/ExtensionsPane.dart",
     "placeholders": {
@@ -6463,7 +6463,7 @@
       }
     }
   },
-  "uiExtensionsPaneMcpSummary2": "{failed} 个未运行",
+  "uiExtensionsPaneMcpSummary2": "{failed} stopped",
   "@uiExtensionsPaneMcpSummary2": {
     "description": "UI copy in ui/features/packages/screens/ExtensionsPane.dart",
     "placeholders": {
@@ -6472,7 +6472,7 @@
       }
     }
   },
-  "uiExtensionsPaneMcpSummary3": "{failed} 个启动失败",
+  "uiExtensionsPaneMcpSummary3": "{failed} failed to start",
   "@uiExtensionsPaneMcpSummary3": {
     "description": "UI copy in ui/features/packages/screens/ExtensionsPane.dart",
     "placeholders": {
@@ -6481,21 +6481,21 @@
       }
     }
   },
-  "uiExtensionsPaneTitle2": "扩展目录加载失败",
-  "uiExtensionsPaneLabel": "按类型",
-  "uiExtensionsPaneLabel2": "按位置",
-  "uiExtensionsPaneLabel3": "按状态",
-  "uiExtensionsPaneChildren": "加载诊断",
-  "uiExtensionsPaneChildren2": "查看加载错误和重复安装警告。",
-  "uiExtensionsPaneChildren3": "已经全部处理完了。",
-  "uiExtensionsPaneMessage": "已使用设备空间版本，本机副本和数据保留",
-  "uiExtensionsPaneMessage2": "技能扫描错误会在目录刷新时重新计算",
-  "uiExtensionsPaneMessage3": "此加载错误没有可删除的安装来源",
-  "uiExtensionsPaneTooltip": "删除失败记录",
-  "uiExtensionsPaneTooltip2": "删除失败来源",
-  "uiExtensionsPaneText": " 个扩展 · ",
-  "uiExtensionsPaneText2": " 个已启用",
-  "uiExtensionsPaneChild": "发现 {updates} 个更新",
+  "uiExtensionsPaneTitle2": "Failed to load extension catalog",
+  "uiExtensionsPaneLabel": "By type",
+  "uiExtensionsPaneLabel2": "By location",
+  "uiExtensionsPaneLabel3": "By status",
+  "uiExtensionsPaneChildren": "Load diagnostics",
+  "uiExtensionsPaneChildren2": "View load errors and duplicate installation warnings.",
+  "uiExtensionsPaneChildren3": "All issues resolved.",
+  "uiExtensionsPaneMessage": "Using the device space version; local copy and data kept",
+  "uiExtensionsPaneMessage2": "Skill scan errors are recalculated when the catalog refreshes",
+  "uiExtensionsPaneMessage3": "This load error has no removable installation source",
+  "uiExtensionsPaneTooltip": "Delete failure record",
+  "uiExtensionsPaneTooltip2": "Delete failed source",
+  "uiExtensionsPaneText": " extensions · ",
+  "uiExtensionsPaneText2": " enabled",
+  "uiExtensionsPaneChild": "{updates} updates available",
   "@uiExtensionsPaneChild": {
     "description": "UI copy in ui/features/packages/screens/ExtensionsPane.dart",
     "placeholders": {
@@ -6504,9 +6504,9 @@
       }
     }
   },
-  "uiExtensionsPaneChild2": "未发现可用更新",
-  "uiExtensionsPaneLabel4": "全部更新",
-  "uiExtensionsPaneTitle3": "{length} 条加载诊断",
+  "uiExtensionsPaneChild2": "No updates available",
+  "uiExtensionsPaneLabel4": "Update all",
+  "uiExtensionsPaneTitle3": "{length} load diagnostics",
   "@uiExtensionsPaneTitle3": {
     "description": "UI copy in ui/features/packages/screens/ExtensionsPane.dart",
     "placeholders": {
@@ -6515,9 +6515,9 @@
       }
     }
   },
-  "uiExtensionsPaneSubtitle4": "查看加载错误和重复安装警告",
-  "uiExtensionsPaneChildren4": "还没有安装扩展",
-  "uiExtensionsPaneChildren5": "没有找到「{query}」",
+  "uiExtensionsPaneSubtitle4": "View load errors and duplicate installation warnings",
+  "uiExtensionsPaneChildren4": "No extensions installed yet",
+  "uiExtensionsPaneChildren5": "No results for \"{query}\"",
   "@uiExtensionsPaneChildren5": {
     "description": "UI copy in ui/features/packages/screens/ExtensionsPane.dart",
     "placeholders": {
@@ -6526,21 +6526,21 @@
       }
     }
   },
-  "uiExtensionsPaneChildren6": "从市场获取，或导入自己的插件、技能和 MCP。",
-  "uiExtensionsPaneChildren7": "换个关键词试试。",
-  "uiGitHubOAuthLoginDialogChild": "GitHub 登录（系统浏览器）",
-  "uiGitHubOAuthLoginDialogChild2": "GitHub 登录（内置浏览器）",
-  "uiGitHubOAuthLoginDialogTooltip": "取消登录",
-  "uiGitHubOAuthLoginDialogChildren": "正在打开系统默认浏览器…",
-  "uiGitHubOAuthLoginDialogChildren2": "正在完成 GitHub 登录…",
-  "uiGitHubOAuthLoginDialogChildren3": "请在系统默认浏览器中完成 GitHub 登录，然后返回此窗口。",
-  "uiGitHubOAuthLoginDialogChildren4": "浏览器完成回调后，登录状态会自动同步。",
-  "uiGitHubOAuthLoginDialogTitle": "选择 GitHub 登录方式",
-  "uiGitHubOAuthLoginDialogTitle2": "系统默认浏览器",
-  "uiGitHubOAuthLoginDialogSubtitle": "使用浏览器现有的 GitHub 登录状态",
-  "uiGitHubOAuthLoginDialogTitle3": "内置浏览器",
-  "uiGitHubOAuthLoginDialogSubtitle2": "在 Operit 内完成 GitHub 登录",
-  "uiMarketCreatorScreenWithdraw": "已移除「{title}」",
+  "uiExtensionsPaneChildren6": "Get extensions from the Market, or import your own plugins, Skills, and MCP.",
+  "uiExtensionsPaneChildren7": "Try a different keyword.",
+  "uiGitHubOAuthLoginDialogChild": "GitHub Sign-In (System Browser)",
+  "uiGitHubOAuthLoginDialogChild2": "GitHub Sign-In (In-App Browser)",
+  "uiGitHubOAuthLoginDialogTooltip": "Cancel sign-in",
+  "uiGitHubOAuthLoginDialogChildren": "Opening system default browser...",
+  "uiGitHubOAuthLoginDialogChildren2": "Completing GitHub sign-in...",
+  "uiGitHubOAuthLoginDialogChildren3": "Please complete GitHub sign-in in your system default browser, then return to this window.",
+  "uiGitHubOAuthLoginDialogChildren4": "Sign-in status will sync automatically after the browser callback finishes.",
+  "uiGitHubOAuthLoginDialogTitle": "Choose GitHub sign-in method",
+  "uiGitHubOAuthLoginDialogTitle2": "System default browser",
+  "uiGitHubOAuthLoginDialogSubtitle": "Use your browser's existing GitHub session",
+  "uiGitHubOAuthLoginDialogTitle3": "In-app browser",
+  "uiGitHubOAuthLoginDialogSubtitle2": "Sign in to GitHub inside Operit",
+  "uiMarketCreatorScreenWithdraw": "Removed \"{title}\"",
   "@uiMarketCreatorScreenWithdraw": {
     "description": "UI copy in ui/features/packages/screens/MarketCreatorScreen.dart",
     "placeholders": {
@@ -6549,22 +6549,22 @@
       }
     }
   },
-  "uiMarketCreatorScreenLabel": "审核中",
-  "uiMarketCreatorScreenLabel2": "需修改",
-  "uiMarketCreatorScreenTitle": "GitHub 登录已失效",
-  "uiMarketCreatorScreenMessage": "市场没有接受保存的登录凭据，可能已过期或被撤销。重新登录后即可继续。",
-  "uiMarketCreatorScreenSubtitle": "提交后经过审核才会公开。",
-  "uiMarketCreatorScreenTitle2": "读取 GitHub 登录状态失败",
-  "uiMarketCreatorScreenTitle3": "我发布的",
-  "uiMarketCreatorScreenTitle4": "发布记录加载失败",
-  "uiMarketCreatorScreenTitle5": "还没有发布过扩展",
-  "uiMarketCreatorScreenMessage2": "从上面的入口发布第一个扩展，审核进度会显示在这里。",
-  "uiMarketCreatorScreenText": "我拥有的",
-  "uiMarketCreatorScreenText2": "我参与提交的",
-  "uiMarketCreatorScreenTitle6": "通知加载失败",
-  "uiMarketCreatorScreenTitle7": "暂无通知",
-  "uiMarketCreatorScreenMessage3": "评论、回复和审核结果会显示在这里。",
-  "uiMarketCreatorScreenLabel3": "查看全部 {length} 条",
+  "uiMarketCreatorScreenLabel": "In review",
+  "uiMarketCreatorScreenLabel2": "Changes needed",
+  "uiMarketCreatorScreenTitle": "GitHub session expired",
+  "uiMarketCreatorScreenMessage": "The Market did not accept your saved credentials; they may have expired or been revoked. Sign in again to continue.",
+  "uiMarketCreatorScreenSubtitle": "Submissions become public after review.",
+  "uiMarketCreatorScreenTitle2": "Failed to read GitHub sign-in status",
+  "uiMarketCreatorScreenTitle3": "My publications",
+  "uiMarketCreatorScreenTitle4": "Failed to load publication history",
+  "uiMarketCreatorScreenTitle5": "No published extensions yet",
+  "uiMarketCreatorScreenMessage2": "Publish your first extension above; review progress will appear here.",
+  "uiMarketCreatorScreenText": "Owned by me",
+  "uiMarketCreatorScreenText2": "Contributed by me",
+  "uiMarketCreatorScreenTitle6": "Failed to load notifications",
+  "uiMarketCreatorScreenTitle7": "No notifications",
+  "uiMarketCreatorScreenMessage3": "Comments, replies, and review results will appear here.",
+  "uiMarketCreatorScreenLabel3": "View all {length}",
   "@uiMarketCreatorScreenLabel3": {
     "description": "UI copy in ui/features/packages/screens/MarketCreatorScreen.dart",
     "placeholders": {
@@ -6573,23 +6573,23 @@
       }
     }
   },
-  "uiMarketCreatorScreenMessage4": "登录 GitHub 后可发布",
-  "uiMarketCreatorScreenBuild": "发布插件或脚本包",
-  "uiMarketCreatorScreenBuild2": "上传打包好的 ToolPkg、脚本或运行时资源",
-  "uiMarketCreatorScreenBuild3": "发布技能",
-  "uiMarketCreatorScreenBuild4": "提交 GitHub 仓库形式的技能",
-  "uiMarketCreatorScreenBuild5": "发布 MCP",
-  "uiMarketCreatorScreenBuild6": "提交 GitHub 仓库形式的 MCP 服务",
-  "uiMarketCreatorScreenBuild7": "发布 A2A",
-  "uiMarketCreatorScreenBuild8": "提交 Agent 接入配置和能力说明",
-  "uiMarketCreatorScreenLabel4": "新评论",
-  "uiMarketCreatorScreenLabel5": "回复了你的评论",
-  "uiMarketCreatorScreenLabel6": "已通过审核",
-  "uiMarketCreatorScreenLabel7": "未通过审核",
-  "uiMarketCreatorScreenLabel8": "需要修改",
-  "uiMarketCreatorScreenLabel9": "入选精选",
-  "uiMarketCreatorScreenMessage5": "刚刚",
-  "uiMarketCreatorScreenMessage6": "{seconds} 分钟前",
+  "uiMarketCreatorScreenMessage4": "Sign in with GitHub to publish",
+  "uiMarketCreatorScreenBuild": "Publish plugin or script package",
+  "uiMarketCreatorScreenBuild2": "Upload a packaged ToolPkg, script, or runtime resource",
+  "uiMarketCreatorScreenBuild3": "Publish Skill",
+  "uiMarketCreatorScreenBuild4": "Submit a GitHub repository Skill",
+  "uiMarketCreatorScreenBuild5": "Publish MCP",
+  "uiMarketCreatorScreenBuild6": "Submit a GitHub repository MCP service",
+  "uiMarketCreatorScreenBuild7": "Publish A2A",
+  "uiMarketCreatorScreenBuild8": "Submit Agent integration config and capabilities",
+  "uiMarketCreatorScreenLabel4": "New comment",
+  "uiMarketCreatorScreenLabel5": "Replied to your comment",
+  "uiMarketCreatorScreenLabel6": "Approved",
+  "uiMarketCreatorScreenLabel7": "Rejected",
+  "uiMarketCreatorScreenLabel8": "Changes requested",
+  "uiMarketCreatorScreenLabel9": "Featured",
+  "uiMarketCreatorScreenMessage5": "Just now",
+  "uiMarketCreatorScreenMessage6": "{seconds}m ago",
   "@uiMarketCreatorScreenMessage6": {
     "description": "UI copy in ui/features/packages/screens/MarketCreatorScreen.dart",
     "placeholders": {
@@ -6598,7 +6598,7 @@
       }
     }
   },
-  "uiMarketCreatorScreenMessage7": "{seconds} 小时前",
+  "uiMarketCreatorScreenMessage7": "{seconds}h ago",
   "@uiMarketCreatorScreenMessage7": {
     "description": "UI copy in ui/features/packages/screens/MarketCreatorScreen.dart",
     "placeholders": {
@@ -6607,7 +6607,7 @@
       }
     }
   },
-  "uiMarketCreatorScreenMessage8": "{seconds} 天前",
+  "uiMarketCreatorScreenMessage8": "{seconds}d ago",
   "@uiMarketCreatorScreenMessage8": {
     "description": "UI copy in ui/features/packages/screens/MarketCreatorScreen.dart",
     "placeholders": {
@@ -6616,7 +6616,7 @@
       }
     }
   },
-  "uiMarketCreatorScreenMessage9": "{seconds} 个月前",
+  "uiMarketCreatorScreenMessage9": "{seconds}mo ago",
   "@uiMarketCreatorScreenMessage9": {
     "description": "UI copy in ui/features/packages/screens/MarketCreatorScreen.dart",
     "placeholders": {
@@ -6625,7 +6625,7 @@
       }
     }
   },
-  "uiMarketCreatorScreenMessage10": "{seconds} 年前",
+  "uiMarketCreatorScreenMessage10": "{seconds}y ago",
   "@uiMarketCreatorScreenMessage10": {
     "description": "UI copy in ui/features/packages/screens/MarketCreatorScreen.dart",
     "placeholders": {
@@ -6634,23 +6634,23 @@
       }
     }
   },
-  "uiMarketEntryDetailScreenHintText": "修改你的评论内容",
-  "uiMarketEntryDetailScreenTitle": "市场条目加载失败",
-  "uiMarketEntryDetailScreenRole": "发布者",
-  "uiMarketEntryDetailScreenLabel": "精选",
-  "uiMarketEntryDetailScreenLabel2": "其他版本",
-  "uiMarketEntryDetailScreenLabel3": "喜欢",
-  "uiMarketEntryDetailScreenLabel4": "更新于",
-  "uiMarketEntryDetailScreenTitle2": "详细介绍",
-  "uiMarketEntryDetailScreenTitle3": "新版本内容",
-  "uiMarketEntryDetailScreenTitle4": "开发者",
-  "uiMarketEntryDetailScreenTitle5": "评论加载失败",
-  "uiMarketEntryDetailScreenChild": "还没有评论，来写第一条吧。",
-  "uiMarketEntryDetailScreenTitle6": "评论与反馈",
-  "uiMarketEntryDetailScreenLabel5": "写评论",
-  "uiMarketEntryDetailScreenChildren": "下一页",
-  "uiMarketEntryDetailScreenLabel6": "收起评论",
-  "uiMarketEntryDetailScreenLabel7": "查看全部 {commentTotal} 条评论",
+  "uiMarketEntryDetailScreenHintText": "Edit your comment",
+  "uiMarketEntryDetailScreenTitle": "Failed to load Market entry",
+  "uiMarketEntryDetailScreenRole": "Publisher",
+  "uiMarketEntryDetailScreenLabel": "Featured",
+  "uiMarketEntryDetailScreenLabel2": "Other versions",
+  "uiMarketEntryDetailScreenLabel3": "Like",
+  "uiMarketEntryDetailScreenLabel4": "Updated",
+  "uiMarketEntryDetailScreenTitle2": "Description",
+  "uiMarketEntryDetailScreenTitle3": "What's new",
+  "uiMarketEntryDetailScreenTitle4": "Developer",
+  "uiMarketEntryDetailScreenTitle5": "Failed to load comments",
+  "uiMarketEntryDetailScreenChild": "No comments yet. Be the first to comment.",
+  "uiMarketEntryDetailScreenTitle6": "Comments & feedback",
+  "uiMarketEntryDetailScreenLabel5": "Write a comment",
+  "uiMarketEntryDetailScreenChildren": "Next page",
+  "uiMarketEntryDetailScreenLabel6": "Collapse comments",
+  "uiMarketEntryDetailScreenLabel7": "View all {commentTotal} comments",
   "@uiMarketEntryDetailScreenLabel7": {
     "description": "UI copy in ui/features/packages/screens/MarketEntryDetailScreen.dart",
     "placeholders": {
@@ -6659,11 +6659,11 @@
       }
     }
   },
-  "uiMarketEntryDetailScreenMessage": "删除后这条评论会从公开列表移除。",
-  "uiMarketEntryDetailScreenMetadataItems": "条目 ID",
-  "uiMarketEntryDetailScreenMetadataItems2": "格式",
-  "uiMarketEntryDetailScreenMetadataItems3": "首次发布",
-  "uiMarketEntryDetailScreenChild2": "回复 @{login}",
+  "uiMarketEntryDetailScreenMessage": "Once deleted, this comment will be removed from the public list.",
+  "uiMarketEntryDetailScreenMetadataItems": "Entry ID",
+  "uiMarketEntryDetailScreenMetadataItems2": "Format",
+  "uiMarketEntryDetailScreenMetadataItems3": "First published",
+  "uiMarketEntryDetailScreenChild2": "Reply to @{login}",
   "@uiMarketEntryDetailScreenChild2": {
     "description": "UI copy in ui/features/packages/screens/MarketEntryDetailScreen.dart",
     "placeholders": {
@@ -6672,20 +6672,20 @@
       }
     }
   },
-  "uiMarketEntryDetailScreenTooltip": "取消回复",
-  "uiMarketEntryDetailScreenHintText2": "分享你的使用体验",
-  "uiMarketEntryDetailScreenHintText3": "写下你的回复",
-  "uiMarketEntryDetailScreenChild3": "发布",
-  "uiMarketPaneLabel": "推荐",
-  "uiMarketPaneTitle": "官方扩展",
-  "uiMarketPaneSubtitle": "随 Operit2 一起提供，不联网也能安装",
-  "uiMarketPaneTitle2": "市场暂时无法连接",
-  "uiMarketPaneSubtitle2": "社区刚刚发布或更新的扩展",
-  "uiMarketPaneTitle3": "下载排行",
-  "uiMarketPaneTitle4": "大家都喜欢",
-  "uiMarketPaneSubtitle3": "获得点赞最多的扩展",
-  "uiMarketPaneTitle5": "按分类浏览",
-  "uiMarketPaneChild": "市场里没有找到「{trim}」",
+  "uiMarketEntryDetailScreenTooltip": "Cancel reply",
+  "uiMarketEntryDetailScreenHintText2": "Share your experience",
+  "uiMarketEntryDetailScreenHintText3": "Write your reply",
+  "uiMarketEntryDetailScreenChild3": "Post",
+  "uiMarketPaneLabel": "Recommended",
+  "uiMarketPaneTitle": "Official extensions",
+  "uiMarketPaneSubtitle": "Bundled with Operit2; installable offline",
+  "uiMarketPaneTitle2": "Market temporarily unreachable",
+  "uiMarketPaneSubtitle2": "Recently published or updated community extensions",
+  "uiMarketPaneTitle3": "Top downloads",
+  "uiMarketPaneTitle4": "Most liked",
+  "uiMarketPaneSubtitle3": "Extensions with the most likes",
+  "uiMarketPaneTitle5": "Browse by category",
+  "uiMarketPaneChild": "No results for \"{trim}\" in Market",
   "@uiMarketPaneChild": {
     "description": "UI copy in ui/features/packages/screens/MarketPane.dart",
     "placeholders": {
@@ -6694,10 +6694,10 @@
       }
     }
   },
-  "uiMarketPaneTooltip": "创作者中心",
-  "uiOfficialExtensionsScreenTitle": "官方扩展暂时无法加载",
-  "uiOfficialExtensionsScreenChild": "暂无可安装的官方扩展",
-  "uiQuickPluginCreatorSetupSupportMessage": "operit_editor 未启用，插件创作准备未完成。{packageResult}",
+  "uiMarketPaneTooltip": "Creator Center",
+  "uiOfficialExtensionsScreenTitle": "Unable to load official extensions",
+  "uiOfficialExtensionsScreenChild": "No official extensions available to install",
+  "uiQuickPluginCreatorSetupSupportMessage": "operit_editor is not enabled; plugin creator setup is incomplete. {packageResult}",
   "@uiQuickPluginCreatorSetupSupportMessage": {
     "description": "UI copy in ui/features/packages/screens/QuickPluginCreatorSetupSupport.dart",
     "placeholders": {
@@ -6706,12 +6706,12 @@
       }
     }
   },
-  "uiRepoMarketPublishScreenPublish": "GitHub 地址",
-  "uiRepoMarketPublishScreenPublish2": "引用名称",
-  "uiRepoMarketPublishScreenPublish3": "安装配置",
-  "uiRepoMarketPublishScreenPublish4": "版本号",
-  "uiRepoMarketPublishScreenPublish5": "格式版本",
-  "uiRepoMarketPublishScreenContent": "请填写：{missing}",
+  "uiRepoMarketPublishScreenPublish": "GitHub URL",
+  "uiRepoMarketPublishScreenPublish2": "Reference name",
+  "uiRepoMarketPublishScreenPublish3": "Install config",
+  "uiRepoMarketPublishScreenPublish4": "Version",
+  "uiRepoMarketPublishScreenPublish5": "Format version",
+  "uiRepoMarketPublishScreenContent": "Please fill in: {missing}",
   "@uiRepoMarketPublishScreenContent": {
     "description": "UI copy in ui/features/packages/screens/RepoMarketPublishScreen.dart",
     "placeholders": {
@@ -6720,9 +6720,9 @@
       }
     }
   },
-  "uiRepoMarketPublishScreenTitle": "新版本已提交",
-  "uiRepoMarketPublishScreenTitle2": "发布已提交",
-  "uiRepoMarketPublishScreenTitle3": "发布 {type} 新版本",
+  "uiRepoMarketPublishScreenTitle": "New version submitted",
+  "uiRepoMarketPublishScreenTitle2": "Publication submitted",
+  "uiRepoMarketPublishScreenTitle3": "Publish new {type} version",
   "@uiRepoMarketPublishScreenTitle3": {
     "description": "UI copy in ui/features/packages/screens/RepoMarketPublishScreen.dart",
     "placeholders": {
@@ -6731,7 +6731,7 @@
       }
     }
   },
-  "uiRepoMarketPublishScreenTitle4": "发布 {type}",
+  "uiRepoMarketPublishScreenTitle4": "Publish {type}",
   "@uiRepoMarketPublishScreenTitle4": {
     "description": "UI copy in ui/features/packages/screens/RepoMarketPublishScreen.dart",
     "placeholders": {
@@ -6740,18 +6740,18 @@
       }
     }
   },
-  "uiRepoMarketPublishScreenLabelText": "引用类型",
-  "uiRepoMarketPublishScreenLabelText2": "安装配置 JSON",
-  "uiRepoMarketPublishScreenLabelText3": "新版本号",
-  "uiRepoMarketPublishScreenLabelText4": "更新说明（可选）",
-  "uiRepoMarketPublishScreenLabel": "提交中",
-  "uiRepoMarketPublishScreenLabel2": "提交新版本",
-  "uiRepoMarketPublishScreenLabel3": "提交发布",
-  "uiRepoMarketPublishScreenChild": "你是最初发布者，本次提交可同时更新名称、简介、详情、分类和公开协作开关。",
-  "uiRepoMarketPublishScreenChild2": "你将作为贡献者提交版本内容，不能修改该条目的简介、详情、分类或协作开关。",
-  "uiStoreBrowseScreenEntrySlivers": "更早",
-  "uiStoreBrowseScreenChild": "没有符合筛选条件的内容",
-  "uiToolPkgDesktopWidgetsScreenLabel": "添加到桌面",
+  "uiRepoMarketPublishScreenLabelText": "Reference type",
+  "uiRepoMarketPublishScreenLabelText2": "Install config JSON",
+  "uiRepoMarketPublishScreenLabelText3": "New version",
+  "uiRepoMarketPublishScreenLabelText4": "Release notes (optional)",
+  "uiRepoMarketPublishScreenLabel": "Submitting",
+  "uiRepoMarketPublishScreenLabel2": "Submit new version",
+  "uiRepoMarketPublishScreenLabel3": "Submit publication",
+  "uiRepoMarketPublishScreenChild": "As the original publisher, you can also update the name, summary, details, category, and open collaboration setting in this submission.",
+  "uiRepoMarketPublishScreenChild2": "You are submitting a version as a contributor and cannot edit this entry's summary, details, category, or collaboration setting.",
+  "uiStoreBrowseScreenEntrySlivers": "Earlier",
+  "uiStoreBrowseScreenChild": "No items match the current filters",
+  "uiToolPkgDesktopWidgetsScreenLabel": "Add to home screen",
   "uiThemeConfigurationControlSubtitle": "From defaults, current, or plugin packs",
   "uiThemeConfigurationControlApplyLabel": "Create & Use",
   "uiThemeCreationDialogHintText": "e.g. Midnight Indigo",
@@ -6764,7 +6764,7 @@
   "uiThemeGalleryComponentsChildren": "No plugin theme packs installed",
   "uiThemeLivePreviewDialogBuild": "Desktop",
   "uiThemeLivePreviewDialogBuild2": "Phone",
-  "uiUsageStatisticsDetailScreenMessage": "{month}月",
+  "uiUsageStatisticsDetailScreenMessage": "Month {month}",
   "@uiUsageStatisticsDetailScreenMessage": {
     "description": "UI copy in ui/features/settings/data/UsageStatisticsDetailScreen.dart",
     "placeholders": {
@@ -6773,26 +6773,26 @@
       }
     }
   },
-  "uiRuntimeSettingsPanelTooltip": "空间操作",
+  "uiRuntimeSettingsPanelTooltip": "Space actions",
   "uiRuntimeSettingsPanelBuild": "Current device space",
-  "uiCollapsedDrawerContentTooltip": "新建对话",
-  "uiCollapsedDrawerContentTooltip2": "切换白天模式",
-  "uiCollapsedDrawerContentTooltip3": "切换黑夜模式",
-  "uiCollapsedDrawerContentHintText": "搜索对话",
-  "uiCollapsedDrawerContentLabel": "项目绑定",
-  "uiDrawerContentContent": "对话 ID 无效",
-  "uiDrawerContentTitle": "绑定对话到项目",
-  "uiDrawerContentTitle2": "选择已有项目",
-  "uiDrawerContentSubtitle": "把当前对话移动到已有项目",
-  "uiDrawerContentTitle3": "绑定本地文件夹",
-  "uiDrawerContentSubtitle2": "无项目时创建项目，有项目时追加文件夹",
-  "uiDrawerContentTitle4": "新建空白项目",
-  "uiDrawerContentSubtitle3": "创建内部项目并移动当前对话",
-  "uiDrawerContentWorkspaceLabel": "未关联项目",
-  "uiDrawerContentWorkspaceLabel2": "项目记录缺失",
-  "uiDrawerContentMatchesHistory": "未分组",
-  "uiDrawerContentMessage": "收起子会话",
-  "uiDrawerContentMessage2": "展开子会话（{childCount}）",
+  "uiCollapsedDrawerContentTooltip": "New chat",
+  "uiCollapsedDrawerContentTooltip2": "Switch to light mode",
+  "uiCollapsedDrawerContentTooltip3": "Switch to dark mode",
+  "uiCollapsedDrawerContentHintText": "Search chats",
+  "uiCollapsedDrawerContentLabel": "Project binding",
+  "uiDrawerContentContent": "Invalid chat ID",
+  "uiDrawerContentTitle": "Bind chat to project",
+  "uiDrawerContentTitle2": "Choose existing project",
+  "uiDrawerContentSubtitle": "Move the current chat to an existing project",
+  "uiDrawerContentTitle3": "Bind local folder",
+  "uiDrawerContentSubtitle2": "Create a project if none exists, or append a folder to an existing one",
+  "uiDrawerContentTitle4": "New blank project",
+  "uiDrawerContentSubtitle3": "Create an internal project and move the current chat",
+  "uiDrawerContentWorkspaceLabel": "No project linked",
+  "uiDrawerContentWorkspaceLabel2": "Project record missing",
+  "uiDrawerContentMatchesHistory": "Ungrouped",
+  "uiDrawerContentMessage": "Collapse sub-chats",
+  "uiDrawerContentMessage2": "Expand sub-chats ({childCount})",
   "@uiDrawerContentMessage2": {
     "description": "UI copy in ui/main/components/DrawerContent.dart",
     "placeholders": {
@@ -6801,18 +6801,18 @@
       }
     }
   },
-  "uiDrawerContentTooltip": "收起会话列表",
-  "uiDrawerContentTooltip2": "收起侧边栏",
-  "uiDrawerContentTooltip3": "收起搜索",
-  "uiDrawerContentText": "没有匹配的会话",
-  "uiDrawerContentText2": "暂无会话",
-  "uiDrawerContentTooltip4": "项目操作",
-  "uiDrawerContentLabel": "新建分组",
-  "uiDrawerContentLabel2": "删除工作区",
-  "uiDrawerContentDialogsLabel": "在新窗口打开",
-  "uiDrawerContentDialogsLabel2": "移动到项目",
-  "uiSoftwareDesignCatalogScenarios": "设置 / 分区入口",
-  "uiSoftwareDesignCatalogScenarios2": "设置 / {name}",
+  "uiDrawerContentTooltip": "Collapse chat list",
+  "uiDrawerContentTooltip2": "Collapse sidebar",
+  "uiDrawerContentTooltip3": "Collapse search",
+  "uiDrawerContentText": "No matching chats",
+  "uiDrawerContentText2": "No chats yet",
+  "uiDrawerContentTooltip4": "Project actions",
+  "uiDrawerContentLabel": "New group",
+  "uiDrawerContentLabel2": "Delete workspace",
+  "uiDrawerContentDialogsLabel": "Open in new window",
+  "uiDrawerContentDialogsLabel2": "Move to project",
+  "uiSoftwareDesignCatalogScenarios": "Settings / Section entry",
+  "uiSoftwareDesignCatalogScenarios2": "Settings / {name}",
   "@uiSoftwareDesignCatalogScenarios2": {
     "description": "UI copy in ui/main/design/SoftwareDesignCatalog.dart",
     "placeholders": {
@@ -6821,7 +6821,7 @@
       }
     }
   },
-  "uiSoftwareDesignCatalogScenarios3": "包管理 / {name}",
+  "uiSoftwareDesignCatalogScenarios3": "Package Manager / {name}",
   "@uiSoftwareDesignCatalogScenarios3": {
     "description": "UI copy in ui/main/design/SoftwareDesignCatalog.dart",
     "placeholders": {
@@ -6830,35 +6830,35 @@
       }
     }
   },
-  "uiSoftwareDesignCatalogScenarios4": "市场 / 创作者中心",
-  "uiOperitMainScreenContent": "再按一次退出应用",
-  "uiOperitScreensTitle": "扩展详情",
-  "uiOperitScreensTitle2": "市场详情",
-  "uiDataRescueAppTitle": "Operit2 数据救援 / Data Rescue",
-  "uiDataRescueAppMessage": "正在打开独立存储维护会话…",
-  "uiDataRescueAppShowProgress": "正在统计数据",
-  "uiDataRescueAppShowProgress2": "正在读取并打包数据",
-  "uiDataRescueAppShowProgress3": "正在完成备份归档",
-  "uiDataRescueAppShowProgress4": "正在读取备份文件清单",
-  "uiDataRescueAppShowProgress5": "正在校验备份完整性",
-  "uiDataRescueAppShowProgress6": "正在准备恢复位置",
-  "uiDataRescueAppShowProgress7": "正在解压并写入恢复数据",
-  "uiDataRescueAppShowProgress8": "正在复核恢复数据",
-  "uiDataRescueAppShowProgress9": "正在应用恢复数据",
-  "uiDataRescueAppShowProgress10": "正在保留原有数据",
-  "uiDataRescueAppShowProgress11": "正在保存备份文件",
-  "uiDataRescueAppShowProgress12": "正在读取所选备份",
-  "uiDataRescueAppShowProgress13": "正在恢复数据库二进制记录",
-  "uiDataRescueAppShowProgress14": "正在读取浏览器数据",
-  "uiDataRescueAppShowProgress15": "正在整理运行数据",
-  "uiDataRescueAppShowProgress16": "正在读取数据库记录",
-  "uiDataRescueAppShowProgress17": "正在检查浏览器恢复数据",
-  "uiDataRescueAppShowProgress18": "正在恢复数据库记录",
-  "uiDataRescueAppShowProgress19": "正在恢复应用设置",
-  "uiDataRescueAppShowProgress20": "字节",
-  "uiDataRescueAppShowProgress21": "个文件",
-  "uiDataRescueAppShowProgress22": "项",
-  "uiDataRescueAppShowProgress23": "已处理 {completed} {unit}，总量尚未知…",
+  "uiSoftwareDesignCatalogScenarios4": "Market / Creator Center",
+  "uiOperitMainScreenContent": "Press back again to exit",
+  "uiOperitScreensTitle": "Extension details",
+  "uiOperitScreensTitle2": "Market details",
+  "uiDataRescueAppTitle": "Operit2 Data Rescue",
+  "uiDataRescueAppMessage": "Opening standalone storage maintenance session...",
+  "uiDataRescueAppShowProgress": "Counting data",
+  "uiDataRescueAppShowProgress2": "Reading and packaging data",
+  "uiDataRescueAppShowProgress3": "Finalizing backup archive",
+  "uiDataRescueAppShowProgress4": "Reading backup manifest",
+  "uiDataRescueAppShowProgress5": "Verifying backup integrity",
+  "uiDataRescueAppShowProgress6": "Preparing restore location",
+  "uiDataRescueAppShowProgress7": "Extracting and writing restore data",
+  "uiDataRescueAppShowProgress8": "Double-checking restored data",
+  "uiDataRescueAppShowProgress9": "Applying restored data",
+  "uiDataRescueAppShowProgress10": "Preserving existing data",
+  "uiDataRescueAppShowProgress11": "Saving backup file",
+  "uiDataRescueAppShowProgress12": "Reading selected backup",
+  "uiDataRescueAppShowProgress13": "Restoring binary database records",
+  "uiDataRescueAppShowProgress14": "Reading browser data",
+  "uiDataRescueAppShowProgress15": "Organizing runtime data",
+  "uiDataRescueAppShowProgress16": "Reading database records",
+  "uiDataRescueAppShowProgress17": "Checking browser restore data",
+  "uiDataRescueAppShowProgress18": "Restoring database records",
+  "uiDataRescueAppShowProgress19": "Restoring app settings",
+  "uiDataRescueAppShowProgress20": "bytes",
+  "uiDataRescueAppShowProgress21": "files",
+  "uiDataRescueAppShowProgress22": "items",
+  "uiDataRescueAppShowProgress23": "Processed {completed} {unit}, total unknown...",
   "@uiDataRescueAppShowProgress23": {
     "description": "UI copy in ui/rescue/DataRescueApp.dart",
     "placeholders": {
@@ -6870,11 +6870,11 @@
       }
     }
   },
-  "uiDataRescueAppOpen": "正在打开数据救援，请先关闭其他 Operit 窗口和后台进程…",
-  "uiDataRescueAppOpen2": "已准备就绪，可以导出全部数据或选择备份恢复。",
-  "uiDataRescueAppManageFiles": "正在打开应用文件…",
-  "uiDataRescueAppManageFiles2": "已打开系统文件管理器，可直接管理 Operit2 应用文件。",
-  "uiDataRescueAppRun": "{diagnostic}\n无法读取维护状态：{descriptionError}",
+  "uiDataRescueAppOpen": "Opening Data Rescue. Please close other Operit windows and background processes first...",
+  "uiDataRescueAppOpen2": "Ready. You can export all data or select a backup to restore.",
+  "uiDataRescueAppManageFiles": "Opening app files...",
+  "uiDataRescueAppManageFiles2": "System file manager opened. You can manage Operit2 app files directly.",
+  "uiDataRescueAppRun": "{diagnostic}\nUnable to read maintenance status: {descriptionError}",
   "@uiDataRescueAppRun": {
     "description": "UI copy in ui/rescue/DataRescueApp.dart",
     "placeholders": {
@@ -6886,11 +6886,11 @@
       }
     }
   },
-  "uiDataRescueAppRun2": "操作未完成，请查看错误信息。",
-  "uiDataRescueAppExport": "正在打包全部数据，请保持设备供电…",
-  "uiDataRescueAppOnChooseDestination": "请选择备份的保存位置…",
-  "uiDataRescueAppExport2": "已取消保存。",
-  "uiDataRescueAppExport3": "备份已保存：{saved}\n请将备份保存到设备之外。",
+  "uiDataRescueAppRun2": "Operation incomplete. Please check the error message.",
+  "uiDataRescueAppExport": "Packaging all data. Please keep the device powered...",
+  "uiDataRescueAppOnChooseDestination": "Choose where to save the backup...",
+  "uiDataRescueAppExport2": "Save cancelled.",
+  "uiDataRescueAppExport3": "Backup saved: {saved}\nPlease store the backup off this device.",
   "@uiDataRescueAppExport3": {
     "description": "UI copy in ui/rescue/DataRescueApp.dart",
     "placeholders": {
@@ -6899,10 +6899,10 @@
       }
     }
   },
-  "uiDataRescueAppInspect": "请选择备份文件…",
-  "uiDataRescueAppInspect2": "已取消选择。",
-  "uiDataRescueAppInspect3": "正在读取并暂存备份",
-  "uiDataRescueAppInspect4": "{sent} / {length} 字节（{progress}%）",
+  "uiDataRescueAppInspect": "Select a backup file...",
+  "uiDataRescueAppInspect2": "Selection cancelled.",
+  "uiDataRescueAppInspect3": "Reading and staging backup",
+  "uiDataRescueAppInspect4": "{sent} / {length} bytes ({progress}%)",
   "@uiDataRescueAppInspect4": {
     "description": "UI copy in ui/rescue/DataRescueApp.dart",
     "placeholders": {
@@ -6917,12 +6917,12 @@
       }
     }
   },
-  "uiDataRescueAppInspect5": "正在校验文件清单及全部文件完整性…",
-  "uiDataRescueAppInspect6": "完整性校验通过。确认导入前，当前数据不会被替换。",
-  "uiDataRescueAppTitle2": "确认导入全部数据？",
-  "uiDataRescueAppContent": "将切换到备份中的全部身份、配置、聊天、附件和工作区。原有数据会保留在维护目录中。导入后请退出维护界面，再启动软件。",
-  "uiDataRescueAppRestore": "正在导入，请勿关闭程序或断电…",
-  "uiDataRescueAppRestore2": "导入完成。请关闭维护会话后重新启动软件。\n{result}",
+  "uiDataRescueAppInspect5": "Verifying manifest and integrity of all files...",
+  "uiDataRescueAppInspect6": "Integrity check passed. Current data will not be replaced until you confirm import.",
+  "uiDataRescueAppTitle2": "Confirm importing all data?",
+  "uiDataRescueAppContent": "This will switch to all identities, configs, chats, attachments, and workspaces from the backup. Existing data will be kept in the maintenance directory. After importing, exit maintenance mode and restart the app.",
+  "uiDataRescueAppRestore": "Importing. Do not close the app or power off...",
+  "uiDataRescueAppRestore2": "Import complete. Close the maintenance session and restart the app.\n{result}",
   "@uiDataRescueAppRestore2": {
     "description": "UI copy in ui/rescue/DataRescueApp.dart",
     "placeholders": {
@@ -6931,8 +6931,8 @@
       }
     }
   },
-  "uiDataRescueAppResume": "正在完成中断的导入…",
-  "uiDataRescueAppResume2": "中断的导入已完成。请关闭维护会话后重新启动软件。\n{result}",
+  "uiDataRescueAppResume": "Finishing interrupted import...",
+  "uiDataRescueAppResume2": "Interrupted import finished. Close the maintenance session and restart the app.\n{result}",
   "@uiDataRescueAppResume2": {
     "description": "UI copy in ui/rescue/DataRescueApp.dart",
     "placeholders": {
@@ -6941,14 +6941,14 @@
       }
     }
   },
-  "uiDataRescueAppClose": "正在关闭维护会话…",
-  "uiDataRescueAppClose2": "维护会话已关闭。现在可以关闭此窗口并正常启动软件。",
-  "uiDataRescueAppChildren": "用于在应用无法正常启动时导出或恢复数据。请先关闭其他 Operit 窗口和后台进程。",
-  "uiDataRescueAppChildren2": "备份包含全部身份的数据、工作区、启动配置及必要密钥，配置以明文导出。请妥善保管备份，并保存到其他设备。",
-  "uiDataRescueAppLabel": "导出全部数据",
-  "uiDataRescueAppLabel2": "从备份恢复",
-  "uiDataRescueAppLabel3": "管理应用文件",
-  "uiDataRescueAppLabel4": "导入已校验的 {length} 个文件",
+  "uiDataRescueAppClose": "Closing maintenance session...",
+  "uiDataRescueAppClose2": "Maintenance session closed. You can now close this window and start the app normally.",
+  "uiDataRescueAppChildren": "Use this to export or restore data when the app cannot start normally. Close other Operit windows and background processes first.",
+  "uiDataRescueAppChildren2": "The backup includes all identities' data, workspaces, startup configs, and required secrets in plaintext. Keep it safe and store a copy on another device.",
+  "uiDataRescueAppLabel": "Export all data",
+  "uiDataRescueAppLabel2": "Restore from backup",
+  "uiDataRescueAppLabel3": "Manage app files",
+  "uiDataRescueAppLabel4": "Import {length} verified files",
   "@uiDataRescueAppLabel4": {
     "description": "UI copy in ui/rescue/DataRescueApp.dart",
     "placeholders": {
@@ -6957,14 +6957,14 @@
       }
     }
   },
-  "uiDataRescueAppChild": "完成中断的导入",
-  "uiDataRescueAppSemanticsLabel": "当前阶段进度",
-  "uiDataRescueAppSemanticsLabel2": "当前阶段已完成量与总量",
-  "uiDataRescueAppChild2": "重新打开维护会话",
-  "uiDataRescueAppChild3": "停止正常运行进程后重试",
-  "uiDataRescueAppChild4": "关闭维护会话",
-  "uiOperitThemeMessage": "正在读取外观设置",
-  "uiOperitThemeMessage2": "请先在主窗口配置运行时目录和工作区目录",
+  "uiDataRescueAppChild": "Finish interrupted import",
+  "uiDataRescueAppSemanticsLabel": "Current stage progress",
+  "uiDataRescueAppSemanticsLabel2": "Completed and total for current stage",
+  "uiDataRescueAppChild2": "Reopen maintenance session",
+  "uiDataRescueAppChild3": "Stop running processes and retry",
+  "uiDataRescueAppChild4": "Close maintenance session",
+  "uiOperitThemeMessage": "Reading appearance settings",
+  "uiOperitThemeMessage2": "Please configure the runtime directory and workspace directory in the main window first",
   "uiFloatingWindowFrameTooltip": "Restore window",
   "uiFloatingWindowFrameTooltip2": "Full screen",
   "uiFloatingWindowFrameMessage": "Drag to resize",
@@ -6973,8 +6973,8 @@
   "uiMediaStageBuildCameraControl2": "Turn camera on",
   "uiMediaStageBuildCameraControl3": "Camera unavailable. Check the device and permissions.",
   "uiMediaStageBuildCameraControl4": "Opening camera…",
-  "uiTtsSettingsModelsMessage": "系统默认音色",
-  "uiTtsSettingsModelsMessage2": "{label} 必须是数组",
+  "uiTtsSettingsModelsMessage": "System default voice",
+  "uiTtsSettingsModelsMessage2": "{label} must be an array",
   "@uiTtsSettingsModelsMessage2": {
     "description": "UI copy in ui/features/settings/tts/TtsSettingsModels.dart",
     "placeholders": {
@@ -6983,7 +6983,7 @@
       }
     }
   },
-  "uiTtsSettingsModelsMessage3": "{label} 每一项必须是对象",
+  "uiTtsSettingsModelsMessage3": "Each item in {label} must be an object",
   "@uiTtsSettingsModelsMessage3": {
     "description": "UI copy in ui/features/settings/tts/TtsSettingsModels.dart",
     "placeholders": {
@@ -6992,7 +6992,7 @@
       }
     }
   },
-  "uiTtsSettingsModelsMessage4": "{field} 必须是字符串",
+  "uiTtsSettingsModelsMessage4": "{field} must be a string",
   "@uiTtsSettingsModelsMessage4": {
     "description": "UI copy in ui/features/settings/tts/TtsSettingsModels.dart",
     "placeholders": {
@@ -7001,10 +7001,10 @@
       }
     }
   },
-  "uiDrawerContentDesktopChild": "最近会话",
-  "uiDrawerContentDesktopHintText": "搜索所有项目的对话",
-  "uiDrawerContentGroupsLabelText": "分组名称",
-  "uiDrawerContentGroupsCheckGroupNameAvailable": "当前项目已存在分组“{name}”",
+  "uiDrawerContentDesktopChild": "Recent chats",
+  "uiDrawerContentDesktopHintText": "Search chats across all projects",
+  "uiDrawerContentGroupsLabelText": "Group name",
+  "uiDrawerContentGroupsCheckGroupNameAvailable": "Group \"{name}\" already exists in this project",
   "@uiDrawerContentGroupsCheckGroupNameAvailable": {
     "description": "UI copy in ui/main/components/DrawerContentGroups.dart",
     "placeholders": {
@@ -7013,12 +7013,12 @@
       }
     }
   },
-  "uiDrawerContentGroupsCreateWorkspaceGroup": "项目记录缺失，无法新建分组",
-  "uiDrawerContentGroupsCreateGroupedConversation": "项目记录缺失，无法新建对话",
-  "uiDrawerContentGroupsRenameWorkspaceGroup": "重命名分组",
-  "uiDrawerContentGroupsTooltip": "分组操作",
-  "uiDrawerContentGroupsLabel": "解散分组",
-  "uiDrawerContentListLabel": "展开更多 {length}",
+  "uiDrawerContentGroupsCreateWorkspaceGroup": "Project record missing; cannot create group",
+  "uiDrawerContentGroupsCreateGroupedConversation": "Project record missing; cannot create chat",
+  "uiDrawerContentGroupsRenameWorkspaceGroup": "Rename group",
+  "uiDrawerContentGroupsTooltip": "Group actions",
+  "uiDrawerContentGroupsLabel": "Ungroup",
+  "uiDrawerContentListLabel": "Show {length} more",
   "@uiDrawerContentListLabel": {
     "description": "UI copy in ui/main/components/DrawerContentList.dart",
     "placeholders": {
@@ -7027,7 +7027,7 @@
       }
     }
   },
-  "uiDrawerContentListLabel2": "展开更多 {previewLimit}",
+  "uiDrawerContentListLabel2": "Show {previewLimit} more",
   "@uiDrawerContentListLabel2": {
     "description": "UI copy in ui/main/components/DrawerContentList.dart",
     "placeholders": {
@@ -7113,7 +7113,13 @@
   "settingsModelPoolBulkPaste": "Paste several",
   "settingsModelPoolSingleKey": "Add one key",
   "settingsModelPoolCopyAll": "Copy all ({count} keys)",
-  "@settingsModelPoolCopyAll": {"placeholders": {"count": {"type": "int"}}},
+  "@settingsModelPoolCopyAll": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "settingsModelPoolCopied": "Copied to clipboard",
   "settingsModelPoolBulkHint": "Paste keys, one per line or separated by commas or spaces",
   "settingsModelPoolOptionalName": "Name (optional), e.g. Team",
@@ -7124,7 +7130,16 @@
   "settingsModelRateWindowAdd": "Add window",
   "settingsModelRateWindowHint": "Calls inside matching windows scale by the window rate (22:00–06:00 crosses midnight; no weekday selected = daily; scales custom prices too)",
   "settingsModelOfficialRateWindows": "Official: {windows} ({zone}). Other times and excluded calendar dates use the default model price.",
-  "@settingsModelOfficialRateWindows": {"placeholders": {"windows": {"type": "String"}, "zone": {"type": "String"}}},
+  "@settingsModelOfficialRateWindows": {
+    "placeholders": {
+      "windows": {
+        "type": "String"
+      },
+      "zone": {
+        "type": "String"
+      }
+    }
+  },
   "settingsModelRateWindowModelsPlaceholder": "All models (optional IDs, one per line)",
   "settingsModelWeekdaySun": "Sun",
   "settingsModelWeekdayMon": "Mon",
@@ -7145,9 +7160,21 @@
   "settingsModelPricingCustomActive": "Custom price",
   "settingsModelPricingRestoreDefault": "Restore default",
   "settingsModelPricingEffectiveRate": "Effective {rate}×",
-  "@settingsModelPricingEffectiveRate": {"placeholders": {"rate": {"type": "String"}}},
+  "@settingsModelPricingEffectiveRate": {
+    "placeholders": {
+      "rate": {
+        "type": "String"
+      }
+    }
+  },
   "settingsModelAddDuplicateProvider": "Add another {name}",
-  "@settingsModelAddDuplicateProvider": {"placeholders": {"name": {"type": "String"}}},
+  "@settingsModelAddDuplicateProvider": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
   "settingsModelCustomHeadersAdd": "+ Add header",
   "settingsModelCustomHeadersPresets": "Presets",
   "settingsModelSaveProfile": "Save configuration",
@@ -7166,5 +7193,160 @@
   "settingsModelBalanceHintNeedKey": "Add an API key to check balance",
   "chatContextStatsAndDevices": "Context statistics and devices",
   "toolDetailsExpandHint": "Expand tool details",
-  "toolDetailsCollapseHint": "Collapse tool details"
+  "toolDetailsCollapseHint": "Collapse tool details",
+  "trayOpenApp": "Open {appName}",
+  "@trayOpenApp": {
+    "placeholders": {
+      "appName": {
+        "type": "String"
+      }
+    }
+  },
+  "trayExitKeepCore": "Quit UI (keep core running)",
+  "trayExitApp": "Quit {appName}",
+  "@trayExitApp": {
+    "placeholders": {
+      "appName": {
+        "type": "String"
+      }
+    }
+  },
+  "workspaceCreateDualScopeHint": "Creates both a shared and a non-shared workspace with the same name. The shared workspace is for syncing files, while the non-shared workspace is for Git, dependencies, and builds; on Android it is stored in app-private internal storage.",
+  "workspaceSelectExisting": "Choose existing workspace",
+  "workspaceTerminalSessionDefaultTitle": "Terminal session",
+  "workspaceBrowserPageDefaultTitle": "Browser page",
+  "workspaceMountExternalFolder": "Mount external folder",
+  "workspaceMountStorageDirectory": "Mount storage directory",
+  "workspaceCreateInternal": "Create internal workspace",
+  "workspaceScopeSharedShort": "Shared",
+  "workspaceScopeNonSharedShort": "Non-shared",
+  "workspaceScopeShared": "Shared workspace",
+  "workspaceScopeNonShared": "Non-shared workspace",
+  "workspaceBothInternalScopesExist": "Both shared and non-shared workspaces already exist",
+  "workspaceCurrentChatSwitched": "Current conversation has switched",
+  "workspaceDiffExpandUnchangedLines": "Expand these {count} unchanged lines",
+  "@workspaceDiffExpandUnchangedLines": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "workspaceThisDevice": "This device",
+  "workspaceThisDevicePlatform": "This device · {platform}",
+  "@workspaceThisDevicePlatform": {
+    "placeholders": {
+      "platform": {
+        "type": "String"
+      }
+    }
+  },
+  "workspaceContextWindowShort": "Window",
+  "workspaceContextRemainingShort": "Remaining",
+  "workspaceUserscriptUnnamed": "Untitled script",
+  "workspaceUserscriptRanPrefix": "Ran ",
+  "chatStatsLoadFailed": "Failed to load stats: {error}",
+  "@chatStatsLoadFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "chatStatsTitle": "Stats",
+  "chatStatsInputTokens": "Input tokens",
+  "chatStatsOutputTokens": "Output tokens",
+  "chatModelConfigUnavailableHint": "Model configuration is unavailable. Check the model binding for the current conversation.",
+  "chatCurrentSessionModel": "Current conversation model",
+  "drawerDeleteWorkspaceMissingRecordConfirm": "This workspace's project record is missing. Unbind all conversations from this workspace and remove it from the sidebar?\n\nConversations and files will be kept.",
+  "drawerDeleteWorkspaceConfirm": "Delete workspace \"{name}\"?\n\nFiles in internal shared and non-shared workspaces that are not used by other workspaces will be deleted, and all conversation bindings and folder mounts will be removed. Conversations and files in external mounted folders will be kept.",
+  "@drawerDeleteWorkspaceConfirm": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "drawerNoAvailableWorkspaces": "No workspaces available",
+  "hostCannotOpenSystemShare": "Unable to open system share sheet",
+  "hostIncomingAttachmentFailed": "Unable to receive attachment: {error}",
+  "@hostIncomingAttachmentFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "hostSpeechRecordingTooShort": "Recording is too short. Please finish speaking before stopping.",
+  "appUpdateBaseMismatch": "The selected installer does not match. Please select the original installer for version {baseVersion} matching the current platform, architecture, and installation method, with the exact same file contents.",
+  "@appUpdateBaseMismatch": {
+    "placeholders": {
+      "baseVersion": {
+        "type": "String"
+      }
+    }
+  },
+  "appUpdateBaseValidationFailed": "Unable to verify the installer. Please make sure the file is readable and select it again.",
+  "appUpdateCancelDownloadFailed": "Failed to cancel download: {error}",
+  "@appUpdateCancelDownloadFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "appUpdatePackageMissing": "The downloaded installer was cleaned up. Please download it again.",
+  "appUpdateUnrecognizedPlan": "Core returned an unrecognized update plan",
+  "appUpdateUnrecognizedInstallState": "Core returned an unrecognized installation state",
+  "deviceSurfaceReleaseDecoderFailed": "Failed to release video decoder: {error}",
+  "@deviceSurfaceReleaseDecoderFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "deviceSurfaceInactiveReason": "Remote control view is not active. Return to the screen before operating.",
+  "deviceSurfaceConnectingControlReason": "Connecting remote control, please wait.",
+  "deviceSurfaceReleasingControlReason": "Releasing previous control session, please wait before taking over again.",
+  "deviceSurfaceViewOnlyReason": "View-only mode. Take over control from the remote control menu.",
+  "deviceSurfaceInputChannelBlocked": "Input channel blocked; control has been released.",
+  "pluginCreationTaskFresh": "Please use the Operit Plugin Development Kit (PackageBuilder) Skill and the operit_editor package to develop a new sandbox package.",
+  "pluginCreationRuleFresh": "Decide the new sandbox package id first and do not rename it later.",
+  "pluginCreationTaskContinue": "Please use the Operit Plugin Development Kit (PackageBuilder) Skill and the operit_editor package to locate the original project of sandbox package {packageId}, verify its source code and build configuration, and continue developing and testing on top of this version. State clearly if the source code is missing.",
+  "@pluginCreationTaskContinue": {
+    "placeholders": {
+      "packageId": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginCreationTaskMerge": "Please use the Operit Plugin Development Kit (PackageBuilder) Skill and the operit_editor package to locate the original project of sandbox package {packageId}, verify its source code and build configuration, and perform merge development and testing on top of this version. State clearly if the source code is missing.",
+  "@pluginCreationTaskMerge": {
+    "placeholders": {
+      "packageId": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginCreationRuleKeepIdentity": "The current sandbox package id is {packageId}. Keep both the package id and plugin name; do not rename it or create a new package.",
+  "@pluginCreationRuleKeepIdentity": {
+    "placeholders": {
+      "packageId": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginCreationStepWorkflow": "Read PackageBuilder/references/PLUGIN_CREATION_WORKFLOW.md first and use the current version types bundled with the Skill; inspect currently installed plugins via VFS as needed.",
+  "pluginCreationStepEditorTool": "When operating on packages, Skills, MCP, logs, or models, call the operit_editor tool from the operit_editor package with an args string array; pass args: [] for command help instead of natural-language queries.",
+  "pluginCreationStepSkillDir": "Read the real Skill directory via [\"skill\", \"show\", \"PackageBuilder\"], and determine the user-approved development root directory via terminal host info and actual file access without hardcoding platform paths.",
+  "pluginCreationStepReferencePlugins": "When referencing existing plugins, list VFS paths /operitapp/data/extensions/device/packages/ and /operitapp/data/extensions/space/packages/, and inspect existing caches under /operitapp/data/cache/toolpkg/ as needed; verify any cache against the installed version and do not batch-extract toolpkg archives.",
+  "pluginCreationStepApiVersion": "New ToolPkg packages in Operit2 explicitly declare api_version as 2.0.1; loading support for 1.0.0 and 1.0.1 is incomplete in Operit2. Operit1 fully supports 1.0.0 and 1.0.1, which primarily target Android and represent the legacy API format.",
+  "pluginCreationStepCrossPlatform": "2.0.0 authors must prioritize cross-platform compatibility. Nearly all public interfaces are cross-platform and unified; when platform-specific interfaces are needed, clarify their scope and verify installation, UI, and core behavior on other platforms.",
+  "pluginCreationStepSourceLayout": "Create a source directory named after the package id under the development root, copy the Skill's types directory completely into a sibling types folder, and reference it via ../types. Verify actual paths used across VFS, terminal, and import.",
+  "pluginCreationStepTypeScriptBuild": "Develop in TypeScript and compile to CommonJS JavaScript using the available terminal and compiler; verify the build output and use unified host APIs without platform branches.",
+  "pluginCreationStepPackaging": "Keep and bundle TypeScript sources, tsconfig, and final JavaScript. Place the build artifact outside the source directory, with the ToolPkg manifest at the archive root.",
+  "pluginCreationStepInstallTest": "Use package import/enable/list/show/exec and log package for installation testing to verify actual enabled state; for same-ID updates, obtain deletion approval per workflow before re-importing. operit_editor returns actual command results and errors; do not treat merely invoking a command as operation success.",
+  "pluginCreationStepDelivery": "Stop and diagnose on any error. Deliver the source path, artifact path, installation status, and verified results; clearly state anything untested or unpublished.",
+  "pluginCreationRequirementLabel": "Requirement:"
 }

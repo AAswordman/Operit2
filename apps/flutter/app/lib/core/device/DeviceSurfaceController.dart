@@ -4,6 +4,7 @@ import 'dart:collection';
 import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:fvp/fvp.dart';
+import '../../l10n/AppLocalization.dart';
 import '../bridge/ProxyCoreRuntimeBridge.dart';
 import '../link/CoreLinkProtocol.dart';
 import '../link/CoreLinkCodec.dart';
@@ -443,7 +444,10 @@ class DeviceSurfaceController extends ChangeNotifier {
         try {
           await renderer.close();
         } catch (failure) {
-          if (!_disposed) error = '释放视频解码器失败：$failure';
+          if (!_disposed) {
+            error = AppLocalizationContext.current
+                .deviceSurfaceReleaseDecoderFailed('$failure');
+          }
         } finally {
           renderer.dispose();
         }
@@ -547,13 +551,14 @@ class DeviceSurfaceController extends ChangeNotifier {
       _rejectedInputReason = null;
       return true;
     }
+    final l10n = AppLocalizationContext.current;
     final reason = !_interactive
-        ? '远控页面当前未激活，请返回画面后操作。'
+        ? l10n.deviceSurfaceInactiveReason
         : connectingControl
-        ? '正在连接控制，请稍候。'
+        ? l10n.deviceSurfaceConnectingControlReason
         : releasingControl
-        ? '正在释放上一次控制，请稍候重新接管。'
-        : controlError ?? '当前仅查看，请在远控菜单中接管控制。';
+        ? l10n.deviceSurfaceReleasingControlReason
+        : controlError ?? l10n.deviceSurfaceViewOnlyReason;
     if (_rejectedInputReason != reason) {
       _rejectedInputReason = reason;
       ClientLogger.w(
@@ -580,7 +585,8 @@ class DeviceSurfaceController extends ChangeNotifier {
       _ordered.add(event);
     }
     if (_ordered.length > 120) {
-      controlError = '输入通道阻塞，已释放控制。';
+      controlError =
+          AppLocalizationContext.current.deviceSurfaceInputChannelBlocked;
       unawaited(stopControl());
       return;
     }

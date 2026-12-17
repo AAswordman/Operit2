@@ -23,9 +23,13 @@ import 'package:operit2/ui/features/chat/viewmodel/ChatSelectionTransition.dart'
 import 'package:operit2/ui/features/chat/viewmodel/ChatViewModel.dart';
 import 'package:operit2/ui/features/packages/screens/ToolPkgUiLauncherScreen.dart';
 import 'package:operit2/ui/main/navigation/ToolPkgCatalogChangeBus.dart';
+import 'package:operit2/data/preferences/UserPreferencesManager.dart';
+import 'package:operit2/data/preferences/AppLanguage.dart';
 
 /// Covers the real shared menu, registered DSL actions and exact chat refresh ownership.
 void main() {
+  setUp(() => UserPreferencesManager.appLanguage.value = AppLanguage.chinese);
+  tearDown(() => UserPreferencesManager.appLanguage.value = AppLanguage.system);
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(ClientLogger.initialize);
 

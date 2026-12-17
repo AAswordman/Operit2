@@ -30,6 +30,7 @@ import 'package:operit2/ui/features/packages/components/StoreVisuals.dart';
 import 'package:operit2/ui/features/packages/market/MarketStatsSupport.dart';
 import 'package:operit2/ui/main/navigation/ToolPkgCatalogChangeBus.dart';
 import 'package:operit2/ui/common/components/AnimatedLazyIndexedStack.dart';
+import 'package:operit2/data/preferences/AppLanguage.dart';
 
 /// Verifies market installation state, market search and the entry detail.
 void main() {

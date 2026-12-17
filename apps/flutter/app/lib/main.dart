@@ -20,6 +20,7 @@ import 'core/notifications/NotificationActivationService.dart';
 import 'core/host/IncomingAttachmentService.dart';
 import 'core/host/HostInteractionProfile.dart';
 import 'core/runtime/RuntimeBootstrapManager.dart';
+import 'l10n/AppLocalization.dart';
 import 'ui/features/packages/screens/GitHubOAuthLoginCallback.dart';
 import 'ui/main/OperitApp.dart';
 import 'ui/window/DetachedChatWindowApp.dart';
@@ -154,13 +155,14 @@ void main(List<String> arguments) async {
                     SystemUiMode.edgeToEdge,
                   );
                   if (!clientOnly) {
+                    final l10n = AppLocalizationContext.current;
                     await OperitKeepAlive.instance.initialize(
-                      const KeepAliveOptions(
+                      KeepAliveOptions(
                         applicationName: operitAppDisplayName,
                         androidServiceClassName: 'app.operit.OperitCoreService',
-                        openLabel: '打开 $operitAppDisplayName',
-                        exitKeepCoreLabel: '仅保留内核退出',
-                        exitLabel: '退出 $operitAppDisplayName',
+                        openLabel: l10n.trayOpenApp(operitAppDisplayName),
+                        exitKeepCoreLabel: l10n.trayExitKeepCore,
+                        exitLabel: l10n.trayExitApp(operitAppDisplayName),
                       ),
                     );
                   }

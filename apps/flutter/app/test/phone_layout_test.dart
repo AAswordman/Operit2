@@ -22,10 +22,13 @@ import 'package:operit2/ui/main/layout/SidebarDockController.dart';
 import 'package:operit2/ui/main/MainLayoutController.dart';
 import 'package:operit2/ui/main/navigation/AppNavigationModels.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
+import 'package:operit2/data/preferences/AppLanguage.dart';
 import 'package:operit_ui/operit_ui.dart' show ThemeDesktopSidebarSurface;
 
 /// Verifies drawer transitions preserve the mounted conversation list and input.
 void main() {
+  setUp(() => UserPreferencesManager.appLanguage.value = AppLanguage.chinese);
+  tearDown(() => UserPreferencesManager.appLanguage.value = AppLanguage.system);
   testWidgets(
     'drawer hides chat semantics and exposes a full-height Close button',
     (tester) async {

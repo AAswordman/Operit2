@@ -114,8 +114,8 @@ class DeleteWorkspaceDialog extends StatelessWidget {
       title: Text(context.l10n.uiDrawerContentLabel2),
       content: Text(
         recordMissing
-            ? '该工作区的项目记录已缺失。确定解除所有会话与该工作区的绑定，并从侧边栏移除？\n\n会话和文件会保留。'
-            : '确定删除工作区“$name”？\n\n内部共享工作区和非共享工作区中未被其他工作区使用的文件将被删除，所有会话绑定及目录挂载将解除。会话和外部挂载目录中的文件会保留。',
+            ? l10n.drawerDeleteWorkspaceMissingRecordConfirm
+            : l10n.drawerDeleteWorkspaceConfirm(name),
       ),
       actions: <Widget>[
         TextButton(
@@ -328,20 +328,21 @@ class WorkspacePickerDialog extends StatelessWidget {
     super.key,
     required this.workspaces,
     this.currentWorkspaceId,
-    this.title = '移动到项目',
+    this.title,
   });
 
   final List<core_proxy.Workspace> workspaces;
   final String? currentWorkspaceId;
-  final String title;
+  final String? title;
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     final choices = workspaces
         .where((workspace) => workspace.id != currentWorkspaceId)
         .toList(growable: false);
     return AlertDialog(
-      title: Text(title),
+      title: Text(title ?? l10n.uiDrawerContentDialogsLabel2),
       titleTextStyle: Theme.of(context).textTheme.titleMedium,
       titlePadding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
       contentPadding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
@@ -351,9 +352,9 @@ class WorkspacePickerDialog extends StatelessWidget {
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxHeight: 320),
           child: choices.isEmpty
-              ? const Padding(
-                  padding: EdgeInsets.all(8),
-                  child: Text('暂无可选工作区'),
+              ? Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: Text(l10n.drawerNoAvailableWorkspaces),
                 )
               : ListView.separated(
                   shrinkWrap: true,

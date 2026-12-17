@@ -17,9 +17,12 @@ import 'package:operit2/ui/main/navigation/ToolPkgCatalogChangeBus.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 
 import 'support/chat_voice_input_session.dart';
+import 'package:operit2/data/preferences/AppLanguage.dart';
 
 /// Exercises overlapping catalog notifications and chat switches in the real composer.
 void main() {
+  setUp(() => UserPreferencesManager.appLanguage.value = AppLanguage.chinese);
+  tearDown(() => UserPreferencesManager.appLanguage.value = AppLanguage.system);
   setUp(ClientLogger.initialize);
   testWidgets('failed model prewarm stays handled and releases its request', (
     tester,

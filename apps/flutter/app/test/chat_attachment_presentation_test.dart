@@ -18,6 +18,7 @@ import 'package:operit2/ui/features/chat/components/style/bubble/BubbleSurface.d
 import 'package:operit2/ui/features/chat/components/style/cursor/UserMessageComposable.dart'
     as cursor;
 import 'package:operit2/ui/theme/OperitTheme.dart';
+import 'package:operit2/data/preferences/AppLanguage.dart';
 
 const _context = AttachmentData(
   id: 'third_party_context_1',
@@ -33,6 +34,8 @@ const _file = AttachmentData(
 );
 
 void main() {
+  setUp(() => UserPreferencesManager.appLanguage.value = AppLanguage.chinese);
+  tearDown(() => UserPreferencesManager.appLanguage.value = AppLanguage.system);
   const reviewOutput = String.fromEnvironment('ATTACHMENT_REVIEW_OUTPUT');
   if (reviewOutput.isNotEmpty) {
     setUpAll(() async {
@@ -561,6 +564,9 @@ void main() {
           RepaintBoundary(
             key: key,
             child: MaterialApp(
+              locale: const Locale('zh'),
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
               theme: _theme(brightness),
               home: Scaffold(
                 backgroundColor: const Color(0xffc8d0dc),
@@ -862,6 +868,9 @@ Widget _app(
   double scale = 1,
   double? bubbleWidth,
 }) => MaterialApp(
+  locale: const Locale('zh'),
+  localizationsDelegates: AppLocalizations.localizationsDelegates,
+  supportedLocales: AppLocalizations.supportedLocales,
   debugShowCheckedModeBanner: false,
   theme: _theme(),
   home: Scaffold(

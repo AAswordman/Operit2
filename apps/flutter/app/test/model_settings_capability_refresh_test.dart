@@ -23,6 +23,7 @@ import 'package:operit2/ui/features/chat/viewmodel/ChatViewModel.dart';
 import 'package:operit2/ui/features/settings/model/ProviderLogo.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 import 'support/chat_voice_input_session.dart';
+import 'package:operit2/data/preferences/AppLanguage.dart';
 
 /// Describes one authenticated model participant for the Core bridge fixture.
 Map<String, Object?> _participantModel({required bool followsGlobal}) => {
@@ -33,6 +34,9 @@ Map<String, Object?> _participantModel({required bool followsGlobal}) => {
 };
 
 void main() {
+  setUp(() => UserPreferencesManager.appLanguage.value = AppLanguage.chinese);
+  tearDown(() => UserPreferencesManager.appLanguage.value = AppLanguage.system);
+
   testWidgets('current provider wraps model badges and balance', (
     tester,
   ) async {
@@ -238,6 +242,7 @@ void main() {
   testWidgets(
     'local gateway can be selected and saved with its device routing hint',
     (tester) async {
+      UserPreferencesManager.appLanguage.value = AppLanguage.english;
       final bridge = _ModelSettingsBridge();
       final key = GlobalKey<ModelSettingsPanelState>();
       await _pumpModelSettings(tester, bridge, key);

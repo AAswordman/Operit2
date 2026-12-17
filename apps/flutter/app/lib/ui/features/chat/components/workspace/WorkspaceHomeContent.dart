@@ -238,7 +238,7 @@ class _WorkspaceUnboundContent extends StatelessWidget {
                   ),
                 ),
                 icon: const Icon(Icons.folder_open_outlined, size: 18),
-                label: const Text('选择现有工作区'),
+                label: Text(context.l10n.workspaceSelectExisting),
               ),
             ],
           ),
@@ -628,7 +628,9 @@ class _TerminalWorkstationCard extends StatelessWidget {
                                         Text(
                                           session.title.isNotEmpty
                                               ? session.title
-                                              : '终端会话',
+                                              : context
+                                                    .l10n
+                                                    .workspaceTerminalSessionDefaultTitle,
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                           style: theme.textTheme.bodySmall
@@ -641,7 +643,7 @@ class _TerminalWorkstationCard extends StatelessWidget {
                                         ),
                                         if (session.workingDir.isNotEmpty)
                                           Text(
-                                            '${session.owner?.label ?? '本设备 · ${session.platform}'}\n${session.workingDir}',
+                                            '${session.owner?.label ?? context.l10n.workspaceThisDevicePlatform(session.platform)}\n${session.workingDir}',
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: theme.textTheme.labelSmall
@@ -826,7 +828,9 @@ class _BrowserWorkstationCard extends StatelessWidget {
                                         Text(
                                           tab.title.isNotEmpty
                                               ? tab.title
-                                              : '浏览器页面',
+                                              : context
+                                                    .l10n
+                                                    .workspaceBrowserPageDefaultTitle,
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                           style: theme.textTheme.bodySmall
@@ -956,17 +960,17 @@ class _WorkspaceFoldersCard extends StatelessWidget {
                     SidebarMenuAction(
                       value: WorkspaceFolderAction.external,
                       icon: Icons.drive_folder_upload_outlined,
-                      label: '挂载外部文件夹',
+                      label: l10n.workspaceMountExternalFolder,
                     ),
                     SidebarMenuAction(
                       value: WorkspaceFolderAction.storage,
                       icon: Icons.storage_rounded,
-                      label: '挂载存储目录',
+                      label: l10n.workspaceMountStorageDirectory,
                     ),
                     SidebarMenuAction(
                       value: WorkspaceFolderAction.internal,
                       icon: Icons.create_new_folder_outlined,
-                      label: '创建内部工作区',
+                      label: l10n.workspaceCreateInternal,
                       enabled:
                           !(workspaceUsage.mountedFolders.any(
                                 (folder) => folder.shared == true,
@@ -1138,7 +1142,9 @@ class _WorkspaceFolderTile extends StatelessWidget {
                                 vertical: 2,
                               ),
                               child: Text(
-                                folder.shared! ? '共享' : '非共享',
+                                folder.shared!
+                                    ? context.l10n.workspaceScopeSharedShort
+                                    : context.l10n.workspaceScopeNonSharedShort,
                                 style: theme.textTheme.labelSmall,
                               ),
                             ),

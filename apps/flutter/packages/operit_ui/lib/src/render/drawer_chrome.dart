@@ -57,10 +57,18 @@ class ThemeBottomThemeToggleButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final shape = BorderRadius.circular(8);
+    final languageCode = Localizations.maybeLocaleOf(context)?.languageCode;
     return Tooltip(
-      message: Localizations.maybeLocaleOf(context)?.languageCode == 'ru'
-          ? (darkThemeActive ? 'Включить светлую тему' : 'Включить тёмную тему')
-          : (darkThemeActive ? '切换白天模式' : '切换黑夜模式'),
+      message: switch (languageCode) {
+        'zh' => darkThemeActive ? '切换白天模式' : '切换黑夜模式',
+        'ru' => darkThemeActive
+            ? 'Включить светлую тему'
+            : 'Включить тёмную тему',
+        'fr' => darkThemeActive
+            ? 'Passer en mode clair'
+            : 'Passer en mode sombre',
+        _ => darkThemeActive ? 'Switch to light mode' : 'Switch to dark mode',
+      },
       child: SizedBox(
         width: 34,
         height: 34,
@@ -313,7 +321,15 @@ class ThemeUnifiedCreateBar extends StatelessWidget {
                       Icon(Icons.add_rounded, size: 17, color: contentColor),
                       const SizedBox(width: 6),
                       Text(
-                        conversationLabel ?? (Localizations.maybeLocaleOf(context)?.languageCode == 'ru' ? 'Новый чат' : '新建对话'),
+                        conversationLabel ??
+                            switch (Localizations.maybeLocaleOf(
+                              context,
+                            )?.languageCode) {
+                              'zh' => '新建对话',
+                              'ru' => 'Новый чат',
+                              'fr' => 'Nouvelle conversation',
+                              _ => 'New chat',
+                            },
                         style: TextStyle(
                           fontSize: 13,
                           fontWeight: OperitFontWeight.medium,
@@ -332,7 +348,14 @@ class ThemeUnifiedCreateBar extends StatelessWidget {
               color: contentColor.withValues(alpha: 0.16),
             ),
             Tooltip(
-              message: groupTooltip ?? (Localizations.maybeLocaleOf(context)?.languageCode == 'ru' ? 'Новая группа' : '新建分组'),
+              message:
+                  groupTooltip ??
+                  switch (Localizations.maybeLocaleOf(context)?.languageCode) {
+                    'zh' => '新建分组',
+                    'ru' => 'Новая группа',
+                    'fr' => 'Nouveau groupe',
+                    _ => 'New group',
+                  },
               child: SizedBox(
                 width: 38,
                 height: 34,

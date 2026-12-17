@@ -9,9 +9,14 @@ import 'package:operit2/core/link/CoreLinkProtocol.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
 import 'package:operit2/ui/features/chat/components/workspace/device/WorkspaceDeviceSurfacePicker.dart';
+import 'package:operit2/l10n/generated/app_localizations.dart';
+import 'package:operit2/data/preferences/UserPreferencesManager.dart';
+import 'package:operit2/data/preferences/AppLanguage.dart';
 
 /// Checks responsive layout and owner-scoped selection through both picker routes.
 void main() {
+  setUp(() => UserPreferencesManager.appLanguage.value = AppLanguage.chinese);
+  tearDown(() => UserPreferencesManager.appLanguage.value = AppLanguage.system);
   testWidgets('window discovery starts only when its device is expanded', (
     tester,
   ) async {
@@ -145,6 +150,9 @@ Future<void> _open(
 ) async {
   await tester.pumpWidget(
     MaterialApp(
+      locale: const Locale('zh'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
       home: Scaffold(
         body: Builder(
           builder: (context) => TextButton(
