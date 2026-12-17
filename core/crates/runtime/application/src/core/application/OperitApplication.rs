@@ -1056,7 +1056,27 @@ impl OperitApplication {
 
     /// Advertises exact durable receipts and separately reports unapplied data.
     #[allow(non_snake_case)]
-    pub fn syncClock(&self) -> Result<serde_json::Value, String> {
+    pub fn syncClock(&self) -> impl std::future::Future<Output = Result<serde_json::Value, String>> + 'static {
+        self.syncScan("sync-clock", Self::collectSyncClock)
+    }
+
+    /// Capture the runtime before releasing the proxy lock. Full storage scans
+    /// can take seconds on embedded devices, even with no pending operations.
+    fn syncScan(
+        &self,
+        name: &'static str,
+        scan: fn(&Self) -> Result<serde_json::Value, String>,
+    ) -> impl std::future::Future<Output = Result<serde_json::Value, String>> + 'static {
+        let runtime = self.sharedCoreCommandRuntime();
+        async move {
+            let scheduler = runtime.hostManager.hostRuntimeTaskSchedulerHost.clone()
+                .ok_or("Runtime scheduler is not registered for persistent sync")?;
+            operit_host_api::runHostComputation(scheduler.as_ref(), name, move || scan(&runtime))
+                .await.map_err(|error| error.message)?
+        }
+    }
+
+    fn collectSyncClock(&self) -> Result<serde_json::Value, String> {
         let storage = self
             .hostManager
             .runtimeStorageHost
@@ -1136,8 +1156,8 @@ impl OperitApplication {
     }
 
     /// Compares the materialized datasets after their ordinary transaction exchange.
-    pub fn syncConsistency(&self) -> Result<serde_json::Value, String> {
-        self.consistencyManifest()
+    pub fn syncConsistency(&self) -> impl std::future::Future<Output = Result<serde_json::Value, String>> + 'static {
+        self.syncScan("sync-consistency", Self::consistencyManifest)
     }
 
     pub fn syncReadSnapshot(&self, owner: serde_json::Value, token: String) -> Result<serde_json::Value, String> {
