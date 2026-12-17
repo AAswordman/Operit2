@@ -639,3 +639,85 @@ fn legacy_message_parts_preserve_content_tag_literals_and_revision_identity() {
         assert_eq!(part.variantIndex, variant);
     }
 }
+
+
+/// Reproduce the two physical layouts independently of the current production constructor.
+fn beforePartUpgrade(name: &str) -> Arc<AppDatabase> {
+    let (_, database) = version27Database(name);
+    MIGRATION_27_28(&database).unwrap();
+    MIGRATION_28_29(&database).unwrap();
+    MIGRATION_29_30(&database).unwrap();
+    database
+}
+
+#[test]
+fn version34_legacy_stamp_upgrades_both_part_tables_once_and_preserves_extra_data() {
+    let _guard = DATABASE_MUTEX.lock().unwrap();
+    let database = beforePartUpgrade("v34-legacy-parts");
+    let store = &database.store;
+    store.executeBatch("CREATE TABLE tool_result_blobs (chatId TEXT, hash TEXT, bytes INTEGER, created_at INTEGER, content TEXT, PRIMARY KEY(chatId,hash));
+        INSERT INTO tool_result_blobs VALUES ('v27-chat','hash',7,1,'payload');
+        UPDATE message_parts SET kind='tool_call', content='', toolCallId='a', toolName='read_file', attributesJson='{\"path\":\"a.txt\"}' WHERE variantIndex=0;
+        UPDATE sync_sql_operations SET schemaVersion=8 WHERE domain='chat';
+        PRAGMA user_version=34;").unwrap();
+    let usage = "SELECT id,inputTokens,outputTokens,cachedInputTokens FROM usage_request_records ORDER BY id";
+    let before = store.queryRows(usage, Vec::new()).unwrap();
+    database.openWithMigrations().unwrap();
+    let arguments = store.queryScalar::<String>("SELECT argumentsJson FROM message_parts WHERE variantIndex=0 LIMIT 1", Vec::new()).unwrap();
+    assert!(arguments.contains("a.txt"));
+    for table in ["message_parts", "sync_sql_message_part_rows"] {
+        let sql = format!("SELECT argumentsJson,providerDataJson,incomplete FROM {table}");
+        assert!(!store.queryRows(&sql, Vec::new()).unwrap().is_empty());
+    }
+    assert_eq!(store.queryScalar::<i64>("SELECT schemaVersion FROM sync_sql_operations WHERE opId='v27:1'", Vec::new()).unwrap(), 9);
+    assert_eq!(store.queryScalar::<String>("SELECT content FROM tool_result_blobs", Vec::new()).unwrap(), "payload");
+    assert_eq!(store.queryRows(usage, Vec::new()).unwrap(), before);
+    store.queryRows("SELECT reportedUsage,providerId,originNodeId,stream FROM usage_request_records", Vec::new()).unwrap();
+    store.queryRows("SELECT beforeMs FROM usage_reset_watermark", Vec::new()).unwrap();
+    let upgraded = tableRows(store);
+    database.openWithMigrations().unwrap();
+    assert_eq!(tableRows(store), upgraded);
+}
+
+#[test]
+fn version34_current_layout_preserves_typed_values_without_ddl() {
+    let _guard = DATABASE_MUTEX.lock().unwrap();
+    let database = beforePartUpgrade("v34-current-parts");
+    database.openWithMigrations().unwrap();
+    database.store.executeBatch("UPDATE message_parts SET argumentsJson='{}',providerDataJson='{\"kept\":true}',incomplete=1;
+        UPDATE sync_sql_message_part_rows SET incomplete=1;").unwrap();
+    let rows = tableRows(&database.store);
+    let schema = schemaDefinitions(&database.store);
+    database.openWithMigrations().unwrap();
+    assert_eq!(tableRows(&database.store), rows);
+    assert_eq!(schemaDefinitions(&database.store), schema);
+}
+
+#[test]
+fn version33_missing_usage_report_still_upgrades_local_and_synced_parts() {
+    let _guard = DATABASE_MUTEX.lock().unwrap();
+    let database = beforePartUpgrade("v33-divergent-usage");
+    MIGRATION_30_31(&database).unwrap();
+    MIGRATION_31_32(&database).unwrap();
+    database.store.setUserVersion(33).unwrap();
+    database.openWithMigrations().unwrap();
+    assert_eq!(database.store.getUserVersion().unwrap(), 34);
+    assert_eq!(database.store.queryScalar::<i64>("SELECT COUNT(*) FROM usage_request_records WHERE reportedUsage IS NOT NULL", Vec::new()).unwrap(), 0);
+    for table in ["message_parts", "sync_sql_message_part_rows"] {
+        let sql = format!("SELECT content FROM {table} WHERE incomplete=0 AND argumentsJson IS NULL AND providerDataJson IS NOT NULL AND variantIndex=0 LIMIT 1");
+        assert_eq!(database.store.queryScalar::<String>(&sql, Vec::new()).unwrap(), "base-kept");
+    }
+}
+
+#[test]
+fn version34_partial_layout_cannot_commit_a_half_conversion() {
+    let _guard = DATABASE_MUTEX.lock().unwrap();
+    let database = beforePartUpgrade("v34-partial-parts");
+    database.store.executeBatch("ALTER TABLE sync_sql_message_part_rows ADD COLUMN incomplete INTEGER NOT NULL DEFAULT 0; PRAGMA user_version=34").unwrap();
+    let before = tableRows(&database.store);
+    let schema = schemaDefinitions(&database.store);
+    assert!(database.openWithMigrations().is_err());
+    assert_eq!(database.store.getUserVersion().unwrap(), 34);
+    assert_eq!(tableRows(&database.store), before);
+    assert_eq!(schemaDefinitions(&database.store), schema);
+}
