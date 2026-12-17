@@ -33,6 +33,49 @@ Map<String, Object?> _participantModel({required bool followsGlobal}) => {
 };
 
 void main() {
+  testWidgets('current provider wraps model badges and balance', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final bridge = _ModelSettingsBridge()
+      ..capabilities = const core.ModelCapabilities(
+        directImage: true,
+        directAudio: false,
+        directVideo: false,
+        toolCall: true,
+      )
+      ..quotaSnapshots = const [
+        core.ProviderQuotaSnapshot(
+          providerId: 'test-provider',
+          providerName: 'Test Provider',
+          providerType: core.ApiProviderType.deepseek,
+          providerTypeId: 'DEEPSEEK',
+          accountKind: core.QuotaAccountKind.balance,
+          protocol: core.ProviderBalanceProtocol.deepseekBalance,
+          status: core.QuotaProbeStatus.ok,
+          balance: core.QuotaBalanceBreakdown(
+            currency: 'CNY',
+            totalBalance: 12.01,
+            isAvailable: true,
+          ),
+        ),
+      ];
+    final key = GlobalKey<ModelSettingsPanelState>();
+    for (final width in [360.0, 320.0, 960.0]) {
+      tester.view.physicalSize = Size(width, 900);
+      await _pumpModelSettings(tester, bridge, key);
+      final l10n = AppLocalizations.of(key.currentContext!)!;
+      expect(tester.takeException(), isNull, reason: 'width $width');
+      expect(find.text(l10n.settingsModelCurrentMain), findsOneWidget);
+      expect(find.text(l10n.settingsModelMultimodalBadge), findsOneWidget);
+      expect(find.text('200K'), findsOneWidget);
+      expect(find.textContaining('12.01'), findsOneWidget);
+      expect(tester.getSize(find.text('Test Model')).width, greaterThan(0));
+    }
+  });
+
   testWidgets('function model mappings expand without decoding errors', (
     tester,
   ) async {
@@ -1324,6 +1367,7 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
   final _bindings = StreamController<Object?>.broadcast();
   final _profiles = StreamController<Object?>.broadcast();
   bool transferredSnapshots = false;
+  List<core.ProviderQuotaSnapshot> quotaSnapshots = const [];
 
   /// Reports whether a mounted consumer still observes model settings.
   bool get hasListeners => _bindings.hasListener || _profiles.hasListener;
@@ -1661,11 +1705,8 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
         );
         result = null;
       case 'getQuotaCenterState':
-        result = const core.ProviderQuotaCenterState(
-          snapshots: [],
-          budgets: [],
-          probeConfigs: [],
-          checkins: [],
+        result = core.ProviderQuotaCenterState(
+          snapshots: quotaSnapshots,
         ).toJson();
       case 'getProviderProfiles':
         result = [

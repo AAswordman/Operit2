@@ -169,13 +169,17 @@ class ProviderBalancePill extends StatelessWidget {
             ),
           if (summary != null) ...<Widget>[
             const SizedBox(width: 5),
-            Text(
-              summary,
-              style: tabularTextStyle(
-                theme.textTheme.labelSmall?.copyWith(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  color: isDark ? tint.withValues(alpha: 0.96) : tint,
+            Flexible(
+              child: Text(
+                summary,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: tabularTextStyle(
+                  theme.textTheme.labelSmall?.copyWith(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: isDark ? tint.withValues(alpha: 0.96) : tint,
+                  ),
                 ),
               ),
             ),

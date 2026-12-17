@@ -3919,61 +3919,67 @@ class _ProviderCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
-                    Text(
-                      provider.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                        fontWeight: OperitFontWeight.bold,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
                     Row(
                       children: <Widget>[
-                        Flexible(
+                        Expanded(
                           child: Text(
-                            displayedModel == null
-                                ? l10n.settingsModelNoModels
-                                : modelDisplayName(
-                                    displayedModel.id,
-                                    listedName: displayedModel.listed?.name,
-                                  ),
+                            provider.name,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.bodySmall!
-                                .copyWith(color: colorScheme.onSurfaceVariant),
+                            style: Theme.of(context).textTheme.titleSmall
+                                ?.copyWith(fontWeight: OperitFontWeight.bold),
                           ),
                         ),
-                        if (multimodal) ...<Widget>[
-                          const SizedBox(width: 6),
-                          _ProviderInfoBadge(
-                            label: l10n.settingsModelMultimodalBadge,
+                        const SizedBox(width: 8),
+                        if (chatProvider)
+                          SettingsActivePill(label: l10n.settingsModelCurrentMain)
+                        else
+                          Icon(
+                            Icons.chevron_right,
+                            size: 20,
+                            color: colorScheme.onSurfaceVariant,
                           ),
-                        ],
-                        if (contextLabel != null) ...<Widget>[
-                          const SizedBox(width: 6),
-                          _ProviderInfoBadge(label: contextLabel),
-                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: <Widget>[
+                        Text(
+                          displayedModel == null
+                              ? l10n.settingsModelNoModels
+                              : modelDisplayName(
+                                  displayedModel.id,
+                                  listedName: displayedModel.listed?.name,
+                                ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall!
+                              .copyWith(color: colorScheme.onSurfaceVariant),
+                        ),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: <Widget>[
+                            if (multimodal)
+                              _ProviderInfoBadge(
+                                label: l10n.settingsModelMultimodalBadge,
+                              ),
+                            if (contextLabel != null)
+                              _ProviderInfoBadge(label: contextLabel),
+                            if (quotaSnapshot case final snapshot?
+                                when snapshot.status == core_proxy.QuotaProbeStatus.ok)
+                              ProviderBalancePill(snapshot: snapshot),
+                          ],
+                        ),
                       ],
                     ),
                   ],
                 ),
               ),
-              const SizedBox(width: 8),
-              if (quotaSnapshot case final qSnap?
-                  when qSnap.status ==
-                      core_proxy.QuotaProbeStatus.ok) ...<Widget>[
-                ProviderBalancePill(snapshot: qSnap),
-                const SizedBox(width: 6),
-              ],
-              if (chatProvider)
-                SettingsActivePill(label: l10n.settingsModelCurrentMain)
-              else
-                Icon(
-                  Icons.chevron_right,
-                  size: 20,
-                  color: colorScheme.onSurfaceVariant,
-                ),
             ],
           ),
         ),
