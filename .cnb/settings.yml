@@ -1,0 +1,3 @@
+workspace:
+  launch:
+    cpus: 64
