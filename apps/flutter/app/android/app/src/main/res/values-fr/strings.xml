@@ -1,0 +1,22 @@
+<resources>
+    <string name="root_setup_title">Autorisation root</string>
+    <string name="root_setup_description">Choisissez l’exécutable su de votre appareil. L’enregistrement vérifie l’accès root à ce chemin.</string>
+    <string name="root_su_path">Chemin d’accès à su</string>
+    <string name="root_su_path_hint">Valeur par défaut : su. Saisissez un chemin sans guillemets.</string>
+    <string name="root_su_path_error">Saisissez un chemin d’accès à su valide, sans saut de ligne.</string>
+    <string name="root_save_authorize">Enregistrer et autoriser</string>
+    <string name="operit_shared_storage">Stockage interne</string>
+    <string name="operit_documents_private">Données de l’application Operit2</string>
+    <string name="operit_documents_runtime">Données d’exécution d’Operit2</string>
+    <string name="operit_documents_workspaces">Espaces de travail Operit2</string>
+    <string name="data_rescue_shortcut_short">Récupération des données</string>
+    <string name="data_rescue_shortcut_long">Ouvrir l’outil autonome de récupération des données</string>
+    <string name="operit_core_service_name">Noyau Operit</string>
+    <string name="operit_core_service_status">Le noyau est disponible en arrière-plan</string>
+    <string name="background_task_settings">Tâches en arrière-plan</string>
+    <string name="background_battery_usage">Utilisation de la batterie par l’application · Choisissez « Sans restriction »</string>
+    <string name="background_ignore_optimization">Demander à ignorer l’optimisation de la batterie</string>
+    <string name="ocr_cannot_read_image">Impossible de lire le fichier image : %1$s</string>
+    <string name="ocr_cannot_decode_bitmap_from_uri">Impossible de décoder l’image à partir de l’URI</string>
+    <string name="ocr_cannot_open_uri_stream">Impossible d’ouvrir le flux de lecture de l’URI</string>
+</resources>

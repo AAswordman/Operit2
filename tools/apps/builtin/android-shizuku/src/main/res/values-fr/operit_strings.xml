@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="operit_external_title">Shizuku externe</string>
+    <string name="operit_external_description">Si vous utilisez déjà Shizuku, démarrez-le, puis connectez-le et autorisez Operit ici. Si vous utilisez Sui, connectez-vous directement ci-dessous. Changer de service arrête le service intégré ; l’application externe gère le démarrage de son service.</string>
+    <string name="operit_external_authorize">Connecter et autoriser</string>
+    <string name="operit_use_sui">Utiliser Sui</string>
+    <string name="operit_stop_service">Arrêter le service</string>
+    <string name="operit_pairing_guide">Guide d’association</string>
+    <string name="operit_wireless_description">Aucun accès root requis. Associez l’appareil une fois, puis démarrez le service intégré. Le rétablissement au démarrage s’active automatiquement et conserve l’autorisation d’association. Il nécessite que le système autorise le débogage sans fil sur le réseau Wi-Fi utilisé. Arrêter le service désactive aussi son rétablissement automatique.</string>
+    <string name="operit_root_description">Activez le service intégré avec les droits root. Le rétablissement au démarrage s’active automatiquement et s’arrête lorsque vous arrêtez le service.</string>
+    <string name="operit_computer_description">Exécutez la commande depuis un ordinateur connecté pour activer le service intégré. Le rétablissement au démarrage utilise ensuite le débogage sans fil ; associez d’abord l’appareil ci-dessus. Aucun réglage distinct de rétablissement n’est nécessaire.</string>
+    <string name="operit_service_choose_activation">Choisissez un mode de démarrage ci-dessous</string>
+    <string name="operit_service_needs_authorization">En attente d’autorisation</string>
+    <string name="operit_service_authorized">Autorisé</string>
+    <string name="operit_service_recovery_ready">Autorisé · Rétablissement automatique activé</string>
+    <string name="operit_service_recovery_pending">Autorisé · Préparation du rétablissement automatique</string>
+</resources>

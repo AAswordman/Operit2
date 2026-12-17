@@ -1,0 +1,7 @@
+"share_attachment.adding" = "Добавление вложений…";
+"share_attachment.saved" = "Вложения сохранены. Откройте Operit2, чтобы добавить их в текущий чат.";
+"share_attachment.done" = "Готово";
+"share_attachment.failed" = "Не удалось добавить вложения";
+"share_attachment.close" = "Закрыть";
+"incoming_file.unavailable" = "Группа приложений Operit2 для приёма файлов недоступна.";
+"incoming_file.invalid" = "Отправленный объект нельзя прочитать как файл.";

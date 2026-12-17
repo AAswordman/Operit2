@@ -1,0 +1,5 @@
+"data_rescue.title" = "数据救援";
+"data_rescue.reopen_message" = "请先完全关闭 Operit，再从主屏幕快捷入口重新打开数据救援。";
+"data_rescue.acknowledge" = "知道了";
+"incoming_file.unavailable" = "Operit2 用于接收文件的应用组不可用。";
+"incoming_file.invalid" = "分享的内容不是可读取的文件。";

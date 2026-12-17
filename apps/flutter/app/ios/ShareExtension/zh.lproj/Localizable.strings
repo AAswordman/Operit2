@@ -1,0 +1,7 @@
+"share_attachment.adding" = "正在添加附件…";
+"share_attachment.saved" = "附件已保存。打开 Operit2 后将添加到当前对话。";
+"share_attachment.done" = "完成";
+"share_attachment.failed" = "无法添加附件";
+"share_attachment.close" = "关闭";
+"incoming_file.unavailable" = "Operit2 用于接收文件的应用组不可用。";
+"incoming_file.invalid" = "分享的内容不是可读取的文件。";

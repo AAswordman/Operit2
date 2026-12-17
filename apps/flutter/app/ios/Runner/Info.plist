@@ -18,6 +18,7 @@
 	<array>
 		<string>en</string>
 		<string>fr</string>
+		<string>ru</string>
 		<string>zh</string>
 	</array>
 	<key>CFBundleName</key>
@@ -126,7 +127,7 @@
 	<key>UIApplicationShortcutItems</key>
 	<array><dict>
 		<key>UIApplicationShortcutItemType</key><string>app.operit.data-rescue</string>
-		<key>UIApplicationShortcutItemTitle</key><string>数据救援 / Data Rescue</string>
+		<key>UIApplicationShortcutItemTitle</key><string>Data Rescue</string>
 		<key>UIApplicationShortcutItemIconType</key><string>UIApplicationShortcutIconTypeCloud</string>
 	</dict></array>
 	<key>UIApplicationSupportsIndirectInputEvents</key>

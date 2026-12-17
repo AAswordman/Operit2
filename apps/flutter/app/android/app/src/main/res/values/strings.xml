@@ -9,14 +9,14 @@
     <string name="operit_documents_private">Operit2 App Data</string>
     <string name="operit_documents_runtime">Operit2 Runtime Data</string>
     <string name="operit_documents_workspaces">Operit2 Workspaces</string>
-    <string name="data_rescue_shortcut_short">数据救援</string>
-    <string name="data_rescue_shortcut_long">打开独立数据救援</string>
+    <string name="data_rescue_shortcut_short">Data Rescue</string>
+    <string name="data_rescue_shortcut_long">Open standalone Data Rescue</string>
     <string name="operit_core_service_name">Operit Core</string>
     <string name="operit_core_service_status">Core runtime is available in the background</string>
     <string name="background_task_settings">Background tasks</string>
     <string name="background_battery_usage">App battery usage · Select “Unrestricted”</string>
     <string name="background_ignore_optimization">Request to ignore battery optimization</string>
-    <string name="ocr_cannot_read_image">无法读取图像文件: %1$s</string>
-    <string name="ocr_cannot_decode_bitmap_from_uri">无法从URI解码Bitmap</string>
-    <string name="ocr_cannot_open_uri_stream">无法打开URI的输入流</string>
+    <string name="ocr_cannot_read_image">Cannot read image file: %1$s</string>
+    <string name="ocr_cannot_decode_bitmap_from_uri">Cannot decode an image from the URI</string>
+    <string name="ocr_cannot_open_uri_stream">Cannot open the input stream for the URI</string>
 </resources>

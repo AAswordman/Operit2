@@ -1,0 +1,8 @@
+"Data Rescue" = "Восстановление данных";
+"NSBluetoothAlwaysUsageDescription" = "Operit2 использует Bluetooth, чтобы находить ближайшие устройства и подключаться к ним для обмена данными и управления.";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "Operit2 использует ваше текущее местоположение, чтобы по вашему запросу прикрепить его к чату.";
+"NSLocationWhenInUseUsageDescription" = "Operit использует ваше текущее местоположение только по вашему запросу на добавление геопозиции.";
+"NSPhotoLibraryAddUsageDescription" = "Operit сохраняет изображения в медиатеку, когда вы выбираете «Сохранить изображение» в меню «Поделиться».";
+"NSCameraUsageDescription" = "Operit2 использует камеру для сканирования кодов подключения устройств и съёмки фотографий для вложений в чатах.";
+"NSLocalNetworkUsageDescription" = "Operit2 использует локальную сеть для поиска ближайших устройств в вашем пространстве и подключения к ним.";
+"NSMicrophoneUsageDescription" = "Operit2 записывает речь, чтобы преобразовать её в текст.";

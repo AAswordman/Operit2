@@ -1,0 +1,7 @@
+"share_attachment.adding" = "Adding attachments…";
+"share_attachment.saved" = "Attachments saved. Open Operit2 to add them to the current chat.";
+"share_attachment.done" = "Done";
+"share_attachment.failed" = "Unable to add attachments";
+"share_attachment.close" = "Close";
+"incoming_file.unavailable" = "The Operit2 incoming-file App Group is unavailable.";
+"incoming_file.invalid" = "The shared item is not a readable file.";
