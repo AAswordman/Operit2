@@ -1,6 +1,7 @@
 //! Standalone bounded relay. No CoreNode, Space, device credentials or business dispatch.
 mod admin;
 mod monitor;
+mod path_trace;
 use std::net::SocketAddr;
 use monitor::{Meter, now};
 use serde_json::json;
@@ -292,7 +293,7 @@ impl Relay {
                 self.registry.lock().await.monitor.connected(tracking.id, peer.source, mode)
             } else { None };
             tokio::select! {
-                result = bridge(socket, &mut peer.socket, meter.as_deref()) => result,
+                result = bridge(socket, &mut peer.socket, meter.as_deref(), self, tracking.id, mode == "ice") => result,
                 _ = self.revoked(&token, &group) => Err("REGISTRATION_DENIED"),
             }
         }.await;
@@ -367,7 +368,8 @@ async fn send_message(socket: &mut WebSocket, message: Message) -> Result<(), &'
 }
 
 /// Forwards binary bytes in order; WebSocket heartbeat frames terminate at each hop.
-async fn bridge(left: &mut WebSocket, right: &mut WebSocket, meter: Option<&Meter>) -> Result<(), &'static str> {
+async fn bridge(left: &mut WebSocket, right: &mut WebSocket, meter: Option<&Meter>, relay: &Relay, id: u64, ice: bool) -> Result<(), &'static str> {
+    let mut trace = path_trace::Trace::new(ice && meter.is_some());
     let period = Duration::from_secs(20);
     let mut heartbeat = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
     let (mut left_seen, mut right_seen) = (Instant::now(), Instant::now());
@@ -380,7 +382,11 @@ async fn bridge(left: &mut WebSocket, right: &mut WebSocket, meter: Option<&Mete
             },
             message = left.recv() => match message {
                 Some(Ok(Message::Binary(bytes))) => { left_seen = Instant::now(); let size = bytes.len() as u64;
+                    let decision = trace.observe(true, &bytes);
                     send_message(right, Message::Binary(bytes)).await?;
+                    if let Some((code, done)) = decision {
+                        relay.registry.lock().await.monitor.decision(id, code, done);
+                    }
                     if let Some(meter) = meter { meter.outbound.fetch_add(size, std::sync::atomic::Ordering::Relaxed); } },
                 Some(Ok(Message::Ping(bytes))) => { left_seen = Instant::now(); send_message(left, Message::Pong(bytes)).await?; },
                 Some(Ok(Message::Pong(_))) => left_seen = Instant::now(),
@@ -389,7 +395,11 @@ async fn bridge(left: &mut WebSocket, right: &mut WebSocket, meter: Option<&Mete
             },
             message = right.recv() => match message {
                 Some(Ok(Message::Binary(bytes))) => { right_seen = Instant::now(); let size = bytes.len() as u64;
+                    let decision = trace.observe(false, &bytes);
                     send_message(left, Message::Binary(bytes)).await?;
+                    if let Some((code, done)) = decision {
+                        relay.registry.lock().await.monitor.decision(id, code, done);
+                    }
                     if let Some(meter) = meter { meter.inbound.fetch_add(size, std::sync::atomic::Ordering::Relaxed); } },
                 Some(Ok(Message::Ping(bytes))) => { right_seen = Instant::now(); send_message(right, Message::Pong(bytes)).await?; },
                 Some(Ok(Message::Pong(_))) => right_seen = Instant::now(),

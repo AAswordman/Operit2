@@ -291,12 +291,75 @@ async fn receiver_readiness_timeout_commits_relay_even_after_caller_is_ready() {
             &server,
             host(Some(Arc::new(NativeIceHost))),
             host(Some(Arc::new(StalledIce))),
-        ).await;
+        )
+        .await;
         assert!(caller.usesRelay());
         assert!(receiver.usesRelay());
         transfer(&caller, &receiver).await;
         caller.close().await;
         receiver.close().await;
         listener.close().await;
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+struct ReverseOnly;
+#[async_trait::async_trait]
+impl IceHost for ReverseOnly {
+    /// Only the initial controlling role stalls.
+    async fn createSession(
+        &self,
+        urls: Vec<String>,
+        offer: Option<String>,
+    ) -> HostResult<Arc<dyn IceSession>> {
+        if offer.is_none() {
+            StalledIce.createSession(urls, offer).await
+        } else {
+            assert_eq!(urls.len(), 2);
+            let session = NativeIceHost.createSession(urls, offer).await?;
+            Ok(session)
+        }
+    }
+}
+
+/// Exercise the second channel with actual Link frames.
+#[tokio::test]
+async fn reverse_round_recovers_without_relaying_business_bytes() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let server = server().await;
+        let (a, b, listener) = pair(
+            &server,
+            host(Some(Arc::new(ReverseOnly))),
+            host(Some(Arc::new(NativeIceHost))),
+        )
+        .await;
+        assert!(!a.usesRelay() && !b.usesRelay());
+        transfer(&a, &b).await;
+        a.close().await;
+        b.close().await;
+        listener.close().await;
+    })
+    .await
+    .unwrap();
+}
+
+/// Ensure the second binding actually yields distinct socket candidates.
+#[tokio::test]
+async fn parallel_bindings_have_distinct_mapped_ports() {
+    let server = server().await;
+    let url = url::Url::parse(&server.url).unwrap();
+    let stun = format!("stun:127.0.0.1:{}", url.port().unwrap());
+    let session = NativeIceHost
+        .createSession(vec![stun.clone(), stun], None)
+        .await
+        .unwrap();
+    let sdp = session.localDescription().await.unwrap();
+    session.close().await;
+    let ports: std::collections::HashSet<_> = sdp
+        .lines()
+        .filter(|line| line.starts_with("a=candidate:") && line.contains(" typ srflx"))
+        .filter_map(|line| line.split_whitespace().nth(5))
+        .collect();
+    assert!(ports.len() >= 2, "mapped port count {}", ports.len());
 }

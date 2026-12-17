@@ -38,7 +38,7 @@
         <div id="legend"></div><div id="trend"></div>
         <div class="line"><small id="start"></small><small id="end"></small></div>
       </section>
-      <section><h2>当前接入方式</h2><div id="modes"></div></section>
+      <section><h2>当前接入方式</h2><div id="modes"></div><div id="paths"></div></section>
     </div>
     <section><div class="line"><h2>在线发现组</h2><button data-goto="groups">查看全部 →</button></div><div id="top"></div></section>
     <details class="control"><summary>接入控制与统计说明</summary>
@@ -53,7 +53,7 @@
     <p>组 ID 为设备提交的哈希值。展开查看完整 ID、连接明细与事件。</p><div id="list"></div>
   </section>
   <section id="journal" hidden>
-    <div class="line filters"><input id="query" type="search" placeholder="搜索组 ID、设备、IP 或错误码" aria-label="搜索日志"><select id="kind" aria-label="事件类型"><option value="">全部事件</option><option value="open">接入请求</option><option value="connected">连接建立</option><option value="close">连接结束</option><option value="discover">发现查询</option><option value="rejected">拒绝与错误</option><option value="control">管理操作</option></select><small id="count"></small></div>
+    <div class="line filters"><input id="query" type="search" placeholder="搜索组 ID、设备、IP 或错误码" aria-label="搜索日志"><select id="kind" aria-label="事件类型"><option value="">全部事件</option><option value="open">接入请求</option><option value="connected">连接建立</option><option value="path">直连选路</option><option value="close">连接结束</option><option value="discover">发现查询</option><option value="rejected">拒绝与错误</option><option value="control">管理操作</option></select><small id="count"></small></div>
     <div id="events"></div>
   </section>
 </main>

@@ -1,9 +1,9 @@
 //! A single agreed carrier is selected before any Link authentication or business bytes.
-use super::{wire, ByteConnection, Socket};
 use super::super::IceBytes;
+use super::{wire, ByteConnection, Socket};
 use operit_host_api::{HostManager::HostManager, IceSession};
 use std::{future::Future, sync::Arc};
-use wire::{PathMessage, Response};
+use wire::{IceOutcome as Outcome, PathMessage, Response};
 
 /// Applies all negotiation deadlines through the installed platform scheduler.
 async fn bounded<T>(
@@ -81,6 +81,21 @@ async fn candidate(
             session.close().await;
             return Err("ICE description exceeds limit".into());
         }
+        let count = |kind: &str| {
+            description
+                .lines()
+                .filter(|line| line.starts_with("a=candidate:") && line.contains(kind))
+                .count()
+        };
+        operit_host_api::tryLogHostConsole(
+            3,
+            "PeerPath",
+            &format!(
+                "ICE candidates host={} mapped={}",
+                count(" typ host"),
+                count(" typ srflx")
+            ),
+        );
         Ok((session, description))
     })
     .await;
@@ -97,7 +112,7 @@ pub(super) async fn choose(
     socket: Arc<Socket>,
     caller: bool,
 ) -> Result<Arc<dyn ByteConnection>, String> {
-    let urls = match socket.response().await? {
+    let mut urls = match socket.response().await? {
         Response::Ready => return Ok(socket),
         Response::Negotiate { stunServers } => {
             operit_host_api::tryLogHostConsole(
@@ -113,11 +128,16 @@ pub(super) async fn choose(
         }
         _ => return Err("Unexpected relay connection response".into()),
     };
-    let selected = if caller {
-        offer(host, &socket, urls).await
-    } else {
-        answer(host, &socket, urls).await
-    }?;
+    let (mut selected, reverse) = attempt(host, &socket, urls.clone(), caller, false).await?;
+    if reverse {
+        // Native ICE binds an independent ephemeral socket per STUN entry.
+        // A second mapping also tolerates a lost binding request without
+        // disclosing the endpoint to any third-party STUN service.
+        if urls.len() == 1 {
+            urls.push(urls[0].clone());
+        }
+        selected = attempt(host, &socket, urls, !caller, true).await?.0;
+    }
     if let Some(session) = selected {
         // Confirm selection on the direct pipe before closing rendezvous. Otherwise
         // a fast receiver can close its relay socket before the dialer consumes Selected.
@@ -134,7 +154,8 @@ pub(super) async fn choose(
                 session.write(marker).await.map_err(|e| e.to_string())?;
             }
             Ok(())
-        }).await?;
+        })
+        .await?;
         socket.close().await;
         operit_host_api::tryLogHostConsole(4, "PeerPath", "Selected direct ICE data channel");
         Ok(Arc::new(IceBytes(session)))
@@ -144,92 +165,179 @@ pub(super) async fn choose(
     }
 }
 
-/// Offers candidates, checks the direct channel, then asks both endpoints to commit one path.
-async fn offer(
-    host: &HostManager,
-    socket: &Socket,
-    urls: Vec<String>,
-) -> Result<Option<Arc<dyn IceSession>>, String> {
-    let local = candidate(host, urls, None).await;
-    send(
-        host,
-        socket,
-        PathMessage::Offer {
-            description: local.as_ref().map(|(_, s)| s.clone()),
-        },
-    )
-    .await?;
-    let remote = match receive(host, socket, 5000).await? {
-        PathMessage::Answer { description } => description,
-        _ => return Err("Expected ICE answer".into()),
-    };
-    let direct = match (&local, remote) {
-        (Some((session, _)), Some(description)) => bounded(host, 4000, async {
-            session
-                .setRemoteDescription(description)
-                .await
-                .map_err(|e| e.to_string())?;
-            session.waitOpen().await.map_err(|e| e.to_string())
-        })
-        .await
-        .is_ok(),
-        _ => false,
-    };
-    send(host, socket, PathMessage::Select { direct }).await?;
-    let selected = match receive(host, socket, 4000).await? {
-        PathMessage::Selected { direct: selected } if !selected || direct => selected,
-        _ => return Err("Invalid ICE path acknowledgement".into()),
-    };
-    if let Some((session, _)) = local {
-        if selected {
-            return Ok(Some(session));
+const CAP: &str = "a=x-operit-reverse-ice:1\r\n";
+
+/// Exchange a standard optional SDP attribute only in the first round.
+fn advertise(local: &Option<(Arc<dyn IceSession>, String)>, enabled: bool) -> Option<String> {
+    local.as_ref().map(|(_, s)| {
+        if enabled {
+            format!("{}\r\n{CAP}", s.trim_end())
+        } else {
+            s.clone()
         }
-        session.close().await;
-    }
-    Ok(None)
+    })
 }
 
-/// Answers candidates and acknowledges the selected carrier before exposing business I/O.
-async fn answer(
+/// Strip the capability before handing SDP to the host.
+fn unpack(description: &mut Option<String>) -> bool {
+    let Some(value) = description else {
+        return false;
+    };
+    if let Some(raw) = value.strip_suffix(CAP) {
+        *value = raw.to_owned();
+        return true;
+    }
+    false
+}
+
+/// Distinguish invalid signaling, channel errors and elapsed checks.
+async fn readiness(
+    host: &HostManager,
+    session: &Arc<dyn IceSession>,
+    answer: Option<String>,
+) -> Outcome {
+    let initiator = answer.is_some();
+    bounded(host, if initiator { 4000 } else { 1500 }, async {
+        if let Some(sdp) = answer {
+            if session.setRemoteDescription(sdp).await.is_err() {
+                return Ok(Outcome::InvalidAnswer);
+            }
+        }
+        Ok(match session.waitOpen().await {
+            Ok(()) => Outcome::Direct,
+            Err(_) if initiator => Outcome::OpenFailed,
+            Err(_) => Outcome::ReceiverFailed,
+        })
+    })
+    .await
+    .unwrap_or(if initiator {
+        Outcome::OpenTimeout
+    } else {
+        Outcome::ReceiverTimeout
+    })
+}
+
+/// Both peers acknowledge failure before exchanging roles and opening fresh sockets.
+async fn attempt(
     host: &HostManager,
     socket: &Socket,
     urls: Vec<String>,
-) -> Result<Option<Arc<dyn IceSession>>, String> {
-    let local = match receive(host, socket, 5000).await? {
-        PathMessage::Offer {
-            description: Some(description),
-        } => candidate(host, urls, Some(description)).await,
-        PathMessage::Offer { description: None } => None,
-        _ => return Err("Expected ICE offer".into()),
-    };
-    send(
-        host,
-        socket,
-        PathMessage::Answer {
-            description: local.as_ref().map(|(_, s)| s.clone()),
-        },
-    )
-    .await?;
-    let selected = match receive(host, socket, 7000).await? {
-        PathMessage::Select { direct } => direct,
-        _ => return Err("Expected ICE path selection".into()),
-    };
-    let direct = if let Some((session, _)) = &local {
-        selected
-            && bounded(host, 1500, async {
-                session.waitOpen().await.map_err(|e| e.to_string())
-            })
-            .await
-            .is_ok()
+    initiator: bool,
+    second: bool,
+) -> Result<(Option<Arc<dyn IceSession>>, bool), String> {
+    let (local, modern, result) = if initiator {
+        let local = candidate(host, urls, None).await;
+        send(
+            host,
+            socket,
+            PathMessage::Offer {
+                description: advertise(&local, !second),
+            },
+        )
+        .await?;
+        let PathMessage::Answer { mut description } = receive(host, socket, 5000).await? else {
+            return Err("Expected ICE answer".into());
+        };
+        let modern = second || (local.is_some() && unpack(&mut description));
+        let outcome = match (&local, description) {
+            (None, _) => Outcome::OfferUnavailable,
+            (_, None) => Outcome::AnswerUnavailable,
+            (Some((session, _)), Some(sdp)) => readiness(host, session, Some(sdp)).await,
+        };
+        send(
+            host,
+            socket,
+            if modern {
+                PathMessage::Verdict { outcome }
+            } else {
+                PathMessage::Select {
+                    direct: outcome == Outcome::Direct,
+                }
+            },
+        )
+        .await?;
+        let result = match receive(host, socket, 4000).await? {
+            PathMessage::Verdict { outcome: reply }
+                if modern
+                    && (reply == outcome
+                        || (outcome == Outcome::Direct
+                            && matches!(
+                                reply,
+                                Outcome::ReceiverFailed | Outcome::ReceiverTimeout
+                            ))) =>
+            {
+                reply
+            }
+            PathMessage::Selected { direct }
+                if !modern && (!direct || outcome == Outcome::Direct) =>
+            {
+                if !direct && outcome == Outcome::Direct {
+                    Outcome::ReceiverFailed
+                } else {
+                    outcome
+                }
+            }
+            _ => return Err("Invalid ICE path acknowledgement".into()),
+        };
+        (local, modern, result)
     } else {
-        false
+        let PathMessage::Offer { mut description } = receive(host, socket, 5000).await? else {
+            return Err("Expected ICE offer".into());
+        };
+        let supported = second || unpack(&mut description);
+        let local = match description {
+            Some(sdp) => candidate(host, urls, Some(sdp)).await,
+            None => None,
+        };
+        let modern = second || (supported && local.is_some());
+        send(
+            host,
+            socket,
+            PathMessage::Answer {
+                description: advertise(&local, modern && !second),
+            },
+        )
+        .await?;
+        let outcome = match receive(host, socket, 7000).await? {
+            PathMessage::Verdict { outcome } if modern => outcome,
+            PathMessage::Select { direct } if !modern => {
+                if direct {
+                    Outcome::Direct
+                } else {
+                    Outcome::OpenFailed
+                }
+            }
+            _ => return Err("Expected ICE path selection".into()),
+        };
+        let result = match (&local, outcome) {
+            (None, _) => Outcome::AnswerUnavailable,
+            (Some((session, _)), Outcome::Direct) => readiness(host, session, None).await,
+            _ => outcome,
+        };
+        send(
+            host,
+            socket,
+            if modern {
+                PathMessage::Verdict { outcome: result }
+            } else {
+                PathMessage::Selected {
+                    direct: result == Outcome::Direct,
+                }
+            },
+        )
+        .await?;
+        (local, modern, result)
     };
-    send(host, socket, PathMessage::Selected { direct }).await?;
+    operit_host_api::tryLogHostConsole(
+        3,
+        "PeerPath",
+        &format!("ICE reverse={second} outcome={result:?}"),
+    );
     if let Some((session, _)) = local {
-        if direct {
-            return Ok(Some(session));
+        if result == Outcome::Direct {
+            return Ok((Some(session), false));
         }
         session.close().await;
     }
-    Ok(None)
+    Ok((None, modern && !second))
 }

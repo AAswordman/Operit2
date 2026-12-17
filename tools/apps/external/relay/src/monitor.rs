@@ -46,6 +46,7 @@ pub struct Session {
     pub node: Option<String>,
     pub mode: &'static str,
     pub since: u64,
+    pub attempts: Vec<&'static str>,
     #[serde(skip)]
     pub meter: Arc<Meter>,
 }
@@ -53,6 +54,7 @@ pub struct Session {
 #[derive(Default)]
 pub struct Monitor {
     pub enabled: bool,
+    paths: BTreeMap<&'static str,u64>,
     next: u64,
     sequence: u64,
     live: BTreeMap<u64, Session>,
@@ -98,6 +100,7 @@ impl Monitor {
             peer: None,
             mode,
             since: now(),
+            attempts: Vec::new(),
             device: device.map(|d| d.displayName.clone()),
             node: device.map(|d| d.nodeId.clone()),
             meter: Arc::default(),
@@ -105,6 +108,26 @@ impl Monitor {
         self.event(json!({"at":row.since,"kind":"open","session":row}));
         self.live.insert(id, row);
         id
+    }
+
+    /// Count acknowledged decisions only. Neither endpoint supplies arbitrary labels.
+    pub fn decision(&mut self, id: u64, code: &'static str, final_round: bool) {
+        let Some(row) = self.live.get_mut(&id) else { return };
+        if row.mode != "ice" || row.attempts.len() >= 2 { return; }
+        row.attempts.push(code);
+        let key = if code == "direct" {
+            row.mode = "direct";
+            if final_round { "reverse" } else { "first" }
+        } else {
+            if final_round || matches!(code,"legacyRelay" | "offerUnavailable" | "answerUnavailable") {
+                row.mode = "relay";
+                *self.paths.entry("relay").or_default() += 1;
+            }
+            code
+        };
+        *self.paths.entry(key).or_default() += 1;
+        let event = json!({"at":now(),"kind":"path","session":row,"outcome":code});
+        self.event(event);
     }
 
     /// Records only the protocol actually selected by the relay handshake.
@@ -161,7 +184,7 @@ impl Monitor {
             .map(|s| json!({"session":s,"bytes":s.meter.bytes()}))
             .collect();
         json!({"version":env!("CARGO_PKG_VERSION"),"started":self.started,"at":now(),"bytes":self.total(),
-            "sessions":sessions,"events":self.events,"samples":self.samples,"denied":self.denied,
+            "paths":self.paths,"sessions":sessions,"events":self.events,"samples":self.samples,"denied":self.denied,
             "completed":self.recent})
     }
 }

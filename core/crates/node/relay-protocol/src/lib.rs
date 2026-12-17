@@ -104,6 +104,21 @@ pub enum PathMessage {
     Answer { description: Option<String> },
     Select { direct: bool },
     Selected { direct: bool },
+    Verdict { outcome: IceOutcome },
+}
+
+/// Bounded telemetry without addresses or application data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum IceOutcome {
+    Direct,
+    OfferUnavailable,
+    AnswerUnavailable,
+    InvalidAnswer,
+    OpenFailed,
+    OpenTimeout,
+    ReceiverFailed,
+    ReceiverTimeout,
 }
 
 /// Derives public lookup identifiers without disclosing their private input.

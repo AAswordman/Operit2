@@ -1,8 +1,9 @@
 'use strict'
 // Resolve static page controls.
 const el = id => document.getElementById(id)
-const modes = {listen:'接收端注册',dial:'等待接听',dialIce:'等待 ICE 接听',relay:'WebSocket 转发',ice:'ICE 协商',accept:'接听',acceptIce:'ICE 接听',discover:'发现查询',invalid:'无效请求'}
-const kinds = {open:'接入请求',connected:'连接建立',close:'连接结束',discover:'发现查询',rejected:'请求拒绝',pause:'暂停接入',resume:'恢复接入'}
+const outcomes = {direct:'双方选择直连',legacyRelay:'单轮转中继，原因未上报',offerUnavailable:'发起端候选收集失败',answerUnavailable:'应答端候选收集失败',invalidAnswer:'应答描述无效',openFailed:'发起端通道失败',openTimeout:'发起端建连超时',receiverFailed:'应答端通道失败',receiverTimeout:'应答端就绪超时'}
+const modes = {direct:'已选择直连',listen:'接收端注册',dial:'等待接听',dialIce:'等待 ICE 接听',relay:'WebSocket 转发',ice:'ICE 协商',accept:'接听',acceptIce:'ICE 接听',discover:'发现查询',invalid:'无效请求'}
+const kinds = {path:'直连选路',open:'接入请求',connected:'连接建立',close:'连接结束',discover:'发现查询',rejected:'请求拒绝',pause:'暂停接入',resume:'恢复接入'}
 let token = '', busy = false, data, tab = 'home'
 const expanded = new Set()
 
@@ -67,6 +68,13 @@ function chart() {
 }
 // Separate listening leases, active pipes and pending requests.
 function donut() {
+  const {first=0,reverse=0,relay=0,...reasons}=data.paths || {}
+  const finished=first+reverse+relay
+  const summary='ICE 选路 · '+finished+' 次'+(finished?' · 直连 '+Math.round((first+reverse)*100/finished)+'%':'')
+  const detail='<p>首轮直连 '+first+' · 反向直连 '+reverse+' · 转中继 '+relay+'</p>'+
+    Object.entries(reasons).map(([code,n])=>'<p>'+esc(outcomes[code] ?? code)+' · '+n+' 次</p>').join('')+
+    '<small>自服务启动，按双方选路确认统计。失败按轮次计，直连后流量不可见。</small>'
+  el('paths').innerHTML=disclosure('paths','entry',summary,detail)
   const counts = [0,0,0,0]
   for (const {session:s} of data.sessions) counts[s.mode==='listen'?0:s.mode==='relay'?1:s.mode==='ice'?2:3]++
   const total = data.sessions.length
@@ -102,6 +110,7 @@ function directory() {
 // Show connection metadata and both transport endpoints.
 function sessionInfo(s, pair, at) {
   const rows=['#'+s.id+' · '+modes[s.mode], '开始 '+stamp(s.since)+' · 时长 '+age(at-s.since)]
+  for (const [i,code] of (s.attempts || []).entries()) rows.push((i?'反向':'首轮')+' · '+esc(outcomes[code] ?? code))
   if(s.source) rows.push((s.mode==='listen'?'来源 ':'主叫 ')+esc(s.source))
   if(s.peer) rows.push('接听 '+esc(s.peer))
   if(s.device) rows.push('接收设备 '+esc(s.device))
@@ -116,7 +125,7 @@ function matches(values,query) {
 // Filter by connection identity, remote address, or typed failure.
 function eventMatch(e,q) {
   const s=e.session
-  return matches([s?.group,e.group,s?.source,e.source,s?.peer,s?.device,s?.node,e.reason,e.action,kinds[e.kind],s?.id],q)
+  return matches([s?.group,e.group,s?.source,e.source,s?.peer,s?.device,s?.node,e.reason,e.action,e.outcome,outcomes[e.outcome],kinds[e.kind],s?.id],q)
 }
 // Use native disclosures so keyboard and touch access the same details.
 function disclosure(key,cls,summary,body) {
@@ -127,7 +136,7 @@ function eventRow(e) {
   const s=e.session
   const group=s?.group ?? e.group
   const label=group ? group.slice(0,12) : '—'
-  const main='<small>'+stamp(e.at)+'</small><span class="badge '+(e.reason?'bad':'')+'">'+kinds[e.kind]+'</span><code>'+esc(label)+'</code><span>'+esc(e.reason ?? s?.device ?? s?.source ?? e.source ?? '管理操作')+'</span>'
+  const main='<small>'+stamp(e.at)+'</small><span class="badge '+(e.reason?'bad':'')+'">'+kinds[e.kind]+'</span><code>'+esc(label)+'</code><span>'+esc(outcomes[e.outcome] ?? e.reason ?? s?.device ?? s?.source ?? e.source ?? '管理操作')+'</span>'
   let body=group ? '<code>'+esc(group)+'</code>' : ''
   if(s) body+=sessionInfo(s,e.bytes,e.at)
   if(e.source) body+='<p>来源 '+esc(e.source)+'</p>'
