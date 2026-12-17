@@ -7,6 +7,7 @@ import 'package:operit2/core/link/CoreLinkCodec.dart';
 import 'package:operit2/core/link/CoreLinkProtocol.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/ui/features/chat/components/workspace/WorkspaceDeviceSessionPicker.dart';
+import 'package:operit2/l10n/generated/app_localizations.dart';
 
 /// Checks device discovery and owner-preserving selections for both session kinds.
 void main() {
@@ -18,6 +19,9 @@ void main() {
         WorkspaceDeviceSessionSelection? selected;
         await tester.pumpWidget(
           MaterialApp(
+            locale: const Locale('zh'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
             home: Scaffold(
               body: Builder(
                 builder: (context) => TextButton(

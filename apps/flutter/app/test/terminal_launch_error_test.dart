@@ -8,6 +8,9 @@ import 'package:operit2/core/link/CoreLinkProtocol.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/ui/features/chat/components/workspace/terminal/WorkspaceTerminalLaunch.dart';
 import 'package:operit2/ui/features/chat/components/workspace/terminal/WorkspaceTerminalSessions.dart';
+import 'package:operit2/l10n/generated/app_localizations.dart';
+import 'package:operit2/data/preferences/UserPreferencesManager.dart';
+import 'package:operit2/data/preferences/AppLanguage.dart';
 
 class _FailingTerminalBridge extends OperitRuntimeBridge {
   final calls = <CoreCallRequest>[];
@@ -30,6 +33,8 @@ class _FailingTerminalBridge extends OperitRuntimeBridge {
 
 /// Verifies that manual terminal failures retain their own UI and exact host selection.
 void main() {
+  setUp(() => UserPreferencesManager.appLanguage.value = AppLanguage.chinese);
+  tearDown(() => UserPreferencesManager.appLanguage.value = AppLanguage.system);
   for (final terminal in ['proot', 'ish']) {
     testWidgets('$terminal startup failure stays in the terminal dialog', (
       tester,
@@ -42,6 +47,9 @@ void main() {
       Future<void>? launch;
       await tester.pumpWidget(
         MaterialApp(
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: Scaffold(
             body: Builder(
               builder: (context) => TextButton(
@@ -105,6 +113,9 @@ void main() {
     Future<void>? launch;
     await tester.pumpWidget(
       MaterialApp(
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
         home: Builder(
           builder: (context) => TextButton(
             onPressed: () {
@@ -137,6 +148,9 @@ void main() {
     var workspaceTaps = 0;
     await tester.pumpWidget(
       MaterialApp(
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
         home: Scaffold(
           body: Builder(
             builder: (context) => Column(
@@ -177,6 +191,9 @@ void main() {
     Future<void>? launch;
     await tester.pumpWidget(
       MaterialApp(
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
         home: Builder(
           builder: (context) => TextButton(
             onPressed: () {

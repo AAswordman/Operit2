@@ -14,12 +14,15 @@ import 'package:operit2/ui/main/screens/ScreenRouteRegistry.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 
 import 'support/native_sidebar_bridge.dart';
+import 'package:operit2/data/preferences/AppLanguage.dart';
 
 const _panelKey = ValueKey('desktop-conversation-panel');
 const _handleKey = ValueKey('desktop-conversation-resize-handle');
 const _contentKey = ValueKey('resize-main-content');
 
 void main() {
+  setUp(() => UserPreferencesManager.appLanguage.value = AppLanguage.chinese);
+  tearDown(() => UserPreferencesManager.appLanguage.value = AppLanguage.system);
   for (final zoom in <double>[1, 1.25]) {
     testWidgets('mouse resize follows local movement at zoom $zoom', (
       tester,
@@ -256,6 +259,7 @@ Future<void> _pumpLayout(
       unconfiguredChildEnabled: true,
       hostInteractionHostsEnabled: false,
       child: MaterialApp(
+        locale: const Locale('zh'),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         home: Scaffold(

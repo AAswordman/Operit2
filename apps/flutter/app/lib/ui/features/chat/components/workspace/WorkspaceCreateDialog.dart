@@ -83,9 +83,7 @@ class _WorkspaceCreateDialogState extends State<WorkspaceCreateDialog> {
                 ),
               ),
               const SizedBox(height: 12),
-              const Text(
-                '同时创建与工作区同名的共享工作区和非共享工作区。共享工作区用于同步资料，非共享工作区用于 Git、依赖与构建；Android 上固定存放在应用内部私有存储。',
-              ),
+              Text(l10n.workspaceCreateDualScopeHint),
               if (_dialogError != null) ...<Widget>[
                 const SizedBox(height: 10),
                 Text(

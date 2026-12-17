@@ -1854,9 +1854,11 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     final chatId = widget.currentChatId;
     showDialog<void>(
       context: context,
-      builder: (context) => WorkspaceCreateDialog(
+      builder: (dialogContext) => WorkspaceCreateDialog(
         onCreateWorkspace: (name) {
-          if (widget.currentChatId != chatId) throw StateError('当前对话已切换');
+          if (widget.currentChatId != chatId) {
+            throw StateError(dialogContext.l10n.workspaceCurrentChatSwitched);
+          }
           return _createWorkspace(name);
         },
       ),
@@ -2091,8 +2093,10 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
       if (!mounted || widget.currentChatId != chatId) return;
       final id = await showDialog<String>(
         context: context,
-        builder: (_) =>
-            WorkspacePickerDialog(workspaces: workspaces, title: '选择现有工作区'),
+        builder: (dialogContext) => WorkspacePickerDialog(
+          workspaces: workspaces,
+          title: dialogContext.l10n.workspaceSelectExisting,
+        ),
       );
       if (!mounted || widget.currentChatId != chatId || id == null) return;
       await widget.chatCore.moveChatToWorkspace(
@@ -2133,18 +2137,24 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
       );
       if (!mounted || widget.currentChatId != chatId) return;
       if (missing.isEmpty) {
-        AppToastController.instance.show('共享工作区和非共享工作区均已存在');
+        AppToastController.instance.show(
+          context.l10n.workspaceBothInternalScopesExist,
+        );
         return;
       }
       final shared = await showDialog<bool>(
         context: context,
-        builder: (_) => SimpleDialog(
-          title: const Text('创建内部工作区'),
+        builder: (dialogContext) => SimpleDialog(
+          title: Text(dialogContext.l10n.workspaceCreateInternal),
           children: [
             for (final shared in missing)
               SimpleDialogOption(
-                onPressed: () => Navigator.of(context).pop(shared),
-                child: Text(shared ? '共享工作区' : '非共享工作区'),
+                onPressed: () => Navigator.of(dialogContext).pop(shared),
+                child: Text(
+                  shared
+                      ? dialogContext.l10n.workspaceScopeShared
+                      : dialogContext.l10n.workspaceScopeNonShared,
+                ),
               ),
           ],
         ),

@@ -21,9 +21,12 @@ import 'package:operit2/ui/main/components/NavigationDrawerAppearance.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 import 'package:operit2/ui/main/layout/SidebarDockPreferences.dart';
 import 'package:operit2/ui/main/screens/ScreenRouteRegistry.dart';
+import 'package:operit2/data/preferences/AppLanguage.dart';
 
 /// Verifies independent previews preserve conversation context and workspace isolation.
 void main() {
+  setUp(() => UserPreferencesManager.appLanguage.value = AppLanguage.chinese);
+  tearDown(() => UserPreferencesManager.appLanguage.value = AppLanguage.system);
   setUpAll(ClientLogger.initialize);
   test(
     'conversation tree keeps surviving orphans visible and rejects cycles',
@@ -733,6 +736,9 @@ void main() {
       for (final (headerWidth, tabWidth) in [(195.0, 98.0), (125.0, 245.0)]) {
         await tester.pumpWidget(
           MaterialApp(
+            locale: const Locale('zh'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
             home: Scaffold(
               body: MediaQuery(
                 data: MediaQueryData(textScaler: TextScaler.linear(scale)),

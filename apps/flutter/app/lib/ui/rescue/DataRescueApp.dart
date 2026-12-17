@@ -536,9 +536,9 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
             child: ListView(
               padding: const EdgeInsets.all(24),
               children: [
-                const Text(
-                  '备份与恢复',
-                  style: TextStyle(
+                Text(
+                  context.l10n.settingsDataBackupSection,
+                  style: const TextStyle(
                     fontSize: 26,
                     fontWeight: OperitFontWeight.bold,
                   ),

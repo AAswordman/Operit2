@@ -278,19 +278,19 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
           ] else ...<({String id, String label, String value, Color color})>[
             (
               id: 'window',
-              label: '窗口',
+              label: context.l10n.workspaceContextWindowShort,
               value: formatCompactTokenCount(used),
               color: accent,
             ),
             (
               id: 'input',
-              label: '输入',
+              label: context.l10n.settingsDataInputTokens,
               value: formatCompactTokenCount(summary.inputTokenCount),
               color: colors.secondary,
             ),
             (
               id: 'output',
-              label: '输出',
+              label: context.l10n.settingsDataOutputTokens,
               value: formatCompactTokenCount(summary.outputTokenCount),
               color: colors.tertiary,
             ),
@@ -298,7 +298,7 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
           if (hasLimit)
             (
               id: 'remain',
-              label: '剩余',
+              label: context.l10n.workspaceContextRemainingShort,
               value: formatCompactTokenCount(remaining),
               color: colors.outline,
             ),

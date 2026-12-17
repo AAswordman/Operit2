@@ -37,7 +37,7 @@ void main() {
     await tester.pumpWidget(_surface('before ```code'));
     expect(find.text('before ```code'), findsOneWidget);
     await tester.pumpWidget(_surface('before ```code``` after'));
-    expect(find.text('before [代码] after'), findsOneWidget);
+    expect(find.text('before [Code] after'), findsOneWidget);
     await tester.pumpWidget(_surface('replacement body'));
     expect(find.text('replacement body'), findsOneWidget);
     await tester.pumpWidget(_surface('replacement body', streaming: false));

@@ -58,6 +58,10 @@ void main() {
   testWidgets('model refreshes coalesce and never publish an obsolete chat', (
     tester,
   ) async {
+    final language = UserPreferencesManager.appLanguage;
+    final previousLanguage = language.value;
+    language.value = AppLanguage.english;
+    addTearDown(() => language.value = previousLanguage);
     final bridge = _ModelBridge();
     final viewModel = ChatViewModel(bridge: bridge);
     final controller = TextEditingController();
@@ -92,7 +96,7 @@ void main() {
     await mount('old');
     await tester.pump();
     expect(bridge.bindings.length, 1);
-    expect(find.text('加载中...'), findsOneWidget);
+    expect(find.text('Loading...'), findsOneWidget);
     for (var index = 0; index < 20; index++) {
       ToolPkgCatalogChangeBus.notifyCatalogChanged();
     }
@@ -118,7 +122,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(bridge.bindings.length, 3);
     expect(find.text('Current Model'), findsWidgets);
-    expect(find.text('加载中...'), findsNothing);
+    expect(find.text('Loading...'), findsNothing);
     bridge.complete(2, 'updated-model');
     await tester.pumpAndSettle();
     expect(find.text('Updated Model'), findsWidgets);
@@ -127,12 +131,12 @@ void main() {
     await mount('next');
     await tester.pumpAndSettle();
     expect(bridge.bindings.length, 4);
-    expect(find.text('加载中...'), findsOneWidget);
+    expect(find.text('Loading...'), findsOneWidget);
     expect(find.text('Updated Model'), findsNothing);
     bridge.complete(3, 'next-model');
     await tester.pumpAndSettle();
     expect(find.text('Next Model'), findsWidgets);
-    expect(find.text('加载中...'), findsNothing);
+    expect(find.text('Loading...'), findsNothing);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
