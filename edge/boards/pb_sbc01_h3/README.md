@@ -6,6 +6,29 @@ This entry starts the full Core tree on PB_SBC01_H3, attaches board-owned
 robot face capabilities through Host API, and serves the authenticated Link
 endpoint for phones, desktops, and Web Access clients.
 
+## ARMv7 Linux
+
+The standalone Core embeds its plugin assets. Prepare the model catalog and
+runtime packages as described in BUILDING.md before a release build. For
+`armv7-unknown-linux-gnueabihf`, the native scheduler runs each JavaScript
+realm in QuickJS on the existing worker. Other desktop targets still use V8.
+The H3 ARM build uses rustls HTTP without TLS impersonation profiles and
+omits the native LLM backend. It still uses the regular Core and device space.
+
+With the Rust target, an armhf cross compiler and QEMU user emulation installed,
+run the shared host contract tests from the repository root on Linux.
+
+```bash
+export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER=arm-linux-gnueabihf-gcc
+export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_RUNNER="qemu-arm-static -L /usr/arm-linux-gnueabihf"
+cargo test --manifest-path hosts/common/operit-host-native-scheduler/Cargo.toml \
+  --target armv7-unknown-linux-gnueabihf javascript_runtime -- --test-threads=1
+```
+
+For deployment, link against a sysroot matching the board's glibc. Verify a
+read-only plugin call on the board after pairing. A replicated package file
+alone does not prove that its registration script executed.
+
 ## Binaries
 
 ```text
