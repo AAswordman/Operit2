@@ -328,7 +328,7 @@ async fn workspace_open_worker() {
         assert!(!pending.is_finished(), "open must await the actual owner response");
         assert_eq!(filesystem.openCalls.load(Ordering::SeqCst), 1);
         assert_eq!(filesystem.completedCalls.load(Ordering::SeqCst), 0);
-        assert!(filesystem.workerNames.lock().unwrap()[0].starts_with("operit-blk-"));
+        assert!(filesystem.workerNames.lock().unwrap()[0].starts_with("operit-w-"));
         let payload = owner.fileOpen.as_ref().unwrap();
         assert_eq!(Path::new(&payload.path), sample.as_path());
 

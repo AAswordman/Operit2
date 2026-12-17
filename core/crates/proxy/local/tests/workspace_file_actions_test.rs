@@ -106,7 +106,7 @@ async fn workspace_file_actions_worker() {
         std::fs::write(project.join("src/nested/data.bin"), [0, 255, 1, 128]).unwrap();
         std::fs::write(project.join("report.txt"), "original").unwrap();
         std::fs::write(project.join("existing.txt"), "keep me").unwrap();
-        let storage = Arc::new(NativeRuntimeStorageHost::new(runtime_root, workspace_root));
+        let storage = Arc::new(NativeRuntimeStorageHost::new(runtime_root.clone(), workspace_root));
         let context = HostManager {
             httpHost: Some(Arc::new(NativeHttpHost::new())),
             fileSystemHost: Some(Arc::new(PosixFileSystemHost::new())),
@@ -268,8 +268,8 @@ async fn workspace_file_actions_worker() {
             CoreCallRequest::new("mount-picker", service, "listWorkspaceBindingDirectories",
                 toCoreValue(json!({"path": mounted.path})).unwrap()))
             .await.result.unwrap()).unwrap();
-        assert_eq!(picker_entries[0].name, "src");
-        assert!(picker_entries[0].isDirectory);
+        let src = picker_entries.iter().position(|entry| entry.name == "src").unwrap();
+        assert!(picker_entries[..=src].iter().all(|entry| entry.isDirectory));
         let existing = picker_entries.iter().find(|entry| entry.name == "existing.txt").unwrap();
         assert!(!existing.isDirectory);
         assert_eq!(existing.path, format!("{}/existing.txt", mounted.path));
@@ -341,9 +341,61 @@ async fn workspace_file_actions_worker() {
         assert!(mutate!("move", remote_path("new.txt"), remote_path("report.txt")).is_err());
         assert!(mutate!("delete", remote_name, None::<String>).is_err());
         assert!(mutate!("delete", remote_path("../report.txt"), None::<String>).is_err());
-        CoreLinkSharedClient::call(&proxy, CoreCallRequest::new("remote-open", service, "openWorkspaceFile",
-            toCoreValue(json!({"chatId": chat_id, "relativePath": remote_path("report.txt")})).unwrap()))
-            .await.result.unwrap();
+        macro_rules! file_action {
+            ($method:expr, $path:expr) => {
+                Box::pin(CoreLinkSharedClient::call(&proxy, CoreCallRequest::new("workspace-action", service, $method,
+                    toCoreValue(json!({"path": $path})).unwrap()))).await.result
+            };
+        }
+        use operit_runtime::services::WorkspaceService::WorkspaceFileInfo;
+        let address = format!("{remote_address}/report.txt");
+        let local = "/operitapp/workspaces/project/report.txt";
+        let here: WorkspaceFileInfo = fromCoreValue(file_action!("inspectWorkspaceFile", local).unwrap()).unwrap();
+        assert!(!here.remote);
+        assert_eq!(here.size, 8);
+        let path: String = fromCoreValue(file_action!("downloadWorkspaceFile", local).unwrap()).unwrap();
+        assert_eq!(path, local);
+        let before = requests.lock().unwrap().len();
+        let there: WorkspaceFileInfo = fromCoreValue(file_action!("inspectWorkspaceFile", &address).unwrap()).unwrap();
+        assert!(there.remote);
+        assert_eq!(there.size, 14);
+        assert!(requests.lock().unwrap()[before..].iter().all(|request| request.tool_name == "file_exists"));
+        let apk = format!("{remote_address}/release.apk");
+        let sample = vec![0x5au8; 2 * 524288 + 17];
+        std::fs::write(remote_project.join("release.apk"), &sample).unwrap();
+        let before = requests.lock().unwrap().len();
+        let downloaded: String = fromCoreValue(file_action!("downloadWorkspaceFile", &apk).unwrap()).unwrap();
+        assert!(downloaded.starts_with("/operitapp/data/temp/clean_on_exit/workspace_downloads/"));
+        assert!(downloaded.ends_with("/release.apk"));
+        let saved = runtime_root.join(downloaded.strip_prefix("/operitapp/data/").unwrap());
+        assert_eq!(std::fs::read(&saved).unwrap(), sample);
+        let app = LocalCoreProxy::generatedTargetForSchema("application").unwrap();
+        macro_rules! report {
+            ($method:expr, $args:expr) => {{
+                let result = Box::pin(CoreLinkSharedClient::call(&proxy, CoreCallRequest::new("storage", app,
+                    $method, toCoreValue($args).unwrap()))).await.result.unwrap();
+                let report: serde_json::Value = fromCoreValue(result).unwrap();
+                report
+            }};
+        }
+        let usage = report!("storageUsage", json!({}));
+        assert_eq!(usage["limitMiB"], 512);
+        let categories = usage["categories"].as_array().unwrap();
+        let cache = categories.iter().find(|group| group["kind"] == "cache").unwrap();
+        assert_eq!(cache["largest"][0]["bytes"], sample.len());
+        assert!(cache["largest"][0]["path"].as_str().unwrap().ends_with("/release.apk"));
+        assert!(categories.iter().any(|group| group["kind"] == "workspaces"));
+        assert_eq!(report!("setFileCacheLimit", json!({"limitMiB": 1}))["limitMiB"], 1);
+        assert!(saved.exists(), "resizing must preserve current downloads");
+        assert_eq!(report!("clearFileCache", json!({}))["limitMiB"], 1);
+        assert!(!saved.exists());
+        assert_eq!(std::fs::read(remote_project.join("release.apk")).unwrap(), sample);
+        assert_eq!(report!("setFileCacheLimit", json!({"limitMiB": 512}))["limitMiB"], 512);
+        {
+            let calls = requests.lock().unwrap();
+            assert_eq!(calls[before..].len(), 3);
+            assert!(calls[before..].iter().all(|request| request.tool_name == "__fs_read_chunk"));
+        }
         let suggestions: Vec<WorkspaceFileEntry> = fromCoreValue(CoreLinkSharedClient::call(&proxy,
             CoreCallRequest::new("remote-mentions", service, "listMentionWorkspaceSuggestions",
                 toCoreValue(json!({"chatId": chat_id, "searchQuery": "remote.txt"})).unwrap()))
@@ -361,7 +413,7 @@ async fn workspace_file_actions_worker() {
             core.handleAttachment(format!("workspace_mention:{}", remote_path("report.txt"))).await;
             assert!(core.attachments.iter().any(|entry| entry.content.contains("File content:\nremote content")));
         }
-        assert!(requests.lock().unwrap().iter().any(|request| request.tool_name == "open_file"));
+        assert!(!requests.lock().unwrap().iter().any(|request| request.tool_name == "open_file"));
         macro_rules! read_bytes {
             ($path:expr, $directory:expr, $only:expr, $prefer:expr) => {
                 Box::pin(CoreLinkSharedClient::call(&proxy, CoreCallRequest::new("file-bytes", service, "readFileBytes",
@@ -371,6 +423,39 @@ async fn workspace_file_actions_worker() {
         }
         let received = "/operitapp/workspaces/project/report.txt";
         let received_remote = operit_vfs::VfsPath::nodePath("core-remote", received);
+        // Exercise seeking through the generated client and both real storage roots.
+        macro_rules! read_range {
+            ($path:expr, $offset:expr, $length:expr) => {
+                Box::pin(CoreLinkSharedClient::call(&proxy, CoreCallRequest::new("file-range", service, "readFileRange",
+                    toCoreValue(json!({"path": $path, "directory": null, "sourceNode": null,
+                        "preferLocal": false, "offset": $offset, "length": $length})).unwrap()))).await.result
+            };
+        }
+        use operit_runtime::services::WorkspaceService::WorkspaceFileRange;
+        let local: WorkspaceFileRange = fromCoreValue(read_range!(received, 2, 3).unwrap()).unwrap();
+        assert_eq!(local.bytes.0.as_ref(), b"igi");
+        assert_eq!(local.totalSize, 8);
+        let media = format!("{remote_address}/clip.mp4");
+        let size = 400 * 1024 * 1024;
+        let file = std::fs::File::create(remote_project.join("clip.mp4")).unwrap();
+        file.set_len(size).unwrap();
+        drop(file);
+        let tail: WorkspaceFileRange = fromCoreValue(read_range!(&media, size - 8, 512).unwrap()).unwrap();
+        assert_eq!(tail.totalSize, size as i64);
+        assert_eq!(tail.bytes.0.len(), 8);
+        assert_eq!(requests.lock().unwrap().last().unwrap().tool_name, "__fs_read_chunk");
+        // Opt into a full disk transfer without allocating a second 400 MiB test buffer.
+        if std::env::var_os("OPERIT_TEST_LARGE_DOWNLOAD").is_some() {
+            let before = requests.lock().unwrap().len();
+            let path: String = fromCoreValue(file_action!("downloadWorkspaceFile", &media).unwrap()).unwrap();
+            let saved = runtime_root.join(path.strip_prefix("/operitapp/data/").unwrap());
+            assert_eq!(std::fs::metadata(&saved).unwrap().len(), size);
+            let calls = requests.lock().unwrap();
+            assert_eq!(calls[before..].len(), 800);
+            assert!(calls[before..].iter().all(|call| call.tool_name == "__fs_read_chunk"));
+        }
+        assert!(read_range!(&media, 0, 512 * 1024 + 1).is_err());
+        assert!(read_range!(received, -1, 1).is_err());
         let bytes: operit_link::CoreBuffer = fromCoreValue(read_bytes!("report.txt", "/operitapp/workspaces/project", true, true).unwrap()).unwrap();
         assert_eq!(bytes.0.as_ref(), b"original");
         let bytes: operit_link::CoreBuffer = fromCoreValue(read_bytes!(format!("{remote_address}/report.txt"), None::<String>, false, true).unwrap()).unwrap();
@@ -381,6 +466,8 @@ async fn workspace_file_actions_worker() {
             !operit_tools::files::RemoteFileGateway::FILE_ACCESS_HINTS.contains(&key.as_str())));
         let calls_before = requests.lock().unwrap().len();
         routes.0.lock().unwrap().nodes.iter_mut().find(|node| node.nodeId == "core-remote").unwrap().reachable = false;
+        assert!(read_range!(&media, 0, 1).is_err());
+        assert!(file_action!("downloadWorkspaceFile", &media).is_err());
         let bytes: operit_link::CoreBuffer = fromCoreValue(read_bytes!(&received_remote, None::<String>, true, true).unwrap()).unwrap();
         assert_eq!(bytes.0.as_ref(), b"original");
         assert!(read_bytes!(&received_remote, None::<String>, true, false).is_err());

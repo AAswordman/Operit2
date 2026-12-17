@@ -13,6 +13,7 @@ use operit_store::dao::ChatDao::ChatDao;
 use operit_store::db::AppDatabase::AppDatabase;
 use operit_store::repository::WorkspacePreferenceStore::WorkspacePreferenceStore;
 use operit_tools::tools::AIToolHandler::AIToolHandler;
+use operit_tools::tools::defaultTool::ToolGetter::ToolGetter;
 use operit_tools::tools::ToolResultDataClasses::{FileExistsData, FileEntry, ToolResultData};
 use operit_tools::ToolExecutionManager::{AITool, ToolParameter};
 use operit_tools::files::RemoteFileGateway::{FILE_SOURCE_NODE, FILE_LOCAL_ONLY, FILE_PREFER_LOCAL};
@@ -36,6 +37,20 @@ pub struct WorkspaceFileEntry {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceFileBytes {
     pub base64Content: String,
+}
+
+/// Metadata used to choose a renderer without fetching any file contents.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WorkspaceFileInfo {
+    pub size: i64,
+    pub remote: bool,
+}
+
+/// A bounded VFS read and the source length observed during that read.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WorkspaceFileRange {
+    pub totalSize: i64,
+    pub bytes: operit_link::CoreBuffer,
 }
 
 /// Runtime workspace entry shown in workspace management views.
@@ -89,6 +104,72 @@ impl WorkspaceService {
         }
     }
 
+    /// Resolves the preview target through the same ownership rules as file reads.
+    fn fileTarget(path: String, sourceNode: Option<String>, preferLocal: bool) -> AITool {
+        AITool {
+            name: "read_file_binary".into(),
+            parameters: vec![
+                ToolParameter { name: "path".into(), value: path },
+                ToolParameter { name: FILE_SOURCE_NODE.into(), value: sourceNode.unwrap_or_default() },
+                ToolParameter { name: FILE_PREFER_LOCAL.into(), value: preferLocal.to_string() },
+            ],
+        }
+    }
+
+    /// Inspects the owning node and byte count before selecting any preview.
+    pub fn inspectWorkspaceFile(&self, path: String)
+        -> impl std::future::Future<Output = Result<WorkspaceFileInfo, String>> + 'static {
+        let service = self.clone();
+        async move {
+            let handler = &service.toolHandler;
+            let tools = ToolGetter::getFileSystemTools(&handler.getContext(), handler.runtimeSupport())
+                .ok_or("File system is unavailable")?;
+            let target = Self::fileTarget(VfsPath::normalizeAddress(&path)?, None, false);
+            let (owner, inner) = tools.workspaceFileTarget(&target)?;
+            let address = match &owner {
+                Some(node) => VfsPath::nodePath(node, &inner),
+                None => inner,
+            };
+            let info = service.fileExists(&address).await?;
+            if !info.exists || info.isDirectory || info.size < 0 {
+                return Err("Cannot inspect workspace file".into());
+            }
+            Ok(WorkspaceFileInfo { size: info.size, remote: owner.is_some() })
+        }
+    }
+
+    /// Stages a remote file in this device's private temporary storage.
+    pub fn downloadWorkspaceFile(&self, path: String)
+        -> impl std::future::Future<Output = Result<String, String>> + 'static {
+        let service = self.clone();
+        async move {
+            service.localFileForOpen(VfsPath::normalizeAddress(&path)?, None, false).await
+        }
+    }
+
+    /// Keeps host presentation on the requesting device for all UI entry points.
+    async fn localFileForOpen(&self, path: String, sourceNode: Option<String>, preferLocal: bool) -> Result<String, String> {
+        let handler = &self.toolHandler;
+        let tools = ToolGetter::getFileSystemTools(&handler.getContext(), handler.runtimeSupport())
+            .ok_or("File system is unavailable")?;
+        tools.localWorkspaceFile(&Self::fileTarget(path, sourceNode, preferLocal)).await
+    }
+
+    /// Reads a seekable range without passing a complete file through the bridge.
+    pub fn readFileRange(&self, path: String, directory: Option<String>, sourceNode: Option<String>,
+        preferLocal: bool, offset: i64, length: i64)
+        -> impl std::future::Future<Output = Result<WorkspaceFileRange, String>> + 'static {
+        let handler = self.toolHandler.clone();
+        async move {
+            let path = VfsPath::resolveAddress(directory.as_deref(), &path)?;
+            let tools = ToolGetter::getFileSystemTools(&handler.getContext(), handler.runtimeSupport())
+                .ok_or("File system is unavailable")?;
+            let tool = Self::fileTarget(path, sourceNode, preferLocal);
+            let (totalSize, bytes) = tools.readFileRange(&tool, offset, length).await?;
+            Ok(WorkspaceFileRange { totalSize, bytes: operit_link::CoreBuffer(bytes.into()) })
+        }
+    }
+
     /// Reports whether the current peer still needs to materialize received file content.
     pub fn fileNeedsDownload(&self, path: String) -> Result<bool, String> {
         let address = VfsPath::normalizeAddress(&path)?;
@@ -111,6 +192,7 @@ impl WorkspaceService {
         let scheduler = self.taskSchedulerHost.clone();
         async move {
             let filePath = VfsPath::resolveAddress(directory.as_deref(), &path)?;
+            let filePath = service.localFileForOpen(filePath, sourceNode, preferLocal).await?;
             let scheduler = scheduler.ok_or_else(|| {
                 "HostRuntimeTaskSchedulerHost is not registered for workspace file opening"
                     .to_string()
@@ -120,9 +202,7 @@ impl WorkspaceService {
                 .scheduleHostRuntimeBlockingAsyncTask(
                     "workspace-file-open",
                     Box::new(move || Box::pin(async move {
-                        let result = service.fileTool("open_file", &[("path", &filePath),
-                            (FILE_SOURCE_NODE, sourceNode.as_deref().unwrap_or("")),
-                            (FILE_PREFER_LOCAL, if preferLocal { "true" } else { "false" })]).await.map(|_| ());
+                        let result = service.fileTool("open_file", &[("path", &filePath)]).await.map(|_| ());
                         let _ = sender.send(result);
                     })),
                 )
