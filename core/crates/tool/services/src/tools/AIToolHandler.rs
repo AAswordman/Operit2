@@ -3013,6 +3013,34 @@ mod tests {
         }
     }
 
+    /// Drive the guarded protocol with real manifests, ordered chunks and a stale target.
+    #[tokio::test]
+    async fn workspace_transfer_rechecks_target_before_commit() {
+        use operit_store::workspace_exchange::digest;
+        let fixture = TransferFixture::new();
+        let root = operit_vfs::VfsPath::nativePathToVfs(fixture.root.to_str().unwrap()).unwrap();
+        let source = format!("{root}/left");
+        let target = format!("{root}/right");
+        for dir in [&source, &target] {
+            fixture.files.makeDirectory(dir, true).unwrap();
+        }
+        let data = vec![42; 600_000];
+        let path = format!("{target}/file");
+        fixture.files.writeFileBytes(&format!("{source}/file"), &data).unwrap();
+        fixture.files.writeFileBytes(&path, b"base").unwrap();
+        let tools = &fixture.tools;
+        let manifest = tools.workspace_manifest(None, &source, ".").await.unwrap();
+        let hash = &manifest["file"];
+        let left = (None, source.as_str());
+        let right = (None, target.as_str());
+        assert!(tools.workspace_copy(left, right, "file", hash, Some(&digest(b"stale"))).await.is_err());
+        assert_eq!(fixture.files.readFile(&path).unwrap(), "base");
+        let previous = tools.workspace_copy(left, right, "file", hash, Some(&digest(b"base"))).await.unwrap().unwrap();
+        assert_eq!(fixture.files.readFile(&format!("{target}/{previous}")).unwrap(), "base");
+        assert_eq!(fixture.files.readFileBytes(&path).unwrap(), data);
+        assert_eq!(tools.workspace_manifest(None, &target, ".").await.unwrap(), manifest);
+    }
+
     /// Publishes verified bytes and keeps every externally returned destination virtual.
     #[test]
     fn vfs_transfer_publishes_verified_chunks_and_reads_bounded_ranges() {

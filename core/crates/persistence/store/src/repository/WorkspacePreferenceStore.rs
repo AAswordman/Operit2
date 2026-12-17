@@ -6,6 +6,9 @@ use crate::RuntimeStorePaths::RuntimeStorePaths;
 use operit_model::Workspace::{Workspace, WorkspaceFolder};
 use uuid::Uuid;
 
+#[path = "WorkspaceLocalCopy.rs"]
+mod local_copy;
+
 /// Preference-backed store for named workspaces and their mounted folders.
 #[derive(Clone)]
 pub struct WorkspacePreferenceStore {
