@@ -15,6 +15,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /** Renders process-owned work on the existing foreground notification and Android Live Updates. */
 final class WorkNotificationPresenter {
@@ -28,15 +29,16 @@ final class WorkNotificationPresenter {
     private final String channelId;
     private final int notificationId;
     private final int icon;
-    private final Notification idle;
+    private final Supplier<Notification> idle;
+    private boolean showingIdle = true;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Set<String> dismissed = new HashSet<>();
     private long revision = -1;
     private JSONObject latest;
     private Runnable expiry;
 
-    /** Retains only the foreground service and its already-established idle notification. */
-    WorkNotificationPresenter(Service service, String channelId, int notificationId, int icon, Notification idle) {
+    /** The service has already posted its initial idle notification via startForeground. */
+    WorkNotificationPresenter(Service service, String channelId, int notificationId, int icon, Supplier<Notification> idle) {
         this.service = service;
         this.manager = service.getSystemService(NotificationManager.class);
         if (manager == null) throw new IllegalStateException("Notification manager is unavailable");
@@ -68,11 +70,17 @@ final class WorkNotificationPresenter {
 
     /** Reposts the retained foreground state when notification authorization changes. */
     void refresh() throws JSONException {
-        if (latest == null) {
-            manager.notify(notificationId, idle);
+        if (showingIdle) {
+            manager.notify(notificationId, idle.get());
             return;
         }
         render();
+    }
+
+    private void restoreIdle() {
+        if (showingIdle) return;
+        manager.notify(notificationId, idle.get());
+        showingIdle = true;
     }
 
     /** Creates an immutable action intent whose identity includes the exact execution. */
@@ -141,14 +149,14 @@ final class WorkNotificationPresenter {
         dismissed.retainAll(present);
         if (focus == null && active == 0) focus = completed;
         if (focus == null) {
-            manager.notify(notificationId, idle);
+            restoreIdle();
             return;
         }
         boolean ongoing = focus.isNull("endedAtMillis");
         long started = focus.getLong("startedAtMillis");
         long ended = ongoing ? 0 : focus.getLong("endedAtMillis");
         if (!ongoing && System.currentTimeMillis() - ended >= RESULT_LIFETIME_MS) {
-            if (active == 0) manager.notify(notificationId, idle);
+            if (active == 0) restoreIdle();
             return;
         }
         if (!ongoing && ended < started) throw new IllegalArgumentException("Work end precedes its start");
@@ -186,8 +194,9 @@ final class WorkNotificationPresenter {
             }
         }
         manager.notify(notificationId, builder.build());
+        showingIdle = false;
         if (!ongoing) {
-            expiry = () -> manager.notify(notificationId, idle);
+            expiry = this::restoreIdle;
             handler.postDelayed(expiry, RESULT_LIFETIME_MS - (System.currentTimeMillis() - ended));
         }
     }

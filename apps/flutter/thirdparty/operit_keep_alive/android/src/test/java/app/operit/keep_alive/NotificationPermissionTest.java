@@ -129,7 +129,7 @@ public class NotificationPermissionTest {
         NotificationManager manager = mock(NotificationManager.class);
         when(service.getSystemService(NotificationManager.class)).thenReturn(manager);
         Notification idle = new Notification();
-        WorkNotificationPresenter presenter = new WorkNotificationPresenter(service, "core", 2401, 1, idle);
+        WorkNotificationPresenter presenter = new WorkNotificationPresenter(service, "core", 2401, 1, () -> idle);
         ReflectionHelpers.setStaticField(KeepAliveServiceHost.class, "workPresenter", presenter);
         org.mockito.ArgumentCaptor<Integer> code = org.mockito.ArgumentCaptor.forClass(Integer.class);
         verify(activity).requestPermissions(any(), code.capture());
@@ -147,7 +147,7 @@ public class NotificationPermissionTest {
         NotificationManager manager = mock(NotificationManager.class);
         when(service.getSystemService(NotificationManager.class)).thenReturn(manager);
         Notification idle = new Notification();
-        WorkNotificationPresenter presenter = new WorkNotificationPresenter(service, "core", 2401, 1, idle);
+        WorkNotificationPresenter presenter = new WorkNotificationPresenter(service, "core", 2401, 1, () -> idle);
         presenter.update("{\"schemaVersion\":1,\"revision\":7,\"works\":[]}");
         clearInvocations(manager);
         ReflectionHelpers.setStaticField(KeepAliveServiceHost.class, "workPresenter", presenter);

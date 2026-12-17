@@ -58,7 +58,7 @@ public class WorkNotificationPresenterTest {
             .thenAnswer(invocation -> new Intent(service, Activity.class));
         when(service.getPackageManager()).thenReturn(packages);
         idle = new Notification();
-        presenter = new WorkNotificationPresenter(service, "core", NOTIFICATION_ID, 1, idle);
+        presenter = new WorkNotificationPresenter(service, "core", NOTIFICATION_ID, 1, () -> idle);
         ReflectionHelpers.setStaticField(KeepAliveServiceHost.class, "workPresenter", presenter);
         plugin = new OperitKeepAlivePlugin();
         engine = mock(FlutterPluginBinding.class);
@@ -101,6 +101,42 @@ public class WorkNotificationPresenterTest {
                 "{\"type\":\"open_chat\",\"chatId\":\"" + id + "\"}");
     }
 
+    /** Simulates the framework marking the notification submitted to startForeground. */
+    @Test
+    public void foregroundFlagsNeverReachOrdinaryNotifications() {
+        try {
+            KeepAliveServiceHost.attach(service, "core", NOTIFICATION_ID, "Core", "Idle", 1);
+            org.mockito.ArgumentCaptor<Notification> initial = org.mockito.ArgumentCaptor.forClass(Notification.class);
+            verify(service).startForeground(eq(NOTIFICATION_ID), initial.capture());
+            initial.getValue().flags |= Notification.FLAG_FOREGROUND_SERVICE;
+            KeepAliveServiceHost.refreshNotifications();
+            org.mockito.ArgumentCaptor<Notification> posted = org.mockito.ArgumentCaptor.forClass(Notification.class);
+            verify(manager).notify(eq(NOTIFICATION_ID), posted.capture());
+            assertNotSame(initial.getValue(), posted.getValue());
+            assertEquals(0, posted.getValue().flags & Notification.FLAG_FOREGROUND_SERVICE);
+        } finally {
+            KeepAliveServiceHost.detach(service);
+        }
+    }
+
+    @Test
+    public void emptyStartupSkipsRepostButPermissionRefreshStillPosts() throws Exception {
+        update(1);
+        update(2);
+        verifyNoInteractions(manager);
+        presenter.refresh();
+        verify(manager).notify(NOTIFICATION_ID, idle);
+    }
+
+    @Test
+    public void resultExpiryRestoresIdleOnlyOnce() throws Exception {
+        update(1, work("finished", "completed"));
+        clearInvocations(manager);
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(61));
+        update(2);
+        verify(manager).notify(NOTIFICATION_ID, idle);
+    }
+
     /** Opening a result consumes it immediately, even before Dart acknowledges action readiness. */
     @Test
     public void openingCompletedWorkRestoresIdleAndDoesNotRepost() throws Exception {
@@ -117,8 +153,8 @@ public class WorkNotificationPresenterTest {
         verify(manager).notify(NOTIFICATION_ID, idle);
         presenter.refresh();
         update(2, completed);
-        verify(manager, times(3)).notify(NOTIFICATION_ID, idle);
-        verify(manager, times(3)).notify(eq(NOTIFICATION_ID), any(Notification.class));
+        verify(manager, times(2)).notify(NOTIFICATION_ID, idle);
+        verify(manager, times(2)).notify(eq(NOTIFICATION_ID), any(Notification.class));
     }
 
     /** An opened result's expiry cannot overwrite newer work with the idle notification. */
