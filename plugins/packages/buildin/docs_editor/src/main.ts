@@ -1,5 +1,5 @@
 import screen from "./screen.ui.js";
-import { channel, type Command, type DocumentInfo } from "./protocol";
+import { channel, maxBytes, type Command, type DocumentInfo } from "./protocol";
 
 type RegistryRequest =
   | { kind: "register"; info: DocumentInfo }
@@ -36,6 +36,6 @@ export function registerToolPkg(): boolean {
   const route = "toolpkg:com.operit.office:ui:editor";
   const title = { zh: "Office 文档", en: "Office documents", ru: "Офисные документы" };
   ToolPkg.registerUiRoute({ id: "editor", route, screen, runtime: "compose_dsl", keepAlive: true, title });
-  ToolPkg.registerNavigationEntry({ id: "office_files", surface: "workspace_file", route, title, icon: "Description", order: 100, params: { extensions: ["docx", "pptx", "pdf"] } });
+  ToolPkg.registerNavigationEntry({ id: "office_files", surface: "workspace_file", route, title, icon: "Description", order: 100, params: { extensions: ["docx", "pptx", "pdf"], maxBytes } });
   return true;
 }
