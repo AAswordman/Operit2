@@ -3577,6 +3577,7 @@ dependencies = [
  "operit-host-api",
  "operit-local-models",
  "operit-model",
+ "operit-node-runtime",
  "operit-plugin-sdk",
  "operit-providers",
  "operit-runtime",
@@ -3584,17 +3585,18 @@ dependencies = [
  "operit-tools",
  "operit-util",
  "operit-vfs",
- "reqwest",
  "serde",
  "serde_json",
  "sha2",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
 name = "operit-core-application"
 version = "0.1.0"
 dependencies = [
+ "operit-command-core",
  "operit-host-api",
  "operit-link",
  "operit-node-runtime",
