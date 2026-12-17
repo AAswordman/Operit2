@@ -41,11 +41,13 @@
 
 - `src/manager.ts` 管理创建、轮次、容量、等待订阅、取消和关闭。
 - `src/service.ts` 在包主运行时持有唯一 manager，通过 `ToolPkg.ipc` 接收工具和 UI 操作。
-- `src/storage.ts` 使用 host Storage 对详细记录和父会话状态列表进行原子提交，UI 通过 exact-key watch 订阅。
+- 子代理是原生子会话。宿主维护父子关系和聊天历史，插件只在子会话的专属扩展中保存任务状态和回执信息。面板通过 `Tools.Chat.watchExtensions` 订阅当前父会话的子任务。并发上限和行为偏好由 DataStore 保存。
 - `src/ui/panel.ui.ts` 只持有状态订阅、展开状态和工作区导航；首次读取和没有运行中子代理时保持零高度。
 - `src/ui/conversation.ui.ts` 在工作区使用 `AiChat({ chatId, showInput: false })` 展示持久消息与实时内容，并提供发送、等待、打断和关闭控制；关闭标签页只释放订阅，不取消任务。
 - 工作区通过 `ctx.navigate` 的 `workspaceTabId` 参数按父会话和 agent ID 复用标签页，`workspaceTabTitle` 设置标签名称。
-- 原生 `part` 事件是完整语义快照：同一消息的新修订替换整份 parts，删除的内容会消失。
+- 每轮只调用一次 `Tools.Chat.sendMessage`。需要核对工具结果或在重启后恢复已提交的答复时，凭回执中的消息时间戳和版本号调用 `Tools.Chat.getMessageRevision`。
+
+0.1.7 需要包含上述 Chat SDK 接口的宿主。旧版插件的独立任务索引和偏好不会自动迁移，原生聊天历史仍然保留。
 
 插件主运行时重启会丢失正在执行轮次的观察句柄。这类记录明确标记为 `interrupted`，不伪造完成回执、不自动重新提交。重新发送前会核对原生会话是否仍在执行；关闭时会请求取消并等待实际空闲。SDK 当前没有重新附着到已有执行流或直接向生成中模型注入指令的接口。
 

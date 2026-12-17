@@ -78,13 +78,24 @@ impl CoreValue {
             return (CoreEventKind::Snapshot, current);
         };
         let delta = buildCoreValueDelta(previousValue, &current);
-        let event = if coreValueSize(&delta) < coreValueSize(&current) {
-            (CoreEventKind::Delta, delta)
-        } else {
-            (CoreEventKind::Changed, current.clone())
-        };
+        let event = selectWatchEvent(&current, delta);
         *previous = Some(current);
         event
+    }
+
+    /// Serializes a typed watch directly against its retained tree, preserving unchanged allocations.
+    pub fn watchEvent(
+        previous: &mut Option<CoreValue>,
+        value: impl Serialize,
+    ) -> Result<(CoreEventKind, CoreValue), crate::codec::CoreLinkCodecError> {
+        let Some(base) = previous.as_mut() else {
+            return Ok(Self::incrementalEvent(previous, toCoreValue(value)?));
+        };
+        let operations = crate::value_codec::changes(base, value)
+            .map_err(|e| crate::codec::CoreLinkCodecError::Encode(e.to_string()))?;
+        let delta = coreDelta(operations);
+        applyCoreValueDelta(base, &delta).expect("generated Link edits must match the retained base");
+        Ok(selectWatchEvent(base, delta))
     }
 
     /// Applies one generic incremental value payload to a complete base value.
@@ -107,13 +118,30 @@ const CORE_DELTA_MARKER: &str = "$coreDelta";
 fn buildCoreValueDelta(previous: &CoreValue, current: &CoreValue) -> CoreValue {
     let mut operations = Vec::new();
     collectCoreValueDelta(previous, current, &mut Vec::new(), &mut operations);
+    coreDelta(operations)
+}
+
+/// Selects the smaller representation independently of the producer.
+fn selectWatchEvent(current: &CoreValue, delta: CoreValue) -> (CoreEventKind, CoreValue) {
+    let mut budget = usize::MAX;
+    consumeValueSize(&delta, &mut budget);
+    let mut deltaSize = usize::MAX - budget;
+    if !consumeValueSize(current, &mut deltaSize) {
+        (CoreEventKind::Delta, delta)
+    } else {
+        (CoreEventKind::Changed, current.clone())
+    }
+}
+
+/// Wraps ordered edits in the common incremental wire envelope.
+fn coreDelta(operations: Vec<CoreValue>) -> CoreValue {
     let mut delta = BTreeMap::new();
     delta.insert(CORE_DELTA_MARKER.to_string(), CoreValue::List(operations));
     CoreValue::Map(delta)
 }
 
 /// Collects recursive set and remove operations for one value pair.
-fn collectCoreValueDelta(
+pub(crate) fn collectCoreValueDelta(
     previous: &CoreValue,
     current: &CoreValue,
     path: &mut Vec<CoreValue>,
@@ -170,7 +198,7 @@ fn collectCoreValueDelta(
 }
 
 /// Appends one encoded delta operation without interpreting business fields.
-fn appendCoreDeltaOperation(
+pub(crate) fn appendCoreDeltaOperation(
     operations: &mut Vec<CoreValue>,
     operation: &str,
     path: &[CoreValue],
@@ -325,22 +353,31 @@ fn removeCoreValueAtPath(target: &mut CoreValue, path: &[CoreValue]) -> Result<(
     }
 }
 
-/// Estimates the encoded size of one Core value for automatic delta selection.
-fn coreValueSize(value: &CoreValue) -> usize {
-    match value {
+/// Charges the existing wire estimate only until the competing payload is smaller.
+fn consumeValueSize(value: &CoreValue, remaining: &mut usize) -> bool {
+    let cost = match value {
         CoreValue::Null => 1,
         CoreValue::Bool(_) => 2,
         CoreValue::Signed(_) | CoreValue::Unsigned(_) | CoreValue::Float(_) => 9,
         CoreValue::String(value) => value.len() + 1,
         CoreValue::Bytes(value) => value.len() + 1,
         CoreValue::Snapshot(value) => value.bytes.len(),
-        CoreValue::List(values) => 2 + values.iter().map(coreValueSize).sum::<usize>(),
-        CoreValue::Map(values) => {
-            2 + values
-                .iter()
-                .map(|(key, value)| key.len() + coreValueSize(value))
-                .sum::<usize>()
-        }
+        CoreValue::List(_) | CoreValue::Map(_) => 2,
+    };
+    if *remaining < cost {
+        return false;
+    }
+    *remaining -= cost;
+    match value {
+        CoreValue::List(values) => values.iter().all(|item| consumeValueSize(item, remaining)),
+        CoreValue::Map(values) => values.iter().all(|(key, item)| {
+            if *remaining < key.len() {
+                return false;
+            }
+            *remaining -= key.len();
+            consumeValueSize(item, remaining)
+        }),
+        _ => true,
     }
 }
 

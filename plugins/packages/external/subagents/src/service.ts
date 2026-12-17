@@ -10,8 +10,16 @@ const chat: ChatPort = {
   async create(parentChatId) {
     return (await Tools.Chat.createNew({ setAsCurrentChat: false, sourceChatId: parentChatId, parentChatId })).chatId;
   },
-  /** Observes the one original send through semantic message snapshots. */
-  send(request) { return Tools.Chat.sendMessageStreaming(request); },
+  /** Native chat owns generation, persistence and the displayed transcript. */
+  send(request) { return Tools.Chat.sendMessage(request); },
+  /** Accepts evidence only from the exact revision committed by this native turn. */
+  async revision(chatId, timestamp, variant) {
+    const result = await Tools.Chat.getMessageRevision(chatId, { messageTimestamp: timestamp, variantIndex: variant });
+    const [message] = result.messages;
+    if (result.chatId !== chatId || result.messages.length !== 1 || message.timestamp !== timestamp ||
+        message.variantIndex !== variant || !Array.isArray(message.parts)) throw new Error("Invalid committed chat revision");
+    return { ...message, parts: message.parts };
+  },
   /** Uses authenticated package ownership for native cancellation. */
   cancel(chatId) { return Tools.Chat.cancel(chatId); },
   async closeIdleTerminal(sessionId, sessionName) {

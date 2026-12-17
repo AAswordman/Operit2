@@ -1,8 +1,9 @@
 import type { Chat } from "../../../../types/v200/chat.js";
+import type { ChatSendMessageResultData, ChatMessageInfo } from "../../../../types/v200/results.js";
 import type { AgentRepository } from "./storage.js";
 import { ownedForegroundTerminals } from "./terminal-cleanup.js";
 import {
-  DEFAULT_SETTINGS, MAX_ACTIVE_AGENTS, concurrencyLimit, errorText, isActive, parseSettings, requireText, summary,
+  DEFAULT_SETTINGS, MAX_ACTIVE_AGENTS, concurrencyLimit, errorText, isActive, parseSettings, requireText, diagnostics,
   type Agent, type AgentSettings, type AgentSummary, type Capacity, type ParentSnapshot, type Request, type Response, type WaitResult, type TerminalCleanupResult,
 } from "./model.js";
 
@@ -10,8 +11,10 @@ import {
 export interface ChatPort {
   /** Creates an independent conversation using the explicit source's configuration hooks. */
   create(parentChatId: string): Promise<string>;
-  /** Starts the sole native send lazily on the first observation pull. */
-  send(request: Chat.SendRequest): AsyncIterable<Chat.SendEvent>;
+  /** Resolves the exact native receipt after the send has settled. */
+  send(request: Chat.SendRequest): Promise<ChatSendMessageResultData>;
+  /** Reads one committed revision without observing the generation a second time. */
+  revision(chatId: string, messageTimestamp: number, variantIndex: number): Promise<ChatMessageInfo & { parts: Chat.MessagePart[] }>;
   /** Requests cancellation of this package's active send in the named chat. */
   cancel(chatId: string): Promise<{ chatId: string; cancelRequested: boolean }>;
   /** Reads the host's structured processing state without inferring completion from message text. */
@@ -136,15 +139,36 @@ export class AgentManager {
   async request(request: Request): Promise<Response> {
     await this.ready();
     requireText(request.parentChatId, "parentChatId");
+    if (request.action !== "spawn" || this.agents.has(request.parentChatId)) await this.refreshMembership();
     switch (request.action) {
       case "spawn": return this.spawn(request);
       case "list": return this.list(request.parentChatId);
-      case "wait": return this.wait(request.parentChatId, request.agentIds, request.timeoutMs);
+      case "wait": return this.waitWithReceipts(request.parentChatId, request.agentIds, request.timeoutMs);
       case "send": return this.command(request.parentChatId, request.agentId, () => this.sendInput(request));
       case "close": return this.command(request.parentChatId, request.agentId, () => this.close(request.parentChatId, request.agentId));
       case "close_if_completed": return this.command(request.parentChatId, request.agentId, () => this.closeIfCompleted(request.parentChatId, request.agentId));
       case "release_idle_terminals": return this.command(request.parentChatId, request.agentId, () => this.releaseIdleTerminals(request.parentChatId, request.agentId));
       default: throw new Error("Unknown subagent operation");
+    }
+  }
+
+  /** Reconciles native moves and deletions before authorizing task controls. */
+  private async refreshMembership(): Promise<void> {
+    const before = new Map(this.agents);
+    const records = await this.repository.load();
+    for (const record of records) {
+      const prior = before.get(record.id);
+      before.delete(record.id);
+      if (this.agents.get(record.id) !== prior) continue;
+      if (!prior) this.agents.set(record.id, record);
+      else if (record.parentChatId !== prior.parentChatId) this.agents.set(record.id, { ...prior, parentChatId: record.parentChatId });
+    }
+    for (const [id, prior] of before) {
+      if (this.agents.get(id) !== prior) continue;
+      this.agents.delete(id);
+      this.unobserved.delete(id);
+      const execution = this.executions.get(id);
+      if (execution && !execution.settled) this.failWaiters(execution, new Error("Subagent no longer belongs to its parent"));
     }
   }
 
@@ -165,14 +189,14 @@ export class AgentManager {
 
   /** Publishes immutable snapshots; persistence failures remain failures of the originating operation. */
   private async save(agent: Agent): Promise<void> {
-    this.agents.set(agent.id, agent);
     await this.repository.save(agent);
+    this.agents.set(agent.id, agent);
     if (isActive(agent.status)) this.publish(agent);
   }
 
   /** Lists both active and retained finished children of the selected parent. */
   private list(parentChatId: string): ParentSnapshot {
-    return { schemaVersion: 1, agents: [...this.agents.values()].filter(agent => agent.parentChatId === parentChatId).map(summary) };
+    return { schemaVersion: 1, agents: [...this.agents.values()].filter(agent => agent.parentChatId === parentChatId) };
   }
 
   /** Reserves creation capacity and protects active parent controls without locking retained closed conversations. */
@@ -199,12 +223,12 @@ export class AgentManager {
       const agent: Agent = {
         schemaVersion: 1, id: chatId, chatId, parentChatId: request.parentChatId,
         name: request.name, task: request.task, participantId: request.participantId,
-        status: "starting", runNumber: 1, lastInput: request.task,
-        createdAt: now, updatedAt: now, error: null, result: null, messages: [],
+        status: "running", runNumber: 1, lastInput: request.task,
+        createdAt: now, updatedAt: now, error: null, result: null,
       };
       await this.save(agent);
       this.launch(agent);
-      return summary(agent);
+      return agent;
     } finally {
       this.pendingStarts--;
       const count = this.creatingChildren.get(request.parentChatId);
@@ -244,7 +268,7 @@ export class AgentManager {
     });
   }
 
-  /** Consumes native semantic replacements and records only the actual originating terminal receipt. */
+  /** Awaits the original native send while AiChat independently renders its live conversation. */
   private async execute(execution: Execution): Promise<Agent> {
     const agent = this.current(execution.agentId);
     const request: Chat.SendRequest = {
@@ -252,78 +276,56 @@ export class AgentManager {
       input: { text: agent.lastInput, attachments: [], replyToMessageTimestamp: null },
       turn: agent.participantId === null ? { kind: "execute" } : { kind: "execute", participantId: agent.participantId },
     };
-    let iterator: AsyncIterator<Chat.SendEvent>;
-    try { iterator = this.chat.send(request)[Symbol.asyncIterator](); }
-    catch (error) {
-      try { return await this.finishFailure(execution, errorText(error)); }
-      finally { execution.settled = true; }
-    }
     try {
-      while (true) {
-        // Catch only native observation errors; failed storage writes must not be retried as task updates.
-        const pulled = await iterator.next().then(
-          value => ({ type: "value" as const, value }),
-          error => ({ type: "error" as const, error }),
-        );
-        if (pulled.type === "error") return await this.finishFailure(execution, errorText(pulled.error));
-        if (pulled.value.done) return await this.finishFailure(execution, "Native observation ended without its terminal receipt");
-        const event = pulled.value.value;
-        const current = this.current(execution.agentId);
-        if (current.runNumber !== execution.runNumber) throw new Error("Subagent turn identity changed during observation");
-        const invalid = this.eventError(current, event);
-        if (invalid !== null) return await this.finishFailure(execution, invalid);
-        if (event.type === "part") {
-          const index = current.messages.findIndex(message => message.messageTimestamp === event.messageTimestamp);
-          const messages = current.messages.slice();
-          const snapshot = { messageTimestamp: event.messageTimestamp, revision: event.revision, parts: event.parts };
-          if (index === -1) messages.push(snapshot);
-          else messages[index] = snapshot;
-          await this.save({ ...current, status: current.status === "closing" ? "closing" : "running", messages, updatedAt: this.clock.now() });
-          continue;
-        }
-        if (event.type !== "completed") throw new Error("Invalid native subagent completion");
-        const outcome = { ...event.result.outcome };
-        let status: Agent["status"];
-        let error: string | null = null;
-        switch (outcome.type) {
-          case "committed": case "not_persisted": status = outcome.status; break;
-          case "blocked": status = "failed"; error = outcome.message === undefined ? "The chat input hook blocked this task" : outcome.message; break;
-          case "consumed": status = "failed"; error = "A chat input hook consumed this turn; its later execution is not owned by this subagent"; break;
-          default: throw new Error("Unknown native subagent outcome");
-        }
-        const finished: Agent = {
-          ...current, status: current.status === "closing" ? "closed" : status,
-          updatedAt: this.clock.now(), error,
-          result: { response: event.result.aiResponse === undefined ? null : event.result.aiResponse, outcome },
-        };
-        await this.save(finished);
-        this.publish(finished);
-        return finished;
+      let receipt;
+      try { receipt = await this.chat.send(request); }
+      catch (error) { return await this.finishFailure(execution, errorText(error)); }
+      if (receipt.chatId !== agent.chatId) return await this.finishFailure(execution, "Native completion names a different conversation");
+      const outcome = { ...receipt.outcome };
+      let status: Agent["status"];
+      let error: string | null = null;
+      switch (outcome.type) {
+        case "committed": case "not_persisted":
+          if (outcome.status !== "completed" && outcome.status !== "cancelled") return await this.finishFailure(execution, "Native completion has an invalid status");
+          status = outcome.status;
+          break;
+        case "blocked": status = "failed"; error = outcome.message === undefined ? "The chat input hook blocked this task" : outcome.message; break;
+        case "consumed": status = "failed"; error = "A chat input hook consumed this turn; its later execution is not owned by this subagent"; break;
+        default: return await this.finishFailure(execution, "Native completion has an invalid outcome");
       }
+      const result = { response: receipt.aiResponse === undefined ? null : receipt.aiResponse, outcome };
+      let evidence: Agent["diagnostics"];
+      if (outcome.type === "committed" && outcome.assistant) {
+        const { messageTimestamp, variantIndex } = outcome.assistant;
+        try { evidence = diagnostics((await this.chat.revision(agent.chatId, messageTimestamp, variantIndex)).parts); }
+        catch (failure) { this.reportError(failure); }
+      }
+      const current = this.current(execution.agentId);
+      if (current.runNumber !== execution.runNumber) throw new Error("Subagent turn identity changed during execution");
+      const finished: Agent = {
+        ...current, status: current.status === "closing" ? "closed" : status,
+        updatedAt: this.clock.now(), error, result,
+      };
+      if (evidence) finished.diagnostics = evidence;
+      await this.save(finished);
+      this.publish(finished);
+      return finished;
     } finally {
-      try {
-        if (iterator.return !== undefined) await iterator.return();
-      } finally {
-        execution.settled = true;
-      }
+      execution.settled = true;
     }
   }
 
-  /** Validates native identities and revision order before any event can mutate the durable task. */
-  private eventError(agent: Agent, event: Chat.SendEvent): string | null {
-    if (event.type === "part") {
-      if (event.chatId !== agent.chatId) return "Native snapshot names a different conversation";
-      if (!Number.isSafeInteger(event.messageTimestamp) || !Number.isSafeInteger(event.revision) || event.revision < 1 || !Array.isArray(event.parts)) return "Native snapshot has invalid fields";
-      const previous = agent.messages.find(message => message.messageTimestamp === event.messageTimestamp);
-      if (previous !== undefined && event.revision <= previous.revision) return "Native snapshot revision did not advance";
-      return null;
-    }
-    if (event.type !== "completed" || event.result.chatId !== agent.chatId) return "Native completion names a different conversation";
-    const outcome = event.result.outcome;
-    if (outcome.type === "committed" || outcome.type === "not_persisted") {
-      if (outcome.status !== "completed" && outcome.status !== "cancelled") return "Native completion has an invalid status";
-    } else if (outcome.type !== "blocked" && outcome.type !== "consumed") return "Native completion has an invalid outcome";
-    return null;
+  /** Restores visible output for a waited turn from its native revision after a restart. */
+  private async waitWithReceipts(parentChatId: string, agentIds: string[], timeoutMs: number): Promise<WaitResult> {
+    const result = await this.wait(parentChatId, agentIds, timeoutMs);
+    const agents = await Promise.all(result.agents.map(async agent => {
+      const receipt = agent.result;
+      if (receipt?.response !== null || receipt.outcome.type !== "committed" || !receipt.outcome.assistant) return agent;
+      const { messageTimestamp, variantIndex } = receipt.outcome.assistant;
+      const message = await this.chat.revision(agent.chatId, messageTimestamp, variantIndex);
+      return { ...agent, result: { ...receipt, response: message.content } };
+    }));
+    return { ...result, agents };
   }
 
   /** Persists an actual observation failure without inventing a successful native receipt. */
@@ -361,11 +363,12 @@ export class AgentManager {
     try {
       if (await this.chat.isProcessing(current.chatId)) throw new Error("The native conversation still has an active execution; a new turn cannot start");
       const latest = this.current(current.id);
-      const next: Agent = { ...latest, status: "starting", runNumber: latest.runNumber + 1, lastInput: request.message,
-        updatedAt: this.clock.now(), result: null, error: null, messages: [] };
+      const next: Agent = { ...latest, status: "running", runNumber: latest.runNumber + 1, lastInput: request.message,
+        updatedAt: this.clock.now(), result: null, error: null };
+      delete next.diagnostics;
       await this.save(next);
       this.launch(next);
-      return summary(next);
+      return next;
     } finally { this.pendingStarts--; }
   }
 
@@ -377,7 +380,11 @@ export class AgentManager {
     if (execution !== undefined && !execution.settled) throw new Error("Subagent execution is still settling");
     if (await this.chat.isProcessing(agent.chatId)) throw new Error("Native conversation is still processing");
     const closed: string[] = [], retained: string[] = [];
-    for (const session of ownedForegroundTerminals(agent)) {
+    const outcome = agent.result?.outcome;
+    if (outcome?.type !== "committed" || !outcome.assistant) return { closed, retained };
+    const { messageTimestamp, variantIndex } = outcome.assistant;
+    const message = await this.chat.revision(agent.chatId, messageTimestamp, variantIndex);
+    for (const session of ownedForegroundTerminals(agent.chatId, message.parts)) {
       try { await this.chat.closeIdleTerminal(session.sessionId, session.sessionName); closed.push(session.sessionId); }
       catch { retained.push(session.sessionId); }
     }
@@ -392,15 +399,15 @@ export class AgentManager {
     const execution = this.executions.get(agentId);
     if (execution !== undefined && !execution.settled) throw new Error("Subagent execution is still settling");
     if (await this.chat.isProcessing(agent.chatId)) throw new Error("Native conversation is still processing");
-    if (agent.status === "closed" && agent.recoveryFence === true) return summary(agent);
+    if (agent.status === "closed" && agent.recoveryFence === true) return agent;
     const closed: Agent = { ...this.current(agentId), status: "closed", recoveryFence: true, updatedAt: this.clock.now() };
-    await this.save(closed); this.publish(closed); return summary(closed);
+    await this.save(closed); this.publish(closed); return closed;
   }
 
   /** Cancels the owned execution before closing the task while retaining its conversation and history. */
   private async close(parentChatId: string, agentId: string): Promise<AgentSummary> {
     const agent = this.owned(parentChatId, agentId);
-    if (agent.status === "closed") return summary(agent);
+    if (agent.status === "closed") return agent;
     if (this.creatingChildren.has(agent.chatId)) throw new Error("A child creation is still in progress; wait for its creation acknowledgement before closing the parent");
     const children = [...this.agents.values()].filter(child => child.parentChatId === agent.chatId && child.status !== "closed");
     for (const child of children) await this.command(child.parentChatId, child.id, () => this.close(child.parentChatId, child.id));
@@ -418,7 +425,7 @@ export class AgentManager {
     const closed: Agent = { ...this.current(agentId), status: "closed", updatedAt: this.clock.now() };
     await this.save(closed);
     this.publish(closed);
-    return summary(closed);
+    return closed;
   }
 
   /** Subscribes to the exact current turns and removes every listener and timer when this wait ends. */
@@ -430,11 +437,11 @@ export class AgentManager {
       const execution = this.executions.get(agent.id);
       if (execution !== undefined && execution.runNumber === agent.runNumber && execution.failure !== null) return Promise.reject(execution.failure);
     }
-    if (agents.some(agent => !isActive(agent.status))) return Promise.resolve({ timed_out: false, agents: agents.map(summary) });
+    if (agents.some(agent => !isActive(agent.status))) return Promise.resolve({ timed_out: false, agents });
     return new Promise<WaitResult>((resolve, reject) => {
       const waiter: Waiter = {
         targets: new Map(agents.map(agent => [agent.id, agent.runNumber])),
-        observed: new Map(agents.map(agent => [agent.id, summary(agent)])),
+        observed: new Map(agents.map(agent => [agent.id, agent])),
         resolve, reject, cancelTimer: () => {},
       };
       waiter.cancelTimer = this.clock.schedule(() => this.finishWait(waiter, true), timeoutMs);
@@ -453,7 +460,7 @@ export class AgentManager {
   private publish(agent: Agent): void {
     for (const waiter of [...this.waiters]) {
       if (waiter.targets.get(agent.id) !== agent.runNumber) continue;
-      waiter.observed.set(agent.id, summary(agent));
+      waiter.observed.set(agent.id, agent);
       if (!isActive(agent.status)) this.finishWait(waiter, false);
     }
   }

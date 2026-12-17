@@ -4,108 +4,77 @@ import vm from "node:vm";
 import { compileComposeModule } from "../../../../../plugins/tools/compile_compose_module.mjs";
 import { composeContextScript, wrapComposeScript } from "../../../../tools/compose_scripts.mjs";
 import { composeStreamFixture } from "../../../../../tools/tests/support/compose_stream_fixture.mjs";
-import { copy, flush, harness, modules } from "./runtime.mjs";
+import { copy, flush, harness, modules, part } from "./runtime.mjs";
 
-/** Implements only the host Storage operations exercised by the production Repository. */
-function objectDatabase() {
-  const collections = new Map();
-  const commits = [];
-  const observers = new Map();
-  /** Addresses exact collection identities without any alternate storage path. */
-  function records(name) {
-    if (!collections.has(name)) collections.set(name, new Map());
-    return collections.get(name);
-  }
-  const database = {
-    /** Reads ordered pages and exact-key subscriptions through the declared SDK surface. */
-    collection(name) {
+/** Supplies native chat ownership and DataStore preferences without any database API. */
+function chatHost() {
+  const records = new Map(), parents = new Map(), observers = new Set(), commits = [];
+  const values = new Map();
+  const preferences = {
+    async data() { return values; },
+    async edit(change) { change(values); return values; },
+  };
+  const Chat = {
+    /** Stores only metadata and wakes pending native watches. */
+    async writeExtension(target, value) {
+      assert.equal(target.kind, "chat");
+      assert.equal(Object.hasOwn(value, "messages"), false);
+      assert.equal(Object.hasOwn(value, "parentChatId"), false);
+      if (value.result) assert.equal(value.result.response, null);
+      records.set(target.chatId, copy(value));
+      commits.push(target.chatId);
+      for (const wake of observers) wake();
+    },
+    /** Projects the host's own chat identity and parent on every update. */
+    watchExtensions(query) {
+      let stopped = false, dirty = true, wake = null;
+      const notify = () => { dirty = true; if (wake) wake(); };
+      observers.add(notify);
       return {
-        async get(key) { const value = records(name).get(key); return value === undefined ? null : { value: copy(value), version: "1" }; },
-        /** Returns a primary-key-ordered bounded storage page. */
-        async list(after, limit) {
-          return [...records(name)].sort(([left], [right]) => left.localeCompare(right))
-            .filter(([key]) => after === null || key > after).slice(0, limit)
-            .map(([key, value]) => ({ key, value: copy(value), version: "1" }));
+        [Symbol.asyncIterator]() { return this; },
+        async next() {
+          if (!dirty && !stopped) await new Promise(resolve => { wake = resolve; });
+          if (stopped) return { done: true };
+          dirty = false;
+          const entries = [...records].map(([chatId, value]) => ({
+            chatId, parentChatId: parents.has(chatId) ? parents.get(chatId) : "parent", value:copy(value),
+          }));
+          return { done:false, value:entries.filter(item => !query.parentChatId || item.parentChatId === query.parentChatId) };
         },
-        /** Emits the initial exact record and subsequent committed updates. */
-        async *watch(key, { signal }) {
-          const id = name + ":" + key;
-          const observer = { wake: null, changed: false };
-          if (!observers.has(id)) observers.set(id, new Set());
-          observers.get(id).add(observer);
-          /** Wakes a pending read when its owning view is disposed. */
-          const abort = () => { if (observer.wake !== null) observer.wake(); };
-          signal.addEventListener("abort", abort);
-          try {
-            while (!signal.aborted) {
-              const value = records(name).get(key);
-              yield value === undefined ? null : { value: copy(value), version: "1" };
-              if (!signal.aborted && !observer.changed) await new Promise(resolve => { observer.wake = resolve; });
-              observer.wake = null;
-              observer.changed = false;
-            }
-          } finally {
-            signal.removeEventListener("abort", abort);
-            observers.get(id).delete(observer);
-          }
-        },
+        async return() { stopped = true; observers.delete(notify); notify(); return { done:true }; },
       };
     },
-    /** Makes all mutations visible before waking any exact-key observer. */
-    async commit(mutations) {
-      commits.push(copy(mutations));
-      for (const mutation of mutations) {
-        assert.equal(mutation.op, "put");
-        records(mutation.collection).set(mutation.key, copy(mutation.value));
-      }
-      for (const mutation of mutations) for (const observer of observers.get(mutation.collection + ":" + mutation.key) ?? []) {
-        observer.changed = true;
-        if (observer.wake !== null) observer.wake();
-      }
-      return { version: String(commits.length) };
-    },
   };
-  return { database, commits, collections, observers };
+  return { tools: { Chat, Storage: { dataStore: { async open() { return preferences; } } } }, commits, parents, observers };
 }
 
-/** Verifies that parallel sibling commits preserve both identities and their matching detail records. */
-test("real Repository atomically publishes sibling summaries and details", async () => {
-  const source = harness(); const one = await source.spawn(); const two = await source.spawn();
-  const storage = objectDatabase(); const paths = [];
-  const runtime = modules({
-    ToolPkg: { getSpaceDataDir: () => "/space/subagents" },
-    Tools: { Storage: { objects: { async open(options) { paths.push(options.path); return storage.database; } } } },
-  });
-  const { Repository, watchParent, watchAgent } = runtime.load("./storage");
+/** The host controls reparenting and promotion without a second plugin-owned index. */
+test("native metadata watches follow parent ownership and release pending pulls", async () => {
+  const h = harness(); const one = await h.spawn(); const two = await h.spawn();
+  const storage = chatHost();
+  const { Repository, watchParent, watchAgent } = modules({ Tools:storage.tools }).load("./storage");
   const repository = new Repository();
-  assert.equal((await repository.load()).length, 0);
-  await Promise.all([repository.save(source.repository.records.get(one.id)), repository.save(source.repository.records.get(two.id))]);
-  assert.deepEqual(paths, ["/space/subagents/subagents.sqlite"]);
-  const parent = storage.collections.get("parents").get("parent");
-  assert.deepEqual(parent.agents.map(agent => agent.id), [one.id, two.id]);
-  for (const commit of storage.commits) {
-    assert.equal(commit.length, 2);
-    assert.equal(commit[0].collection, "agents");
-    assert.equal(commit[1].collection, "parents");
-    assert.equal(Object.hasOwn(commit[1].value.agents[0], "messages"), false);
-  }
+  assert.deepEqual(copy(await repository.load()), []);
+  await Promise.all([...h.repository.records.values()].map(agent => repository.save(agent)));
   const controller = new AbortController();
-  const parentIterator = watchParent("parent", controller.signal);
-  assert.equal((await parentIterator.next()).value.agents.length, 2);
-  const detailIterator = watchAgent("parent", one.id, controller.signal);
-  assert.equal((await detailIterator.next()).value.id, one.id);
-  await assert.rejects(watchAgent("other-parent", one.id, controller.signal).next(), /identity mismatch/);
+  const stream = watchParent("parent", controller.signal);
+  assert.deepEqual(copy((await stream.next()).value.agents.map(agent => agent.id)), [one.id, two.id]);
+  storage.parents.set(one.id, null);
+  await repository.save(h.repository.records.get(one.id));
+  assert.deepEqual(copy((await stream.next()).value.agents.map(agent => agent.id)), [two.id]);
+  await assert.rejects(watchAgent("other", two.id, controller.signal).next(), /identity mismatch/);
+  const pending = stream.next();
   controller.abort();
-  await parentIterator.return(); await detailIterator.return();
-  assert.equal([...storage.observers.values()].reduce((count, observers) => count + observers.size, 0), 0);
+  assert.equal((await pending).done, true);
+  assert.equal(storage.observers.size, 0);
 });
 
 /** A new repository instance reads the same validated space setting. */
 test("concurrency settings survive repository recreation", async () => {
-  const storage = objectDatabase();
+  const storage = chatHost();
   const runtime = modules({
     ToolPkg: { getSpaceDataDir: () => "/space/subagents" },
-    Tools: { Storage: { objects: { async open() { return storage.database; } } } },
+    Tools: storage.tools,
   });
   const { Repository } = runtime.load("./storage");
   const first = new Repository();
@@ -286,10 +255,10 @@ test("non-Chinese locales render English subagent settings text instead of Chine
 /** Exercises real task identities and workspace navigation without a manual creation or modal path. */
 test("composer opens stable per-agent workspace identities without dialogs or creation controls", async () => {
   const h = harness(); const child = await h.spawn(); const other = await h.spawn({ name: "Other child" });
-  const storage = objectDatabase();
+  const storage = chatHost();
   const runtime = modules({
     ToolPkg: { getSpaceDataDir: () => "/space/subagents", ipc: { async call(channel, request) { return channel === "subagents.capacity" ? h.manager.getSettings() : h.manager.request(request); } } },
-    Tools: { Storage: { objects: { async open() { return storage.database; } } } },
+    Tools: storage.tools,
   });
   const { Repository } = runtime.load("./storage"); const repository = new Repository(); await repository.load();
   for (const record of h.repository.records.values()) await repository.save(record);
@@ -315,21 +284,21 @@ test("composer opens stable per-agent workspace identities without dialogs or cr
   assert.equal(ui.find(tree, "subagents.execution"), null);
   ui.dispose(); await flush();
   assert.equal(h.chat.cancellations.length, 0);
-  assert.equal([...storage.observers.values()].reduce((count, values) => count + values.size, 0), 0);
+  assert.equal(storage.observers.size, 0);
   assert.equal(ui.errors.length, 0);
 });
 
 /** Keeps the selected transcript and manager controls bound to navigation input after the main chat changes. */
 test("workspace embeds the native child chat and disposes observers without cancelling agents", async () => {
   const h = harness(); const child = await h.spawn();
-  const storage = objectDatabase(), requests = [];
+  const storage = chatHost(), requests = [];
   const runtime = modules({
     ToolPkg: { getSpaceDataDir: () => "/space/subagents", ipc: { async call(_channel, request) {
       requests.push(copy(request));
       if (request.action === "send") return copy(h.repository.records.get(child.id));
       return h.manager.request(request);
     } } },
-    Tools: { Storage: { objects: { async open() { return storage.database; } } } },
+    Tools: storage.tools,
   });
   const { Repository } = runtime.load("./storage"); const repository = new Repository(); await repository.load();
   await repository.save(h.repository.records.get(child.id));
@@ -368,20 +337,20 @@ test("workspace embeds the native child chat and disposes observers without canc
   ui.dispose(); await flush();
   assert.equal(h.chat.cancellations.length, 0);
   assert.equal(storage.commits.length, writesBeforeDispose);
-  assert.equal([...storage.observers.values()].reduce((count, values) => count + values.size, 0), 0);
+  assert.equal(storage.observers.size, 0);
   assert.equal(ui.errors.length, 0);
 });
 
 /** Exercises the real service adapter to distinguish native parent identity from configuration inheritance. */
 test("service creates a native child with an independent transcript", async () => {
-  const storage = objectDatabase(), creations = [];
+  const storage = chatHost(), creations = [];
   const runtime = modules({
     ToolPkg: { getSpaceDataDir: () => "/space/subagents" },
-    Tools: { Storage: { objects: { async open() { return storage.database; } } }, Chat: {
+    Tools: { ...storage.tools, Chat: { ...storage.tools.Chat,
       /** Records the exact SDK creation options used by the production service. */
       async createNew(options) { creations.push(copy(options)); return { chatId: "native-child" }; },
-      /** Completes the actual manager's send through its native semantic event stream. */
-      async *sendMessageStreaming() {},
+      /** Completes the original send without subscribing to intermediate content. */
+      async sendMessage() { return { chatId: "native-child", outcome: { type: "not_persisted", status: "completed" } }; },
     } },
   });
   const result = await runtime.load("./service").receive({ action: "spawn", parentChatId: "parent",
@@ -391,13 +360,52 @@ test("service creates a native child with an independent transcript", async () =
   assert.equal(result.chatId, "native-child");
 });
 
+/** Reopens a completed native task using only its exact revision and a compact extension. */
+test("long native turns commit only task transitions and restore from the original revision", async () => {
+  const host = chatHost();
+  const final = Promise.withResolvers();
+  let sends = 0;
+  const reads = [];
+  const output = "visible".repeat(20000);
+  const tools = {
+    ...host.tools,
+    Chat: {
+      ...host.tools.Chat,
+      async createNew() { return {chatId:"native"}; },
+      async sendMessage() { sends++; return final.promise; },
+      async getMessageRevision(chatId, locator) {
+        reads.push([chatId, copy(locator)]);
+        return {chatId, messages:[{timestamp:21,variantIndex:3,content:output,
+          parts:Array.from({length:1413}, (_, i) => part(String(i), "markdown", "x".repeat(420)))}]};
+      },
+    },
+  };
+  const open = () => modules({Tools:tools,ToolPkg:{getSpaceDataDir:()=>"/space"}}).load("./service");
+  const service = open();
+  const parentChatId = "parent";
+  await service.receive({action:"spawn",parentChatId,name:"test",task:"long",participantId:null});
+  assert.equal(host.commits.length, 1);
+  final.resolve({chatId:"native",aiResponse:output,outcome:{type:"committed",status:"completed",
+    assistant:{messageTimestamp:21,variantIndex:3}}});
+  const wait = {action:"wait",parentChatId,agentIds:["native"],timeoutMs:1000};
+  assert.equal((await service.receive(wait)).agents[0].result.response, output);
+  assert.equal(host.commits.length, 2);
+  const subscription = tools.Chat.watchExtensions({parentChatId});
+  const [entry] = (await subscription.next()).value;
+  await subscription.return();
+  assert.ok(JSON.stringify(entry.value).length < 1024);
+  assert.equal((await open().receive(wait)).agents[0].result.response, output);
+  assert.equal(sends, 1);
+  assert.deepEqual(reads, Array(2).fill(["native",{messageTimestamp:21,variantIndex:3}]));
+});
+
 /** Verifies collapse remains interactive during a wait and storage updates never force it open. */
 test("running agents can be collapsed while waiting without cancelling their execution", async () => {
   const h = harness(); const child = await h.spawn();
-  const storage = objectDatabase();
+  const storage = chatHost();
   const runtime = modules({
     ToolPkg: { getSpaceDataDir: () => "/space/subagents", ipc: { async call(channel, request) { return channel === "subagents.capacity" ? h.manager.getSettings() : h.manager.request(request); } } },
-    Tools: { Storage: { objects: { async open() { return storage.database; } } } },
+    Tools: storage.tools,
   });
   const { Repository } = runtime.load("./storage"); const repository = new Repository(); await repository.load();
   await repository.save(h.repository.records.get(child.id));
@@ -426,10 +434,10 @@ test("running agents can be collapsed while waiting without cancelling their exe
 /** Verifies visibility and live updates using the production Compose compiler and retained SDK. */
 test("real Compose hides idle history and updates across active and terminal states", async () => {
   const h = harness();
-  const storage = objectDatabase();
+  const storage = chatHost();
   const runtime = modules({
     ToolPkg: { getSpaceDataDir: () => "/space/subagents", ipc: { async call(channel, request) { return channel === "subagents.capacity" ? h.manager.getSettings() : h.manager.request(request); } } },
-    Tools: { Storage: { objects: { async open() { return storage.database; } } } },
+    Tools: storage.tools,
   },
   /** Applies the same artifact transformation the host uses for the authored screen. */
   (source, file) => file.endsWith("panel.ui.ts") ? compileComposeModule(source, file) : source);
@@ -479,27 +487,27 @@ test("real Compose hides idle history and updates across active and terminal sta
   await render({ executionContextKey: "subagents-other", state: { chatId: "other" } });
   await flush();
   assert.equal(fixture.root.children.length, 0);
-  assert.equal(storage.observers.get("parents:parent").size, 0);
-  assert.equal(storage.observers.get("agents:" + child.id)?.size ?? 0, 0);
+  assert.equal(storage.observers.size, 1, "only the new parent watch stays attached");
   await repository.save(completed); await flush();
   assert.equal(fixture.root.children.length, 0, "the previous chat must not leak into the new composer");
   const other = await h.spawn({}, "other");
+  storage.parents.set(other.id, "other");
   await repository.save(h.repository.records.get(other.id)); await flush();
   assert.ok([...fixture.nodes.values()].some(node => node.props.key === "subagents.surface"));
   assert.ok(![...fixture.nodes.values()].some(node => node.props.key === "agent-" + other.id), "the new chat starts with a compact header");
   assert.ok(![...fixture.nodes.values()].some(node => node.props.key === "agent-" + child.id));
   runtime.sandbox.OperitComposeReactive.dispose(runtime.sandbox.__operit_compose_bundle.ctx);
   await flush();
-  assert.equal([...storage.observers.values()].reduce((count, values) => count + values.size, 0), 0);
+  assert.equal(storage.observers.size, 0);
   assert.equal(h.chat.cancellations.length, 0);
 });
 
 /** Reports initial observation failures to host diagnostics without exposing an idle composer. */
 test("composer reports a failed initial read and disposes without opening a storage observer", async () => {
-  const storage = objectDatabase();
+  const storage = chatHost();
   const runtime = modules({
     ToolPkg: { getSpaceDataDir: () => "/space/subagents", ipc: { async call(channel) { if (channel === "subagents.capacity") return {expandPanel:false}; throw new Error("initial read failed"); } } },
-    Tools: { Storage: { objects: { async open() { return storage.database; } } } },
+    Tools: storage.tools,
   });
   const ui = composition(runtime.load("./ui/panel.ui").default, { chatId: "parent" });
   assert.equal(ui.render().children.length, 0);
@@ -514,10 +522,10 @@ test("composer reports a failed initial read and disposes without opening a stor
 /** Compiles the workspace screen through the actual Compose pipeline and retains its selected native transcript. */
 test("real Compose workspace preserves the child transcript after parent switching and completion", async () => {
   const h = harness(); const child = await h.spawn();
-  const storage = objectDatabase();
+  const storage = chatHost();
   const runtime = modules({
     ToolPkg: { getSpaceDataDir: () => "/space/subagents", ipc: { async call(_channel, request) { return h.manager.request(request); } } },
-    Tools: { Storage: { objects: { async open() { return storage.database; } } } },
+    Tools: storage.tools,
   }, (source, file) => file.endsWith("conversation.ui.ts") ? compileComposeModule(source, file) : source);
   const repository = new (runtime.load("./storage").Repository)(); await repository.load();
   await repository.save(h.repository.records.get(child.id));
@@ -538,7 +546,7 @@ test("real Compose workspace preserves the child transcript after parent switchi
   assert.ok([...fixture.nodes.values()].some(node => node.nodeType === "Text" && node.props.text === "已完成 · 第 1 轮"));
   runtime.sandbox.OperitComposeReactive.dispose(runtime.sandbox.__operit_compose_bundle.ctx);
   await flush();
-  assert.equal([...storage.observers.values()].reduce((count, values) => count + values.size, 0), 0);
+  assert.equal(storage.observers.size, 0);
   assert.equal(h.chat.cancellations.length, 0);
   assert.equal(fixture.errors.length, 0);
 });

@@ -208,6 +208,12 @@ impl RuntimeFileSyncStore {
         self.trackChanges(&[storagePath.into()], || self.storageHost.appendBytes(storagePath, content).map_err(|e| e.to_string()))
     }
 
+    /// Lists synchronized paths without reading their contents.
+    pub fn liveFilePaths(&self, directory: &str) -> Result<std::collections::BTreeSet<String>, String> {
+        self.syncOperationStore.withJournal(|journal| journal.live_file_paths(directory))
+            .map_err(|error| error.to_string())
+    }
+
     /// Deletes a Space file and records a synchronized tombstone.
     pub fn delete(&self, storagePath: &str) -> Result<(), String> {
         self.requireFileOwner(storagePath)?;

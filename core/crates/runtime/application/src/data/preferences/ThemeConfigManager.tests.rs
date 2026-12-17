@@ -86,6 +86,11 @@ impl RuntimeStorageHost for RecordingStorageHost {
         self.inner.exists(path)
     }
 
+    /// Exposes native timestamps for synchronized asset snapshots.
+    fn modifiedAt(&self, path: &str) -> HostResult<i64> {
+        self.inner.modifiedAt(path)
+    }
+
     /// Lists actual storage entries through the real host.
     fn list(&self, prefix: &str) -> HostResult<Vec<RuntimeStorageEntry>> {
         self.inner.list(prefix)
@@ -143,6 +148,61 @@ fn changedSnapshot(key: &str, value: Value) -> BTreeMap<String, Value> {
     let mut result = snapshot();
     result.insert(key.to_string(), value);
     result
+}
+
+/// A shared video survives clearing the active background until its final saved reference is gone.
+#[test]
+fn theme_assets_follow_committed_references() {
+    let fixture = StoreFixture::new();
+    let manager = fixture.manager();
+    let files = RuntimeFileSyncStore::new(fixture.host.clone(), RUNTIME_SYNC_DIR_PATH);
+    let dir = RUNTIME_THEME_ASSETS_DIR_PATH;
+    let video = format!("{dir}/0123456789abcdef.mp4");
+    let image = format!("{dir}/abcdef0123456789.png");
+    files.writeBytes(&video, b"video").unwrap();
+    files.writeBytes(&image, b"image").unwrap();
+    let theme = changedSnapshot("backgroundImageUri", json!(video));
+    let saved = manager.create("saved".into(), theme.clone()).unwrap();
+    manager.useCustomAppearance(theme).unwrap();
+    manager.patchAppearance(snapshot(), BTreeMap::new(), vec!["background_image_uri".into()]).unwrap();
+    assert!(fixture.host.exists(&video).unwrap());
+    manager.delete(saved.id).unwrap();
+    assert!(!fixture.host.exists(&video).unwrap());
+    assert!(fixture.host.exists(&image).unwrap());
+    manager.saveAppearance(changedSnapshot("backgroundImageUri", json!(image))).unwrap();
+    fixture.host.failPreferenceWrite.store(true, Ordering::SeqCst);
+    assert!(manager.saveAppearance(snapshot()).is_err());
+    assert!(fixture.host.exists(&image).unwrap());
+}
+
+/// Startup covers local orphans and metadata-only files while retaining inactive theme assets.
+#[test]
+fn theme_assets_startup_reclaims_only_unreferenced_paths() {
+    let fixture = StoreFixture::new();
+    migrateAppearance(&fixture).unwrap();
+    let files = RuntimeFileSyncStore::new(fixture.host.clone(), RUNTIME_SYNC_DIR_PATH);
+    let dir = RUNTIME_THEME_ASSETS_DIR_PATH;
+    let font = format!("{dir}/0123456789abcdef.ttf");
+    let old = format!("{dir}/abcdef0123456789.mp4");
+    let missing = format!("{dir}/1234567890abcdef.png");
+    let abandoned = format!("{dir}/fedcba9876543210.jpg");
+    fixture.host.writeBytes(&abandoned, b"abandoned").unwrap();
+    for path in [&font, &old, &missing] {
+        files.writeBytes(path, b"shared bytes").unwrap();
+    }
+    fixture.manager().create("inactive".into(), changedSnapshot("customFontPath", json!(font))).unwrap();
+    fixture.host.delete(&missing, false).unwrap();
+    assert_eq!(files.liveFilePaths(dir).unwrap().len(), 3);
+    migrateAppearance(&fixture).unwrap();
+    assert!(!fixture.host.exists(&old).unwrap());
+    assert!(!fixture.host.exists(&abandoned).unwrap());
+    assert!(fixture.host.exists(&font).unwrap());
+    assert_eq!(files.liveFilePaths(dir).unwrap(), BTreeSet::from([font]));
+    let journal = operit_store::SyncOperationStore::SyncOperationStore::new(fixture.host.clone(), RUNTIME_SYNC_DIR_PATH);
+    let changes = journal.operationsSince(&operit_store::SyncOperationStore::SyncClock::empty(), &["runtime_file".into()], 32).unwrap();
+    for path in [old, missing, abandoned] {
+        assert!(changes.iter().any(|op| op.entityId == path && op.operation == "delete"));
+    }
 }
 
 /// Confirms the complete Flutter wire shape and exact ordinary preference round trip.

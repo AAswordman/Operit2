@@ -1,12 +1,12 @@
-import type { Agent } from "./model.js";
+import type { Chat } from "../../../../types/v200/chat.js";
 
 export interface OwnedTerminal { sessionId: string; sessionName: string }
 
 /** Only foreground super_admin receipts identify the agent-scoped default sessions.
  * The host must independently compare both id and name and check idleness. */
-export function ownedForegroundTerminals(agent: Agent): OwnedTerminal[] {
+export function ownedForegroundTerminals(chatId: string, parts: Chat.MessagePart[]): OwnedTerminal[] {
   const found = new Map<string, OwnedTerminal>();
-  for (const message of agent.messages) for (const part of message.parts) {
+  for (const part of parts) {
     if (part.kind !== "tool_result" || part.attributes.status !== "success") continue;
     const match = /^super_admin:(bash|zsh|shell|powershell)$/.exec(part.toolName ?? "");
     if (match === null && part.toolName !== "super_admin:close") continue;
@@ -20,7 +20,7 @@ export function ownedForegroundTerminals(agent: Agent): OwnedTerminal[] {
       }
       if (result.background !== false || result.terminalType !== match[1] ||
           typeof result.sessionId !== "string" || !result.sessionId || result.sessionId.trim() !== result.sessionId) continue;
-      const sessionName = `super_admin_default_session_${match[1]}_${agent.chatId}`;
+      const sessionName = `super_admin_default_session_${match[1]}_${chatId}`;
       found.set(result.sessionId, {sessionId: result.sessionId, sessionName});
     } catch { /* Invalid or incomplete snapshots are never authority to close. */ }
   }

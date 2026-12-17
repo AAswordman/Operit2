@@ -35,13 +35,6 @@ export interface Receipt {
   outcome: MessageSendOutcome;
 }
 
-/** Stores one whole semantic message snapshot; revisions replace parts rather than append deltas. */
-export interface MessageSnapshot {
-  messageTimestamp: number;
-  revision: number;
-  parts: Chat.MessagePart[];
-}
-
 /** Describes one agent's latest turn without duplicating its potentially large streamed parts. */
 export interface AgentSummary {
   schemaVersion: 1;
@@ -62,10 +55,8 @@ export interface AgentSummary {
   result: Receipt | null;
 }
 
-/** Persists current execution details independently of the parent composer's small status record. */
-export interface Agent extends AgentSummary {
-  messages: MessageSnapshot[];
-}
+/** Chat history and live parts remain exclusively in the native conversation. */
+export type Agent = AgentSummary;
 
 /** Publishes only the children belonging to one exact originating conversation. */
 export interface ParentSnapshot {
@@ -101,19 +92,16 @@ export function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Projects a durable agent into its small composer and tool representation. */
-export function summary(agent: Agent): AgentSummary {
-  const { messages, diagnostics: _diagnostics, ...value } = agent;
-  // Derive this from the latest semantic snapshots rather than trusting the
-  // agent's prose or retaining evidence removed by a later message revision.
-  const exhausted = messages.some(message => message.parts.some(part =>
+/** Derives diagnostics only from the actual committed revision, never assistant prose. */
+export function diagnostics(parts: Chat.MessagePart[]): AgentSummary["diagnostics"] {
+  const exhausted = parts.some(part =>
     part.kind === "tool_result" && part.attributes.status === "error" &&
     (part.toolName === "super_admin:bash" || part.toolName === "super_admin:zsh" ||
       part.toolName === "super_admin:shell" || part.toolName === "super_admin:powershell" ||
       part.toolName === "create_terminal_session") &&
     /^<error>Host service capacity exhausted: [^<]+<\/error>$/.test(part.content.trim())
-  ));
-  return exhausted ? { ...value, diagnostics: ["terminal_capacity_exhausted"] } : value;
+  );
+  return exhausted ? ["terminal_capacity_exhausted"] : undefined;
 }
 
 /** Separates terminal task states from execution and cancellation still in progress. */
@@ -134,10 +122,6 @@ export function parseAgent(value: unknown): Agent {
   if (!Number.isFinite(agent.createdAt) || !Number.isFinite(agent.updatedAt)) throw new Error("Invalid subagent timestamps");
   if (agent.participantId !== null) requireText(agent.participantId, "participantId");
   if (agent.error !== null && typeof agent.error !== "string") throw new Error("Invalid subagent error");
-  if (!Array.isArray(agent.messages)) throw new Error("Invalid subagent message snapshots");
-  for (const message of agent.messages) {
-    if (!Number.isSafeInteger(message.messageTimestamp) || !Number.isSafeInteger(message.revision) || !Array.isArray(message.parts)) throw new Error("Invalid subagent message snapshot");
-  }
   if (agent.result !== null) {
     if (typeof agent.result !== "object" || agent.result.outcome === null || typeof agent.result.outcome !== "object") throw new Error("Invalid subagent receipt");
     if (agent.result.response !== null && typeof agent.result.response !== "string") throw new Error("Invalid subagent response");

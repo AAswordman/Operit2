@@ -43,7 +43,7 @@ export const Agents = {
     yield initial;
     yield* watchParent(parentChatId, signal);
   },
-  /** Subscribes only to the selected agent's latest semantic execution snapshots. */
+  /** Observes task controls while native AiChat owns the message stream. */
   async *watchDetail(parentChatId: string, agentId: string, signal: AbortSignal): AsyncGenerator<Agent> {
     await Agents.list(parentChatId);
     yield* watchAgent(parentChatId, agentId, signal);

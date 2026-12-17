@@ -6,6 +6,21 @@ use super::{JsAsyncIterable, JsDate, JsFuture, JsNullable, JsOptional};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// Restricts an extension subscription to the native children of one chat.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatExtensionQuery {
+    pub parentChatId: Option<String>,
+}
+
+/// Projects only the authenticated package's extension and native chat identities.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ChatExtensionEntry {
+    pub chatId: String,
+    pub parentChatId: JsNullable<String>,
+    pub value: JsonObject,
+}
+
 /// Identifies an existing conversation or an exact persisted message revision.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", deny_unknown_fields)]
@@ -299,6 +314,25 @@ pub struct ChatMessagePart {
     pub incomplete: bool,
 }
 
+impl From<&operit_model::MessagePart::MessagePart> for ChatMessagePart {
+    /// Projects the same semantic fields for live sends and committed revisions.
+    fn from(part: &operit_model::MessagePart::MessagePart) -> Self {
+        Self {
+            partId: part.partId.clone(), sequence: part.sequence,
+            kind: match &part.kind {
+                operit_model::MessagePart::MessagePartKind::Markdown => ChatMessagePartKind::Markdown,
+                operit_model::MessagePart::MessagePartKind::Thinking => ChatMessagePartKind::Thinking,
+                operit_model::MessagePart::MessagePartKind::ToolCall => ChatMessagePartKind::ToolCall,
+                operit_model::MessagePart::MessagePartKind::ToolResult => ChatMessagePartKind::ToolResult,
+                operit_model::MessagePart::MessagePartKind::Status => ChatMessagePartKind::Status,
+            },
+            content: part.content.clone(), toolCallId: JsNullable::from_option(part.toolCallId.clone()), toolName: JsNullable::from_option(part.toolName.clone()), attributes: part.attributes.clone(),
+            arguments: part.arguments.clone(),
+            providerData: part.providerData.clone(), incomplete: part.incomplete,
+        }
+    }
+}
+
 /// Identifies semantic content without requiring plugins to parse provider markup.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -485,6 +519,10 @@ pub trait ChatHost: Send + Sync {
     fn sendMessage(&self, request: ChatSendRequest) -> JsFuture<ChatSendMessageResultData>;
     /// Streams authoritative parsed part snapshots and the real terminal receipt through one async iterator.
     fn sendMessageStreaming(&self, request: ChatSendRequest) -> JsAsyncIterable<ChatSendEvent>;
+    /// Observes this package's chat metadata without loading message history.
+    fn watchExtensions(&self, request: ChatExtensionQuery) -> JsAsyncIterable<Vec<ChatExtensionEntry>>;
+    /// Reads the semantic parts of one exact persisted message revision.
+    fn getMessageRevision(&self, chatId: String, params: ChatCommittedMessage) -> JsFuture<ChatMessagesResultData>;
     /// Cancels only the calling plugin's execution captured in the specified conversation.
     fn cancel(&self, chatId: String) -> JsFuture<ChatCancelResultData>;
     ///

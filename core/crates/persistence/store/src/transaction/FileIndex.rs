@@ -103,6 +103,16 @@ impl Journal {
         Self::compact_file(tx, operation)
     }
 
+    /// Include live metadata even when the file body has not been downloaded.
+    pub(crate) fn live_file_paths(&mut self, directory: &str) -> Result<BTreeSet<String>, Error> {
+        self.0.query("SELECT target FROM originals a WHERE domain='runtime_file' AND pending=0
+            AND target>=?1 AND target<?2 AND json_extract(original,'$.operation')='upsert'
+            AND NOT EXISTS(SELECT 1 FROM originals b WHERE b.domain=a.domain AND b.target=a.target AND b.pending=0
+                AND (b.business_time,b.origin,b.sequence)>(a.business_time,a.origin,a.sequence))",
+            vec![text(&format!("{directory}/")), text(&format!("{directory}0"))])?.into_iter()
+            .map(|row| Ok(row.valueAt(0)?.asString()?)).collect()
+    }
+
     /// Upgrade old snapshots once. Validate the live winner before discarding any of its copies.
     pub(crate) fn migrate_file_index(&mut self, host: &dyn RuntimeStorageHost) -> Result<(), Error> {
         if !self.0.query("SELECT 1 FROM journal_meta WHERE key='live_file_index'", vec![])?.is_empty() { return Ok(()); }

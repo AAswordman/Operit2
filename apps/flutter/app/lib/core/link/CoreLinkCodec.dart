@@ -262,6 +262,9 @@ class CoreLinkListEventDecoder<T> {
       throw const FormatException('Core incremental delta marker is missing');
     }
     var entries = List<_CoreLinkListEntry<T>>.of(previous);
+    // Entries can shift after removals. Only this batch's private trees may
+    // be mutated, even when an earlier lazy list has not been read yet.
+    final batch = _CoreDeltaBatch();
     for (final operation in operations) {
       final fields = _coreLinkMap(operation, 'incremental operation');
       final name = fields['op'];
@@ -335,20 +338,16 @@ class CoreLinkListEventDecoder<T> {
           'Core incremental list path does not exist: $index',
         );
       }
-      final previousEntry = entries[index];
-      final entry = _CoreLinkListEntry<T>.pending(
-        _copyCoreLinkValue(
-          previousEntry.bytes == null
-              ? previousEntry.pendingValue
-              : decodeCoreLink<Object?>(previousEntry.bytes!),
-        ),
-      );
-      entries[index] = entry;
-      entry.pendingValue = _applyCoreDeltaOperation(entry.pendingValue, {
-        'op': name,
-        'path': path.sublist(1),
-        if (name == 'set') 'value': fields['value'],
-      });
+      var entry = entries[index];
+      if (!batch.owned.contains(entry)) {
+        final bytes = entry.bytes;
+        entry = _CoreLinkListEntry<T>.pending(
+          bytes == null ? entry.pendingValue : decodeCoreLink<Object?>(bytes),
+        );
+        entries[index] = entry;
+        batch.owned.add(entry);
+      }
+      entry.pendingValue = batch.apply(entry.pendingValue, fields, path, 1);
     }
     return entries;
   }
@@ -388,163 +387,115 @@ Object? _applyCoreLinkDelta(Object? base, Object? delta) {
   if (operations is! List) {
     throw const FormatException('Core incremental delta marker is missing');
   }
-  var result = _copyCoreLinkValue(base);
+  final batch = _CoreDeltaBatch();
+  var result = base;
   for (final operation in operations) {
-    result = _applyCoreDeltaOperation(result, operation);
+    final fields = _coreLinkMap(operation, 'incremental operation');
+    final path = fields['path'];
+    if (path is! List) {
+      throw const FormatException('Core incremental operation path is missing');
+    }
+    result = batch.apply(result, fields, path, 0);
   }
   return result;
 }
 
-/// Applies one set or remove operation to a mutable Link value tree.
-Object? _applyCoreDeltaOperation(Object? target, Object? operation) {
-  final fields = _coreLinkMap(operation, 'incremental operation');
-  final operationName = fields['op'];
-  final path = fields['path'];
-  if (operationName is! String) {
-    throw const FormatException('Core incremental operation name is missing');
+/// Copies only containers on edited paths. Unchanged descendants remain
+/// shared with the prior revision and are never mutated by this batch.
+class _CoreDeltaBatch {
+  final owned = Set<Object>.identity();
+
+  /// Checks the operation before touching the retained value.
+  Object? apply(
+    Object? target,
+    Map<String, Object?> fields,
+    List<Object?> path,
+    int start,
+  ) {
+    final name = fields['op'];
+    if (name is! String) {
+      throw const FormatException('Core incremental operation name is missing');
+    }
+    if (name != 'set' && name != 'remove') {
+      throw FormatException('Unsupported Core incremental operation: $name');
+    }
+    if (name == 'set' && !fields.containsKey('value')) {
+      throw const FormatException(
+        'Core incremental set operation value is missing',
+      );
+    }
+    if (start == path.length) {
+      if (name == 'remove') {
+        throw const FormatException('Core incremental root remove is invalid');
+      }
+      return _copyCoreLinkValue(fields['value']);
+    }
+    return _edit(target, path, start, name == 'remove', fields['value']);
   }
-  if (path is! List) {
-    throw const FormatException('Core incremental operation path is missing');
-  }
-  switch (operationName) {
-    case 'set':
-      if (!fields.containsKey('value')) {
+
+  /// Returns the batch-owned parent after applying a nested replacement or removal.
+  Object _edit(
+    Object? target,
+    List<Object?> path,
+    int index,
+    bool remove,
+    Object? value,
+  ) {
+    final segment = path[index];
+    final last = index + 1 == path.length;
+    if (target is Map<String, Object?>) {
+      if (segment is! String) {
         throw const FormatException(
-          'Core incremental set operation value is missing',
+          'Core incremental map path segment must be a string',
         );
       }
-      return _setCoreLinkValueAtPath(
-        target,
-        path,
-        _copyCoreLinkValue(fields['value']),
-      );
-    case 'remove':
-      _removeCoreLinkValueAtPath(target, path);
-      return target;
-    default:
-      throw FormatException(
-        'Unsupported Core incremental operation: $operationName',
-      );
-  }
-}
-
-/// Replaces or appends one value at a typed map/list path.
-Object? _setCoreLinkValueAtPath(
-  Object? target,
-  List<Object?> path,
-  Object? value,
-) {
-  if (path.isEmpty) {
-    return value;
-  }
-  final segment = path.first;
-  if (target is Map<String, Object?>) {
-    if (segment is! String) {
-      throw const FormatException(
-        'Core incremental map path segment must be a string',
-      );
-    }
-    if (path.length == 1) {
-      target[segment] = value;
-      return target;
-    }
-    final child = target[segment];
-    if (child == null && !target.containsKey(segment)) {
-      throw FormatException(
-        'Core incremental map path does not exist: $segment',
-      );
-    }
-    target[segment] = _setCoreLinkValueAtPath(child, path.sublist(1), value);
-    return target;
-  }
-  if (target is List<Object?>) {
-    if (segment is! int) {
-      throw const FormatException(
-        'Core incremental list path segment must be an integer',
-      );
-    }
-    if (path.length == 1) {
-      if (segment == target.length) {
-        target.add(value);
-        return target;
-      }
-      if (segment >= 0 && segment < target.length) {
-        target[segment] = value;
-        return target;
-      }
-      throw FormatException(
-        'Core incremental list append index is invalid: $segment',
-      );
-    }
-    if (segment < 0 || segment >= target.length) {
-      throw FormatException(
-        'Core incremental list path does not exist: $segment',
-      );
-    }
-    target[segment] = _setCoreLinkValueAtPath(
-      target[segment],
-      path.sublist(1),
-      value,
-    );
-    return target;
-  }
-  throw const FormatException('Core incremental path traverses a scalar value');
-}
-
-/// Removes one value at a typed map/list path.
-void _removeCoreLinkValueAtPath(Object? target, List<Object?> path) {
-  if (path.isEmpty) {
-    throw const FormatException('Core incremental root remove is invalid');
-  }
-  final segment = path.first;
-  if (target is Map<String, Object?>) {
-    if (segment is! String) {
-      throw const FormatException(
-        'Core incremental map path segment must be a string',
-      );
-    }
-    if (path.length == 1) {
-      if (!target.containsKey(segment)) {
+      if ((!last || remove) && !target.containsKey(segment)) {
         throw FormatException(
-          'Core incremental map removal path does not exist: $segment',
+          'Core incremental map path does not exist: $segment',
         );
       }
-      target.remove(segment);
-      return;
-    }
-    final child = target[segment];
-    if (child == null && !target.containsKey(segment)) {
-      throw FormatException(
-        'Core incremental map path does not exist: $segment',
-      );
-    }
-    _removeCoreLinkValueAtPath(child, path.sublist(1));
-    return;
-  }
-  if (target is List<Object?>) {
-    if (segment is! int) {
-      throw const FormatException(
-        'Core incremental list path segment must be an integer',
-      );
-    }
-    if (path.length == 1) {
-      if (segment >= 0 && segment < target.length) {
-        target.removeAt(segment);
-        return;
+      final map = owned.contains(target)
+          ? target
+          : Map<String, Object?>.of(target);
+      owned.add(map);
+      if (!last) {
+        map[segment] = _edit(map[segment], path, index + 1, remove, value);
+      } else if (remove) {
+        map.remove(segment);
+      } else {
+        map[segment] = _copyCoreLinkValue(value);
       }
-      throw FormatException(
-        'Core incremental list removal index is invalid: $segment',
-      );
+      return map;
     }
-    if (segment < 0 || segment >= target.length) {
-      throw FormatException(
-        'Core incremental list path does not exist: $segment',
-      );
+    if (target is List<Object?> && target is! Uint8List) {
+      if (segment is! int) {
+        throw const FormatException(
+          'Core incremental list path segment must be an integer',
+        );
+      }
+      final append = last && !remove && segment == target.length;
+      if (segment < 0 || (!append && segment >= target.length)) {
+        throw FormatException(
+          'Core incremental list path does not exist: $segment',
+        );
+      }
+      final list = owned.contains(target) ? target : List<Object?>.of(target);
+      owned.add(list);
+      if (!last) {
+        list[segment] = _edit(list[segment], path, index + 1, remove, value);
+      } else if (remove) {
+        list.removeAt(segment);
+      } else if (append) {
+        list.add(_copyCoreLinkValue(value));
+      } else {
+        list[segment] = _copyCoreLinkValue(value);
+      }
+      return list;
     }
-    _removeCoreLinkValueAtPath(target[segment], path.sublist(1));
-    return;
+    throw const FormatException(
+      'Core incremental path traverses a scalar value',
+    );
   }
-  throw const FormatException('Core incremental path traverses a scalar value');
 }
 
 /// Reads a decoded Link value as a string-keyed map.

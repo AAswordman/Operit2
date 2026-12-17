@@ -28,6 +28,9 @@ export function test_connection(): { passed: boolean } {
 
 /** Checks the actual Chat SDK through a read-only host operation without starting model generation. */
 export async function test_tool_call(): Promise<{ passed: boolean; message: string }> {
-  await Tools.Chat.listChats({ limit: 1 });
+  const stream = Tools.Chat.watchExtensions({})[Symbol.asyncIterator]();
+  try {
+    if ((await stream.next()).done) throw new Error("Chat metadata stream ended before initialization");
+  } finally { await stream.return?.(); }
   return { passed: true, message: "Chat SDK read succeeded. Model execution requires an explicit spawn_agent task." };
 }

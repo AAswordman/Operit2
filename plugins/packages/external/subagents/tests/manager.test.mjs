@@ -9,7 +9,7 @@ test("nested delegation preference applies to new tasks and persists", async () 
   await assert.rejects(h.spawn({}, parent.id), /Nested subagents are disabled/);
   assert.equal((await h.manager.capacity()).active, 1);
   const root = await h.spawn({}, "another-root");
-  assert.equal(root.status, "starting");
+  assert.equal(root.status, "running");
   assert.deepEqual(h.repository.settings, {defaultWaitMs: 10000, allowNested: false, expandPanel: true});
   await assert.rejects(h.manager.setSettings({defaultWaitMs: 31000, allowNested: true, expandPanel: false}), /Invalid/);
 });
@@ -50,7 +50,7 @@ test("spawn returns immediately and preserves the source, original task and actu
   const h = harness();
   const agents = await Promise.all([h.spawn({ task: " original task " }), h.spawn({ name: "Second", participantId: null })]);
   assert.equal(h.chat.sends.length, 2);
-  assert.equal(agents[0].status, "starting");
+  assert.equal(agents[0].status, "running");
   assert.deepEqual(h.chat.created, [{ chatId: "child-1", parentChatId: "parent" }, { chatId: "child-2", parentChatId: "parent" }]);
   assert.deepEqual(h.chat.sends[0].request, {
     kind: "submit", chatId: "child-1", runtime: "main", notifyReply: false,
@@ -61,32 +61,31 @@ test("spawn returns immediately and preserves the source, original task and actu
   assert.equal((await h.request("list")).agents.length, 2);
 });
 
-/** Proves that removed or revised blocks disappear from the current execution detail. */
-test("semantic revisions replace whole message parts and preserve independent messages", async () => {
+/** A long native conversation never adds a transcript to the plugin's task metadata. */
+test("native generation needs no intermediate writes or retained message parts", async () => {
   const h = harness(); const agent = await h.spawn();
-  const observation = h.chat.latest(agent.id).observation;
-  observation.emit({ type: "part", chatId: agent.id, messageTimestamp: 20, revision: 1, parts: [part("thinking", "thinking", "plan"), part("old", "markdown", "uncommitted")] });
+  const writes = h.repository.writes.length;
+  h.chat.latest(agent.id).parts = Array.from({ length: 1413 }, (_, i) => part(String(i), "markdown", "x".repeat(420)));
   await flush();
-  observation.emit({ type: "part", chatId: agent.id, messageTimestamp: 20, revision: 2, parts: [part("tool", "tool_call", "read")] });
-  observation.emit({ type: "part", chatId: agent.id, messageTimestamp: 21, revision: 1, parts: [part("new", "markdown", "answer")] });
-  await flush();
-  const saved = h.repository.records.get(agent.id);
-  assert.equal(saved.status, "running");
-  assert.deepEqual(saved.messages.map(message => message.parts.map(value => value.partId)), [["tool"], ["new"]]);
+  assert.equal(h.repository.writes.length, writes);
+  h.chat.complete(agent.id);
+  await h.request("wait", { agentIds: [agent.id], timeoutMs: 1000 });
+  assert.equal(h.repository.writes.length, writes + 1);
+  assert.ok(h.repository.writes.every(value => !Object.hasOwn(value, "messages")));
 });
 
-/** Only structured error results for the current snapshot contribute diagnostics. */
-test("terminal capacity diagnostic follows semantic revisions and ignores assistant prose", async () => {
+/** Only committed structured tool errors contribute diagnostics. */
+test("terminal capacity diagnostic excludes prose and clears on the next turn", async () => {
   const h = harness(); const agent = await h.spawn();
-  const observation = h.chat.latest(agent.id).observation;
   const failure = {...part("capacity", "tool_result", "<error>Host service capacity exhausted: operit-pty-reader</error>"), toolName: "super_admin:bash", attributes: {status: "error"}};
-  observation.emit({type:"part", chatId:agent.id, messageTimestamp:20, revision:1, parts:[failure]});
-  await flush(); assert.deepEqual(copy((await h.request("list")).agents[0].diagnostics), ["terminal_capacity_exhausted"]);
-  observation.emit({type:"part", chatId:agent.id, messageTimestamp:20, revision:2, parts:[part("text", "markdown", failure.content)]});
-  await flush(); assert.equal((await h.request("list")).agents[0].diagnostics, undefined);
-  observation.emit({type:"part", chatId:agent.id, messageTimestamp:20, revision:3, parts:[failure]});
-  await flush(); h.chat.complete(agent.id); const result=await h.request("wait", {agentIds:[agent.id],timeoutMs:1000});
+  h.chat.latest(agent.id).parts = [failure];
+  h.chat.complete(agent.id);
+  const result = await h.request("wait", {agentIds:[agent.id],timeoutMs:1000});
   assert.deepEqual(copy(result.agents[0].diagnostics), ["terminal_capacity_exhausted"]);
+  await h.request("send", { agentId:agent.id, message:"again", interrupt:false });
+  h.chat.latest(agent.id).parts = [part("text", "markdown", failure.content)];
+  h.chat.complete(agent.id);
+  assert.equal((await h.request("wait", {agentIds:[agent.id],timeoutMs:1000})).agents[0].diagnostics, undefined);
 });
 
 /** Only completed child-owned foreground sessions may be submitted to atomic host cleanup. */
@@ -95,7 +94,7 @@ test("idle cleanup requires completion and ignores background or untrusted sessi
   await assert.rejects(h.request("release_idle_terminals", {agentId:agent.id}), /not completed/);
   const receipt = (id, background, type="bash") => ({...part(id,"tool_result",JSON.stringify({sessionId:id,terminalType:type,background})),toolName:`super_admin:${type}`,attributes:{status:"success"}});
   const parts=[receipt("one",false),receipt("two",false,"zsh"),receipt("bg",true),{...receipt("wrong",false),toolName:"read_file"}, {...receipt("bad",false),content:"not json"}];
-  h.chat.latest(agent.id).observation.emit({type:"part",chatId:agent.id,messageTimestamp:20,revision:1,parts}); await flush();
+  h.chat.latest(agent.id).parts = parts; await flush();
   h.chat.complete(agent.id); await h.request("wait",{agentIds:[agent.id],timeoutMs:1000}); await flush();
   h.chat.terminalCloseFailures.add("two");
   const result=await h.request("release_idle_terminals",{agentId:agent.id});
@@ -110,7 +109,7 @@ test("idle cleanup ignores a session already closed by the agent", async () => {
   const parts=[result("first","super_admin:bash",{sessionId:"old",terminalType:"bash",background:false}),
     result("closed","super_admin:close",{__type:"TerminalSessionCloseResultData",sessionId:"old",success:true}),
     result("last","super_admin:bash",{sessionId:"new",terminalType:"bash",background:false})];
-  h.chat.latest(agent.id).observation.emit({type:"part",chatId:agent.id,messageTimestamp:20,revision:1,parts});await flush();
+  h.chat.latest(agent.id).parts = parts;await flush();
   h.chat.complete(agent.id);await h.request("wait",{agentIds:[agent.id],timeoutMs:1000});await flush();
   assert.deepEqual(copy(await h.request("release_idle_terminals",{agentId:agent.id})),{closed:["new"],retained:[]});
 });
@@ -148,7 +147,7 @@ test("wait wakes on any selected completion and validates the entire selection f
   await flush(); h.chat.complete(two.id);
   const result = await waiting;
   assert.equal(result.timed_out, false);
-  assert.deepEqual(copy(result.agents.map(agent => agent.status)), ["starting", "completed"]);
+  assert.deepEqual(copy(result.agents.map(agent => agent.status)), ["running", "completed"]);
   assert.equal(h.chat.processing.has(one.id), true);
 });
 
@@ -165,10 +164,10 @@ test("interrupt waits for the old terminal receipt before submitting the new ins
   h.chat.complete(agent.id, "cancelled", "partial");
   const next = await replacement;
   assert.equal(next.runNumber, 2);
-  assert.equal(next.status, "starting");
+  assert.equal(next.status, "running");
   assert.equal(h.chat.sends.length, 2);
   assert.equal(h.chat.latest(agent.id).request.input.text, "new instruction");
-  assert.equal(h.repository.records.get(agent.id).messages.length, 0);
+  assert.equal(Object.hasOwn(h.repository.records.get(agent.id), "messages"), false);
 });
 
 /** Pins a wait to the cancelled old turn even when interruption immediately schedules another one. */
@@ -255,7 +254,7 @@ for (const restarted of [false, true]) {
     h.chat.processing.add(archived.chatId);
     const child = await h.spawn({ task: "New work in the retained conversation" }, archived.chatId);
     assert.equal(child.parentChatId, archived.chatId);
-    assert.equal(child.status, "starting");
+    assert.equal(child.status, "running");
     assert.equal(child.runNumber, 1);
     assert.equal(h.chat.latest(child.chatId).request.input.text, "New work in the retained conversation");
     assert.deepEqual(copy(h.repository.records.get(archived.id)), closed);
@@ -297,12 +296,12 @@ test("a parent cannot close across an in-flight child creation", async () => {
 test("native errors and consumed turns become explicit failures with truthful receipts", async () => {
   const h = harness(); const one = await h.spawn(); const two = await h.spawn();
   const wait = h.request("wait", { agentIds: [one.id], timeoutMs: 30000 }); await flush();
-  h.chat.latest(one.id).observation.fail(new Error("provider failed"));
+  h.chat.latest(one.id).reject(new Error("provider failed"));
   const result = await wait;
   assert.equal(result.agents[0].status, "failed");
   assert.match(result.agents[0].error, /provider failed$/);
   assert.equal(result.agents[0].result, null);
-  h.chat.latest(two.id).observation.emit({ type: "completed", result: { chatId: two.id, outcome: { type: "consumed", metadata: { owner: "other-plugin" } } } });
+  h.chat.latest(two.id).resolve({ chatId: two.id, outcome: { type: "consumed", metadata: { owner: "other-plugin" } } });
   await flush();
   const saved = h.repository.records.get(two.id);
   assert.equal(saved.status, "failed");
@@ -340,21 +339,16 @@ test("invalid authored parameters fail before any chat is created", async () => 
   assert.equal(h.chat.cancellations.length, 0);
 });
 
-/** Rejects foreign native identities and stale revisions without presenting them as successful output. */
-test("invalid native identities and revisions become explicit task failures", async () => {
+/** Rejects mismatched or malformed native receipts. */
+test("foreign receipt and invalid status cannot complete the task", async () => {
   const h = harness(); const one = await h.spawn(); const two = await h.spawn();
-  h.chat.latest(one.id).observation.emit({ type: "part", chatId: "foreign", messageTimestamp: 20, revision: 1, parts: [] });
-  const observation = h.chat.latest(two.id).observation;
-  observation.emit({ type: "part", chatId: two.id, messageTimestamp: 20, revision: 1, parts: [part("old", "markdown", "initial")] });
-  observation.emit({ type: "part", chatId: two.id, messageTimestamp: 20, revision: 1, parts: [] });
+  h.chat.latest(one.id).resolve({ chatId: "foreign" });
+  h.chat.latest(two.id).resolve({ chatId: two.id, outcome: { type: "committed", status: "invalid" } });
   await flush();
   assert.match(h.repository.records.get(one.id).error, /different conversation/);
-  assert.match(h.repository.records.get(two.id).error, /revision did not advance/);
-  assert.equal(h.repository.records.get(two.id).messages[0].parts[0].content, "initial");
-  assert.equal(h.repository.records.get(one.id).result, null);
+  assert.match(h.repository.records.get(two.id).error, /invalid status/);
 });
 
-/** Distinguishes native setup errors from a valid completed execution. */
 test("a synchronous native stream setup failure settles and remains inspectable", async () => {
   const h = harness();
   h.chat.send = () => { throw new Error("native setup rejected"); };
@@ -373,7 +367,7 @@ test("failed persistence rejects current and later waits without retrying the wr
   let writes = 0;
   h.repository.save = async () => { writes++; throw new Error("storage unavailable"); };
   const rejected = assert.rejects(waiting, /storage unavailable/);
-  h.chat.latest(agent.id).observation.emit({ type: "part", chatId: agent.id, messageTimestamp: 20, revision: 1, parts: [] });
+  h.chat.complete(agent.id);
   await rejected; await flush();
   assert.equal(writes, 1);
   assert.equal(h.errors.length, 1);
@@ -415,4 +409,13 @@ test('recovery fence persists across a manager restart', async () => {
   const restarted=harness([...original.repository.records.values()]);
   await assert.rejects(restarted.spawn({},agent.id),/parent subagent/);
   await assert.rejects(restarted.request('send',{agentId:agent.id,message:'new work',interrupt:false}),/closed/);
+});
+
+/** A promoted native conversation is no longer addressable by its former parent. */
+test("native membership changes revoke stale manager controls", async () => {
+  const h = harness(); const agent = await h.spawn();
+  h.repository.records.delete(agent.id);
+  assert.deepEqual(copy((await h.request("list")).agents), []);
+  await assert.rejects(h.request("close", {agentId:agent.id}), /does not belong/);
+  assert.equal(h.chat.cancellations.length, 0);
 });

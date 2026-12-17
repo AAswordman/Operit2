@@ -179,3 +179,29 @@ test("cancel: returns the exact native owner/chat cancellation acknowledgement",
 });
 
 console.log("SCOPE: actual JavaScript iterator execution with a controlled native ABI; no Rust compilation or live AI generation");
+
+/** Exercises native ownership filters and revision locators through generated SDK bindings. */
+test("chat metadata watch closes its handle and revision reads retain both coordinates", async () => {
+  const context = vm.createContext({ console });
+  const registry = installScopedHostRuntime(context);
+  const calls = [];
+  context.__operitNativeCallToolStructured = registry.binding((id, type, name, parameters) => {
+    calls.push([name, plain(parameters)]);
+    const event = [{chatId:"child",parentChatId:"parent",value:{status:"running"}}];
+    const data = name === "get_chat_messages" ? {chatId:"child",messages:[]} :
+      {open_extensions:{op:"open",handle:"watch"},next:{op:"extensions",event},close:{op:"close"}}[parameters.observation.op];
+    registry.settle(id, registry.snapshotResult({success:true,data}), false);
+  });
+  installGeneratedToolsRuntime(context);
+  const stream = vm.runInContext('Tools.Chat.watchExtensions({parentChatId:"parent"})', context);
+  assert.equal((await stream.next()).value[0].chatId, "child");
+  await stream.return();
+  await vm.runInContext('Tools.Chat.getMessageRevision("child", {messageTimestamp:33,variantIndex:0})', context);
+  assert.deepEqual(calls, [
+    ["chat_observe", {observation:{op:"open_extensions",request:{parentChatId:"parent"}}}],
+    ["chat_observe", {observation:{op:"next",handle:"watch"}}],
+    ["chat_observe", {observation:{op:"close",handle:"watch"}}],
+    ["get_chat_messages", {chat_id:"child",message_timestamp:33,variant_index:0}],
+  ]);
+  assertCallReleased(context);
+});

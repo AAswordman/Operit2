@@ -24,6 +24,8 @@ use crate::ToolExecutionManager::{
 };
 use operit_model::AttachmentInfo::AttachmentInfo;
 use operit_model::ChatHistory::ChatHistory;
+use operit_plugin_sdk::js_sdk::chat::{ChatExtensionEntry, ChatExtensionQuery, ChatMessagePart};
+use operit_store::PreferencesDataStore::StateFlow;
 use operit_model::ChatTurnOptions::{ChatTurnContinuation, ChatTurnOptions};
 use operit_model::FunctionType::FunctionType;
 use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
@@ -613,20 +615,32 @@ impl StandardChatManagerTool {
             Ok(None) => return toolError(tool, format!("Chat does not exist: {chatId}")),
             Err(error) => return toolError(tool, format!("Error loading chat: {error}")),
         }
-        match manager.loadChatMessagesRange(chatId.clone(), order.clone(), 0, limit - 1)
-        {
+        let revision = match (optionalParameterValue(tool, "message_timestamp"), optionalParameterValue(tool, "variant_index")) {
+            (None, None) => None,
+            (Some(timestamp), Some(variant)) => match (timestamp.parse::<i64>(), variant.parse::<i32>()) {
+                (Ok(timestamp), Ok(variant)) if timestamp > 0 && variant >= 0 => Some((timestamp, variant)),
+                _ => return toolError(tool, "Invalid committed message revision".into()),
+            },
+            _ => return toolError(tool, "A message revision requires both timestamp and variant index".into()),
+        };
+        let messages = match revision {
+            Some((timestamp, variant)) => manager.loadChatMessageVariant(&chatId, timestamp, variant).map(|message| vec![message]),
+            None => manager.loadChatMessagesRange(chatId.clone(), order.clone(), 0, limit - 1),
+        };
+        match messages {
             Ok(messages) => successData(
                 tool,
                 ToolResultData::ChatMessagesResultData(ChatMessagesResultData {
                     chatId,
                     order,
-                    limit,
+                    limit: if revision.is_some() { 1 } else { limit },
                     start: None,
                     end: None,
                     messages: messages
                         .into_iter()
                         .filter(|message| message.sender != "summary")
                         .map(|message| ChatMessageInfo {
+                            parts: revision.map(|_| message.parts.iter().map(ChatMessagePart::from).collect()),
                             content: message.displayText(),
                             sender: message.sender,
                             timestamp: message.timestamp,
@@ -732,6 +746,7 @@ impl StandardChatManagerTool {
                         .into_iter()
                         .filter(|message| message.sender != "summary")
                         .map(|message| ChatMessageInfo {
+                            parts: None,
                             content: message.displayText(),
                             sender: message.sender,
                             timestamp: message.timestamp,
@@ -1616,7 +1631,7 @@ impl SharedToolExecutor for PluginChatToolExecutor {
                         request.validate()?;
                         ToolEffect::WRITE
                     }
-                    ChatObservationRequest::OpenCall { .. } => ToolEffect::READ,
+                    ChatObservationRequest::OpenCall { .. } | ChatObservationRequest::OpenExtensions { .. } => ToolEffect::READ,
                     ChatObservationRequest::Next { handle }
                     | ChatObservationRequest::Close { handle } => {
                         requireExactIdentifier(handle)?;
@@ -1721,6 +1736,7 @@ impl SharedToolExecutor for PluginChatToolExecutor {
 #[derive(serde::Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum ChatObservationRequest {
+    OpenExtensions { request: ChatExtensionQuery },
     OpenCall {
         request: ChatCallOptions,
     },
@@ -1763,9 +1779,49 @@ pub(crate) async fn executePluginChatSend(
     }
 }
 
+/// Keeps the native metadata subscription alive only for the observing engine.
+pub(crate) struct ExtensionWatch {
+    flow: StateFlow<Vec<ChatHistory>>,
+    id: usize,
+    updates: tokio::sync::Mutex<tokio::sync::watch::Receiver<Vec<ChatExtensionEntry>>>,
+}
+
+impl Drop for ExtensionWatch {
+    /// Releases subscriptions also when an engine is disposed without an explicit close.
+    fn drop(&mut self) {
+        self.flow.unsubscribe(self.id);
+    }
+}
+
+impl ExtensionWatch {
+    /// Projects native membership and only the authenticated extension, without loading messages.
+    fn open(flow: StateFlow<Vec<ChatHistory>>, owner: String, query: ChatExtensionQuery) -> Self {
+        let (tx, mut updates) = tokio::sync::watch::channel(Vec::new());
+        let id = flow.subscribe(move |chats| {
+            let entries: Vec<_> = chats.into_iter().filter_map(|mut chat| {
+                if query.parentChatId.is_some() && chat.parentChatId != query.parentChatId { return None; }
+                let Value::Object(fields) = chat.pluginExtensions.remove(&owner)? else { return None; };
+                Some(ChatExtensionEntry {
+                    chatId: chat.id,
+                    parentChatId: JsNullable::from_option(chat.parentChatId),
+                    value: fields.into_iter().collect(),
+                })
+            }).collect();
+            tx.send_if_modified(|current| {
+                if *current == entries { return false; }
+                *current = entries;
+                true
+            });
+        });
+        updates.mark_changed();
+        Self { flow, id, updates: tokio::sync::Mutex::new(updates) }
+    }
+}
+
 /// Keeps functional requests and persisted chat sends scoped to the same authenticated engine.
 #[derive(Clone)]
 pub(crate) enum ChatObservation {
+    Extensions(Arc<ExtensionWatch>),
     Send(operit_plugin_sdk::js_sdk::JsAsyncIterable<ChatSendEvent>),
     Call {
         updates: Arc<tokio::sync::Mutex<tokio::sync::watch::Receiver<Result<String, String>>>>,
@@ -1809,6 +1865,14 @@ impl ChatObservation {
     /// Pulls the last pending revision before reporting end of stream.
     async fn next(&self) -> Result<ChatObservationResultData, String> {
         match self {
+            Self::Extensions(watch) => {
+                let mut receiver = watch.updates.lock().await;
+                if receiver.changed().await.is_err() {
+                    return Ok(ChatObservationResultData::Close);
+                }
+                let event = receiver.borrow_and_update().clone();
+                Ok(ChatObservationResultData::Extensions { event })
+            }
             Self::Send(stream) => Ok(ChatObservationResultData::Next {
                 event: JsNullable::from_option(stream.next().await.map_err(|error| error.to_string())?),
             }),
@@ -1826,6 +1890,7 @@ impl ChatObservation {
     /// Detaches persisted sends and cancels uncommitted functional inference, waking pending pulls.
     async fn close(self) -> Result<(), String> {
         match self {
+            Self::Extensions(watch) => { watch.flow.unsubscribe(watch.id); Ok(()) }
             Self::Send(stream) => stream.close().await.map_err(|error| error.to_string()),
             Self::Call { cancel, .. } => { cancel.send_replace(()); Ok(()) }
         }
@@ -1843,6 +1908,13 @@ pub(crate) async fn executePluginChatObservation(
         ChatObservationRequest::Open { request } => ChatObservation::Send(
             host.runtimeSupport().openPluginChatMessage(&owner, request, true)?
         ),
+        ChatObservationRequest::OpenExtensions { request } => ChatObservation::Extensions(Arc::new(
+            ExtensionWatch::open(
+                host.runtimeSupport().chatHistoryManager()?.chatHistoriesFlow().map_err(|error| error.to_string())?,
+                owner.to_string(),
+                request,
+            )
+        )),
         ChatObservationRequest::OpenCall { request } => ChatObservation::call(request, host.runtimeSupport())?,
         ChatObservationRequest::Next { handle } => {
             let stream = host.chatObservations.lock().await.get(&handle).cloned()
@@ -1864,6 +1936,37 @@ pub(crate) async fn executePluginChatObservation(
 #[cfg(test)]
 mod chat_call_output_tests {
     use super::*;
+
+    /// Tracks native membership without leaking another package's state or waking on unrelated updates.
+    #[tokio::test]
+    async fn extensions_follow_native_parent_and_detach_pending_reads() {
+        let flow = StateFlow::new(Vec::new());
+        let watch = Arc::new(ExtensionWatch::open(flow.clone(), "owner".into(), ChatExtensionQuery {
+            parentChatId: Some("parent".into()),
+        }));
+        let stream = ChatObservation::Extensions(watch.clone());
+        assert!(matches!(stream.next().await.unwrap(), ChatObservationResultData::Extensions { event } if event.is_empty()));
+        let mut child: ChatHistory = serde_json::from_value(json!({
+            "id":"child", "parentChatId":"parent", "title":"title", "messages":[],
+            "createdAt":"0", "updatedAt":"1", "inputTokens":0, "outputTokens":0, "currentWindowSize":0,
+            "displayOrder":0, "locked":false, "pinned":false, "pluginExtensions":{"other":{"hidden":true}}
+        })).unwrap();
+        flow.set_value(vec![child.clone()]);
+        assert!(!watch.updates.lock().await.has_changed().unwrap());
+        child.pluginExtensions.insert("owner".into(), json!({"task":1}));
+        flow.set_value(vec![child.clone()]);
+        let ChatObservationResultData::Extensions { event } = stream.next().await.unwrap() else { panic!("extension event") };
+        assert_eq!(serde_json::to_value(event).unwrap(), json!([{"chatId":"child","parentChatId":"parent","value":{"task":1}}]));
+        child.title = "renamed".into();
+        flow.set_value(vec![child.clone()]);
+        assert!(!watch.updates.lock().await.has_changed().unwrap());
+        child.parentChatId = None;
+        flow.set_value(vec![child]);
+        assert!(matches!(stream.next().await.unwrap(), ChatObservationResultData::Extensions { event } if event.is_empty()));
+        let (pending, closed) = tokio::join!(stream.next(), stream.clone().close());
+        closed.unwrap();
+        assert!(matches!(pending.unwrap(), ChatObservationResultData::Close));
+    }
 
     /// Slow readers receive one current replacement, including the final frame before EOF.
     #[tokio::test]

@@ -66,45 +66,6 @@ export class TestClock {
   }
 }
 
-/** Supplies one bounded, pull-based source whose admission, semantic parts and terminal receipt are test-controlled. */
-export class Observation {
-  pending = null;
-  queue = [];
-  closed = false;
-  returnCount = 0;
-  /** Implements the native single-pending-pull constraint. */
-  next() {
-    assert.equal(this.pending, null, "concurrent native pulls");
-    if (this.queue.length !== 0) return this.deliver(this.queue.shift());
-    if (this.closed) return Promise.resolve({ done: true, value: undefined });
-    return new Promise((resolve, reject) => { this.pending = { resolve, reject }; });
-  }
-  /** Preserves genuine observation failures rather than replacing them with completion data. */
-  deliver(item) {
-    if (item.kind === "error") return Promise.reject(item.error);
-    return Promise.resolve({ done: false, value: item.value });
-  }
-  /** Publishes the next explicitly supplied event to a native pull. */
-  emit(value) {
-    if (this.pending === null) this.queue.push({ kind: "value", value });
-    else { const pending = this.pending; this.pending = null; pending.resolve({ done: false, value }); }
-  }
-  /** Rejects the exact pending observation with an actual native error. */
-  fail(error) {
-    if (this.pending === null) this.queue.push({ kind: "error", error });
-    else { const pending = this.pending; this.pending = null; pending.reject(error); }
-  }
-  /** Releases observation without sending a cancellation request. */
-  return() {
-    this.closed = true;
-    this.returnCount++;
-    if (this.pending !== null) { this.pending.resolve({ done: true, value: undefined }); this.pending = null; }
-    return Promise.resolve({ done: true, value: undefined });
-  }
-  /** Exposes this single observation through the ordinary iterable contract. */
-  [Symbol.asyncIterator]() { return this; }
-}
-
 /** Records Chat operations while retaining native control over admission and terminal finalization. */
 export class TestChat {
   created = [];
@@ -129,10 +90,16 @@ export class TestChat {
   }
   /** Retains each exact originating request and its independent observation. */
   send(request) {
-    const observation = new Observation();
-    this.sends.push({ request: copy(request), observation });
+    const { promise, resolve, reject } = Promise.withResolvers();
+    this.sends.push({ request: copy(request), resolve, reject, parts: [] });
     if (this.automaticAdmission) this.processing.add(request.chatId);
-    return observation;
+    return promise;
+  }
+  /** Supplies semantic evidence only for the committed native revision. */
+  async revision(chatId, timestamp, variant) {
+    assert.equal(timestamp, 20);
+    assert.equal(variant, 0);
+    return { content: "finished", parts: copy(this.latest(chatId).parts) };
   }
   /** Acknowledges only an admitted send, with finalization controlled separately. */
   async cancel(chatId) {
@@ -152,10 +119,10 @@ export class TestChat {
   /** Releases the native execution before publishing its real terminal receipt. */
   complete(chatId, status = "completed", response = "finished") {
     this.processing.delete(chatId);
-    this.latest(chatId).observation.emit({ type: "completed", result: {
+    this.latest(chatId).resolve({
       chatId, message: this.latest(chatId).request.input.text, aiResponse: response,
       outcome: { type: "committed", status, userMessageTimestamp: 10, assistant: { messageTimestamp: 20, variantIndex: 0 } },
-    } });
+    });
   }
 }
 

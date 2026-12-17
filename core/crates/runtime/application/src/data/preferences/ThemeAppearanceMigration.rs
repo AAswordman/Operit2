@@ -13,7 +13,7 @@ const VERSION: u32 = 1;
 pub(crate) fn migrate(
     storage: Arc<dyn RuntimeStorageHost>,
 ) -> Result<(), PreferencesDataStoreError> {
-    let store = super::UserPreferencesManager::UserPreferencesManager::store(storage);
+    let store = super::UserPreferencesManager::UserPreferencesManager::store(storage.clone());
     store.try_edit_result(|preferences| {
         let key = stringPreferencesKey(VERSION_KEY);
         let version = preferences.getTyped::<u32>(&key)?.unwrap_or(0);
@@ -28,5 +28,7 @@ pub(crate) fn migrate(
                 "Unsupported theme appearance migration version: {from}"
             ))),
         }
-    })
+    })?;
+    super::ThemeConfigManager::ThemeConfigManager::new(storage).collectAssets(None);
+    Ok(())
 }
