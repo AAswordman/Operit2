@@ -9,6 +9,9 @@ use crate::MessagePartCodec::MessagePartCodec;
 use operit_link::CoreStream;
 use operit_util::MarkdownRenderStream::MarkdownStreamEvent;
 
+/// Host-owned device baseline finalized after the assistant placeholder has been stored.
+pub const ENVIRONMENT_EXTENSION: &str = "host.chat.environment";
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub sender: String,

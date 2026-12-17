@@ -19,6 +19,7 @@ use thiserror::Error;
 use crate::dao::ChatDao::ChatDao;
 use crate::db::AppDatabase::{AppDatabase, AppDatabaseError};
 use operit_model::ChatEntity::ChatEntity;
+use operit_model::ChatMessage::ENVIRONMENT_EXTENSION;
 use operit_model::ChatMessagePresentation::{ChatMessagePresentation, PRESENTATION_EXTENSION};
 use operit_model::MessageEntity::MessageEntity;
 use operit_model::MessagePart::MessagePartKind;
@@ -308,7 +309,13 @@ impl SqlChatSyncStore {
             chat.pluginExtensions = decodePluginExtensions(&chatRow.get::<_, String>(0)?)?;
             let mut message = message.clone();
             let messageRow = transaction.queryOne("SELECT pluginExtensions, inputTokens, outputTokens FROM messages WHERE chatId = ?1 AND timestamp = ?2", sqliteParams![message.chatId, message.timestamp])?.ok_or_else(|| SqliteStoreError::Message("Assistant base record does not exist".to_string()))?;
+            // The placeholder predates prompt resolution. Merge only the finalized host
+            // baseline into the live map so concurrent plugin updates are preserved.
+            let environment = message.pluginExtensions.remove(ENVIRONMENT_EXTENSION);
             message.pluginExtensions = decodePluginExtensions(&messageRow.get::<_, String>(0)?)?;
+            if let Some(environment) = environment {
+                message.pluginExtensions.insert(ENVIRONMENT_EXTENSION.into(), environment);
+            }
             // Repeated presentation/final commits must account only for newly persisted usage.
             // Read both sides under this transaction so stale runtime snapshots cannot reset totals.
             chat.inputTokens = chatRow.get::<_, i64>(1)? + message.inputTokens - messageRow.get::<_, i64>(1)?;

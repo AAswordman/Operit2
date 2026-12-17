@@ -1514,8 +1514,12 @@ mod tests {
         let initial = submit(&desktop, &[], "Windows");
         assert!(initial.prepare(&mut original.to_owned()).unwrap().is_none());
         let mut reply = ChatMessage::new_with_markdown("ai".into(), "work so far".into());
+        desktop.chatHistoryManager.addMessage("chat".into(), reply.clone()).unwrap();
         initial.attachBaseline(&mut reply);
-        phone.chatHistoryManager.addMessage("chat".into(), reply.clone()).unwrap();
+        desktop.chatHistoryManager.commitAssistantMessageSegment("chat".into(), reply.clone(), None).unwrap();
+        let committed = desktop.getRuntimeChatHistory("chat".into()).remove(0);
+        assert_eq!(committed.pluginExtensions, reply.pluginExtensions);
+        phone.chatHistoryManager.addMessage("chat".into(), committed).unwrap();
         let source = phone.getRuntimeChatHistory("chat".into());
         drop(submit(&phone, &source, "Android"));
         assert!(submit(&desktop, &source, "Windows").prepare(&mut original.to_owned()).unwrap().is_none());

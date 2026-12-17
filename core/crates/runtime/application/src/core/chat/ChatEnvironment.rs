@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwapOption;
 
-use operit_model::ChatMessage::ChatMessage;
+use operit_model::ChatMessage::{ChatMessage, ENVIRONMENT_EXTENSION as ENVIRONMENT};
 use operit_model::ChatMessageTimestampAllocator::ChatMessageTimestampAllocator;
 use operit_model::MessagePart::MessagePart;
 use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
@@ -15,7 +15,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::services::core::ChatHistoryDelegate::ChatHistoryDelegate;
 
-const ENVIRONMENT: &str = "host.chat.environment";
 const SWITCH: &str = "host.chat.switch";
 
 #[derive(Serialize, Deserialize, PartialEq)]
