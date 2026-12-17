@@ -5,7 +5,9 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.IntentFilter;
 import android.content.Intent;
 import android.os.Build;
 import android.os.Handler;
@@ -29,6 +31,8 @@ public final class KeepAliveServiceHost {
     private static final Set<MethodChannel> OBSERVERS = new HashSet<>();
     private static Service service;
     private static PowerManager.WakeLock cpuLock;
+    private static final CoreCpuPolicy CPU = new CoreCpuPolicy();
+    private static BroadcastReceiver screenReceiver;
     private static WorkNotificationPresenter workPresenter;
     private static WorkKeepAliveOverlay workOverlay;
     private static String workSnapshot;
@@ -39,11 +43,18 @@ public final class KeepAliveServiceHost {
     /** Retains the latest Core revision independently of service and Flutter attachment. */
     public static void publishWorkSnapshot(String encoded) {
         requireMainThread();
+        org.json.JSONObject snapshot;
         try {
-            org.json.JSONObject snapshot = new org.json.JSONObject(encoded);
-            if (snapshot.getInt("schemaVersion") != 1) throw new IllegalArgumentException("Unsupported work schema");
-            if (workSnapshot != null && snapshot.getLong("revision") <= new org.json.JSONObject(workSnapshot).getLong("revision")) return;
-            workSnapshot = encoded;
+            snapshot = new org.json.JSONObject(encoded);
+            if (!CPU.accept(snapshot)) return;
+        } catch (org.json.JSONException | RuntimeException error) {
+            CPU.invalidate();
+            syncCpuLock();
+            throw new IllegalArgumentException("Invalid Core work snapshot", error);
+        }
+        workSnapshot = encoded;
+        syncCpuLock();
+        try {
             if (workOverlay != null) workOverlay.update(snapshot);
             if (workPresenter != null) workPresenter.update(encoded);
         } catch (org.json.JSONException error) {
@@ -105,7 +116,8 @@ public final class KeepAliveServiceHost {
     public static void attach(Service owner, String channelId, int notificationId,
                               String title, String text, int icon) {
         requireMainThread();
-        if (service != null && service != owner) {
+        if (service == owner) return;
+        if (service != null) {
             throw new IllegalStateException("Another Core service already owns keep-alive");
         }
         try {
@@ -132,13 +144,21 @@ public final class KeepAliveServiceHost {
             owner.startForeground(notificationId, notification);
             PowerManager power = owner.getSystemService(PowerManager.class);
             if (power == null) throw new IllegalStateException("Power manager is unavailable");
-            if (cpuLock != null) throw new IllegalStateException("Core CPU lease is already attached");
-            PowerManager.WakeLock acquired = power.newWakeLock(
-                PowerManager.PARTIAL_WAKE_LOCK, owner.getPackageName() + ":core-runtime");
-            acquired.setReferenceCounted(false);
-            acquired.acquire();
-            cpuLock = acquired;
             service = owner;
+            IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+            filter.addAction(Intent.ACTION_SCREEN_ON);
+            BroadcastReceiver receiver = new BroadcastReceiver() {
+                @Override public void onReceive(Context context, Intent intent) {
+                    if (screenReceiver != this) return;
+                    CPU.setInteractive(power.isInteractive());
+                    syncCpuLock();
+                }
+            };
+            if (Build.VERSION.SDK_INT >= 33) owner.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            else owner.registerReceiver(receiver, filter);
+            screenReceiver = receiver;
+            CPU.setInteractive(power.isInteractive());
+            syncCpuLock();
             workOverlay = new WorkKeepAliveOverlay(owner);
             workPresenter = new WorkNotificationPresenter(owner, channelId, notificationId, icon, notification);
             if (workSnapshot != null) {
@@ -154,6 +174,7 @@ public final class KeepAliveServiceHost {
             PENDING.clear();
             publish();
         } catch (RuntimeException error) {
+            detach(owner);
             for (String id : new ArrayList<>(PENDING.keySet())) {
                 failPending(id, error.getMessage());
             }
@@ -161,16 +182,58 @@ public final class KeepAliveServiceHost {
         }
     }
 
+    /** Acquires CPU protection before a scheduled event enters the runtime executor. */
+    public static void beginHostEventSchedule() {
+        requireMainThread();
+        if (service == null) throw new IllegalStateException("Core service is not attached");
+        CPU.beginDelivery();
+        try { syncCpuLock(); }
+        catch (RuntimeException error) {
+            CPU.endDelivery();
+            throw error;
+        }
+    }
+
+    /** Balances a rejected submission or completed delivery on the main thread. */
+    public static void endHostEventSchedule() {
+        requireMainThread();
+        CPU.endDelivery();
+        syncCpuLock();
+    }
+
+    private static void syncCpuLock() {
+        if (service == null) return;
+        if (LEASES.isEmpty() && !CPU.shouldHoldCpu()) {
+            releaseCpuLock();
+            return;
+        }
+        if (cpuLock != null && cpuLock.isHeld()) return;
+        PowerManager power = service.getSystemService(PowerManager.class);
+        if (power == null) throw new IllegalStateException("Power manager is unavailable");
+        PowerManager.WakeLock lock = power.newWakeLock(
+            PowerManager.PARTIAL_WAKE_LOCK, service.getPackageName() + ":core-runtime");
+        lock.setReferenceCounted(false);
+        lock.acquire();
+        cpuLock = lock;
+    }
+
+    private static void releaseCpuLock() {
+        if (cpuLock == null) return;
+        if (cpuLock.isHeld()) cpuLock.release();
+        cpuLock = null;
+    }
+
     /** Releases the CPU resource when the actual Core service is destroyed. */
     public static void detach(Service owner) {
         requireMainThread();
         if (service != owner) return;
+        releaseCpuLock();
+        if (screenReceiver != null) {
+            owner.unregisterReceiver(screenReceiver);
+            screenReceiver = null;
+        }
         if (workOverlay != null) workOverlay.close();
         workOverlay = null;
-        if (cpuLock != null) {
-            cpuLock.release();
-            cpuLock = null;
-        }
         if (workPresenter != null) workPresenter.close();
         workPresenter = null;
         service = null;
@@ -191,6 +254,7 @@ public final class KeepAliveServiceHost {
             failPending(id, "The owning Flutter engine detached during service startup");
             LEASES.remove(id);
         }
+        syncCpuLock();
         publish();
     }
 
@@ -208,6 +272,11 @@ public final class KeepAliveServiceHost {
         if (LEASES.containsKey(id)) throw new IllegalArgumentException("Duplicate lease: " + id);
         LEASES.put(id, reason);
         if (service != null) {
+            try { syncCpuLock(); }
+            catch (RuntimeException error) {
+                LEASES.remove(id);
+                throw error;
+            }
             result.success(report());
             return;
         }
@@ -230,13 +299,15 @@ public final class KeepAliveServiceHost {
         requireMainThread();
         if (!LEASES.containsKey(id)) throw new IllegalArgumentException("Unknown lease: " + id);
         LEASES.remove(id);
+        syncCpuLock();
         return report();
     }
 
     /** Reports the native service lease separately from Flutter client leases. */
     static Map<String, Object> report() {
         Map<String, Object> value = new HashMap<>();
-        boolean attached = service != null && cpuLock != null && cpuLock.isHeld();
+        boolean attached = service != null;
+        boolean held = cpuLock != null && cpuLock.isHeld();
         value.put("protection", attached ? "continuous" : "unavailable");
         value.put("closeToTray", false);
         value.put("activeLeases", LEASES.size() + (attached ? 1 : 0));
@@ -245,11 +316,13 @@ public final class KeepAliveServiceHost {
             NotificationManager manager = service.getSystemService(NotificationManager.class);
             notificationVisible = manager != null && manager.areNotificationsEnabled();
         }
-        value.put("detail", attached
-            ? (notificationVisible
-                ? "Core foreground service and partial CPU lock are active; Android retains final process control."
-                : "Core foreground service and CPU lock are active, but Android notification permission is disabled; enable notifications to show the status-bar entry.")
-            : "Core foreground service has not attached; no execution protection is active.");
+        String detail = "Core foreground service has not attached; no execution protection is active.";
+        if (attached) {
+            detail = held ? "Core foreground service and partial CPU lock are active."
+                : "Core foreground service is active. CPU lock released while idle with screen off.";
+            if (!notificationVisible) detail += " Android notification permission is disabled.";
+        }
+        value.put("detail", detail);
         return value;
     }
 
@@ -258,6 +331,7 @@ public final class KeepAliveServiceHost {
         MethodChannel.Result result = PENDING.remove(id);
         if (result == null) return;
         LEASES.remove(id);
+        syncCpuLock();
         result.error("KEEP_ALIVE_START_FAILED", reason, null);
     }
 

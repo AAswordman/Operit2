@@ -8,7 +8,9 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.util.Log
+import java.util.UUID
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -20,6 +22,16 @@ class OperitCoreService : Service() {
         private const val actionStart = "app.operit.action.START_CORE_RUNTIME"
         private const val actionSchedule = "app.operit.action.DELIVER_HOST_EVENT_SCHEDULE"
         private const val extraSchedule = "schedule"
+        private const val extraWakeToken = "scheduleWakeToken"
+        private const val startupTimeoutMillis = 120_000L
+        // Both the alarm receiver and service callbacks run on the application main thread.
+        private val startupLocks = mutableMapOf<String, PowerManager.WakeLock>()
+
+        private fun releaseStartup(token: String?) {
+            val lock = startupLocks.remove(token ?: return) ?: return
+            if (lock.isHeld) lock.release()
+        }
+
         private const val extraFiredAtMillis = "firedAtMillis"
 
         /** Starts the process-level Core foreground service. */
@@ -43,16 +55,30 @@ class OperitCoreService : Service() {
                 putExtra(extraSchedule, schedule.toJson().toString())
                 putExtra(extraFiredAtMillis, firedAtMillis)
             }
-            startService(applicationContext, intent)
+            val power = checkNotNull(applicationContext.getSystemService(PowerManager::class.java))
+            val token = UUID.randomUUID().toString()
+            intent.putExtra(extraWakeToken, token)
+            val lock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "${applicationContext.packageName}:host-event-handoff")
+            lock.setReferenceCounted(false)
+            lock.acquire(startupTimeoutMillis)
+            startupLocks[token] = lock
+            try {
+                Handler(applicationContext.mainLooper).postDelayed({ releaseStartup(token) }, startupTimeoutMillis)
+                startService(applicationContext, intent)
+            } catch (error: Throwable) {
+                releaseStartup(token)
+                throw error
+            }
         }
 
         /** Starts the Android service using the required foreground-service API. */
         private fun startService(applicationContext: Context, intent: Intent) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 applicationContext.startForegroundService(intent)
             } else {
                 applicationContext.startService(intent)
             }
+            checkNotNull(started) { "Android could not start Core service" }
         }
     }
 
@@ -95,6 +121,14 @@ class OperitCoreService : Service() {
 
     /** Dispatches the consumed alarm only after onCreate established foreground protection. */
     private fun deliverScheduledEvent(intent: Intent) {
+        try {
+            submitScheduledEvent(intent)
+        } finally {
+            releaseStartup(intent.getStringExtra(extraWakeToken))
+        }
+    }
+
+    private fun submitScheduledEvent(intent: Intent) {
         val schedule = AndroidHostEventSchedule.fromStored(
             JSONObject(requireNotNull(intent.getStringExtra(extraSchedule))),
         )
@@ -107,24 +141,34 @@ class OperitCoreService : Service() {
             schedule = schedule,
             firedAtMillis = firedAtMillis,
             submitBackground = { fired, atMillis ->
-                runtimeHost.runBackground {
-                    val outcome = HostEventHandoff.completeDelivery(
-                        schedule = fired,
-                        firedAtMillis = atMillis,
-                        emit = {
-                            val response = JSONObject(OperitRuntimeNative.emitHostRuntimeEventSchedule(
-                                runtimeHost.ensureRuntimeHandle(),
-                                fired.scheduleId,
-                                fired.nextFireAtMillis,
-                                atMillis,
-                            ))
-                            check(response.getBoolean("ok")) {
-                                response.optString("error", "Core rejected Android host event schedule")
-                            }
-                        },
-                        retain = retain,
-                    )
-                    AndroidHostEventScheduler.recordHandoffOutcome(applicationContext, fired.scheduleId, outcome)
+                KeepAliveServiceHost.beginHostEventSchedule()
+                try {
+                    runtimeHost.runBackground {
+                        try {
+                            val outcome = HostEventHandoff.completeDelivery(
+                                schedule = fired,
+                                firedAtMillis = atMillis,
+                                emit = {
+                                    val response = JSONObject(OperitRuntimeNative.emitHostRuntimeEventSchedule(
+                                        runtimeHost.ensureRuntimeHandle(),
+                                        fired.scheduleId,
+                                        fired.nextFireAtMillis,
+                                        atMillis,
+                                    ))
+                                    check(response.getBoolean("ok")) {
+                                        response.optString("error", "Core rejected Android host event schedule")
+                                    }
+                                },
+                                retain = retain,
+                            )
+                            AndroidHostEventScheduler.recordHandoffOutcome(applicationContext, fired.scheduleId, outcome)
+                        } finally {
+                            mainHandler.post { KeepAliveServiceHost.endHostEventSchedule() }
+                        }
+                    }
+                } catch (error: Throwable) {
+                    KeepAliveServiceHost.endHostEventSchedule()
+                    throw error
                 }
             },
             retain = retain,
