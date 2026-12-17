@@ -2430,6 +2430,33 @@ fn controlTestCommand(
     operation
 }
 
+/// Full replicas must converge across JSON map implementations. Exact content
+/// and cursor correlation still matter when the command set changes.
+#[test]
+fn replica_control_manifest_normalizes_payloads_and_invalidates_cached_pages() {
+    use crate::NetworkControlStore::{NetworkControlStore, SpaceControlManifest};
+    let store = NetworkControlStore::new(Arc::new(MemoryStorageHost::default())).unwrap();
+    let space = store.bootstrapCurrentSpace().unwrap().spaceId;
+    let initial = store.spaceControlManifest(&space).unwrap();
+    let mut command = store.admitMember("phone".into()).unwrap();
+    let current = store.spaceControlManifest(&space).unwrap();
+    assert_eq!(initial.count + 1, current.count);
+    assert_ne!(initial.revision, current.revision);
+    assert!(store.spaceControlExport(&space, Some(&initial.revision), None).is_err());
+    let mut ops = store.spaceOperations(&space).unwrap();
+    ops.reverse();
+    assert_eq!(current, SpaceControlManifest::from_replica(&space, &ops).unwrap());
+
+    let manifest = |op: &SyncOperation| SpaceControlManifest::from_replica(&space, std::slice::from_ref(op)).unwrap();
+    command.payload = json!({"b": [{"z": 1, "a": 2}], "a": 3});
+    let expected = manifest(&command);
+    command.payload = json!({"a": 3, "b": [{"a": 2, "z": 1}]});
+    assert_eq!(expected, manifest(&command));
+    command.payload["b"][0]["z"] = json!(4);
+    assert_ne!(expected, manifest(&command));
+    assert!(SpaceControlManifest::from_replica(&space, &[command.clone(), command]).is_err());
+}
+
 /// An idle peer repeats its entire authority snapshot. Exact repeats must not
 /// wake the synchronization worker, even before the control cache is loaded.
 #[test]
