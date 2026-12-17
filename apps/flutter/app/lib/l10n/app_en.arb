@@ -1400,7 +1400,7 @@
   "settingsToolsMcpStartupTimeout": "MCP startup timeout",
   "settingsToolsMcpStartupTimeoutSeconds": "Wait seconds",
   "settingsToolsToolPkgPreHookTimeout": "Plugin pre-action time limit",
-  "settingsToolsToolPkgPreHookDescription": "Tool-call interception: each plugin has {seconds} seconds shared by its hooks. Other pre-action hooks share this limit across the entire chain.",
+  "settingsToolsToolPkgPreHookDescription": "Each plugin has {seconds} seconds per pre-action stage, shared by its hooks.",
   "@settingsToolsToolPkgPreHookDescription": {
     "placeholders": {
       "seconds": {

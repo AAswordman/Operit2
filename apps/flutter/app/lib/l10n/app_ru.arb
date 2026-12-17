@@ -1393,7 +1393,7 @@
   "settingsToolsMcpStartupTimeout": "Тайм-аут запуска MCP",
   "settingsToolsMcpStartupTimeoutSeconds": "Время ожидания, с",
   "settingsToolsToolPkgPreHookTimeout": "Тайм-аут предварительного обработчика ToolPkg",
-  "settingsToolsToolPkgPreHookDescription": "Один ToolPkg пре-крюк цепь имеет {seconds} секунды в общей сложности.",
+  "settingsToolsToolPkgPreHookDescription": "На каждом этапе предварительной обработки у каждого плагина есть {seconds} с на все его хуки.",
   "@settingsToolsToolPkgPreHookDescription": {
     "placeholders": {
       "seconds": {

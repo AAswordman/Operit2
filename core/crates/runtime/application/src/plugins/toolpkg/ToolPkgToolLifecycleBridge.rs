@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::data::preferences::ApiPreferences::ApiPreferences;
+use super::ToolPkgPreHookTimeout::ToolPkgPreHookTimeout;
 use crate::plugins::toolpkg::ToolPkgHookBridgeSupport::ToolPkgBridgeRuntime;
 use operit_plugin_sdk::toolpkg::ToolPkgCommonPluginConstants::TOOLPKG_EVENT_TOOL_LIFECYCLE;
 use operit_plugin_sdk::toolpkg::ToolPkgHooks::ToolPkgToolLifecycleHookRegistration;
@@ -121,18 +121,15 @@ impl AIToolHook for ToolLifecycleBridge {
                 &manager,
                 executionContext.as_ref(),
             )?;
-            let timeoutSeconds = ApiPreferences::withStorage(manager.storageHost())
-                .getToolPkgPreHookTimeoutSeconds()
-                .map_err(|error| error.to_string())?;
+            let budget = ToolPkgPreHookTimeout::fromPreferences(&manager)?;
             for container in manager.getEnabledToolPkgContainerRuntimes() {
                 let ownerContext = ToolPkgToolLifecycleBridge::executionContextForOwner(
                     &manager, executionContext.as_ref(), &container.packageName,
                 )?;
-                let budget = super::ToolPkgPreHookTimeout::ToolPkgPreHookTimeout::fromSeconds(timeoutSeconds);
                 for hook in container.toolLifecycleHooks {
                     let mut payload = build_base_payload(tool);
                     payload["runtimeContext"] = ownerContext.clone();
-                    let raw = super::ToolPkgPreHookTimeout::ToolPkgPreHookTimeout::runHook(
+                    let raw = ToolPkgPreHookTimeout::runHook(
                         Some(&budget), &manager, &container.packageName, &hook.function,
                         TOOLPKG_EVENT_TOOL_LIFECYCLE, "tool_call_intercept", &hook.id,
                         hook.functionSource.as_deref(), payload,

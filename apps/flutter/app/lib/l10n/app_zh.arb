@@ -1280,7 +1280,7 @@
   "settingsToolsMcpStartupTimeout": "MCP 启动超时",
   "settingsToolsMcpStartupTimeoutSeconds": "等待秒数",
   "settingsToolsToolPkgPreHookTimeout": "插件前置处理时限",
-  "settingsToolsToolPkgPreHookDescription": "工具调用拦截：每个插件各有 {seconds} 秒，同一插件的多个 Hook 共用；其他前置处理：整条调用链共用该时限。",
+  "settingsToolsToolPkgPreHookDescription": "每轮前置处理时，每个插件各有 {seconds} 秒。同一插件的多个 Hook 共用这段时间。",
   "@settingsToolsToolPkgPreHookDescription": {
     "placeholders": {
       "seconds": {

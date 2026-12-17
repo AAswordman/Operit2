@@ -2,13 +2,17 @@ use crate::data::preferences::ApiPreferences::ApiPreferences;
 use operit_host_api::TimeUtils::currentTimeMillis;
 use operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager;
 
-/// Tracks one pre-hook deadline shared by all handlers in its dispatch scope.
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+/// Each plugin shares its own allowance across its sequential hooks in one dispatch.
 pub struct ToolPkgPreHookTimeout {
-    deadlineMillis: i64,
+    limitMillis: u64,
+    remaining: Mutex<HashMap<String, u64>>,
 }
 
 impl ToolPkgPreHookTimeout {
-    /// Creates a deadline from the persisted ToolPkg pre-hook timeout preference.
+    /// Reads the per-plugin allowance from the persisted ToolPkg pre-hook timeout preference.
     pub fn fromPreferences(manager: &RuntimePackageManager) -> Result<Self, String> {
         let seconds = ApiPreferences::withStorage(manager.storageHost())
             .getToolPkgPreHookTimeoutSeconds()
@@ -16,15 +20,15 @@ impl ToolPkgPreHookTimeout {
         Ok(Self::fromSeconds(seconds))
     }
 
-    /// Creates a deadline with the supplied whole-second duration.
+    /// Sets the allowance without charging time spent waiting for other plugins.
     pub fn fromSeconds(seconds: i32) -> Self {
-        let durationMillis = i64::from(seconds.clamp(1, 60)) * 1000;
         Self {
-            deadlineMillis: currentTimeMillis() + durationMillis,
+            limitMillis: seconds.clamp(1, 60) as u64 * 1000,
+            remaining: Mutex::new(HashMap::new()),
         }
     }
 
-    /// Reports whether a hook stage runs under the shared before-hook deadline policy.
+    /// Reports whether a hook stage runs under the per-plugin timeout policy.
     fn stageCreatesDeadline(stage: &str) -> bool {
         matches!(
             stage,
@@ -42,7 +46,7 @@ impl ToolPkgPreHookTimeout {
         )
     }
 
-    /// Creates a deadline only for explicitly declared pre-action hook stages.
+    /// Creates a budget only for explicitly declared pre-action hook stages.
     pub fn forStage(stage: &str, manager: &RuntimePackageManager) -> Result<Option<Self>, String> {
         if Self::stageCreatesDeadline(stage) {
             Self::fromPreferences(manager).map(Some)
@@ -66,8 +70,9 @@ impl ToolPkgPreHookTimeout {
         match budget {
             Some(budget) => {
                 let timeout = budget
-                    .remainingTimeoutMillis()
+                    .remainingMillis(packageName, 0)?
                     .ok_or_else(|| manager.reportToolPkgHookTimeout(packageName, hookId, stage))?;
+                let started = currentTimeMillis();
                 let result = manager
                     .runToolPkgMainHookWithTimeoutMillis(
                         packageName,
@@ -83,7 +88,8 @@ impl ToolPkgPreHookTimeout {
                         timeout,
                     )
                     .await?;
-                if budget.remainingTimeoutMillis().is_none() {
+                let elapsed = currentTimeMillis().saturating_sub(started).max(0) as u64;
+                if budget.remainingMillis(packageName, elapsed)?.is_none() {
                     return Err(manager.reportToolPkgHookTimeout(packageName, hookId, stage));
                 }
                 Ok(result)
@@ -107,19 +113,21 @@ impl ToolPkgPreHookTimeout {
         }
     }
 
-    /// Returns the timeout milliseconds derived from the remaining shared deadline.
-    #[allow(non_snake_case)]
-    pub fn remainingTimeoutMillis(&self) -> Option<u64> {
-        let remainingMillis = self.deadlineMillis - currentTimeMillis();
-        u64::try_from(remainingMillis)
-            .ok()
-            .filter(|millis| *millis > 0)
+    /// Deducts only the current invocation. Never hold the lock across plugin execution.
+    fn remainingMillis(&self, package: &str, elapsed: u64) -> Result<Option<u64>, String> {
+        let mut remaining = self.remaining.lock().map_err(|error| error.to_string())?;
+        let millis = remaining.get(package).copied().unwrap_or(self.limitMillis)
+            .saturating_sub(elapsed);
+        if elapsed > 0 {
+            remaining.insert(package.to_owned(), millis);
+        }
+        Ok((millis > 0).then_some(millis))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{currentTimeMillis, ToolPkgPreHookTimeout};
+    use super::ToolPkgPreHookTimeout;
 
     /// Keeps after-event notifications and custom notification stages outside the before-hook deadline policy.
     #[test]
@@ -139,17 +147,27 @@ mod tests {
         }
     }
 
-    /// Reuses an exhausted deadline without consuming a fresh plugin's budget.
+    /// Interleaved plugins cannot consume or refresh each other's allowance.
     #[test]
-    fn independent_deadlines_and_duration_bounds() {
-        let expired = ToolPkgPreHookTimeout {
-            deadlineMillis: currentTimeMillis() - 1,
-        };
+    fn pre_hook_budgets_are_isolated_by_plugin() {
+        assert!(ToolPkgPreHookTimeout::stageCreatesDeadline("filter_tool_call_tools"));
+        let budget = ToolPkgPreHookTimeout::fromSeconds(4);
+        assert_eq!(budget.remainingMillis("a", 3500).unwrap(), Some(500));
+        assert_eq!(budget.remainingMillis("b", 0).unwrap(), Some(4000));
+        assert_eq!(budget.remainingMillis("b", 3900).unwrap(), Some(100));
+        assert_eq!(budget.remainingMillis("a", 0).unwrap(), Some(500));
+        assert_eq!(budget.remainingMillis("a", 500).unwrap(), None);
+        assert_eq!(budget.remainingMillis("a", 0).unwrap(), None);
+        assert_eq!(budget.remainingMillis("b", 0).unwrap(), Some(100));
+    }
+
+    /// New dispatches start with the configured allowance bounded to 1 to 60 seconds.
+    #[test]
+    fn pre_hook_duration_bounds() {
         for (seconds, maximum) in [(0, 1000), (4, 4000), (61, 60000)] {
-            let fresh = ToolPkgPreHookTimeout::fromSeconds(seconds);
-            let remaining = fresh.remainingTimeoutMillis().unwrap();
-            assert!(remaining > 0 && remaining <= maximum);
-            assert_eq!(expired.remainingTimeoutMillis(), None);
+            let budget = ToolPkgPreHookTimeout::fromSeconds(seconds);
+            assert_eq!(budget.remainingMillis("a", 0).unwrap(), Some(maximum));
+            assert_eq!(budget.remainingMillis("a", maximum + 1).unwrap(), None);
         }
     }
 }

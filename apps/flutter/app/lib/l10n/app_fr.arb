@@ -1386,7 +1386,7 @@
   "settingsToolsMcpStartupTimeout": "Délai d'expiration au démarrage MCP",
   "settingsToolsMcpStartupTimeoutSeconds": "Délai en secondes",
   "settingsToolsToolPkgPreHookTimeout": "Durée limite des prétraitements des plugins",
-  "settingsToolsToolPkgPreHookDescription": "Interception des appels : chaque plugin dispose de {seconds} secondes pour ses hooks. Les autres prétraitements partagent cette limite sur toute la chaîne.",
+  "settingsToolsToolPkgPreHookDescription": "Chaque plugin dispose de {seconds} secondes par étape de prétraitement, à partager entre ses hooks.",
   "@settingsToolsToolPkgPreHookDescription": {
     "placeholders": {
       "seconds": {
