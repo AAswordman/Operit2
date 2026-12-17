@@ -1,9 +1,14 @@
 ﻿$ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
-Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing @'
+$assemblies = @('System.Windows.Forms', 'System.Drawing', 'System.Web.Extensions',
+    [System.Windows.Automation.AutomationElement].Assembly.Location,
+    [System.Windows.Automation.AutomationProperty].Assembly.Location,
+    [System.Windows.Rect].Assembly.Location)
+Add-Type -ReferencedAssemblies $assemblies @'
+using System.Windows.Automation;
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -12,7 +17,121 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Windows.Forms;
+/// Reads the raw UIA subtree once per request, including controls without native child windows.
+public static class OperitUiTree {
+    private static readonly System.Web.Script.Serialization.JavaScriptSerializer json =
+        new System.Web.Script.Serialization.JavaScriptSerializer { MaxJsonLength = 32 * 1024 * 1024, RecursionLimit = Int32.MaxValue };
+    private static readonly CacheRequest snapshot = CreateRequest();
+
+    /// Reuses only the property specification. UI elements belong to a single observation.
+    private static CacheRequest CreateRequest() {
+        var request = new CacheRequest { TreeScope = TreeScope.Subtree, TreeFilter = Automation.RawViewCondition };
+        foreach (var property in new[] {
+            AutomationElement.BoundingRectangleProperty, AutomationElement.IsPasswordProperty,
+            AutomationElement.NameProperty, AutomationElement.ClassNameProperty,
+            AutomationElement.HelpTextProperty, AutomationElement.AutomationIdProperty,
+            AutomationElement.ControlTypeProperty, AutomationElement.IsEnabledProperty,
+            AutomationElement.HasKeyboardFocusProperty, AutomationElement.IsKeyboardFocusableProperty,
+            AutomationElement.IsOffscreenProperty, AutomationElement.RuntimeIdProperty,
+            AutomationElement.IsInvokePatternAvailableProperty, AutomationElement.IsSelectionItemPatternAvailableProperty,
+            AutomationElement.IsTogglePatternAvailableProperty, AutomationElement.IsExpandCollapsePatternAvailableProperty,
+            AutomationElement.IsValuePatternAvailableProperty, AutomationElement.IsTextPatternAvailableProperty
+        }) request.Add(property);
+        return request;
+    }
+
+    /// Reads cached pattern availability without making a separate provider call per control.
+    private static bool Has(AutomationElement element, AutomationProperty property) {
+        return true.Equals(element.GetCachedPropertyValue(property));
+    }
+
+    /// Reads editable and document text only when exposed by a non-password field.
+    private static string ReadText(AutomationElement element) {
+        var info = element.Cached;
+        if (info.IsPassword) return null;
+        var text = info.Name;
+        object pattern;
+        if (Has(element, AutomationElement.IsValuePatternAvailableProperty) && element.TryGetCurrentPattern(ValuePattern.Pattern, out pattern)) {
+            var value = ((ValuePattern)pattern).Current.Value;
+            if (!String.IsNullOrEmpty(value) && value != text) text = String.IsNullOrEmpty(text) ? value : text + "\n" + value;
+        }
+        if (Has(element, AutomationElement.IsTextPatternAvailableProperty) && element.TryGetCurrentPattern(TextPattern.Pattern, out pattern)) {
+            var value = ((TextPattern)pattern).DocumentRange.GetText(-1);
+            if (!String.IsNullOrEmpty(value) && value != text) text = String.IsNullOrEmpty(text) ? value : text + "\n" + value;
+        }
+        return text;
+    }
+
+    /// Builds the existing plugin wire shape without a PowerShell pipeline per node.
+    private static object Node(AutomationElement element, int ox, int oy) {
+        var info = element.Cached;
+        var rect = info.BoundingRectangle;
+        var children = new List<object>();
+        var nodes = element.CachedChildren;
+        if (nodes != null) foreach (AutomationElement child in nodes) children.Add(Node(child, ox, oy));
+        return new {
+            className = info.ClassName, text = ReadText(element), contentDesc = info.HelpText, resourceId = info.AutomationId,
+            bounds = rect.IsEmpty || rect.Width <= 0 || rect.Height <= 0 ? null : String.Format("[{0},{1}][{2},{3}]",
+                Convert.ToInt32(rect.Left) - ox, Convert.ToInt32(rect.Top) - oy, Convert.ToInt32(rect.Right) - ox, Convert.ToInt32(rect.Bottom) - oy),
+            isClickable = info.IsEnabled && (Has(element, AutomationElement.IsInvokePatternAvailableProperty) ||
+                Has(element, AutomationElement.IsSelectionItemPatternAvailableProperty) || Has(element, AutomationElement.IsTogglePatternAvailableProperty) ||
+                Has(element, AutomationElement.IsExpandCollapsePatternAvailableProperty)),
+            properties = new {
+                role = info.ControlType.ProgrammaticName, isEnabled = info.IsEnabled, isFocused = info.HasKeyboardFocus,
+                isStaticText = info.ControlType == ControlType.Text,
+                isFocusable = info.IsKeyboardFocusable, isOffscreen = info.IsOffscreen, isPassword = info.IsPassword,
+                runtimeId = String.Join(".", (int[])element.GetCachedPropertyValue(AutomationElement.RuntimeIdProperty))
+            },
+            children
+        };
+    }
+
+    /// Serializes one fresh snapshot, preserving hierarchy without flattening it.
+    public static string Read(AutomationElement root, int ox, int oy) {
+        return json.Serialize(Node(root.GetUpdatedCache(snapshot), ox, oy));
+    }
+
+    /// Resolves an actionable control inside the selected window even when another app covers it.
+    private static AutomationElement Hit(AutomationElement element, int x, int y) {
+        var info = element.Cached;
+        if (info.IsOffscreen || !info.IsEnabled) return null;
+        if (!info.BoundingRectangle.IsEmpty && !info.BoundingRectangle.Contains(x, y)) return null;
+        var children = element.CachedChildren;
+        if (children != null) foreach (AutomationElement child in children) {
+            var hit = Hit(child, x, y);
+            if (hit != null) return hit;
+        }
+        if (info.BoundingRectangle.IsEmpty) return null;
+        var type = info.ControlType;
+        return type == ControlType.Button || type == ControlType.CheckBox || type == ControlType.RadioButton ||
+            type == ControlType.TabItem || type == ControlType.ListItem ? element : null;
+    }
+
+    /// Uses semantic activation for UIA controls and native pointer delivery for pointer surfaces.
+    public static void Tap(AutomationElement root, IntPtr window, int x, int y, int ox, int oy) {
+        OperitUiInput.WindowTarget(window, x, y);
+        var element = Hit(root.GetUpdatedCache(snapshot), x + ox, y + oy);
+        if (element == null) {
+            OperitUiInput.WindowMouse(window, x, y, 2);
+            OperitUiInput.WindowMouse(window, x, y, 4);
+            return;
+        }
+        var type = element.Cached.ControlType;
+        if (type == ControlType.Button) ((InvokePattern)element.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+        else if (type == ControlType.CheckBox) ((TogglePattern)element.GetCurrentPattern(TogglePattern.Pattern)).Toggle();
+        else ((SelectionItemPattern)element.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
+    }
+}
 public static class OperitUiInput {
+    /// Reads process names once per observation, without a system scan per HWND.
+    public static Dictionary<int, string> ProcessNames() {
+        var names = new Dictionary<int, string>();
+        foreach (var process in System.Diagnostics.Process.GetProcesses()) {
+            using (process) names[process.Id] = process.ProcessName;
+        }
+        return names;
+    }
+
     /// Gets the system window that currently owns foreground input.
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     private delegate bool EnumWindowCallback(IntPtr window, IntPtr parameter);
@@ -766,13 +885,13 @@ if ($request.operation -eq 'capture_surface' -or $request.operation -eq 'interac
 }
 
 # Describes a native window without collecting its accessibility subtree.
-function Read-Window([IntPtr]$handle) {
+function Read-Window([IntPtr]$handle, $names) {
     [uint32]$processId = 0
     $null = [OperitUiInput]::GetWindowThreadProcessId($handle, [ref]$processId)
-    $process = Get-Process -Id $processId
+    if (!$names.ContainsKey([int]$processId)) { return }
     return @{
         windowId = $handle.ToInt64().ToString(); title = [OperitUiInput]::Title($handle)
-        packageName = $process.ProcessName; bounds = [OperitUiInput]::VisualBounds($handle)
+        packageName = $names[[int]$processId]; bounds = [OperitUiInput]::VisualBounds($handle)
         isActive = $handle -eq [OperitUiInput]::GetForegroundWindow()
         isFocused = $handle -eq [OperitUiInput]::GetForegroundWindow()
         isMinimized = [OperitUiInput]::IsIconic($handle)
@@ -780,7 +899,8 @@ function Read-Window([IntPtr]$handle) {
 }
 
 if ($request.operation -eq 'list_windows') {
-    $windows = @([OperitUiInput]::Windows() | Where-Object { [OperitUiInput]::GetProp($_, 'Operit.Automation.Preview') -eq [IntPtr]::Zero } | ForEach-Object { Read-Window $_ })
+    $names = [OperitUiInput]::ProcessNames()
+    $windows = @([OperitUiInput]::Windows() | Where-Object { [OperitUiInput]::GetProp($_, 'Operit.Automation.Preview') -eq [IntPtr]::Zero } | ForEach-Object { Read-Window $_ $names })
     ConvertTo-Json -InputObject $windows -Depth 5 -Compress
     return
 }
@@ -834,55 +954,12 @@ if ($request.operation -eq 'capture_screenshot') {
     } finally { $stream.Dispose(); $graphics.Dispose(); $bitmap.Dispose() }
     return
 }
-$root = [System.Windows.Automation.AutomationElement]::FromHandle($handle)
-if ($null -eq $root) { throw 'The selected window has no accessible root' }
-if ($selected -and !$params.hosted_window -and $request.operation -ne 'get_page_info' -and [OperitUiInput]::GetForegroundWindow() -ne $handle) { throw 'Focus the selected window before sending input' }
-
-# Converts one UIA element without flattening away its accessibility hierarchy.
-function Read-UiNode($element) {
-    $current = $element.Current
-    $rect = $current.BoundingRectangle
-    $children = [Collections.Generic.List[string]]::new()
-    $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
-    $child = $walker.GetFirstChild($element)
-    while ($null -ne $child) {
-        $children.Add((Read-UiNode $child))
-        $child = $walker.GetNextSibling($child)
-    }
-    $bounds = $null
-    if (!$rect.IsEmpty -and $rect.Width -gt 0 -and $rect.Height -gt 0) {
-        $bounds = '[{0},{1}][{2},{3}]' -f ([int]$rect.Left - $originX),([int]$rect.Top - $originY),([int]$rect.Right - $originX),([int]$rect.Bottom - $originY)
-    }
-    $text = $null
-    if (!$current.IsPassword) {
-        $text = $current.Name
-        $valuePattern = $null
-        if ($element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$valuePattern)) {
-            $value = $valuePattern.Current.Value
-            if ($value.Length -gt 0 -and $value -ne $text) { $text = (@($text, $value) | Where-Object { $_.Length -gt 0 }) -join "`n" }
-        }
-        $textPattern = $null
-        if ($element.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$textPattern)) {
-            $documentText = $textPattern.DocumentRange.GetText(-1)
-            if ($documentText.Length -gt 0 -and $documentText -ne $text) {
-                $text = (@($text, $documentText) | Where-Object { $_.Length -gt 0 }) -join "`n"
-            }
-        }
-    }
-    $node = @{
-        className = $current.ClassName; text = $text; contentDesc = $current.HelpText
-        resourceId = $current.AutomationId; bounds = $bounds
-        isClickable = $current.IsEnabled -and ($element.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::IsInvokePatternAvailableProperty) -or $element.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::IsSelectionItemPatternAvailableProperty) -or $element.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::IsTogglePatternAvailableProperty) -or $element.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::IsExpandCollapsePatternAvailableProperty))
-        properties = @{
-            role = $current.ControlType.ProgrammaticName; isEnabled = $current.IsEnabled
-            isFocused = $current.HasKeyboardFocus; isFocusable = $current.IsKeyboardFocusable
-            isOffscreen = $current.IsOffscreen; isPassword = $current.IsPassword
-            runtimeId = ($element.GetRuntimeId() -join '.')
-        }
-    } | ConvertTo-Json -Depth 5 -Compress
-    # Serialize each node independently so PowerShell's JSON depth limit cannot prune a deep tree.
-    return $node.Substring(0, $node.Length - 1) + ',"children":[' + ($children -join ',') + ']}'
+if ($request.operation -eq 'get_page_info' -or ($request.operation -eq 'tap' -and $params.hosted_window) -or
+    ($request.operation -eq 'set_input_text' -and $null -ne $params.resource_id)) {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($handle)
+    if ($null -eq $root) { throw 'The selected window has no accessible root' }
 }
+if ($selected -and !$params.hosted_window -and $request.operation -ne 'get_page_info' -and [OperitUiInput]::GetForegroundWindow() -ne $handle) { throw 'Focus the selected window before sending input' }
 
 # Sends an absolute-position mouse button transition in desktop pixel coordinates.
 function Send-Mouse([int]$x, [int]$y, [uint32]$flags) {
@@ -892,30 +969,17 @@ function Send-Mouse([int]$x, [int]$y, [uint32]$flags) {
     if ($flags -ne 1) { [OperitUiInput]::Mouse($flags) }
 }
 
-# Uses native semantic activation for standard controls and pointer delivery for pointer surfaces.
-function Invoke-WindowTap([int]$x, [int]$y) {
-    $target = [OperitUiInput]::WindowTarget($handle, $x, $y)
-    $element = [System.Windows.Automation.AutomationElement]::FromHandle($target)
-    switch ($element.Current.ControlType.ProgrammaticName) {
-        'ControlType.Button' { $element.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); return }
-        'ControlType.CheckBox' { $element.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle(); return }
-        'ControlType.RadioButton' { $element.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select(); return }
-        'ControlType.ListItem' { $element.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select(); return }
-        'ControlType.TabItem' { $element.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select(); return }
-        default { Send-Mouse $x $y 2; Send-Mouse $x $y 4 }
-    }
-}
-
 switch ($request.operation) {
     'get_page_info' {
-        $node = Read-UiNode $root
-        $process = Get-Process -Id $root.Current.ProcessId
-        $page = @{ windowId = $handle.ToInt64().ToString(); packageName = $process.ProcessName; activityName = $root.Current.Name; scope = $(if ($selected) { 'window' } else { 'desktop' }); truncated = $false } | ConvertTo-Json -Compress
+        $node = [OperitUiTree]::Read($root, $originX, $originY)
+        $name = [OperitUiInput]::ProcessNames()[$root.Current.ProcessId]
+        if (!$name) { throw 'The selected process no longer exists' }
+        $page = @{ windowId = $handle.ToInt64().ToString(); packageName = $name; activityName = $root.Current.Name; scope = $(if ($selected) { 'window' } else { 'desktop' }); truncated = $false } | ConvertTo-Json -Compress
         $page.Substring(0, $page.Length - 1) + ',"uiElements":' + $node + '}'
         return
     }
     'tap' {
-        if ($params.hosted_window) { Invoke-WindowTap $params.x $params.y }
+        if ($params.hosted_window) { [OperitUiTree]::Tap($root, $handle, $params.x, $params.y, $originX, $originY) }
         else { Send-Mouse $params.x $params.y 2; Send-Mouse $params.x $params.y 4 }
     }
     'long_press' { Send-Mouse $params.x $params.y 2; try { Start-Sleep -Milliseconds 600 } finally { Send-Mouse $params.x $params.y 4 } }
@@ -959,8 +1023,9 @@ if ($request.operation -eq 'surface_worker') {
     while ($null -ne ($line = [Console]::In.ReadLine())) {
         try {
             $result = Invoke-UiRequest ($line | ConvertFrom-Json)
-            $value = if ($result -is [string]) { $result | ConvertFrom-Json } else { $result }
-            @{ result = $value } | ConvertTo-Json -Depth 12 -Compress
+            # The provider already emits compact JSON. Preserve arrays and arbitrary UI tree depth.
+            if ($result -isnot [string]) { throw 'Expected one JSON response from the UI provider' }
+            [Console]::Out.WriteLine('{"result":' + $result + '}')
         } catch {
             $failure = $_.Exception.GetBaseException().Message
             [OperitUiInput]::ReleaseSurfaceInput()

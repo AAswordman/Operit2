@@ -8,7 +8,7 @@ import vm from 'node:vm';
 
 const scriptPath = fileURLToPath(new URL('../../hosts/windows/src/ui_automation.ps1', import.meta.url));
 
-/** Invokes the actual Windows provider without sending pointer or keyboard input. */
+/** Measures the previous process-per-request transport against the same native fixture. */
 function windows(operation, parameters = {}) {
   return JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-File', scriptPath], {
     input: JSON.stringify({ operation, parameters }), encoding: 'utf8', windowsHide: true,
@@ -96,7 +96,8 @@ async function close(child) {
   await once(child, 'exit');
 }
 
-test('Windows rounds an occluded live source and sends local input without foreground activation', { skip: process.platform !== 'win32', timeout: 40000 }, async () => {
+/** Launches a native counter window whose button reports each actual activation. */
+function launchCounter(deepTree = false) {
   const sourceScript = `
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing @'
@@ -147,6 +148,15 @@ public sealed class OperitTestSource : Form {
                 Bounds=new Rectangle(area.Right-560,area.Top,560,Math.Min(600,area.Height)) };
             backdrop.Show(); ShowWindow(backdrop.Handle,4);
             button = CreateWindowEx(0, "BUTTON", "Count 0", unchecked((int)0x50000000), 60, 80, 140, 40, Handle, new IntPtr(42), IntPtr.Zero, IntPtr.Zero);
+            if (Boolean.Parse("${deepTree}")) {
+                Control parent = this;
+                for (int i = 0; i < 8; i++) {
+                    var panel = new Panel { Bounds = new Rectangle(0, i == 0 ? 150 : 0, 180, 50) };
+                    parent.Controls.Add(panel);
+                    parent = panel;
+                }
+                parent.Controls.Add(new TextBox { Text = "Nested value" });
+            }
             RECT frame, child; GetWindowRect(Handle, out frame); GetWindowRect(button, out child);
             Console.WriteLine("{\\"ready\\":true,\\"windowId\\":\\"" + Handle.ToInt64() + "\\",\\"x\\":" + ((child.left+child.right)/2-frame.left) + ",\\"y\\":" + ((child.top+child.bottom)/2-frame.top) + "}"); Console.Out.Flush();
         }));
@@ -173,23 +183,47 @@ public sealed class OperitTestSource : Form {
 [OperitTestSource]::Run()
 `;
   const launch = code => spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-Command', code], {windowsHide: true, stdio: ['pipe','pipe','pipe']});
-  const source = launch(sourceScript);
+  return launch(sourceScript);
+}
+
+/** Starts the production line protocol on first use and closes its lifetime pipe after the test. */
+function windowsWorker(t) {
+  let worker;
+  t.after(async () => { if (worker) await close(worker); });
+  /** Sends one line at a time, consuming its full reply before another action. */
+  return async function request(operation, parameters = {}) {
+    if (!worker) {
+      worker = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-File', scriptPath], {windowsHide: true, stdio: ['pipe','pipe','pipe']});
+      worker.stdout.setEncoding('utf8');
+      worker.stdin.write('{"operation":"surface_worker","parameters":{}}\n');
+    }
+    const response = ready(worker);
+    worker.stdin.write(JSON.stringify({operation, parameters}) + '\n');
+    const reply = await response;
+    if (reply.error) throw new Error(reply.error);
+    return reply.result;
+  };
+}
+
+test('Windows rounds an occluded live source and sends local input without foreground activation', { skip: process.platform !== 'win32', timeout: 40000 }, async t => {
+  const request = windowsWorker(t);
+  const source = launchCounter();
   let preview;
   try {
     const identity = await ready(source);
     const original = nativeState(identity.windowId);
-    const baseline = windows('get_page_info', {window_id: identity.windowId});
+    const baseline = await request('get_page_info', {window_id: identity.windowId});
     const sourceBounds = baseline.uiElements.bounds.match(/-?\d+/g).map(Number);
-    assert.deepEqual(pngSize(windows('capture_screenshot', {window_id: identity.windowId})), [sourceBounds[2], sourceBounds[3]]);
-    const desktopSize = pngSize(windows('capture_screenshot'));
+    assert.deepEqual(pngSize(await request('capture_screenshot', {window_id: identity.windowId})), [sourceBounds[2], sourceBounds[3]]);
+    const desktopSize = pngSize(await request('capture_screenshot'));
     assert.ok(desktopSize[0] > 0 && desktopSize[1] > 0);
-    assert.throws(() => windows('capture_screenshot', {window_id: '0'}), /no longer exists/);
+    await assert.rejects(request('capture_screenshot', {window_id: '0'}), /no longer exists/);
     preview = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-File', scriptPath], {windowsHide: true, stdio: ['pipe','pipe','pipe']});
     const waiting = ready(preview);
     preview.stdin.write(JSON.stringify({operation: 'preview_window', parameters: {window_id: identity.windowId}}) + '\n');
     const hosted = await waiting;
     assert.equal(hosted.ready, true, hosted.error);
-    const list = windows('list_windows');
+    const list = await request('list_windows');
     assert.ok(list.some(window => window.windowId === identity.windowId));
     assert.ok(!list.some(window => window.windowId === hosted.windowId));
     const visual = list.find(window => window.windowId === identity.windowId).bounds.match(/-?\d+/g).map(Number);
@@ -215,12 +249,11 @@ public sealed class OperitTestSource : Form {
     assert.deepEqual(before.frame, original.frame, 'The source must remain at its original location and size');
     assert.deepEqual(before.pixel, [255,0,255], 'The preview must show the real source, not a black DWM surface');
     checkCorners(before);
-    const page = windows('get_page_info', {window_id: identity.windowId, hosted_window: true});
+    const page = await request('get_page_info', {window_id: identity.windowId, hosted_window: true});
     assert.equal(page.uiElements.bounds, baseline.uiElements.bounds);
     assert.equal(page.uiElements.properties.isOffscreen, baseline.uiElements.properties.isOffscreen);
     assert.equal(page.uiElements.children.length, baseline.uiElements.children.length);
-    windows('tap', {window_id: identity.windowId, hosted_window: true, x: identity.x, y: identity.y});
-    const clicked = await ready(source);
+    const [clicked] = await Promise.all([ready(source), request('tap', {window_id: identity.windowId, hosted_window: true, x: identity.x, y: identity.y})]);
     assert.equal(clicked.count, 1);
     assert.notEqual(String(clicked.foreground), identity.windowId, 'Hosted input must not activate the source');
     assert.notEqual(String(clicked.foreground), hosted.windowId, 'Hosted input must not activate the preview');
@@ -230,7 +263,7 @@ public sealed class OperitTestSource : Form {
     assert.equal(after.alpha, original.alpha);
     assert.deepEqual(after.frame, original.frame);
     checkCorners(after);
-    assert.deepEqual(pngSize(windows('capture_screenshot', {window_id: identity.windowId, hosted_window: true})), pngSize(windows('capture_screenshot', {window_id: identity.windowId})));
+    assert.deepEqual(pngSize(await request('capture_screenshot', {window_id: identity.windowId, hosted_window: true})), pngSize(await request('capture_screenshot', {window_id: identity.windowId})));
     await close(preview);
     const closed = nativeState(identity.windowId);
     assert.equal(closed.style, original.style, 'Closing the preview must leave the source styles intact');
@@ -238,6 +271,48 @@ public sealed class OperitTestSource : Form {
     assert.deepEqual(closed.frame, original.frame);
   } finally {
     if (preview) await close(preview);
+    await close(source);
+  }
+});
+
+test('Windows worker reads live controls and delivers each hosted tap once', { skip: process.platform !== 'win32', timeout: 75000 }, async t => {
+  const source = launchCounter(true);
+  const request = windowsWorker(t);
+  try {
+    const {windowId, x, y} = await ready(source);
+    const target = {window_id: windowId, hosted_window: true};
+    let count = 0;
+    /** Checks every observation and every counter increment on the same source. */
+    async function measure(label, request) {
+      const start = performance.now();
+      const first = await request('get_page_info', target);
+      assert.equal(first.windowId, windowId);
+      assert.ok(JSON.stringify(first.uiElements).includes('Nested value'), 'The worker must preserve deep edit controls');
+      const buttonId = first.uiElements.children.find(node => node.text === 'Count ' + count).properties.runtimeId;
+      const loaded = performance.now();
+      const taps = [], reads = [];
+      for (let i = 0; i < 5; i++) {
+        const before = performance.now();
+        const [ack] = await Promise.all([ready(source), request('tap', {...target, x, y})]);
+        assert.equal(ack.count, ++count);
+        assert.notEqual(String(ack.foreground), windowId);
+        const clicked = performance.now();
+        const page = await request('get_page_info', target);
+        assert.equal(page.windowId, windowId);
+        const button = page.uiElements.children.find(node => node.text === 'Count ' + count);
+        assert.ok(button?.properties.isEnabled);
+        assert.equal(button.properties.runtimeId, buttonId);
+        taps.push(Math.round(clicked - before));
+        reads.push(Math.round(performance.now() - clicked));
+      }
+      t.diagnostic(JSON.stringify({label, firstReadMs: Math.round(loaded - start), taps, reads, totalMs: Math.round(performance.now() - start)}));
+    }
+    if (process.env.OPERIT_UI_BENCHMARK) await measure('one-shot', windows);
+    await measure('persistent', request);
+    assert.ok(Array.isArray(await request('list_windows', {})));
+    assert.ok(pngSize(await request('capture_screenshot', target)).every(n => n > 0));
+    await assert.rejects(request('get_page_info', {window_id: '0'}), /no longer exists/);
+  } finally {
     await close(source);
   }
 });

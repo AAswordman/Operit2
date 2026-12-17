@@ -783,6 +783,52 @@ test('frame monitor cancels an outstanding model pull before the first input', a
   assert.equal(plugin.timers.size, 0);
 });
 
+test('desktop static readouts allow live ID taps until they cover a control or it moves', async () => {
+  for (const change of ['value', 'overlap', 'moved', 'label']) {
+    const {session, actions, feeds, page, ui} = fastFixture();
+    /** Keeps one native button below a resizing text label. */
+    function render() {
+      const changed = actions.length > 0;
+      page.summary = String(actions.length);
+      page.uiElements = {children: [
+        {resourceId:'expression', properties:{isStaticText:true,isOffscreen:changed}, text:'expression',
+          bounds:changed ? undefined : '[0,0][80,10]',children:[]},
+        {resourceId:'value', properties:{isStaticText:true}, isClickable:true, text:page.summary,
+          children:[{resourceId:'viewport', text:page.summary, bounds:'[0,10][80,32]', children:[
+            {resourceId:'inner', text:page.summary, properties:{isStaticText:true}, bounds:'[0,10][40,32]', children:[]},
+          ]}],bounds:changed && change === 'overlap' ? '[0,10][80,80]' : '[0,10][80,32]'},
+        {resourceId:'next', isClickable:true, properties:{isEnabled:true}, text:'Next',
+          children:[{resourceId:'caption',properties:{isStaticText:true},bounds:'[0,40][40,80]',
+            text:changed && change === 'label' ? 'Cancel' : 'Next',children:[]}],
+          bounds:changed && change === 'moved' ? '[40,40][80,80]' : '[0,40][40,80]'},
+      ]};
+    }
+    render();
+    ui.tap = async (x,y) => { actions.push([x,y]); render(); };
+    ui.clickElement = async () => assert.fail('unexpected second selector traversal');
+    const pending = session().run('press Next twice');
+    await settleFast();
+    feeds[0].emit('click id "next"\nclick id "next"\n');
+    await settleFast();
+    if (!feeds[0].closed) feeds[0].emit();
+    await settleFast();
+    assert.deepEqual(actions, change === 'value' ? [[20,60],[20,60]] : [[20,60]]);
+    feeds[1].emit('done "checked"\n');
+    assert.equal(await pending, 'checked');
+  }
+});
+
+test('repeated input shares the active window indicator refresh loop', async () => {
+  let queries = 0;
+  const plugin = indicatorRuntime({nativeWindows:[nativeWindow('doc')], onQuery() { queries++; }});
+  await plugin.begin('chat', 'doc');
+  for (const tool of ['tap','get_page_info','press_key']) await plugin.tool(tool, 'chat');
+  assert.equal(queries, 1);
+  await plugin.poll();
+  assert.equal(queries, 2);
+  await plugin.complete('chat');
+});
+
 test('a static readout can change between clicks while a changed button invalidates the queue', async () => {
   for (const change of [false, true]) {
     const { session, actions, feeds, ui, page, events } = fastFixture();

@@ -12,7 +12,7 @@ daemon = ["operit-host-native-common/daemon", "tokio/macros", "tokio/rt", "tokio
 [dependencies]
 flume = { version = "0.11", default-features = false, features = ["async"] }
 operit-host-local-inference = { path = "../common/operit-host-local-inference" }
-tokio = { version = "1", features = ["io-util", "net"] }
+tokio = { version = "1", features = ["io-util", "net", "sync"] }
 base64 = "0.22"
 globset = "0.4.18"
 ignore = "0.4.26"

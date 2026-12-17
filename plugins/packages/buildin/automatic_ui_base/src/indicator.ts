@@ -56,7 +56,10 @@ export function beginOperation(chatId: string, windowId?: string | null): Promis
     if (!chatId?.trim()) throw new Error("UI operation requires a chat context");
     if (failedTurns.has(chatId)) throw Error("本轮 UI 自动化已停止，禁止改用基础工具或重新启动。请报告进度并等待用户下一条消息。");
     if (visibility === "detached") return;
-    activeChats.set(chatId, windowId === null ? undefined : windowId?.trim() || activeChats.get(chatId));
+    const target = windowId === null ? undefined : windowId?.trim() || activeChats.get(chatId);
+    // The refresh loop already follows this window while the action queue runs.
+    if (target && activeChats.get(chatId) === target && refresh !== undefined) return;
+    activeChats.set(chatId, target);
     await reconcile();
   });
 }

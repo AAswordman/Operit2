@@ -7,6 +7,10 @@ use operit_host_api::{HostError, HostResult};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
+use std::sync::Arc;
+use tokio::sync::Mutex as AsyncMutex;
+
+type ProviderCommand = Arc<dyn Fn() -> HostResult<Command> + Send + Sync>;
 
 /// Keeps the native lifetime pipe together with its exact automation source.
 struct NativeWindowPreview {
@@ -48,18 +52,24 @@ impl Drop for SurfaceWorker {
     }
 }
 
-/// Runs one fixed provider script with structured input on stdin.
+/// Owns the selected window, preview and accessibility process as a single ordered channel.
+struct Automation {
+    provider_command: ProviderCommand,
+    preview_command: Option<ProviderCommand>,
+    selection: Option<String>,
+    preview: Option<NativeWindowPreview>,
+    worker: Option<SurfaceWorker>,
+}
+
+/// Runs accessibility, continuous capture and manual input on independent channels.
 pub struct ScriptUiAutomationHost {
-    provider_command: std::sync::Arc<dyn Fn() -> HostResult<Command> + Send + Sync>,
-    capture_command: std::sync::Arc<dyn Fn() -> HostResult<Command> + Send + Sync>,
-    input_command: std::sync::Arc<dyn Fn() -> HostResult<Command> + Send + Sync>,
-    selection: std::sync::Mutex<Option<String>>,
-    preview_command: Option<std::sync::Arc<dyn Fn() -> HostResult<Command> + Send + Sync>>,
-    preview: std::sync::Mutex<Option<NativeWindowPreview>>,
+    automation: Arc<AsyncMutex<Automation>>,
+    capture_command: ProviderCommand,
+    input_command: ProviderCommand,
     surface_capture: std::sync::Mutex<Option<SurfaceWorker>>,
     surface_input: std::sync::Mutex<Option<SurfaceWorker>>,
     manual_control: std::sync::Mutex<Option<String>>,
-    video_command: Option<std::sync::Arc<dyn Fn() -> HostResult<Command> + Send + Sync>>,
+    video_command: Option<ProviderCommand>,
     videos: std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<std::sync::Mutex<VideoWorker>>>>,
 }
 
@@ -74,14 +84,17 @@ impl ScriptUiAutomationHost {
     }
 
     /// Creates a provider whose native assets are materialized by its owning host.
-    pub fn from_command(command: std::sync::Arc<dyn Fn() -> HostResult<Command> + Send + Sync>) -> Self {
+    pub fn from_command(command: ProviderCommand) -> Self {
         Self {
             capture_command: command.clone(),
             input_command: command.clone(),
-            provider_command: command,
-            selection: std::sync::Mutex::new(None),
-            preview_command: None,
-            preview: std::sync::Mutex::new(None),
+            automation: Arc::new(AsyncMutex::new(Automation {
+                provider_command: command,
+                preview_command: None,
+                selection: None,
+                preview: None,
+                worker: None,
+            })),
             surface_capture: std::sync::Mutex::new(None),
             surface_input: std::sync::Mutex::new(None),
             manual_control: std::sync::Mutex::new(None),
@@ -91,34 +104,44 @@ impl ScriptUiAutomationHost {
     }
 
     /// Assigns the owning platform's continuous capture/encoder helper.
-    pub fn with_surface_video(mut self, command: std::sync::Arc<dyn Fn() -> HostResult<Command> + Send + Sync>) -> Self {
+    pub fn with_surface_video(mut self, command: ProviderCommand) -> Self {
         self.video_command = Some(command);
         self
     }
 
     /// Selects the platform's native streaming capture process independently of input automation.
-    pub fn with_surface_capture(mut self, command: std::sync::Arc<dyn Fn() -> HostResult<Command> + Send + Sync>) -> Self {
+    pub fn with_surface_capture(mut self, command: ProviderCommand) -> Self {
         self.capture_command = command;
         self
     }
 
     /// Uses a native input worker independently of legacy accessibility scripting.
-    pub fn with_surface_input(mut self, command: std::sync::Arc<dyn Fn() -> HostResult<Command> + Send + Sync>) -> Self {
+    pub fn with_surface_input(mut self, command: ProviderCommand) -> Self {
         self.input_command = command;
         self
     }
 
     /// Enables a native preview process whose stdin lifetime owns its capture resources.
-    pub fn with_window_previews(mut self, command: std::sync::Arc<dyn Fn() -> HostResult<Command> + Send + Sync>) -> Self {
-        self.preview_command = Some(command);
+    pub fn with_window_previews(mut self, command: ProviderCommand) -> Self {
+        Arc::get_mut(&mut self.automation).expect("unshared host builder").get_mut().preview_command = Some(command);
         self
     }
 
+    /// Keeps native pipe IO off the async executor and holds the selection until the reply is consumed.
+    async fn automate<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&mut Automation) -> HostResult<T> + Send + 'static,
+    ) -> HostResult<T> {
+        let mut channel = self.automation.clone().lock_owned().await;
+        operit_host_native_common::runNativeBlockingOperation("ui-automation", move || operation(&mut channel)).await
+    }
+}
+
+impl Automation {
     /// Closes the previous preview and releases its capture resources before switching.
-    fn stop_preview(&self) -> HostResult<()> {
-        let mut preview = self.preview.lock().map_err(|_| HostError::new("UI preview lock is poisoned"))?;
+    fn stop_preview(&mut self) -> HostResult<()> {
         let mut failed_exit = None;
-        if let Some(state) = preview.as_mut() {
+        if let Some(state) = self.preview.as_mut() {
             let child = &mut state.child;
             drop(child.stdin.take());
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -131,7 +154,7 @@ impl ScriptUiAutomationHost {
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
-        *preview = None;
+        self.preview = None;
         match failed_exit {
             Some(status) => Err(HostError::new(format!("Native preview exited unsuccessfully: {status}"))),
             None => Ok(()),
@@ -139,8 +162,8 @@ impl ScriptUiAutomationHost {
     }
 
     /// Starts the platform's live preview and waits for successful source capture before returning.
-    fn start_preview(&self, window_id: &str) -> HostResult<()> {
-        let Some(make_command) = self.preview_command.as_ref() else { return Ok(()); };
+    fn start_preview(&mut self, window_id: &str) -> HostResult<()> {
+        let Some(make_command) = self.preview_command.clone() else { return Ok(()); };
         self.stop_preview()?;
         let mut command = make_command()?;
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
@@ -159,7 +182,7 @@ impl ScriptUiAutomationHost {
             let result = BufReader::new(stdout).read_line(&mut line).map(|_| line);
             let _ = send.send(result);
         });
-        *self.preview.lock().map_err(|_| HostError::new("UI preview lock is poisoned"))? = Some(NativeWindowPreview { child, window_id: window_id.to_owned() });
+        self.preview = Some(NativeWindowPreview { child, window_id: window_id.to_owned() });
         let startup = (|| {
             written.map_err(|error| HostError::new(error.to_string()))?;
             let ready = receive.recv_timeout(Duration::from_secs(12))
@@ -177,105 +200,32 @@ impl ScriptUiAutomationHost {
     }
 
     /// Observes whether the explicitly selected native preview remains alive.
-    fn preview_running(&self) -> HostResult<bool> {
+    fn preview_running(&mut self) -> HostResult<bool> {
         if self.preview_command.is_none() { return Ok(true); }
-        let mut preview = self.preview.lock().map_err(|_| HostError::new("UI preview lock is poisoned"))?;
-        match preview.as_mut() {
+        match self.preview.as_mut() {
             Some(state) => Ok(state.child.try_wait().map_err(|error| HostError::new(error.to_string()))?.is_none()),
             None => Ok(false),
         }
     }
 
     /// Rejects input after the user closed its preview instead of sending it to another surface.
-    fn check_preview(&self) -> HostResult<()> {
+    fn check_preview(&mut self) -> HostResult<()> {
         if !self.preview_running()? {
             return Err(HostError::new("The window preview was closed; select a window again or clear selection"));
         }
         Ok(())
     }
 
-    /// Executes the provider with a deadline and drains both pipes concurrently.
-    fn invoke(
-        &self,
-        operation: &str,
-        parameters: &serde_json::Value,
-    ) -> HostResult<serde_json::Value> {
-        let mut command = (self.provider_command)()?;
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000);
-        }
-        let mut child = command.spawn().map_err(|e| {
-            HostError::new(format!("UI provider could not start: {e}"))
-        })?;
-        let mut stdout = child.stdout.take().expect("piped stdout");
-        let mut stderr = child.stderr.take().expect("piped stderr");
-        let output = std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            stdout
-                .take(32 * 1024 * 1024)
-                .read_to_end(&mut bytes)
-                .map(|_| bytes)
-        });
-        let errors = std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            stderr.read_to_end(&mut bytes).map(|_| bytes)
-        });
-        let mut parameters = parameters.clone();
+    /// Sends fresh selection metadata on every request without caching UI elements or input targets.
+    fn invoke(&mut self, operation: &str, mut parameters: serde_json::Value) -> HostResult<serde_json::Value> {
         if self.preview_command.is_some() && parameters.get("window_id").is_some() {
             parameters["hosted_window"] = true.into();
         }
-        if let Some(state) = self.preview.lock().map_err(|_| HostError::new("UI preview lock is poisoned"))?.as_ref() {
+        if let Some(state) = self.preview.as_ref() {
             parameters["preview_process_id"] = state.child.id().into();
             parameters["preview_window_id"] = state.window_id.clone().into();
         }
-        let input = serde_json::json!({ "operation": operation, "parameters": parameters }).to_string();
-        if let Err(error) = child
-            .stdin
-            .take()
-            .expect("piped stdin")
-            .write_all(input.as_bytes())
-        {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(HostError::new(format!("UI provider input failed: {error}")));
-        }
-        let deadline = Instant::now() + Duration::from_secs(75);
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(20))
-                }
-                _ => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(HostError::new(
-                        "UI provider exceeded its deadline or could not be observed",
-                    ));
-                }
-            }
-        };
-        let stdout = output
-            .join()
-            .map_err(|_| HostError::new("UI output reader panicked"))?
-            .map_err(|e| HostError::new(e.to_string()))?;
-        let stderr = errors
-            .join()
-            .map_err(|_| HostError::new("UI error reader panicked"))?
-            .map_err(|e| HostError::new(e.to_string()))?;
-        if !status.success() {
-            return Err(HostError::new(format!(
-                "UI provider failed: {}",
-                String::from_utf8_lossy(&stderr)
-            )));
-        }
-        operit_host_api::UiAutomation::decode_ui_json(&stdout)
+        SurfaceWorker::request(&mut self.worker, &self.provider_command, operation, parameters, 75)
     }
 }
 
@@ -323,7 +273,7 @@ impl UiAutomationHost for ScriptUiAutomationHost {
     }
     /// Serializes takeover against automation commands before granting exclusive manual input.
     async fn begin_surface_control(&self) -> HostResult<String> {
-        let _selection = self.selection.lock().map_err(|_| HostError::new("UI selection lock is poisoned"))?;
+        let _selection = self.automation.lock().await;
         let mut control = self.manual_control.lock().map_err(|_| HostError::new("Manual control lock is poisoned"))?;
         if control.is_some() { return Err(HostError::new("Another page already controls this device")); }
         static NEXT_CONTROL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -367,45 +317,64 @@ impl UiAutomationHost for ScriptUiAutomationHost {
     }
     /// Lists native windows without changing foreground focus.
     async fn list_windows(&self) -> HostResult<Vec<UiWindow>> {
-        let _selection = self.selection.lock().map_err(|_| HostError::new("UI selection lock is poisoned"))?;
-        serde_json::from_value(self.invoke("list_windows", &serde_json::json!({}))?)
-            .map_err(|e| HostError::new(e.to_string()))
+        self.automate(|channel| {
+            serde_json::from_value(channel.invoke("list_windows", serde_json::json!({}))?)
+                .map_err(|e| HostError::new(e.to_string()))
+        }).await
     }
-    /// Decodes the canonical accessibility snapshot produced by this platform.
+
+    /// Reads the tree in the same order as selection changes and input.
     async fn get_page_info(&self, window_id: Option<&str>) -> HostResult<UiPage> {
-        let mut selection = self.selection.lock().map_err(|_| HostError::new("UI selection lock is poisoned"))?;
-        let parameters = match window_id.or(selection.as_deref()) {
-            Some(id) => serde_json::json!({"window_id": id}),
-            None => serde_json::json!({}),
-        };
-        let page = serde_json::from_value(self.invoke("get_page_info", &parameters)?)
-            .map_err(|e| HostError::new(e.to_string()))?;
-        if let Some(id) = window_id {
-            let already_running = selection.as_deref() == Some(id) && self.preview_running()?;
-            *selection = Some(id.to_owned());
-            if !already_running { self.start_preview(id)?; }
-        } else if selection.is_some() { self.check_preview()?; }
-        Ok(page)
+        let window_id = window_id.map(str::to_owned);
+        self.automate(move |channel| channel.get_page_info(window_id.as_deref())).await
     }
-    /// Captures through the provider while holding the same selection used by input.
+
+    /// Captures the selected window independently of continuous video.
     async fn capture_screenshot(&self) -> HostResult<Vec<u8>> {
-        let selection = self.selection.lock().map_err(|_| HostError::new("UI selection lock is poisoned"))?;
-        if selection.is_some() { self.check_preview()?; }
-        let parameters = match selection.as_deref() {
-            Some(id) => serde_json::json!({"window_id": id}),
-            None => serde_json::json!({}),
-        };
-        operit_host_api::UiAutomation::decode_ui_screenshot(&self.invoke("capture_screenshot", &parameters)?)
+        self.automate(Automation::capture_screenshot).await
     }
-    /// Sends one input command to the same platform provider.
+
+    /// Serializes an action against manual takeover before dispatching it once.
     async fn perform_action(&self, action: &UiAction) -> HostResult<()> {
-        let mut selection = self.selection.lock().map_err(|_| HostError::new("UI selection lock is poisoned"))?;
+        let mut channel = self.automation.clone().lock_owned().await;
         if self.manual_control.lock().map_err(|_| HostError::new("Manual control lock is poisoned"))?.is_some() {
             return Err(HostError::new("A user is controlling this device; release manual control before UI automation continues"));
         }
+        let action = action.clone();
+        operit_host_native_common::runNativeBlockingOperation("ui-input", move || channel.perform_action(&action)).await
+    }
+}
+
+impl Automation {
+    /// Decodes the canonical accessibility snapshot produced by this platform.
+    fn get_page_info(&mut self, window_id: Option<&str>) -> HostResult<UiPage> {
+        let parameters = match window_id.or(self.selection.as_deref()) {
+            Some(id) => serde_json::json!({"window_id": id}),
+            None => serde_json::json!({}),
+        };
+        let page = serde_json::from_value(self.invoke("get_page_info", parameters)?)
+            .map_err(|e| HostError::new(e.to_string()))?;
+        if let Some(id) = window_id {
+            let already_running = self.selection.as_deref() == Some(id) && self.preview_running()?;
+            self.selection = Some(id.to_owned());
+            if !already_running { self.start_preview(id)?; }
+        } else if self.selection.is_some() { self.check_preview()?; }
+        Ok(page)
+    }
+    /// Captures through the provider while holding the same selection used by input.
+    fn capture_screenshot(&mut self) -> HostResult<Vec<u8>> {
+        if self.selection.is_some() { self.check_preview()?; }
+        let parameters = match self.selection.as_deref() {
+            Some(id) => serde_json::json!({"window_id": id}),
+            None => serde_json::json!({}),
+        };
+        operit_host_api::UiAutomation::decode_ui_screenshot(&self.invoke("capture_screenshot", parameters)?)
+    }
+    /// Sends one input command to the same platform provider.
+    fn perform_action(&mut self, action: &UiAction) -> HostResult<()> {
         if matches!(action, UiAction::FocusWindow { window_id: None, .. }) {
             self.stop_preview()?;
-            *selection = None;
+            self.selection = None;
             return Ok(());
         }
         let envelope =
@@ -414,13 +383,13 @@ impl UiAutomationHost for ScriptUiAutomationHost {
             .as_str()
             .expect("UiAction operation is a string");
         let mut parameters = envelope["parameters"].clone();
-        if operation != "focus_window" && selection.is_some() { self.check_preview()?; }
-        if let Some(id) = selection.as_deref() {
+        if operation != "focus_window" && self.selection.is_some() { self.check_preview()?; }
+        if let Some(id) = self.selection.as_deref() {
             if operation != "focus_window" { parameters["window_id"] = id.into(); }
         }
-        self.invoke(operation, &parameters)?;
+        self.invoke(operation, parameters)?;
         if let UiAction::FocusWindow { window_id, .. } = action {
-            *selection = window_id.clone();
+            self.selection = window_id.clone();
             if let Some(id) = window_id { self.start_preview(id)?; }
         }
         Ok(())
@@ -440,8 +409,16 @@ impl ScriptUiAutomationHost {
     }
 
     /// Exchanges bounded lines with one persistent native provider; failures end this worker.
-    fn invoke_surface(&self, slot: &std::sync::Mutex<Option<SurfaceWorker>>, command: &std::sync::Arc<dyn Fn() -> HostResult<Command> + Send + Sync>, operation: &str, parameters: serde_json::Value) -> HostResult<serde_json::Value> {
+    fn invoke_surface(&self, slot: &std::sync::Mutex<Option<SurfaceWorker>>, command: &ProviderCommand, operation: &str, parameters: serde_json::Value) -> HostResult<serde_json::Value> {
         let mut slot = slot.lock().map_err(|_| HostError::new("Surface worker lock is poisoned"))?;
+        let timeout = if operation == "interact_surface" { 75 } else { 20 };
+        SurfaceWorker::request(&mut slot, command, operation, parameters, timeout)
+    }
+}
+
+impl SurfaceWorker {
+    /// Creates a provider lazily and consumes exactly one complete response per request.
+    fn request(slot: &mut Option<Self>, command: &ProviderCommand, operation: &str, parameters: serde_json::Value, timeout: u64) -> HostResult<serde_json::Value> {
         if slot.is_none() {
             let mut command = command()?;
             command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -468,7 +445,7 @@ impl ScriptUiAutomationHost {
                 let mut reader = BufReader::new(output);
                 loop {
                     let mut line = String::new();
-                    let result = (&mut reader).take(24 * 1024 * 1024).read_line(&mut line);
+                    let result = (&mut reader).take(32 * 1024 * 1024).read_line(&mut line);
                     match result {
                         Ok(0) => break,
                         Ok(_) if line.ends_with('\n') => { if send.send(Ok(line)).is_err() { break; } }
@@ -487,16 +464,16 @@ impl ScriptUiAutomationHost {
                 let stopped = worker.stopped_error();
                 return Err(HostError::new(format!("Surface provider input failed: {error}; {}", stopped.message)));
             }
-            let timeout = if operation == "interact_surface" { 75 } else { 20 };
             let line = worker.responses.recv_timeout(Duration::from_secs(timeout))
                 .map_err(|e| match e {
                     std::sync::mpsc::RecvTimeoutError::Disconnected => worker.stopped_error(),
                     std::sync::mpsc::RecvTimeoutError::Timeout => HostError::new("Surface provider response timed out"),
                 })?
                 .map_err(|e| HostError::new(e.to_string()))?;
-            let response: serde_json::Value = serde_json::from_str(&line).map_err(|e| HostError::new(e.to_string()))?;
+            let mut response: serde_json::Value = operit_host_api::UiAutomation::decode_ui_json(line.as_bytes())?;
             if let Some(error) = response["error"].as_str() { return Err(HostError::new(error)); }
-            Ok(response["result"].clone())
+            response.get_mut("result").map(serde_json::Value::take)
+                .ok_or_else(|| HostError::new("Missing native UI result"))
         })();
         if result.is_err() { *slot = None; }
         result
@@ -510,6 +487,12 @@ impl Drop for ScriptUiAutomationHost {
         if let Some(control_id) = control_id {
             if let Err(error) = self.release_control(&control_id) { eprintln!("Could not release manual input: {error}"); }
         }
+    }
+}
+
+impl Drop for Automation {
+    /// Releases the preview only after the final in-flight operation returns.
+    fn drop(&mut self) {
         if let Err(error) = self.stop_preview() { eprintln!("Could not close native window preview: {error}"); }
     }
 }

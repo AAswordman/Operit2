@@ -190,43 +190,49 @@ function disjoint(bounds: string, target: string): boolean {
 }
 
 /** Compares actionable controls independently of transient readout nodes and focus highlights. */
-function stableControls(a: UIPageResultData, b: UIPageResultData, selector?: Selector): boolean {
+function stableControls(a: UIPageResultData, b: UIPageResultData, selector?: Selector): { target?: SimplifiedUINode } | undefined {
     if (a.windowId !== b.windowId || a.scope !== b.scope || a.packageName !== b.packageName ||
-        a.activityName !== b.activityName || a.truncated || b.truncated || !a.uiElements || !b.uiElements) return false;
+        a.activityName !== b.activityName || a.truncated || b.truncated || !a.uiElements || !b.uiElements) return;
     const field = selector && Object.keys(selector)[0] as keyof Selector;
     /** Includes addressable labels alongside controls exposed by the accessibility provider. */
     function controls(root: SimplifiedUINode) {
         const buttons: string[] = [];
         const readouts: string[] = [];
-        let matches = 0, target: string | undefined;
+        let matches = 0, target: SimplifiedUINode | undefined;
         /** Includes every actionable node, even when nested in a non-interactive container. */
-        function visit(node: SimplifiedUINode): void {
+        function visit(node: SimplifiedUINode, insideReadout = false, insideControl = false): void {
             const state = node.properties;
             // The host resolves an exact selector to the node's bounds. Touch delegates
             // can own input for a child whose accessibility clickable flag is false.
             const selected = !!field && node[field] === selector![field];
             if (selected) {
                 matches++;
-                if (state?.isEnabled !== false && state?.isVisible !== false && !state?.isOffscreen) target = node.bounds;
+                if (state?.isEnabled !== false && state?.isVisible !== false && !state?.isOffscreen) target = node;
             }
+            // Desktop text providers can expose a selectable readout containing a scroll
+            // pane and another copy of the value. Never mask buttons or their labels.
+            const staticValue = !selected && !insideControl && !state?.isPassword && !state?.isEditable &&
+                !state?.isCheckable && (state?.isStaticText ? !node.isClickable || node.children.length > 0
+                    : insideReadout && !node.isClickable);
             if (selected || node.isClickable || state?.isEditable || state?.isCheckable ||
-                (node.resourceId && node.bounds && (node.text || node.contentDesc))) {
-                // Empty editable nodes may resize as the app draws a new value. Keep
-                // their identity and state, and check occlusion before each dispatch.
-                const readout = !selected && state?.isEditable && !state.isPassword && !node.text && !node.contentDesc;
+                (node.resourceId && (staticValue || (node.bounds && (node.text || node.contentDesc))))) {
+                const readout = staticValue || (!selected && state?.isEditable && !state.isPassword && !node.text && !node.contentDesc);
                 if (readout && node.bounds) readouts.push(node.bounds);
-                buttons.push(JSON.stringify([node.className, node.resourceId, readout ? null : node.bounds, node.text ?? "", node.contentDesc ?? "",
-                    node.isClickable, state?.isEnabled, state?.isVisible, state?.isOffscreen, state?.isEditable,
+                buttons.push(JSON.stringify([node.className, node.resourceId, readout ? null : node.bounds,
+                    readout ? null : node.text ?? "", readout ? null : node.contentDesc ?? "", state?.isStaticText,
+                    node.isClickable, state?.isEnabled, state?.isVisible, staticValue ? null : state?.isOffscreen, state?.isEditable,
                     state?.isSelected, state?.isChecked, state?.isCheckable, state?.isPassword]));
             }
-            node.children.forEach(visit);
+            const control = insideControl || (!staticValue && !!(node.isClickable || state?.isEditable || state?.isCheckable));
+            for (const child of node.children) visit(child, staticValue, control);
         }
         visit(root);
-        if (selector && (matches !== 1 || !target || readouts.some(bounds => !disjoint(bounds, target!)))) return;
-        return buttons.length ? JSON.stringify(buttons) : undefined;
+        const box = target?.bounds;
+        if (selector && (matches !== 1 || !box || readouts.some(bounds => !disjoint(bounds, box)))) return;
+        return buttons.length ? { signature: JSON.stringify(buttons), target } : undefined;
     }
-    const signature = controls(a.uiElements);
-    return !!signature && signature === controls(b.uiElements);
+    const before = controls(a.uiElements), after = controls(b.uiElements);
+    return before && before.signature === after?.signature ? { target: after.target } : undefined;
 }
 
 /** Indexes exact labels once per observation. Hidden duplicates also invalidate a selector. */
@@ -515,6 +521,15 @@ export class AutomationSession {
         let timer: ReturnType<typeof setTimeout> | undefined;
         let closing: Promise<unknown> | undefined;
         let sampling: Promise<void> | undefined;
+        let reading: Promise<UIPageResultData> | undefined;
+        /** Shares only an in-flight observation and never carries it past input. */
+        const livePage = () => {
+            if (!reading) {
+                const request = Tools.UI.getPageInfo().finally(() => { if (reading === request) reading = undefined; });
+                reading = request;
+            }
+            return reading;
+        };
         const active = () => !closed && !this.stopped;
 
         /** Closes the producer exactly once, including a pending next call. */
@@ -546,7 +561,7 @@ export class AutomationSession {
                 // A click can change the readout before its host promise resolves.
                 // Keep only addressable clicks, and only on a verified, unchanged panel.
                 if (semanticInput && !changed(reference, sample, .12)) {
-                    const current = await Tools.UI.getPageInfo();
+                    const current = await livePage();
                     if (!active()) return;
                     this.checkTarget(current);
                     if (stableControls(page, current)) {
@@ -604,12 +619,12 @@ export class AutomationSession {
                     // The frame watcher runs independently while named controls stream.
                     // Geometry-dependent input still requires an immediate visual check.
                     const continuation = semanticInput && !!action.selector;
-                    const [current] = await Promise.all([Tools.UI.getPageInfo(), continuation ? sampling : check()]);
+                    const [current] = await Promise.all([livePage(), continuation ? sampling : check()]);
                     if (!active()) return;
                     this.checkTarget(current);
+                    const panel = action.selector && stableControls(page, current, action.selector);
                     const requireControl = continuation && !!page.uiElements && !!current.uiElements;
-                    if ((readoutChanged || !samePage(page, current) || requireControl) &&
-                        !(continuation && stableControls(page, current, action.selector))) {
+                    if ((readoutChanged || !samePage(page, current) || requireControl) && !(continuation && panel)) {
                         stale = true;
                         await interrupt();
                         return;
@@ -621,8 +636,16 @@ export class AutomationSession {
                         const controls = uniqueControls(current);
                         if (action.group) for (const text of action.group) keypadPoint(controls, text, frame);
                         await Tools.UI.tap(...keypadPoint(controls, action.key, frame));
-                    } else await action.run!();
+                    } else {
+                        // The host also resolves exact selectors to the center of their bounds.
+                        // Reuse this live, unique match instead of asking it to read the tree twice.
+                        const node = panel?.target;
+                        const center = node?.isClickable && node.properties?.isEnabled === true && controlPoint(node, frame);
+                        if (center) await Tools.UI.tap(...center);
+                        else await action.run!();
+                    }
                 }
+                reading = undefined;
                 this.latest = undefined;
                 if (++executed > this.metrics.longestBatch) {
                     this.metrics.longestBatch = executed;

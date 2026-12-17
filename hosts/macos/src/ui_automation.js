@@ -93,7 +93,7 @@ function readNode(element) {
         contentDesc: attribute(element, 'AXDescription'), resourceId: attribute(element, 'AXIdentifier'),
         bounds: position && size ? '[' + Math.round(position[0] - origin[0]) + ',' + Math.round(position[1] - origin[1]) + '][' + Math.round(position[0] + size[0] - origin[0]) + ',' + Math.round(position[1] + size[1] - origin[1]) + ']' : null,
         isClickable: element.actions.byName('AXPress').exists(), children: children,
-        properties: {role: role, subrole: attribute(element, 'AXSubrole'), isEnabled: attribute(element, 'AXEnabled'),
+        properties: {role: role, isStaticText: role === 'AXStaticText', subrole: attribute(element, 'AXSubrole'), isEnabled: attribute(element, 'AXEnabled'),
             isFocused: attribute(element, 'AXFocused'), value: attribute(element, 'AXSubrole') === 'AXSecureTextField' ? null : attribute(element, 'AXValue')}
     };
 }
@@ -165,6 +165,7 @@ function findElements(element, identifier, matches) {
 function executeRequest(request) {
     var params = request.parameters;
     hostedProcessId = null; hostedWindowId = null;
+    previewBounds = null;
     if (request.operation === 'interact_surface') return remoteSurface(request);
     previewProcessId = params.preview_process_id === undefined ? null : params.preview_process_id;
     previewSourceId = params.preview_window_id === undefined ? null : params.preview_window_id;
@@ -360,7 +361,7 @@ function readOwnerLine() {
     }
 }
 
-/** Owns the persistent provider until stdin closes, while ordinary tools remain one-shot. */
+/** Owns the persistent provider until stdin closes. */
 function run() {
     var line = readOwnerLine();
     if (line === null) throw Error('No UI request');

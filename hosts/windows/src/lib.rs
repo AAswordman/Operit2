@@ -15,6 +15,8 @@ pub mod registry;
 pub mod tools;
 #[path = "../../common/ui_automation.rs"]
 mod ui_automation;
+#[cfg(test)]
+mod automation_worker_tests;
 mod ui_provider;
 
 pub use host_runtime_event::WindowsHostRuntimeEventHost;
