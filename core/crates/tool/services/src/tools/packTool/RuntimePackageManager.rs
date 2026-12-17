@@ -505,6 +505,11 @@ impl RuntimePackageManager {
         self.packageRegistryReadiness.fail(error);
     }
 
+    /// Invalidate queued observers when a registration scan changes their handlers.
+    pub fn observer_registry_generation(&self) -> u64 {
+        self.registryScanGeneration
+    }
+
     /// Returns the shared lifecycle handle without cloning an incomplete registration snapshot.
     #[allow(non_snake_case)]
     #[operit_route_macros::operit_core_internal]
