@@ -20,13 +20,13 @@ class SettingsDetailView extends StatelessWidget {
   const SettingsDetailView({
     super.key,
     required this.category,
-    required this.onOpenProfile,
+    required this.onOpenCategory,
     this.showHeader = true,
     this.onProfileChanged,
   });
 
   final SettingsCategory category;
-  final VoidCallback onOpenProfile;
+  final ValueChanged<SettingsCategory> onOpenCategory;
   final bool showHeader;
   final VoidCallback? onProfileChanged;
 
@@ -46,9 +46,11 @@ class SettingsDetailView extends StatelessWidget {
         SettingsCategory.workspace => const WorkspaceSettingsPanel(),
         SettingsCategory.globalBehavior => const GlobalBehaviorSettingsPanel(),
         SettingsCategory.appearance => const AppearanceSettingsPanel(),
-        SettingsCategory.data => const DataSettingsPanel(),
+        SettingsCategory.data => DataSettingsPanel(
+          onOpenDeviceSpace: () => onOpenCategory(SettingsCategory.accessLinks),
+        ),
         SettingsCategory.accessLinks => AccessLinksSettingsPanel(
-          onOpenProfile: onOpenProfile,
+          onOpenProfile: () => onOpenCategory(SettingsCategory.profile),
         ),
         SettingsCategory.about => const AboutOperitScreen(),
       },

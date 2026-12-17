@@ -2,7 +2,6 @@
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:file_selector/file_selector.dart';
@@ -29,15 +28,11 @@ import '../../../common/ChatBackupRestorePanel.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
 import '../components/SettingsControlStyles.dart';
 import '../components/SettingsSatinControls.dart';
+import 'StorageUsagePage.dart';
 
 const XTypeGroup _rawSnapshotFileTypeGroup = XTypeGroup(
   label: 'Operit snapshot',
   extensions: <String>['opsnapshot', 'zip'],
-);
-
-const XTypeGroup _backupJsonFileTypeGroup = XTypeGroup(
-  label: 'Operit JSON backup',
-  extensions: <String>['json'],
 );
 
 const XTypeGroup _diagnosticLogFileTypeGroup = XTypeGroup(
@@ -50,12 +45,14 @@ class DataSettingsPanel extends StatefulWidget {
     super.key,
     GeneratedCoreProxyClients? clients,
     this.diagnosticLogExporter,
+    this.onOpenDeviceSpace,
     this.backupService,
   }) : clients =
            clients ?? const GeneratedCoreProxyClients(ProxyCoreRuntimeBridge());
 
   final GeneratedCoreProxyClients clients;
   final DiagnosticLogExporter? diagnosticLogExporter;
+  final VoidCallback? onOpenDeviceSpace;
   final ChatBackupService? backupService;
 
   @override
@@ -169,24 +166,6 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
     }
   }
 
-  /// Builds the suggested file name for one JSON backup.
-  String _backupJsonSuggestedName(String slug) {
-    return 'operit-$slug-${DateTime.now().millisecondsSinceEpoch}.json';
-  }
-
-  /// Writes one JSON backup to a user-selected file.
-  Future<String?> _saveBackupJson({
-    required String jsonText,
-    required String suggestedName,
-  }) {
-    return FileSaveService.saveBytes(
-      bytes: Uint8List.fromList(utf8.encode(jsonText)),
-      name: suggestedName,
-      mimeType: 'application/json',
-      acceptedTypeGroups: const <XTypeGroup>[_backupJsonFileTypeGroup],
-    );
-  }
-
   /// Saves a streamed raw snapshot and releases its host-owned staging file.
   Future<void> _exportRawSnapshot() {
     final l10n = context.l10n;
@@ -212,8 +191,9 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
             name: suggestedName,
             acceptedTypeGroups: const <XTypeGroup>[_rawSnapshotFileTypeGroup],
           );
-          if (savedPath != null && mounted)
+          if (savedPath != null && mounted) {
             _showMessage(l10n.savedTo(savedPath));
+          }
         } finally {
           final file = exported;
           if (file != null) {
@@ -445,98 +425,6 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
     }
   }
 
-  /// Exports only the selected data type in its portable JSON format.
-  Future<void> _exportJson({required bool chat}) {
-    final l10n = context.l10n;
-    final title = chat
-        ? l10n.settingsDataExportChatJson
-        : l10n.settingsDataExportModelJson;
-    return _runTransfer(title, l10n.settingsDataBackupExportError, () async {
-      final jsonText = chat
-          ? await widget.clients.chatRuntimeHolderMain
-                .exportChatHistoriesToJson()
-          : await widget.clients.preferencesModelConfigManager
-                .exportAllProviders();
-      if (!mounted) return;
-      final savedPath = await _saveBackupJson(
-        jsonText: jsonText,
-        suggestedName: _backupJsonSuggestedName(
-          chat ? 'chat-histories' : 'model-configs',
-        ),
-      );
-      if (savedPath != null && mounted) _showMessage(l10n.savedTo(savedPath));
-    });
-  }
-
-  /// Confirms which JSON file will update matching records before applying it.
-  Future<void> _importJson({required bool chat}) {
-    final l10n = context.l10n;
-    final title = chat
-        ? l10n.settingsDataImportChatJson
-        : l10n.settingsDataImportModelJson;
-    final description = chat
-        ? l10n.settingsDataImportChatJsonDescription
-        : l10n.settingsDataImportModelJsonDescription;
-    return _runTransfer(title, l10n.settingsDataBackupImportError, () async {
-      final file = await openFile(
-        acceptedTypeGroups: const [_backupJsonFileTypeGroup],
-      );
-      if (file == null || !mounted) return;
-      final confirmed = await _confirmTransfer(
-        () => showDialog<bool>(
-          context: context,
-          builder: (context) => AlertDialog(
-            title: Text(title),
-            scrollable: true,
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(file.name, style: Theme.of(context).textTheme.titleSmall),
-                const SizedBox(height: 8),
-                Text(description),
-              ],
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context, false),
-                child: Text(l10n.cancel),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(context, true),
-                child: Text(l10n.settingsDataImportAction),
-              ),
-            ],
-          ),
-        ),
-      );
-      if (!confirmed) return;
-      final jsonText = await file.readAsString();
-      if (!mounted) return;
-      final (added, updated, skipped) = chat
-          ? await _importChatJson(jsonText)
-          : await _importModelJson(jsonText);
-      if (mounted)
-        _showMessage(
-          l10n.settingsDataBackupImportResult(added, updated, skipped),
-        );
-    });
-  }
-
-  /// Applies a chat archive and returns its change counts.
-  Future<(int, int, int)> _importChatJson(String jsonText) async {
-    final result = await widget.clients.chatRuntimeHolderMain
-        .importChatHistoriesFromJson(jsonString: jsonText);
-    return (result.newValue, result.updated, result.skipped);
-  }
-
-  /// Applies a model configuration archive and returns its change counts.
-  Future<(int, int, int)> _importModelJson(String jsonText) async {
-    final result = await widget.clients.preferencesModelConfigManager
-        .importAllProvidersFromBackupContent(jsonContent: jsonText);
-    return (result.newValue, result.updated, result.skipped);
-  }
-
   /// Keeps diagnostics usable even if the overview cannot connect to Core.
   Widget _buildDiagnosticLogsCard(
     AppLocalizations l10n,
@@ -557,8 +445,6 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
           ),
         ),
         const SizedBox(height: 10),
-        const _LogStreamPreviewBar(),
-        const SizedBox(height: 12),
         SizedBox(
           width: double.infinity,
           child: FilledButton.tonalIcon(
@@ -831,6 +717,15 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
               ),
             ),
           ),
+          const SizedBox(height: 8),
+          _action(
+            icon: Icons.restore_outlined,
+            title: l10n.chatRestoreTitle,
+            description: l10n.settingsDataRestoreDatabaseDescription,
+            onTap: () => _runBackupAction(() async {
+              await ChatBackupRestorePanel.show(context, _backupService);
+            }),
+          ),
         ],
       );
     },
@@ -861,185 +756,119 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
     );
   }
 
-  Widget _buildRecoveryCard(
-    AppLocalizations l10n, {
-    required EdgeInsetsGeometry margin,
-  }) {
+  /// Keeps full application backup separate from ongoing device synchronization.
+  Widget _snapshots(AppLocalizations l10n) {
+    final theme = Theme.of(context);
     return SatinSectionCard(
-      icon: Icons.history_rounded,
-      title: l10n.settingsDataRecoverySection,
-      margin: margin,
-      children: <Widget>[
+      icon: Icons.inventory_2_outlined,
+      title: l10n.settingsDataSnapshotBackupTitle,
+      children: [
+        Wrap(
+          spacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              l10n.settingsDataExportRawSnapshotDescription,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            InkWell(
+              onTap: _busy ? null : widget.onOpenDeviceSpace,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      l10n.settingsCategoryAccessLinksTitle,
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: theme.colorScheme.primary,
+                      ),
+                    ),
+                  ),
+                  if (widget.onOpenDeviceSpace != null)
+                    Icon(
+                      Icons.arrow_forward_rounded,
+                      size: 15,
+                      color: theme.colorScheme.primary,
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
         _action(
-          icon: Icons.restore_outlined,
-          title: l10n.chatRestoreTitle,
-          description: l10n.settingsDataRestoreDatabaseDescription,
-          onTap: () => _runBackupAction(() async {
-            await ChatBackupRestorePanel.show(context, _backupService);
-          }),
+          icon: Icons.upload_file_outlined,
+          title: l10n.settingsDataExportRawSnapshot,
+          onTap: _exportRawSnapshot,
         ),
         const SizedBox(height: 8),
         _action(
           icon: Icons.folder_zip_outlined,
           title: l10n.settingsDataImportRawSnapshot,
-          description: l10n.settingsDataRestoreArchiveDescription,
           onTap: _importRawSnapshot,
         ),
       ],
     );
   }
 
-  Widget _buildImportCard(
-    AppLocalizations l10n, {
-    required EdgeInsetsGeometry margin,
-  }) {
-    return SatinSectionCard(
-      icon: Icons.move_to_inbox_outlined,
-      title: l10n.settingsDataImportSection,
-      margin: margin,
-      children: <Widget>[
-        _action(
-          icon: Icons.system_update_alt_rounded,
-          title: l10n.settingsDataImportOperit1Snapshot,
-          description: l10n.settingsDataImportOperit1Description,
-          onTap: _importOperit1Snapshot,
-        ),
-        const SizedBox(height: 8),
-        _action(
-          icon: Icons.chat_bubble_outline_rounded,
-          title: l10n.settingsDataImportChatJson,
-          description: l10n.settingsDataImportChatJsonDescription,
-          onTap: () => _importJson(chat: true),
-        ),
-        const SizedBox(height: 8),
-        _action(
-          icon: Icons.tune_outlined,
-          title: l10n.settingsDataImportModelJson,
-          description: l10n.settingsDataImportModelJsonDescription,
-          onTap: () => _importJson(chat: false),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildExportCard(AppLocalizations l10n, {required bool isWide}) {
-    final snapshotTile = _action(
-      icon: Icons.folder_zip_outlined,
-      title: l10n.settingsDataExportRawSnapshot,
-      description: l10n.settingsDataExportRawSnapshotDescription,
-      onTap: _exportRawSnapshot,
-    );
-    final chatTile = _action(
-      icon: Icons.chat_bubble_outline_rounded,
-      title: l10n.settingsDataExportChatJson,
-      onTap: () => _exportJson(chat: true),
-    );
-    final modelTile = _action(
-      icon: Icons.tune_outlined,
-      title: l10n.settingsDataExportModelJson,
-      onTap: () => _exportJson(chat: false),
-    );
-
-    return SatinCollapsibleSectionCard(
-      icon: Icons.ios_share_rounded,
-      title: l10n.settingsDataExportSection,
-      initiallyExpanded: false,
-      summaryChip: 'OPSNAPSHOT · JSON',
-      margin: const EdgeInsets.only(bottom: 10),
-      children: isWide
-          ? <Widget>[
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Expanded(child: snapshotTile),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        chatTile,
-                        const SizedBox(height: 8),
-                        modelTile,
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ]
-          : <Widget>[
-              snapshotTile,
-              const SizedBox(height: 8),
-              chatTile,
-              const SizedBox(height: 8),
-              modelTile,
-            ],
-    );
-  }
-
-  /// Places backup, recovery, and data import before storage and support tools.
+  /// Keeps diagnostics, backups and storage usable while runtime details load.
   @override
-  Widget build(BuildContext context) {
-    return FutureBuilder<_DataSettingsData>(
-      future: _future,
-      builder: _buildPage,
-    );
-  }
+  Widget build(BuildContext context) =>
+      FutureBuilder<_DataSettingsData>(future: _future, builder: _buildPage);
 
-  /// Keeps backup and transfer controls available while the runtime details load.
+  /// Subscribes to the runtime before the list lazily mounts offscreen rows.
   Widget _buildPage(
     BuildContext context,
     AsyncSnapshot<_DataSettingsData> runtime,
   ) {
     final l10n = context.l10n;
-    final colorScheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
     return LayoutBuilder(
       builder: (context, constraints) {
-        final isWide = constraints.maxWidth >= 780;
-        final recoveryCard = _buildRecoveryCard(
+        final wide = constraints.maxWidth >= 780;
+        final logs = _buildDiagnosticLogsCard(
           l10n,
-          margin: isWide ? EdgeInsets.zero : const EdgeInsets.only(bottom: 10),
+          theme.colorScheme,
+          margin: const EdgeInsets.only(bottom: 10),
         );
-        final importCard = _buildImportCard(
-          l10n,
-          margin: isWide ? EdgeInsets.zero : const EdgeInsets.only(bottom: 10),
-        );
-        final runtimeCard = _buildRuntimeCard(
-          l10n,
-          runtime,
-          margin: isWide ? EdgeInsets.zero : const EdgeInsets.only(bottom: 10),
-        );
-        final logsCard = _buildDiagnosticLogsCard(
-          l10n,
-          colorScheme,
-          margin: EdgeInsets.zero,
-        );
-
+        final snapshots = _snapshots(l10n);
         return ListView(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
-          children: <Widget>[
-            _buildBackupCard(l10n, isWide: isWide),
-            if (isWide) ...<Widget>[
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Expanded(child: recoveryCard),
-                  const SizedBox(width: 10),
-                  Expanded(child: importCard),
-                ],
+          children: [
+            _action(
+              icon: Icons.pie_chart_outline_rounded,
+              title: l10n.storageUsageTitle,
+              description: l10n.storageUsageHint,
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => StorageUsagePage(clients: widget.clients),
+                ),
               ),
-              const SizedBox(height: 10),
-            ] else ...<Widget>[recoveryCard, importCard],
-            _buildExportCard(l10n, isWide: isWide),
-            if (isWide)
+            ),
+            const SizedBox(height: 10),
+            _buildBackupCard(l10n, isWide: wide),
+            if (wide)
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Expanded(flex: 7, child: runtimeCard),
+                children: [
+                  Expanded(child: snapshots),
                   const SizedBox(width: 10),
-                  Expanded(flex: 4, child: logsCard),
+                  Expanded(child: logs),
                 ],
               )
-            else ...<Widget>[runtimeCard, logsCard],
+            else ...[
+              snapshots,
+              logs,
+            ],
+            _action(
+              icon: Icons.history_rounded,
+              title: l10n.settingsDataImportOperit1Snapshot,
+              onTap: _importOperit1Snapshot,
+            ),
+            const SizedBox(height: 10),
+            _buildRuntimeCard(l10n, runtime, margin: EdgeInsets.zero),
           ],
         );
       },
@@ -1054,7 +883,8 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
   }) {
     final data = runtime.data;
     final scheme = Theme.of(context).colorScheme;
-    return SatinSectionCard(
+    return SatinCollapsibleSectionCard(
+      initiallyExpanded: false,
       icon: Icons.storage_rounded,
       title: l10n.settingsDataRuntimeSection,
       margin: margin,
@@ -1593,81 +1423,6 @@ class _CopyPathButtonState extends State<_CopyPathButton> {
         child: Icon(
           _copied ? Icons.check_rounded : Icons.content_copy_rounded,
           key: ValueKey<bool>(_copied),
-        ),
-      ),
-    );
-  }
-}
-
-class _LogStreamPreviewBar extends StatelessWidget {
-  const _LogStreamPreviewBar();
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final isDark = theme.brightness == Brightness.dark;
-    final satin = SettingsSatinPalette.of(theme);
-
-    Widget tag(String text, {bool accented = false}) {
-      return DecoratedBox(
-        decoration: BoxDecoration(
-          color: accented
-              ? scheme.primary.withValues(alpha: isDark ? 0.16 : 0.11)
-              : scheme.surface.withValues(alpha: isDark ? 0.45 : 0.72),
-          borderRadius: BorderRadius.circular(6.5),
-          border: Border.all(
-            color: accented
-                ? scheme.primary.withValues(alpha: 0.34)
-                : satin.trackBorder.withValues(alpha: 0.42),
-            width: 0.75,
-          ),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-          child: Text(
-            text,
-            style: TextStyle(
-              fontSize: 11,
-              fontFamily: 'monospace',
-              fontWeight: FontWeight.w600,
-              color: accented ? scheme.primary : scheme.onSurfaceVariant,
-            ),
-          ),
-        ),
-      );
-    }
-
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: satin.trackFill.withValues(alpha: isDark ? 0.56 : 0.72),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(
-          color: satin.trackBorder.withValues(alpha: 0.44),
-          width: 0.8,
-        ),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        child: Wrap(
-          spacing: 6,
-          runSpacing: 6,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: <Widget>[
-            tag('[CORE]', accented: true),
-            Icon(
-              Icons.add_rounded,
-              size: 13,
-              color: scheme.onSurfaceVariant.withValues(alpha: 0.70),
-            ),
-            tag('[CLIENT]', accented: true),
-            Icon(
-              Icons.arrow_forward_rounded,
-              size: 13,
-              color: scheme.onSurfaceVariant.withValues(alpha: 0.70),
-            ),
-            tag('.log'),
-          ],
         ),
       ),
     );
