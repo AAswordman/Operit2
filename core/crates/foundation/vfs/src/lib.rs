@@ -8,6 +8,7 @@
 
 pub mod FileReference;
 pub mod FileChanges;
+pub mod FileCache;
 pub mod MountRegistry;
 mod PathMapper;
 pub mod StorageManagement;

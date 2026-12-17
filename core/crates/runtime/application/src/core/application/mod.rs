@@ -6,6 +6,7 @@ pub mod ForegroundServiceCompat;
 
 #[path = "OperitApplication.rs"]
 pub mod OperitApplication;
+pub mod StorageUsage;
 
 mod NodeIdentityReplacement;
 

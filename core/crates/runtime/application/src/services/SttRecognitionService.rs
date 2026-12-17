@@ -156,6 +156,7 @@ impl SttRecognitionService {
             .temporaryAudioDirectory
             .join(format!("local-stt-{}.wav", Uuid::new_v4()));
         let audioPath = audioPath.to_string_lossy().to_string();
+        let _pending = filesystem.stageCacheFile(&audioPath).map_err(errorString)?;
         filesystem
             .writeFileBytes(&audioPath, &audioBytes)
             .map_err(errorString)?;

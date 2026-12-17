@@ -111,6 +111,11 @@ impl VisualFileSystem {
         Self { host, mapper, protectInternalWrites: false }
     }
 
+    /// Protects an active scratch file from manual cache cleanup until its owner releases it.
+    pub fn stageCacheFile(&self, path: &str) -> Result<crate::FileCache::PendingFile, String> {
+        Ok(crate::FileCache::PendingFile::new(self.resolveWritePath(path)?.physicalPath))
+    }
+
     /// Restricts AI tool mutations while retaining the owning runtime's mappings.
     pub fn forAiTools(mut self) -> Self {
         self.protectInternalWrites = true;

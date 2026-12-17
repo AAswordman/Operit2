@@ -57,7 +57,7 @@ use operit_store::SyncOperationStore::{
     SyncOperationSemantics, SyncOperationStore, SyncReceipt,
 };
 use sha2::{Digest, Sha256};
-use operit_vfs::VfsPath;
+use crate::core::application::StorageUsage::{StorageUsage, StorageAction, StorageScanProgress, ScanMonitor};
 use operit_vfs::VisualFileSystem::VisualFileSystem;
 use operit_tools::runtime_support::ToolRuntimeDependencies;
 use operit_tools::tools::mcp_runtime::plugins::MCPStarter::MCPStarter;
@@ -118,6 +118,7 @@ pub struct OperitApplication {
     toolPkgProviderAuthService: ToolPkgProviderAuthService,
     pub initialized: bool,
     pub(super) applicationUpdate: super::ApplicationUpdate::ApplicationUpdateManager,
+    storageScan: ScanMonitor,
     extensionChanges: Option<operit_store::SyncAppliedChanges::SyncAppliedSubscription>,
     scheduledChatDelivery: Arc<crate::services::ToolRuntimeSupportService::RuntimeToolSupport>,
     hostRuntimeEventRegistration: Option<Arc<Mutex<Box<dyn HostRuntimeEventRegistration>>>>,
@@ -253,6 +254,7 @@ impl OperitApplication {
             .expect("new chat runtime holder must be unlocked") = initializedChatRuntimeHolder;
         Self {
             applicationUpdate: super::ApplicationUpdate::ApplicationUpdateManager::new(),
+            storageScan: ScanMonitor::new(),
             appStartupTimeMs: 0,
             hostManager,
             chatRuntimeHolder,
@@ -275,6 +277,7 @@ impl OperitApplication {
     pub fn sharedCoreCommandRuntime(&self) -> Self {
         Self {
             applicationUpdate: self.applicationUpdate.clone(),
+            storageScan: self.storageScan.clone(),
             appStartupTimeMs: self.appStartupTimeMs,
             hostManager: self.hostManager.clone(),
             chatRuntimeHolder: self.chatRuntimeHolder.clone(),
@@ -290,19 +293,6 @@ impl OperitApplication {
             scheduledChatDelivery: self.scheduledChatDelivery.clone(),
             hostRuntimeEventRegistration: None,
         }
-    }
-
-    /// Removes files queued for cleanup through the configured file-system host.
-    #[allow(non_snake_case)]
-    fn cleanOnExitFiles(&self) -> Result<(), String> {
-        let fileSystem = self.runtimeFileSystem()?;
-        const CLEAN_ON_EXIT_PATH: &str = "/operitapp/data/temp/clean_on_exit";
-        fileSystem.makeDirectory(CLEAN_ON_EXIT_PATH, true)?;
-        for entry in fileSystem.listFiles(CLEAN_ON_EXIT_PATH)? {
-            let path = VfsPath::joinVfsPath(CLEAN_ON_EXIT_PATH, &entry.name)?;
-            fileSystem.deleteFile(&path, entry.isDirectory)?;
-        }
-        Ok(())
     }
 
     /// Builds the virtual file system backed by the configured runtime hosts.
@@ -330,16 +320,12 @@ impl OperitApplication {
                 );
             }
         }
-        let cleanupStartedAt = currentTimeMillis();
         self.configureOpenMpEnvironment();
-        self.cleanOnExitFiles()?;
-        AppLogger::v(
-            "OperitApplication",
-            &format!(
-                "clean on-exit files done elapsedMs={}",
-                currentTimeMillis() - cleanupStartedAt
-            ),
-        );
+        self.cleanOnExitPath()?;
+        let cacheStorage = self.hostManager.runtimeStorageHost.clone().ok_or("Missing runtime storage")?;
+        if let Err(error) = operit_vfs::FileCache::FileCache::new(cacheStorage).and_then(|cache| cache.onStartup()) {
+            AppLogger::w("OperitApplication", &format!("Startup cache cleanup failed: {error}"));
+        }
         let databaseStartedAt = currentTimeMillis();
         self.ensureWorkManagerInitialized();
         AIMessageManager::initialize(&self.aiToolHandler());
@@ -1040,7 +1026,27 @@ impl OperitApplication {
         Ok(path.to_string_lossy().into_owned())
     }
 
-    /// Returns the directory used for files removed during clean-on-exit maintenance.
+    /// Observes actual file counts and bytes as the latest storage scan advances.
+    pub fn storageScanProgressFlow(&self) -> StateFlow<StorageScanProgress> {
+        self.storageScan.progress.clone()
+    }
+
+    /// Scans the local runtime and owned workspaces only on demand.
+    pub fn storageUsage(&self) -> impl std::future::Future<Output = Result<StorageUsage, String>> + 'static {
+        StorageAction::Inspect.run(&self.hostManager, self.storageScan.clone())
+    }
+
+    /// Updates the budget for the next launch without removing current downloads.
+    pub fn setFileCacheLimit(&self, limitMiB: i64) -> impl std::future::Future<Output = Result<StorageUsage, String>> + 'static {
+        StorageAction::Resize(limitMiB).run(&self.hostManager, self.storageScan.clone())
+    }
+
+    /// Clears disposable files only and refreshes the storage overview.
+    pub fn clearFileCache(&self) -> impl std::future::Future<Output = Result<StorageUsage, String>> + 'static {
+        StorageAction::Clear.run(&self.hostManager, self.storageScan.clone())
+    }
+
+    /// Returns the persistent, capacity-managed temporary file directory.
     #[allow(non_snake_case)]
     pub fn cleanOnExitPath(&self) -> Result<String, String> {
         let path = OperitPaths::cleanOnExitDir()?;

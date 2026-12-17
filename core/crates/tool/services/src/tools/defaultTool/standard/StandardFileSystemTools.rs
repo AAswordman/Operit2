@@ -65,6 +65,7 @@ macro_rules! route_file {
 
 /// Keeps the staged PNG available for both OCR passes and removes it on cancellation.
 struct TemporaryOcrImage<'a> {
+    _pending: operit_vfs::FileCache::PendingFile,
     vfs: &'a VisualFileSystem,
     path: String,
 }
@@ -77,7 +78,7 @@ impl<'a> TemporaryOcrImage<'a> {
             "{RUNTIME_CLEAN_ON_EXIT_DIR_PATH}/ocr-{}.png",
             uuid::Uuid::new_v4(),
         ))?;
-        let staged = Self { vfs, path };
+        let staged = Self { _pending: vfs.stageCacheFile(&path)?, vfs, path };
         vfs.writeFileBytes(&staged.path, &png)?;
         Ok(staged)
     }

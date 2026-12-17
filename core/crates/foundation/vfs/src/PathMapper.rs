@@ -77,6 +77,12 @@ pub struct PathMapper {
 }
 
 impl PathMapper {
+    /// Identifies owned roots without exposing native paths outside the VFS.
+    pub(crate) fn storageRoots(storage: &dyn RuntimeStorageHost) -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
+        Ok((storage.runtimeRootDir().ok_or("Missing runtime root")?,
+            storage.workspaceRootDir().ok_or("Missing workspace root")?))
+    }
+
     /// Creates a mapper with the owning runtime's required storage capability.
     /// Omitting the Host is a compile error rather than silently hiding persistent mounts.
     ///

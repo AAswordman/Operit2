@@ -38,6 +38,7 @@ pub const FS_READ_CHUNK_TOOL: &str = "__fs_read_chunk";
 pub const FS_PUSH_FILE_TOOL: &str = "__fs_push_file";
 
 struct TransferSession {
+    _staging: operit_vfs::FileCache::PendingFile,
     filesystem: VisualFileSystem,
     tempPath: String,
     destinationPath: String,
@@ -220,12 +221,17 @@ impl StandardFileSystemTools {
         }
         let transferId = uuid::Uuid::new_v4().to_string();
         let tempPath = format!("{parent}/operit-part-{transferId}");
+        let staging = match vfs.stageCacheFile(&tempPath) {
+            Ok(guard) => guard,
+            Err(error) => return toolError(tool, error),
+        };
         if let Err(error) = vfs.writeFileBytes(&tempPath, &[]) {
             return toolError(tool, format!("Cannot create transfer temp file: {error}"));
         }
         sessions().lock().expect("transfer sessions mutex poisoned").insert(
             transferId.clone(),
             TransferSession {
+                _staging: staging,
                 filesystem: vfs,
                 tempPath,
                 destinationPath: destinationPath.clone(),
