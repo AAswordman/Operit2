@@ -3,7 +3,6 @@ package app.operit
 import app.operit.shizuku.EmbeddedShizukuActivity
 
 import android.Manifest
-import android.app.AlertDialog
 import android.app.AppOpsManager
 import android.content.ActivityNotFoundException
 import android.content.ClipboardManager
@@ -614,7 +613,7 @@ class AndroidPlatformChannel(
             activity.getText(R.string.background_battery_usage),
             activity.getText(R.string.background_ignore_optimization),
         )
-        AlertDialog.Builder(activity)
+        activity.materialDialogBuilder()
             .setTitle(R.string.background_task_settings)
             .setItems(choices) { _, selected ->
                 open(if (selected == 0) batteryUsage else exemption)
