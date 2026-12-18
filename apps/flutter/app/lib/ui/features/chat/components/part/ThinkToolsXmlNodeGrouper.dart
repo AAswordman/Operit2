@@ -309,6 +309,10 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
       padding: const EdgeInsets.only(right: 14),
       child: CustomScrollView(
         controller: _bodyScrollController,
+        // The group already owns a scrollbar outside the content padding.
+        scrollBehavior: ScrollConfiguration.of(context).copyWith(
+          scrollbars: false,
+        ),
         primary: false,
         shrinkWrap: origin == 0,
         center: origin == 0 ? null : center,

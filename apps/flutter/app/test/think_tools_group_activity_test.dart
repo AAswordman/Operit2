@@ -93,6 +93,32 @@ Widget _renderGroup(
 }
 
 void main() {
+  for (final platform in TargetPlatform.values) {
+    testWidgets('activity has one scrollbar on $platform', (tester) async {
+      await tester.pumpWidget(
+        _renderGroup(
+          [_tool],
+          platform: platform,
+          body: const [SizedBox(height: 1600)],
+          wrap: (child) => ChainedScrollScope(child: child),
+        ),
+      );
+      await tester.pump();
+      expect(
+        find.byWidgetPredicate((widget) => widget is RawScrollbar),
+        findsOneWidget,
+      );
+      final position = tester
+          .state<ScrollableState>(find.byType(Scrollable))
+          .position;
+      final bottom = position.pixels;
+      position.pointerScroll(-100);
+      await tester.pump();
+      expect(position.pixels, lessThan(bottom));
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('keeps activity time in transient presentation nodes', (
     tester,
   ) async {
