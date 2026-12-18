@@ -2,7 +2,12 @@
 export async function onEnvironmentPrompt(event: ToolPkg.SystemPromptComposeHookEvent): Promise<ToolPkg.PromptHookObjectResult | null> {
     const payload = event.eventPayload;
     if (payload.stage !== "after_compose_system_prompt" || payload.promptFunctionType !== "CHAT") return null;
-    const terminal = await Tools.System.terminal.info();
+    // Headless nodes can share this plugin without providing a terminal host.
+    const terminal = await Tools.System.terminal.info().catch((error: unknown) => {
+        if (String(error).includes("TerminalHost is not registered for this runtime")) return null;
+        throw error;
+    });
+    if (!terminal) return null;
     const profile = terminal.profiles.find(entry => entry.id === terminal.defaultProfileId);
     if (!profile) throw new Error("Default terminal profile is missing from the Host catalog");
     const shell = `${terminal.platform} · ${profile.name} (${profile.terminal}/${profile.terminalType}, profileId=${profile.id}, available=${profile.available})`;
