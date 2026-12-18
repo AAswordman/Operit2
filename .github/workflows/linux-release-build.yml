@@ -34,10 +34,23 @@ jobs:
       RUSTFLAGS: -Awarnings
       RUST_TOOLCHAIN_VERSION: 1.95.0
       FVM_VERSION: 4.3.0
+      # Matches the Debian 12 container recipe (container-build.sh): the cc/cmake
+      # crates need the target C++ compiler for BoringSSL's C++ sources and the
+      # cross ar, otherwise the host toolchain leaks into cross builds.
+      CXX_aarch64_unknown_linux_gnu: aarch64-linux-gnu-g++
+      AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      # The cross-architecture operit-linux-ui runtime builds inside a native
+      # arm64 debian:12 container (linux_ui_runtime.py), which requires
+      # binfmt/qemu user emulation on x86_64 runners.
+      - name: Set up QEMU for cross-architecture containers
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
 
       - name: Install Linux build dependencies
         run: |
@@ -46,6 +59,7 @@ jobs:
             clang \
             cmake \
             gcc-aarch64-linux-gnu \
+            g++-aarch64-linux-gnu \
             libgstreamer-plugins-base1.0-dev \
             libgstreamer1.0-dev \
             libgtk-3-dev \
@@ -53,6 +67,7 @@ jobs:
             liblzma-dev \
             libwebkit2gtk-4.1-dev \
             libc6-dev-arm64-cross \
+            lld \
             musl-tools \
             ninja-build \
             pkg-config \
@@ -68,6 +83,7 @@ jobs:
             xcompmgr
 
       - name: Check native Linux window automation
+        if: inputs.products != 'cli'
         run: |
           /usr/bin/python3 tools/tests/test_ui_automation_linux.py
           dbus-run-session -- /usr/bin/python3 tools/tests/test_linux_window_preview.py
@@ -96,6 +112,30 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
           targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-gnu
+
+      # Mirrors the ToolPkg provisioning from the Debian 12 CLI build container
+      # (tools/build_scripts/containers/debian12/container-build.sh): pinned
+      # TypeScript, Emscripten for the USearch WASM module, the bundled
+      # models.dev catalog, and workflow's node_modules that character_cards
+      # borrows through createRequire.
+      - name: Provision ToolPkg build environment
+        if: inputs.products != 'app'
+        run: |
+          python3 - <<'PYTHON'
+          import sys
+          sys.path.insert(0, "tools/build_scripts")
+          from common import ensure_typescript, prepare_python_command
+          ensure_typescript("5.9.3")
+          prepare_python_command()
+          PYTHON
+          emsdk=.ci-tools/emsdk
+          if [ ! -d "$emsdk" ]; then
+            git clone --quiet --depth 1 --branch 4.0.10 https://github.com/emscripten-core/emsdk.git "$emsdk"
+          fi
+          "$emsdk/emsdk" install 4.0.10
+          "$emsdk/emsdk" activate 4.0.10
+          python3 tools/build_scripts/models_dev_bundle.py
+          (cd plugins/packages/buildin/workflow && corepack pnpm install --frozen-lockfile)
 
       - name: Build and package Linux app
         if: inputs.products != 'cli'

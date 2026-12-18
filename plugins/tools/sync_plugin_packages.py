@@ -238,6 +238,11 @@ def _host_cargo_environment() -> dict[str, str]:
     # Generators run on the host even when invoked from a cross-compiling hook.
     for key in ("CARGO_BUILD_TARGET", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"):
         environment.pop(key, None)
+    # Host cargo builds must not pick up cross-compiled V8 archives exported
+    # for Android builds; the v8 crate falls back to its own host download.
+    for key in list(environment):
+        if key.startswith("RUSTY_V8") or key in ("V8_FROM_SOURCE", "V8_FORCE_DEBUG", "DOCS_RS"):
+            environment.pop(key, None)
     # Core and the Flutter bridge have separate lockfiles. Their cdylib crates
     # emit unhashed rlibs, so sharing a target directory overwrites dependencies.
     environment.setdefault("CARGO_TARGET_DIR", str(_repo_root() / "core/target"))

@@ -100,28 +100,36 @@ def collect_notices(files: list[Path], destination: Path) -> None:
     destination.mkdir(exist_ok=True)
     owners: set[str] = set()
     for file in files:
-        if shutil.which("rpm"):
-            owner = command(["rpm", "-qf", "--qf", "%{NAME}", file])
-            if owner in owners:
-                continue
-            notices = [Path(name) for name in command(["rpm", "-ql", owner]).splitlines()
-                       if Path(name).is_relative_to("/usr/share/licenses")]
-        elif shutil.which("dpkg-query"):
-            try:
-                listing = command(["dpkg-query", "-S", file])
-            except subprocess.CalledProcessError:
-                # Debian's package database may retain pre-usr-merge paths.
-                aliased = Path("/") / file.relative_to("/usr") if file.is_relative_to("/usr") else file
-                listing = command(["dpkg-query", "-S", aliased])
-            owner = listing.split(": ", 1)[0].split(":", 1)[0]
-            notices = [Path("/usr/share/doc") / owner / "copyright"]
-        else:
-            raise RuntimeError("Linux runtime license collection requires rpm or dpkg-query")
+        owner, notices = _distributor_notice(file)
         if owner not in owners:
             for notice in notices:
                 if notice.is_file():
                     copy_library(notice, destination / owner / notice.name)
             owners.add(owner)
+
+
+# Fedora and other RPM builders answer rpm -qf directly. Debian and Ubuntu
+# builders frequently ship the rpm binary without owning any library, so a
+# failed RPM query falls back to dpkg-query before giving up.
+def _distributor_notice(file: Path) -> tuple[str, list[Path]]:
+    if shutil.which("rpm"):
+        completed = subprocess.run(
+            ["rpm", "-qf", "--qf", "%{NAME}", str(file)], capture_output=True, text=True)
+        if completed.returncode == 0 and completed.stdout.strip():
+            owner = completed.stdout.strip()
+            notices = [Path(name) for name in command(["rpm", "-ql", owner]).splitlines()
+                       if Path(name).is_relative_to("/usr/share/licenses")]
+            return owner, notices
+    if shutil.which("dpkg-query"):
+        try:
+            listing = command(["dpkg-query", "-S", file])
+        except subprocess.CalledProcessError:
+            # Debian's package database may retain pre-usr-merge paths.
+            aliased = Path("/") / file.relative_to("/usr") if file.is_relative_to("/usr") else file
+            listing = command(["dpkg-query", "-S", aliased])
+        owner = listing.split(": ", 1)[0].split(":", 1)[0]
+        return owner, [Path("/usr/share/doc") / owner / "copyright"]
+    raise RuntimeError(f"Linux runtime license collection requires rpm or dpkg-query to own {file}")
 
 
 def build_runtime(destination: Path, architecture: str | None = None) -> Path:

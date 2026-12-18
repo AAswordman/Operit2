@@ -1,0 +1,404 @@
+name: Flutter App Build
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  # Builds the Android terminal runtime (busybox/proot/rootfs) that the APK
+  # build expects under apps/flutter/app/android/app/src/main. Proven green on
+  # ubuntu runners by the upstream workflow.
+  build-android-runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Android runtime build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bison \
+            build-essential \
+            bzip2 \
+            ca-certificates \
+            curl \
+            diffutils \
+            flex \
+            gawk \
+            gzip \
+            patch \
+            pkg-config \
+            tar \
+            unzip \
+            xz-utils
+
+      # busybox.net / ftp.gnu.org / samba.org flake or go unreachable from
+      # runner networks; cache the fetched archives (sha256-verified at fetch
+      # time, keyed on the fetch script) and reuse them across runs.
+      - name: Cache Android runtime sources
+        uses: actions/cache@v4
+        with:
+          path: |
+            tools/runtime/android/downloads
+            tools/runtime/android/sources
+          key: android-runtime-src-${{ hashFiles('tools/runtime/android/fetch_sources.ps1') }}
+
+      - name: Fetch Android runtime sources
+        run: |
+          need_fetch=0
+          for f in busybox-1.38.0.tar.bz2 termux-proot-v5.1.107.78.tar.gz talloc-2.4.3.tar.gz bash-5.2.37.tar.gz; do
+            [ -f "tools/runtime/android/downloads/$f" ] || need_fetch=1
+          done
+          if [ "$need_fetch" = 0 ]; then
+            echo "all runtime source archives present in cache"
+            if [ ! -d tools/runtime/android/sources/busybox-1.38.0 ]; then
+              mkdir -p tools/runtime/android/sources
+              tar -xf tools/runtime/android/downloads/busybox-1.38.0.tar.bz2 -C tools/runtime/android/sources
+              tar -xf tools/runtime/android/downloads/termux-proot-v5.1.107.78.tar.gz -C tools/runtime/android/sources
+              tar -xf tools/runtime/android/downloads/talloc-2.4.3.tar.gz -C tools/runtime/android/sources
+              tar -xf tools/runtime/android/downloads/bash-5.2.37.tar.gz -C tools/runtime/android/sources
+            fi
+            exit 0
+          fi
+          for attempt in 1 2 3 4 5; do
+            if pwsh -NoProfile -File tools/runtime/android/fetch_sources.ps1; then
+              exit 0
+            fi
+            echo "::notice::fetch attempt $attempt failed, retrying"
+            sleep 60
+          done
+          exit 1
+
+      - name: Fetch Android NDK
+        run: bash tools/runtime/android/fetch_ndk_wsl.sh
+
+      - name: Build Android terminal runtime
+        run: |
+          export ANDROID_NDK_HOME="$HOME/.cache/operit-android-runtime/android-ndk-r29-beta4"
+          bash tools/runtime/android/build_android_tools_wsl.sh
+          bash tools/runtime/android/build_alpine_rootfs_wsl.sh
+
+      - name: Upload Android terminal runtime
+        uses: actions/upload-artifact@v4
+        with:
+          name: operit2-android-runtime-${{ github.sha }}
+          path: |
+            apps/flutter/app/android/app/src/main/jniLibs/arm64-v8a/libbash.so
+            apps/flutter/app/android/app/src/main/jniLibs/arm64-v8a/liboperit_busybox.so
+            apps/flutter/app/android/app/src/main/jniLibs/arm64-v8a/liboperit_loader.so
+            apps/flutter/app/android/app/src/main/jniLibs/arm64-v8a/liboperit_proot.so
+            apps/flutter/app/android/app/src/main/assets/android-runtime/arm64-v8a/rootfs.tar.gz.bin
+            apps/flutter/app/android/app/src/main/assets/android-runtime/arm64-v8a/rootfs.tar.gz.bin.sha256
+          if-no-files-found: error
+          retention-days: 1
+
+  build-android-app:
+    needs: build-android-runtime
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      RUSTFLAGS: -Awarnings
+      RUST_TOOLCHAIN_VERSION: 1.95.0
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download Android terminal runtime
+        uses: actions/download-artifact@v4
+        with:
+          name: operit2-android-runtime-${{ github.sha }}
+          path: apps/flutter/app/android/app/src/main
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang \
+            cmake \
+            lld \
+            libclang-dev \
+            ninja-build \
+            pkg-config
+
+      - name: Install bootstrap Dart
+        uses: dart-lang/setup-dart@v1
+        with:
+          sdk: 3.11.5
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          # Some bundled modules require source release 21; JDK 21 compiles
+          # the Java 17 app modules as well.
+          java-version: "21"
+
+      - name: Install FVM
+        run: |
+          dart pub global activate fvm "4.3.0"
+          echo "$HOME/.pub-cache/bin" >> "$GITHUB_PATH"
+
+      - name: Install project Flutter SDK
+        working-directory: apps/flutter/app
+        run: fvm install --skip-pub-get
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
+          targets: aarch64-linux-android
+
+      # Same ToolPkg provisioning as the CLI matrix workflow: pinned
+      # TypeScript, Emscripten for the USearch WASM module, the bundled
+      # models.dev catalog, and workflow's node_modules that character_cards
+      # borrows through createRequire.
+      - name: Provision ToolPkg build environment
+        run: |
+          python3 - <<'PYTHON'
+          import sys
+          sys.path.insert(0, "tools/build_scripts")
+          from common import ensure_typescript, prepare_python_command
+          ensure_typescript("5.9.3")
+          prepare_python_command()
+          PYTHON
+          emsdk=.ci-tools/emsdk
+          if [ ! -d "$emsdk" ]; then
+            git clone --quiet --depth 1 --branch 4.0.10 https://github.com/emscripten-core/emsdk.git "$emsdk"
+          fi
+          "$emsdk/emsdk" install 4.0.10
+          "$emsdk/emsdk" activate 4.0.10
+          python3 tools/build_scripts/models_dev_bundle.py
+          (cd plugins/packages/buildin/workflow && corepack pnpm install --frozen-lockfile)
+
+      - name: Cache pinned Android V8
+        uses: actions/cache@v4
+        with:
+          path: tools/release/work/android-v8
+          key: ${{ runner.os }}-${{ runner.arch }}-android-v8-${{ hashFiles('tools/build_scripts/prepare_android_v8.py', 'apps/flutter/native/operit-flutter-bridge/Cargo.lock') }}
+
+      # The published V8 bundle configuration pins NDK 28.2.13676358 (runner
+      # NDKs fail the lookup), the gradle cargo task resolves cmake from the
+      # SDK's cmake/3.22.1 directory, and it pins LIBCLANG_PATH=/usr/lib which
+      # only works on Arch layout — point OPERIT_LIBCLANG_DIR at the actual
+      # Ubuntu libclang location.
+      - name: Install pinned NDK, SDK cmake and libclang location
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" "cmake;3.22.1" > /dev/null
+          echo "OPERIT_ANDROID_V8_NDK=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          libclang_so="$(dpkg -L libclang-dev libclang1-18 2>/dev/null | grep -E '/libclang(-[0-9]+)?\.so(\.[0-9.]+)?$' | head -1)"
+          if [ -z "$libclang_so" ]; then
+            libclang_so="$(find /usr/lib/llvm-* -name 'libclang.so*' 2>/dev/null | head -1)"
+          fi
+          if [ -z "$libclang_so" ]; then
+            echo "::error::cannot locate libclang; dpkg layout:"
+            dpkg -L libclang-dev 2>/dev/null | head -40 || true
+            ls -la /usr/lib/llvm-* 2>/dev/null || true
+            exit 1
+          fi
+          echo "libclang resolved: $libclang_so"
+          echo "OPERIT_LIBCLANG_DIR=$(dirname "$libclang_so")" >> "$GITHUB_ENV"
+
+      # Regenerate the Dart proxy files for the host before the Android build
+      # so the native-assets hook's rewrite does not race the kernel snapshot.
+      - name: Pre-generate Dart proxies
+        run: cargo check --manifest-path core/crates/proxy/local/Cargo.toml --quiet
+
+      # Downloads the pinned prebuilt V8 bundle (no source build) and exports
+      # RUSTY_V8_* for the bridge's cargo build via v8.env.
+      - name: Prepare pinned Android V8
+        run: python3 tools/build_scripts/prepare_android_v8.py --target aarch64-linux-android --env-file tools/release/work/android-v8/v8.env
+
+      # Throwaway CI keystore unless real signing secrets are configured on the
+      # repository (ANDROID_RELEASE_*). The generated keystore is cached so the
+      # APK signature stays stable between CI builds; it is NOT a release key.
+      - name: Cache CI keystore
+        if: env.ANDROID_RELEASE_KEYSTORE_BASE64 == ''
+        uses: actions/cache@v4
+        with:
+          path: tools/release/secrets
+          key: android-ci-keystore-v1
+        env:
+          ANDROID_RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+
+      - name: Restore or generate Android signing material
+        env:
+          ANDROID_RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+          ANDROID_RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_STORE_PASSWORD }}
+          ANDROID_RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
+          ANDROID_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
+          CI_KEYSTORE_PASSWORD: operit2-fork-ci-keystore
+        run: |
+          mkdir -p tools/release/secrets
+          if [ -n "$ANDROID_RELEASE_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_RELEASE_KEYSTORE_BASE64" | base64 -d > tools/release/secrets/operit2-release.keystore
+            cat > tools/release/secrets/android-signing.properties <<EOF
+          RELEASE_STORE_FILE=operit2-release.keystore
+          RELEASE_STORE_PASSWORD=$ANDROID_RELEASE_STORE_PASSWORD
+          RELEASE_KEY_ALIAS=$ANDROID_RELEASE_KEY_ALIAS
+          RELEASE_KEY_PASSWORD=$ANDROID_RELEASE_KEY_PASSWORD
+          EOF
+          else
+            if [ ! -f tools/release/secrets/operit2-release.keystore ]; then
+              keytool -genkeypair -v \
+                -keystore tools/release/secrets/operit2-release.keystore \
+                -alias operit2-release -keyalg RSA -keysize 2048 -validity 10000 \
+                -storepass "$CI_KEYSTORE_PASSWORD" -keypass "$CI_KEYSTORE_PASSWORD" \
+                -dname "CN=Operit2 Fork CI"
+            fi
+            cat > tools/release/secrets/android-signing.properties <<EOF
+          RELEASE_STORE_FILE=operit2-release.keystore
+          RELEASE_STORE_PASSWORD=$CI_KEYSTORE_PASSWORD
+          RELEASE_KEY_ALIAS=operit2-release
+          RELEASE_KEY_PASSWORD=$CI_KEYSTORE_PASSWORD
+          EOF
+          fi
+
+      # Gradle daemons do not inherit exported RUSTY_V8_* variables, so stop
+      # any daemon started before the env file was sourced (local-build lesson).
+      - name: Build and package Android app
+        run: |
+          set -a
+          source tools/release/work/android-v8/v8.env
+          set +a
+          read -r BUILD_NAME BUILD_NUMBER < <(python3 - <<'PYEOF'
+          import re
+          text = open('apps/flutter/app/pubspec.yaml').read()
+          matches = re.findall(r'^version:\s*(\d+\.\d+\.\d+)\+(\d+)\s*$', text, re.M)
+          if len(matches) != 1:
+              raise SystemExit(f'expected exactly one release version line, got {len(matches)}')
+          print(matches[0][0], matches[0][1])
+          PYEOF
+          )
+          python3 tools/build_scripts/build_flutter_android.py --build-name "$BUILD_NAME" --build-number "$BUILD_NUMBER" --enforce-lockfile
+
+      - name: Upload Android app artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: operit2-android-app-${{ github.sha }}
+          path: tools/release/dist/operit2-app-android-arm64-v8a-*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+  build-linux-app:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      RUSTFLAGS: -Awarnings
+      RUST_TOOLCHAIN_VERSION: 1.95.0
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Dev headers + runtime plugin libraries for the Flutter Linux desktop
+      # build, which also compiles the operit-linux-ui provider
+      # (hosts/linux/native) and bundles its media plugin closure.
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang \
+            cmake \
+            lld \
+            ninja-build \
+            pkg-config \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            libatspi2.0-dev \
+            libxcomposite-dev \
+            libxrandr-dev \
+            libxext-dev \
+            libxtst-dev \
+            liblzma-dev \
+            libwebkit2gtk-4.1-dev \
+            libavcodec-dev \
+            libavutil-dev \
+            libva-dev \
+            libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev \
+            libpipewire-0.3-dev \
+            nlohmann-json3-dev \
+            gstreamer1.0-plugins-base \
+            gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-bad \
+            gstreamer1.0-pipewire
+
+      - name: Install bootstrap Dart
+        uses: dart-lang/setup-dart@v1
+        with:
+          sdk: 3.11.5
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install FVM
+        run: |
+          dart pub global activate fvm "4.3.0"
+          echo "$HOME/.pub-cache/bin" >> "$GITHUB_PATH"
+
+      - name: Install project Flutter SDK
+        working-directory: apps/flutter/app
+        run: fvm install --skip-pub-get
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
+
+      - name: Provision ToolPkg build environment
+        run: |
+          python3 - <<'PYTHON'
+          import sys
+          sys.path.insert(0, "tools/build_scripts")
+          from common import ensure_typescript, prepare_python_command
+          ensure_typescript("5.9.3")
+          prepare_python_command()
+          PYTHON
+          emsdk=.ci-tools/emsdk
+          if [ ! -d "$emsdk" ]; then
+            git clone --quiet --depth 1 --branch 4.0.10 https://github.com/emscripten-core/emsdk.git "$emsdk"
+          fi
+          "$emsdk/emsdk" install 4.0.10
+          "$emsdk/emsdk" activate 4.0.10
+          python3 tools/build_scripts/models_dev_bundle.py
+          (cd plugins/packages/buildin/workflow && corepack pnpm install --frozen-lockfile)
+
+      # Regenerate the Dart proxy files before the build so the native-assets
+      # hook's rewrite does not race the kernel snapshot.
+      - name: Pre-generate Dart proxies
+        run: cargo check --manifest-path core/crates/proxy/local/Cargo.toml --quiet
+
+      # A first run can fail with "File modified during build" when the
+      # native-assets hook regenerates proxies mid-snapshot; once generated
+      # content is stable, the rerun is deterministic.
+      - name: Build and package Linux app
+        run: |
+          python3 tools/build_scripts/build_flutter_linux.py --enforce-lockfile || {
+            echo "::notice::first build failed (proxy regeneration race), retrying"
+            python3 tools/build_scripts/build_flutter_linux.py --enforce-lockfile
+          }
+
+      - name: Upload Linux app artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: operit2-linux-app-${{ github.sha }}
+          path: tools/release/dist/operit2-app-linux-x86_64-*.tar.gz
+          if-no-files-found: error
+          retention-days: 14
