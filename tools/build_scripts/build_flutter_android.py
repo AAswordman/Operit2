@@ -150,11 +150,31 @@ def verify_android_release_signatures(apk_path: Path, expected_signer: str) -> N
             )
             if result.returncode:
                 raise RuntimeError(f"Invalid Android APK signature in {apk.name}: {result.stderr.strip()}")
-            certificates = re.findall(
-                r"^Signer #\d+ certificate SHA-256 digest: ([a-f0-9]{64})$", result.stdout, re.M,
-            )
+            # apksigner prints one line per signature scheme ("Signer #N ..." in
+            # verbose form, "V1/V2/V3 Signer: ..." otherwise); all schemes share
+            # the same certificate for a Gradle-signed release, so collapse them.
+            certificates = list(dict.fromkeys(re.findall(
+                r"^(?:Signer #\d+|[Vv][0-9]+ Signer): certificate SHA-256 digest: ([a-f0-9]{64})$",
+                result.stdout, re.M,
+            )))
             if certificates != [expected_signer]:
-                raise RuntimeError(f"Android APK signing certificate does not match the configured release key: {apk.name}")
+                store = read_properties(ANDROID_LOCAL_PROPERTIES).get("RELEASE_STORE_FILE", "?")
+                debug = Path.home() / ".android" / "debug.keystore"
+                debug_digest = ""
+                if debug.is_file():
+                    listed = subprocess.run(
+                        ["keytool", "-list", "-v", "-keystore", str(debug),
+                         "-storepass", "android", "-alias", "androiddebugkey"],
+                        capture_output=True, text=True,
+                    )
+                    match = re.search(r"SHA256: ((?:[0-9A-F]{2}:){31}[0-9A-F]{2})", listed.stdout)
+                    debug_digest = match.group(1).replace(":", "").lower() if match else "unknown"
+                raise RuntimeError(
+                    f"Android APK signing certificate does not match the configured release key: {apk.name} "
+                    f"(keystore {store}, expected {expected_signer}, found {certificates}, "
+                    f"debug-keystore {debug_digest}; local.properties RELEASE keys: "
+                    f"{sorted(k for k in read_properties(ANDROID_LOCAL_PROPERTIES) if k.startswith('RELEASE'))}; "
+                    f"apksigner output: {result.stdout[:1200]!r})")
 
 
 # Publishes the APK with the shared full release version in its filename.
