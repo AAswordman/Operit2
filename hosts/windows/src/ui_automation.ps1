@@ -94,8 +94,10 @@ public static class OperitUiTree {
     /// Resolves an actionable control inside the selected window even when another app covers it.
     private static AutomationElement Hit(AutomationElement element, int x, int y) {
         var info = element.Cached;
-        if (info.IsOffscreen || !info.IsEnabled) return null;
+        if (info.IsOffscreen) return null;
         if (!info.BoundingRectangle.IsEmpty && !info.BoundingRectangle.Contains(x, y)) return null;
+        if (!info.IsEnabled && !info.BoundingRectangle.IsEmpty)
+            throw new InvalidOperationException("UI_INPUT_REJECTED: The control is disabled.");
         var children = element.CachedChildren;
         if (children != null) foreach (AutomationElement child in children) {
             var hit = Hit(child, x, y);
@@ -213,6 +215,16 @@ public static class OperitUiInput {
         int width = Math.Max(1, (int)(frame[2] * scale)), height = Math.Max(1, (int)(frame[3] * scale));
         int left = origin.x + (client.right - width) / 2, top = origin.y + (client.bottom - height) / 2;
         return String.Format("[{0},{1}][{2},{3}]", left, top, left + width, top + height);
+    }
+    /// A hosted thumbnail excludes non-client chrome, while input is window-local.
+    public static string PreviewInputBounds(IntPtr window) {
+        if (GetProp(window, "Operit.Automation.Hosted") == IntPtr.Zero) return null;
+        RECT client, outer;
+        var origin = new POINT();
+        if (!GetClientRect(window, out client) || !GetWindowRect(window, out outer) ||
+            !ClientToScreen(window, ref origin)) return null;
+        int x = origin.x - outer.left, y = origin.y - outer.top;
+        return String.Format("[{0},{1}][{2},{3}]", x, y, x + client.right, y + client.bottom);
     }
     /// Reads the source client area so preview chrome never adds a second system title bar.
     public static int[] ClientSize(IntPtr window) {
@@ -547,7 +559,7 @@ public sealed class OperitWindowPreview : System.Windows.Forms.Form {
     private readonly ContextMenuStrip actions = new ContextMenuStrip();
     private bool dragging, docked, openOriginal, maximizeOriginal;
     private Point dragStart, dragOrigin;
-    private System.Drawing.Size expandedSize;
+    private Rectangle expandedBounds;
     /// Scales chrome in display-independent units rather than fixed physical pixels.
     public float DisplayScale { get { return OperitUiInput.GetDpiForWindow(Handle) / 96f; } }
     /// Shares one visible radius between the live thumbnail mask and its shadow silhouette.
@@ -564,23 +576,21 @@ public sealed class OperitWindowPreview : System.Windows.Forms.Form {
         TopMost = true; ShowInTaskbar = false; MaximizeBox = false; MinimizeBox = false;
         FormBorderStyle = System.Windows.Forms.FormBorderStyle.None;
         StartPosition = System.Windows.Forms.FormStartPosition.Manual;
-        var bounds = System.Windows.Forms.Screen.PrimaryScreen.WorkingArea;
-        SetPreviewWidth(320);
-        Location = new System.Drawing.Point(bounds.Right - Width - 16, bounds.Top + 16);
+        SetPreviewWidth(0);
         BackColor = System.Drawing.Color.FromArgb(24, 24, 24);
         actions.ShowImageMargin = false;
         actions.BackColor = Color.FromArgb(37, 42, 51); actions.ForeColor = Color.FromArgb(241, 243, 248);
         actions.Items.Add("Open original window", null, (sender, e) => { openOriginal = true; Close(); });
         actions.Items.Add("Fullscreen", null, (sender, e) => { openOriginal = true; maximizeOriginal = true; Close(); });
         var minimize = actions.Items.Add("Minimize preview", null, (sender, e) => {
-            if (docked) { docked = false; ClientSize = expandedSize; }
-            else { expandedSize = ClientSize; docked = true; ClientSize = new System.Drawing.Size(64, 64);
+            if (docked) { docked = false; Bounds = expandedBounds; }
+            else { expandedBounds = Bounds; docked = true; ClientSize = new System.Drawing.Size(64, 64);
                 var area = Screen.PrimaryScreen.WorkingArea; Location = new Point(area.Right - Width - 16, area.Top + 16); }
         });
         var sizes = new ToolStripMenuItem("Preview size");
-        foreach (int width in new[] { 240, 320, 480 }) {
+        foreach (int width in new[] { 0, 240, 320, 480 }) {
             int selectedWidth = width;
-            sizes.DropDownItems.Add(width + " px", null, (sender, e) => { docked = false; SetPreviewWidth(selectedWidth); });
+            sizes.DropDownItems.Add(width == 0 ? "Automatic" : width + " px", null, (sender, e) => { docked = false; SetPreviewWidth(selectedWidth); });
         }
         actions.Items.Add(sizes); actions.Items.Add(new ToolStripSeparator());
         actions.Items.Add("Close preview", null, (sender, e) => Close());
@@ -594,8 +604,19 @@ public sealed class OperitWindowPreview : System.Windows.Forms.Form {
     private void SetPreviewWidth(int width) {
         var client = OperitUiInput.ClientSize(source);
         if (client[2] <= 0 || client[3] <= 0) throw new InvalidOperationException("The source has no drawable client area");
-        double scale = Math.Min((double)width / client[2], Screen.PrimaryScreen.WorkingArea.Height * 0.7 / client[3]);
-        ClientSize = new System.Drawing.Size(Math.Max(64, (int)(client[2] * scale)), Math.Max(64, (int)(client[3] * scale)));
+        var area = (Visible ? Screen.FromControl(this) : Screen.PrimaryScreen).WorkingArea;
+        double dpi = DisplayScale;
+        int margin = (int)Math.Round(16 * dpi);
+        bool automatic = width == 0;
+        double maxWidth = automatic ? Math.Min(280 * dpi, area.Width / 4.0) : Math.Min(width, area.Width - 2 * margin);
+        double maxHeight = automatic ? Math.Min(216 * dpi, area.Height / 4.0) : area.Height * 0.7;
+        double scale = Math.Min(maxWidth / client[2], maxHeight / client[3]);
+        if (automatic) scale = Math.Min(1, scale);
+        int w = Math.Max(1, (int)Math.Round(client[2] * scale));
+        int h = Math.Max(1, (int)Math.Round(client[3] * scale));
+        int right = Visible ? Math.Min(area.Right, Right) : area.Right - margin;
+        int top = Visible ? Math.Max(area.Top, Top) : area.Top + margin;
+        Bounds = new Rectangle(Math.Max(area.Left, right - w), Math.Min(area.Bottom - h, top), w, h);
     }
     /// Registers the live thumbnail without changing source visibility, position or input styles.
     protected override void OnShown(EventArgs e) {
@@ -856,7 +877,7 @@ if ($request.operation -eq 'list_displays') {
     return (ConvertTo-Json -InputObject @{ displays = $displays } -Depth 4 -Compress)
 }
 if ($request.operation -eq 'surface_capabilities') {
-    return '{"maxFps":120,"physicalKeyboard":true,"systemKeys":["ENTER","TAB","ESCAPE","BACKSPACE","DELETE","HOME","END","LEFT","UP","RIGHT","DOWN"],"textMode":"insert"}'
+    return '{"maxFps":120,"physicalKeyboard":true,"systemKeys":["ENTER","SPACE","TAB","ESCAPE","BACKSPACE","DELETE","HOME","END","LEFT","UP","RIGHT","DOWN"],"textMode":"insert"}'
 }
 if ($request.operation -eq 'capture_surface' -or $request.operation -eq 'interact_surface') {
     $identity = $params.target_window_id
@@ -892,6 +913,7 @@ function Read-Window([IntPtr]$handle, $names) {
     return @{
         windowId = $handle.ToInt64().ToString(); title = [OperitUiInput]::Title($handle)
         packageName = $names[[int]$processId]; bounds = [OperitUiInput]::VisualBounds($handle)
+        inputBounds = [OperitUiInput]::PreviewInputBounds($handle)
         isActive = $handle -eq [OperitUiInput]::GetForegroundWindow()
         isFocused = $handle -eq [OperitUiInput]::GetForegroundWindow()
         isMinimized = [OperitUiInput]::IsIconic($handle)
@@ -1005,9 +1027,9 @@ switch ($request.operation) {
         $pattern.SetValue([string]$params.text)
     }
     'press_key' {
-        $keys = @{ ENTER = 0x0D; TAB = 0x09; ESCAPE = 0x1B; BACKSPACE = 0x08; DELETE = 0x2E; HOME = 0x24; END = 0x23; UP = 0x26; DOWN = 0x28; LEFT = 0x25; RIGHT = 0x27 }
+        $keys = @{ ENTER = 0x0D; SPACE = 0x20; TAB = 0x09; ESCAPE = 0x1B; BACKSPACE = 0x08; DELETE = 0x2E; HOME = 0x24; END = 0x23; UP = 0x26; DOWN = 0x28; LEFT = 0x25; RIGHT = 0x27 }
         $key = $keys[[string]$params.key_code]
-        if ($null -eq $key) { throw 'Unsupported key; use ENTER, TAB, ESCAPE, BACKSPACE, DELETE, HOME, END, UP, DOWN, LEFT, RIGHT' }
+        if ($null -eq $key) { throw 'Unsupported key; use ENTER, SPACE, TAB, ESCAPE, BACKSPACE, DELETE, HOME, END, UP, DOWN, LEFT, RIGHT' }
         if ($params.hosted_window) { [OperitUiInput]::WindowKey($handle, $key) }
         else { [OperitUiInput]::Key($key) }
     }

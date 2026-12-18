@@ -146,9 +146,11 @@ void _initializeChannelManager() {
 
       final handler = _registeredHandlers[channelName];
       if (handler == null) {
-        throw WindowChannelException(
-          'NO_HANDLER',
-          'No method call handler registered for channel $channelName',
+        // MethodChannel only preserves the code for PlatformException.
+        // A ready probe can arrive while the child is registering its handler.
+        throw PlatformException(
+          code: 'NO_HANDLER',
+          message: 'No method call handler registered for channel $channelName',
         );
       }
 

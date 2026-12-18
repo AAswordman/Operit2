@@ -40,6 +40,7 @@ import '../../chat/screens/AIChatScreen.dart';
 import '../utils/PackageDisplayUtils.dart';
 import 'ToolPkgComposeDslWebView.dart';
 import 'compose_dsl/fill_layout.dart';
+import 'compose_dsl/automation_cursor.dart';
 import 'compose_dsl/glow_border.dart';
 import 'package:operit2/ui/common/code_editor/CodeEditor.dart';
 import 'package:operit2/ui/common/code_editor/CodeEditorText.dart';
@@ -690,7 +691,7 @@ class _ToolPkgUiLauncherScreenState extends State<ToolPkgUiLauncherScreen> {
         });
   }
 
-  /// Closes this page's two streams before releasing its existing engine ownership.
+  /// Releases the engine before waiting for streams that its session owns.
   Future<void> _releaseExecutionContext(
     ({String contextKey, String containerPackageName}) executionContext,
   ) async {
@@ -705,13 +706,14 @@ class _ToolPkgUiLauncherScreenState extends State<ToolPkgUiLauncherScreen> {
     _scriptScreenPath = null;
     _failComposeCommands(StateError('Compose execution context released'));
     _composePending.clear();
-    if (commands != null) await commands.close();
-    if (submission != null) await submission;
-    if (updates != null) await updates.cancel();
+    final closingCommands = commands?.close();
     await _packageManager.releaseToolPkgExecutionEngine(
       contextKey: executionContext.contextKey,
       containerPackageName: executionContext.containerPackageName,
     );
+    if (closingCommands != null) await closingCommands;
+    if (submission != null) await submission;
+    if (updates != null) await updates.cancel();
   }
 
   /// Applies every live session commit independently of its initiating action's completion.
@@ -878,6 +880,7 @@ class _ToolPkgUiLauncherScreenState extends State<ToolPkgUiLauncherScreen> {
     _reloading = true;
     _routeLoadGeneration++;
     _actionOwnerGeneration++;
+    _failComposeCommands(StateError('Compose window is closing'));
     await _renderTail;
     final executionContext = _activeExecutionContext;
     _activeExecutionContext = null;

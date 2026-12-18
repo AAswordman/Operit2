@@ -43,6 +43,9 @@ pub struct UiWindow {
     pub title: String,
     pub package_name: String,
     pub bounds: Option<String>,
+    /// Window-local input rectangle displayed inside the preview bounds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_bounds: Option<String>,
     pub is_active: bool,
     pub is_focused: bool,
     pub is_minimized: bool,

@@ -72,18 +72,7 @@ pub fn createRuntimeHostManager(
         runtimeSqliteHost,
     )
     .withLocalInferenceHost(Arc::new(operit_host_local_inference::NativeLocalInferenceHost::new()))
-    .withUiAutomationHost(Arc::new(ui_automation::ScriptUiAutomationHost::new(
-        "/usr/bin/osascript", &["-l", "JavaScript", "-e", include_str!("ui_automation.js")],
-    ).with_surface_capture({
-        let directory = preview_directory.clone();
-        Arc::new(move || window_preview::command(&directory))
-    }).with_surface_input({
-        let directory = preview_directory.clone();
-        Arc::new(move || window_preview::command(&directory))
-    }).with_surface_video({
-        let directory = preview_directory.clone();
-        Arc::new(move || window_preview::command(&directory))
-    }).with_window_previews(Arc::new(move || window_preview::command(&preview_directory)))))
+    .withUiAutomationHost(Arc::new(mac_automation_host(preview_directory)))
     .withHostSecretStore(hostSecretStore)
     .withWebSocketHost(Arc::new(MacosHttpHost::new()))
     .withHttpServerHost(Arc::new(operit_host_native_common::NativeHttpServerHost))
@@ -98,4 +87,15 @@ pub fn createRuntimeHostManager(
     .withServiceDiscoveryHost(Arc::new(operit_host_apple_native::AppleServiceDiscoveryHost::default()))
     .withHostRuntimeTaskSchedulerHost(Arc::new(MacosHostRuntimeTaskSchedulerHost::new()))
     .withPluginSdkIpcHost(Arc::new(MacosPluginSdkIpcHost::new()))
+}
+
+/// Each channel owns a separate persistent instance of the same compiled helper.
+#[cfg(target_os = "macos")]
+fn mac_automation_host(directory: PathBuf) -> ui_automation::ScriptUiAutomationHost {
+    let command = Arc::new(move || window_preview::command(&directory));
+    ui_automation::ScriptUiAutomationHost::from_command(command.clone())
+        .with_surface_input(command.clone())
+        .with_surface_capture(command.clone())
+        .with_surface_video(command.clone())
+        .with_window_previews(command)
 }

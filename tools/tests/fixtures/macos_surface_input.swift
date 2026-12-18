@@ -89,6 +89,12 @@ struct MacOSSurfaceInputTests {
         try await input.interact(batch([["type": "key", "usage": 88, "down": true], ["type": "key", "usage": 88, "down": false]]))
         precondition(events[0].getIntegerValueField(.keyboardEventKeycode) == 76)
         events.removeAll()
+        precondition(DeviceSurfaceInput.systemKeys.contains("SPACE"))
+        try await input.perform(["operation": "press_key", "parameters": ["key_code": "SPACE"]],
+                                frame: CGRect(x: 0, y: 0, width: 100, height: 100), target: nil)
+        precondition(events.count == 2)
+        precondition(events.allSatisfy { $0.getIntegerValueField(.keyboardEventKeycode) == 49 })
+        events.removeAll()
         try await input.interact(batch([
             ["type": "key", "usage": 57, "down": true], ["type": "key", "usage": 57, "down": false],
             ["type": "key", "usage": 4, "down": true], ["type": "key", "usage": 4, "down": false],

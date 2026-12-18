@@ -72,6 +72,9 @@ pub struct UIWindow {
     #[serde(rename = "packageName")]
     pub package_name: String,
     pub bounds: Option<String>,
+    /// Window-local input rectangle displayed inside the preview bounds.
+    #[serde(rename = "inputBounds")]
+    pub input_bounds: Option<String>,
     #[serde(rename = "isActive")]
     pub is_active: bool,
     #[serde(rename = "isFocused")]

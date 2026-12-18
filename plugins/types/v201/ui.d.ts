@@ -74,6 +74,10 @@ export namespace UI {
     title: string;
     packageName: string;
     bounds?: string;
+    /**
+     * Window-local input rectangle displayed inside the preview bounds.
+     */
+    inputBounds?: string;
     isActive: boolean;
     isFocused: boolean;
     isMinimized: boolean;

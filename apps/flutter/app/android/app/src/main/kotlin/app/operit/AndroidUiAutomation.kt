@@ -192,6 +192,13 @@ internal class AndroidUiAutomation(
         }
     }
 
+    /** Describes input supported by the selected Android provider. */
+    private fun systemKeys(): JSONArray {
+        val keys = mutableListOf("BACK", "HOME", "RECENTS", "ENTER", "BACKSPACE", "DELETE", "LEFT", "RIGHT", "NOTIFICATIONS", "QUICK_SETTINGS")
+        if (uiServer.isAuthorized()) keys.addAll(listOf("SPACE", "TAB", "ESCAPE", "UP", "DOWN"))
+        return JSONArray(keys)
+    }
+
     /** Serializes selection, control acquisition and input without holding capture behind input. */
     private fun executeOperation(request: JSONObject): JSONObject = synchronized(operationLock) {
         val operation = request.getString("operation")
@@ -199,7 +206,7 @@ internal class AndroidUiAutomation(
         if (operation == "surface_capabilities") {
             check(Build.VERSION.SDK_INT >= 30) { "Remote device capture requires Android 11 or later" }
             return@synchronized JSONObject().put("maxFps", 60).put("physicalKeyboard", uiServer.isAuthorized())
-                .put("systemKeys", JSONArray(listOf("BACK", "HOME", "RECENTS", "ENTER", "BACKSPACE", "DELETE", "LEFT", "RIGHT", "NOTIFICATIONS", "QUICK_SETTINGS"))).put("textMode", "insert")
+                .put("systemKeys", systemKeys()).put("textMode", "insert")
         }
         if (operation == "begin_surface_control") {
             check(manualControl == null) { "Another page already controls this device" }
@@ -247,6 +254,9 @@ internal class AndroidUiAutomation(
             }
             hosted.forEach { (displayId, overlay) ->
                 val active = native.filter { it.optInt("displayId", -1) == displayId }
+                val width = overlay.getInt("sourceWidth")
+                val height = overlay.getInt("sourceHeight")
+                overlay.put("inputBounds", "[0,0][$width,$height]")
                 overlay.put("isActive", active.any { it.getBoolean("isActive") })
                     .put("isFocused", active.any { it.getBoolean("isFocused") })
                 overlay.remove("displayId")
@@ -282,6 +292,12 @@ internal class AndroidUiAutomation(
         if (operation == "focus_window") selectedWindowId = checkNotNull(targetId)
         if (virtual != null && operation == "get_page_info") result.put("windowId", targetId)
         if (operation == "get_page_info" && targetId != null) selectedWindowId = targetId
+        if (operation == "get_page_info") {
+            result.optJSONObject("uiElements")?.let { root ->
+                val properties = root.optJSONObject("properties") ?: JSONObject().also { root.put("properties", it) }
+                properties.put("systemKeys", systemKeys())
+            }
+        }
         result.remove("displayId")
         result
     }

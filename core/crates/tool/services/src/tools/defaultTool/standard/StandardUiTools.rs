@@ -112,7 +112,7 @@ impl UiToolExecutor {
                 .unwrap_or(0);
             let node = matches
                 .get(index)
-                .ok_or("No accessible element matches the requested selector and index")?;
+                .ok_or("UI_TARGET_NOT_FOUND: No accessible element matches the requested selector and index")?;
             let (x, y) = click_position(node)?;
             parameters =
                 Map::from_iter([("x".into(), Value::from(x)), ("y".into(), Value::from(y))]);
@@ -457,7 +457,7 @@ mod tests {
         async fn list_windows(&self) -> HostResult<Vec<operit_host_api::UiAutomation::UiWindow>> {
             Ok(vec![operit_host_api::UiAutomation::UiWindow {
                 window_id: "editor:1".into(), title: "editor".into(), package_name: "test".into(),
-                bounds: Some("[0,0][400,400]".into()), is_active: true, is_focused: true, is_minimized: false,
+                bounds: Some("[0,0][400,400]".into()), input_bounds: None, is_active: true, is_focused: true, is_minimized: false,
             }])
         }
         /// Supplies a real nested canonical snapshot to the common executor.

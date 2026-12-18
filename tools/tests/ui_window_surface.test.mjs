@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import vm from 'node:vm';
 
 const scriptPath = fileURLToPath(new URL('../../hosts/windows/src/ui_automation.ps1', import.meta.url));
 
@@ -315,61 +313,4 @@ test('Windows worker reads live controls and delivers each hosted tap once', { s
   } finally {
     await close(source);
   }
-});
-
-test('macOS excludes its viewing panel and reports preview bounds without changing source identity', () => {
-  /** Creates a System Events window backed by explicit AX geometry. */
-  function window(position, size) {
-    const attrs = {AXPosition: position, AXSize: size, AXMinimized: false};
-    return {attributes: {byName: key => ({exists: () => key in attrs, value: () => attrs[key]})}, focused: () => false, name: () => 'Source'};
-  }
-  const source = {unixId: () => 42, windows: () => [window([4000,80],[640,480])], bundleIdentifier: () => 'app.source', frontmost: () => false};
-  const preview = {unixId: () => 99, windows: () => [window([900,20],[320,240])]};
-  const context = vm.createContext({ObjC: {import() {}, bindFunction() {}, unwrap: value => value}, Ref: () => [],
-    Application: () => ({applicationProcesses: () => [source, preview]}), $: Object.assign(value => value, {
-      AXUIElementCreateApplication: pid => pid,
-      AXUIElementCopyAttributeValue: (_pid, _key, result) => { result[0] = [{hash: 7}]; return 0; }, CFHash: value => value.hash,
-    })});
-  vm.runInContext(readFileSync(new URL('../../hosts/macos/src/ui_automation.js', import.meta.url), 'utf8'), context);
-  context.previewProcessId = 99; context.previewSourceId = '42:7';
-  const entries = context.windows();
-  assert.equal(entries.length, 1);
-  assert.equal(entries[0].id, '42:7');
-  assert.equal(context.describeWindow(entries[0]).bounds, '[900,20][1220,260]');
-});
-
-test('macOS aligns AX trees and Quartz input with the selected frame', () => {
-  const events = [];
-  const dollar = Object.assign(value => value, {
-    CGEventCreateMouseEvent: (_, kind, point) => ({kind, point}),
-    CGEventPost: (_, event) => events.push(event), CFRelease() {},
-  });
-  const context = vm.createContext({ObjC: {import() {}, bindFunction() {}}, Application: () => ({}), $: dollar});
-  vm.runInContext(readFileSync(new URL('../../hosts/macos/src/ui_automation.js', import.meta.url), 'utf8'), context);
-  /** Builds native AX nodes independently of the provider's local conversion. */
-  function node(attributes, children = []) {
-    return {attributes: {byName: key => ({exists: () => key in attributes, value: () => attributes[key]})},
-      uiElements: () => children, actions: {byName: () => ({exists: () => false})}};
-  }
-  context.origin = [300, -80];
-  const tree = context.readNode(node({AXPosition: [300, -80], AXSize: [640, 480]}, [
-    node({AXRole: 'AXButton', AXTitle: 'Save', AXPosition: [320, -50], AXSize: [80, 20]}),
-  ]));
-  assert.equal(tree.bounds, '[0,0][640,480]');
-  assert.equal(tree.children[0].bounds, '[20,30][100,50]');
-  context.mouse(1, 60, 40);
-  assert.deepEqual(JSON.parse(JSON.stringify(events)), [{kind: 1, point: {x: 360, y: -40}}]);
-});
-
-test('macOS captures by exact process and frame without guessing titles', () => {
-  const frame = [300, 80, 640, 480];
-  let native = [{kCGWindowOwnerPID: 42, kCGWindowLayer: 0, kCGWindowNumber: 9,
-    kCGWindowBounds: {X: 300, Y: 80, Width: 640, Height: 480}}];
-  const context = vm.createContext({ObjC: {import() {}, bindFunction() {}, deepUnwrap: value => value}, Application: () => ({}),
-    $: {CGWindowListCopyWindowInfo: () => native}});
-  vm.runInContext(readFileSync(new URL('../../hosts/macos/src/ui_automation.js', import.meta.url), 'utf8'), context);
-  const entry = {process: {unixId: () => 42}};
-  assert.equal(context.captureWindowId(entry, frame), 9);
-  native = [];
-  assert.throws(() => context.captureWindowId(entry, frame), /exact selected/);
 });

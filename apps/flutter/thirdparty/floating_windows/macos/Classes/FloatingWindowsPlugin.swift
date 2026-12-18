@@ -104,9 +104,17 @@ public final class FloatingWindowsPlugin: NSObject, FlutterPlugin {
             if !value { pointerDown = nil; windowDown = nil; dragging = false }
         }
         if let value = values["clickThrough"] as? Bool { window.ignoresMouseEvents = value }
-        window.level = topmost
-            ? (fill ? NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1) : .floating)
-            : .normal
+        if !topmost {
+            window.level = .normal
+        } else if fill {
+            window.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
+        } else if screenBounds != nil && window.ignoresMouseEvents && !focusable {
+            // A hosted preview may open after its overlay. Keep the pointer
+            // above that floating panel without activating either window.
+            window.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1)
+        } else {
+            window.level = .floating
+        }
         if let floating = window as? CustomWindow {
             floating.floatingWindowFocusable = focusable
             floating.floatingWindowFillsDisplay = fill || screenBounds != nil

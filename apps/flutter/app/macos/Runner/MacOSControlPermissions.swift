@@ -20,7 +20,7 @@ enum MacOSControlPermissions {
     return Dictionary(uniqueKeysWithValues: statuses.map { ($0.key, ["id": $0.key, "status": $0.value]) })
   }
 
-  /// Queries the same System Events target used by the AI accessibility provider.
+  /// Queries the System Events target used by application management tools.
   static func systemEventsAuthorization(ask: Bool) -> OSStatus {
     let identifier = "com.apple.systemevents"
     var target = AEAddressDesc()
