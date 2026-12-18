@@ -87,6 +87,8 @@ declare global {
   }
 }
 
+type NodeDialog = { kind: "picker" } | { kind: "editor"; node: WorkflowNode };
+
 interface TemplateOption {
   key: string;
   name: string;
@@ -104,6 +106,7 @@ function templateOptions(snapshot: Snapshot): TemplateOption[] {
 }
 import {
   fitOptions,
+  flowAriaLabels,
   flowOptions,
   nodeIcons,
   nodeTypes,
@@ -178,8 +181,16 @@ function App() {
   const [error, setError] = useState("");
   const dialogState = useDialogContent("");
   const { value: dialog, setValue: setDialog } = dialogState;
-  const draftState = useDialogContent<WorkflowNode | null>(null);
-  const { value: draft, setValue: setDraft } = draftState;
+  // Keep the picker and its form in one modal: overlapping focus traps can
+  // restore focus to the canvas (or a removed picker button) during handoff.
+  const nodeDialogState = useDialogContent<NodeDialog | null>(null);
+  const { value: nodeDialog, setValue: setNodeDialog } = nodeDialogState;
+  const draft = nodeDialog?.kind === "editor" ? nodeDialog.node : null;
+  const nodePicker = nodeDialog?.kind === "picker";
+  /** Updates the detached form without mounting a second modal. */
+  function setDraft(node: WorkflowNode | null) {
+    setNodeDialog(node === null ? null : { kind: "editor", node });
+  }
   const [edgeId, setEdgeId] = useState("");
   const [name, setName] = useState(""),
     [description, setDescription] = useState(""),
@@ -188,7 +199,34 @@ function App() {
   const [liveRuns, setLiveRuns] = useState<Record<string, Run>>({});
   const [selected, setSelected] = useState<string | null>(null);
   const [exportPath, setExportPath] = useState("");
-  const [nodePicker, setNodePicker] = useState(false);
+  // Retained values keep the background inert through the closing animation.
+  const modalOpen = nodeDialog !== null || dialog !== "";
+  const background = React.useRef<HTMLDivElement>(null);
+  const returnFocus = React.useRef<HTMLElement | null>(null);
+  const wasModalOpen = React.useRef(false);
+  const nodeDialogTitle = React.useRef<HTMLHeadingElement>(null);
+
+  /** Remembers pointer and keyboard launchers before the background is inert. */
+  function rememberLauncher(event: React.SyntheticEvent<HTMLElement>) {
+    if (!modalOpen && event.target instanceof HTMLElement) {
+      const target = event.target.closest<HTMLElement>(
+        "button, a[href], input, select, textarea, [tabindex]",
+      );
+      if (target) returnFocus.current = target;
+    }
+  }
+  React.useEffect(() => {
+    if (wasModalOpen.current && !modalOpen) {
+      const target = returnFocus.current?.isConnected && !returnFocus.current.matches(":disabled")
+        ? returnFocus.current
+        : background.current?.querySelector<HTMLElement>("button:not(:disabled), [tabindex='0']");
+      target?.focus({ preventScroll: true });
+    }
+    wasModalOpen.current = modalOpen;
+  }, [modalOpen]);
+  React.useEffect(() => {
+    if (nodeDialogState.open) nodeDialogTitle.current?.focus({ preventScroll: true });
+  }, [nodeDialogState.open, nodeDialog?.kind]);
   /** Displays operation failures while retaining the active draft. */
   async function perform(action: () => Promise<void> | void) {
     setError("");
@@ -353,7 +391,6 @@ function App() {
         80 + Math.floor(workflow.nodes.length / 4) * 160,
       ),
     );
-    setNodePicker(false);
   }
   const workflowRunning = run?.status === "RUNNING";
   const editorLocked = busy || workflowRunning;
@@ -377,7 +414,14 @@ function App() {
       <GlobalStyles styles={{ ":root": Object.fromEntries(
         Object.entries(hostTheme.colors).map(([role, color]) => [`--operit-${role}`, color]),
       ) }} />
-      <Box className="app">
+      <Box
+        className="app"
+        ref={background}
+        aria-hidden={modalOpen || undefined}
+        inert={modalOpen}
+        onFocusCapture={rememberLauncher}
+        onClickCapture={rememberLauncher}
+      >
         <AppBar position="static" color="transparent" elevation={0}>
           <Toolbar
             className={`toolbar ${workflow ? "editor-toolbar" : "list-toolbar"}`}
@@ -412,7 +456,7 @@ function App() {
                   aria-label={(russianPluginUi() ? "Добавить узел" : "添加节点")}
                   startIcon={<AddIcon />}
                     disabled={editorLocked}
-                    onClick={() => setNodePicker(true)}
+                    onClick={() => setNodeDialog({ kind: "picker" })}
                   >
                     <span className="action-label">{(russianPluginUi() ? "Добавить узел" : "添加节点")}</span>
                   </Button>
@@ -646,6 +690,7 @@ function App() {
                 fitViewOptions={fitOptions}
                 minZoom={0.2}
                 maxZoom={1.6}
+                ariaLabelConfig={flowAriaLabels}
                 proOptions={flowOptions}
                 nodesDraggable={!editorLocked}
                 nodesConnectable={!editorLocked}
@@ -745,47 +790,59 @@ function App() {
               variant="contained"
               startIcon={<AddIcon />}
               disabled={editorLocked}
-              onClick={() => setNodePicker(true)}
+              onClick={() => setNodeDialog({ kind: "picker" })}
             >
               {(russianPluginUi() ? "Добавить узел" : "添加节点\r\n            ")}</Button>
           </Box>
         )}
-        <Dialog
-          open={nodePicker}
-          onClose={() => setNodePicker(false)}
+      </Box>
+      <Dialog
+          open={nodeDialogState.open}
+          disableRestoreFocus
+          aria-labelledby="workflow-node-dialog-title"
+          aria-describedby={nodePicker ? "workflow-node-picker-description" : undefined}
+          slotProps={{ transition: {
+            onExited: nodeDialogState.onExited,
+            onEntered: () => {
+              const title = nodeDialogTitle.current;
+              // Do not interrupt a user who has already entered the dialog.
+              if (title && !title.closest('[role="dialog"]')?.contains(document.activeElement)) {
+                title.focus({ preventScroll: true });
+              }
+            },
+          } }}
+          onClose={() => setNodeDialog(null)}
           maxWidth="sm"
           fullWidth
         >
-          <DialogTitle>{(russianPluginUi() ? "Добавить узел" : "添加节点")}</DialogTitle>
-          <DialogContent>
-            <Typography color="text.secondary" sx={{ mb: 2 }}>
-              {(russianPluginUi() ? "Выберите тип узла для схемы" : "选择要放入画布的节点类型\r\n            ")}</Typography>
-            <Box className="node-picker-grid">
-              {Object.entries(STYLES).map(([kind, style]) => (
-                <Button
-                  key={kind}
-                  className="node-picker-item"
-                  variant="outlined"
-                  startIcon={nodeIcons[kind as WorkflowNode["type"]]}
-                  onClick={() => addNode(kind as WorkflowNode["type"])}
-                >
-                  {style.label}
-                </Button>
-              ))}
-            </Box>
-          </DialogContent>
-          <DialogActions>
-            <Button onClick={() => setNodePicker(false)}>{(russianPluginUi() ? "Закрыть" : "关闭")}</Button>
-          </DialogActions>
-        </Dialog>
-        <Dialog
-          open={draftState.open}
-          slotProps={{ transition: { onExited: draftState.onExited } }}
-          onClose={() => setDraft(null)}
-          maxWidth="sm"
-          fullWidth
-        >
-          <DialogTitle>{(russianPluginUi() ? "Настроить узел" : "配置节点")}</DialogTitle>
+          <DialogTitle id="workflow-node-dialog-title" ref={nodeDialogTitle} tabIndex={-1}>
+            {nodePicker
+              ? (russianPluginUi() ? "Добавить узел" : "添加节点")
+              : (russianPluginUi() ? "Настроить узел" : "配置节点")}
+          </DialogTitle>
+          {nodePicker ? <>
+            <DialogContent>
+              <Typography id="workflow-node-picker-description" color="text.secondary" sx={{ mb: 2 }}>
+                {russianPluginUi() ? "Выберите тип узла для схемы" : "选择要放入画布的节点类型"}
+              </Typography>
+              <Box className="node-picker-grid">
+                {Object.entries(STYLES).map(([kind, style]) => (
+                  <Button
+                    key={kind}
+                    className="node-picker-item"
+                    variant="outlined"
+                    startIcon={nodeIcons[kind as WorkflowNode["type"]]}
+                    onClick={() => addNode(kind as WorkflowNode["type"])}
+                  >
+                    {style.label}
+                  </Button>
+                ))}
+              </Box>
+            </DialogContent>
+            <DialogActions>
+              <Button onClick={() => setNodeDialog(null)}>{russianPluginUi() ? "Закрыть" : "关闭"}</Button>
+            </DialogActions>
+          </> : <>
           <DialogContent>
             {draft && workflow && (
               <NodeForm
@@ -825,9 +882,12 @@ function App() {
             >
               {(russianPluginUi() ? "Применить" : "应用\r\n            ")}</Button>
           </DialogActions>
+          </>}
         </Dialog>
         <Dialog
           open={dialogState.open}
+          disableRestoreFocus
+          aria-labelledby="workflow-dialog-title"
           slotProps={{ transition: { onExited: dialogState.onExited } }}
           onClose={() => {
             if (!busy) setDialog("");
@@ -835,7 +895,7 @@ function App() {
           maxWidth="sm"
           fullWidth
         >
-          <DialogTitle>
+          <DialogTitle id="workflow-dialog-title">
             {
               {
                 create: (russianPluginUi() ? "Новый сценарий" : "新建工作流"),
@@ -1091,7 +1151,6 @@ function App() {
             )}
           </DialogActions>
         </Dialog>
-      </Box>
     </ThemeProvider>
   );
 }

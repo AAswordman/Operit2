@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 import 'package:flutter/services.dart';
 
@@ -789,10 +790,64 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings> {
         ? null
         : _installState(l10n, job.state);
     final instanceName = _installNames[id] ?? job?.name;
+    String? semanticActionLabel;
+    VoidCallback? semanticAction;
+    if (starting || cancelling) {
+      semanticActionLabel = null;
+    } else if (active) {
+      semanticActionLabel = l10n.cancel;
+      semanticAction = () => _cancelInstall(job);
+    } else if (canRetry && instanceName != null) {
+      semanticActionLabel = l10n.retry;
+      semanticAction = _busy ? null : () => _startInstall(id, instanceName);
+    } else {
+      semanticActionLabel = job?.state == 'completed'
+          ? l10n.terminalDistributionInstallAnother
+          : l10n.terminalDistributionDownload;
+      semanticAction = _busy ? null : () => _download(distribution);
+    }
+    final semanticLabel = <String>[
+      distribution.name,
+      _distributionDetails(distribution),
+      ?status,
+      if (fraction != null)
+        '${(fraction * 100).floor()}% · '
+            '${_formatMiB(job!.downloadedBytes)} / '
+            '${_formatMiB(job.totalBytes)} MiB',
+      ?error,
+    ].join('，');
+    VoidCallback? showErrorDetails;
+    final errorText = error;
+    if (errorText != null) {
+      showErrorDetails = () => showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(l10n.terminalInstallFailed),
+          scrollable: true,
+          content: SelectableText(errorText),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(l10n.close),
+            ),
+          ],
+        ),
+      );
+    }
+    final semanticActions = showErrorDetails == null
+        ? null
+        : <CustomSemanticsAction, VoidCallback>{
+            CustomSemanticsAction(label: l10n.terminalInstallErrorDetails):
+                showErrorDetails,
+          };
     return _distributionSettingsRow(
       key: ValueKey('terminal-distribution-$id'),
       title: distribution.name,
       subtitle: _distributionDetails(distribution),
+      semanticLabel: semanticLabel,
+      semanticHint: semanticActionLabel,
+      semanticOnTap: semanticAction,
+      semanticActions: semanticActions,
       actions: [
         if (starting || active)
           TextButton(
@@ -852,20 +907,7 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings> {
           const SizedBox(height: 4),
           TextButton(
             style: SettingsControlStyles.sectionTextButton(),
-            onPressed: () => showDialog<void>(
-              context: context,
-              builder: (context) => AlertDialog(
-                title: Text(l10n.terminalInstallFailed),
-                scrollable: true,
-                content: SelectableText(error),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(context),
-                    child: Text(l10n.close),
-                  ),
-                ],
-              ),
-            ),
+            onPressed: showErrorDetails,
             child: Text(l10n.terminalInstallErrorDetails),
           ),
         ],
@@ -894,11 +936,15 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings> {
     required String title,
     required String subtitle,
     required List<Widget> actions,
+    String? semanticLabel,
+    String? semanticHint,
+    VoidCallback? semanticOnTap,
+    Map<CustomSemanticsAction, VoidCallback>? semanticActions,
     List<Widget> details = const [],
   }) {
     final theme = Theme.of(context);
-    return Padding(
-      key: key,
+    final row = Padding(
+      key: semanticLabel == null ? key : null,
       padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -924,6 +970,19 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings> {
           ...details,
         ],
       ),
+    );
+    if (semanticLabel == null) return row;
+    return Semantics(
+      key: key,
+      container: true,
+      excludeSemantics: true,
+      label: semanticLabel,
+      button: semanticOnTap != null,
+      enabled: semanticOnTap != null,
+      hint: semanticHint,
+      onTap: semanticOnTap,
+      customSemanticsActions: semanticActions,
+      child: row,
     );
   }
 }
@@ -1757,10 +1816,7 @@ class _TerminalProfileDialogState extends State<_TerminalProfileDialog> {
     final distributions =
         _implementation.fieldChoices?[_wslDistributionField] ??
         const <String>[];
-    final distributionOptions = {
-      ...distributions,
-      if (_distribution != null) _distribution!,
-    };
+    final distributionOptions = {...distributions, ?_distribution};
     return AlertDialog(
       title: Text(
         widget.profile == null

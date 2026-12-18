@@ -629,6 +629,7 @@ class _TtsProviderWorkspaceState extends State<_TtsProviderWorkspace> {
           IconButton(
             visualDensity: VisualDensity.compact,
             iconSize: 16,
+            tooltip: context.l10n.close,
             onPressed: () => _setStatus(null),
             icon: const Icon(Icons.close_rounded),
           ),
@@ -731,7 +732,7 @@ class _TtsProviderWorkspaceState extends State<_TtsProviderWorkspace> {
               child: ListView.separated(
                 shrinkWrap: true,
                 itemCount: _availableVoices.length,
-                separatorBuilder: (_, __) => const SizedBox(height: 6),
+                separatorBuilder: (_, _) => const SizedBox(height: 6),
                 itemBuilder: (context, index) {
                   final voice = _availableVoices[index];
                   return Material(

@@ -562,6 +562,7 @@ class _SttProviderWorkspaceState extends State<_SttProviderWorkspace> {
           IconButton(
             visualDensity: VisualDensity.compact,
             iconSize: 16,
+            tooltip: context.l10n.close,
             onPressed: () => setState(() => _errorMessage = null),
             icon: const Icon(Icons.close_rounded),
           ),

@@ -242,10 +242,7 @@ extension _ComposeNavigationNodes on _ComposeProgramExecutorState {
   /// Builds tab item for the Compose DSL renderer.
   Widget _tabItem(BuildContext context, {required bool leadingIcon}) {
     final selected = _bool(props['selected']);
-    final selectedContentColor = _color(
-      context,
-      props['selectedContentColor'],
-    );
+    final selectedContentColor = _color(context, props['selectedContentColor']);
     final unselectedContentColor = _color(
       context,
       props['unselectedContentColor'],
@@ -309,6 +306,14 @@ extension _ComposeNavigationNodes on _ComposeProgramExecutorState {
   Widget _tabRow(BuildContext context, String type) {
     final contentColor = _color(context, props['contentColor']);
     final tabNodes = _slotNodes('tabs');
+    final semanticsLabels = tabNodes
+        .map((tab) => _string(tab.props['semanticsLabel']).trim())
+        .toList(growable: false);
+    final customSemanticsLabels =
+        !type.contains('Scrollable') &&
+            semanticsLabels.every((label) => label.isNotEmpty)
+        ? semanticsLabels
+        : null;
     if (!_hasSlot('indicator') && !_hasSlot('divider') && tabNodes.isNotEmpty) {
       return _ComposeNativeTabRow(
         selectedIndex: (_int(props['selectedTabIndex']) ?? 0).clamp(
@@ -318,10 +323,13 @@ extension _ComposeNavigationNodes on _ComposeProgramExecutorState {
         scrollable: type.contains('Scrollable'),
         color: _color(context, props['containerColor']),
         contentColor: contentColor,
+        semanticsLabels: customSemanticsLabels,
+        tabEnabled: [for (final tab in tabNodes) tab.props['enabled'] != false],
         onSelected: (index) {
           final tab = tabNodes[index];
-          if (tab.props['enabled'] != false)
+          if (tab.props['enabled'] != false) {
             _invokeAction(tab.props['onClick']);
+          }
         },
         tabs: [
           for (var index = 0; index < tabNodes.length; index++)
