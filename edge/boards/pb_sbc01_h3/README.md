@@ -72,6 +72,39 @@ cargo run --manifest-path edge/boards/pb_sbc01_h3/Cargo.toml --bin operit-pb-sbc
   --state-file "$HOME/.local/share/operit2/pb_sbc01_h3/state/robot_face_state.json"
 ```
 
+## Service upgrades
+
+When upgrading a board that starts Core through systemd, update the service's
+executable as well as the binary used for interactive testing. Check
+`systemctl cat operit-pb-sbc01-h3.service` and any wrapper referenced by
+`ExecStart`. A manually launched newer binary can work while the enabled
+service continues to launch an older binary after reboot.
+
+Keep the service user, `HOME`, working directory and paired runtime data
+consistent with the working deployment. Stop the interactive instance before
+starting the service. After installing the new executable, verify service
+startup, an authenticated read-only plugin call and automatic startup after
+reboot.
+
+```bash
+systemctl daemon-reload
+systemctl restart operit-pb-sbc01-h3.service
+systemctl show operit-pb-sbc01-h3.service -p ActiveState -p NRestarts
+journalctl -u operit-pb-sbc01-h3.service -n 50 --no-pager
+```
+
+A startup error such as `DatabaseVersionTooNew { actual: 34, expected: 27 }`
+means the executable cannot read the existing database schema. Repeated
+restarts will keep failing. Install a compatible Core build using the existing
+runtime directory. Preserve the database and pairing state. Rolling back to an
+older executable requires a compatible database backup.
+
+For intermittent board-wide outages, retain kernel and service logs across
+power cycles. Some board images store `/var/log` in zram and periodically copy
+it to `/var/log.hdd`. Check the mount layout before relying on those logs.
+Wi-Fi SDIO errors, a missing listening socket and a database startup panic
+describe different failure modes and need separate evidence.
+
 ## Boundaries
 
 - `edge/boards/pb_sbc01_h3` owns full Core startup and PB_SBC01_H3 process orchestration.
