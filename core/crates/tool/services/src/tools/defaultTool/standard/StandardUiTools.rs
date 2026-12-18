@@ -114,7 +114,10 @@ impl UiToolExecutor {
             let node = matches
                 .get(index)
                 .ok_or("UI_TARGET_NOT_FOUND: No accessible element matches the requested selector and index")?;
-            let (x, y) = click_position(node)?;
+            let (x, y) = click_position(node).map_err(|reason| format!(
+                "UI_INPUT_REJECTED: {reason}; target={:?}, bounds={:?}",
+                criteria, node.bounds
+            ))?;
             parameters =
                 Map::from_iter([("x".into(), Value::from(x)), ("y".into(), Value::from(y))]);
             operation = "tap";

@@ -3104,3 +3104,31 @@ test('standalone scroll forwards a direction and optional pane independently of 
   assert.deepEqual(calls, [['up'], ['right', 0, 70]]);
   assert.ok(results.every(result => result.success));
 });
+
+test('a clipped selector rejection allows scrolling and another click without entering read-only mode', async () => {
+  const {session, feeds, ui, actions} = fastFixture();
+  let attempts = 0;
+  ui.clickElement = async ({text}) => {
+    if (!attempts++) throw Error('UI_INPUT_REJECTED: Selected element has only a clipped edge visible; target=12-26; bounds=[455,143][492,144]');
+    actions.push(text);
+    return {};
+  };
+  ui.scroll = async direction => { actions.push(direction); return {}; };
+  const pending = session().run('choose the date');
+  await settleFast();
+  feeds[0].emit('click "12-26"\n');
+  await settleFast();
+  assert.doesNotMatch(feeds.at(-1).request.turns[0].content, /READ ONLY/);
+  assert.match(feeds.at(-1).request.turns[0].content, /Scroll an offscreen or clipped target/);
+  feeds.at(-1).emit('scroll up\n');
+  await settleFast();
+  if (!feeds.at(-1).closed) feeds.at(-1).emit();
+  await settleFast();
+  feeds.at(-1).emit('click "12-26"\n');
+  await settleFast();
+  if (!feeds.at(-1).closed) feeds.at(-1).emit();
+  await settleFast();
+  feeds.at(-1).emit('done "date selected"\n');
+  await pending;
+  assert.deepEqual(actions, ['up', '12-26']);
+});

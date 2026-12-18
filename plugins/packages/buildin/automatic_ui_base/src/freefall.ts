@@ -118,7 +118,7 @@ export function point(x: number, y: number, frame: UI.Frame, space: CoordinateSp
     return [Math.floor(x * frame.sourceWidth / frame.width), Math.floor(y * frame.sourceHeight / frame.height)];
 }
 
-/** Only malformed model output can be retried. Host failures can have side effects. */
+/** Invalid commands and explicit pre-input rejections can be recovered. */
 class InvalidCommand extends Error {}
 class AlreadyDelivered extends Error {}
 class NoProgress extends Error {}
@@ -128,7 +128,7 @@ class UnstableSurface extends Error {}
 class TargetChanged extends Error {}
 
 class UnconfirmedInput extends Error {}
-class UnsupportedGesture extends Error {}
+class RejectedInput extends Error {}
 export class ConfirmationRequired extends Error {}
 
 /** Wrap dispatch only. Errors during observation, parsing or IPC teardown
@@ -138,7 +138,7 @@ async function deliver<T>(input: () => Promise<T>): Promise<T> {
     catch (error) {
         if (String(error).includes("UI_TARGET_NOT_FOUND:")) throw error;
         if (String(error).includes("UI_INPUT_REJECTED:"))
-            throw new UnsupportedGesture("当前控件不能执行此操作，未发送输入");
+            throw new RejectedInput(String(error).slice(0, 700));
         const reason = error instanceof Error ? error.message : String(error);
         throw new UnconfirmedInput("未收到输入回执，尚不能确认操作结果。宿主返回：" + reason.slice(0, 360));
     }
@@ -325,7 +325,7 @@ function sameField(a?: SimplifiedUINode, b?: SimplifiedUINode): boolean {
 function guardTyping(action: Action, before: UIPageResultData, current: UIPageResultData): void {
     if (action.text && (before.uiElements || current.uiElements) &&
         !sameField(focusedField(before.uiElements), focusedField(current.uiElements)))
-        throw new UnsupportedGesture("未确认输入框焦点，未发送输入");
+        throw new RejectedInput("未确认输入框焦点，未发送输入");
 }
 
 const boundsPattern = /^\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]$/;
@@ -1339,11 +1339,11 @@ export class AutomationSession {
                         this.verifyOnly = true;
                         message = error.message;
                         hint = "The last dispatch lost its acknowledgement. Inspect this fresh screen in READ ONLY mode. Output done only with proof of the entire goal, or ask about the uncertain result. No other commands.";
-                    } else if (error instanceof UnsupportedGesture) {
+                    } else if (error instanceof RejectedInput) {
                         message = error.message;
                         hint = attempted.startsWith("type ")
                             ? "No input was sent. Locate and focus the intended writable field before typing. Do not submit unchanged text."
-                            : "No input was sent. The target is disabled or does not support this pointer gesture. Choose a currently enabled accessible control or a supported key. Otherwise ask. Never activate the window.";
+                            : "No input was sent. Read the rejection below and recover from the fresh screen. Scroll an offscreen or clipped target into view before selecting it again, or choose another visible control. Do not ask for permission to retry an input that was rejected before dispatch. Never activate the window.";
                     } else if (missing) {
                         message = "目标暂时不可用，未点击";
                         hint = "The selector was absent. Choose only a currently visible target.";
@@ -1364,7 +1364,7 @@ export class AutomationSession {
                         error instanceof InvalidCommand ? "format" : error instanceof UnstableSurface ? "settling" : "blocked";
                     const attempt = retries[category] = (retries[category] || 0) + 1;
                     if (attempt > 3) {
-                        if (missing || error instanceof UnsupportedGesture)
+                        if (missing || error instanceof RejectedInput)
                             return this.interrupted(message + "。请改用另一个可见控件或受支持的按键，不要重复原操作");
                         return error instanceof UnstableSurface ? this.interrupted(message) : this.pause(message);
                     }
