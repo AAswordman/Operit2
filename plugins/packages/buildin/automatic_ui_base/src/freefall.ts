@@ -321,6 +321,13 @@ function sameField(a?: SimplifiedUINode, b?: SimplifiedUINode): boolean {
         a.contentDesc === b.contentDesc && a.bounds === b.bounds;
 }
 
+/** A standalone replacement must still target the editor seen by the planner. */
+function guardTyping(action: Action, before: UIPageResultData, current: UIPageResultData): void {
+    if (action.text && (before.uiElements || current.uiElements) &&
+        !sameField(focusedField(before.uiElements), focusedField(current.uiElements)))
+        throw new UnsupportedGesture("未确认输入框焦点，未发送输入");
+}
+
 const boundsPattern = /^\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]$/;
 
 /** Checks that a resizing readout cannot cover the next named input. */
@@ -1241,6 +1248,7 @@ export class AutomationSession {
             this.reobserve("page", "控件或页面改变");
             return;
         }
+        guardTyping(action, page, current);
         const protectedIds = this.guardClick(action, current);
         await deliver(action.run!);
         protectedIds.forEach(id => this.singleUse.add(id));
@@ -1326,13 +1334,16 @@ export class AutomationSession {
                     const missing = String(error).includes("UI_TARGET_NOT_FOUND:");
                     let message: string, hint: string;
                     if (this.verifyOnly) return this.pause("上一次输入的结果仍不能确认");
+                    const attempted = String(this.attemptedAction ?? "");
                     if (error instanceof UnconfirmedInput) {
                         this.verifyOnly = true;
                         message = error.message;
                         hint = "The last dispatch lost its acknowledgement. Inspect this fresh screen in READ ONLY mode. Output done only with proof of the entire goal, or ask about the uncertain result. No other commands.";
                     } else if (error instanceof UnsupportedGesture) {
                         message = error.message;
-                        hint = "No input was sent. The target is disabled or does not support this pointer gesture. Choose a currently enabled accessible control or a supported key. Otherwise ask. Never activate the window.";
+                        hint = attempted.startsWith("type ")
+                            ? "No input was sent. Locate and focus the intended writable field before typing. Do not submit unchanged text."
+                            : "No input was sent. The target is disabled or does not support this pointer gesture. Choose a currently enabled accessible control or a supported key. Otherwise ask. Never activate the window.";
                     } else if (missing) {
                         message = "目标暂时不可用，未点击";
                         hint = "The selector was absent. Choose only a currently visible target.";
@@ -1357,7 +1368,6 @@ export class AutomationSession {
                             return this.interrupted(message + "。请改用另一个可见控件或受支持的按键，不要重复原操作");
                         return error instanceof UnstableSurface ? this.interrupted(message) : this.pause(message);
                     }
-                    const attempted = String(this.attemptedAction ?? "");
                     this.recovery = "\n" + hint + (attempted
                         ? " The last attempted action was " + JSON.stringify(attempted.startsWith("type ") ? "type" : attempted.slice(0, 160)) + "."
                         : "") + " Keep all acknowledged progress.";
@@ -1709,6 +1719,7 @@ export class AutomationSession {
                         await interrupt();
                         return;
                     }
+                    if (!editing) guardTyping(action, prior, current);
                     prior = current;
                     previous = action;
                     semanticInput = !!action.selector;

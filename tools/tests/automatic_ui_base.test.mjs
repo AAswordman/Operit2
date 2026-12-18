@@ -2694,6 +2694,24 @@ test('a transient missing grid keeps completed changes but never supplies a clic
   }
 });
 
+test('typing without editor focus cannot submit the old value and allows a fresh action', async () => {
+  const {session, feeds, actions, page} = fastFixture();
+  page.uiElements = {className:'Pane', bounds:'[0,0][800,400]', properties:{isFocused:true}, children:[]};
+  const pending = session().run('enter a search term');
+  await settleFast();
+  feeds[0].emit('type "example"\npress ENTER\n');
+  await settleFast();
+  assert.deepEqual(actions, []);
+  assert.match(feeds[1].request.turns[0].content, /focus the intended writable field/);
+  feeds[1].emit('press TAB\n');
+  await settleFast();
+  if (!feeds[1].closed) feeds[1].emit();
+  await settleFast();
+  feeds.at(-1).emit('ask "verify selection"\n');
+  await pending;
+  assert.deepEqual(actions, ['TAB']);
+});
+
 test('an explicit pre-dispatch refusal allows a different action without replaying the pointer', async () => {
   for (const reason of ['UI_INPUT_REJECTED: This control has no supported background action.', 'UI_INPUT_REJECTED: The control is disabled.']) {
   const {session, feeds, actions, ui} = fastFixture();
