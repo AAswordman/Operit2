@@ -1,14 +1,25 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { mkdtempSync, rmdirSync, unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
-const scriptPath = fileURLToPath(new URL('../../hosts/windows/src/ui_automation.ps1', import.meta.url));
+let provider;
+if (process.platform === 'win32') {
+  const directory = mkdtempSync(join(tmpdir(), 'operit-ui-'));
+  provider = join(directory, 'operit-ui-automation.exe');
+  execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', 'build_automation.ps1', provider], {
+    cwd: fileURLToPath(new URL('../../hosts/windows/', import.meta.url)), windowsHide: true,
+  });
+  test.after(() => { unlinkSync(provider); unlinkSync(join(directory, 'NativeUI.dll')); rmdirSync(directory); });
+}
 
 /** Measures the previous process-per-request transport against the same native fixture. */
 function windows(operation, parameters = {}) {
-  return JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-File', scriptPath], {
+  return JSON.parse(execFileSync(provider, [], {
     input: JSON.stringify({ operation, parameters }), encoding: 'utf8', windowsHide: true,
     timeout: 75000, maxBuffer: 48 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'],
   }));
@@ -89,7 +100,7 @@ if ($env:OPERIT_UI_PREVIEW_SNAPSHOT) {
 
 /** Releases a helper through the same EOF path used on owner destruction. */
 async function close(child) {
-  if (child.exitCode !== null) return;
+  if (child.exitCode !== null || child.signalCode !== null) return;
   child.stdin.end();
   await once(child, 'exit');
 }
@@ -154,6 +165,7 @@ public sealed class OperitTestSource : Form {
                     parent = panel;
                 }
                 parent.Controls.Add(new TextBox { Text = "Nested value" });
+                parent.Controls.Add(new TextBox { Top = 24, UseSystemPasswordChar = true, Text = "DoNotExpose42" });
             }
             RECT frame, child; GetWindowRect(Handle, out frame); GetWindowRect(button, out child);
             Console.WriteLine("{\\"ready\\":true,\\"windowId\\":\\"" + Handle.ToInt64() + "\\",\\"x\\":" + ((child.left+child.right)/2-frame.left) + ",\\"y\\":" + ((child.top+child.bottom)/2-frame.top) + "}"); Console.Out.Flush();
@@ -191,7 +203,7 @@ function windowsWorker(t) {
   /** Sends one line at a time, consuming its full reply before another action. */
   return async function request(operation, parameters = {}) {
     if (!worker) {
-      worker = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-File', scriptPath], {windowsHide: true, stdio: ['pipe','pipe','pipe']});
+      worker = spawn(provider, [], {windowsHide: true, stdio: ['pipe','pipe','pipe']});
       worker.stdout.setEncoding('utf8');
       worker.stdin.write('{"operation":"surface_worker","parameters":{}}\n');
     }
@@ -202,6 +214,87 @@ function windowsWorker(t) {
     return reply.result;
   };
 }
+
+/** Opens a preview through the host lifetime pipe without activating the source. */
+function launchPreview(windowId) {
+  const preview = spawn(provider, [], {windowsHide: true, stdio: ['pipe','pipe','pipe']});
+  preview.stdin.write(JSON.stringify({operation: 'preview_window', parameters: {window_id: windowId}}) + '\n');
+  return preview;
+}
+
+test('Windows writes only the focused virtual editor in the selected window', {skip: process.platform !== 'win32'}, async t => {
+  const fixture = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-Command', `
+Add-Type -AssemblyName PresentationFramework
+$window = New-Object Windows.Window
+$window.Width = 320
+$window.Height = 140
+$panel = New-Object Windows.Controls.StackPanel
+$window.Content = $panel
+foreach ($id in 'other','target','locked') {
+    $box = New-Object Windows.Controls.TextBox
+    [Windows.Automation.AutomationProperties]::SetAutomationId($box, $id)
+    $box.Text = $id
+    $box.IsReadOnly = $id -eq 'locked'
+    [void]$panel.Children.Add($box)
+}
+$window.Add_ContentRendered({
+    [void]$panel.Children[1].Focus()
+    [Console]::WriteLine((New-Object Windows.Interop.WindowInteropHelper($window)).Handle.ToInt64())
+})
+[void]$window.ShowDialog()
+`], {windowsHide:true});
+  t.after(() => fixture.kill());
+  const window_id = String(await ready(fixture));
+  const request = windowsWorker(t);
+  const write = (id, parameters) => request('interact_surface', {target_window_id:id, inputs:[
+    {type:'action', action:{operation:'set_input_text', parameters:{text:'验证输入', ...parameters}}}
+  ]});
+  const other = launchCounter();
+  t.after(() => other.kill());
+  const {windowId} = await ready(other);
+  await assert.rejects(write(windowId, {}), /UI_INPUT_REJECTED:/);
+  await assert.rejects(write(window_id, {resource_id:'locked'}), /UI_INPUT_REJECTED:/);
+  await assert.rejects(write(window_id, {resource_id:'missing'}), /UI_INPUT_REJECTED:/);
+  await write(window_id, {});
+  const {uiElements} = await request('get_page_info', {window_id, hosted_window:true});
+  const fields = uiElements.children.filter(node => node.className === 'TextBox');
+  assert.deepEqual(fields.map(node => [node.resourceId, node.text, node.properties.isEditable]),
+    [['other','other',true], ['target','验证输入',true], ['locked','locked',false]]);
+});
+
+test('Windows releases preview ownership across normal and abrupt worker exits', {skip: process.platform !== 'win32', timeout: 90000}, async t => {
+  const source = launchCounter();
+  const request = windowsWorker(t);
+  try {
+    const {windowId} = await ready(source);
+    /** Reads the public bounds of the selected source after each ownership change. */
+    const bounds = async () => (await request('list_windows')).find(w => w.windowId === windowId).bounds;
+    const original = await bounds();
+    const cycles = process.env.OPERIT_UI_BENCHMARK ? 20 : 3;
+    for (let i = 0; i < cycles; ++i) {
+      const preview = launchPreview(windowId);
+      try {
+        const hosted = await ready(preview);
+        assert.equal(hosted.ready, true, hosted.error);
+        assert.notEqual(await bounds(), original);
+        if (i % 2 === 0) {
+          const exited = once(preview, 'exit');
+          preview.kill();
+          await exited;
+        }
+      } finally { await close(preview); }
+      assert.equal(await bounds(), original);
+    }
+    t.diagnostic(`Verified ${cycles} preview lifetimes`);
+    await close(source);
+    const missing = launchPreview(windowId);
+    try {
+      const reply = await ready(missing);
+      assert.equal(reply.ready, false);
+      assert.match(reply.error, /preview_window: InvalidOperationException .*no longer exists/);
+    } finally { await close(missing); }
+  } finally { await close(source); }
+});
 
 test('Windows rounds an occluded live source and sends local input without foreground activation', { skip: process.platform !== 'win32', timeout: 40000 }, async t => {
   const request = windowsWorker(t);
@@ -216,15 +309,17 @@ test('Windows rounds an occluded live source and sends local input without foreg
     const desktopSize = pngSize(await request('capture_screenshot'));
     assert.ok(desktopSize[0] > 0 && desktopSize[1] > 0);
     await assert.rejects(request('capture_screenshot', {window_id: '0'}), /no longer exists/);
-    preview = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-File', scriptPath], {windowsHide: true, stdio: ['pipe','pipe','pipe']});
-    const waiting = ready(preview);
-    preview.stdin.write(JSON.stringify({operation: 'preview_window', parameters: {window_id: identity.windowId}}) + '\n');
-    const hosted = await waiting;
+    preview = launchPreview(identity.windowId);
+    const hosted = await ready(preview);
     assert.equal(hosted.ready, true, hosted.error);
     const list = await request('list_windows');
     assert.ok(list.some(window => window.windowId === identity.windowId));
     assert.ok(!list.some(window => window.windowId === hosted.windowId));
-    const visual = list.find(window => window.windowId === identity.windowId).bounds.match(/-?\d+/g).map(Number);
+    const selected = list.find(window => window.windowId === identity.windowId);
+    const [left, top, right, bottom] = selected.inputBounds.match(/-?\d+/g).map(Number);
+    assert.ok(left <= identity.x && identity.x < right && top <= identity.y && identity.y < bottom);
+    assert.ok((await request('surface_capabilities')).systemKeys.includes('SPACE'));
+    const visual = selected.bounds.match(/-?\d+/g).map(Number);
     const previewState = nativeState(hosted.windowId, visual[0], visual[1]);
     assert.equal(previewState.normalStyle & 0x00c40000, 0, 'The preview must have no system caption or native resize frame');
     const inset = Math.round(22 * previewState.dpi / 96 * 0.18);
@@ -286,6 +381,7 @@ test('Windows worker reads live controls and delivers each hosted tap once', { s
       const first = await request('get_page_info', target);
       assert.equal(first.windowId, windowId);
       assert.ok(JSON.stringify(first.uiElements).includes('Nested value'), 'The worker must preserve deep edit controls');
+      assert.ok(!JSON.stringify(first).includes('DoNotExpose42'), 'Password values must not cross the provider boundary');
       const buttonId = first.uiElements.children.find(node => node.text === 'Count ' + count).properties.runtimeId;
       const loaded = performance.now();
       const taps = [], reads = [];
@@ -307,10 +403,69 @@ test('Windows worker reads live controls and delivers each hosted tap once', { s
     }
     if (process.env.OPERIT_UI_BENCHMARK) await measure('one-shot', windows);
     await measure('persistent', request);
+    const [ack] = await Promise.all([ready(source), request('interact_surface', {
+      target_window_id: windowId,
+      inputs: [{type: 'action', action: {operation: 'tap', parameters: {x: x + 0.1, y: y + 0.1}}}],
+    })]);
+    assert.equal(ack.count, ++count);
+    assert.notEqual(String(ack.foreground), windowId);
     assert.ok(Array.isArray(await request('list_windows', {})));
     assert.ok(pngSize(await request('capture_screenshot', target)).every(n => n > 0));
-    await assert.rejects(request('get_page_info', {window_id: '0'}), /no longer exists/);
+    await assert.rejects(request('get_page_info', {window_id: '0'}), /get_page_info: .*0x[0-9A-F]{8}.*no longer exists/);
+    assert.equal((await request('get_page_info', target)).windowId, windowId);
+    await close(source);
+    await assert.rejects(request('get_page_info', target), /no longer exists/);
+    assert.ok(!(await request('list_windows')).some(item => item.windowId === windowId));
   } finally {
     await close(source);
   }
+});
+
+/** Verifies the shared node contract without logging any native window contents. */
+function checkTree(node) {
+  assert.equal(typeof node.isClickable, 'boolean');
+  assert.ok(Array.isArray(node.children));
+  assert.ok(node.properties && typeof node.properties === 'object');
+  assert.equal(typeof node.properties.isStaticText, 'boolean');
+  for (const key of ['className', 'text', 'contentDesc', 'resourceId', 'bounds']) {
+    assert.ok(node[key] == null || typeof node[key] === 'string', key);
+  }
+  if (node.properties.isPassword) assert.ok(node.text == null);
+  let size = 1;
+  for (const child of node.children) size += checkTree(child);
+  return size;
+}
+
+const stressWindow = process.env.OPERIT_UI_STRESS_WINDOW;
+test('Windows samples the selected live window and its image on independent workers', {
+  skip: process.platform !== 'win32' || !stressWindow, timeout: 300000,
+}, async t => {
+  assert.match(stressWindow, /^[1-9]\d*$/);
+  const read = windowsWorker(t), capture = windowsWorker(t);
+  const target = {window_id: stressWindow, hosted_window: true};
+  const window = (await read('list_windows')).find(item => item.windowId === stressWindow);
+  assert.ok(window && !window.isMinimized);
+  const times = [], sizes = [];
+  for (let i = 0; i < 200; ++i) {
+    const start = performance.now();
+    const [page, frame] = await Promise.all([
+      read('get_page_info', target),
+      capture('capture_surface', {target_window_id: stressWindow, max_width: i % 2 ? 256 : 896, quality: 80}),
+    ]);
+    times.push(Math.round(performance.now() - start));
+    assert.equal(page.windowId, stressWindow);
+    assert.equal(page.packageName, window.packageName);
+    assert.equal(page.scope, 'window');
+    assert.equal(typeof page.activityName, 'string');
+    assert.equal(page.truncated, false);
+    sizes.push(checkTree(page.uiElements));
+    assert.ok(frame.width > 0 && frame.height > 0 && frame.sourceWidth > 0 && frame.sourceHeight > 0);
+    const jpeg = Buffer.from(frame.jpegBase64, 'base64');
+    assert.equal(jpeg.readUInt16BE(0), 0xffd8);
+    assert.equal(jpeg.readUInt16BE(jpeg.length - 2), 0xffd9);
+  }
+  const coldMs = times.shift();
+  times.sort((a, b) => a - b);
+  t.diagnostic(JSON.stringify({pairs: sizes.length, minNodes: Math.min(...sizes), maxNodes: Math.max(...sizes),
+    coldMs, p50Ms: times[99], p95Ms: times[189], maxMs: times.at(-1)}));
 });
