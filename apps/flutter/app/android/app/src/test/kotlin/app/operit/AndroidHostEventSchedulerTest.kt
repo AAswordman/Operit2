@@ -1,6 +1,9 @@
 package app.operit
 
 import android.app.AlarmManager
+import android.content.ComponentName
+import android.os.Handler
+import android.os.PowerManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -24,6 +27,23 @@ import org.mockito.Mockito
 
 class AndroidHostEventSchedulerTest {
     private val context = Mockito.mock(Context::class.java)
+    private val wakeLock = Mockito.mock(PowerManager.WakeLock::class.java)
+
+    private fun withStartupLock(block: () -> Unit) {
+        val power = Mockito.mock(PowerManager::class.java)
+        Mockito.`when`(context.getSystemService(PowerManager::class.java)).thenReturn(power)
+        Mockito.`when`(power.newWakeLock(Mockito.eq(PowerManager.PARTIAL_WAKE_LOCK), anyString())).thenReturn(wakeLock)
+        Mockito.`when`(wakeLock.isHeld).thenReturn(true)
+        Mockito.mockConstruction(Handler::class.java).use { handlers ->
+            block()
+            Mockito.verify(wakeLock).acquire(120_000L)
+            val timeout = org.mockito.ArgumentCaptor.forClass(Runnable::class.java)
+            Mockito.verify(handlers.constructed().single()).postDelayed(timeout.capture(), Mockito.eq(120_000L))
+            timeout.value.run()
+            Mockito.verify(wakeLock, Mockito.times(1)).release()
+        }
+    }
+
     private val preferences = Mockito.mock(SharedPreferences::class.java)
     private val editor = Mockito.mock(SharedPreferences.Editor::class.java)
     private val stored = mutableMapOf<String, String>()
@@ -175,8 +195,9 @@ class AndroidHostEventSchedulerTest {
         val failure = SecurityException("service start denied")
         Mockito.`when`(context.startService(Mockito.any(Intent::class.java))).thenThrow(failure)
         Mockito.`when`(context.startForegroundService(Mockito.any(Intent::class.java))).thenThrow(failure)
-        Mockito.mockConstruction(Intent::class.java).use {
-            receive("hook-1")
+        withStartupLock {
+            Mockito.mockConstruction(Intent::class.java).use { receive("hook-1") }
+            Mockito.verify(wakeLock).release()
         }
 
         val retained = AndroidHostEventScheduler.readUndelivered(context).single()
@@ -190,20 +211,25 @@ class AndroidHostEventSchedulerTest {
     @Test
     fun acceptedFireFinishesBroadcastAndTransfersOriginalScheduleToService() {
         stored["schedules"] = """[{"scheduleId":"hook-1","kind":"timer","delayMs":1000,"intervalMs":null,"nextFireAtMillis":1234}]"""
-        val before = System.currentTimeMillis()
-        Mockito.mockConstruction(Intent::class.java).use { intents ->
-            receive("hook-1")
-            val serviceIntent = intents.constructed().single()
-            Mockito.verify(serviceIntent).setAction("app.operit.action.DELIVER_HOST_EVENT_SCHEDULE")
-            val payload = org.mockito.ArgumentCaptor.forClass(String::class.java)
-            Mockito.verify(serviceIntent).putExtra(Mockito.eq("schedule"), payload.capture())
-            val schedule = AndroidHostEventSchedule.fromStored(JSONObject(payload.value))
-            assertEquals("hook-1", schedule.scheduleId)
-            assertEquals(1234L, schedule.nextFireAtMillis)
-            val firingTime = org.mockito.ArgumentCaptor.forClass(Long::class.javaObjectType)
-            Mockito.verify(serviceIntent).putExtra(Mockito.eq("firedAtMillis"), firingTime.capture())
-            assertTrue(firingTime.value in before..System.currentTimeMillis())
-            Mockito.verify(context).startService(serviceIntent)
+        val component = Mockito.mock(ComponentName::class.java)
+        Mockito.`when`(context.startService(Mockito.any(Intent::class.java))).thenReturn(component)
+        withStartupLock {
+            val before = System.currentTimeMillis()
+            Mockito.mockConstruction(Intent::class.java).use { intents ->
+                receive("hook-1")
+                val serviceIntent = intents.constructed().single()
+                Mockito.verify(serviceIntent).setAction("app.operit.action.DELIVER_HOST_EVENT_SCHEDULE")
+                val payload = org.mockito.ArgumentCaptor.forClass(String::class.java)
+                Mockito.verify(serviceIntent).putExtra(Mockito.eq("schedule"), payload.capture())
+                val schedule = AndroidHostEventSchedule.fromStored(JSONObject(payload.value))
+                assertEquals("hook-1", schedule.scheduleId)
+                assertEquals(1234L, schedule.nextFireAtMillis)
+                val firingTime = org.mockito.ArgumentCaptor.forClass(Long::class.javaObjectType)
+                Mockito.verify(serviceIntent).putExtra(Mockito.eq("firedAtMillis"), firingTime.capture())
+                assertTrue(firingTime.value in before..System.currentTimeMillis())
+                Mockito.verify(context).startService(serviceIntent)
+            }
+            Mockito.verify(wakeLock, Mockito.never()).release()
         }
         assertEquals("[]", stored["schedules"])
         assertTrue(AndroidHostEventScheduler.readUndelivered(context).isEmpty())
