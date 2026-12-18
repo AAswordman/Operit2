@@ -5089,5 +5089,7 @@
   "hostPermissionOhosLocationTitle": "定位授权",
   "hostPermissionOhosLocationDescription": "允许 Host 读取设备位置，并支持依赖位置权限的附近设备发现。",
   "hostPermissionOhosBluetoothTitle": "蓝牙授权",
-  "hostPermissionOhosBluetoothDescription": "允许 Host 扫描、连接和读写经典蓝牙或 BLE 设备。"
+  "hostPermissionOhosBluetoothDescription": "允许 Host 扫描、连接和读写经典蓝牙或 BLE 设备。",
+  "workspaceNewFile": "新建文件",
+  "workspaceNewFolder": "新建文件夹"
 }

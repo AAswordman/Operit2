@@ -262,6 +262,40 @@ $window.Add_ContentRendered({
     [['other','other',true], ['target','验证输入',true], ['locked','locked',false]]);
 });
 
+test('Windows hit testing ignores disabled decoration but rejects a disabled action', {skip: process.platform !== 'win32'}, async t => {
+  const fixture = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-Command', `
+Add-Type -AssemblyName PresentationFramework
+$window = New-Object Windows.Window
+$window.Width = 320
+$window.Height = 140
+$panel = New-Object Windows.Controls.Grid
+$window.Content = $panel
+$label = New-Object Windows.Controls.TextBlock
+$label.Text = 'Background'
+$label.IsEnabled = $false
+[void]$panel.Children.Add($label)
+$button = New-Object Windows.Controls.Button
+$button.Content = 'Apply'
+$button.Add_Click({ $button.IsEnabled = $false; [Console]::WriteLine('true') })
+[void]$panel.Children.Add($button)
+$window.Add_ContentRendered({
+    [Console]::WriteLine((New-Object Windows.Interop.WindowInteropHelper($window)).Handle.ToInt64())
+})
+[void]$window.ShowDialog()
+`], {windowsHide:true});
+  t.after(() => fixture.kill());
+  const request = windowsWorker(t);
+  const target = {window_id:String(await ready(fixture)), hosted_window:true};
+  const {uiElements} = await request('get_page_info', target);
+  const background = uiElements.children.find(n => n.text === 'Background');
+  assert.equal(background.properties.isEnabled, false);
+  const [left,top,right,bottom] = background.bounds.match(/-?\d+/g).map(Number);
+  const tap = {...target, x:(left+right)/2, y:(top+bottom)/2};
+  const [clicked] = await Promise.all([ready(fixture), request('tap', tap)]);
+  assert.equal(clicked, true);
+  await assert.rejects(request('tap', tap), /UI_INPUT_REJECTED:/);
+});
+
 test('Windows releases preview ownership across normal and abrupt worker exits', {skip: process.platform !== 'win32', timeout: 90000}, async t => {
   const source = launchCounter();
   const request = windowsWorker(t);

@@ -22,6 +22,11 @@ impl VisualFileSystem {
         Ok(crate::FileChanges::subscribe(self.resolvePath(root)?.physicalPath, changed))
     }
 
+    /// Identifies namespace-only directories whose children are provided by the VFS mapper.
+    pub fn isVirtualDirectory(&self, path: &str) -> Result<bool, String> {
+        Ok(self.mapper.virtualDirectoryEntries(path)?.is_some())
+    }
+
     /// Validates a virtual address at the backend boundary without exposing its locator.
     pub fn validatePath(&self, path: &str, parameter: &str) -> Result<(), String> {
         let resolved = self.resolvePath(path)?;

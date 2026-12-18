@@ -40,6 +40,8 @@ class _WorkspaceHtmlPreviewWidgetState
   late final WebViewController _controller;
   late final Widget _webViewWidget;
   late final WorkspaceHtmlPreviewServer _server;
+  Brightness? _brightness;
+  Future<void> _themeUpdate = Future<void>.value();
   Future<void>? _loadFuture;
   int _loadGeneration = 0;
   bool _canGoBack = false;
@@ -51,7 +53,6 @@ class _WorkspaceHtmlPreviewWidgetState
     super.initState();
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
-      ..setBackgroundColor(Colors.transparent)
       ..setNavigationDelegate(
         NavigationDelegate(
           onPageStarted: (_) {
@@ -77,7 +78,30 @@ class _WorkspaceHtmlPreviewWidgetState
         WorkspaceHtmlPreviewServer(
           onReadWorkspaceFileBytes: widget.onReadWorkspaceFileBytes,
         );
-    _loadFuture = _load(widget.relativePath);
+  }
+
+  /// Applies the app preference before navigation and updates the live page.
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final brightness = Theme.of(context).brightness;
+    if (brightness == _brightness) return;
+    final initial = _brightness == null;
+    _brightness = brightness;
+    _themeUpdate = _themeUpdate.then((_) => _applyTheme(brightness));
+    _loadFuture = initial
+        ? _load(widget.relativePath)
+        : Future.wait<void>([_loadFuture!, _themeUpdate]).then((_) {});
+  }
+
+  /// Synchronizes the browser preference and canvas with the active theme.
+  Future<void> _applyTheme(Brightness brightness) async {
+    if (!mounted) return;
+    await _controller.setPreferredColorScheme(brightness);
+    if (!mounted) return;
+    await _controller.setBackgroundColor(
+      brightness == Brightness.dark ? const Color(0xff181a1b) : Colors.white,
+    );
   }
 
   @override
@@ -142,6 +166,8 @@ class _WorkspaceHtmlPreviewWidgetState
 
   Future<void> _load(String relativePath) async {
     final generation = ++_loadGeneration;
+    await _themeUpdate;
+    if (!mounted || generation != _loadGeneration) return;
     final uri = await _server.start(relativePath);
     if (!mounted || generation != _loadGeneration) {
       return;

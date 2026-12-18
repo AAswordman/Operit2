@@ -2694,6 +2694,44 @@ test('a transient missing grid keeps completed changes but never supplies a clic
   }
 });
 
+test('editor focus belongs to the field even under disabled or clipped containers', async () => {
+  for (const mode of ['fast','serial']) {
+    const {session, feeds, actions, page, plugin} = fastFixture();
+    page.uiElements = {properties:{isEnabled:false},children:[
+      {properties:{isOffscreen:true,isVisible:false},children:[
+        {properties:{isFocused:true,isEditable:true},resourceId:'query',bounds:'[10,20][200,55]',children:[]}
+      ]}
+    ]};
+    plugin.context.Tools.Chat.call = async () => ({text: actions.length ? 'done "typed"' : 'type "example"'});
+    const pending = session(false, undefined, mode).run('enter a search term');
+    if (mode === 'fast') {
+      await settleFast();
+      feeds[0].emit('type "example"\n');
+      await settleFast();
+      if (!feeds[0].closed) feeds[0].emit();
+      await settleFast();
+      feeds[1].emit('done "typed"\n');
+    }
+    await pending;
+    assert.deepEqual(actions,['example']);
+  }
+});
+
+test('a changing sidebar outside the click point does not block an unchanged full page target', async () => {
+  const {session, feeds, actions, page, frame, plugin} = fastFixture();
+  page.uiElements = {text:'Search',isClickable:true,bounds:'[40,10][90,40]',properties:{isEnabled:true},children:[]};
+  const active = session(), pending = active.run('search');
+  await settleFast();
+  page.summary = 'new banner';
+  frame.luma.fill(180, 35, 58);
+  await plugin.poll();
+  feeds[0].emit('click 30 12\n');
+  await settleFast();
+  assert.deepEqual(actions, [[60,24]]);
+  await active.stop();
+  await pending;
+});
+
 test('typing without editor focus cannot submit the old value and allows a fresh action', async () => {
   const {session, feeds, actions, page} = fastFixture();
   page.uiElements = {className:'Pane', bounds:'[0,0][800,400]', properties:{isFocused:true}, children:[]};

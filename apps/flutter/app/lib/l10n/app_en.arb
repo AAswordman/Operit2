@@ -7340,5 +7340,7 @@
   "hostPermissionOhosLocationTitle": "Location access",
   "hostPermissionOhosLocationDescription": "Allows the host to read the device location and discover nearby devices that require location access.",
   "hostPermissionOhosBluetoothTitle": "Bluetooth access",
-  "hostPermissionOhosBluetoothDescription": "Allows the host to find, connect to, and exchange data with Bluetooth Classic and BLE devices."
+  "hostPermissionOhosBluetoothDescription": "Allows the host to find, connect to, and exchange data with Bluetooth Classic and BLE devices.",
+  "workspaceNewFile": "New File",
+  "workspaceNewFolder": "New Folder"
 }

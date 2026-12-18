@@ -116,6 +116,19 @@ async fn workspace_file_actions_worker() {
             hostRuntimeTaskSchedulerHost: Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new())),
             ..HostManager::default()
         };
+        // Observe the same VFS used by file tools before any application route is installed.
+        let files = context.vfs().unwrap();
+        let observer = operit_runtime::services::WorkspaceService::WorkspaceFileObserver::getInstance(&context);
+        let file_events = observer.fileChangesFlow("/operitapp/workspaces/project".into(), None);
+        assert_eq!(file_events.value().revision, 0);
+        files.writeFile("/operitapp/workspaces/project/watched.txt", "changed", false).unwrap();
+        assert_eq!(file_events.value().revision, 1);
+        files.writeFile("/operitapp/data/unrelated.txt", "unrelated", false).unwrap();
+        assert_eq!(file_events.value().revision, 1);
+        files.deleteFile("/operitapp/workspaces/project/watched.txt", false).unwrap();
+        assert_eq!(file_events.value().revision, 2);
+        assert!(file_events.value().error.is_none());
+        drop(file_events);
         let application = OperitApplication::newWithContext(context.clone());
         let handler = application.aiToolHandler();
         let proxy = LocalCoreProxy::new(application);
@@ -227,6 +240,13 @@ async fn workspace_file_actions_worker() {
             "project".to_string()
         };
         let path = |child: &str| format!("{folder_name}/{child}");
+        mutate!("createDirectory", path("created"), None::<String>).unwrap();
+        mutate!("createFile", path("created/empty.txt"), None::<String>).unwrap();
+        assert!(project.join("created").is_dir());
+        assert_eq!(std::fs::read(project.join("created/empty.txt")).unwrap(), b"");
+        assert!(mutate!("createFile", path("existing.txt"), None::<String>).is_err());
+        assert_eq!(std::fs::read_to_string(project.join("existing.txt")).unwrap(), "keep me");
+        assert!(mutate!("createDirectory", folder_name.clone(), None::<String>).is_err());
         mutate!("copy", path("report.txt"), path("copy.txt")).unwrap();
         assert_eq!(std::fs::read_to_string(project.join("copy.txt")).unwrap(), "original");
         mutate!("move", path("copy.txt"), path("renamed.txt")).unwrap();

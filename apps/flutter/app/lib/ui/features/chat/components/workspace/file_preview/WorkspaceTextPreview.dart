@@ -132,7 +132,16 @@ class _WorkspaceTextPreviewState extends State<WorkspaceTextPreview> {
     if (_controller.text != _document.text) {
       _controller.value = TextEditingValue(
         text: _document.text,
-        selection: TextSelection.collapsed(offset: _document.text.length),
+        selection: TextSelection(
+          baseOffset: _controller.selection.baseOffset.clamp(
+            0,
+            _document.text.length,
+          ),
+          extentOffset: _controller.selection.extentOffset.clamp(
+            0,
+            _document.text.length,
+          ),
+        ),
       );
     }
     final chrome = _readChromeState();

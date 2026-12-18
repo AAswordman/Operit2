@@ -21,6 +21,9 @@ public static class OperitUiTree {
         request.Add(AutomationElement.ControlTypeProperty);
         request.Add(AutomationElement.IsEnabledProperty);
         request.Add(AutomationElement.IsOffscreenProperty);
+        request.Add(AutomationElement.IsInvokePatternAvailableProperty);
+        request.Add(AutomationElement.IsSelectionItemPatternAvailableProperty);
+        request.Add(AutomationElement.IsTogglePatternAvailableProperty);
         if (forInput) return request;
         request.AutomationElementMode = AutomationElementMode.None;
         foreach (var property in new[] {
@@ -30,8 +33,7 @@ public static class OperitUiTree {
             AutomationElement.HasKeyboardFocusProperty, AutomationElement.IsKeyboardFocusableProperty,
             AutomationElement.RuntimeIdProperty, AutomationElement.NativeWindowHandleProperty, ValuePattern.ValueProperty,
             ValuePattern.IsReadOnlyProperty, AutomationElement.IsValuePatternAvailableProperty,
-            AutomationElement.IsInvokePatternAvailableProperty, AutomationElement.IsSelectionItemPatternAvailableProperty,
-            AutomationElement.IsTogglePatternAvailableProperty, AutomationElement.IsExpandCollapsePatternAvailableProperty
+            AutomationElement.IsExpandCollapsePatternAvailableProperty
         }) request.Add(property);
         return request;
     }
@@ -66,6 +68,7 @@ public static class OperitUiTree {
                 Has(element, AutomationElement.IsSelectionItemPatternAvailableProperty) || Has(element, AutomationElement.IsTogglePatternAvailableProperty) ||
                 Has(element, AutomationElement.IsExpandCollapsePatternAvailableProperty)),
             properties = new {
+                value = info.IsPassword ? null : element.GetCachedPropertyValue(ValuePattern.ValueProperty, true) as string,
                 role = info.ControlType.ProgrammaticName, isEnabled = info.IsEnabled, isFocused = info.HasKeyboardFocus ||
                     (focusedChild != 0 && info.ControlType == ControlType.Edit && info.NativeWindowHandle == focusedChild),
                 isEditable = Has(element, AutomationElement.IsValuePatternAvailableProperty) &&
@@ -93,22 +96,20 @@ public static class OperitUiTree {
         }
     }
 
-    /// Resolves an actionable control inside the selected window even when another app covers it.
+    /// Inspect descendants independently of the bounds and state of layout and rendering containers.
     private static AutomationElement Hit(AutomationElement element, int x, int y) {
-        var info = element.Cached;
-        if (info.IsOffscreen) return null;
-        if (!info.BoundingRectangle.IsEmpty && !info.BoundingRectangle.Contains(x, y)) return null;
-        if (!info.IsEnabled && !info.BoundingRectangle.IsEmpty)
-            throw new InvalidOperationException("UI_INPUT_REJECTED: The control is disabled.");
         var children = element.CachedChildren;
         if (children != null) foreach (AutomationElement child in children) {
             var hit = Hit(child, x, y);
             if (hit != null) return hit;
         }
-        if (info.BoundingRectangle.IsEmpty) return null;
-        var type = info.ControlType;
-        return type == ControlType.Button || type == ControlType.CheckBox || type == ControlType.RadioButton ||
-            type == ControlType.TabItem || type == ControlType.ListItem ? element : null;
+        var info = element.Cached;
+        if (info.IsOffscreen || !info.BoundingRectangle.Contains(x, y)) return null;
+        if (!Has(element, AutomationElement.IsInvokePatternAvailableProperty) &&
+            !Has(element, AutomationElement.IsTogglePatternAvailableProperty) &&
+            !Has(element, AutomationElement.IsSelectionItemPatternAvailableProperty)) return null;
+        if (!info.IsEnabled) throw new InvalidOperationException("UI_INPUT_REJECTED: The control is disabled.");
+        return element;
     }
 
     /// Uses semantic activation for UIA controls and native pointer delivery for pointer surfaces.
@@ -127,9 +128,10 @@ public static class OperitUiTree {
             OperitUiInput.WindowMouse(window, x, y, 4);
             return;
         }
-        var type = element.Cached.ControlType;
-        if (type == ControlType.Button) ((InvokePattern)element.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
-        else if (type == ControlType.CheckBox) ((TogglePattern)element.GetCurrentPattern(TogglePattern.Pattern)).Toggle();
+        if (Has(element, AutomationElement.IsTogglePatternAvailableProperty))
+            ((TogglePattern)element.GetCurrentPattern(TogglePattern.Pattern)).Toggle();
+        else if (Has(element, AutomationElement.IsInvokePatternAvailableProperty))
+            ((InvokePattern)element.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
         else ((SelectionItemPattern)element.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
     }
 }

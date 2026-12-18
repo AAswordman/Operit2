@@ -5930,5 +5930,7 @@
   "hostPermissionOhosLocationTitle": "Доступ к местоположению",
   "hostPermissionOhosLocationDescription": "Разрешает хосту получать местоположение устройства и находить устройства поблизости, для обнаружения которых нужен этот доступ.",
   "hostPermissionOhosBluetoothTitle": "Доступ к Bluetooth",
-  "hostPermissionOhosBluetoothDescription": "Разрешает хосту обнаруживать устройства Bluetooth Classic и BLE, подключаться к ним и обмениваться данными."
+  "hostPermissionOhosBluetoothDescription": "Разрешает хосту обнаруживать устройства Bluetooth Classic и BLE, подключаться к ним и обмениваться данными.",
+  "workspaceNewFile": "Новый файл",
+  "workspaceNewFolder": "Новая папка"
 }

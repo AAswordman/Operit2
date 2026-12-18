@@ -614,6 +614,13 @@ where
         }
     }
 
+    /// Retains an event source until the last owner of this derived flow is released.
+    #[allow(non_snake_case)]
+    pub fn withObservationGuard<G: Send + 'static>(self, guard: G) -> Self {
+        self.addUpstreamStateSubscription(StateFlowUpstreamSubscription::new(move || drop(guard)));
+        self
+    }
+
     /// Reuses a named projection of the current revision without cloning its source value.
     /// A projection key and result type must identify one context-free transformation.
     #[allow(non_snake_case)]
@@ -3340,6 +3347,23 @@ impl PreferencesDataStore {
 mod projection_tests {
     use super::StateFlow;
     use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+
+    /// Releasing a flow's final owner also releases its event subscription exactly once.
+    #[test]
+    fn observation_guard_follows_last_flow_owner() {
+        struct Guard(Arc<AtomicUsize>);
+        impl Drop for Guard {
+            /// Records cancellation without accessing the disposed flow.
+            fn drop(&mut self) { self.0.fetch_add(1, Ordering::SeqCst); }
+        }
+        let cancelled = Arc::new(AtomicUsize::new(0));
+        let flow = StateFlow::new(0).withObservationGuard(Guard(cancelled.clone()));
+        let other = flow.clone();
+        drop(flow);
+        assert_eq!(cancelled.load(Ordering::SeqCst), 0);
+        drop(other);
+        assert_eq!(cancelled.load(Ordering::SeqCst), 1);
+    }
 
     /// A cached projection belongs to one state owner and is invalidated by both writer APIs.
     #[test]

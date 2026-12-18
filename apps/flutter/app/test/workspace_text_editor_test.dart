@@ -148,6 +148,25 @@ Widget _textPreview({
 
 /// Covers workspace editing, persistence, zoom, and the tab gesture contract.
 void main() {
+  test('external refresh protects drafts and pending saves', () async {
+    final document = WorkspaceTextDocument('initial');
+    document.refreshText('external', 'initial');
+    expect(document.text, 'external');
+    expect(document.isDirty, isFalse);
+    document.updateText('draft');
+    document.refreshText('other', 'external');
+    expect(document.text, 'draft');
+    final pending = Completer<void>();
+    final saving = document.save((_) => pending.future);
+    document.refreshText('other', 'draft');
+    expect(document.text, 'draft');
+    pending.complete();
+    await saving;
+    document.refreshText('stale', 'external');
+    expect(document.text, 'draft');
+    document.dispose();
+  });
+
   testWidgets('SVG and CSV can explicitly open in the text editor', (
     tester,
   ) async {
@@ -158,10 +177,7 @@ void main() {
       final document = WorkspaceTextDocument('source');
       await tester.pumpWidget(
         _app(
-          _content(
-            _textTab(document, path: path, kind: kind),
-            (_, _) async {},
-          ),
+          _content(_textTab(document, path: path, kind: kind), (_, _) async {}),
         ),
       );
       await tester.pumpAndSettle();
@@ -273,8 +289,7 @@ void main() {
     expect(
       editorBuilds,
       0,
-      reason:
-          'Zoom changes layout, not CodeEditorInput configuration',
+      reason: 'Zoom changes layout, not CodeEditorInput configuration',
     );
     samples.sort();
     debugPrint(
@@ -570,9 +585,7 @@ void main() {
         await tester.tap(open);
         await tester.pumpAndSettle();
         expect(document.text, '{initial');
-        final editorTop = tester
-            .getTopLeft(find.byType(CodeEditorInput))
-            .dy;
+        final editorTop = tester.getTopLeft(find.byType(CodeEditorInput)).dy;
         await tester.tap(find.byTooltip('保存'));
         await tester.pump();
         expect(find.byType(CircularProgressIndicator), findsOneWidget);
@@ -1353,8 +1366,7 @@ void main() {
         .state<CodeEditorInputState>(find.byType(CodeEditorInput))
         .renderEditable;
     final focal =
-        tester.getTopLeft(find.byType(CodeEditorInput)) +
-        const Offset(60, 180);
+        tester.getTopLeft(find.byType(CodeEditorInput)) + const Offset(60, 180);
     final position = render.getPositionForPoint(focal);
     final fraction =
         (render.globalToLocal(focal).dy - _lineCenter(render, position).dy) /

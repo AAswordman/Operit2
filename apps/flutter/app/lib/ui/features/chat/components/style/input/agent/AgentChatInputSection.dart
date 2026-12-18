@@ -5,6 +5,7 @@ import 'dart:convert';
 
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:operit_ui/operit_ui.dart';
 
 import '../../../../../../../core/logging/ClientLogger.dart';
@@ -33,6 +34,7 @@ import '../common/ChatMentionSuggestionPopup.dart';
 import '../common/ChatPendingMessageQueuePanel.dart';
 import '../common/ChatPastedImageHandler.dart';
 import '../common/InputProcessingStatusLane.dart';
+import '../../../../../../common/components/ValueListenableSelector.dart';
 import '../common/PendingQueueMessageItem.dart';
 import 'AgentInputMenuPopup.dart';
 import 'AgentModelSelectorPopup.dart';
@@ -89,7 +91,7 @@ class AgentChatInputSection extends StatefulWidget {
   final TextEditingController controller;
   final FocusNode focusNode;
   final bool isLoading;
-  final core_proxy.InputProcessingState inputState;
+  final ValueListenable<core_proxy.InputProcessingState> inputState;
   final Widget? mentionSuggestionPanel;
   final ChatViewModel viewModel;
   final String? currentChatId;
@@ -715,15 +717,23 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
     super.dispose();
   }
 
+  /// Subscribes the composer body only to changes in its processing controls.
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      ValueListenableSelector<core_proxy.InputProcessingState, bool>(
+        valueListenable: widget.inputState,
+        select: (state) => widget.isLoading || state.isProcessing,
+        builder: _buildComposer,
+      );
+
+  /// Builds the composer when its form configuration or active controls change.
+  Widget _buildComposer(BuildContext context, bool processing) {
     final themePreferenceSnapshot = OperitTheme.of(
       context,
     ).themePreferenceSnapshot;
     final voiceTextStyle =
         Theme.of(context).textTheme.bodyMedium?.copyWith(height: 20 / 14) ??
         const TextStyle(fontSize: 14, height: 20 / 14);
-    final processing = widget.isLoading || widget.inputState.isProcessing;
     final hasDraftText = widget.controller.text.trim().isNotEmpty;
     final canSendMessage = hasDraftText || widget.attachments.isNotEmpty;
     final showCancelAction = processing && !hasDraftText;
@@ -936,7 +946,7 @@ class _InputBody extends StatelessWidget {
   final String hintSuffix;
   final TextEditingController controller;
   final FocusNode focusNode;
-  final core_proxy.InputProcessingState inputState;
+  final ValueListenable<core_proxy.InputProcessingState> inputState;
   final GeneratedCoreProxyClients clients;
   final String modelLabel;
   final String modelProviderTypeId;
@@ -1106,7 +1116,6 @@ class _InputBody extends StatelessWidget {
       action: Row(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          if (showCancelAction) ChatToolVoiceButton(session: voiceInput),
           if (showQueueAction &&
               onGuideMessage != null &&
               onInterruptAndSendMessage != null)
@@ -1121,61 +1130,65 @@ class _InputBody extends StatelessWidget {
                 }
               },
             ),
-          _ActionButton(
-            key: const ValueKey<String>('chat.send'),
-            imageAsset: showMissingHost
-                ? null
-                : resolveThemeInputActionAsset(
-                    OperitTheme.of(context).themePreferenceSnapshot,
-                    isStop: showCancelAction,
-                    isSend: showQueueAction || canSendMessage,
-                  ),
-            imageSize: showMissingHost
-                ? null
-                : resolveThemeInputActionAssetSize(
-                    OperitTheme.of(context).themePreferenceSnapshot,
-                    isStop: showCancelAction,
-                    isSend: showQueueAction || canSendMessage,
-                  ),
-            processing: processing,
-            progress: _progressFor(inputState),
-            background: _actionBackground(
-              colorScheme,
-              showCancelAction: showCancelAction,
-              showQueueAction: showQueueAction,
-              canSend: canSendMessage,
+          ValueListenableSelector<core_proxy.InputProcessingState, double>(
+            valueListenable: inputState,
+            select: inputProcessingProgress,
+            builder: (context, progress) => _ActionButton(
+              key: const ValueKey<String>('chat.send'),
+              imageAsset: showMissingHost
+                  ? null
+                  : resolveThemeInputActionAsset(
+                      OperitTheme.of(context).themePreferenceSnapshot,
+                      isStop: showCancelAction,
+                      isSend: showQueueAction || canSendMessage,
+                    ),
+              imageSize: showMissingHost
+                  ? null
+                  : resolveThemeInputActionAssetSize(
+                      OperitTheme.of(context).themePreferenceSnapshot,
+                      isStop: showCancelAction,
+                      isSend: showQueueAction || canSendMessage,
+                    ),
+              processing: processing,
+              progress: progress,
+              background: _actionBackground(
+                colorScheme,
+                showCancelAction: showCancelAction,
+                showQueueAction: showQueueAction,
+                canSend: canSendMessage,
+              ),
+              foreground: _actionForeground(
+                colorScheme,
+                showCancelAction: showCancelAction,
+                showQueueAction: showQueueAction,
+                canSend: canSendMessage,
+              ),
+              icon: showMissingHost
+                  ? Icons.device_unknown
+                  : _actionIcon(
+                      showCancelAction: showCancelAction,
+                      showQueueAction: showQueueAction,
+                      canSend: canSendMessage,
+                    ),
+              tooltip: showCancelAction
+                  ? l10n.cancel
+                  : showQueueAction
+                  ? l10n.chatQueueAddMessage
+                  : showMissingHost
+                  ? l10n.chatRouteClaimHostPrompt
+                  : (canSendMessage ? l10n.send : ''),
+              onPressed: () {
+                if (showCancelAction) {
+                  onCancelMessage();
+                } else if (showQueueAction) {
+                  onQueueMessage();
+                } else if (showMissingHost || canSendMessage) {
+                  onSendMessage();
+                } else {
+                  voiceInput.start();
+                }
+              },
             ),
-            foreground: _actionForeground(
-              colorScheme,
-              showCancelAction: showCancelAction,
-              showQueueAction: showQueueAction,
-              canSend: canSendMessage,
-            ),
-            icon: showMissingHost
-                ? Icons.device_unknown
-                : _actionIcon(
-                    showCancelAction: showCancelAction,
-                    showQueueAction: showQueueAction,
-                    canSend: canSendMessage,
-                  ),
-            tooltip: showCancelAction
-                ? l10n.cancel
-                : showQueueAction
-                ? l10n.chatQueueAddMessage
-                : showMissingHost
-                ? l10n.chatRouteClaimHostPrompt
-                : (canSendMessage ? l10n.send : ''),
-            onPressed: () {
-              if (showCancelAction) {
-                onCancelMessage();
-              } else if (showQueueAction) {
-                onQueueMessage();
-              } else if (showMissingHost || canSendMessage) {
-                onSendMessage();
-              } else {
-                voiceInput.start();
-              }
-            },
           ),
         ],
       ),
@@ -1541,16 +1554,6 @@ class _ActionButton extends StatelessWidget {
       onPressed: onPressed,
     );
   }
-}
-
-double _progressFor(core_proxy.InputProcessingState state) {
-  return switch (state.kind) {
-    'Processing' => 0.3,
-    'Connecting' => 0.6,
-    'Summarizing' => summaryStageProgress(state.message),
-    'ToolProgress' => state.progress.clamp(0, 1),
-    _ => 1,
-  };
 }
 
 Color _actionBackground(

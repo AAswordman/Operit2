@@ -10,6 +10,35 @@ import 'package:operit2/l10n/AppLocalization.dart';
 /// The fixed vertical space reserved at the bottom of the transcript.
 const double inputProcessingStatusLaneHeight = 56;
 
+/// Resolves the progress rendered by either composer style.
+double inputProcessingProgress(core_proxy.InputProcessingState state) =>
+    switch (state.tag) {
+      'Processing' => 0.3,
+      'Connecting' => 0.6,
+      'Summarizing' => summaryStageProgress(state.message),
+      'ToolProgress' => state.progress.clamp(0, 1),
+      _ => 1,
+    };
+
+/// Identifies processing phases whose activity is already shown in the message.
+bool inputProcessingStatusExcluded(core_proxy.InputProcessingState state) =>
+    switch (state.tag) {
+      'ExecutingTool' ||
+      'ProcessingToolResult' ||
+      'ToolProgress' ||
+      'Receiving' ||
+      'Processing' ||
+      'Connecting' => true,
+      _ => switch (state.message) {
+        'enhanced_receiving_tool_result' ||
+        'enhanced_receiving_response' ||
+        'enhanced_processing_message' ||
+        'enhanced_processing_input' ||
+        'message_processing' => true,
+        _ => false,
+      },
+    };
+
 /// Paints the input-processing status inside the transcript overlay lane.
 class InputProcessingStatusLane extends StatelessWidget {
   const InputProcessingStatusLane({
