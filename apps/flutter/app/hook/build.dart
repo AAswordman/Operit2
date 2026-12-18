@@ -47,7 +47,7 @@ void main(List<String> args) async {
     await _addDirectoryFileDependencies(
       output,
       Directory.fromUri(packageRoot.uri.resolve('lib/l10n/')),
-      {'.arb', '.dart'},
+      {'.arb'},
     );
     final repoRoot = Directory.fromUri(input.packageRoot.resolve('../../../'));
     final pluginsRoot = Directory.fromUri(
