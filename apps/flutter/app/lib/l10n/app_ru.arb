@@ -5930,5 +5930,28 @@
   "hostPermissionOhosLocationTitle": "Доступ к местоположению",
   "hostPermissionOhosLocationDescription": "Разрешает хосту получать местоположение устройства и находить устройства поблизости, для обнаружения которых нужен этот доступ.",
   "hostPermissionOhosBluetoothTitle": "Доступ к Bluetooth",
-  "hostPermissionOhosBluetoothDescription": "Разрешает хосту обнаруживать устройства Bluetooth Classic и BLE, подключаться к ним и обмениваться данными."
+  "hostPermissionOhosBluetoothDescription": "Разрешает хосту обнаруживать устройства Bluetooth Classic и BLE, подключаться к ним и обмениваться данными.",
+  "chatVoiceInput": "Голосовой ввод",
+  "mediaPlay": "Воспроизвести",
+  "mediaPlaybackProgress": "Позиция воспроизведения",
+  "mediaPlaybackPosition": "{position} / {duration}",
+  "removeAttachment": "Удалить вложение: {name}",
+  "dismissNotice": "Закрыть уведомление",
+  "@mediaPlaybackPosition": {
+    "placeholders": {
+      "position": {
+        "type": "String"
+      },
+      "duration": {
+        "type": "String"
+      }
+    }
+  },
+  "@removeAttachment": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  }
 }

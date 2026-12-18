@@ -674,6 +674,7 @@ class _AppearanceThemeEditorState extends State<_AppearanceThemeEditor>
         icon: Icons.wallpaper_outlined,
         action: hasBackgroundMedia
             ? SatinMiniSwitch(
+                label: l10n.settingsAppearanceBackgroundSection,
                 value: snapshot.useBackgroundImage,
                 onChanged: (value) {
                   unawaited(
@@ -832,6 +833,9 @@ class _AppearanceThemeEditorState extends State<_AppearanceThemeEditor>
                       icon: Icons.format_size_outlined,
                       label: l10n.settingsAppearanceFontScale,
                       valueText: '${(fontScale * 100).round()}%',
+                      semanticStep: 0.05,
+                      semanticValueFormatter: (value) =>
+                          '${(value * 100).round()}%',
                       value: fontScale,
                       min: 0.85,
                       max: 1.3,
@@ -860,6 +864,9 @@ class _AppearanceThemeEditorState extends State<_AppearanceThemeEditor>
                       icon: Icons.zoom_in_outlined,
                       label: l10n.settingsAppearanceInterfaceScale,
                       valueText: '${(applicationZoom.zoom * 100).round()}%',
+                      semanticStep: 1,
+                      semanticValueFormatter: (value) =>
+                          '${(ApplicationZoom.levels[value.round().clamp(0, ApplicationZoom.levels.length - 1)] * 100).round()}%',
                       value: zoomIndex.toDouble(),
                       min: 0,
                       max: (ApplicationZoom.levels.length - 1).toDouble(),
@@ -1067,6 +1074,10 @@ class _AppearanceThemeEditorState extends State<_AppearanceThemeEditor>
                         icon: Icons.space_bar_outlined,
                         label: l10n.settingsAppearanceChatHorizontalPadding,
                         valueText: chatPaddingText,
+                        semanticStep: 2,
+                        semanticValueFormatter: (value) => value <= 0
+                            ? l10n.settingsAppearanceChatHorizontalPaddingEdge
+                            : '${value.round()} px',
                         value: chatPadding,
                         min: 0,
                         max: 32,
@@ -5087,6 +5098,7 @@ class _ThemeColorPresetSelector extends StatelessWidget {
         for (final preset in themeColorPresets)
           _ColorPresetTile(
             selected: selectedId == preset.id,
+            semanticLabel: _themeColorPresetLabel(context, preset.id),
             label: Text(_themeColorPresetLabel(context, preset.id)),
             primaryColor: _themePresetScheme(context, preset).primary,
             secondaryColor: _themePresetScheme(context, preset).secondary,
@@ -5094,6 +5106,7 @@ class _ThemeColorPresetSelector extends StatelessWidget {
           ),
         _ColorPresetTile(
           selected: selectedId == 'custom',
+          semanticLabel: context.l10n.settingsAppearanceColorCustom,
           label: Text(context.l10n.settingsAppearanceColorCustom),
           primaryColor: customColors.primary,
           secondaryColor: customColors.secondary,
@@ -5145,6 +5158,7 @@ class _SwatchGrid extends StatelessWidget {
 class _ColorPresetTile extends StatefulWidget {
   const _ColorPresetTile({
     required this.selected,
+    required this.semanticLabel,
     required this.label,
     required this.primaryColor,
     required this.secondaryColor,
@@ -5152,6 +5166,7 @@ class _ColorPresetTile extends StatefulWidget {
   });
 
   final bool selected;
+  final String semanticLabel;
   final Widget label;
   final Color primaryColor;
   final Color secondaryColor;
@@ -5169,60 +5184,70 @@ class _ColorPresetTileState extends State<_ColorPresetTile> {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final satin = ThemeSatinPalette.of(theme);
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: Material(
-        color: widget.selected
-            ? satin.primaryFill
-            : (_hovered
-                  ? satin.secondaryFill.withValues(alpha: 0.96)
-                  : satin.secondaryFill),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(11.5),
-          side: BorderSide(
-            color: widget.selected
-                ? satin.primaryBorder
-                : (_hovered
-                      ? colorScheme.primary.withValues(alpha: 0.28)
-                      : satin.secondaryBorder),
-            width: widget.selected ? 1.15 : 0.8,
+    return Semantics(
+      container: true,
+      excludeSemantics: true,
+      button: true,
+      selected: widget.selected,
+      inMutuallyExclusiveGroup: true,
+      label: widget.semanticLabel,
+      onTap: widget.onTap,
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: Material(
+          color: widget.selected
+              ? satin.primaryFill
+              : (_hovered
+                    ? satin.secondaryFill.withValues(alpha: 0.96)
+                    : satin.secondaryFill),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(11.5),
+            side: BorderSide(
+              color: widget.selected
+                  ? satin.primaryBorder
+                  : (_hovered
+                        ? colorScheme.primary.withValues(alpha: 0.28)
+                        : satin.secondaryBorder),
+              width: widget.selected ? 1.15 : 0.8,
+            ),
           ),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: widget.onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 9),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                AnimatedScale(
-                  scale: widget.selected ? 1.05 : (_hovered ? 1.03 : 1.0),
-                  duration: const Duration(milliseconds: 180),
-                  curve: Curves.easeOutBack,
-                  child: _SplitColorCircle(
-                    selected: widget.selected,
-                    primaryColor: widget.primaryColor,
-                    secondaryColor: widget.secondaryColor,
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            excludeFromSemantics: true,
+            onTap: widget.onTap,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 9),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  AnimatedScale(
+                    scale: widget.selected ? 1.05 : (_hovered ? 1.03 : 1.0),
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOutBack,
+                    child: _SplitColorCircle(
+                      selected: widget.selected,
+                      primaryColor: widget.primaryColor,
+                      secondaryColor: widget.secondaryColor,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 7),
-                DefaultTextStyle.merge(
-                  textAlign: TextAlign.center,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: widget.selected
-                        ? satin.primaryLabelColor
-                        : colorScheme.onSurfaceVariant,
-                    fontWeight: widget.selected
-                        ? OperitFontWeight.bold
-                        : OperitFontWeight.medium,
+                  const SizedBox(height: 7),
+                  DefaultTextStyle.merge(
+                    textAlign: TextAlign.center,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: widget.selected
+                          ? satin.primaryLabelColor
+                          : colorScheme.onSurfaceVariant,
+                      fontWeight: widget.selected
+                          ? OperitFontWeight.bold
+                          : OperitFontWeight.medium,
+                    ),
+                    child: widget.label,
                   ),
-                  child: widget.label,
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
@@ -5535,13 +5560,11 @@ class _MiniStyleGlyphPainter extends CustomPainter {
 }
 
 class _InputStyleSelector extends StatelessWidget {
-  const _InputStyleSelector({
-    required this.value,
-    required this.onChanged,
-  });
+  const _InputStyleSelector({required this.value, required this.onChanged});
 
   final String value;
   final ValueChanged<String> onChanged;
+
   /// Builds the segmented control for input style choices.
   @override
   Widget build(BuildContext context) {
@@ -7796,105 +7819,112 @@ class _SatinToggleChipState extends State<_SatinToggleChip> {
     final scheme = theme.colorScheme;
     final satin = ThemeSatinPalette.of(theme);
 
-    final chip = MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: Material(
-        color: widget.value
-            ? satin.primaryFill
-            : (_hovered
-                  ? satin.secondaryFill.withValues(alpha: 0.72)
-                  : satin.trackFill),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(9.5),
-          side: BorderSide(
-            color: widget.value
-                ? satin.primaryBorder
-                : _hovered
-                ? scheme.primary.withValues(alpha: 0.34)
-                : satin.trackBorder,
-            width: widget.value ? 1.0 : 0.85,
+    final chip = Semantics(
+      excludeSemantics: true,
+      label: widget.label,
+      toggled: widget.value,
+      enabled: true,
+      onTap: () => widget.onChanged(!widget.value),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: Material(
+          color: widget.value
+              ? satin.primaryFill
+              : (_hovered
+                    ? satin.secondaryFill.withValues(alpha: 0.72)
+                    : satin.trackFill),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(9.5),
+            side: BorderSide(
+              color: widget.value
+                  ? satin.primaryBorder
+                  : _hovered
+                  ? scheme.primary.withValues(alpha: 0.34)
+                  : satin.trackBorder,
+              width: widget.value ? 1.0 : 0.85,
+            ),
           ),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: () => widget.onChanged(!widget.value),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7.5),
-            child: Row(
-              mainAxisSize: widget.fullWidth
-                  ? MainAxisSize.max
-                  : MainAxisSize.min,
-              children: <Widget>[
-                AnimatedScale(
-                  scale: widget.value ? 1.06 : 1.0,
-                  duration: const Duration(milliseconds: 160),
-                  curve: Curves.easeOutBack,
-                  child: Icon(
-                    widget.icon,
-                    size: 13.5,
-                    color: widget.value
-                        ? scheme.primary
-                        : scheme.onSurfaceVariant,
-                  ),
-                ),
-                const SizedBox(width: 6),
-                if (widget.fullWidth)
-                  Expanded(
-                    child: Text(
-                      widget.label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        fontSize: 11.8,
-                        fontWeight: widget.value
-                            ? OperitFontWeight.medium
-                            : OperitFontWeight.medium,
-                        color: widget.value
-                            ? satin.primaryLabelColor
-                            : scheme.onSurface.withValues(alpha: 0.86),
-                      ),
-                    ),
-                  )
-                else
-                  Flexible(
-                    child: Text(
-                      widget.label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        fontSize: 11.8,
-                        fontWeight: widget.value
-                            ? OperitFontWeight.medium
-                            : OperitFontWeight.medium,
-                        color: widget.value
-                            ? satin.primaryLabelColor
-                            : scheme.onSurface.withValues(alpha: 0.86),
-                      ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: () => widget.onChanged(!widget.value),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7.5),
+              child: Row(
+                mainAxisSize: widget.fullWidth
+                    ? MainAxisSize.max
+                    : MainAxisSize.min,
+                children: <Widget>[
+                  AnimatedScale(
+                    scale: widget.value ? 1.06 : 1.0,
+                    duration: const Duration(milliseconds: 160),
+                    curve: Curves.easeOutBack,
+                    child: Icon(
+                      widget.icon,
+                      size: 13.5,
+                      color: widget.value
+                          ? scheme.primary
+                          : scheme.onSurfaceVariant,
                     ),
                   ),
-                const SizedBox(width: 6),
-                AnimatedScale(
-                  scale: widget.value ? 1.0 : 0.88,
-                  duration: const Duration(milliseconds: 170),
-                  curve: Curves.easeOutBack,
-                  child: SizedBox(
-                    width: 13,
-                    height: 13,
-                    child: CustomPaint(
-                      painter: _MiniStatusNodePainter(
-                        active: widget.value,
-                        accentColor: scheme.primary,
-                        idleColor: scheme.outlineVariant.withValues(
-                          alpha: 0.65,
+                  const SizedBox(width: 6),
+                  if (widget.fullWidth)
+                    Expanded(
+                      child: Text(
+                        widget.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          fontSize: 11.8,
+                          fontWeight: widget.value
+                              ? OperitFontWeight.medium
+                              : OperitFontWeight.medium,
+                          color: widget.value
+                              ? satin.primaryLabelColor
+                              : scheme.onSurface.withValues(alpha: 0.86),
                         ),
-                        checkColor: scheme.onPrimary,
+                      ),
+                    )
+                  else
+                    Flexible(
+                      child: Text(
+                        widget.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          fontSize: 11.8,
+                          fontWeight: widget.value
+                              ? OperitFontWeight.medium
+                              : OperitFontWeight.medium,
+                          color: widget.value
+                              ? satin.primaryLabelColor
+                              : scheme.onSurface.withValues(alpha: 0.86),
+                        ),
+                      ),
+                    ),
+                  const SizedBox(width: 6),
+                  AnimatedScale(
+                    scale: widget.value ? 1.0 : 0.88,
+                    duration: const Duration(milliseconds: 170),
+                    curve: Curves.easeOutBack,
+                    child: SizedBox(
+                      width: 13,
+                      height: 13,
+                      child: CustomPaint(
+                        painter: _MiniStatusNodePainter(
+                          active: widget.value,
+                          accentColor: scheme.primary,
+                          idleColor: scheme.outlineVariant.withValues(
+                            alpha: 0.65,
+                          ),
+                          checkColor: scheme.onPrimary,
+                        ),
                       ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
@@ -7904,7 +7934,11 @@ class _SatinToggleChipState extends State<_SatinToggleChip> {
     if (widget.tooltip == null || widget.tooltip == widget.label) {
       return chip;
     }
-    return Tooltip(message: widget.tooltip!, child: chip);
+    return Tooltip(
+      message: widget.tooltip!,
+      excludeFromSemantics: true,
+      child: chip,
+    );
   }
 }
 
@@ -8749,6 +8783,9 @@ class _BackgroundMediaSelector extends StatelessWidget {
                               icon: Icons.opacity_outlined,
                               label: opacityLabel,
                               valueText: '${(opacity * 100).round()}%',
+                              semanticStep: 0.01,
+                              semanticValueFormatter: (value) =>
+                                  '${(value * 100).round()}%',
                               value: opacity,
                               min: 0.1,
                               max: 0.8,
@@ -8764,6 +8801,10 @@ class _BackgroundMediaSelector extends StatelessWidget {
                               icon: Icons.blur_on_outlined,
                               label: blurLabel,
                               valueText: blurValueText,
+                              semanticStep: 1,
+                              semanticValueFormatter: (value) => value < 0.5
+                                  ? context.l10n.close
+                                  : '${value.round()} px',
                               value: blurRadius,
                               min: 0,
                               max: 40,
@@ -9480,6 +9521,9 @@ class _SidebarBackgroundEditor extends StatelessWidget {
                                   icon: Icons.opacity_outlined,
                                   label: opacityLabel,
                                   valueText: '${(opacity * 100).round()}%',
+                                  semanticStep: 0.01,
+                                  semanticValueFormatter: (value) =>
+                                      '${(value * 100).round()}%',
                                   value: opacity,
                                   min: 0,
                                   max: 1,

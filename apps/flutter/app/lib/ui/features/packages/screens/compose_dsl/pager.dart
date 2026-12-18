@@ -7,6 +7,8 @@ class _ComposeNativeTabRow extends StatefulWidget {
     required this.scrollable,
     required this.tabs,
     required this.onSelected,
+    this.semanticsLabels,
+    this.tabEnabled = const <bool>[],
     this.color,
     this.contentColor,
   });
@@ -14,6 +16,8 @@ class _ComposeNativeTabRow extends StatefulWidget {
   final bool scrollable;
   final List<Widget> tabs;
   final ValueChanged<int> onSelected;
+  final List<String>? semanticsLabels;
+  final List<bool> tabEnabled;
   final Color? color;
   final Color? contentColor;
   @override
@@ -54,17 +58,67 @@ class _ComposeNativeTabRowState extends State<_ComposeNativeTabRow>
     super.dispose();
   }
 
+  bool _isTabEnabled(int index) =>
+      index >= 0 &&
+      index < widget.tabs.length &&
+      (widget.tabEnabled.length <= index || widget.tabEnabled[index]);
+
   @override
-  Widget build(BuildContext context) => Material(
-    color: widget.color ?? Colors.transparent,
-    child: TabBar(
+  Widget build(BuildContext context) {
+    final tabBar = TabBar(
       controller: _controller,
       isScrollable: widget.scrollable,
       labelColor: widget.contentColor,
       tabs: widget.tabs,
       onTap: widget.onSelected,
-    ),
-  );
+    );
+    final labels = widget.semanticsLabels;
+    if (labels == null || labels.length != widget.tabs.length) {
+      return Material(color: widget.color ?? Colors.transparent, child: tabBar);
+    }
+    final selectedIndex = widget.selectedIndex.clamp(0, labels.length - 1);
+    return Material(
+      color: widget.color ?? Colors.transparent,
+      child: Semantics(
+        role: SemanticsRole.tabBar,
+        container: true,
+        explicitChildNodes: true,
+        child: Stack(
+          children: <Widget>[
+            ExcludeFocus(
+              child: ExcludeSemantics(child: IgnorePointer(child: tabBar)),
+            ),
+            Positioned.fill(
+              child: Row(
+                children: <Widget>[
+                  for (var index = 0; index < labels.length; index += 1)
+                    Expanded(
+                      child: Semantics(
+                        role: SemanticsRole.tab,
+                        label: labels[index],
+                        selected: index == selectedIndex,
+                        enabled: _isTabEnabled(index),
+                        onTap: _isTabEnabled(index)
+                            ? () => widget.onSelected(index)
+                            : null,
+                        child: ExcludeSemantics(
+                          child: InkWell(
+                            onTap: _isTabEnabled(index)
+                                ? () => widget.onSelected(index)
+                                : null,
+                            child: const SizedBox.expand(),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class _ComposePager extends StatefulWidget {

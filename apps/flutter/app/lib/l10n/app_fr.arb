@@ -5195,5 +5195,28 @@
   "hostPermissionOhosLocationTitle": "Accès à la position",
   "hostPermissionOhosLocationDescription": "Permet à l’hôte de lire la position de l’appareil et de détecter les appareils à proximité nécessitant cet accès.",
   "hostPermissionOhosBluetoothTitle": "Accès au Bluetooth",
-  "hostPermissionOhosBluetoothDescription": "Permet à l’hôte de détecter les appareils Bluetooth classiques et BLE, de s’y connecter et d’échanger des données."
+  "hostPermissionOhosBluetoothDescription": "Permet à l’hôte de détecter les appareils Bluetooth classiques et BLE, de s’y connecter et d’échanger des données.",
+  "chatVoiceInput": "Saisie vocale",
+  "mediaPlay": "Lire",
+  "mediaPlaybackProgress": "Progression de lecture",
+  "mediaPlaybackPosition": "{position} / {duration}",
+  "removeAttachment": "Retirer la pièce jointe : {name}",
+  "dismissNotice": "Fermer la notification",
+  "@mediaPlaybackPosition": {
+    "placeholders": {
+      "position": {
+        "type": "String"
+      },
+      "duration": {
+        "type": "String"
+      }
+    }
+  },
+  "@removeAttachment": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  }
 }

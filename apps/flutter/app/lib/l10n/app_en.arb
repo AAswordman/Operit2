@@ -7340,5 +7340,28 @@
   "hostPermissionOhosLocationTitle": "Location access",
   "hostPermissionOhosLocationDescription": "Allows the host to read the device location and discover nearby devices that require location access.",
   "hostPermissionOhosBluetoothTitle": "Bluetooth access",
-  "hostPermissionOhosBluetoothDescription": "Allows the host to find, connect to, and exchange data with Bluetooth Classic and BLE devices."
+  "hostPermissionOhosBluetoothDescription": "Allows the host to find, connect to, and exchange data with Bluetooth Classic and BLE devices.",
+  "chatVoiceInput": "Voice input",
+  "mediaPlay": "Play",
+  "mediaPlaybackProgress": "Playback progress",
+  "mediaPlaybackPosition": "{position} / {duration}",
+  "removeAttachment": "Remove attachment: {name}",
+  "dismissNotice": "Dismiss notice",
+  "@mediaPlaybackPosition": {
+    "placeholders": {
+      "position": {
+        "type": "String"
+      },
+      "duration": {
+        "type": "String"
+      }
+    }
+  },
+  "@removeAttachment": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  }
 }

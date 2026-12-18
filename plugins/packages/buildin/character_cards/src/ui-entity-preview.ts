@@ -24,7 +24,7 @@ export function renderEntityPreview(ctx: ComposeDslContext, input: PreviewConten
   if (entity === null) return [];
   const card = input.card;
   const selectable = (key: string, value: string, subdued = false): ComposeNode =>
-    ctx.UI.SelectionContainer({ key }, ctx.UI.Text({ text: value, fillMaxWidth: true, style: "bodyMedium", color: subdued ? colors.onSurfaceVariant : colors.onSurface }));
+    ctx.UI.Text({ key, text: value, fillMaxWidth: true, style: "bodyMedium", color: subdued ? colors.onSurfaceVariant : colors.onSurface });
   const pill = (key: string, label: string): ComposeNode => ctx.UI.Box({ key, paddingHorizontal: 10, paddingVertical: 5,
     backgroundColor: colors.primaryContainer.copy({ alpha: 0.38 }), backgroundShape: { cornerRadius: 8 },
   }, ctx.UI.Text({ text: label, style: "labelMedium", color: colors.onPrimaryContainer }));

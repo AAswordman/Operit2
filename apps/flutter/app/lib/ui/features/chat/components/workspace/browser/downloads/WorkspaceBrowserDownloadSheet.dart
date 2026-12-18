@@ -1,7 +1,10 @@
 // ignore_for_file: file_names
 
+import 'dart:async';
+
 import 'package:flutter/foundation.dart' show AsyncCallback;
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 
 import 'package:operit2/l10n/AppLocalization.dart';
@@ -214,160 +217,212 @@ class _DownloadCard extends StatelessWidget {
         item.state == WorkspaceBrowserDownloadState.pending ||
         item.state == WorkspaceBrowserDownloadState.running;
     final completed = item.state == WorkspaceBrowserDownloadState.completed;
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          border: Border.all(color: theme.colorScheme.outlineVariant),
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Expanded(
-                    child: Text(
-                      item.fileName,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.titleSmall,
-                    ),
-                  ),
-                  SizedBox(
-                    width: 44,
-                    height: 44,
-                    child: PopupMenuButton<_DownloadAction>(
-                      tooltip: l10n.menu,
-                      icon: const Icon(Icons.more_vert),
-                      padding: EdgeInsets.zero,
-                      // These constraints size the popup route, never the trigger icon.
-                      constraints: const BoxConstraints(
-                        minWidth: 180,
-                        maxWidth: 280,
+    final status = opening
+        ? l10n.workspaceFileOpening
+        : workspaceDownloadStatus(l10n, item);
+    final semanticLabel = <String>[
+      item.fileName,
+      status,
+      if (item.detail?.isNotEmpty == true) item.detail!,
+      if (completed && item.runtimePath != null)
+        l10n.savedTo(item.runtimePath!),
+    ].join('，');
+    final AsyncCallback? primaryAction = !opening && completed
+        ? onOpen
+        : !opening && !active && item.canRetry
+        ? onRetry
+        : null;
+    final primaryActionLabel = !opening && completed && onOpen != null
+        ? l10n.openFile
+        : !opening && !active && item.canRetry
+        ? l10n.retry
+        : null;
+    final customActions = <CustomSemanticsAction, VoidCallback>{};
+    void addAction(String label, AsyncCallback? action) {
+      final run = action;
+      if (opening || run == null) return;
+      customActions[CustomSemanticsAction(label: label)] = () {
+        unawaited(run());
+      };
+    }
+
+    if (completed) {
+      addAction(l10n.openFile, onOpen);
+      addAction(l10n.openLocation, onLocation);
+      addAction(l10n.browserDownloadSaveToWorkspace, onSave);
+    } else if (active) {
+      addAction(l10n.cancel, onCancel);
+    } else if (item.canRetry) {
+      addAction(l10n.retry, onRetry);
+    }
+    addAction(l10n.removeRecord, onRemove);
+
+    VoidCallback? semanticTap;
+    if (primaryAction != null) {
+      semanticTap = () => unawaited(primaryAction());
+    }
+    return Semantics(
+      container: true,
+      excludeSemantics: true,
+      label: semanticLabel,
+      button: semanticTap != null,
+      enabled: semanticTap != null || customActions.isNotEmpty,
+      hint: primaryActionLabel,
+      onTap: semanticTap,
+      customSemanticsActions: customActions.isEmpty ? null : customActions,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            border: Border.all(color: theme.colorScheme.outlineVariant),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Expanded(
+                      child: Text(
+                        item.fileName,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleSmall,
                       ),
-                      onSelected: (action) async {
-                        switch (action) {
-                          case _DownloadAction.open:
-                            await onOpen?.call();
-                          case _DownloadAction.location:
-                            await onLocation?.call();
-                          case _DownloadAction.save:
-                            await onSave?.call();
-                          case _DownloadAction.cancel:
-                            await onCancel();
-                          case _DownloadAction.retry:
-                            await onRetry();
-                          case _DownloadAction.remove:
-                            await onRemove();
-                        }
-                      },
-                      itemBuilder: (_) => <PopupMenuEntry<_DownloadAction>>[
-                        if (completed) ...<PopupMenuEntry<_DownloadAction>>[
+                    ),
+                    SizedBox(
+                      width: 44,
+                      height: 44,
+                      child: PopupMenuButton<_DownloadAction>(
+                        tooltip: l10n.menu,
+                        icon: const Icon(Icons.more_vert),
+                        padding: EdgeInsets.zero,
+                        // These constraints size the popup route, never the trigger icon.
+                        constraints: const BoxConstraints(
+                          minWidth: 180,
+                          maxWidth: 280,
+                        ),
+                        onSelected: (action) async {
+                          switch (action) {
+                            case _DownloadAction.open:
+                              await onOpen?.call();
+                            case _DownloadAction.location:
+                              await onLocation?.call();
+                            case _DownloadAction.save:
+                              await onSave?.call();
+                            case _DownloadAction.cancel:
+                              await onCancel();
+                            case _DownloadAction.retry:
+                              await onRetry();
+                            case _DownloadAction.remove:
+                              await onRemove();
+                          }
+                        },
+                        itemBuilder: (_) => <PopupMenuEntry<_DownloadAction>>[
+                          if (completed) ...<PopupMenuEntry<_DownloadAction>>[
+                            PopupMenuItem(
+                              value: _DownloadAction.open,
+                              enabled: onOpen != null,
+                              child: Text(l10n.openFile),
+                            ),
+                            PopupMenuItem(
+                              value: _DownloadAction.location,
+                              enabled: onLocation != null,
+                              child: Text(l10n.openLocation),
+                            ),
+                            PopupMenuItem(
+                              value: _DownloadAction.save,
+                              enabled: onSave != null,
+                              child: Text(l10n.browserDownloadSaveToWorkspace),
+                            ),
+                          ],
+                          if (active)
+                            PopupMenuItem(
+                              value: _DownloadAction.cancel,
+                              enabled: !opening,
+                              child: Text(l10n.cancel),
+                            )
+                          else if (!completed && item.canRetry)
+                            PopupMenuItem(
+                              value: _DownloadAction.retry,
+                              enabled: !opening,
+                              child: Text(l10n.retry),
+                            ),
                           PopupMenuItem(
-                            value: _DownloadAction.open,
-                            enabled: onOpen != null,
-                            child: Text(l10n.openFile),
-                          ),
-                          PopupMenuItem(
-                            value: _DownloadAction.location,
-                            enabled: onLocation != null,
-                            child: Text(l10n.openLocation),
-                          ),
-                          PopupMenuItem(
-                            value: _DownloadAction.save,
-                            enabled: onSave != null,
-                            child: Text(l10n.browserDownloadSaveToWorkspace),
+                            value: _DownloadAction.remove,
+                            enabled: !opening,
+                            child: Text(l10n.removeRecord),
                           ),
                         ],
-                        if (active)
-                          PopupMenuItem(
-                            value: _DownloadAction.cancel,
-                            enabled: !opening,
-                            child: Text(l10n.cancel),
-                          )
-                        else if (!completed && item.canRetry)
-                          PopupMenuItem(
-                            value: _DownloadAction.retry,
-                            enabled: !opening,
-                            child: Text(l10n.retry),
-                          ),
-                        PopupMenuItem(
-                          value: _DownloadAction.remove,
-                          enabled: !opening,
-                          child: Text(l10n.removeRecord),
-                        ),
-                      ],
+                      ),
                     ),
+                  ],
+                ),
+                Text(
+                  status,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: item.state == WorkspaceBrowserDownloadState.failed
+                        ? theme.colorScheme.error
+                        : theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                if (opening || active) ...<Widget>[
+                  const SizedBox(height: 8),
+                  LinearProgressIndicator(
+                    value:
+                        opening ||
+                            item.totalBytes == null ||
+                            item.state == WorkspaceBrowserDownloadState.pending
+                        ? null
+                        : item.progress / 100,
                   ),
                 ],
-              ),
-              Text(
-                opening
-                    ? l10n.workspaceFileOpening
-                    : workspaceDownloadStatus(l10n, item),
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: item.state == WorkspaceBrowserDownloadState.failed
-                      ? theme.colorScheme.error
-                      : theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
-              if (opening || active) ...<Widget>[
-                const SizedBox(height: 8),
-                LinearProgressIndicator(
-                  value:
-                      opening ||
-                          item.totalBytes == null ||
-                          item.state == WorkspaceBrowserDownloadState.pending
-                      ? null
-                      : item.progress / 100,
-                ),
-              ],
-              if (item.state == WorkspaceBrowserDownloadState.failed &&
-                  item.detail?.isNotEmpty == true) ...<Widget>[
-                const SizedBox(height: 6),
-                SelectableText(item.detail!, style: theme.textTheme.bodySmall),
-              ],
-              if (completed && item.runtimePath != null) ...<Widget>[
-                const SizedBox(height: 6),
-                Text(
-                  l10n.savedTo(item.runtimePath!),
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodySmall,
-                ),
-              ],
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 4,
-                children: <Widget>[
-                  if (completed) ...<Widget>[
-                    FilledButton.tonalIcon(
-                      onPressed: onOpen,
-                      icon: const Icon(Icons.open_in_new, size: 18),
-                      label: Text(l10n.openFile),
-                    ),
-                    OutlinedButton(
-                      onPressed: onSave,
-                      child: Text(l10n.browserDownloadSaveToWorkspace),
-                    ),
-                  ] else if (active)
-                    TextButton(
-                      onPressed: opening ? null : onCancel,
-                      child: Text(l10n.cancel),
-                    )
-                  else if (item.canRetry)
-                    TextButton(
-                      onPressed: opening ? null : onRetry,
-                      child: Text(l10n.retry),
-                    ),
+                if (item.state == WorkspaceBrowserDownloadState.failed &&
+                    item.detail?.isNotEmpty == true) ...<Widget>[
+                  const SizedBox(height: 6),
+                  SelectableText(item.detail!, style: theme.textTheme.bodySmall),
                 ],
-              ),
-            ],
+                if (completed && item.runtimePath != null) ...<Widget>[
+                  const SizedBox(height: 6),
+                  Text(
+                    l10n.savedTo(item.runtimePath!),
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ],
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: <Widget>[
+                    if (completed) ...<Widget>[
+                      FilledButton.tonalIcon(
+                        onPressed: onOpen,
+                        icon: const Icon(Icons.open_in_new, size: 18),
+                        label: Text(l10n.openFile),
+                      ),
+                      OutlinedButton(
+                        onPressed: onSave,
+                        child: Text(l10n.browserDownloadSaveToWorkspace),
+                      ),
+                    ] else if (active)
+                      TextButton(
+                        onPressed: opening ? null : onCancel,
+                        child: Text(l10n.cancel),
+                      )
+                    else if (item.canRetry)
+                      TextButton(
+                        onPressed: opening ? null : onRetry,
+                        child: Text(l10n.retry),
+                      ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       ),
