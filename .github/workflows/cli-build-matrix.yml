@@ -1,0 +1,102 @@
+name: CLI Build Matrix
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  build-cli:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Native runners on both legs: no cross toolchains, no qemu, and
+          # operit-linux-ui builds natively because the host arch matches the
+          # package arch.
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      RUSTFLAGS: -Awarnings
+      RUST_TOOLCHAIN_VERSION: 1.95.0
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Dev headers + runtime plugin libraries for the native operit-linux-ui
+      # provider (hosts/linux/native) and its bundled media plugin closure
+      # (linux_ui_runtime.py PLUGINS). No cross toolchains are needed.
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            clang \
+            cmake \
+            lld \
+            pkg-config \
+            libgtk-3-dev \
+            libatspi2.0-dev \
+            libxcomposite-dev \
+            libxrandr-dev \
+            libxext-dev \
+            libxtst-dev \
+            nlohmann-json3-dev \
+            libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev \
+            libpipewire-0.3-dev \
+            gstreamer1.0-plugins-base \
+            gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-bad \
+            gstreamer1.0-pipewire
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
+
+      # Mirrors the ToolPkg provisioning from the Debian 12 CLI build container
+      # (tools/build_scripts/containers/debian12/container-build.sh): pinned
+      # TypeScript, Emscripten for the USearch WASM module, the bundled
+      # models.dev catalog, and workflow's node_modules that character_cards
+      # borrows through createRequire. emsdk 4.0.10 ships arm64 binaries, so
+      # this works on both runner architectures.
+      - name: Provision ToolPkg build environment
+        run: |
+          python3 - <<'PYTHON'
+          import sys
+          sys.path.insert(0, "tools/build_scripts")
+          from common import ensure_typescript, prepare_python_command
+          ensure_typescript("5.9.3")
+          prepare_python_command()
+          PYTHON
+          emsdk=.ci-tools/emsdk
+          if [ ! -d "$emsdk" ]; then
+            git clone --quiet --depth 1 --branch 4.0.10 https://github.com/emscripten-core/emsdk.git "$emsdk"
+          fi
+          "$emsdk/emsdk" install 4.0.10
+          "$emsdk/emsdk" activate 4.0.10
+          python3 tools/build_scripts/models_dev_bundle.py
+          (cd plugins/packages/buildin/workflow && corepack pnpm install --frozen-lockfile)
+
+      - name: Build and package Linux CLI
+        run: python3 tools/build_scripts/build_cli_linux.py --arches host
+
+      - name: Upload Linux CLI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: operit2-linux-cli-${{ matrix.arch }}-${{ github.sha }}
+          path: tools/release/dist/operit2-cli-linux-*.tar.gz
+          if-no-files-found: error
+          retention-days: 14
