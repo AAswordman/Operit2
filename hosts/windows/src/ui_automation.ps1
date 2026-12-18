@@ -472,15 +472,23 @@ public static class OperitUiInput {
         if (phase == "up") { Mouse(desktopUp[button]); desktopButtons.Remove(button); }
     }
     /// Delivers pixel-based wheel deltas with native wheel units.
+    private static bool WindowWheel(IntPtr window, POINT screen, int dx, int dy) {
+        var target = ClientWindowAt(window, screen);
+        if (target == IntPtr.Zero) return false;
+        int position = MessagePoint(screen);
+        int flags = WindowModifiers(window) | dragButtons;
+        if (dy != 0) PostWindowInput(target, 0x020a, (Math.Max(-32768, Math.Min(32767, -dy)) << 16) | flags, position);
+        if (dx != 0) PostWindowInput(target, 0x020e, (Math.Max(-32768, Math.Min(32767, dx)) << 16) | flags, position);
+        return true;
+    }
+    public static void Scroll(IntPtr window, int x, int y, int dx, int dy) {
+        if (!WindowWheel(window, SurfacePoint(Frame(window), x, y), dx, dy))
+            throw new InvalidOperationException("No scroll target at this point");
+    }
     public static void SurfaceScroll(IntPtr window, int x, int y, int dx, int dy, string displayId) {
         if (window != IntPtr.Zero) {
             var screen = SurfacePoint(VideoFrame(window), x, y);
-            var target = ClientWindowAt(window, screen);
-            if (target == IntPtr.Zero) return;
-            int position = MessagePoint(screen);
-            int flags = WindowModifiers(window) | dragButtons;
-            if (dy != 0) PostWindowInput(target, 0x020a, (Math.Max(-32768, Math.Min(32767, -dy)) << 16) | flags, position);
-            if (dx != 0) PostWindowInput(target, 0x020e, (Math.Max(-32768, Math.Min(32767, dx)) << 16) | flags, position);
+            WindowWheel(window, screen, dx, dy);
             return;
         }
         SurfacePointer(window, x, y, "move", 0, displayId);
@@ -1005,6 +1013,24 @@ switch ($request.operation) {
         else { Send-Mouse $params.x $params.y 2; Send-Mouse $params.x $params.y 4 }
     }
     'long_press' { Send-Mouse $params.x $params.y 2; try { Start-Sleep -Milliseconds 600 } finally { Send-Mouse $params.x $params.y 4 } }
+    'scroll' {
+        $x = [int][Math]::Floor($frame[2] / 2)
+        $y = [int][Math]::Floor($frame[3] / 2)
+        if ($null -ne $params.x -or $null -ne $params.y) {
+            if ($null -eq $params.x -or $null -eq $params.y) { throw 'Scroll requires both coordinates' }
+            $x = [int]$params.x + $originX - $frame[0]
+            $y = [int]$params.y + $originY - $frame[1]
+        }
+        $dx = 0; $dy = 0
+        switch ($params.direction) {
+            'down' { $dy = 360 }
+            'up' { $dy = -360 }
+            'right' { $dx = 360 }
+            'left' { $dx = -360 }
+            default { throw 'Invalid scroll direction' }
+        }
+        [OperitUiInput]::Scroll($handle, $x, $y, $dx, $dy)
+    }
     'swipe' {
         Send-Mouse $params.start_x $params.start_y 2
         try {

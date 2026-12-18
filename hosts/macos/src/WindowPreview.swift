@@ -1028,7 +1028,7 @@ private final class DeviceHardwareVideo {
                     reply = ["result": try await UiAutomation.execute(operation, params)]
                 }
             case "list_surface_windows", "list_windows", "get_page_info",
-                 "focus_window", "tap", "long_press", "swipe", "set_input_text", "press_key":
+                 "focus_window", "tap", "long_press", "scroll", "swipe", "set_input_text", "press_key":
                 reply = ["result": try await UiAutomation.execute(operation, request["parameters"] as? [String: Any] ?? [:])]
             case "list_displays":
                 // Display inventory does not require capture or accessibility authorization.
@@ -1112,8 +1112,21 @@ private final class DeviceHardwareVideo {
         guard #available(macOS 12.3, *) else {
             print("{\"ready\":false,\"error\":\"Window previews require macOS 12.3 or later\"}"); return
         }
-        let application = NSApplication.shared
         let operation = request["operation"] as? String
+        if operation == "preview_window" {
+            if parameters["share_frames"] as? Bool == true {
+                print("{\"startingStream\":true}"); fflush(stdout)
+            }
+            // Closing the old owner pipe starts asynchronous SCStream shutdown.
+            // Let the kernel release this descriptor on exit, after AppKit teardown.
+            // Only the new preview waits, never the host's input or selection lock.
+            guard let path = Bundle.main.executablePath,
+                  open(path, O_RDONLY | O_EXLOCK | O_CLOEXEC) >= 0 else {
+                print("{\"ready\":false,\"error\":\"Cannot acquire window preview ownership\"}")
+                return
+            }
+        }
+        let application = NSApplication.shared
         application.setActivationPolicy(operation == "preview_window" ? .accessory : .prohibited)
         if operation == "surface_worker" || operation == "video_worker" {
             let binaryVideo = operation == "video_worker"
@@ -1129,9 +1142,6 @@ private final class DeviceHardwareVideo {
             application.run(); return
         }
         guard let identity=parameters["window_id"] as? String else { print("{\"ready\":false,\"error\":\"Missing preview window identity\"}"); return }
-        if parameters["share_frames"] as? Bool == true {
-            print("{\"startingStream\":true}"); fflush(stdout)
-        }
         let preview = WindowPreview(); controller = preview; preview.watchOwner()
         Task { @MainActor in
             do { try await preview.start(identity) }

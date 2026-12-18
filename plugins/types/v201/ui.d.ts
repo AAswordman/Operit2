@@ -171,6 +171,10 @@ export namespace UI {
    */
   function setText(text: string, resourceId?: string): Promise<UIActionResultData>;
   /**
+   * Scroll up, down, left or right. Supply both window-local coordinates to target a pane, or omit both for the center.
+   */
+  function scroll(direction: string, x?: number, y?: number): Promise<UIActionResultData>;
+  /**
    * Swipe from one position to another
    * @param startX - Start X coordinate
    * @param startY - Start Y coordinate

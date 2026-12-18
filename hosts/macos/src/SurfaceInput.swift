@@ -114,6 +114,24 @@ final class DeviceSurfaceInput {
         return matches[0]
     }
 
+    static func windowWheel(_ event: CGEvent, number: CGWindowID, location: CGPoint) throws -> CGEvent {
+        // A wheel posted to a PID alone arrives with windowNumber 0.
+        // Keep AppKit's window binding while replacing the carrier's payload.
+        guard let wheel = NSEvent.mouseEvent(with: .mouseMoved, location: location,
+            modifierFlags: NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue)),
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: Int(number),
+            context: nil, eventNumber: 0, clickCount: 0, pressure: 0)?.cgEvent else {
+            throw Self.failure("Could not bind scroll to the selected window")
+        }
+        wheel.type = .scrollWheel
+        for field: CGEventField in [.scrollWheelEventIsContinuous, .scrollWheelEventDeltaAxis1,
+            .scrollWheelEventDeltaAxis2, .scrollWheelEventPointDeltaAxis1, .scrollWheelEventPointDeltaAxis2,
+            .scrollWheelEventFixedPtDeltaAxis1, .scrollWheelEventFixedPtDeltaAxis2] {
+            wheel.setIntegerValueField(field, value: event.getIntegerValueField(field))
+        }
+        return wheel
+    }
+
     /// Both AI and window-scoped manual input bypass the global event tap. The
     /// route stays bound through release, even if the window subsequently closes.
     func routeToWindow(pid: pid_t, window: AXUIElement, frame: CGRect, pointer: Bool) throws {
@@ -138,13 +156,12 @@ final class DeviceSurfaceInput {
                     throw Self.failure("UI_INPUT_REJECTED: This control has no supported background action.")
                 }
             }
+            // The NSEvent bridge flips the window-local ordinate against the main display.
+            let location = CGPoint(x: event.location.x - frame.minX, y: top - (event.location.y - frame.minY))
             let native: CGEvent
             if event.type == .scrollWheel {
-                native = event
-                native.location = CGPoint(x: event.location.x - frame.minX, y: event.location.y - frame.minY)
+                native = try Self.windowWheel(event, number: number, location: location)
             } else {
-                // The NSEvent bridge flips the window-local ordinate against the main display.
-                let location = CGPoint(x: event.location.x - frame.minX, y: top - (event.location.y - frame.minY))
                 guard let kind = NSEvent.EventType(rawValue: UInt(event.type.rawValue)),
                       let click = NSEvent.mouseEvent(with: kind, location: location,
                           modifierFlags: NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue)),
@@ -314,10 +331,8 @@ final class DeviceSurfaceInput {
                 case "scroll":
                     guard let dx = input["dx"] as? Double, let dy = input["dy"] as? Double, dx.isFinite, dy.isFinite,
                           abs(dx) <= 100000, abs(dy) <= 100000 else { throw Self.failure("Invalid scroll delta") }
-                    let scroll = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
-                                         wheel1: Int32(-dy.rounded()), wheel2: Int32(-dx.rounded()), wheel3: 0)
-                    if target != nil { scroll?.location = try coordinate(input, x: "x", y: "y", frame: frame) }
-                    try emit(scroll)
+                    let location = target == nil ? nil : try coordinate(input, x: "x", y: "y", frame: frame)
+                    try wheel(dx, dy, at: location)
                 case "text":
                     guard let value = input["text"] as? String else { throw Self.failure("Invalid text input") }
                     try text(value)
@@ -332,6 +347,13 @@ final class DeviceSurfaceInput {
             try? release()
             throw error
         }
+    }
+
+    private func wheel(_ dx: Double, _ dy: Double, at location: CGPoint?) throws {
+        let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                            wheel1: Int32(-dy.rounded()), wheel2: Int32(-dx.rounded()), wheel3: 0)
+        if let location { event?.location = location }
+        try emit(event)
     }
 
     private func coordinate(_ input: [String: Any], x: String, y: String, frame: CGRect) throws -> CGPoint {
@@ -353,6 +375,18 @@ final class DeviceSurfaceInput {
             try pointer(location, phase: "down", button: 0)
             if action["operation"] as? String == "long_press" { try await Task.sleep(nanoseconds: 600_000_000) }
             try pointer(location, phase: "up", button: 0)
+        case "scroll":
+            let location = params["x"] == nil && params["y"] == nil
+                ? CGPoint(x: frame.midX, y: frame.midY)
+                : try coordinate(params, x: "x", y: "y", frame: frame)
+            let dx = min(360, frame.width * 0.4), dy = min(360, frame.height * 0.4)
+            switch params["direction"] as? String {
+            case "down": try wheel(0, dy, at: location)
+            case "up": try wheel(0, -dy, at: location)
+            case "right": try wheel(dx, 0, at: location)
+            case "left": try wheel(-dx, 0, at: location)
+            default: throw Self.failure("Invalid scroll direction")
+            }
         case "swipe":
             let start = try coordinate(params, x: "start_x", y: "start_y", frame: frame)
             let end = try coordinate(params, x: "end_x", y: "end_y", frame: frame)

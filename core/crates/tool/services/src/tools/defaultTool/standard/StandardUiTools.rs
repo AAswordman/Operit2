@@ -87,6 +87,7 @@ impl UiToolExecutor {
         let allowed = match operation {
             "focus_window" => &["window_id", "close_windows"][..],
             "tap" | "long_press" => &["x", "y"][..],
+            "scroll" => &["direction", "x", "y"][..],
             "swipe" => &["start_x", "start_y", "end_x", "end_y", "duration"][..],
             "set_input_text" => &["text", "resource_id"][..],
             "press_key" => &["key_code"][..],
@@ -118,7 +119,11 @@ impl UiToolExecutor {
                 Map::from_iter([("x".into(), Value::from(x)), ("y".into(), Value::from(y))]);
             operation = "tap";
         }
+        if operation == "scroll" && parameters.contains_key("x") != parameters.contains_key("y") {
+            return Err("Provide both scroll coordinates or neither".into());
+        }
         for key in match operation {
+            "scroll" if parameters.contains_key("x") => &["x", "y"][..],
             "tap" | "long_press" => &["x", "y"][..],
             "swipe" => &["start_x", "start_y", "end_x", "end_y"][..],
             _ => &[],
@@ -524,6 +529,7 @@ mod tests {
             "get_page_info",
             "tap",
             "long_press",
+            "scroll",
             "swipe",
             "click_element",
             "set_input_text",
@@ -608,6 +614,22 @@ mod tests {
             actions[1],
             ("tap".into(), serde_json::json!({"x":-10.0,"y":50.0}))
         );
+    }
+
+    #[tokio::test]
+    async fn scroll_is_a_distinct_action_with_an_optional_point() {
+        let host = Arc::new(FakeHost { actions: Mutex::new(vec![]) });
+        let executor = UiToolExecutor { host: Some(host.clone()) };
+        executor.execute(&call("scroll", &[("direction","down")])).await.unwrap();
+        executor.execute(&call("scroll", &[("direction","left"),("x","20"),("y","30")])).await.unwrap();
+        for params in [vec![], vec![("direction","next")], vec![("direction","up"),("x","3")],
+                       vec![("direction","right"),("x","NaN"),("y","0")]] {
+            assert!(executor.execute(&call("scroll", &params)).await.is_err());
+        }
+        assert_eq!(*host.actions.lock().unwrap(), vec![
+            ("scroll".into(), serde_json::json!({"direction":"down"})),
+            ("scroll".into(), serde_json::json!({"direction":"left","x":20.0,"y":30.0})),
+        ]);
     }
 
     /// Invalid input and unsupported display targets must never dispatch an action.

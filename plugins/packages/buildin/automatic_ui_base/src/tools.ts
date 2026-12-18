@@ -16,8 +16,8 @@
         {
             "name": "operate_ui",
             "description": {
-                "zh": "对选中的窗口执行用户任务。可传 window_id 选择或切换窗口，省略则沿用当前选择。模型观察界面自行规划。结束后调用 complete_ui_operation 释放控制。",
-                "en": "Execute the user's task in the selected window. Supply window_id to select or switch windows, or omit it to keep the current selection. The controller observes and plans its actions. Call complete_ui_operation when finished."
+                "zh": "对选中的窗口执行用户任务。可传 window_id 选择或切换窗口，省略则沿用当前选择。收到 retryable=true 时再次调用 operate_ui 继续剩余步骤。结束后调用 complete_ui_operation 释放控制。",
+                "en": "Execute the user's task in the selected window. Supply window_id to select or switch windows, or omit it to keep the current selection. When retryable=true, call operate_ui again to resume the remaining steps. Call complete_ui_operation when finished."
             },
             "parameters": [
                 {
@@ -463,6 +463,22 @@
             }
         },
         {
+            "name": "scroll",
+            "description": {
+                "zh": "向指定方向滚动以查看被遮挡的内容。默认在窗口中心滚动，指定区域时同时传入 x 和 y。滚动后重新观察。",
+                "en": "Scroll toward unseen content. Omit both coordinates for the center or supply both inside a pane. Observe again after scrolling."
+            },
+            "parameters": [
+                { "name": "direction", "description": { "zh": "方向 up、down、left、right", "en": "up, down, left or right" }, "type": "string", "required": true },
+                { "name": "x", "description": { "zh": "窗口内 X 坐标", "en": "Window-local X coordinate" }, "type": "number", "required": false },
+                { "name": "y", "description": { "zh": "窗口内 Y 坐标", "en": "Window-local Y coordinate" }, "type": "number", "required": false }
+            ],
+            "display": {
+                "label": { "zh": "滚动", "en": "Scroll" },
+                "icon": "swipe"
+            }
+        },
+        {
             "name": "swipe",
             "description": {
                 "zh": "模拟滑动手势。",
@@ -647,6 +663,13 @@ const UIAutomationTools = (() => {
         return { success: true, message: '按键操作成功', data: result };
     }
 
+    async function scroll({ direction, x, y }: { direction: string; x?: number; y?: number }): Promise<ToolResponse> {
+        const result = x === undefined && y === undefined
+            ? await Tools.UI.scroll(direction)
+            : await Tools.UI.scroll(direction, x, y);
+        return { success: true, message: '已发送滚动指令，请重新观察页面', data: result };
+    }
+
     /** Preserves the caller's swipe duration when forwarding the gesture. */
     async function swipe(params: SwipeParams): Promise<ToolResponse> {
         const [x, y] = [params.start_x, params.start_y];
@@ -681,10 +704,10 @@ const UIAutomationTools = (() => {
                 session.previousAttempt = await ToolPkg.ipc.call<typeof receiver, string>(
                     "ui_automation.attach", receiver, { targetRuntime: "main" });
             }));
-            if (session.status !== "completed") {
+            if (session.status !== "completed" && !session.retryable) {
                 await ToolPkg.ipc.call("ui_automation.complete", {chatId, closeWindows:true, failed:true}, {targetRuntime:"main"});
             }
-            return { success: true, message, data: { status: session.status, windowId: target, mode: mode.mode, model: mode.model, coordinateSpace: session.coordinateSpace, metrics: session.metrics, timing: session.timing, pipeline: session.pipeline, result: message } };
+            return { success: true, message, data: { status: session.status, retryable: session.retryable, windowId: target, mode: mode.mode, model: mode.model, coordinateSpace: session.coordinateSpace, metrics: session.metrics, timing: session.timing, pipeline: session.pipeline, result: message } };
         } catch (error: unknown) {
             const reason = error instanceof Error ? error.message : String(error);
             // The main chat may receive this through package_wait. Seal the
@@ -761,6 +784,7 @@ const UIAutomationTools = (() => {
         click_element: asTool(click_element),
         set_input_text: asTool(set_input_text),
         press_key: asTool(press_key),
+        scroll: asTool(scroll),
         swipe: asTool(swipe),
         main,
     };
@@ -780,5 +804,6 @@ exports.long_press = UIAutomationTools.long_press;
 exports.click_element = UIAutomationTools.click_element;
 exports.set_input_text = UIAutomationTools.set_input_text;
 exports.press_key = UIAutomationTools.press_key;
+exports.scroll = UIAutomationTools.scroll;
 exports.swipe = UIAutomationTools.swipe;
 exports.main = UIAutomationTools.main;

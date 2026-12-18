@@ -5,7 +5,7 @@ export const INDICATOR_ROUTE = "toolpkg:com.operit.ui_automation:ui:indicator";
 const WINDOW_ID = "automation-activity";
 const AUTOMATION_TOOLS = new Set([
   "list_windows", "focus_window", "get_page_info", "tap", "long_press",
-  "click_element", "set_input_text", "press_key", "swipe",
+  "click_element", "set_input_text", "press_key", "scroll", "swipe",
 ]);
 type Bounds = { left: number; top: number; right: number; bottom: number };
 type Surface = { id: string; bounds?: Bounds; input?: Bounds; visible: boolean };

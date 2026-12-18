@@ -102,7 +102,7 @@ impl Drop for SurfaceWorker {
 /// Owns the selected window, preview and accessibility process as a single ordered channel.
 struct Automation {
     provider_command: ProviderCommand,
-    preview_command: Option<ProviderCommand>,
+    preview_command: Option<(ProviderCommand, bool)>,
     selection: Option<String>,
     preview: Option<NativeWindowPreview>,
     worker: Option<SurfaceWorker>,
@@ -117,7 +117,8 @@ pub struct ScriptUiAutomationHost {
     surface_capture: Arc<AsyncMutex<Option<SurfaceWorker>>>,
     surface_input: std::sync::Mutex<Option<SurfaceWorker>>,
     manual_control: std::sync::Mutex<Option<String>>,
-    video_command: Option<ProviderCommand>,
+    video_command: Option<Arc<dyn Fn(usize) -> HostResult<Command> + Send + Sync>>,
+    video_slots: [Arc<AsyncMutex<()>>; 4],
     videos: std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<std::sync::Mutex<VideoWorker>>>>,
 }
 
@@ -139,12 +140,13 @@ impl ScriptUiAutomationHost {
             surface_input: std::sync::Mutex::new(None),
             manual_control: std::sync::Mutex::new(None),
             video_command: None,
+            video_slots: std::array::from_fn(|_| Arc::new(AsyncMutex::new(()))),
             videos: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
 
     /// Assigns the owning platform's continuous capture/encoder helper.
-    pub fn with_surface_video(mut self, command: ProviderCommand) -> Self {
+    pub fn with_surface_video(mut self, command: Arc<dyn Fn(usize) -> HostResult<Command> + Send + Sync>) -> Self {
         self.video_command = Some(command);
         self
     }
@@ -163,7 +165,15 @@ impl ScriptUiAutomationHost {
 
     /// Enables a native preview process whose stdin lifetime owns its capture resources.
     pub fn with_window_previews(mut self, command: ProviderCommand) -> Self {
-        Arc::get_mut(&mut self.automation).expect("unshared host builder").get_mut().preview_command = Some(command);
+        Arc::get_mut(&mut self.automation).expect("unshared host builder").get_mut().preview_command = Some((command, false));
+        self
+    }
+
+    /// The bundled renderer is the capture provider from spawn. Waiting for
+    /// its first stdout line to discover this races macOS executable validation.
+    #[cfg(target_os = "macos")]
+    pub fn with_shared_window_previews(mut self, command: ProviderCommand) -> Self {
+        Arc::get_mut(&mut self.automation).expect("unshared host builder").get_mut().preview_command = Some((command, true));
         self
     }
 
@@ -208,7 +218,7 @@ impl Automation {
     }
 
     fn start_preview(&mut self, window_id: &str) -> HostResult<()> {
-        let Some(make_command) = self.preview_command.clone() else { return Ok(()); };
+        let Some((make_command, owns_frames)) = self.preview_command.clone() else { return Ok(()); };
         let mut command = make_command()?;
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
         #[cfg(target_os = "windows")]
@@ -223,7 +233,7 @@ impl Automation {
         let stdout = child.stdout.take().expect("piped preview output");
         let replies = provider_lines(stdout);
         self.preview = Some(NativeWindowPreview {
-            child, window_id: window_id.to_owned(), ready: false, starting_stream: false, responses: Some(replies), frames: None,
+            child, window_id: window_id.to_owned(), ready: false, starting_stream: owns_frames, responses: Some(replies), frames: None,
         });
         written.map_err(|e| HostError::new(e.to_string()))
     }
@@ -283,12 +293,14 @@ impl UiAutomationHost for ScriptUiAutomationHost {
     async fn open_surface_video(&self, window_id: Option<&str>, config: &UiVideoConfig) -> HostResult<UiVideoSession> {
         let mut sessions = self.videos.lock().map_err(|_| HostError::new("Video registry is poisoned"))?;
         sessions.retain(|_, slot| slot.lock().ok().is_some_and(|mut worker| worker.is_running()));
-        if sessions.len() >= 4 {
-            return Err(HostError::new("This device already has four live video viewers"));
-        }
         drop(sessions);
         let command = self.video_command.as_ref().ok_or_else(|| HostError::new("This provider has no native hardware video encoder"))?;
-        let mut worker = VideoWorker::spawn(command()?)?;
+        // Reserve before spawning so concurrent opens cannot share an encoder
+        // identity. The guard is released only after the child has exited.
+        let (index, lease) = self.video_slots.iter().enumerate()
+            .find_map(|(i, slot)| slot.clone().try_lock_owned().ok().map(|lease| (i, lease)))
+            .ok_or_else(|| HostError::new("This device already has four live video viewers"))?;
+        let mut worker = VideoWorker::spawn(command(index)?, lease)?;
         let result = worker.control("open_surface_video", serde_json::json!({"target_window_id": window_id, "config": config}))?;
         let session: UiVideoSession = serde_json::from_value(result).map_err(|e| HostError::new(e.to_string()))?;
         let slot = std::sync::Arc::new(std::sync::Mutex::new(worker));
@@ -311,7 +323,16 @@ impl UiAutomationHost for ScriptUiAutomationHost {
     }
     /// Drops the exact helper lifetime pipe, including when output is blocked by backpressure.
     async fn close_surface_video(&self, session_id: &str) -> HostResult<()> {
-        self.videos.lock().map_err(|_| HostError::new("Video registry is poisoned"))?.remove(session_id);
+        let worker = self.videos.lock().map_err(|_| HostError::new("Video registry is poisoned"))?.remove(session_id);
+        #[cfg(target_os = "macos")]
+        if let Some(worker) = worker {
+            return operit_host_native_common::runNativeBlockingOperation("video-shutdown", move || {
+                worker.lock().map_err(|_| HostError::new("Video worker lock is poisoned"))?.shutdown();
+                Ok(())
+            }).await;
+        }
+        #[cfg(not(target_os = "macos"))]
+        drop(worker);
         Ok(())
     }
     /// Reads provider capabilities through the persistent native transport.

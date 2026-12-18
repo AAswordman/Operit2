@@ -749,6 +749,12 @@ fn validate_inputs(inputs: &[UiSurfaceInput]) -> Result<(), String> {
                             return Err("Invalid device action coordinates".into());
                         }
                     }
+                    UiAction::Scroll { x, y, .. } => {
+                        if x.is_some() != y.is_some() || x.iter().chain(y.iter())
+                            .any(|v| !v.is_finite() || !(0.0..=32768.0).contains(v)) {
+                            return Err("Invalid device scroll coordinates".into());
+                        }
+                    }
                     UiAction::Swipe {
                         start_x,
                         start_y,

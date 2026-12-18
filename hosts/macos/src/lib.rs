@@ -89,13 +89,18 @@ pub fn createRuntimeHostManager(
     .withPluginSdkIpcHost(Arc::new(MacosPluginSdkIpcHost::new()))
 }
 
-/// Each channel owns a separate persistent instance of the same compiled helper.
+/// Keep a stable executable path per channel. On macOS a long-lived still
+/// capture worker and a preview launched from the same path can interrupt
+/// each other's replayd connection, even though their pipes are independent.
 #[cfg(target_os = "macos")]
 fn mac_automation_host(directory: PathBuf) -> ui_automation::ScriptUiAutomationHost {
-    let command = Arc::new(move || window_preview::command(&directory));
-    ui_automation::ScriptUiAutomationHost::from_command(command.clone())
-        .with_surface_input(command.clone())
-        .with_surface_capture(command.clone())
-        .with_surface_video(command.clone())
-        .with_window_previews(command)
+    let channel = |role: &str| {
+        let path = directory.join(role);
+        Arc::new(move || window_preview::command(&path))
+    };
+    ui_automation::ScriptUiAutomationHost::from_command(channel("automation"))
+        .with_surface_input(channel("input"))
+        .with_surface_capture(channel("capture"))
+        .with_shared_window_previews(channel("preview"))
+        .with_surface_video(Arc::new(move |slot| window_preview::command(&directory.join(format!("video-{slot}")))))
 }

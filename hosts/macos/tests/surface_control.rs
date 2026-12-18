@@ -410,10 +410,10 @@ import sys,json
 params=json.loads(sys.stdin.readline())['parameters']
 target=params['window_id']
 assert params['share_frames']
-print('{"startingStream":true}',flush=True)
 if target=='b':
     import time
-    time.sleep(.85)
+    time.sleep(.85)  # Cold startup before the renderer can write any reply.
+print('{"startingStream":true}',flush=True)
 print('{"ready":true,"frames":true}',flush=True)
 for line in sys.stdin:
     request=json.loads(line)
@@ -425,7 +425,7 @@ for line in sys.stdin:
         let mut command = Command::new("/usr/bin/python3");
         command.args(["-u", "-c", provider]);
         Ok(command)
-    })).with_window_previews(Arc::new(move || {
+    })).with_shared_window_previews(Arc::new(move || {
         let mut command = Command::new("/usr/bin/python3");
         command.args(["-u", "-c", preview]);
         Ok(command)
@@ -435,4 +435,82 @@ for line in sys.stdin:
         for _ in 0..3 { assert_eq!(host.capture_screenshot().await.unwrap().len(), 8); }
     }
     host.perform_action(&UiAction::FocusWindow { window_id: None, close_windows: None }).await.unwrap();
+}
+
+/// Opt in with OPERIT_TEST_WINDOW_ID set to a visible background window.
+/// Only reads frames locally. No input, network connection or saved pixels.
+#[tokio::test]
+#[ignore = "requires an authorized macOS window and hardware H.264 encoder"]
+async fn remote_viewers_survive_preview_handoff() {
+    operit_host_api::setHostLogSink(Arc::new(|tag, message| eprintln!("{tag}: {message}")));
+    use operit_host_api::UiAutomation::{UiVideoConfig, UiVideoFeedback};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Instant;
+
+    let id = std::env::var("OPERIT_TEST_WINDOW_ID").unwrap();
+    let directory = std::env::temp_dir().join(format!("operit-video-test-{}", std::process::id()));
+    let host = super::mac_automation_host(directory.clone());
+    let windows = host.list_windows().await.unwrap();
+    let source = windows.iter().find(|w| w.window_id == id).unwrap();
+    assert!(!source.is_active);
+    let config = UiVideoConfig { max_width: 640, fps: 30, bitrate_kbps: 2000 };
+    let feedback = UiVideoFeedback {
+        acknowledged_sequence: 0, request_key_frame: true, discard_pending: false,
+        paused: false, fps: config.fps, bitrate_kbps: config.bitrate_kbps,
+    };
+    let mut viewers = Vec::new();
+    for _ in 0..4 {
+        let session = host.open_surface_video(Some(&id), &config).await.unwrap();
+        let count = Arc::new(AtomicUsize::new(0));
+        let received = count.clone();
+        host.start_surface_video(&session.session_id, Arc::new(move |result| {
+            let Ok(batch) = result else { return Box::pin(async { false }) };
+            let frames = batch.packets.iter().filter(|p| !p.data.is_empty()).count();
+            received.fetch_add(frames, Ordering::Relaxed);
+            Box::pin(async { true })
+        })).await.unwrap();
+        host.update_surface_video(&session.session_id, &feedback).await.unwrap();
+        viewers.push((session.session_id, count));
+    }
+    assert!(host.open_surface_video(Some(&id), &config).await.is_err());
+    for round in 0..10 {
+        // Live viewers send feedback before the native idle deadline.
+        for (session, count) in &viewers {
+            host.update_surface_video(session, &UiVideoFeedback {
+                acknowledged_sequence: count.load(Ordering::Relaxed) as u64,
+                request_key_frame: false, ..feedback
+            }).await.unwrap();
+        }
+        let before: Vec<_> = viewers.iter().map(|(_, n)| n.load(Ordering::Relaxed)).collect();
+        let read = Instant::now();
+        let still = host.capture_surface(Some(&id), 320, 60).await.unwrap();
+        let still_time = read.elapsed();
+        let start = Instant::now();
+        host.perform_action(&UiAction::FocusWindow { window_id: Some(id.clone()), close_windows: None }).await.unwrap();
+        let preview = host.capture_surface(Some(&id), 320, 60).await.unwrap();
+        assert_eq!(still.source_width, preview.source_width);
+        assert!(!preview.bytes.is_empty());
+        let inventory = host.list_windows().await.unwrap();
+        let current = inventory.iter().find(|w| w.window_id == id).unwrap();
+        assert_ne!(current.bounds, source.bounds, "expected a live preview, not a still fallback");
+        assert!(!current.is_active);
+        host.perform_action(&UiAction::FocusWindow { window_id: None, close_windows: None }).await.unwrap();
+        let counts: Vec<_> = viewers.iter().zip(before).map(|((_, n), old)| n.load(Ordering::Relaxed) - old).collect();
+        eprintln!("handoff {round}, still {still_time:?}, preview + verify {:?}, video frames {counts:?}", start.elapsed());
+        assert!(counts.iter().all(|&n| n > 0));
+        if round == 5 {
+            // Later handoffs check that closing every remote viewer leaves
+            // both the standalone still worker and the next preview usable.
+            let closing = Instant::now();
+            for (session, _) in viewers.drain(..) { host.close_surface_video(&session).await.unwrap(); }
+            eprintln!("closed remaining three viewers in {:?}", closing.elapsed());
+        }
+        if round == 1 {
+            host.close_surface_video(&viewers.remove(0).0).await.unwrap();
+            let replacement = host.open_surface_video(Some(&id), &config).await.unwrap();
+            host.close_surface_video(&replacement.session_id).await.unwrap();
+        }
+    }
+    drop(host);
+    std::fs::remove_dir_all(directory).unwrap();
 }

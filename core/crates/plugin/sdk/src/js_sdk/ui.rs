@@ -192,6 +192,9 @@ pub trait UIHost: Send + Sync {
     ///
     fn pressKey(&self, keyCode: String) -> JsFuture<UIActionResultData>;
     ///
+    ///Scroll up, down, left or right. Supply both window-local coordinates to target a pane, or omit both for the center.
+    fn scroll(&self, direction: String, x: Option<f64>, y: Option<f64>) -> JsFuture<UIActionResultData>;
+    ///
     ///Swipe from one position to another
     ///@param startX - Start X coordinate
     ///@param startY - Start Y coordinate

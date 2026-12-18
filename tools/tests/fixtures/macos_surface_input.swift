@@ -122,6 +122,20 @@ struct MacOSSurfaceInputTests {
         precondition(events[0].getIntegerValueField(.scrollWheelEventPointDeltaAxis1) == 7)
         precondition(events[0].getIntegerValueField(.scrollWheelEventPointDeltaAxis2) == -3)
         events.removeAll()
+        for (direction, dx, dy) in [("down", 0, -240), ("up", 0, 240), ("left", 320, 0), ("right", -320, 0)] {
+            var params: [String: Any] = ["direction": direction]
+            if dx != 0 { params["x"] = 30.0; params["y"] = 60.0 }
+            try await input.interact(batch([["type": "action", "action": ["operation": "scroll", "parameters": params]]]))
+            precondition(events.count == 1 && events[0].type == .scrollWheel)
+            precondition(events[0].location == (dx == 0 ? CGPoint(x: -400, y: 400) : CGPoint(x: -770, y: 160)))
+            precondition(events[0].getIntegerValueField(.scrollWheelEventPointDeltaAxis1) == dy)
+            precondition(events[0].getIntegerValueField(.scrollWheelEventPointDeltaAxis2) == dx)
+            let bound = try DeviceSurfaceInput.windowWheel(events[0], number: 12345, location: .zero)
+            let delivered = NSEvent(cgEvent: bound)!
+            precondition(delivered.windowNumber == 12345 && delivered.type == .scrollWheel)
+            precondition(delivered.scrollingDeltaX == CGFloat(dx) && delivered.scrollingDeltaY == CGFloat(dy))
+            events.removeAll()
+        }
         try await input.interact(batch([["type": "action", "action": ["operation": "tap", "parameters": ["x": 5.0, "y": 6.0]]]]))
         precondition(events[0].location == CGPoint(x: -795, y: 106) && events.last!.type == .leftMouseUp)
         events.removeAll()

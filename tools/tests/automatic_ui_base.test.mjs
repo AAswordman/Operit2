@@ -57,7 +57,7 @@ test('the ToolPkg preserves the existing namespace, default disabled state and t
   assert.throws(() => readFileSync(new URL('../automatic_ui_base.ts', root)), { code: 'ENOENT' });
   assert.equal(metadata.name, 'Automatic_ui_base');
   assert.equal(metadata.enabledByDefault, true);
-  assert.equal(metadata.tools.length, 16);
+  assert.equal(metadata.tools.length, 17);
   const { tools } = runtime();
   for (const tool of metadata.tools) {
     assert.ok(tool.display.label.zh.trim(), tool.name);
@@ -424,6 +424,7 @@ test('window key capabilities constrain prompts, shortcuts and streamed keys', a
   const prompt = feeds[0].request.turns[0].content;
   assert.match(prompt, /press ENTER\|TAB\|ESCAPE/);
   assert.match(prompt, /ENTER requires user confirmation/);
+  assert.doesNotMatch(prompt, /press DOWN|press UP/);
   assert.doesNotMatch(prompt, /BACK|\{pressKeys\}/);
 
   feeds[0].emit('press BACK\nclick 1 2\n');
@@ -2869,19 +2870,19 @@ test('ordinary Enter has the same semantics in task execution and direct window 
   assert.equal(results.at(-1).data.metrics.actions,1);
 });
 
-test('local animation permits one verified named hit and invalidates other destinations', async () => {
-  for (const mode of ['remote','near','moved','pixel']) {
+test('local animation permits one verified hit outside the changed region', async () => {
+  for (const mode of ['remote','near','moved','pixel','nearPixel']) {
     const {session, feeds, page, frame, actions, plugin} = fastFixture();
     const render = left => ({text:'Next',bounds:'['+left+',10][100,40]',isClickable:true,properties:{isEnabled:true},children:[]});
     page.uiElements = render(20);
     const run = session().run('go forward');
     await settleFast();
-    frame.luma.fill(180, mode==='near'?0:700, mode==='near'?40:740);
+    frame.luma.fill(180, mode==='near'?0:mode==='nearPixel'?32:610, mode==='near'?40:mode==='nearPixel'?88:760);
     if (mode==='moved') page.uiElements = render(50);
     await plugin.poll();
-    feeds[0].emit(mode==='pixel'?'click 30 12\n':'click "Next"\nclick "Next"\n');
+    feeds[0].emit(mode==='pixel'||mode==='nearPixel'?'click 30 12\n':'click "Next"\nclick "Next"\n');
     await settleFast();
-    assert.deepEqual(actions,mode==='remote'?[[60,25]]:[],mode);
+    assert.deepEqual(actions,mode==='remote'?[[60,25]]:mode==='pixel'?[[60,24]]:[],mode);
     feeds[1].emit('ask "check"\n');
     await run;
   }
@@ -2965,4 +2966,123 @@ test('normal controller pause cannot be restarted via package completion in the 
   await plugin.finish('a');
   await tools.tap({x:10,y:20});
   assert.deepEqual(actions,[[10,20]]);
+});
+
+test('whole frame invalidation starts above 20 percent and always catches resizing', () => {
+  const {plugin,frame}=fastFixture();
+  const {changed}=plugin.load('freefall');
+  const next={...frame,luma:[...frame.luma]};
+  next.luma.fill(104,0,153);
+  assert.equal(changed(frame,next),false);
+  next.luma[153]=104;
+  assert.equal(changed(frame,next),true);
+  assert.equal(changed(frame,{...frame,sourceWidth:frame.sourceWidth+1}),true);
+});
+
+test('a visual interruption keeps the same window for operate_ui but does not loop without progress',async()=>{
+  const {plugin, feeds, frame, actions}=fastFixture();
+  const results=[];
+  Object.assign(plugin.context,{getChatId:()=> 'a',sendIntermediateResult(){},complete:r=>results.push(r)});
+  plugin.context.Tools.Models={async listSummaries(){
+    return {models:[{modelId:'vision',functions:['UI_CONTROLLER'],capabilities:{directImage:true}}]};
+  }};
+  const tools=plugin.load('tools');
+  for(let retry=0;retry<2;retry++){
+    const run=tools.operate_ui({task:'inspect',window_id:'w'});
+    for (let i=0;i<4;i++) {
+      await settleFast();
+      assert.equal(feeds.length,4*retry+i+1);
+      frame.luma.fill(i%2?80:180);
+      for (const [id, callback] of [...plugin.timers]) { plugin.timers.delete(id); callback(); }
+    }
+    await run;
+    const result=results.at(-1);
+    assert.equal(result.data.retryable,retry===0);
+    assert.match(result.message,retry===0?/再次调用 operate_ui/:/禁止重试/);
+  }
+  assert.deepEqual(actions,[]);
+  await plugin.finish('a');
+});
+
+test('a partial tree with an unchanged dialog tolerates a remote banner but not a new dialog',async()=>{
+  for (const replaced of [false,true]) {
+    const {session,feeds,frame,actions,page,plugin}=fastFixture();
+    const view=text=>({className:'Window',children:[
+      {className:'Dialog',text,bounds:'[500,10][700,90]',children:[]}
+    ]});
+    page.uiElements=view('prompt');
+    page.truncated=true;
+    const active=session(), run=active.run('select one visible item');
+    await settleFast();
+    frame.luma.fill(180,610,760);
+    page.summary='updated tail';
+    if (replaced) page.uiElements=view('different prompt');
+    await plugin.poll();
+    assert.equal(feeds[0].closed,false);
+    feeds[0].emit('click 30 12\n');
+    await settleFast();
+    assert.deepEqual(actions,replaced?[]:[[60,24]]);
+    await active.stop();
+    await run;
+  }
+});
+
+test('an explicit no-delivery rejection can request a different action in a fresh invocation',async()=>{
+  const {session,feeds,ui,actions}=fastFixture();
+  ui.tap=async()=>{throw Error('UI_INPUT_REJECTED: unsupported control');};
+  const active=session(), run=active.run('inspect current window');
+  for(let i=0;i<4;i++){
+    await settleFast();
+    feeds.at(-1).emit('click 30 12\n');
+  }
+  assert.match(await run,/不要重复原操作.*再次调用 operate_ui/);
+  assert.equal(active.retryable,true);
+  assert.deepEqual(actions,[]);
+});
+
+test('partial animated views allow one dismissal key only for the same dialog', async()=>{
+  for(const changed of [false,true]){
+    const {session,feeds,page,actions}=fastFixture();
+    page.truncated=true;
+    page.uiElements={className:'Dialog',text:'Notice',children:[]};
+    const active=session(), run=active.run('dismiss the current notice');
+    await settleFast();
+    page.summary='different partial tail';
+    if(changed) page.uiElements={...page.uiElements,text:'Another notice'};
+    feeds[0].emit('press ESCAPE\n');
+    await settleFast();
+    assert.deepEqual(actions,changed?[]:['ESCAPE']);
+    await active.stop();
+    await run;
+  }
+});
+
+test('fast controller is told to scroll clipped content and reobserve before aiming', async () => {
+  const {session, feeds, actions, ui, page} = fastFixture();
+  ui.scroll = async (...args) => { actions.push(args); page.summary = 'Target visible'; };
+  const pending = session().run('find the target');
+  await settleFast();
+  const prompt = feeds[0].request.turns[0].content;
+  assert.match(prompt, /scroll its container first/);
+  assert.match(prompt, /scroll down.*X Y/);
+  assert.match(prompt, /End the turn after scrolling/);
+  feeds[0].emit('scroll down 120 60\nclick 1 2\n');
+  await settleFast();
+  if (!feeds[0].closed) feeds[0].emit();
+  await settleFast();
+  assert.match(feeds[1].request.turns.at(-1).content, /Target visible/);
+  feeds[1].emit('done "found"\n');
+  await pending;
+  assert.deepEqual(actions, [['down', 240, 120]]);
+});
+
+test('standalone scroll forwards a direction and optional pane independently of swipe', async () => {
+  const calls = [];
+  const { tools, results } = runtime({ UI: {
+    async scroll(...args) { calls.push(args); return {}; },
+  } });
+  await tools.scroll({ direction: 'up' });
+  await tools.scroll({ direction: 'right', x: 0, y: 70 });
+  assert.deepEqual(calls, [['up'], ['right', 0, 70]]);
+  assert.ok(results.every(result => result.success));
 });
