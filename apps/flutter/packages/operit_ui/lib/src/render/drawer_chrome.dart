@@ -333,23 +333,28 @@ class ThemeUnifiedCreateBar extends StatelessWidget {
             ),
             Tooltip(
               message: groupTooltip,
-              child: SizedBox(
-                width: 38,
-                height: 34,
-                child: InkWell(
-                  borderRadius: const BorderRadius.horizontal(
-                    right: Radius.circular(17),
-                  ),
-                  hoverColor: contentColor.withValues(alpha: 0.08),
-                  focusColor: contentColor.withValues(alpha: 0.10),
-                  splashColor: contentColor.withValues(alpha: 0.10),
-                  highlightColor: contentColor.withValues(alpha: 0.10),
-                  onTap: onCreateGroup,
-                  child: Center(
-                    child: Icon(
-                      Icons.create_new_folder_outlined,
-                      size: 16,
-                      color: contentColor,
+              excludeFromSemantics: true,
+              child: Semantics(
+                label: groupTooltip,
+                button: true,
+                child: SizedBox(
+                  width: 38,
+                  height: 34,
+                  child: InkWell(
+                    borderRadius: const BorderRadius.horizontal(
+                      right: Radius.circular(17),
+                    ),
+                    hoverColor: contentColor.withValues(alpha: 0.08),
+                    focusColor: contentColor.withValues(alpha: 0.10),
+                    splashColor: contentColor.withValues(alpha: 0.10),
+                    highlightColor: contentColor.withValues(alpha: 0.10),
+                    onTap: onCreateGroup,
+                    child: Center(
+                      child: Icon(
+                        Icons.create_new_folder_outlined,
+                        size: 16,
+                        color: contentColor,
+                      ),
                     ),
                   ),
                 ),
@@ -370,6 +375,8 @@ class ThemeDrawerToolbarIconButton extends StatelessWidget {
     required this.tooltip,
     required this.appearance,
     required this.onClick,
+    required this.semanticLabel,
+    this.semanticHint,
     this.active = false,
   });
 
@@ -377,35 +384,44 @@ class ThemeDrawerToolbarIconButton extends StatelessWidget {
   final String tooltip;
   final ThemeDrawerPalette appearance;
   final VoidCallback onClick;
+  final String semanticLabel;
+  final String? semanticHint;
   final bool active;
 
   @override
   Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      child: SizedBox(
-        width: 34,
-        height: 34,
-        child: ThemeSidebarButtonSurface(
-          appearance: appearance,
-          color: active
-              ? appearance.selectedContainerColor.withValues(alpha: 0.35)
-              : Colors.transparent,
+    final button = SizedBox(
+      width: 34,
+      height: 34,
+      child: ThemeSidebarButtonSurface(
+        appearance: appearance,
+        color: active
+            ? appearance.selectedContainerColor.withValues(alpha: 0.35)
+            : Colors.transparent,
+        borderRadius: BorderRadius.circular(6),
+        child: InkWell(
           borderRadius: BorderRadius.circular(6),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(6),
-            onTap: onClick,
-            child: Center(
-              child: Icon(
-                icon,
-                size: 17,
-                color: active
-                    ? appearance.statusAvailableColor
-                    : appearance.itemColor.withValues(alpha: 0.78),
-              ),
+          onTap: onClick,
+          child: Center(
+            child: Icon(
+              icon,
+              size: 17,
+              color: active
+                  ? appearance.statusAvailableColor
+                  : appearance.itemColor.withValues(alpha: 0.78),
             ),
           ),
         ),
+      ),
+    );
+    return Tooltip(
+      message: tooltip,
+      excludeFromSemantics: true,
+      child: Semantics(
+        label: semanticLabel,
+        hint: semanticHint,
+        button: true,
+        child: button,
       ),
     );
   }

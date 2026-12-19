@@ -4801,6 +4801,8 @@
   "uiDrawerContentTooltip": "收起会话列表",
   "uiDrawerContentTooltip2": "收起侧边栏",
   "uiDrawerContentTooltip3": "收起搜索",
+  "uiDrawerContentSearchExpandHint": "展开搜索",
+  "uiDrawerContentSearchCollapseHint": "收起搜索",
   "uiDrawerContentText": "没有匹配的会话",
   "uiDrawerContentText2": "暂无会话",
   "uiDrawerContentTooltip4": "项目操作",

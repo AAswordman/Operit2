@@ -174,6 +174,8 @@ class _PreviewSidebar extends StatelessWidget {
               ThemeDrawerToolbarIconButton(
                 icon: Icons.search_rounded,
                 tooltip: '搜索对话',
+                semanticLabel: '搜索对话',
+                semanticHint: '展开搜索',
                 appearance: appearance,
                 onClick: () {},
               ),

@@ -6852,6 +6852,8 @@
   "uiDrawerContentTooltip": "Collapse chat list",
   "uiDrawerContentTooltip2": "Collapse sidebar",
   "uiDrawerContentTooltip3": "Collapse search",
+  "uiDrawerContentSearchExpandHint": "Expand search",
+  "uiDrawerContentSearchCollapseHint": "Collapse search",
   "uiDrawerContentText": "No matching chats",
   "uiDrawerContentText2": "No chats yet",
   "uiDrawerContentTooltip4": "Project actions",

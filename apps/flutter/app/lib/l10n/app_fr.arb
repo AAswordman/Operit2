@@ -4907,6 +4907,8 @@
   "uiDrawerContentTooltip": "Réduire la liste des conversations",
   "uiDrawerContentTooltip2": "Réduire la barre latérale",
   "uiDrawerContentTooltip3": "Fermer la recherche",
+  "uiDrawerContentSearchExpandHint": "Développer la recherche",
+  "uiDrawerContentSearchCollapseHint": "Réduire la recherche",
   "uiDrawerContentText": "Aucune conversation correspondante",
   "uiDrawerContentText2": "Aucune conversation",
   "uiDrawerContentTooltip4": "Actions du projet",
