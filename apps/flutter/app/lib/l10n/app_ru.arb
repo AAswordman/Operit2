@@ -5621,6 +5621,8 @@
   "uiDrawerContentTooltip": "Свернуть список чатов",
   "uiDrawerContentTooltip2": "Свернуть боковую панель",
   "uiDrawerContentTooltip3": "Скрыть поиск",
+  "uiDrawerContentSearchExpandHint": "Развернуть поиск",
+  "uiDrawerContentSearchCollapseHint": "Свернуть поиск",
   "uiDrawerContentText": "Подходящих чатов нет",
   "uiDrawerContentText2": "Чатов пока нет",
   "uiDrawerContentTooltip4": "Действия с проектом",

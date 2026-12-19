@@ -175,34 +175,42 @@ class _SkillImportDialogState extends State<SkillImportDialog> {
                         if (_attachments.isNotEmpty)
                           ConstrainedBox(
                             constraints: const BoxConstraints(maxHeight: 140),
-                            child: ListView.builder(
-                              shrinkWrap: true,
-                              itemCount: _attachments.length,
-                              itemBuilder: (context, index) {
-                                final file = _attachments[index];
-                                return ListTile(
-                                  dense: true,
-                                  contentPadding: EdgeInsets.zero,
-                                  title: Text(
-                                    file.name,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                  trailing: IconButton(
-                                    onPressed: _busy
-                                        ? null
-                                        : () {
-                                            setState(() {
-                                              _attachments = <XFile>[
-                                                ..._attachments.take(index),
-                                                ..._attachments.skip(index + 1),
-                                              ];
-                                            });
-                                          },
-                                    icon: const Icon(Icons.close, size: 18),
-                                  ),
-                                );
-                              },
+                            child: SingleChildScrollView(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: <Widget>[
+                                  for (
+                                    var index = 0;
+                                    index < _attachments.length;
+                                    index++
+                                  )
+                                    ListTile(
+                                      dense: true,
+                                      contentPadding: EdgeInsets.zero,
+                                      title: Text(
+                                        _attachments[index].name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                      trailing: IconButton(
+                                        tooltip: l10n.close,
+                                        onPressed: _busy
+                                            ? null
+                                            : () {
+                                                setState(() {
+                                                  _attachments = <XFile>[
+                                                    ..._attachments.take(index),
+                                                    ..._attachments.skip(
+                                                      index + 1,
+                                                    ),
+                                                  ];
+                                                });
+                                              },
+                                        icon: const Icon(Icons.close, size: 18),
+                                      ),
+                                    ),
+                                ],
+                              ),
                             ),
                           ),
                       ],

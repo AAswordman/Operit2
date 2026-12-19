@@ -629,6 +629,7 @@ class _TtsProviderWorkspaceState extends State<_TtsProviderWorkspace> {
           IconButton(
             visualDensity: VisualDensity.compact,
             iconSize: 16,
+            tooltip: context.l10n.close,
             onPressed: () => _setStatus(null),
             icon: const Icon(Icons.close_rounded),
           ),

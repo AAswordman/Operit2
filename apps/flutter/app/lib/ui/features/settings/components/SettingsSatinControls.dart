@@ -32,7 +32,9 @@ class SettingsSatinPalette {
               scheme.surfaceContainerLowest,
             )
           : scheme.surfaceContainerHighest.withValues(alpha: 0.52),
-      trackBorder: scheme.outlineVariant.withValues(alpha: isDark ? 0.34 : 0.52),
+      trackBorder: scheme.outlineVariant.withValues(
+        alpha: isDark ? 0.34 : 0.52,
+      ),
       primaryFill: Color.alphaBlend(
         scheme.primary.withValues(alpha: isDark ? 0.20 : 0.11),
         isDark ? scheme.surfaceContainerHigh : scheme.surface,
@@ -110,7 +112,9 @@ class SatinSectionCard extends StatelessWidget {
           border: Border.all(
             color: highlighted
                 ? colorScheme.primary
-                : colorScheme.onSurface.withValues(alpha: isDark ? 0.065 : 0.08),
+                : colorScheme.onSurface.withValues(
+                    alpha: isDark ? 0.065 : 0.08,
+                  ),
             width: highlighted ? 1.35 : 0.9,
           ),
           material: true,
@@ -192,89 +196,93 @@ class SatinSegmentedControl<T> extends StatelessWidget {
     final gap = compact ? 2.0 : 3.0;
     final selectedIndex = items.indexWhere((item) => item.value == value);
 
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: satin.trackFill,
-        borderRadius: BorderRadius.circular(compact ? 8.5 : 10.5),
-        border: Border.all(color: satin.trackBorder, width: 0.8),
-      ),
-      child: Padding(
-        padding: EdgeInsets.all(pad),
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final count = items.length;
-            final innerWidth = constraints.maxWidth;
-            final slotWidth = count > 0
-                ? ((innerWidth - gap * (count - 1)) / count).clamp(
-                    0.0,
-                    innerWidth,
-                  )
-                : 0.0;
-            final pillLeft = selectedIndex >= 0
-                ? selectedIndex * (slotWidth + gap)
-                : 0.0;
+    return Semantics(
+      container: true,
+      explicitChildNodes: true,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: satin.trackFill,
+          borderRadius: BorderRadius.circular(compact ? 8.5 : 10.5),
+          border: Border.all(color: satin.trackBorder, width: 0.8),
+        ),
+        child: Padding(
+          padding: EdgeInsets.all(pad),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final count = items.length;
+              final innerWidth = constraints.maxWidth;
+              final slotWidth = count > 0
+                  ? ((innerWidth - gap * (count - 1)) / count).clamp(
+                      0.0,
+                      innerWidth,
+                    )
+                  : 0.0;
+              final pillLeft = selectedIndex >= 0
+                  ? selectedIndex * (slotWidth + gap)
+                  : 0.0;
 
-            return Stack(
-              children: <Widget>[
-                if (selectedIndex >= 0 && slotWidth > 0)
-                  AnimatedPositioned(
-                    duration: const Duration(milliseconds: 210),
-                    curve: Curves.easeOutCubic,
-                    left: pillLeft,
-                    top: 0,
-                    bottom: 0,
-                    width: slotWidth,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: satin.primaryFill,
-                        borderRadius: BorderRadius.circular(
-                          compact ? 6.5 : 7.8,
-                        ),
-                        border: Border.all(
-                          color: satin.primaryBorder,
-                          width: 0.85,
-                        ),
-                        boxShadow: <BoxShadow>[
-                          BoxShadow(
-                            color: scheme.primary.withValues(
-                              alpha: isDark ? 0.14 : 0.08,
-                            ),
-                            blurRadius: 8,
-                            offset: const Offset(0, 1),
+              return Stack(
+                children: <Widget>[
+                  if (selectedIndex >= 0 && slotWidth > 0)
+                    AnimatedPositioned(
+                      duration: const Duration(milliseconds: 210),
+                      curve: Curves.easeOutCubic,
+                      left: pillLeft,
+                      top: 0,
+                      bottom: 0,
+                      width: slotWidth,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: satin.primaryFill,
+                          borderRadius: BorderRadius.circular(
+                            compact ? 6.5 : 7.8,
                           ),
-                        ],
+                          border: Border.all(
+                            color: satin.primaryBorder,
+                            width: 0.85,
+                          ),
+                          boxShadow: <BoxShadow>[
+                            BoxShadow(
+                              color: scheme.primary.withValues(
+                                alpha: isDark ? 0.14 : 0.08,
+                              ),
+                              blurRadius: 8,
+                              offset: const Offset(0, 1),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                  ),
-                Row(
-                  children: <Widget>[
-                    for (var i = 0; i < count; i++) ...[
-                      if (i > 0) SizedBox(width: gap),
-                      Expanded(
-                        child: _SatinSegmentItem(
-                          selected: items[i].value == value,
-                          compact: compact,
-                          icon: items[i].icon,
-                          leading: leadingBuilder?.call(
-                            items[i].value,
-                            items[i].value == value,
-                            items[i].value == value
-                                ? scheme.primary
-                                : scheme.onSurfaceVariant,
+                  Row(
+                    children: <Widget>[
+                      for (var i = 0; i < count; i++) ...[
+                        if (i > 0) SizedBox(width: gap),
+                        Expanded(
+                          child: _SatinSegmentItem(
+                            selected: items[i].value == value,
+                            compact: compact,
+                            icon: items[i].icon,
+                            leading: leadingBuilder?.call(
+                              items[i].value,
+                              items[i].value == value,
+                              items[i].value == value
+                                  ? scheme.primary
+                                  : scheme.onSurfaceVariant,
+                            ),
+                            label: items[i].label,
+                            satin: satin,
+                            scheme: scheme,
+                            isDark: isDark,
+                            onTap: () => onChanged(items[i].value),
                           ),
-                          label: items[i].label,
-                          satin: satin,
-                          scheme: scheme,
-                          isDark: isDark,
-                          onTap: () => onChanged(items[i].value),
                         ),
-                      ),
+                      ],
                     ],
-                  ],
-                ),
-              ],
-            );
-          },
+                  ),
+                ],
+              );
+            },
+          ),
         ),
       ),
     );
@@ -313,53 +321,62 @@ class _SatinSegmentItem extends StatelessWidget {
               ? scheme.onSurfaceVariant
               : scheme.onSurface.withValues(alpha: 0.78));
 
-    return Material(
-      color: Colors.transparent,
-      borderRadius: BorderRadius.circular(compact ? 6.5 : 7.8),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: EdgeInsets.symmetric(
-            horizontal: compact ? 4 : 8,
-            vertical: compact ? 5.5 : 7.5,
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: <Widget>[
-              if (leading != null) ...<Widget>[
-                leading!,
-                const SizedBox(width: 5),
-              ] else if (icon != null) ...<Widget>[
-                Icon(
-                  icon,
-                  size: compact ? 13 : 14.5,
-                  color: selected ? scheme.primary : scheme.onSurfaceVariant,
-                ),
-                const SizedBox(width: 4),
-              ],
-              Flexible(
-                child: AnimatedDefaultTextStyle(
-                  duration: const Duration(milliseconds: 180),
-                  curve: Curves.easeOutCubic,
-                  style:
-                      theme.textTheme.labelSmall?.copyWith(
-                        fontSize: compact ? 11.2 : 12,
-                        fontWeight: selected
-                            ? OperitFontWeight.bold
-                            : OperitFontWeight.medium,
-                        color: labelColor,
-                      ) ??
-                      TextStyle(color: labelColor),
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
+    return Semantics(
+      container: true,
+      excludeSemantics: true,
+      label: label,
+      checked: selected,
+      inMutuallyExclusiveGroup: true,
+      enabled: true,
+      onTap: onTap,
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(compact ? 6.5 : 7.8),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: compact ? 4 : 8,
+              vertical: compact ? 5.5 : 7.5,
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: <Widget>[
+                if (leading != null) ...<Widget>[
+                  leading!,
+                  const SizedBox(width: 5),
+                ] else if (icon != null) ...<Widget>[
+                  Icon(
+                    icon,
+                    size: compact ? 13 : 14.5,
+                    color: selected ? scheme.primary : scheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 4),
+                ],
+                Flexible(
+                  child: AnimatedDefaultTextStyle(
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOutCubic,
+                    style:
+                        theme.textTheme.labelSmall?.copyWith(
+                          fontSize: compact ? 11.2 : 12,
+                          fontWeight: selected
+                              ? OperitFontWeight.bold
+                              : OperitFontWeight.medium,
+                          color: labelColor,
+                        ) ??
+                        TextStyle(color: labelColor),
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -372,59 +389,68 @@ class SatinMiniSwitch extends StatelessWidget {
   const SatinMiniSwitch({
     super.key,
     required this.value,
+    required this.label,
     required this.onChanged,
   });
 
   final bool value;
+  final String label;
   final ValueChanged<bool> onChanged;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: () => onChanged(!value),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
-          curve: Curves.easeOutCubic,
-          width: 34,
-          height: 19,
-          padding: const EdgeInsets.all(2.2),
-          decoration: BoxDecoration(
-            color: value
-                ? scheme.primary
-                : (isDark
-                      ? scheme.surfaceContainerHighest.withValues(alpha: 0.85)
-                      : scheme.outlineVariant.withValues(alpha: 0.55)),
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(
-              color: value
-                  ? scheme.primary.withValues(alpha: 0.65)
-                  : scheme.onSurface.withValues(alpha: 0.12),
-              width: 0.8,
-            ),
-            boxShadow: value
-                ? <BoxShadow>[
-                    BoxShadow(
-                      color: scheme.primary.withValues(alpha: 0.25),
-                      blurRadius: 8,
-                    ),
-                  ]
-                : const <BoxShadow>[],
-          ),
-          child: AnimatedAlign(
+    return Semantics(
+      excludeSemantics: true,
+      label: label,
+      toggled: value,
+      enabled: true,
+      onTap: () => onChanged(!value),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => onChanged(!value),
+          child: AnimatedContainer(
             duration: const Duration(milliseconds: 200),
-            curve: Curves.easeOutBack,
-            alignment: value ? Alignment.centerRight : Alignment.centerLeft,
-            child: Container(
-              width: 13.5,
-              height: 13.5,
-              decoration: BoxDecoration(
-                color: value ? scheme.onPrimary : scheme.surface,
-                shape: BoxShape.circle,
+            curve: Curves.easeOutCubic,
+            width: 34,
+            height: 19,
+            padding: const EdgeInsets.all(2.2),
+            decoration: BoxDecoration(
+              color: value
+                  ? scheme.primary
+                  : (isDark
+                        ? scheme.surfaceContainerHighest.withValues(alpha: 0.85)
+                        : scheme.outlineVariant.withValues(alpha: 0.55)),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(
+                color: value
+                    ? scheme.primary.withValues(alpha: 0.65)
+                    : scheme.onSurface.withValues(alpha: 0.12),
+                width: 0.8,
+              ),
+              boxShadow: value
+                  ? <BoxShadow>[
+                      BoxShadow(
+                        color: scheme.primary.withValues(alpha: 0.25),
+                        blurRadius: 8,
+                      ),
+                    ]
+                  : const <BoxShadow>[],
+            ),
+            child: AnimatedAlign(
+              duration: const Duration(milliseconds: 200),
+              curve: Curves.easeOutBack,
+              alignment: value ? Alignment.centerRight : Alignment.centerLeft,
+              child: Container(
+                width: 13.5,
+                height: 13.5,
+                decoration: BoxDecoration(
+                  color: value ? scheme.onPrimary : scheme.surface,
+                  shape: BoxShape.circle,
+                ),
               ),
             ),
           ),
@@ -523,7 +549,11 @@ class _SatinSwitchTileState extends State<SatinSwitchTile> {
             ),
           ),
           const SizedBox(width: 10),
-          SatinMiniSwitch(value: widget.value, onChanged: widget.onChanged),
+          SatinMiniSwitch(
+            label: widget.title,
+            value: widget.value,
+            onChanged: widget.onChanged,
+          ),
         ],
       ),
     );
@@ -535,36 +565,44 @@ class _SatinSwitchTileState extends State<SatinSwitchTile> {
       );
     }
 
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        curve: Curves.easeOutCubic,
-        decoration: BoxDecoration(
-          color: widget.value
-              ? satin.primaryFill.withValues(alpha: 0.68)
-              : (_hovered
-                    ? satin.secondaryFill.withValues(alpha: 0.88)
-                    : satin.trackFill),
-          borderRadius: BorderRadius.circular(10.5),
-          border: Border.all(
+    return Semantics(
+      excludeSemantics: true,
+      label: widget.title,
+      hint: widget.subtitle,
+      toggled: widget.value,
+      enabled: true,
+      onTap: () => widget.onChanged(!widget.value),
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+          decoration: BoxDecoration(
             color: widget.value
-                ? satin.primaryBorder
+                ? satin.primaryFill.withValues(alpha: 0.68)
                 : (_hovered
-                      ? scheme.primary.withValues(alpha: 0.30)
-                      : satin.trackBorder),
-            width: 0.85,
+                      ? satin.secondaryFill.withValues(alpha: 0.88)
+                      : satin.trackFill),
+            borderRadius: BorderRadius.circular(10.5),
+            border: Border.all(
+              color: widget.value
+                  ? satin.primaryBorder
+                  : (_hovered
+                        ? scheme.primary.withValues(alpha: 0.30)
+                        : satin.trackBorder),
+              width: 0.85,
+            ),
           ),
-        ),
-        child: Material(
-          color: Colors.transparent,
-          borderRadius: BorderRadius.circular(10.5),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            key: widget.tileKey,
-            onTap: () => widget.onChanged(!widget.value),
-            child: content,
+          child: Material(
+            color: Colors.transparent,
+            borderRadius: BorderRadius.circular(10.5),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              key: widget.tileKey,
+              onTap: () => widget.onChanged(!widget.value),
+              child: content,
+            ),
           ),
         ),
       ),
@@ -585,9 +623,12 @@ class SatinScrubCapsule extends StatefulWidget {
     required this.isActiveValue,
     required this.onChanged,
     required this.onChangeEnd,
+    required this.semanticStep,
+    required this.semanticValueFormatter,
     this.tickCount = 0,
     this.enabled = true,
-  });
+  }) : assert(min <= max),
+       assert(semanticStep > 0);
 
   final IconData icon;
   final String label;
@@ -598,6 +639,10 @@ class SatinScrubCapsule extends StatefulWidget {
   final bool isActiveValue;
   final ValueChanged<double> onChanged;
   final ValueChanged<double> onChangeEnd;
+
+  /// One accessible adjustment, matching the preference's stored step.
+  final double semanticStep;
+  final String Function(double value) semanticValueFormatter;
   final int tickCount;
   final bool enabled;
 
@@ -617,6 +662,21 @@ class _SatinScrubCapsuleState extends State<SatinScrubCapsule> {
       widget.min,
       widget.max,
     );
+  }
+
+  double _steppedValue(int direction) =>
+      (widget.value + direction * widget.semanticStep).clamp(
+        widget.min,
+        widget.max,
+      );
+
+  /// Accessibility adjustments commit immediately, as a track tap does.
+  void _adjust(int direction) {
+    if (!widget.enabled) return;
+    final next = _steppedValue(direction);
+    if (next == widget.value) return;
+    widget.onChanged(next);
+    widget.onChangeEnd(next);
   }
 
   void _commitDragEnd() {
@@ -863,10 +923,28 @@ class _SatinScrubCapsuleState extends State<SatinScrubCapsule> {
       ),
     );
 
-    return AnimatedOpacity(
-      duration: const Duration(milliseconds: 180),
-      opacity: widget.enabled ? 1.0 : 0.46,
-      child: body,
+    final canIncrease = widget.enabled && widget.value < widget.max;
+    final canDecrease = widget.enabled && widget.value > widget.min;
+    return Semantics(
+      container: true,
+      excludeSemantics: true,
+      slider: true,
+      enabled: widget.enabled && widget.min < widget.max,
+      label: widget.label,
+      value: widget.valueText,
+      increasedValue: canIncrease
+          ? widget.semanticValueFormatter(_steppedValue(1))
+          : null,
+      decreasedValue: canDecrease
+          ? widget.semanticValueFormatter(_steppedValue(-1))
+          : null,
+      onIncrease: canIncrease ? () => _adjust(1) : null,
+      onDecrease: canDecrease ? () => _adjust(-1) : null,
+      child: AnimatedOpacity(
+        duration: const Duration(milliseconds: 180),
+        opacity: widget.enabled ? 1.0 : 0.46,
+        child: body,
+      ),
     );
   }
 }
@@ -1112,12 +1190,7 @@ class _SatinCollapsibleSectionCardState
 }
 
 /// Visual motifs for custom-drawn AI capability section emblems.
-enum SatinAiGlyphKind {
-  llmCore,
-  ttsWave,
-  sttMic,
-  modelRouting,
-}
+enum SatinAiGlyphKind { llmCore, ttsWave, sttMic, modelRouting }
 
 /// Custom-drawn satin vector emblem with finite expand and hover micro-motion.
 class SatinAiGlyph extends StatelessWidget {
@@ -1148,21 +1221,13 @@ class SatinAiGlyph extends StatelessWidget {
       builder: (context, t, _) {
         final tintTop = Color.alphaBlend(
           scheme.primary.withValues(
-            alpha: lerpDouble(
-              isDark ? 0.13 : 0.09,
-              isDark ? 0.25 : 0.18,
-              t,
-            )!,
+            alpha: lerpDouble(isDark ? 0.13 : 0.09, isDark ? 0.25 : 0.18, t)!,
           ),
           isDark ? scheme.surfaceContainerHigh : scheme.surface,
         );
         final tintBottom = Color.alphaBlend(
           scheme.primary.withValues(
-            alpha: lerpDouble(
-              isDark ? 0.04 : 0.03,
-              isDark ? 0.11 : 0.08,
-              t,
-            )!,
+            alpha: lerpDouble(isDark ? 0.04 : 0.03, isDark ? 0.11 : 0.08, t)!,
           ),
           isDark ? scheme.surfaceContainerLow : scheme.surfaceContainerHigh,
         );
@@ -1297,18 +1362,10 @@ class _SatinAiGlyphPainter extends CustomPainter {
 
   void _paintTtsWave(Canvas canvas) {
     final bars = <(double x, double halfH, double alpha)>[
-      (
-        4.9,
-        lerpDouble(2.3, 3.8, progress)!,
-        0.62 + 0.26 * progress,
-      ),
+      (4.9, lerpDouble(2.3, 3.8, progress)!, 0.62 + 0.26 * progress),
       (8.3, lerpDouble(5.1, 3.5, progress)!, 1.0),
       (11.7, lerpDouble(3.5, 5.5, progress)!, 1.0),
-      (
-        15.1,
-        lerpDouble(1.9, 3.6, progress)!,
-        0.62 + 0.26 * progress,
-      ),
+      (15.1, lerpDouble(1.9, 3.6, progress)!, 0.62 + 0.26 * progress),
     ];
 
     for (final (x, halfH, alpha) in bars) {
@@ -1386,8 +1443,20 @@ class _SatinAiGlyphPainter extends CustomPainter {
       ..strokeWidth = 1.15
       ..strokeCap = StrokeCap.round
       ..style = PaintingStyle.stroke;
-    canvas.drawArc(pulseRect, -0.18 * math.pi, 0.36 * math.pi, false, pulsePaint);
-    canvas.drawArc(pulseRect, 0.82 * math.pi, 0.36 * math.pi, false, pulsePaint);
+    canvas.drawArc(
+      pulseRect,
+      -0.18 * math.pi,
+      0.36 * math.pi,
+      false,
+      pulsePaint,
+    );
+    canvas.drawArc(
+      pulseRect,
+      0.82 * math.pi,
+      0.36 * math.pi,
+      false,
+      pulsePaint,
+    );
   }
 
   void _paintModelRouting(Canvas canvas) {
@@ -1512,9 +1581,11 @@ Future<T?> showSatinModalDialog<T>({
       final t = curve.transform(animation.value).clamp(0.0, 1.0);
       final opacity = isReversing
           ? animation.value.clamp(0.0, 1.0)
-          : const Interval(0.0, 0.72, curve: Curves.easeOut).transform(
-              animation.value,
-            );
+          : const Interval(
+              0.0,
+              0.72,
+              curve: Curves.easeOut,
+            ).transform(animation.value);
       final isDark = Theme.of(dialogContext).brightness == Brightness.dark;
       final blurSigma = (8.0 * t).clamp(0.0, 8.0);
       final viewInsets = MediaQuery.viewInsetsOf(dialogContext);
@@ -1525,10 +1596,7 @@ Future<T?> showSatinModalDialog<T>({
           if (t > 0.01)
             IgnorePointer(
               child: BackdropFilter(
-                filter: ImageFilter.blur(
-                  sigmaX: blurSigma,
-                  sigmaY: blurSigma,
-                ),
+                filter: ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
                 child: ColoredBox(
                   color: Colors.black.withValues(
                     alpha: (isDark ? 0.56 : 0.32) * t,

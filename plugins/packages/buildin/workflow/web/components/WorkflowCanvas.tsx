@@ -64,6 +64,14 @@ export const nodeTypes = {
       previous.data === next.data && previous.selected === next.selected,
   ),
 };
+/** Supplies names for the icon-only controls exposed by the embedded WebView. */
+export const flowAriaLabels = {
+  "controls.ariaLabel": russianPluginUi() ? "Управление холстом" : "画布控制",
+  "controls.zoomIn.ariaLabel": russianPluginUi() ? "Увеличить" : "放大",
+  "controls.zoomOut.ariaLabel": russianPluginUi() ? "Уменьшить" : "缩小",
+  "controls.fitView.ariaLabel": russianPluginUi() ? "Уместить сценарий на экране" : "适应画布",
+} satisfies NonNullable<ReactFlowProps["ariaLabelConfig"]>;
+
 export const fitOptions = { maxZoom: 1, padding: 0.2 };
 export const flowOptions = { hideAttribution: true };
 

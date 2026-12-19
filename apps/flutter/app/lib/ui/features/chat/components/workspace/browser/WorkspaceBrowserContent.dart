@@ -240,31 +240,41 @@ class _WorkspaceBrowserContentState extends State<WorkspaceBrowserContent> {
           item.state == WorkspaceBrowserDownloadState.pending,
     );
     final item = active.isEmpty ? items.first : active.first;
-    return Material(
-      color: Theme.of(context).colorScheme.surfaceContainerLow,
-      child: InkWell(
-        onTap: _openDownloadSheet,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          child: Row(
-            children: <Widget>[
-              const Icon(Icons.download_outlined, size: 20),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  '${item.fileName} · ${workspaceDownloadStatus(l10n, item)}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.bodySmall,
+    final semanticLabel =
+        '${item.fileName}，${workspaceDownloadStatus(l10n, item)}';
+    return Semantics(
+      container: true,
+      excludeSemantics: true,
+      button: true,
+      label: semanticLabel,
+      hint: l10n.downloads,
+      onTap: _openDownloadSheet,
+      child: Material(
+        color: Theme.of(context).colorScheme.surfaceContainerLow,
+        child: InkWell(
+          onTap: _openDownloadSheet,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            child: Row(
+              children: <Widget>[
+                const Icon(Icons.download_outlined, size: 20),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '${item.fileName} · ${workspaceDownloadStatus(l10n, item)}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              Text(
-                l10n.downloads,
-                style: Theme.of(context).textTheme.labelMedium,
-              ),
-              const Icon(Icons.chevron_right, size: 20),
-            ],
+                const SizedBox(width: 8),
+                Text(
+                  l10n.downloads,
+                  style: Theme.of(context).textTheme.labelMedium,
+                ),
+                const Icon(Icons.chevron_right, size: 20),
+              ],
+            ),
           ),
         ),
       ),

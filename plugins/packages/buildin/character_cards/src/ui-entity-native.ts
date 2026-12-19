@@ -247,13 +247,13 @@ function renderNativeEntity(ctx: ComposeDslContext, input: NativeEntityInput, li
   const caption = (value: string): ComposeNode => ctx.UI.Text({ text: value, fillMaxWidth: true, style: "bodySmall", color: colors.onSurfaceVariant });
   const section = (title: string, value: string): ComposeNode => ctx.UI.Column({ key: "preview-" + title, fillMaxWidth: true, paddingBottom: 12, spacing: 6 }, [
     ctx.UI.Text({ text: title, style: "labelLarge", color: colors.onSurfaceVariant }),
-    ctx.UI.SelectionContainer({}, paragraph(value)),
+    paragraph(value),
   ]);
   /** A single native field with the same fullscreen suffix and line limits as main. */
   const field = (key: string, label: string, value: string, apply: (value: string) => void, maxLines = 1): ComposeNode =>
     ctx.UI.Box({ fillMaxWidth: true, paddingBottom: 12 }, ctx.UI.TextField({ key: "entity-field-" + key, label, value, fillMaxWidth: true, enabled,
       singleLine: maxLines === 1, minLines: maxLines, maxLines, style: {}, onValueChange: apply,
-      ...(maxLines === 1 ? {} : { suffixIconWidth: 36, suffixIconHeight: 36, trailingIcon: ctx.UI.Box({ width: 36, height: 36, contentAlignment: "center" }, ctx.UI.IconButton({ key: "entity-expand-" + key, width: 28, height: 28, contentPadding: { horizontal: 0, vertical: 0 }, enabled,
+      ...(maxLines === 1 ? {} : { suffixIconWidth: 36, suffixIconHeight: 36, trailingIcon: ctx.UI.Box({ width: 36, height: 36, contentAlignment: "center" }, ctx.UI.IconButton({ key: "entity-expand-" + key, tooltip: format("expandEditor", label), width: 28, height: 28, contentPadding: { horizontal: 0, vertical: 0 }, enabled,
         onClick: () => { assertOwner(); update({ expanded: { key, label, value, apply }, fullscreen: true }); } }, ctx.UI.Icon({ name: "Fullscreen", size: 18 }))) }),
     }));
   const check = (key: string, label: string, checked: boolean, apply: (checked: boolean) => void): ComposeNode =>
@@ -284,7 +284,7 @@ function renderNativeEntity(ctx: ComposeDslContext, input: NativeEntityInput, li
         paddingBottom: index === children.length - 1 ? padding.paddingBottom : 0,
       }, child)));
   const tabs = (key: string, labels: string[], selected: number, apply: (tab: number) => void): ComposeNode => ctx.UI.PrimaryTabRow({ key, fillMaxWidth: true, selectedTabIndex: selected,
-    tabs: labels.map((label, tab) => ctx.UI.Tab({ key: key + "-" + tab, selected: selected === tab, enabled, onClick: () => { assertOwner(); apply(tab); } }, ctx.UI.Text({ text: label, style: "titleSmall" }))),
+    tabs: labels.map((label, tab) => ctx.UI.Tab({ key: key + "-" + tab, semanticsLabel: label, selected: selected === tab, enabled, onClick: () => { assertOwner(); apply(tab); } }, ctx.UI.Text({ text: label, style: "titleSmall" }))),
   });
   const standardButton = (key: string, label: string, action: () => Promise<ToolPkgTypes.JsonValue> | Promise<void> | ToolPkgTypes.JsonValue | void, filled = false): ComposeNode =>
     filled ? ctx.UI.Button({ key, text: label, enabled, onClick: action }) : ctx.UI.TextButton({ key, text: label, enabled, onClick: action });
@@ -293,7 +293,7 @@ function renderNativeEntity(ctx: ComposeDslContext, input: NativeEntityInput, li
     return ctx.UI.Column({ key: "native-entity-panel", ...(state.fullscreen ? { fillMaxSize: true } : { width, height }), modifier: ctx.Modifier.clip({ cornerRadius: state.fullscreen ? 0 : 28 }) }, [
       ctx.UI.Row({ key: "entity-header", fillMaxWidth: true, paddingStart: 24, paddingTop: reading ? 18 : 22, paddingEnd: 16, paddingBottom: reading ? 8 : 12, verticalAlignment: "center" }, [
         ctx.UI.Text({ text: title, style: reading ? "labelLarge" : "headlineSmall", fontWeight: reading ? "600" : "700", ...(reading ? { color: colors.onSurfaceVariant, fontSize: 14 } : {}), maxLines: 2, overflow: "ellipsis", weight: 1 }),
-        ctx.UI.IconButton({ key: "entity-close", icon: "Close", enabled, onClick: close }),
+        ctx.UI.IconButton({ key: "entity-close", icon: "Close", tooltip: text("close"), enabled, onClick: close }),
       ]),
       ...(state.busy ? [ctx.UI.LinearProgressIndicator({ fillMaxWidth: true })] : []),
       ...(state.error === "" ? [] : [ctx.UI.Text({ key: "entity-error", text: state.error, color: colors.error, fillMaxWidth: true, paddingHorizontal: 24, paddingBottom: 12 })]),
