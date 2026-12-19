@@ -1,13 +1,3 @@
-﻿$ErrorActionPreference = 'Stop'
-[Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
-[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
-Add-Type -AssemblyName System.Drawing, System.Windows.Forms
-$assemblies = @('System.Windows.Forms', 'System.Drawing', 'System.Web.Extensions',
-    [System.Windows.Automation.AutomationElement].Assembly.Location,
-    [System.Windows.Automation.AutomationProperty].Assembly.Location,
-    [System.Windows.Rect].Assembly.Location)
-Add-Type -ReferencedAssemblies $assemblies @'
 using System.Windows.Automation;
 using System;
 using System.Runtime.InteropServices;
@@ -21,21 +11,29 @@ using System.Windows.Forms;
 public static class OperitUiTree {
     private static readonly System.Web.Script.Serialization.JavaScriptSerializer json =
         new System.Web.Script.Serialization.JavaScriptSerializer { MaxJsonLength = 32 * 1024 * 1024, RecursionLimit = Int32.MaxValue };
-    private static readonly CacheRequest snapshot = CreateRequest();
+    private static readonly CacheRequest snapshot = CreateRequest(false);
+    private static readonly CacheRequest hitTest = CreateRequest(true);
 
     /// Reuses only the property specification. UI elements belong to a single observation.
-    private static CacheRequest CreateRequest() {
+    private static CacheRequest CreateRequest(bool forInput) {
         var request = new CacheRequest { TreeScope = TreeScope.Subtree, TreeFilter = Automation.RawViewCondition };
+        request.Add(AutomationElement.BoundingRectangleProperty);
+        request.Add(AutomationElement.ControlTypeProperty);
+        request.Add(AutomationElement.IsEnabledProperty);
+        request.Add(AutomationElement.IsOffscreenProperty);
+        request.Add(AutomationElement.IsInvokePatternAvailableProperty);
+        request.Add(AutomationElement.IsSelectionItemPatternAvailableProperty);
+        request.Add(AutomationElement.IsTogglePatternAvailableProperty);
+        if (forInput) return request;
+        request.AutomationElementMode = AutomationElementMode.None;
         foreach (var property in new[] {
-            AutomationElement.BoundingRectangleProperty, AutomationElement.IsPasswordProperty,
+            AutomationElement.ProcessIdProperty, AutomationElement.IsPasswordProperty,
             AutomationElement.NameProperty, AutomationElement.ClassNameProperty,
             AutomationElement.HelpTextProperty, AutomationElement.AutomationIdProperty,
-            AutomationElement.ControlTypeProperty, AutomationElement.IsEnabledProperty,
             AutomationElement.HasKeyboardFocusProperty, AutomationElement.IsKeyboardFocusableProperty,
-            AutomationElement.IsOffscreenProperty, AutomationElement.RuntimeIdProperty,
-            AutomationElement.IsInvokePatternAvailableProperty, AutomationElement.IsSelectionItemPatternAvailableProperty,
-            AutomationElement.IsTogglePatternAvailableProperty, AutomationElement.IsExpandCollapsePatternAvailableProperty,
-            AutomationElement.IsValuePatternAvailableProperty, AutomationElement.IsTextPatternAvailableProperty
+            AutomationElement.RuntimeIdProperty, AutomationElement.NativeWindowHandleProperty, ValuePattern.ValueProperty,
+            ValuePattern.IsReadOnlyProperty, AutomationElement.IsValuePatternAvailableProperty,
+            AutomationElement.IsExpandCollapsePatternAvailableProperty
         }) request.Add(property);
         return request;
     }
@@ -45,30 +43,23 @@ public static class OperitUiTree {
         return true.Equals(element.GetCachedPropertyValue(property));
     }
 
-    /// Reads editable and document text only when exposed by a non-password field.
+    /// Uses only the captured label and value. Document descendants supply their own text.
     private static string ReadText(AutomationElement element) {
         var info = element.Cached;
         if (info.IsPassword) return null;
         var text = info.Name;
-        object pattern;
-        if (Has(element, AutomationElement.IsValuePatternAvailableProperty) && element.TryGetCurrentPattern(ValuePattern.Pattern, out pattern)) {
-            var value = ((ValuePattern)pattern).Current.Value;
-            if (!String.IsNullOrEmpty(value) && value != text) text = String.IsNullOrEmpty(text) ? value : text + "\n" + value;
-        }
-        if (Has(element, AutomationElement.IsTextPatternAvailableProperty) && element.TryGetCurrentPattern(TextPattern.Pattern, out pattern)) {
-            var value = ((TextPattern)pattern).DocumentRange.GetText(-1);
-            if (!String.IsNullOrEmpty(value) && value != text) text = String.IsNullOrEmpty(text) ? value : text + "\n" + value;
-        }
-        return text;
+        var value = element.GetCachedPropertyValue(ValuePattern.ValueProperty, true) as string;
+        if (String.IsNullOrEmpty(value) || value == text) return text;
+        return String.IsNullOrEmpty(text) ? value : text + "\n" + value;
     }
 
-    /// Builds the existing plugin wire shape without a PowerShell pipeline per node.
-    private static object Node(AutomationElement element, int ox, int oy) {
+    /// Builds the existing plugin wire shape from cached properties alone.
+    private static object Node(AutomationElement element, int ox, int oy, int focusedChild) {
         var info = element.Cached;
         var rect = info.BoundingRectangle;
         var children = new List<object>();
         var nodes = element.CachedChildren;
-        if (nodes != null) foreach (AutomationElement child in nodes) children.Add(Node(child, ox, oy));
+        if (nodes != null) foreach (AutomationElement child in nodes) children.Add(Node(child, ox, oy, focusedChild));
         return new {
             className = info.ClassName, text = ReadText(element), contentDesc = info.HelpText, resourceId = info.AutomationId,
             bounds = rect.IsEmpty || rect.Width <= 0 || rect.Height <= 0 ? null : String.Format("[{0},{1}][{2},{3}]",
@@ -77,7 +68,11 @@ public static class OperitUiTree {
                 Has(element, AutomationElement.IsSelectionItemPatternAvailableProperty) || Has(element, AutomationElement.IsTogglePatternAvailableProperty) ||
                 Has(element, AutomationElement.IsExpandCollapsePatternAvailableProperty)),
             properties = new {
-                role = info.ControlType.ProgrammaticName, isEnabled = info.IsEnabled, isFocused = info.HasKeyboardFocus,
+                value = info.IsPassword ? null : element.GetCachedPropertyValue(ValuePattern.ValueProperty, true) as string,
+                role = info.ControlType.ProgrammaticName, isEnabled = info.IsEnabled, isFocused = info.HasKeyboardFocus ||
+                    (focusedChild != 0 && info.ControlType == ControlType.Edit && info.NativeWindowHandle == focusedChild),
+                isEditable = Has(element, AutomationElement.IsValuePatternAvailableProperty) &&
+                    !Has(element, ValuePattern.IsReadOnlyProperty) && info.IsKeyboardFocusable,
                 isStaticText = info.ControlType == ControlType.Text,
                 isFocusable = info.IsKeyboardFocusable, isOffscreen = info.IsOffscreen, isPassword = info.IsPassword,
                 runtimeId = String.Join(".", (int[])element.GetCachedPropertyValue(AutomationElement.RuntimeIdProperty))
@@ -86,43 +81,61 @@ public static class OperitUiTree {
         };
     }
 
-    /// Serializes one fresh snapshot, preserving hierarchy without flattening it.
-    public static string Read(AutomationElement root, int ox, int oy) {
-        return json.Serialize(Node(root.GetUpdatedCache(snapshot), ox, oy));
+    /// Reads the window identity and descendants in one cache request without live element references.
+    public static string Read(IntPtr window, int ox, int oy, bool selected) {
+        AutomationElement root;
+        using (snapshot.Activate()) root = AutomationElement.FromHandle(window);
+        if (root == null) throw new ElementNotAvailableException("The selected window has no accessible root");
+        var info = root.Cached;
+        var focus = selected ? OperitUiInput.FocusedWindow(window) : window;
+        using (var process = System.Diagnostics.Process.GetProcessById(info.ProcessId)) {
+            return json.Serialize(new {
+                windowId = window.ToInt64().ToString(), packageName = process.ProcessName, activityName = info.Name,
+                scope = selected ? "window" : "desktop", truncated = false, uiElements = Node(root, ox, oy, focus == window ? 0 : focus.ToInt32())
+            });
+        }
     }
 
-    /// Resolves an actionable control inside the selected window even when another app covers it.
+    /// Inspect descendants independently of the bounds and state of layout and rendering containers.
     private static AutomationElement Hit(AutomationElement element, int x, int y) {
-        var info = element.Cached;
-        if (info.IsOffscreen || !info.IsEnabled) return null;
-        if (!info.BoundingRectangle.IsEmpty && !info.BoundingRectangle.Contains(x, y)) return null;
         var children = element.CachedChildren;
         if (children != null) foreach (AutomationElement child in children) {
             var hit = Hit(child, x, y);
             if (hit != null) return hit;
         }
-        if (info.BoundingRectangle.IsEmpty) return null;
-        var type = info.ControlType;
-        return type == ControlType.Button || type == ControlType.CheckBox || type == ControlType.RadioButton ||
-            type == ControlType.TabItem || type == ControlType.ListItem ? element : null;
+        var info = element.Cached;
+        if (info.IsOffscreen || !info.BoundingRectangle.Contains(x, y)) return null;
+        if (!Has(element, AutomationElement.IsInvokePatternAvailableProperty) &&
+            !Has(element, AutomationElement.IsTogglePatternAvailableProperty) &&
+            !Has(element, AutomationElement.IsSelectionItemPatternAvailableProperty)) return null;
+        if (!info.IsEnabled) throw new InvalidOperationException("UI_INPUT_REJECTED: The control is disabled.");
+        return element;
     }
 
     /// Uses semantic activation for UIA controls and native pointer delivery for pointer surfaces.
-    public static void Tap(AutomationElement root, IntPtr window, int x, int y, int ox, int oy) {
-        OperitUiInput.WindowTarget(window, x, y);
-        var element = Hit(root.GetUpdatedCache(snapshot), x + ox, y + oy);
+    public static void Tap(IntPtr window, int x, int y, int ox, int oy) {
+        var target = OperitUiInput.WindowTarget(window, x, y);
+        if (OperitUiInput.IsPushButton(target)) {
+            OperitUiInput.NotifyButton(window, target);
+            return;
+        }
+        AutomationElement root;
+        using (hitTest.Activate()) root = AutomationElement.FromHandle(window);
+        if (root == null) throw new ElementNotAvailableException("The selected window has no accessible root");
+        var element = Hit(root, x + ox, y + oy);
         if (element == null) {
             OperitUiInput.WindowMouse(window, x, y, 2);
             OperitUiInput.WindowMouse(window, x, y, 4);
             return;
         }
-        var type = element.Cached.ControlType;
-        if (type == ControlType.Button) ((InvokePattern)element.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
-        else if (type == ControlType.CheckBox) ((TogglePattern)element.GetCurrentPattern(TogglePattern.Pattern)).Toggle();
+        if (Has(element, AutomationElement.IsTogglePatternAvailableProperty))
+            ((TogglePattern)element.GetCurrentPattern(TogglePattern.Pattern)).Toggle();
+        else if (Has(element, AutomationElement.IsInvokePatternAvailableProperty))
+            ((InvokePattern)element.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
         else ((SelectionItemPattern)element.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
     }
 }
-public static class OperitUiInput {
+public static partial class OperitUiInput {
     /// Reads process names once per observation, without a system scan per HWND.
     public static Dictionary<int, string> ProcessNames() {
         var names = new Dictionary<int, string>();
@@ -150,12 +163,15 @@ public static class OperitUiInput {
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr device, uint flags);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr GetProp(IntPtr window, string name);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool SetProp(IntPtr window, string name, IntPtr value);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr RemoveProp(IntPtr window, string name);
     [DllImport("user32.dll")] private static extern bool ScreenToClient(IntPtr window, ref POINT point);
     [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr window, ref POINT point);
     [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr parent, uint command);
     [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr window);
     [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent, IntPtr child);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder name, int length);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern int GetWindowLong(IntPtr window, int index);
+    [DllImport("user32.dll")] private static extern IntPtr GetParent(IntPtr window);
+    [DllImport("user32.dll")] private static extern int GetDlgCtrlID(IntPtr window);
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool PostMessage(IntPtr window, uint message, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr wparam, IntPtr lparam, uint flags, uint timeout, out UIntPtr result);
     [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint thread, ref GUIINFO info);
@@ -168,12 +184,17 @@ public static class OperitUiInput {
         public uint size, flags; public IntPtr active, focus, capture, menu, move, caret; public RECT caretRect;
     }
     [StructLayout(LayoutKind.Sequential)] private struct RECT { public int left, top, right, bottom; }
-    /// Enumerates native top-level windows without walking their accessibility descendants.
-    public static IntPtr[] Windows() {
-        var windows = new List<IntPtr>();
-        if (!EnumWindows((window, parameter) => { if (IsWindowVisible(window) || GetProp(window, "Operit.Automation.Hosted") != IntPtr.Zero) windows.Add(window); return true; }, IntPtr.Zero))
+    /// Snapshots the preview-to-source properties owned by live HWNDs in the same enumeration.
+    public static Dictionary<IntPtr, IntPtr> Previews(List<IntPtr> windows = null) {
+        var previews = new Dictionary<IntPtr, IntPtr>();
+        if (!EnumWindows((window, parameter) => {
+            var source = GetProp(window, "Operit.Automation.Preview");
+            if (source == IntPtr.Zero) { if (windows != null) windows.Add(window); }
+            else if (source != new IntPtr(1)) previews[source] = window;
+            return true;
+        }, IntPtr.Zero))
             throw new InvalidOperationException("Windows could not enumerate desktop windows");
-        return windows.ToArray();
+        return previews;
     }
     /// Reads a native title without requiring the target accessibility provider to respond.
     public static string Title(IntPtr window) {
@@ -201,9 +222,8 @@ public static class OperitUiInput {
         return new[] { rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top };
     }
     /// Locates the rendered preview content for indicators while keeping automation source-local.
-    public static string VisualBounds(IntPtr window) {
-        var preview = GetProp(window, "Operit.Automation.Hosted");
-        if (preview == IntPtr.Zero) return Bounds(window);
+    public static string VisualBounds(IntPtr window, IntPtr preview) {
+        if (preview == IntPtr.Zero || GetProp(preview, "Operit.Automation.Preview") != window) return Bounds(window);
         RECT client;
         var origin = new POINT();
         if (!GetClientRect(preview, out client) || !ClientToScreen(preview, ref origin))
@@ -213,6 +233,16 @@ public static class OperitUiInput {
         int width = Math.Max(1, (int)(frame[2] * scale)), height = Math.Max(1, (int)(frame[3] * scale));
         int left = origin.x + (client.right - width) / 2, top = origin.y + (client.bottom - height) / 2;
         return String.Format("[{0},{1}][{2},{3}]", left, top, left + width, top + height);
+    }
+    /// A hosted thumbnail excludes non-client chrome, while input is window-local.
+    public static string PreviewInputBounds(IntPtr window, IntPtr preview) {
+        if (preview == IntPtr.Zero || GetProp(preview, "Operit.Automation.Preview") != window) return null;
+        RECT client, outer;
+        var origin = new POINT();
+        if (!GetClientRect(window, out client) || !GetWindowRect(window, out outer) ||
+            !ClientToScreen(window, ref origin)) return null;
+        int x = origin.x - outer.left, y = origin.y - outer.top;
+        return String.Format("[{0},{1}][{2},{3}]", x, y, x + client.right, y + client.bottom);
     }
     /// Reads the source client area so preview chrome never adds a second system title bar.
     public static int[] ClientSize(IntPtr window) {
@@ -233,6 +263,23 @@ public static class OperitUiInput {
         var target = ClientWindowAt(window, SurfacePoint(Frame(window), x, y));
         if (target == IntPtr.Zero) throw new InvalidOperationException("Use the preview's native title bar for window controls");
         return target;
+    }
+    /// Identifies standard Win32 push buttons, excluding checkboxes and other stateful button styles.
+    public static bool IsPushButton(IntPtr target) {
+        var name = new StringBuilder(256);
+        GetClassName(target, name, name.Capacity);
+        const int GWL_STYLE = -16, BS_TYPEMASK = 15, BS_DEFPUSHBUTTON = 1;
+        return String.Equals(name.ToString(), "Button", StringComparison.OrdinalIgnoreCase)
+            && (GetWindowLong(target, GWL_STYLE) & BS_TYPEMASK) <= BS_DEFPUSHBUTTON;
+    }
+    /// Delivers BN_CLICKED directly because the standard UIA button proxy activates the source HWND.
+    public static void NotifyButton(IntPtr window, IntPtr button) {
+        const uint WM_COMMAND = 0x0111;
+        var parent = GetParent(button);
+        if (!IsWindowTarget(window, parent) || !IsChild(window, button) || !IsWindowEnabled(button))
+            throw new InvalidOperationException("The selected button is no longer available");
+        if (!PostMessage(parent, WM_COMMAND, new IntPtr(GetDlgCtrlID(button) & 0xffff), button))
+            RejectWindowInput(parent, WM_COMMAND, Marshal.GetLastWin32Error());
     }
     /// Searches enabled, visible child windows within the selected client area.
     private static IntPtr ClientWindowAt(IntPtr window, POINT screen) {
@@ -460,15 +507,24 @@ public static class OperitUiInput {
         if (phase == "up") { Mouse(desktopUp[button]); desktopButtons.Remove(button); }
     }
     /// Delivers pixel-based wheel deltas with native wheel units.
+    private static bool WindowWheel(IntPtr window, POINT screen, int dx, int dy) {
+        var target = ClientWindowAt(window, screen);
+        if (target == IntPtr.Zero) return false;
+        int position = MessagePoint(screen);
+        int flags = WindowModifiers(window) | dragButtons;
+        if (dy != 0) PostWindowInput(target, 0x020a, (Math.Max(-32768, Math.Min(32767, -dy)) << 16) | flags, position);
+        if (dx != 0) PostWindowInput(target, 0x020e, (Math.Max(-32768, Math.Min(32767, dx)) << 16) | flags, position);
+        return true;
+    }
+    /// Scrolls at a point relative to the window frame.
+    public static void Scroll(IntPtr window, int x, int y, int dx, int dy) {
+        if (!WindowWheel(window, SurfacePoint(Frame(window), x, y), dx, dy))
+            throw new InvalidOperationException("No scroll target at this point");
+    }
     public static void SurfaceScroll(IntPtr window, int x, int y, int dx, int dy, string displayId) {
         if (window != IntPtr.Zero) {
             var screen = SurfacePoint(VideoFrame(window), x, y);
-            var target = ClientWindowAt(window, screen);
-            if (target == IntPtr.Zero) return;
-            int position = MessagePoint(screen);
-            int flags = WindowModifiers(window) | dragButtons;
-            if (dy != 0) PostWindowInput(target, 0x020a, (Math.Max(-32768, Math.Min(32767, -dy)) << 16) | flags, position);
-            if (dx != 0) PostWindowInput(target, 0x020e, (Math.Max(-32768, Math.Min(32767, dx)) << 16) | flags, position);
+            WindowWheel(window, screen, dx, dy);
             return;
         }
         SurfacePointer(window, x, y, "move", 0, displayId);
@@ -510,16 +566,20 @@ public static class OperitUiInput {
         dragButtons = 0;
         dragRoot = dragTarget = IntPtr.Zero;
     }
+    /// Copies the requested HWND or desktop pixels for both PNG and JPEG capture.
+    private static void CapturePixels(IntPtr window, int[] frame, Bitmap source) {
+        using (var graphics = Graphics.FromImage(source)) {
+            if (window == IntPtr.Zero) graphics.CopyFromScreen(frame[0], frame[1], 0, 0, source.Size);
+            else { var dc = graphics.GetHdc(); try { if (!PrintWindow(window, dc, 2)) throw new InvalidOperationException("Windows could not capture the requested window"); } finally { graphics.ReleaseHdc(dc); } }
+        }
+    }
     /// Captures directly into native JPEG encoding without a PNG encode/decode round trip.
     public static string SurfaceFrame(IntPtr window, int maxWidth, long quality, string displayId) {
         var desktop = DisplayFrame(displayId);
         var frame = window == IntPtr.Zero ? new[] {desktop.Left,desktop.Top,desktop.Width,desktop.Height} : Frame(window);
         if (frame[2] <= 0 || frame[3] <= 0) throw new InvalidOperationException("The surface has no drawable pixels");
         using (var source = new Bitmap(frame[2], frame[3], PixelFormat.Format24bppRgb)) {
-            using (var graphics = Graphics.FromImage(source)) {
-                if (window == IntPtr.Zero) graphics.CopyFromScreen(frame[0], frame[1], 0, 0, source.Size);
-                else { var dc = graphics.GetHdc(); try { if (!PrintWindow(window, dc, 2)) throw new InvalidOperationException("Windows could not capture the requested window"); } finally { graphics.ReleaseHdc(dc); } }
-            }
+            CapturePixels(window, frame, source);
             int width = Math.Min(maxWidth, source.Width), height = Math.Max(1, (int)((long)source.Height * width / source.Width));
             using (var scaled = new Bitmap(width, height, PixelFormat.Format24bppRgb))
             using (var graphics = Graphics.FromImage(scaled))
@@ -542,12 +602,11 @@ public sealed class OperitWindowPreview : System.Windows.Forms.Form {
     private OperitRoundedThumbnail thumbnail;
     private readonly System.Windows.Forms.Timer lifetime = new System.Windows.Forms.Timer();
     private readonly System.Threading.Tasks.Task<string> input;
-    private bool ownsSource;
     private OperitPreviewShadow shadow;
     private readonly ContextMenuStrip actions = new ContextMenuStrip();
     private bool dragging, docked, openOriginal, maximizeOriginal;
     private Point dragStart, dragOrigin;
-    private System.Drawing.Size expandedSize;
+    private Rectangle expandedBounds;
     /// Scales chrome in display-independent units rather than fixed physical pixels.
     public float DisplayScale { get { return OperitUiInput.GetDpiForWindow(Handle) / 96f; } }
     /// Shares one visible radius between the live thumbnail mask and its shadow silhouette.
@@ -558,35 +617,33 @@ public sealed class OperitWindowPreview : System.Windows.Forms.Form {
         get { var value = base.CreateParams; value.ExStyle |= 0x08000080; return value; }
     }
     /// Owns the exact source and the parent pipe, with no full-desktop capture in the rendering path.
-    public OperitWindowPreview(IntPtr window) {
+    public OperitWindowPreview(IntPtr window, System.IO.StreamReader owner) {
         source = window;
         Text = "Operit · " + OperitUiInput.Title(window);
         TopMost = true; ShowInTaskbar = false; MaximizeBox = false; MinimizeBox = false;
         FormBorderStyle = System.Windows.Forms.FormBorderStyle.None;
         StartPosition = System.Windows.Forms.FormStartPosition.Manual;
-        var bounds = System.Windows.Forms.Screen.PrimaryScreen.WorkingArea;
-        SetPreviewWidth(320);
-        Location = new System.Drawing.Point(bounds.Right - Width - 16, bounds.Top + 16);
+        SetPreviewWidth(0);
         BackColor = System.Drawing.Color.FromArgb(24, 24, 24);
         actions.ShowImageMargin = false;
         actions.BackColor = Color.FromArgb(37, 42, 51); actions.ForeColor = Color.FromArgb(241, 243, 248);
         actions.Items.Add("Open original window", null, (sender, e) => { openOriginal = true; Close(); });
         actions.Items.Add("Fullscreen", null, (sender, e) => { openOriginal = true; maximizeOriginal = true; Close(); });
         var minimize = actions.Items.Add("Minimize preview", null, (sender, e) => {
-            if (docked) { docked = false; ClientSize = expandedSize; }
-            else { expandedSize = ClientSize; docked = true; ClientSize = new System.Drawing.Size(64, 64);
+            if (docked) { docked = false; Bounds = expandedBounds; }
+            else { expandedBounds = Bounds; docked = true; ClientSize = new System.Drawing.Size(64, 64);
                 var area = Screen.PrimaryScreen.WorkingArea; Location = new Point(area.Right - Width - 16, area.Top + 16); }
         });
         var sizes = new ToolStripMenuItem("Preview size");
-        foreach (int width in new[] { 240, 320, 480 }) {
+        foreach (int width in new[] { 0, 240, 320, 480 }) {
             int selectedWidth = width;
-            sizes.DropDownItems.Add(width + " px", null, (sender, e) => { docked = false; SetPreviewWidth(selectedWidth); });
+            sizes.DropDownItems.Add(width == 0 ? "Automatic" : width + " px", null, (sender, e) => { docked = false; SetPreviewWidth(selectedWidth); });
         }
         actions.Items.Add(sizes); actions.Items.Add(new ToolStripSeparator());
         actions.Items.Add("Close preview", null, (sender, e) => Close());
         actions.Opening += (sender, e) => { minimize.Text = docked ? "Restore preview" : "Minimize preview"; };
         ContextMenuStrip = actions;
-        input = System.Threading.Tasks.Task.Factory.StartNew(() => Console.In.ReadLine());
+        input = owner.ReadLineAsync();
         lifetime.Interval = 50;
         lifetime.Tick += OnLifetime;
     }
@@ -594,8 +651,19 @@ public sealed class OperitWindowPreview : System.Windows.Forms.Form {
     private void SetPreviewWidth(int width) {
         var client = OperitUiInput.ClientSize(source);
         if (client[2] <= 0 || client[3] <= 0) throw new InvalidOperationException("The source has no drawable client area");
-        double scale = Math.Min((double)width / client[2], Screen.PrimaryScreen.WorkingArea.Height * 0.7 / client[3]);
-        ClientSize = new System.Drawing.Size(Math.Max(64, (int)(client[2] * scale)), Math.Max(64, (int)(client[3] * scale)));
+        var area = (Visible ? Screen.FromControl(this) : Screen.PrimaryScreen).WorkingArea;
+        double dpi = DisplayScale;
+        int margin = (int)Math.Round(16 * dpi);
+        bool automatic = width == 0;
+        double maxWidth = automatic ? Math.Min(280 * dpi, area.Width / 4.0) : Math.Min(width, area.Width - 2 * margin);
+        double maxHeight = automatic ? Math.Min(216 * dpi, area.Height / 4.0) : area.Height * 0.7;
+        double scale = Math.Min(maxWidth / client[2], maxHeight / client[3]);
+        if (automatic) scale = Math.Min(1, scale);
+        int w = Math.Max(1, (int)Math.Round(client[2] * scale));
+        int h = Math.Max(1, (int)Math.Round(client[3] * scale));
+        int right = Visible ? Math.Min(area.Right, Right) : area.Right - margin;
+        int top = Visible ? Math.Max(area.Top, Top) : area.Top + margin;
+        Bounds = new Rectangle(Math.Max(area.Left, right - w), Math.Min(area.Bottom - h, top), w, h);
     }
     /// Registers the live thumbnail without changing source visibility, position or input styles.
     protected override void OnShown(EventArgs e) {
@@ -605,25 +673,21 @@ public sealed class OperitWindowPreview : System.Windows.Forms.Form {
     /// Publishes readiness only after the live viewing panel is visible.
     private void StartPreview() {
         try {
-            if (OperitUiInput.GetProp(source, "Operit.Automation.Hosted") != IntPtr.Zero)
+            if (OperitUiInput.Previews().ContainsKey(source))
                 throw new InvalidOperationException("The source window already belongs to a preview");
             thumbnail = new OperitRoundedThumbnail(Handle, source);
             UpdateThumbnail();
-            if (!OperitUiInput.SetProp(source, "Operit.Automation.Hosted", Handle))
-                throw new InvalidOperationException("Windows denied preview ownership");
-            ownsSource = true;
-            if (!OperitUiInput.SetProp(Handle, "Operit.Automation.Preview", new IntPtr(1)))
+            if (!OperitUiInput.SetProp(Handle, "Operit.Automation.Preview", source))
                 throw new InvalidOperationException("Windows denied preview identity");
             OperitUiInput.ShowWindow(Handle, 4);
             shadow = new OperitPreviewShadow(this);
             shadow.Show(this);
             shadow.RefreshShadow();
             lifetime.Start();
-            Console.WriteLine("{\"ready\":true,\"windowId\":\"" + Handle.ToInt64() + "\",\"bounds\":\"" + OperitUiInput.Bounds(Handle) + "\"}"); Console.Out.Flush();
+            OperitUiInput.PreviewReply(new { ready = true, windowId = Handle.ToInt64().ToString(), bounds = OperitUiInput.Bounds(Handle) });
         } catch (Exception error) {
-            string message = error.Message.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "\\r").Replace("\n", "\\n");
-            Console.WriteLine("{\"ready\":false,\"error\":\"" + message + "\"}"); Console.Out.Flush();
-            Console.Error.WriteLine(error); Close();
+            OperitUiInput.PreviewFailed(error);
+            Close();
         }
     }
     /// Keeps source size and preview geometry synchronized without a screenshot polling loop.
@@ -685,7 +749,6 @@ public sealed class OperitWindowPreview : System.Windows.Forms.Form {
         lifetime.Stop(); lifetime.Dispose();
         if (shadow != null) { shadow.Close(); shadow.Dispose(); shadow = null; }
         actions.Dispose();
-        if (ownsSource && OperitUiInput.IsWindow(source)) OperitUiInput.RemoveProp(source, "Operit.Automation.Hosted");
         if (thumbnail != null) { thumbnail.Dispose(); thumbnail = null; }
         if (openOriginal && OperitUiInput.IsWindow(source)) {
             OperitUiInput.ShowWindow(source, maximizeOriginal ? 3 : 9);
@@ -841,197 +904,3 @@ public sealed class OperitPreviewShadow : Form {
         }
     }
 }
-'@
-if ([OperitUiInput]::SetThreadDpiAwarenessContext([IntPtr](-4)) -eq [IntPtr]::Zero) {
-    throw 'Windows could not enable physical desktop coordinates for UI automation'
-}
-
-# Executes one explicit request without terminating a persistent provider.
-function Invoke-UiRequest($request) {
-$params = $request.parameters
-if ($request.operation -eq 'list_displays') {
-    $displays = @([System.Windows.Forms.Screen]::AllScreens | ForEach-Object { @{
-        displayId = $_.DeviceName; title = $_.DeviceName; width = $_.Bounds.Width; height = $_.Bounds.Height; isPrimary = $_.Primary
-    } })
-    return (ConvertTo-Json -InputObject @{ displays = $displays } -Depth 4 -Compress)
-}
-if ($request.operation -eq 'surface_capabilities') {
-    return '{"maxFps":120,"physicalKeyboard":true,"systemKeys":["ENTER","TAB","ESCAPE","BACKSPACE","DELETE","HOME","END","LEFT","UP","RIGHT","DOWN"],"textMode":"insert"}'
-}
-if ($request.operation -eq 'capture_surface' -or $request.operation -eq 'interact_surface') {
-    $identity = $params.target_window_id
-    $displayId = if ($null -ne $identity -and ([string]$identity).StartsWith('display:', [StringComparison]::Ordinal)) { ([string]$identity).Substring(8) } else { $null }
-    $target = if ($null -eq $identity -or $null -ne $displayId) { [IntPtr]::Zero } else { [IntPtr]([long]::Parse([string]$identity)) }
-    if ($null -ne $displayId) { $null = [OperitUiInput]::DisplayFrame($displayId) }
-    if ($target -ne [IntPtr]::Zero -and (![OperitUiInput]::IsWindow($target) -or [OperitUiInput]::IsIconic($target))) { throw 'The requested window is unavailable or minimized' }
-    if ($request.operation -eq 'capture_surface') { return [OperitUiInput]::SurfaceFrame($target, $params.max_width, $params.quality, $displayId) }
-    [OperitUiInput]::ValidateSurfaceWindow($target)
-    foreach ($event in $params.inputs) {
-        switch ($event.type) {
-            'pointer' { [OperitUiInput]::SurfacePointer($target, $event.x, $event.y, $event.phase, $event.button, $displayId) }
-            'key' { [OperitUiInput]::SurfaceKey($target, $event.usage, $event.down) }
-            'scroll' { [OperitUiInput]::SurfaceScroll($target, $event.x, $event.y, $event.dx, $event.dy, $displayId) }
-            'text' { [OperitUiInput]::SurfaceText($target, $event.text) }
-            'release' { [OperitUiInput]::ReleaseSurfaceInput() }
-            'action' {
-                $actionParams = $event.action.parameters
-                if ($target -ne [IntPtr]::Zero) { $actionParams | Add-Member window_id ([string]$params.target_window_id); $actionParams | Add-Member hosted_window $true }
-                $null = Invoke-UiRequest ([pscustomobject]@{operation=$event.action.operation;parameters=$actionParams})
-            }
-            default { throw 'Unknown device surface input' }
-        }
-    }
-    return '{}'
-}
-
-# Describes a native window without collecting its accessibility subtree.
-function Read-Window([IntPtr]$handle, $names) {
-    [uint32]$processId = 0
-    $null = [OperitUiInput]::GetWindowThreadProcessId($handle, [ref]$processId)
-    if (!$names.ContainsKey([int]$processId)) { return }
-    return @{
-        windowId = $handle.ToInt64().ToString(); title = [OperitUiInput]::Title($handle)
-        packageName = $names[[int]$processId]; bounds = [OperitUiInput]::VisualBounds($handle)
-        isActive = $handle -eq [OperitUiInput]::GetForegroundWindow()
-        isFocused = $handle -eq [OperitUiInput]::GetForegroundWindow()
-        isMinimized = [OperitUiInput]::IsIconic($handle)
-    }
-}
-
-if ($request.operation -eq 'list_windows') {
-    $names = [OperitUiInput]::ProcessNames()
-    $windows = @([OperitUiInput]::Windows() | Where-Object { [OperitUiInput]::GetProp($_, 'Operit.Automation.Preview') -eq [IntPtr]::Zero } | ForEach-Object { Read-Window $_ $names })
-    ConvertTo-Json -InputObject $windows -Depth 5 -Compress
-    return
-}
-$selected = $null -ne $params.window_id
-$desktop = [System.Windows.Forms.SystemInformation]::VirtualScreen
-if ($request.operation -eq 'capture_screenshot' -and !$selected) {
-    $bitmap = [System.Drawing.Bitmap]::new($desktop.Width, $desktop.Height)
-    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
-    $stream = [System.IO.MemoryStream]::new()
-    try {
-        $graphics.CopyFromScreen($desktop.Left, $desktop.Top, 0, 0, $desktop.Size)
-        $bitmap.Save($stream, [System.Drawing.Imaging.ImageFormat]::Png)
-        @{ pngBase64 = [Convert]::ToBase64String($stream.ToArray()) } | ConvertTo-Json -Compress
-    } finally { $stream.Dispose(); $graphics.Dispose(); $bitmap.Dispose() }
-    return
-}
-$handle = if ($null -ne $params.window_id) { [IntPtr]([long]::Parse([string]$params.window_id)) } else { [OperitUiInput]::GetForegroundWindow() }
-if ($handle -eq [IntPtr]::Zero -or ![OperitUiInput]::IsWindow($handle)) { throw 'The selected window no longer exists' }
-if ($request.operation -eq 'preview_window') {
-    [Windows.Forms.Application]::Run([OperitWindowPreview]::new($handle))
-    return
-}
-if ($request.operation -eq 'focus_window') {
-    if ($params.hosted_window) {
-        if ([OperitUiInput]::IsIconic($handle)) { $null = [OperitUiInput]::ShowWindow($handle, 4) }
-        '{}'
-        return
-    }
-    if ([OperitUiInput]::IsIconic($handle)) { $null = [OperitUiInput]::ShowWindow($handle, 9) }
-    $null = [OperitUiInput]::SetForegroundWindow($handle)
-    if ([OperitUiInput]::GetForegroundWindow() -ne $handle) { throw 'Windows denied foreground activation of the selected window' }
-    '{}'
-    return
-}
-if ($selected -and [OperitUiInput]::IsIconic($handle)) { throw 'Focus the minimized window before inspecting or operating it' }
-$frame = [OperitUiInput]::Frame($handle)
-$originX = if ($selected) { $frame[0] } else { $desktop.Left }
-$originY = if ($selected) { $frame[1] } else { $desktop.Top }
-if ($request.operation -eq 'capture_screenshot') {
-    if ($frame[2] -le 0 -or $frame[3] -le 0) { throw 'The selected window has no drawable surface' }
-    $bitmap = [System.Drawing.Bitmap]::new($frame[2], $frame[3])
-    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
-    $stream = [System.IO.MemoryStream]::new()
-    try {
-        $device = $graphics.GetHdc()
-        try {
-            if (![OperitUiInput]::PrintWindow($handle, $device, 2)) { throw 'Windows could not capture the selected window' }
-        } finally { $graphics.ReleaseHdc($device) }
-        $bitmap.Save($stream, [System.Drawing.Imaging.ImageFormat]::Png)
-        @{ pngBase64 = [Convert]::ToBase64String($stream.ToArray()) } | ConvertTo-Json -Compress
-    } finally { $stream.Dispose(); $graphics.Dispose(); $bitmap.Dispose() }
-    return
-}
-if ($request.operation -eq 'get_page_info' -or ($request.operation -eq 'tap' -and $params.hosted_window) -or
-    ($request.operation -eq 'set_input_text' -and $null -ne $params.resource_id)) {
-    $root = [System.Windows.Automation.AutomationElement]::FromHandle($handle)
-    if ($null -eq $root) { throw 'The selected window has no accessible root' }
-}
-if ($selected -and !$params.hosted_window -and $request.operation -ne 'get_page_info' -and [OperitUiInput]::GetForegroundWindow() -ne $handle) { throw 'Focus the selected window before sending input' }
-
-# Sends an absolute-position mouse button transition in desktop pixel coordinates.
-function Send-Mouse([int]$x, [int]$y, [uint32]$flags) {
-    if ($params.hosted_window) { [OperitUiInput]::WindowMouse($handle, $x, $y, $flags); return }
-    if ($selected -and ($x -lt 0 -or $y -lt 0 -or $x -ge $frame[2] -or $y -ge $frame[3])) { throw 'Input coordinate is outside the selected window' }
-    if (![OperitUiInput]::SetCursorPos(($x + $originX), ($y + $originY))) { throw 'SetCursorPos failed' }
-    if ($flags -ne 1) { [OperitUiInput]::Mouse($flags) }
-}
-
-switch ($request.operation) {
-    'get_page_info' {
-        $node = [OperitUiTree]::Read($root, $originX, $originY)
-        $name = [OperitUiInput]::ProcessNames()[$root.Current.ProcessId]
-        if (!$name) { throw 'The selected process no longer exists' }
-        $page = @{ windowId = $handle.ToInt64().ToString(); packageName = $name; activityName = $root.Current.Name; scope = $(if ($selected) { 'window' } else { 'desktop' }); truncated = $false } | ConvertTo-Json -Compress
-        $page.Substring(0, $page.Length - 1) + ',"uiElements":' + $node + '}'
-        return
-    }
-    'tap' {
-        if ($params.hosted_window) { [OperitUiTree]::Tap($root, $handle, $params.x, $params.y, $originX, $originY) }
-        else { Send-Mouse $params.x $params.y 2; Send-Mouse $params.x $params.y 4 }
-    }
-    'long_press' { Send-Mouse $params.x $params.y 2; try { Start-Sleep -Milliseconds 600 } finally { Send-Mouse $params.x $params.y 4 } }
-    'swipe' {
-        Send-Mouse $params.start_x $params.start_y 2
-        try {
-            for ($step = 1; $step -le 30; $step++) {
-                Send-Mouse ($params.start_x + ($params.end_x - $params.start_x) * $step / 30) ($params.start_y + ($params.end_y - $params.start_y) * $step / 30) 1
-                Start-Sleep -Milliseconds ([int]($params.duration / 30))
-            }
-        } finally { Send-Mouse $params.end_x $params.end_y 4 }
-    }
-    'set_input_text' {
-        if ($null -ne $params.resource_id) {
-            $condition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty, [string]$params.resource_id)
-            $matches = $root.FindAll([System.Windows.Automation.TreeScope]::Subtree, $condition)
-            if ($matches.Count -ne 1) { throw 'Select one unique input resource ID' }
-            $element = $matches.Item(0)
-        } elseif ($params.hosted_window) { $element = [System.Windows.Automation.AutomationElement]::FromHandle([OperitUiInput]::FocusedWindow($handle)) }
-        else { $element = [System.Windows.Automation.AutomationElement]::FocusedElement }
-        if ($null -eq $element) { throw 'No matching editable element' }
-        $pattern = $element.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-        $pattern.SetValue([string]$params.text)
-    }
-    'press_key' {
-        $keys = @{ ENTER = 0x0D; TAB = 0x09; ESCAPE = 0x1B; BACKSPACE = 0x08; DELETE = 0x2E; HOME = 0x24; END = 0x23; UP = 0x26; DOWN = 0x28; LEFT = 0x25; RIGHT = 0x27 }
-        $key = $keys[[string]$params.key_code]
-        if ($null -eq $key) { throw 'Unsupported key; use ENTER, TAB, ESCAPE, BACKSPACE, DELETE, HOME, END, UP, DOWN, LEFT, RIGHT' }
-        if ($params.hosted_window) { [OperitUiInput]::WindowKey($handle, $key) }
-        else { [OperitUiInput]::Key($key) }
-    }
-    default { throw "Unknown UI operation: $($request.operation)" }
-}
-'{}'
-
-}
-
-# Keeps native libraries loaded while each frame and input batch retains an explicit target.
-$request = [Console]::In.ReadLine() | ConvertFrom-Json
-if ($request.operation -eq 'surface_worker') {
-    while ($null -ne ($line = [Console]::In.ReadLine())) {
-        try {
-            $result = Invoke-UiRequest ($line | ConvertFrom-Json)
-            # The provider already emits compact JSON. Preserve arrays and arbitrary UI tree depth.
-            if ($result -isnot [string]) { throw 'Expected one JSON response from the UI provider' }
-            [Console]::Out.WriteLine('{"result":' + $result + '}')
-        } catch {
-            $failure = $_.Exception.GetBaseException().Message
-            [OperitUiInput]::ReleaseSurfaceInput()
-            @{ error = $failure } | ConvertTo-Json -Compress
-        }
-        [Console]::Out.Flush()
-    }
-    [OperitUiInput]::ReleaseSurfaceInput()
-} else { Invoke-UiRequest $request }

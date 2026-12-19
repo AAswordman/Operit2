@@ -25,7 +25,7 @@ export default function Conversation(ctx: ComposeDslContext): ComposeNode {
     setMessage("");
     setNotice(null);
     const controller = new AbortController();
-    /** Applies full native message replacements through the package's synchronized detail record. */
+    /** Observes only the selected chat's task metadata. */
     void (async () => {
       try {
         for await (const value of Agents.watchDetail(chatId, selectedId, controller.signal)) {
@@ -33,7 +33,7 @@ export default function Conversation(ctx: ComposeDslContext): ComposeNode {
           setAgent(value);
         }
       } catch (failure) {
-        if (!controller.signal.aborted) { setError(errorText(failure)); ctx.reportError(failure); }
+        if (!controller.signal.aborted) { setAgent(null); setError(errorText(failure)); ctx.reportError(failure); }
       }
     })();
     /** Releases the detail observer while preserving its task and native execution. */

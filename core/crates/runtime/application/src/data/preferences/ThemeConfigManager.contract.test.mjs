@@ -195,14 +195,15 @@ test('numeric limits include the Flutter sliders without silently clamping input
 test('mutators read and write current state inside one try_edit_result transaction', () => {
   for (const name of ['create', 'update', 'rename', 'delete', 'apply', 'useCustomAppearance']) {
     const code = body(manager, name);
-    assert.equal([...code.matchAll(/\.try_edit_result\(/g)].length, 1, name);
-    const transaction = code.indexOf('.try_edit_result(');
+    assert.equal([...code.matchAll(/\.editTheme\(/g)].length, 1, name);
+    const transaction = code.indexOf('.editTheme(');
     const read = code.indexOf('readState(preferences)?');
     const write = code.indexOf('writeState(preferences, &state)');
     assert.ok(read > transaction && write > read, name);
     assert.doesNotMatch(code.slice(0, transaction), /data\(|readState\(/, name);
     assert.doesNotMatch(code, /\.edit\(|\.replace\(|\.migrate\(/, name);
   }
+  assert.match(body(manager, 'editTheme'), /self\.dataStore\.try_edit_result\([\s\S]*edit\(preferences\)\?/);
   assert.match(body(store, 'try_edit_result_internal'), /self\.lockTransaction\(\)[\s\S]*transform\(&mut preferences\)/);
   assert.match(body(store, 'lockTransaction'), /sharedState[\s\S]*transaction[\s\S]*lock\(/);
   assert.match(body(store, 'try_edit_result_internal'), /let result = transform\(&mut preferences\)\?/);
@@ -214,7 +215,7 @@ test('apply, active update and ordinary save commit the full snapshot and named 
   assert.match(apply, /writeThemePreferenceSnapshot\(preferences, &config\.snapshot\)\?/);
   assert.match(apply, /state\.activeThemeConfigId = Some\(config\.id\.clone\(\)\)/);
   assert.match(body(manager, 'update'), /state\.activeThemeConfigId\.as_deref\(\) == Some\(id\.as_str\(\)\)[\s\S]*writeThemePreferenceSnapshot/);
-  assert.match(body(manager, 'saveAppearance'), /\.try_edit_result\(\|preferences\| commitAppearance\(preferences, &snapshot\)\)/);
+  assert.match(body(manager, 'saveAppearance'), /\.editTheme\(\|preferences\| commitAppearance\(preferences, &snapshot\)\)/);
   assert.match(body(manager, 'commitAppearance'), /findConfigIndex\(&state, &id\)\?[\s\S]*snapshot: snapshot\.clone\(\)[\s\S]*state\.configs\[index\] = config\.clone\(\)/);
   assert.match(body(manager, 'commitAppearance'), /writeThemePreferenceSnapshot\(preferences, snapshot\)\?/);
   assert.equal([...manager.matchAll(/const\s+[A-Z_]+_KEY:/g)].length, 1);

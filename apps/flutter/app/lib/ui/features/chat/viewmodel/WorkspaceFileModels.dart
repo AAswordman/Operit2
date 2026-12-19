@@ -7,7 +7,7 @@ import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 /// Uses the generated Core workspace entry directly in Flutter.
 typedef WorkspaceFileEntry = core_proxy.WorkspaceFileEntry;
 
-enum WorkspaceFileOperation { delete, copy, move }
+enum WorkspaceFileOperation { delete, copy, move, createFile, createDirectory }
 
 typedef WorkspaceFileMutation =
     Future<void> Function(

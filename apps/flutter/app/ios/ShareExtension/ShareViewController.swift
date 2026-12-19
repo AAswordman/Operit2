@@ -11,7 +11,7 @@ final class ShareViewController: UIViewController {
   override func viewDidLoad() {
     super.viewDidLoad()
     view.backgroundColor = .systemBackground
-    status.text = "正在添加附件…"
+    status.text = NSLocalizedString("share_attachment.adding", comment: "Share extension progress label")
     status.textAlignment = .center
     status.numberOfLines = 0
     status.translatesAutoresizingMaskIntoConstraints = false
@@ -46,9 +46,9 @@ final class ShareViewController: UIViewController {
       do {
         try IncomingFileStore.commit(batch)
         DispatchQueue.main.async {
-          self.status.text = "附件已保存。打开 Operit2 后将添加到当前对话。"
+          self.status.text = NSLocalizedString("share_attachment.saved", comment: "Share extension success label")
           let done = UIButton(type: .system)
-          done.setTitle("完成", for: .normal)
+          done.setTitle(NSLocalizedString("share_attachment.done", comment: "Finish sharing an attachment"), for: .normal)
           done.addTarget(self, action: #selector(self.finish), for: .touchUpInside)
           done.translatesAutoresizingMaskIntoConstraints = false
           self.view.addSubview(done)
@@ -104,8 +104,8 @@ final class ShareViewController: UIViewController {
   private func fail(_ error: Error, batch: URL? = nil) {
     if let batch { try? FileManager.default.removeItem(at: batch) }
     DispatchQueue.main.async {
-      let alert = UIAlertController(title: "无法添加附件", message: error.localizedDescription, preferredStyle: .alert)
-      alert.addAction(UIAlertAction(title: "关闭", style: .default) { _ in
+      let alert = UIAlertController(title: NSLocalizedString("share_attachment.failed", comment: "Share extension error title"), message: error.localizedDescription, preferredStyle: .alert)
+      alert.addAction(UIAlertAction(title: NSLocalizedString("share_attachment.close", comment: "Close the share extension after an error"), style: .default) { _ in
         self.extensionContext?.cancelRequest(withError: error)
       })
       self.present(alert, animated: true)

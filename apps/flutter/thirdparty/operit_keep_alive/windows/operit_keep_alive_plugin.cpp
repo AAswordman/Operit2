@@ -4,6 +4,8 @@
 #include <flutter/standard_method_codec.h>
 #include <windows.h>
 #include <shellapi.h>
+#include <shellscalingapi.h>
+#include "tray_menu.h"
 
 #include <memory>
 #include <optional>
@@ -33,7 +35,6 @@ struct WorkItem {
   std::wstring title, subtitle, open, stop;
   bool can_stop;
   int64_t started;
-  std::optional<int64_t> ended;
 };
 
 /// Keeps nested window callbacks from starting another native tray operation.
@@ -214,6 +215,16 @@ class KeepAlivePlugin final : public flutter::Plugin {
     ResetTrayRecovery();
   }
 
+  /// Replaces only the native menu text without changing action IDs or leases.
+  void UpdateMenuLabels(const Map& arguments) {
+    const auto open = Wide(String(arguments, "openLabel"));
+    const auto exit_keep_core = Wide(String(arguments, "exitKeepCoreLabel"));
+    const auto exit = Wide(String(arguments, "exitLabel"));
+    open_ = open;
+    exit_keep_core_ = exit_keep_core;
+    exit_ = exit;
+  }
+
   /// Binds each Dart lifetime to the retained engine window and its single tray icon.
   void Initialize(const Map& arguments) {
     auto* view = registrar_->GetView();
@@ -222,9 +233,7 @@ class KeepAlivePlugin final : public flutter::Plugin {
     if (window == nullptr) throw std::runtime_error("Main window is unavailable");
     if (initialized_ && window != window_) throw std::logic_error("Keep-alive window ownership changed");
     const auto title = Wide(String(arguments, "applicationName"));
-    const auto open = Wide(String(arguments, "openLabel"));
-    const auto exit_keep_core = Wide(String(arguments, "exitKeepCoreLabel"));
-    const auto exit = Wide(String(arguments, "exitLabel"));
+    UpdateMenuLabels(arguments);
     const auto taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
     if (taskbar_created == 0) throw std::runtime_error("Unable to register shell lifecycle message");
     NOTIFYICONDATAW tray{};
@@ -249,9 +258,6 @@ class KeepAlivePlugin final : public flutter::Plugin {
     }
     window_ = window;
     title_ = title;
-    open_ = open;
-    exit_keep_core_ = exit_keep_core;
-    exit_ = exit;
     taskbar_created_ = taskbar_created;
     tray_ = tray;
     if (!modify_tray) {
@@ -298,10 +304,10 @@ class KeepAlivePlugin final : public flutter::Plugin {
     std::vector<WorkItem> next;
     for (const auto& encoded : items) {
       const auto& item = std::get<Map>(encoded);
+      if (!std::holds_alternative<std::monostate>(item.at(Value("endedAtMillis")))) continue;
       next.push_back({String(item, "workId"), std::get<Map>(item.at(Value("activation"))), Wide(String(item, "title")),
           Wide(String(item, "subtitle")), Wide(String(item, "openLabel")), Wide(String(item, "stopLabel")),
-          std::get<bool>(item.at(Value("canStop"))), Integer(item.at(Value("startedAtMillis"))),
-          std::holds_alternative<std::monostate>(item.at(Value("endedAtMillis"))) ? std::nullopt : std::optional<int64_t>(Integer(item.at(Value("endedAtMillis"))))});
+          std::get<bool>(item.at(Value("canStop"))), Integer(item.at(Value("startedAtMillis")))});
     }
     const auto summary = Wide(String(arguments, "summary"));
     const auto tooltip = title_ + L" · " + summary;
@@ -312,9 +318,9 @@ class KeepAlivePlugin final : public flutter::Plugin {
     work_revision_ = revision;
   }
 
-  /// Computes visible duration when a menu opens and freezes completed work at its actual end.
+  /// Computes live duration when a menu opens.
   static std::wstring Elapsed(const WorkItem& work) {
-    const auto ended = work.ended.has_value() ? *work.ended : std::chrono::duration_cast<std::chrono::milliseconds>(
+    const auto ended = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
     const auto seconds = (ended - work.started) / 1000;
     wchar_t text[64];
@@ -331,38 +337,36 @@ class KeepAlivePlugin final : public flutter::Plugin {
 
   /// Presents native open and exit actions through the shell tray menu.
   void Menu() {
+    if (active_menu_) return;
     const auto works = work_items_;
-    HMENU menu = CreatePopupMenu();
-    if (menu == nullptr) throw std::runtime_error("Unable to create tray menu");
-    if (!AppendMenuW(menu, MF_STRING, kOpen, open_.c_str()) ||
-        !AppendMenuW(menu, MF_STRING, kExitKeepCore, exit_keep_core_.c_str()) ||
-        !AppendMenuW(menu, MF_STRING, kExit, exit_.c_str())) {
-      DestroyMenu(menu);
-      throw std::runtime_error("Unable to populate tray menu");
-    }
-    if (!work_summary_.empty()) {
-      AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-      AppendMenuW(menu, MF_STRING | MF_DISABLED, 0, work_summary_.c_str());
-    }
-    for (size_t i = 0; i < works.size(); ++i) {
-      HMENU details = CreatePopupMenu();
-      if (details == nullptr) { DestroyMenu(menu); throw std::runtime_error("Unable to create work menu"); }
-      AppendMenuW(details, MF_STRING | MF_DISABLED, 0, (works[i].subtitle + L" · " + Elapsed(works[i])).c_str());
-      AppendMenuW(details, MF_STRING, kWorkBase + static_cast<UINT>(i) * 2, works[i].open.c_str());
-      if (works[i].can_stop) AppendMenuW(details, MF_STRING, kWorkBase + static_cast<UINT>(i) * 2 + 1, works[i].stop.c_str());
-      if (!AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(details), works[i].title.c_str())) {
-        DestroyMenu(details); DestroyMenu(menu); throw std::runtime_error("Unable to append work menu");
+    POINT cursor{};
+    UINT dpi, vertical;
+    if (!GetCursorPos(&cursor) || FAILED(GetDpiForMonitor(
+            MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), MDT_EFFECTIVE_DPI, &dpi, &vertical)))
+      throw std::runtime_error("Unable to locate tray menu");
+
+    TrayMenu menu(dpi);
+    const auto root = menu.root();
+    menu.Add(root, kOpen, open_, 0xE8A7);
+    if (!works.empty()) {
+      const auto tasks = menu.Submenu(root, work_summary_, 0xE9D9);
+      for (size_t i = 0; i < works.size(); ++i) {
+        const auto& work = works[i];
+        const auto details = menu.Submenu(tasks, work.title, 0xE8BD);
+        const UINT command = kWorkBase + static_cast<UINT>(i) * 2;
+        menu.Add(details, 0, work.subtitle + L" · " + Elapsed(work), 0xE823);
+        menu.Add(details, command, work.open, 0xE8A7);
+        if (work.can_stop) menu.Add(details, command + 1, work.stop, 0xE71A);
       }
     }
-    POINT cursor{};
-    if (!GetCursorPos(&cursor)) {
-      DestroyMenu(menu);
-      throw std::runtime_error("Unable to locate tray menu");
-    }
+    menu.Add(root, 0, L"", 0);
+    menu.Add(root, kExitKeepCore, exit_keep_core_, 0xE81E);
+    menu.Add(root, kExit, exit_, 0xE7E8);
     SetForegroundWindow(window_);
-    const UINT selected = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON,
+    active_menu_ = &menu;
+    const UINT selected = TrackPopupMenu(root, TPM_RETURNCMD | TPM_RIGHTBUTTON,
         cursor.x, cursor.y, 0, window_, nullptr);
-    DestroyMenu(menu);
+    active_menu_ = nullptr;
     PostMessageW(window_, WM_NULL, 0, 0);
     if (selected == kOpen) Open();
     if (selected == kExitKeepCore) Exit();
@@ -377,6 +381,7 @@ class KeepAlivePlugin final : public flutter::Plugin {
   /// Handles close and shell lifecycle messages exclusively for the main owner window.
   std::optional<LRESULT> WindowMessage(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
     if (window != window_) return std::nullopt;
+    if (active_menu_ && active_menu_->Handle(message, wparam, lparam)) return TRUE;
     if (message == WM_DESTROY || message == WM_NCDESTROY) {
       initialized_ = false;
       trayRecoveryActive_ = false;
@@ -457,6 +462,12 @@ class KeepAlivePlugin final : public flutter::Plugin {
         Exit();
         return;
       }
+      if (method == "updateMenuLabels") {
+        if (!initialized_) throw std::logic_error("Keep-alive is not initialized");
+        UpdateMenuLabels(*arguments);
+        result->Success();
+        return;
+      }
       if (method == "publishWork") {
         if (!initialized_) throw std::logic_error("Keep-alive is not initialized");
         PublishWork(*arguments);
@@ -503,6 +514,7 @@ class KeepAlivePlugin final : public flutter::Plugin {
   std::set<std::string> leases_;
   int64_t work_revision_ = -1;
   std::vector<WorkItem> work_items_;
+  TrayMenu* active_menu_ = nullptr;
   std::wstring work_summary_;
 };
 }  // namespace

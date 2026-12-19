@@ -1576,6 +1576,9 @@ pub enum ChatObservationResultData {
     Next {
         event: JsNullable<ChatSendEvent>,
     },
+    /// Delivers the current owner-filtered conversation metadata.
+    #[serde(rename = "extensions")]
+    Extensions { event: Vec<super::chat::ChatExtensionEntry> },
     /// Delivers a functional model snapshot, or null after successful completion.
     #[serde(rename = "call")]
     Call { event: JsNullable<String> },
@@ -1738,6 +1741,9 @@ impl ChatCallResultData {
 #[derive(Clone, Serialize, Deserialize)]
 /// Describes one chat message's protocol sender, content, provider, model, and timestamp.
 pub struct ChatMessageInfo {
+    /// Included when an exact revision was requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parts: Option<Vec<super::chat::ChatMessagePart>>,
     #[serde(rename = "sender")]
     pub sender: String,
     #[serde(rename = "content")]

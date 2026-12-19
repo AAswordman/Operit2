@@ -7,9 +7,11 @@ import 'package:operit_keep_alive/operit_keep_alive.dart';
 const options = KeepAliveOptions(
   applicationName: 'Test',
   androidServiceClassName: 'test.CoreService',
-  openLabel: 'Open',
-  exitKeepCoreLabel: 'Quit keeping the core',
-  exitLabel: 'Quit',
+  menuLabels: (
+    openLabel: 'Open',
+    exitKeepCoreLabel: 'Quit keeping the core',
+    exitLabel: 'Quit',
+  ),
 );
 
 /// Builds an explicit transport response with independently selectable capabilities.
@@ -57,6 +59,24 @@ void main() {
     expect(identical(first, second), isTrue);
     await Future.wait([first, second]);
     expect(calls.map((call) => call.method), ['initialize']);
+  });
+
+  test('menu labels update without replacing the active lease', () async {
+    await keepAlive.initialize(options);
+    final lease = await keepAlive.acquire(reason: 'work');
+    await keepAlive.updateMenuLabels((
+      openLabel: 'Ouvrir',
+      exitKeepCoreLabel: 'Fermer en gardant le noyau actif',
+      exitLabel: 'Quitter',
+    ));
+    expect(calls.last.method, 'updateMenuLabels');
+    expect(calls.last.arguments, {
+      'openLabel': 'Ouvrir',
+      'exitKeepCoreLabel': 'Fermer en gardant le noyau actif',
+      'exitLabel': 'Quitter',
+    });
+    expect(leases, {lease.id});
+    await lease.release();
   });
 
   test('work cannot acquire a lease before initialization', () async {

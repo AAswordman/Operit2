@@ -1045,7 +1045,7 @@ export interface ChatSendMessageResultData {
 /**
  * Describes the concrete resource result for an observation operation.
  */
-export type ChatObservationResultData = { op: "open"; handle: string; } | { op: "next"; event: Chat.SendEvent | null; } | { op: "close"; };
+export type ChatObservationResultData = { op: "open"; handle: string; } | { op: "next"; event: Chat.SendEvent | null; } | { op: "extensions"; event: Chat.ExtensionEntry[]; } | { op: "call"; event: string | null; } | { op: "close"; };
 
 /**
  * Reports cancellation of the calling owner's active Chat execution.
@@ -1205,6 +1205,10 @@ export interface ChatCallTurnData {
  * Describes one chat message's protocol sender, content, provider, model, and timestamp.
  */
 export interface ChatMessageInfo {
+  /**
+   * Included when an exact revision was requested.
+   */
+  parts?: Chat.MessagePart[];
   sender: string;
   content: string;
   timestamp: number;

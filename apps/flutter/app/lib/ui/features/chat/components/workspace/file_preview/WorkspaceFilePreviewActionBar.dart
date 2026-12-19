@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../../theme/OperitGlassSurface.dart';
 import 'WorkspaceExternalOpenAction.dart';
+import '../WorkspaceTabModels.dart';
 
 class WorkspaceFilePreviewActionBar extends StatelessWidget {
   const WorkspaceFilePreviewActionBar({
@@ -16,6 +17,7 @@ class WorkspaceFilePreviewActionBar extends StatelessWidget {
     this.canOpenWorkspaceFile = false,
     this.onOpenWorkspaceFile,
     this.workspaceFileIdentity,
+    this.tab,
   });
 
   final bool canOpenInBrowser;
@@ -24,6 +26,7 @@ class WorkspaceFilePreviewActionBar extends StatelessWidget {
   final bool canOpenWorkspaceFile;
   final AsyncCallback? onOpenWorkspaceFile;
   final Object? workspaceFileIdentity;
+  final WorkspaceTab? tab;
 
   @override
   Widget build(BuildContext context) {
@@ -43,29 +46,11 @@ class WorkspaceFilePreviewActionBar extends StatelessWidget {
           mainAxisAlignment: MainAxisAlignment.end,
           children: <Widget>[
             if (canOpenWorkspaceFile)
-              WorkspaceExternalOpenAction(
+              WorkspaceLocalFileAction(
+                tab: tab,
                 identity: workspaceFileIdentity ?? 'workspace-open',
-                builder: (context, opening, run) => IconButton(
-                  tooltip: opening ? l10n.workspaceFileOpening : l10n.openFile,
-                  onPressed: opening || onOpenWorkspaceFile == null
-                      ? null
-                      : () => run(onOpenWorkspaceFile!),
-                  icon: opening
-                      ? const SizedBox.square(
-                          dimension: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.open_in_new, size: 18),
-                  visualDensity: VisualDensity.compact,
-                  style: const ButtonStyle(
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints.tightFor(
-                    width: 32,
-                    height: 32,
-                  ),
-                ),
+                open: onOpenWorkspaceFile,
+                compact: true,
               ),
             IconButton(
               tooltip: openInBrowserTooltip ?? l10n.openInBrowser,

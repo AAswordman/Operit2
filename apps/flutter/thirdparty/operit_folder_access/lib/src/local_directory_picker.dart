@@ -80,16 +80,36 @@ class LocalDirectoryAccess {
       );
 }
 
+/// The application copy used by the local directory picker.
+typedef LocalDirectoryPickerStrings = ({
+  String chooseFolder,
+  String storageLocations,
+  String newFolder,
+  String searchFoldersHere,
+  String cannotAccessLocation,
+  String tryAgain,
+  String folderEmpty,
+  String noMatchingFolders,
+  String selectedLocation,
+  String locationReadOnly,
+  String useThisFolder,
+  String folderName,
+  String enterValidFolderName,
+  String create,
+});
+
 /// Owns the themed picker presenter below the application's Navigator.
 class LocalDirectoryPickerHost extends StatefulWidget {
   /// Installs one presenter without adding platform checks to business widgets.
   const LocalDirectoryPickerHost({
     super.key,
     required this.child,
+    required this.stringsFor,
     this.access = const LocalDirectoryAccess(),
   });
 
   final Widget child;
+  final LocalDirectoryPickerStrings Function(BuildContext) stringsFor;
   final LocalDirectoryAccess access;
   static _LocalDirectoryPickerHostState? _active;
 
@@ -141,7 +161,10 @@ class _LocalDirectoryPickerHostState extends State<LocalDirectoryPickerHost> {
             colorScheme: theme.colorScheme,
             textTheme: theme.textTheme,
           ),
-          child: _LocalDirectoryPicker(access: widget.access),
+          child: _LocalDirectoryPicker(
+            access: widget.access,
+            stringsFor: widget.stringsFor,
+          ),
         ),
       );
     } finally {
@@ -156,7 +179,8 @@ class _LocalDirectoryPickerHostState extends State<LocalDirectoryPickerHost> {
 
 class _LocalDirectoryPicker extends StatefulWidget {
   /// Binds the reusable browser to its native directory adapter.
-  const _LocalDirectoryPicker({required this.access});
+  const _LocalDirectoryPicker({required this.access, required this.stringsFor});
+  final LocalDirectoryPickerStrings Function(BuildContext) stringsFor;
   final LocalDirectoryAccess access;
 
   /// Creates the current directory, filter and asynchronous operation state.
@@ -174,7 +198,7 @@ class _LocalDirectoryPickerState extends State<_LocalDirectoryPicker> {
   String? _requestedPath;
 
   /// Selects interface strings by language, independently of the platform adapter.
-  bool get _zh => Localizations.localeOf(context).languageCode == 'zh';
+  LocalDirectoryPickerStrings get _strings => widget.stringsFor(context);
 
   /// Starts authorization only after this user-initiated picker is visible.
   @override
@@ -269,7 +293,8 @@ class _LocalDirectoryPickerState extends State<_LocalDirectoryPicker> {
     final parent = _listing!.directory.path;
     final name = await showDialog<String>(
       context: context,
-      builder: (context) => _NewFolderDialog(zh: _zh),
+      builder: (context) =>
+          _NewFolderDialog(strings: widget.stringsFor(context)),
     );
     if (!mounted || name == null) return;
     setState(() {
@@ -332,7 +357,7 @@ class _LocalDirectoryPickerState extends State<_LocalDirectoryPicker> {
                     const SizedBox(width: 12),
                     Expanded(
                       child: Text(
-                        _zh ? '选择文件夹' : 'Choose a folder',
+                        _strings.chooseFolder,
                         style: Theme.of(context).textTheme.headlineSmall,
                       ),
                     ),
@@ -364,7 +389,7 @@ class _LocalDirectoryPickerState extends State<_LocalDirectoryPicker> {
                         child: Row(
                           children: [
                             IconButton(
-                              tooltip: _zh ? '存储位置' : 'Storage locations',
+                              tooltip: _strings.storageLocations,
                               onPressed: _busy ? null : _showRoots,
                               icon: const Icon(Icons.storage_rounded, size: 20),
                             ),
@@ -401,7 +426,7 @@ class _LocalDirectoryPickerState extends State<_LocalDirectoryPicker> {
                       ),
                     ),
                     IconButton.filledTonal(
-                      tooltip: _zh ? '新建文件夹' : 'New folder',
+                      tooltip: _strings.newFolder,
                       onPressed: writable ? _create : null,
                       icon: const Icon(Icons.create_new_folder_outlined),
                     ),
@@ -415,7 +440,7 @@ class _LocalDirectoryPickerState extends State<_LocalDirectoryPicker> {
                   enabled: !_busy && _error == null,
                   onChanged: (_) => setState(() {}),
                   decoration: InputDecoration(
-                    hintText: _zh ? '搜索当前目录的文件夹' : 'Search folders here',
+                    hintText: _strings.searchFoldersHere,
                     prefixIcon: const Icon(Icons.search_rounded),
                     filled: true,
                     fillColor: colors.surfaceContainerHighest,
@@ -462,7 +487,7 @@ class _LocalDirectoryPickerState extends State<_LocalDirectoryPicker> {
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      _zh ? '无法访问此位置' : 'Cannot access this location',
+                      _strings.cannotAccessLocation,
                       style: Theme.of(context).textTheme.titleMedium,
                     ),
                     const SizedBox(height: 8),
@@ -479,7 +504,7 @@ class _LocalDirectoryPickerState extends State<_LocalDirectoryPicker> {
                   ? _initialize
                   : () => _open(_requestedPath!),
               icon: const Icon(Icons.refresh_rounded),
-              label: Text(_zh ? '重试' : 'Try again'),
+              label: Text(_strings.tryAgain),
             ),
           ),
         ],
@@ -507,8 +532,8 @@ class _LocalDirectoryPickerState extends State<_LocalDirectoryPicker> {
             const SizedBox(height: 16),
             Text(
               _search.text.isEmpty
-                  ? (_zh ? '此文件夹为空' : 'This folder is empty')
-                  : (_zh ? '没有匹配的文件夹' : 'No matching folders'),
+                  ? _strings.folderEmpty
+                  : _strings.noMatchingFolders,
               style: TextStyle(color: colors.onSurfaceVariant),
             ),
           ],
@@ -586,8 +611,8 @@ class _LocalDirectoryPickerState extends State<_LocalDirectoryPicker> {
                     children: [
                       Text(
                         listing.writable
-                            ? (_zh ? '所选位置' : 'Selected location')
-                            : (_zh ? '此位置为只读' : 'This location is read-only'),
+                            ? _strings.selectedLocation
+                            : _strings.locationReadOnly,
                         style: Theme.of(context).textTheme.labelMedium
                             ?.copyWith(color: colors.onSurfaceVariant),
                       ),
@@ -612,7 +637,7 @@ class _LocalDirectoryPickerState extends State<_LocalDirectoryPicker> {
               minimumSize: const Size.fromHeight(48),
             ),
             icon: const Icon(Icons.check_rounded),
-            label: Text(_zh ? '使用此文件夹' : 'Use this folder'),
+            label: Text(_strings.useThisFolder),
           ),
         ],
       ),
@@ -622,8 +647,8 @@ class _LocalDirectoryPickerState extends State<_LocalDirectoryPicker> {
 
 class _NewFolderDialog extends StatefulWidget {
   /// Keeps input ownership inside the dialog route, including its exit animation.
-  const _NewFolderDialog({required this.zh});
-  final bool zh;
+  const _NewFolderDialog({required this.strings});
+  final LocalDirectoryPickerStrings strings;
 
   /// Creates the folder-name controller and validation state.
   @override
@@ -658,7 +683,7 @@ class _NewFolderDialogState extends State<_NewFolderDialog> {
   @override
   Widget build(BuildContext context) => AlertDialog(
     icon: const Icon(Icons.create_new_folder_outlined),
-    title: Text(widget.zh ? '新建文件夹' : 'New folder'),
+    title: Text(widget.strings.newFolder),
     content: TextField(
       controller: _name,
       autofocus: true,
@@ -666,9 +691,9 @@ class _NewFolderDialogState extends State<_NewFolderDialog> {
       onChanged: (_) => setState(() {}),
       onSubmitted: (_) => _submit(),
       decoration: InputDecoration(
-        labelText: widget.zh ? '文件夹名称' : 'Folder name',
+        labelText: widget.strings.folderName,
         errorText: _name.text.isNotEmpty && !_valid
-            ? (widget.zh ? '请输入有效的文件夹名称' : 'Enter a valid folder name')
+            ? widget.strings.enterValidFolderName
             : null,
         border: const OutlineInputBorder(),
       ),
@@ -680,7 +705,7 @@ class _NewFolderDialogState extends State<_NewFolderDialog> {
       ),
       FilledButton(
         onPressed: _valid ? _submit : null,
-        child: Text(widget.zh ? '创建' : 'Create'),
+        child: Text(widget.strings.create),
       ),
     ],
   );

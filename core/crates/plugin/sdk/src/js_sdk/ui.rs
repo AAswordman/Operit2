@@ -72,6 +72,9 @@ pub struct UIWindow {
     #[serde(rename = "packageName")]
     pub package_name: String,
     pub bounds: Option<String>,
+    /// Window-local input rectangle displayed inside the preview bounds.
+    #[serde(rename = "inputBounds")]
+    pub input_bounds: Option<String>,
     #[serde(rename = "isActive")]
     pub is_active: bool,
     #[serde(rename = "isFocused")]
@@ -188,6 +191,9 @@ pub trait UIHost: Send + Sync {
     ///@param keyCode - Key code to press
     ///
     fn pressKey(&self, keyCode: String) -> JsFuture<UIActionResultData>;
+    ///
+    ///Scroll up, down, left or right. Supply both window-local coordinates to target a pane, or omit both for the center.
+    fn scroll(&self, direction: String, x: Option<f64>, y: Option<f64>) -> JsFuture<UIActionResultData>;
     ///
     ///Swipe from one position to another
     ///@param startX - Start X coordinate

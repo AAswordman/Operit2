@@ -89,7 +89,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
         return SettingsDetailView(
           category: selectedCategory,
-          onOpenProfile: () => _openPhoneCategory(SettingsCategory.profile),
+          onOpenCategory: _openPhoneCategory,
         );
       },
     );
@@ -195,8 +195,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     child: SettingsDetailView(
                       key: ValueKey<SettingsCategory>(_wideSelectedCategory),
                       category: _wideSelectedCategory,
-                      onOpenProfile: () =>
-                          _selectWideCategory(SettingsCategory.profile),
+                      onOpenCategory: _selectWideCategory,
                     ),
                   ),
                 ),

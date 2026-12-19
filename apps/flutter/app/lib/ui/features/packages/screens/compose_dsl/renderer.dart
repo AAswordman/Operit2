@@ -360,6 +360,25 @@ class _ComposeProgramExecutorState extends State<_ComposeProgramExecutor> {
         );
       case 'ActivityDots':
         return _ComposeActivityDots(props: props);
+      case 'AutomationCursor':
+        Offset? point(String x, String y) {
+          final dx = _number(props[x]);
+          final dy = _number(props[y]);
+          if (dx == null || dy == null || !dx.isFinite || !dy.isFinite) {
+            return null;
+          }
+          return Offset(dx, dy);
+        }
+        final source = point('sourceWidth', 'sourceHeight');
+        return ComposeAutomationCursor(
+          sequence: _int(props['sequence']) ?? 0,
+          target: point('x', 'y'),
+          end: point('endX', 'endY'),
+          holdMillis: (_int(props['holdMillis']) ?? 0).clamp(0, 60000),
+          source: source != null && source.dx > 0 && source.dy > 0
+              ? Size(source.dx, source.dy)
+              : null,
+        );
       case 'GlowBorder':
         final colors = (props['colors'] as List? ?? const [])
             .map((value) => _color(context, value))

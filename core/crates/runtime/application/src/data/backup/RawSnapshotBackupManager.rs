@@ -12,11 +12,13 @@ use zip::ZipArchive;
 use crate::data::archive::ArchiveSource::{ArchiveSource, ArchiveSourceReader};
 
 const SNAPSHOT_LAYOUT: &str = "operit.runtime.v1";
-const LIVE_ONLY_PATHS: [&str; 4] = [
+const LIVE_ONLY_PATHS: [&str; 6] = [
+    RuntimeStorageLayout::OPERIT1_STAGING.path,
+    RuntimeStorageLayout::FILE_CACHE_LIMIT.path,
     "runtime/logs",
     "runtime/sync.rollback",
     "runtime/sync/transactions.sqlite-shm",
-    "runtime/temp/clean_on_exit/raw_snapshot_export",
+    RuntimeStorageLayout::RUNTIME_CLEAN_ON_EXIT_DIR_PATH,
 ];
 
 /// Describes the contents and format version of a raw runtime snapshot archive.
@@ -524,6 +526,10 @@ mod tests {
         let database = "runtime/data/database/operit2.sqlite";
         let preferences = RuntimeStorageLayout::MODEL_CONFIGS_PREFERENCES_PATH;
         let staging = "runtime/temp/clean_on_exit/raw_snapshot_export";
+        let downloaded = "runtime/temp/clean_on_exit/workspace_downloads/device/release.apk";
+        source.host.writeBytes(downloaded, b"cached file").unwrap();
+        source.host.writeBytes(RuntimeStorageLayout::FILE_CACHE_LIMIT.path, b"512").unwrap();
+        source.host.writeBytes(RuntimeStorageLayout::OPERIT1_SNAPSHOT_SQLITE_INSPECTION_PATH, b"staging").unwrap();
         for (path, bytes) in [
             (versions, b"original versions".as_slice()),
             (database, b"before".as_slice()),
@@ -552,7 +558,8 @@ mod tests {
             .manager()
             .restoreSnapshotSource(archive)
             .unwrap();
-        for path in ["runtime/logs", "runtime/sync.rollback", staging, "runtime/sync/transactions.sqlite-shm"] {
+        for path in ["runtime/logs", "runtime/sync.rollback", staging, "runtime/sync/transactions.sqlite-shm",
+            downloaded, RuntimeStorageLayout::FILE_CACHE_LIMIT.path, RuntimeStorageLayout::OPERIT1_STAGING.path] {
             assert!(
                 !destination.host.exists(path).unwrap(),
                 "unexpected restore: {path}"

@@ -8,6 +8,26 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../../core/logging/ClientLogger.dart';
 import '../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../features/packages/screens/ComposeDslImageSource.dart';
+import '../../features/chat/components/workspace/file_preview/WorkspaceMediaSource.dart';
+import 'MarkdownFileScope.dart';
+
+/// Keeps public media URLs intact and streams message-owned files through VFS.
+Future<WorkspaceMediaSource> openMarkdownMedia(
+  String source,
+  MarkdownFileScope? scope,
+) async {
+  final uri = Uri.tryParse(source);
+  if (uri != null && const {'http', 'https', 'data'}.contains(uri.scheme)) {
+    return WorkspaceMediaSource(uri, () async {});
+  }
+  return WorkspaceMediaSource.open(
+    markdownFileLinkPath(source) ?? source,
+    directory: scope?.basePath,
+    sourceNode: scope?.nodeId,
+    preferLocal: true,
+    clients: scope?.clients ?? imageSourceClients,
+  );
+}
 
 /// Supplies the workspace preview opener to Markdown rendered in either pane.
 class MarkdownLinkScope extends InheritedWidget {

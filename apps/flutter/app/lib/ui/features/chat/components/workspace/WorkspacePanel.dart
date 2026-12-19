@@ -36,6 +36,7 @@ import 'WorkspaceOverviewContributionCatalog.dart';
 import 'WorkspaceTabContent.dart';
 import 'WorkspaceTabModels.dart';
 import 'WorkspaceFileOpener.dart';
+import 'WorkspaceFileAccess.dart';
 import 'WorkspaceArtifactOwner.dart';
 import 'WorkspaceArtifactPicker.dart';
 import 'WorkspaceDeviceSessionPicker.dart';
@@ -116,6 +117,14 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
   final GlobalKey _secondaryPaneKey = GlobalKey();
   int? _dropHoverPaneIndex;
   _WorkspaceDropZone? _dropHoverZone;
+  final _fileChanges = ValueNotifier<int>(0);
+  final _folderFileWatches = <String, StreamSubscription<int>>{};
+  StreamSubscription<List<WorkspaceFileEntry>>? _workspaceFoldersSubscription;
+  StreamSubscription<int>? _materializedFilesSubscription;
+  int _fileWatchGeneration = 0;
+  bool _fileChangeScheduled = false;
+  bool _documentsChanged = false;
+  bool _refreshingDocuments = false;
   int _filesListingRevision = 0;
   final _fileClipboard = WorkspaceFileClipboard();
   bool _workspaceUnbindDialogOpen = false;
@@ -157,6 +166,16 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
   @override
   void initState() {
     super.initState();
+    _watchWorkspaceFiles();
+    _materializedFilesSubscription = _coreClients.application
+        .workspaceService()
+        .materializedFilesRevisionFlow()
+        .skip(1)
+        .listen(
+          (_) => _scheduleFileChange(),
+          onError: (Object error, StackTrace stack) =>
+              debugPrint('Workspace materialization watch failed: $error'),
+        );
     _session.addListener(_handleSessionChanged);
     widget.sidebarDockController?.addListener(_handleSidebarDockChanged);
     _syncDockedPluginTabs();
@@ -221,6 +240,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
         oldWidget.fileDirectory != widget.fileDirectory) {
       _fileClipboard.value = null;
       _filesListingRevision++;
+      _watchWorkspaceFiles();
     }
     if (oldWidget.sidebarDockController != widget.sidebarDockController) {
       oldWidget.sidebarDockController?.removeListener(
@@ -249,6 +269,14 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
   /// Releases subscriptions and invalidates every asynchronous overview request.
   @override
   void dispose() {
+    _fileWatchGeneration++;
+    unawaited(_workspaceFoldersSubscription?.cancel());
+    unawaited(_materializedFilesSubscription?.cancel());
+    for (final subscription in _folderFileWatches.values) {
+      unawaited(subscription.cancel());
+    }
+    _folderFileWatches.clear();
+    _fileChanges.dispose();
     _fileClipboard.dispose();
     _embeddedContributions.dispose();
     _session.removeListener(_handleSessionChanged);
@@ -1362,6 +1390,14 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
       fileClipboard: _fileClipboard,
       onListWorkspaceBindingDirectories:
           widget.onListWorkspaceBindingDirectories,
+      onMutateBindingDirectory: (operation, path, destination) => _coreClients
+          .application
+          .workspaceService()
+          .mutateWorkspaceBindingDirectory(
+            operation: operation.name,
+            path: path,
+            destinationPath: destination,
+          ),
       onReadWorkspaceTextFile: widget.onReadWorkspaceTextFile,
       onChooseFileOpener: () => _chooseFileOpener(tab),
       onFileQuote: (text) {
@@ -1389,6 +1425,8 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
       onUnmountFolder: _showUnmountFolderDialog,
       onAddFolder: _addWorkspaceFolder,
       filesListingRevision: _filesListingRevision,
+      fileChanges: _fileChanges,
+      onWatchWorkspaceDirectory: _watchDirectory,
       terminalSessionsListenable: _terminalSessionsNotifier,
       onOpenTerminal: _createAndOpenTerminalSession,
       onOpenDeviceSurface: _openDeviceSurface,
@@ -1854,9 +1892,11 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     final chatId = widget.currentChatId;
     showDialog<void>(
       context: context,
-      builder: (context) => WorkspaceCreateDialog(
+      builder: (dialogContext) => WorkspaceCreateDialog(
         onCreateWorkspace: (name) {
-          if (widget.currentChatId != chatId) throw StateError('当前对话已切换');
+          if (widget.currentChatId != chatId) {
+            throw StateError(dialogContext.l10n.workspaceCurrentChatSwitched);
+          }
           return _createWorkspace(name);
         },
       ),
@@ -1975,7 +2015,9 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     await widget.onMutateWorkspaceFile!(operation, path, destination);
     if (!mounted ||
         widget.currentChatId != chatId ||
-        operation == WorkspaceFileOperation.copy) {
+        (operation == WorkspaceFileOperation.copy ||
+            operation == WorkspaceFileOperation.createFile ||
+            operation == WorkspaceFileOperation.createDirectory)) {
       return;
     }
     WorkspaceFileEntry? destinationEntry;
@@ -2029,7 +2071,136 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     _collapseEmptyPane();
   }
 
-  /// Opens the file tree for one mounted workspace folder.
+  /// Subscribes on the device encoded in the canonical VFS address.
+  Stream<int> _watchDirectory(String address) {
+    final separator = address.indexOf('://');
+    final node = separator < 0 ? null : address.substring(0, separator);
+    final path = separator < 0
+        ? address
+        : '/${address.substring(separator + 3)}';
+    return _coreClients.servicesWorkspaceFileObserver
+        .fileChangesFlow(path: path, targetNodeId: node)
+        .map((change) {
+          if (change.error case final String error) throw StateError(error);
+          return change.revision;
+        });
+  }
+
+  /// Reconciles subscriptions when the current chat's mount records change.
+  void _watchWorkspaceFiles() {
+    final generation = ++_fileWatchGeneration;
+    unawaited(_workspaceFoldersSubscription?.cancel());
+    for (final subscription in _folderFileWatches.values) {
+      unawaited(subscription.cancel());
+    }
+    _folderFileWatches.clear();
+    final chatId = widget.currentChatId;
+    if (chatId == null) return;
+    _workspaceFoldersSubscription = _coreClients.application
+        .workspaceService()
+        .workspaceFoldersFlow(chatId: chatId)
+        .listen(
+          (folders) {
+            if (!mounted || generation != _fileWatchGeneration) return;
+            final paths = widget.hasBoundWorkspace
+                ? folders.map((folder) => folder.path).toSet()
+                : {
+                    if (widget.fileDirectory case final String path
+                        when path.isNotEmpty)
+                      path,
+                  };
+            for (final path in _folderFileWatches.keys.toList()) {
+              if (!paths.contains(path)) {
+                unawaited(_folderFileWatches.remove(path)!.cancel());
+              }
+            }
+            for (final path in paths) {
+              _folderFileWatches.putIfAbsent(
+                path,
+                () => _watchDirectory(path).listen(
+                  (_) {
+                    if (mounted && generation == _fileWatchGeneration) {
+                      _scheduleFileChange();
+                    }
+                  },
+                  onError: (Object error, StackTrace stack) {
+                    debugPrint(
+                      'Workspace folder watch failed for $path: $error',
+                    );
+                  },
+                ),
+              );
+            }
+            ++_workspaceOverviewMountedFoldersLoadGeneration;
+            setState(() {
+              _workspaceOverviewMountedFolders = List.unmodifiable(folders);
+              _workspaceOverviewMountedFoldersLoading = false;
+              _workspaceOverviewMountedFoldersError = null;
+            });
+            _scheduleFileChange();
+          },
+          onError: (Object error, StackTrace stack) {
+            if (!mounted || generation != _fileWatchGeneration) return;
+            setState(
+              () => _workspaceOverviewMountedFoldersError = error.toString(),
+            );
+          },
+        );
+  }
+
+  /// Coalesces committed changes delivered in one event turn without creating a timer.
+  void _scheduleFileChange() {
+    if (!mounted || _fileChangeScheduled) return;
+    _fileChangeScheduled = true;
+    scheduleMicrotask(() {
+      _fileChangeScheduled = false;
+      if (!mounted) return;
+      _fileChanges.value++;
+      unawaited(_refreshOpenDocuments());
+    });
+  }
+
+  /// Refreshes clean documents without overwriting edits made during a pending read.
+  Future<void> _refreshOpenDocuments() async {
+    _documentsChanged = true;
+    if (!mounted || _refreshingDocuments) return;
+    _refreshingDocuments = true;
+    final session = _session;
+    final chatId = widget.currentChatId;
+    try {
+      do {
+        _documentsChanged = false;
+        for (final tab in [...session.tabs, ...session.secondaryTabs]) {
+          final document = tab.textDocument;
+          if (document == null ||
+              document.isDirty ||
+              document.isSaving ||
+              tab.filePath == null) {
+            continue;
+          }
+          final text = document.text;
+          try {
+            final updated = await widget.onReadWorkspaceTextFile(tab.filePath!);
+            if (!mounted ||
+                !identical(session, _session) ||
+                widget.currentChatId != chatId) {
+              return;
+            }
+            if ([...session.tabs, ...session.secondaryTabs].contains(tab)) {
+              document.refreshText(updated, text);
+            }
+          } catch (error) {
+            debugPrint('Workspace document refresh failed: $error');
+          }
+        }
+      } while (mounted && _documentsChanged);
+    } finally {
+      _refreshingDocuments = false;
+      if (mounted && _documentsChanged) unawaited(_refreshOpenDocuments());
+    }
+  }
+
+  /// Opens the shared explorer with the selected mounted folder expanded.
   void _openMountedFolder(WorkspaceMountedFolder folder) {
     final relativePath = folder.relativePath.trim();
     final title = folder.name.trim();
@@ -2091,8 +2262,10 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
       if (!mounted || widget.currentChatId != chatId) return;
       final id = await showDialog<String>(
         context: context,
-        builder: (_) =>
-            WorkspacePickerDialog(workspaces: workspaces, title: '选择现有工作区'),
+        builder: (dialogContext) => WorkspacePickerDialog(
+          workspaces: workspaces,
+          title: dialogContext.l10n.workspaceSelectExisting,
+        ),
       );
       if (!mounted || widget.currentChatId != chatId || id == null) return;
       await widget.chatCore.moveChatToWorkspace(
@@ -2133,18 +2306,24 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
       );
       if (!mounted || widget.currentChatId != chatId) return;
       if (missing.isEmpty) {
-        AppToastController.instance.show('共享工作区和非共享工作区均已存在');
+        AppToastController.instance.show(
+          context.l10n.workspaceBothInternalScopesExist,
+        );
         return;
       }
       final shared = await showDialog<bool>(
         context: context,
-        builder: (_) => SimpleDialog(
-          title: const Text('创建内部工作区'),
+        builder: (dialogContext) => SimpleDialog(
+          title: Text(dialogContext.l10n.workspaceCreateInternal),
           children: [
             for (final shared in missing)
               SimpleDialogOption(
-                onPressed: () => Navigator.of(context).pop(shared),
-                child: Text(shared ? '共享工作区' : '非共享工作区'),
+                onPressed: () => Navigator.of(dialogContext).pop(shared),
+                child: Text(
+                  shared
+                      ? dialogContext.l10n.workspaceScopeShared
+                      : dialogContext.l10n.workspaceScopeNonShared,
+                ),
               ),
           ],
         ),
@@ -2362,6 +2541,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
   Future<void> _openFileTab(WorkspaceFileEntry entry) => _session.openFile(
     path: entry.path,
     relativePath: entry.relativePath,
+    inspect: () => WorkspaceFileAccess.inspect(_coreClients, entry.path),
     readText: widget.onReadWorkspaceTextFile,
     resolveOpeners: () => _fileOpeners(entry.path, entry.relativePath),
   );
@@ -2383,9 +2563,13 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     if (path == null) return;
     final chatId = widget.currentChatId;
     try {
+      final address = tab.absolutePath!;
+      final access = await WorkspaceFileAccess.inspect(_coreClients, address);
+      if (!mounted || chatId != widget.currentChatId) return;
       final openers = WorkspaceFileOpener.forFile(
-        path,
-        await _fileOpeners(tab.absolutePath ?? path, path),
+        address,
+        await _fileOpeners(address, path),
+        access.size,
       );
       if (!mounted ||
           !_containsWorkspaceTab(tab) ||
@@ -2408,7 +2592,12 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
           !_containsWorkspaceTab(tab)) {
         return;
       }
-      if (selected.identity == current) return;
+      final previous = tab.fileAccess;
+      final unchanged =
+          previous != null &&
+          previous.size == access.size &&
+          (previous.download == null) == (access.download == null);
+      if (selected.identity == current && unchanged) return;
       final opener = selected.plugin;
       if (_session.dirtyPluginFiles.contains(tab) &&
           (!await _confirmDiscardPluginFile() || !mounted)) {
@@ -2443,7 +2632,11 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
       if (index < 0) return;
       setState(() {
         _session.dirtyPluginFiles.remove(tab);
-        tabs[index] = tab.withFileOpener(selected, document);
+        tabs[index] = tab.withFileOpener(
+          selected,
+          document,
+          access: unchanged ? previous : access,
+        );
         _setSelectedIndexForPane(pane, index);
       });
     } catch (error) {

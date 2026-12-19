@@ -379,14 +379,9 @@ class _ChatAreaState extends State<ChatArea>
             ),
           ),
         ),
-        AnimatedBuilder(
-          animation: Listenable.merge(<Listenable>[
-            _messageAnchorsNotifier,
-            _viewportHeightNotifier,
-            widget.scrollController,
-          ]),
-          builder: (context, _) {
-            final messageAnchors = _messageAnchorsNotifier.value;
+        ValueListenableBuilder<double>(
+          valueListenable: _viewportHeightNotifier,
+          builder: (context, viewportHeight, _) {
             return ValueListenableBuilder<bool>(
               valueListenable: widget.autoScrollToBottomListenable,
               builder: (context, autoScrollToBottom, _) {
@@ -401,8 +396,8 @@ class _ChatAreaState extends State<ChatArea>
                         messages: widget.messages,
                         currentChatId: widget.currentChatId,
                         scrollController: widget.scrollController,
-                        messageAnchors: messageAnchors,
-                        viewportHeight: _viewportHeight,
+                        messageAnchors: _messageAnchorsNotifier,
+                        viewportHeight: viewportHeight,
                         autoScrollToBottom: autoScrollToBottom,
                         hasNewerDisplayHistory: widget.hasNewerDisplayHistory,
                         messageNavigation: widget.messageNavigation,

@@ -1689,6 +1689,73 @@ void main() {
     }
   });
 
+  /// Preserves unread revisions and discards partial edits on malformed batches.
+  test('list edits follow shifted entries and isolate lazy revisions', () {
+    final decoder = CoreLinkListEventDecoder<Map<String, Object?>>();
+
+    /// Reads a complete item only when the caller indexes its revision.
+    Map<String, Object?> readItem(CoreLinkValueReader reader) =>
+        reader.readValue() as Map<String, Object?>;
+
+    /// Applies one batch without forcing evaluation of the preceding one.
+    List<Map<String, Object?>> apply(List<Object?> operations) =>
+        decoder.decode(
+          _rawCoreEvent(kind: 'Delta', value: {r'$coreDelta': operations}),
+          decodeItem: readItem,
+        );
+
+    decoder.decode(
+      _rawCoreEvent(
+        kind: 'Snapshot',
+        value: [
+          {'parts': []},
+          {
+            'parts': ['a'],
+          },
+        ],
+      ),
+      decodeItem: readItem,
+    );
+    final first = apply([
+      {
+        'op': 'set',
+        'path': [1, 'parts', 1],
+        'value': 'b',
+      },
+      {
+        'op': 'remove',
+        'path': [0],
+      },
+      {
+        'op': 'set',
+        'path': [0, 'parts', 2],
+        'value': 'c',
+      },
+    ]);
+    expect(
+      () => apply([
+        {
+          'op': 'remove',
+          'path': [0, 'parts', 0],
+        },
+        {
+          'op': 'remove',
+          'path': [0, 'parts', 9],
+        },
+      ]),
+      throwsFormatException,
+    );
+    final next = apply([
+      {
+        'op': 'set',
+        'path': [0, 'parts', 2],
+        'value': 'd',
+      },
+    ]);
+    expect(next.single['parts'], ['a', 'b', 'd']);
+    expect(first.single['parts'], ['a', 'b', 'c']);
+  });
+
   test('list decoder rejects a delta before the first snapshot', () {
     expect(
       () => CoreLinkListEventDecoder<int>().decode(

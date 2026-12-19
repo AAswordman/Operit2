@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:html/parser.dart' as html_parser;
 import 'package:operit2/core/logging/ClientLogger.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
@@ -17,6 +18,7 @@ import 'package:operit2/ui/features/chat/components/workspace/WorkspaceTabModels
 import 'package:operit2/ui/features/chat/components/workspace/file_preview/WorkspaceTextDocument.dart';
 import 'package:operit2/ui/common/components/AdaptiveSidePanel.dart';
 import 'package:operit2/ui/features/chat/components/workspace/html_preview/WorkspaceHtmlPreviewServer.dart';
+import 'package:operit2/ui/features/chat/components/workspace/html_preview/WorkspaceHtmlPreviewTheme.dart';
 import 'package:operit2/ui/features/chat/components/workspace/html_preview/WorkspaceHtmlPreviewWidget.dart';
 import 'package:operit2/ui/main/components/DrawerConversationState.dart';
 import 'package:operit2/ui/main/layout/PhoneLayout.dart';
@@ -27,13 +29,32 @@ import 'package:webview_flutter_platform_interface/webview_flutter_platform_inte
 Future<Uint8List> _readFile(String path) async => Uint8List(0);
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   setUp(ClientLogger.initialize);
+
+  test(
+    'preview embeds the local theme engine without changing the report',
+    () async {
+      const html =
+          '<!doctype html><style>body{color:#19324b}</style><h1>Report</h1>';
+      final document = html_parser.parse(
+        await applyWorkspaceHtmlPreviewTheme(html),
+      );
+      expect(document.querySelector('style')!.text, 'body{color:#19324b}');
+      expect(document.querySelector('h1')!.text, 'Report');
+      expect(
+        document.querySelector('script')!.text,
+        contains('DarkReader.auto({});'),
+      );
+    },
+  );
 
   testWidgets(
     'HTML preview reads its draft and returns to the same editor history',
     (tester) async {
       final originalPlatform = WebViewPlatform.instance;
-      WebViewPlatform.instance = _PreviewPlatform();
+      final platform = _PreviewPlatform();
+      WebViewPlatform.instance = platform;
       if (originalPlatform != null) {
         addTearDown(() => WebViewPlatform.instance = originalPlatform);
       }
@@ -59,6 +80,7 @@ void main() {
           unconfiguredChildEnabled: true,
           hostInteractionHostsEnabled: false,
           child: MaterialApp(
+            theme: ThemeData.dark(),
             localizationsDelegates: AppLocalizations.localizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
             home: Scaffold(
@@ -86,6 +108,8 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.byType(WorkspaceHtmlPreviewWidget), findsOneWidget);
+      expect(platform.controller.colorSchemes, [Brightness.dark]);
+      expect(platform.controller.backgroundColor, const Color(0xff181a1b));
       expect(find.byType(CodeEditorInput), findsNothing);
       update(
         () => tab = tab.withFileOpener(
@@ -165,7 +189,10 @@ void main() {
           var ancestorDrags = 0;
           final server = _PreviewServer();
 
-          Widget screen(String path) => OperitTheme(
+          Widget screen(
+            String path, {
+            Brightness brightness = Brightness.light,
+          }) => OperitTheme(
             initialThemePreferenceSnapshot:
                 UserPreferencesManager.defaultThemePreferenceSnapshot,
             initialThemeIsReady: false,
@@ -190,10 +217,13 @@ void main() {
                 onOpenChanged: (_) {},
                 panel: GestureDetector(
                   onVerticalDragUpdate: (_) => ancestorDrags++,
-                  child: WorkspaceHtmlPreviewWidget(
-                    relativePath: path,
-                    previewServer: server,
-                    onReadWorkspaceFileBytes: _readFile,
+                  child: Theme(
+                    data: ThemeData(brightness: brightness),
+                    child: WorkspaceHtmlPreviewWidget(
+                      relativePath: path,
+                      previewServer: server,
+                      onReadWorkspaceFileBytes: _readFile,
+                    ),
                   ),
                 ),
                 child: const SizedBox.expand(),
@@ -209,6 +239,25 @@ void main() {
           expect(view.gestureRecognizers.single.type, EagerGestureRecognizer);
           final element = tester.element(find.byType(WebViewWidget));
           final initialBuilds = platform.widgetBuilds;
+
+          expect(platform.controller.backgroundColor, Colors.white);
+          await tester.pumpWidget(
+            screen('index.html', brightness: Brightness.dark),
+          );
+          await tester.pumpAndSettle();
+          expect(platform.controller.colorSchemes, [
+            Brightness.light,
+            Brightness.dark,
+          ]);
+          expect(platform.controller.backgroundColor, const Color(0xff181a1b));
+          expect(platform.controller.loads, hasLength(1));
+          expect(tester.element(find.byType(WebViewWidget)), same(element));
+          await tester.pumpWidget(screen('index.html'));
+          await tester.pumpAndSettle();
+          expect(platform.controller.colorSchemes.last, Brightness.light);
+          expect(platform.controller.backgroundColor, Colors.white);
+          expect(platform.controller.loads, hasLength(1));
+          expect(platform.widgetBuilds, initialBuilds);
 
           // The fake platform surface uses the production recognizer factories.
           // These drags must not reach the parent or open the phone drawer.
@@ -327,6 +376,8 @@ class _PreviewController extends PlatformWebViewController {
   _PreviewController()
     : super.implementation(const PlatformWebViewControllerCreationParams());
   final loads = <Uri>[];
+  final colorSchemes = <Brightness>[];
+  Color? backgroundColor;
   Future<void>? pendingLoad;
   bool backAvailable = false;
   int disposeCount = 0;
@@ -345,8 +396,19 @@ class _PreviewController extends PlatformWebViewController {
 
   @override
   Future<void> setJavaScriptMode(JavaScriptMode mode) async {}
+
+  /// Records the preferred color scheme sent to the native browser.
   @override
-  Future<void> setBackgroundColor(Color color) async {}
+  Future<void> setPreferredColorScheme(Brightness brightness) async {
+    colorSchemes.add(brightness);
+  }
+
+  /// Records the browser canvas color independently of the page styles.
+  @override
+  Future<void> setBackgroundColor(Color color) async {
+    backgroundColor = color;
+  }
+
   @override
   Future<void> setPlatformNavigationDelegate(
     PlatformNavigationDelegate handler,

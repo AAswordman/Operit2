@@ -37,6 +37,9 @@ def refresh_bundle(destination: Path = BUNDLE_PATH) -> None:
                          ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     compressed = gzip.compress(payload, mtime=0)
     destination.parent.mkdir(parents=True, exist_ok=True)
+    if destination.is_file() and destination.read_bytes() == compressed:
+        print(f"Bundled models.dev catalog unchanged: {len(compressed):,} bytes", flush=True)
+        return
     with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as output:
         temporary = Path(output.name)
         output.write(compressed)

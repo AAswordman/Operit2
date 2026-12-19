@@ -5,6 +5,7 @@ import 'dart:convert';
 
 import 'package:webview_all/webview_all.dart';
 
+import 'WorkspaceUserscriptMetadataParser.dart';
 import 'WorkspaceUserscriptModels.dart';
 import 'WorkspaceUserscriptStore.dart';
 
@@ -26,7 +27,11 @@ class WorkspaceUserscriptRuntime {
       final wrapped = _wrap(item, url);
       await controller.runJavaScript(wrapped);
       store.addLog(
-        item.metadata.name,
+        workspaceUserscriptDisplayName(
+          item.metadata,
+          item.source,
+          AppLocalizationContext.current,
+        ),
         AppLocalizationContext.current.uiWorkspaceUserscriptRuntimeInjectForUrl(
           (url).toString(),
         ),
@@ -69,7 +74,13 @@ JSON.stringify((window.__operitUserscriptMenuCommands || []).map(function(item, 
   }
 
   String _wrap(WorkspaceUserscriptItem item, String pageUrl) {
-    final name = jsonEncode(item.metadata.name);
+    final name = jsonEncode(
+      workspaceUserscriptDisplayName(
+        item.metadata,
+        item.source,
+        AppLocalizationContext.current,
+      ),
+    );
     final id = jsonEncode(item.id);
     final encodedPageUrl = jsonEncode(pageUrl);
     final encodedConnects = jsonEncode(item.metadata.connects);
@@ -77,6 +88,9 @@ JSON.stringify((window.__operitUserscriptMenuCommands || []).map(function(item, 
     final encodedResourceTexts = jsonEncode(item.resourceTexts);
     final encodedResourceUrls = jsonEncode(item.resourceUrls);
     final encodedMetadata = jsonEncode(item.metadata.toJson());
+    final ranMessage = jsonEncode(
+      AppLocalizationContext.current.workspaceUserscriptRan(pageUrl),
+    );
     final requireSources = item.metadata.requires
         .map((url) => item.requireSources[url])
         .whereType<String>()
@@ -284,7 +298,7 @@ JSON.stringify((window.__operitUserscriptMenuCommands || []).map(function(item, 
   try {
 $requireSources
 $source
-    reportRuntime('ran', '已运行 ' + pageUrl);
+    reportRuntime('ran', $ranMessage);
   } catch (error) {
     reportRuntime('error', String(error));
     console.error('[Operit userscript] ' + scriptName + ': ' + error);

@@ -7,6 +7,77 @@ import '../../../../../../core/host/AppToastController.dart';
 import '../../../../../../core/link/CoreLinkProtocol.dart';
 import '../../../../../../core/logging/ClientLogger.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
+import '../WorkspaceTabModels.dart';
+
+/// Shares the download/open lifecycle between file details and preview toolbars.
+class WorkspaceLocalFileAction extends StatelessWidget {
+  const WorkspaceLocalFileAction({
+    super.key,
+    required this.tab,
+    required this.identity,
+    required this.open,
+    this.compact = false,
+  });
+
+  final WorkspaceTab? tab;
+  final Object identity;
+  final AsyncCallback? open;
+  final bool compact;
+
+  /// Reflects the tab's transfer even when this control was mounted mid-download.
+  @override
+  Widget build(BuildContext context) {
+    final access = tab?.fileAccess;
+    return AnimatedBuilder(
+      animation: Listenable.merge([access]),
+      builder: (context, _) => WorkspaceExternalOpenAction(
+        identity: identity,
+        builder: (context, opening, run) {
+          final l10n = context.l10n;
+          final download = access?.needsDownload == true;
+          final busy = opening || access?.downloading == true;
+          final label = download
+              ? (busy ? l10n.downloading : l10n.workspaceFileDownload)
+              : (busy ? l10n.workspaceFileOpening : l10n.openFile);
+          final openFile = open;
+          final action = download
+              ? () => access!.downloadToDevice(tab!.absolutePath!)
+              : access?.localPath != null && openFile != null
+              ? () => access!.openCopy(openFile)
+              : openFile;
+          final onPressed = busy || action == null ? null : () => run(action);
+          final icon = busy
+              ? const SizedBox.square(
+                  dimension: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : Icon(
+                  download ? Icons.download_outlined : Icons.open_in_new,
+                  size: compact ? 18 : null,
+                );
+          if (!compact) {
+            return FilledButton.icon(
+              onPressed: onPressed,
+              icon: icon,
+              label: Text(label),
+            );
+          }
+          return IconButton(
+            tooltip: label,
+            onPressed: onPressed,
+            icon: icon,
+            visualDensity: VisualDensity.compact,
+            style: const ButtonStyle(
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints.tightFor(width: 32, height: 32),
+          );
+        },
+      ),
+    );
+  }
+}
 
 typedef WorkspaceExternalOpenRunner =
     Future<void> Function(AsyncCallback action);

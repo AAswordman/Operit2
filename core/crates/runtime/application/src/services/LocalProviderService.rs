@@ -132,6 +132,7 @@ impl LocalProviderService {
         let parent = "/operitapp/data/temp/clean_on_exit";
         self.filesystem.makeDirectory(parent, true)?;
         let outputPath = format!("{parent}/local-tts-{}.wav", Uuid::new_v4());
+        let _pending = self.filesystem.stageCacheFile(&outputPath)?;
         let output = self.filesystem.file(&outputPath)?;
         self.host
             .synthesizeLocalFiles(

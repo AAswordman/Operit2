@@ -25,6 +25,20 @@ fn owner_paths(store: &PreferencesDataStore) -> Result<Vec<String>,Error> {
         .filter(|(_,target)|target == &store.storagePath).map(|(source,_)|source)).collect())
 }
 
+/// A pending preference transaction may still introduce references to synchronized files.
+pub fn has_pending_changes(store: &PreferencesDataStore) -> Result<bool, Error> {
+    let paths = owner_paths(store)?;
+    Ok(journal(store)?.withJournal(|journal| {
+        for path in paths {
+            if !journal.0.query("SELECT 1 FROM originals WHERE target=?1 AND pending=1 AND domain='preferences' LIMIT 1",
+                vec![super::journal::text(&path)])?.is_empty() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    })?)
+}
+
 /// Copies persisted business values, excluding the format stored in the owner identity.
 fn business_values(preferences: &Preferences) -> BTreeMap<String, serde_json::Value> {
     preferences.iterEntries()

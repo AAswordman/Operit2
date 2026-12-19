@@ -74,6 +74,10 @@ export namespace UI {
     title: string;
     packageName: string;
     bounds?: string;
+    /**
+     * Window-local input rectangle displayed inside the preview bounds.
+     */
+    inputBounds?: string;
     isActive: boolean;
     isFocused: boolean;
     isMinimized: boolean;
@@ -161,6 +165,10 @@ export namespace UI {
    * @param keyCode - Key code to press
    */
   function pressKey(keyCode: string): Promise<UIActionResultData>;
+  /**
+   * Scroll up, down, left or right. Supply both window-local coordinates to target a pane, or omit both for the center.
+   */
+  function scroll(direction: string, x?: number, y?: number): Promise<UIActionResultData>;
   /**
    * Set text in input field
    * @param text - Text to input

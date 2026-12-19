@@ -213,10 +213,10 @@ class _AgentModelSelectorPopupState extends State<AgentModelSelectorPopup> {
           builder: (context, snapshot) {
             final Widget body;
             if (snapshot.hasError && snapshot.data == null) {
-              body = const Padding(
-                key: ValueKey<String>('error'),
-                padding: EdgeInsets.all(12),
-                child: Text('模型配置不可用，请检查当前会话的模型绑定。'),
+              body = Padding(
+                key: const ValueKey<String>('error'),
+                padding: const EdgeInsets.all(12),
+                child: Text(context.l10n.chatModelConfigUnavailableHint),
               );
             } else if (snapshot.data == null) {
               body = const _DelayedLoadingSpinner(
@@ -1021,9 +1021,9 @@ class _BoundModelSelection extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Text(
-            '当前会话模型',
-            style: TextStyle(fontWeight: OperitFontWeight.bold),
+          Text(
+            context.l10n.chatCurrentSessionModel,
+            style: const TextStyle(fontWeight: OperitFontWeight.bold),
           ),
           for (final participant in selection.participants) ...[
             const SizedBox(height: 8),

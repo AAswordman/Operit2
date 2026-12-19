@@ -198,11 +198,13 @@ flutter:
   uses-material-design: true
   licenses:
     - assets/fonts/HarmonyOS-Sans-LICENSE.txt
+    - assets/webview/darkreader-LICENSE.txt
   assets:
     - android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
     - assets/images/operit_avatar.png
     - assets/images/contributors/
     - assets/model_logos/
+    - assets/webview/
     - assets/operit/plugins/buildin/
     - assets/operit/plugins/external/
   fonts:

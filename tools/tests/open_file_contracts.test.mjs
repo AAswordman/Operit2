@@ -46,7 +46,7 @@ test('iOS uses retained UIKit presentation through the owner bridge rather than 
 test('Web reads bytes in its worker, then routes presentation through the UI module', () => {
   const bridge = source('apps/flutter/app/web/runtime/src/operit_runtime_bridge.ts');
   assert.match(bridge, /filePresentation: registerMainHostModule\([\s\S]*?openFile: openBrowserFile/);
-  assert.match(bridge, /openFile\(path: string\): void[\s\S]*?storageHasFile[\s\S]*?host\.filePresentation\.openFile\(path, storageRead\(filePrefix, path\)\)/);
+  assert.match(bridge, /openFile\(path: string\): void[\s\S]*?storageHasFile[\s\S]*?storageReadRange\(filePrefix, path, offset, length\)[\s\S]*?host\.filePresentation\.openFile\(path, new Blob\(parts\)\)/);
   assert.doesNotMatch(bridge, /openFile\(\) \{\}/);
   assert.ok(source('apps/flutter/app/hook/build.dart').includes("'browser_file_open.js'"));
 });

@@ -72,7 +72,39 @@ test('bundled Office tool metadata and registered resources', async () => {
   assert.equal(typeof screen.default, 'function');
   assert.equal(main.registerToolPkg(), true);
   assert.equal(navigation[0].surface, 'workspace_file');
+  assert.equal(navigation[0].params.maxBytes, 128 * 1024 * 1024);
   assert.deepEqual([...navigation[0].params.extensions], ['docx', 'pptx', 'pdf']);
+});
+
+test('Office refuses oversized files before opening and before overwriting', async () => {
+  const module = { exports: {} };
+  let size = 400 * 1024 * 1024;
+  let reads = 0;
+  let host;
+  runInNewContext(await readFile(new URL('../dist/screen.ui.js', import.meta.url), 'utf8'), {
+    module, getLang: () => 'en',
+    ToolPkg: { ipc: { on() {} }, readResource: async () => '/asset' },
+    Tools: { Files: {
+      info: async () => ({ size, exists: true, fileType: 'file' }),
+      readBinary: async () => { reads++; return { size, contentBase64: 'AQ==' }; },
+    } },
+  });
+  const initialize = module.exports.default({
+    useState: (key, initial) => [key === 'input' ? { path: '/workspace/a.docx', name: 'a.docx' } : initial, () => {}],
+    useRef: (_, current) => ({ current }), useEffect() {},
+    createWebViewController: () => ({ addJavascriptInterface(_, methods) { host = methods; } }),
+    UI: { Box: props => props.onLoad, Text() {} },
+  });
+  await initialize();
+  await assert.rejects(host.bootstrap(), /128 MiB/);
+  assert.equal(reads, 0);
+  size = 1;
+  await host.bootstrap();
+  host.beginSave([4]);
+  host.appendSave(['Ag==']);
+  size = 128 * 1024 * 1024 + 1;
+  await assert.rejects(host.commitSave(), /128 MiB/);
+  assert.equal(reads, 1);
 });
 
 test('Office bridge ignores empty quotes and returns the exact selected text', async () => {
@@ -303,7 +335,10 @@ test('Office opens documents over 24 MiB and reports read failures separately fr
   runInNewContext(strFromU8(archive['dist/screen.ui.js']), {
     module,
     getLang: () => 'en',
-    Tools: { Files: { readBinary: async () => file } },
+    Tools: { Files: {
+      info: async () => ({ exists: true, fileType: 'file', size: 25 * 1024 * 1024 }),
+      readBinary: async () => file,
+    } },
     ToolPkg: { ipc: { on() {} }, readResource: async () => '/asset' },
   });
   const state = { input: { path: '/workspace/large.docx', name: 'large.docx' } };
@@ -322,7 +357,7 @@ test('Office opens documents over 24 MiB and reports read failures separately fr
   assert.equal(info.byteLength, size);
   assert.equal(host.readPart([0]).length, info.chunkSize);
   file = { size: 129 * 1024 * 1024, contentBase64: 'AA==' };
-  await assert.rejects(host.bootstrap(), /129\.0 MiB; the limit is 128 MiB/);
+  await assert.rejects(host.bootstrap(), /129\.0 MiB and exceeds the 128 MiB limit/);
   file = { successful: false, details: 'File not found' };
   await assert.rejects(host.bootstrap(), /Could not read large.docx: File not found/);
   file = { size: 0, contentBase64: '' };

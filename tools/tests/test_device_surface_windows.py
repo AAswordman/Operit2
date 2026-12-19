@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 import ctypes
 from ctypes import wintypes
@@ -82,6 +83,15 @@ class TestWindow:
 class WindowsDeviceSurfaceTests(unittest.TestCase):
     """Verify native initialization, repeated JPEG capture and explicit provider errors."""
 
+    @classmethod
+    def setUpClass(cls):
+        """Compile the same provider as the Windows host once for the entire test suite."""
+        directory = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(directory.cleanup)
+        cls.provider = Path(directory.name) / "operit-ui-automation.exe"
+        subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-File", "build_automation.ps1", cls.provider],
+                       cwd=ROOT / "hosts/windows", check=True, timeout=30)
+
     def test_persistent_capture_and_input_release(self):
         """Keep one initialized process across two captures and a no-op release."""
         requests = [
@@ -90,7 +100,7 @@ class WindowsDeviceSurfaceTests(unittest.TestCase):
             {"operation": "interact_surface", "parameters": {"target_window_id": None, "inputs": [{"type": "release"}]}},
             {"operation": "capture_surface", "parameters": {"target_window_id": "-1", "max_width": 640, "quality": 75}},
         ]
-        result = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ROOT / "hosts/windows/src/ui_automation.ps1")],
+        result = subprocess.run([self.provider],
             input="".join(json.dumps(r) + "\n" for r in requests), capture_output=True, text=True, encoding="utf-8", timeout=45)
         self.assertEqual(result.returncode, 0, result.stderr)
         replies = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
@@ -125,7 +135,7 @@ class WindowsDeviceSurfaceTests(unittest.TestCase):
             frames = []
             for index in range(10):
                 video.stdin.write((json.dumps(dict(operation="update_surface_video", parameters=dict(session_id=session["sessionId"], feedback=dict(
-                    acknowledgedSequence=0, requestKeyFrame=index == 0, discardPending=False, fps=30, bitrateKbps=2000)))) + "\n").encode("utf-8")); video.stdin.flush()
+                    acknowledgedSequence=0, requestKeyFrame=index == 0, discardPending=False, paused=False, fps=30, bitrateKbps=2000)))) + "\n").encode("utf-8")); video.stdin.flush()
                 result = read_response(video.stdout)
                 self.assertNotIn("error", result)
                 frames.extend(result["result"]["packets"])
@@ -148,7 +158,7 @@ class WindowsDeviceSurfaceTests(unittest.TestCase):
             user.GetForegroundWindow.restype = wintypes.HWND
             foreground = user.GetForegroundWindow()
             self.assertNotEqual(foreground, target.hwnd)
-            result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-File", str(ROOT / "hosts/windows/src/ui_automation.ps1")],
+            result = subprocess.run([self.provider],
                 input="".join(json.dumps(request) + "\n" for request in requests), capture_output=True, text=True, encoding="utf-8", timeout=30)
             self.assertEqual(user.GetForegroundWindow(), foreground)
             replies = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]

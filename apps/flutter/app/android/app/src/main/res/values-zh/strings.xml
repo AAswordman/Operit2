@@ -1,4 +1,3 @@
-<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="root_setup_title">Root 授权</string>
     <string name="root_setup_description">指定设备上的 su 可执行文件，保存后将验证 Root 权限。</string>
@@ -10,9 +9,14 @@
     <string name="operit_documents_private">Operit2 应用数据</string>
     <string name="operit_documents_runtime">Operit2 运行数据</string>
     <string name="operit_documents_workspaces">Operit2 工作区</string>
+    <string name="data_rescue_shortcut_short">数据救援</string>
+    <string name="data_rescue_shortcut_long">打开独立数据救援</string>
     <string name="operit_core_service_name">Operit 核心服务</string>
     <string name="operit_core_service_status">核心服务正在后台运行</string>
     <string name="background_task_settings">持续任务</string>
     <string name="background_battery_usage">设置应用电池用量（选择「无限制」）</string>
     <string name="background_ignore_optimization">请求忽略电池优化</string>
+    <string name="ocr_cannot_read_image">无法读取图像文件: %1$s</string>
+    <string name="ocr_cannot_decode_bitmap_from_uri">无法从URI解码Bitmap</string>
+    <string name="ocr_cannot_open_uri_stream">无法打开URI的输入流</string>
 </resources>

@@ -1,0 +1,7 @@
+"share_attachment.adding" = "Ajout des pièces jointes…";
+"share_attachment.saved" = "Pièces jointes enregistrées. Ouvrez Operit2 pour les ajouter à la conversation en cours.";
+"share_attachment.done" = "Terminé";
+"share_attachment.failed" = "Impossible d’ajouter les pièces jointes";
+"share_attachment.close" = "Fermer";
+"incoming_file.unavailable" = "Le groupe d’apps de réception des fichiers d’Operit2 est indisponible.";
+"incoming_file.invalid" = "L’élément partagé n’est pas un fichier lisible.";

@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit_folder_access/operit_folder_access.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
+import 'package:operit2/ui/common/LocalDirectoryPickerCopy.dart';
 
 /// Exercises the real Material picker and channel adapter without a DocumentsUI activity.
 void main() {
@@ -44,13 +45,14 @@ void main() {
     WidgetTester tester, {
     Brightness brightness = Brightness.light,
     double textScale = 1,
+    Locale locale = const Locale('zh'),
   }) async {
     await tester.pumpWidget(
       RepaintBoundary(
         key: captureKey,
         child: MaterialApp(
           debugShowCheckedModeBanner: false,
-          locale: const Locale('zh'),
+          locale: locale,
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           theme: ThemeData(
@@ -70,6 +72,7 @@ void main() {
             child: child!,
           ),
           home: LocalDirectoryPickerHost(
+            stringsFor: localDirectoryPickerCopy,
             child: Scaffold(
               body: Center(
                 child: FilledButton(
@@ -87,6 +90,20 @@ void main() {
     );
     await tester.tap(find.text('Open picker'));
     await tester.pumpAndSettle();
+  }
+
+  for (final (language, title, create) in [
+    ('en', 'Choose a folder', 'New folder'),
+    ('fr', 'Choisir un dossier', 'Nouveau dossier'),
+    ('ru', 'Выбрать папку', 'Новая папка'),
+  ]) {
+    testWidgets('Picker actions use the $language app locale', (tester) async {
+      await open(tester, locale: Locale(language));
+      expect(find.text(title), findsOneWidget);
+      await tester.tap(find.byTooltip(create));
+      await tester.pumpAndSettle();
+      expect(find.text(create), findsOneWidget);
+    });
   }
 
   testWidgets(
@@ -259,6 +276,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: LocalDirectoryPickerHost(
+          stringsFor: localDirectoryPickerCopy,
           child: Builder(
             builder: (context) => TextButton(
               onPressed: LocalDirectoryPickerHost.select,

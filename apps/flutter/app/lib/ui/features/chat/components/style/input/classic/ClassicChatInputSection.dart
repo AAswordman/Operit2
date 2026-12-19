@@ -4,6 +4,7 @@ import 'dart:async';
 
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:operit_ui/operit_ui.dart';
 
 import '../../../../../../../core/proxy/generated/CoreProxyModels.g.dart'
@@ -27,6 +28,7 @@ import '../common/ChatMentionSuggestionPopup.dart';
 import '../common/ChatPendingMessageQueuePanel.dart';
 import '../common/ChatPastedImageHandler.dart';
 import '../common/InputProcessingStatusLane.dart';
+import '../../../../../../common/components/ValueListenableSelector.dart';
 import '../common/PendingQueueMessageItem.dart';
 
 class ClassicChatInputSection extends StatefulWidget {
@@ -78,7 +80,7 @@ class ClassicChatInputSection extends StatefulWidget {
   final TextEditingController controller;
   final FocusNode focusNode;
   final bool isLoading;
-  final core_proxy.InputProcessingState inputState;
+  final ValueListenable<core_proxy.InputProcessingState> inputState;
   final Widget? mentionSuggestionPanel;
   final ChatViewModel viewModel;
   final String? currentChatId;
@@ -460,13 +462,21 @@ class _ClassicChatInputSectionState extends State<ClassicChatInputSection>
   }
 
   /// Builds the classic chat input section.
+  /// Subscribes the composer body only to changes in its processing controls.
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      ValueListenableSelector<core_proxy.InputProcessingState, bool>(
+        valueListenable: widget.inputState,
+        select: (state) => widget.isLoading || state.isProcessing,
+        builder: _buildComposer,
+      );
+
+  /// Builds the composer when its form configuration or active controls change.
+  Widget _buildComposer(BuildContext context, bool processing) {
     final snapshot = OperitTheme.of(context).themePreferenceSnapshot;
     final voiceTextStyle =
         Theme.of(context).textTheme.bodyMedium?.copyWith(height: 20 / 14) ??
         const TextStyle(fontSize: 14, height: 20 / 14);
-    final processing = widget.isLoading || widget.inputState.isProcessing;
     final hasDraftText = widget.controller.text.trim().isNotEmpty;
     final canSendMessage = hasDraftText || widget.attachments.isNotEmpty;
     final showCancelAction = processing && !hasDraftText;
@@ -623,7 +633,7 @@ class _ClassicInputBody extends StatelessWidget {
   final String hintSuffix;
   final TextEditingController controller;
   final FocusNode focusNode;
-  final core_proxy.InputProcessingState inputState;
+  final ValueListenable<core_proxy.InputProcessingState> inputState;
   final GlobalKey settingsKey;
   final bool inputMenuOpen;
   final GlobalKey attachmentKey;
@@ -772,7 +782,6 @@ class _ClassicInputBody extends StatelessWidget {
       action: Row(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          if (showCancelAction) ChatToolVoiceButton(session: voiceInput),
           if (showQueueAction &&
               onGuideMessage != null &&
               onInterruptAndSendMessage != null)
@@ -787,61 +796,65 @@ class _ClassicInputBody extends StatelessWidget {
                 }
               },
             ),
-          _ClassicActionButton(
-            key: const ValueKey<String>('chat.send'),
-            imageAsset: showMissingHost
-                ? null
-                : resolveThemeInputActionAsset(
-                    OperitTheme.of(context).themePreferenceSnapshot,
-                    isStop: showCancelAction,
-                    isSend: showQueueAction || canSendMessage,
-                  ),
-            imageSize: showMissingHost
-                ? null
-                : resolveThemeInputActionAssetSize(
-                    OperitTheme.of(context).themePreferenceSnapshot,
-                    isStop: showCancelAction,
-                    isSend: showQueueAction || canSendMessage,
-                  ),
-            processing: processing,
-            progress: _classicProgressFor(inputState),
-            background: _classicActionBackground(
-              colorScheme,
-              showCancelAction: showCancelAction,
-              showQueueAction: showQueueAction,
-              canSend: canSendMessage,
+          ValueListenableSelector<core_proxy.InputProcessingState, double>(
+            valueListenable: inputState,
+            select: inputProcessingProgress,
+            builder: (context, progress) => _ClassicActionButton(
+              key: const ValueKey<String>('chat.send'),
+              imageAsset: showMissingHost
+                  ? null
+                  : resolveThemeInputActionAsset(
+                      OperitTheme.of(context).themePreferenceSnapshot,
+                      isStop: showCancelAction,
+                      isSend: showQueueAction || canSendMessage,
+                    ),
+              imageSize: showMissingHost
+                  ? null
+                  : resolveThemeInputActionAssetSize(
+                      OperitTheme.of(context).themePreferenceSnapshot,
+                      isStop: showCancelAction,
+                      isSend: showQueueAction || canSendMessage,
+                    ),
+              processing: processing,
+              progress: progress,
+              background: _classicActionBackground(
+                colorScheme,
+                showCancelAction: showCancelAction,
+                showQueueAction: showQueueAction,
+                canSend: canSendMessage,
+              ),
+              foreground: _classicActionForeground(
+                colorScheme,
+                showCancelAction: showCancelAction,
+                showQueueAction: showQueueAction,
+                canSend: canSendMessage,
+              ),
+              icon: showMissingHost
+                  ? Icons.device_unknown
+                  : _classicActionIcon(
+                      showCancelAction: showCancelAction,
+                      showQueueAction: showQueueAction,
+                      canSend: canSendMessage,
+                    ),
+              tooltip: showCancelAction
+                  ? l10n.cancel
+                  : showQueueAction
+                  ? l10n.chatQueueAddMessage
+                  : showMissingHost
+                  ? l10n.chatRouteClaimHostPrompt
+                  : (canSendMessage ? l10n.send : ''),
+              onPressed: () {
+                if (showCancelAction) {
+                  onCancelMessage();
+                } else if (showQueueAction) {
+                  onQueueMessage();
+                } else if (showMissingHost || canSendMessage) {
+                  onSendMessage();
+                } else {
+                  voiceInput.start();
+                }
+              },
             ),
-            foreground: _classicActionForeground(
-              colorScheme,
-              showCancelAction: showCancelAction,
-              showQueueAction: showQueueAction,
-              canSend: canSendMessage,
-            ),
-            icon: showMissingHost
-                ? Icons.device_unknown
-                : _classicActionIcon(
-                    showCancelAction: showCancelAction,
-                    showQueueAction: showQueueAction,
-                    canSend: canSendMessage,
-                  ),
-            tooltip: showCancelAction
-                ? l10n.cancel
-                : showQueueAction
-                ? l10n.chatQueueAddMessage
-                : showMissingHost
-                ? l10n.chatRouteClaimHostPrompt
-                : (canSendMessage ? l10n.send : ''),
-            onPressed: () {
-              if (showCancelAction) {
-                onCancelMessage();
-              } else if (showQueueAction) {
-                onQueueMessage();
-              } else if (showMissingHost || canSendMessage) {
-                onSendMessage();
-              } else {
-                voiceInput.start();
-              }
-            },
           ),
         ],
       ),
@@ -1254,16 +1267,6 @@ bool _classicIsAttachmentImage(String mimeType) {
 }
 
 /// Resolves a progress value for the classic action button ring.
-double _classicProgressFor(core_proxy.InputProcessingState state) {
-  return switch (state.kind) {
-    'Processing' => 0.3,
-    'Connecting' => 0.6,
-    'Summarizing' => summaryStageProgress(state.message),
-    'ToolProgress' => state.progress.clamp(0, 1),
-    _ => 1,
-  };
-}
-
 /// Resolves the classic action button background color.
 Color _classicActionBackground(
   ColorScheme colorScheme, {

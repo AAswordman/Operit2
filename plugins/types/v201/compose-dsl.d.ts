@@ -2961,6 +2961,44 @@ export interface BoxProps extends ComposeCommonProps {
 }
 
 /**
+ * Animated pointer with its hotspot at the native action coordinates.
+ */
+export interface AutomationCursorProps extends ComposeCommonProps {
+  /**
+   * A new gesture id, including repeated taps at one point.
+   */
+  sequence: number;
+  /**
+   * Native input x coordinate.
+   */
+  x?: number;
+  /**
+   * Native input y coordinate.
+   */
+  y?: number;
+  /**
+   * Optional swipe destination x coordinate.
+   */
+  endX?: number;
+  /**
+   * Optional swipe destination y coordinate.
+   */
+  endY?: number;
+  /**
+   * Press or swipe duration in milliseconds.
+   */
+  holdMillis?: number;
+  /**
+   * Original input surface width for scaled previews.
+   */
+  sourceWidth?: number;
+  /**
+   * Original input surface height for scaled previews.
+   */
+  sourceHeight?: number;
+}
+
+/**
  * Transparent animated perimeter, painted by the host without JavaScript frames.
  */
 export interface GlowBorderProps extends ComposeCommonProps {
@@ -4544,6 +4582,10 @@ export interface ComposeUiFactoryRegistry {
    * Creates a floating media surface using the host camera and window controls.
    */
   MediaStage: ComposeNodeFactory<MediaStageProps>;
+  /**
+   * Paints a click-through automation pointer with host-driven motion.
+   */
+  AutomationCursor: ComposeNodeFactory<AutomationCursorProps>;
   /**
    * Paints a host-animated gradient perimeter with a transparent center.
    */

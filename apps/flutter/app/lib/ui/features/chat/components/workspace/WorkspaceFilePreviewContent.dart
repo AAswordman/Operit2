@@ -13,6 +13,7 @@ import 'file_preview/WorkspaceDocumentPreviewWidgets.dart';
 import 'file_preview/WorkspaceFilePreviewActionBar.dart';
 import 'file_preview/WorkspaceImagePreview.dart';
 import 'file_preview/WorkspaceMediaPreviewWidgets.dart';
+import 'file_preview/WorkspaceMediaSource.dart';
 import 'file_preview/WorkspaceOpenOnlyPreview.dart';
 import 'file_preview/WorkspaceTextPreview.dart';
 import 'html_preview/WorkspaceHtmlPreviewWidget.dart';
@@ -57,7 +58,8 @@ class WorkspaceFilePreviewContent extends StatelessWidget {
         tab.fileOpener?.kind ??
         tab.previewKind ??
         WorkspaceFilePreviewKind.binary;
-    if (tab.previewKind == WorkspaceFilePreviewKind.html) {
+    if (tab.previewKind == WorkspaceFilePreviewKind.html &&
+        kind != WorkspaceFilePreviewKind.binary) {
       return IndexedStack(
         index: tab.showPreview ? 1 : 0,
         children: [
@@ -96,9 +98,42 @@ class WorkspaceFilePreviewContent extends StatelessWidget {
           previewServer: htmlPreviewServer,
           onReadWorkspaceFileBytes: onReadWorkspaceFileBytes,
         );
-      case WorkspaceFilePreviewKind.image:
       case WorkspaceFilePreviewKind.audio:
       case WorkspaceFilePreviewKind.video:
+        final path = tab.absolutePath;
+        final filePath = tab.filePath;
+        if (path == null || filePath == null) {
+          return const SizedBox.shrink();
+        }
+        return Column(
+          children: [
+            WorkspaceFilePreviewActionBar(
+              tab: tab,
+              canOpenInBrowser: true,
+              onOpenInBrowser: () => onOpenBrowser(localFilePath: path),
+              canOpenWorkspaceFile: true,
+              workspaceFileIdentity: (tab.identityToken, tab.filePath, path),
+              onOpenWorkspaceFile: () =>
+                  onOpenWorkspaceFile(tab.fileAccess?.localPath ?? filePath),
+            ),
+            Expanded(
+              child: WorkspaceMediaPreview(
+                key: ValueKey((path, tab.identityToken, kind)),
+                open: () => WorkspaceMediaSource.open(path),
+                title: tab.title,
+                video: kind == WorkspaceFilePreviewKind.video,
+                error: (error) => WorkspaceOpenOnlyPreviewBody(
+                  tab: tab,
+                  icon: Icons.error_outline,
+                  title: l10n.cannotPreview,
+                  detail: error.toString(),
+                  onOpenWorkspaceFile: onOpenWorkspaceFile,
+                ),
+              ),
+            ),
+          ],
+        );
+      case WorkspaceFilePreviewKind.image:
       case WorkspaceFilePreviewKind.pdf:
       case WorkspaceFilePreviewKind.word:
       case WorkspaceFilePreviewKind.spreadsheet:
@@ -113,8 +148,10 @@ class WorkspaceFilePreviewContent extends StatelessWidget {
         return WorkspaceOpenOnlyPreview(
           tab: tab,
           icon: Icons.insert_drive_file_outlined,
-          title: l10n.filePreview,
-          detail: l10n.unsupportedReadOnlyPreview,
+          title: tab.title,
+          detail: tab.fileOpener?.exceedsLimit == true
+              ? l10n.workspaceFileTooLarge
+              : l10n.workspaceFileDetails,
           onOpenWorkspaceFile: onOpenWorkspaceFile,
         );
     }
@@ -207,6 +244,7 @@ class _WorkspaceBytesPreviewState extends State<_WorkspaceBytesPreview> {
           return Column(
             children: <Widget>[
               WorkspaceFilePreviewActionBar(
+                tab: tab,
                 canOpenInBrowser: tab.absolutePath != null,
                 onOpenInBrowser: () {
                   widget.onOpenBrowser(localFilePath: tab.absolutePath);
@@ -217,7 +255,9 @@ class _WorkspaceBytesPreviewState extends State<_WorkspaceBytesPreview> {
                   filePath,
                   tab.absolutePath,
                 ),
-                onOpenWorkspaceFile: () => widget.onOpenWorkspaceFile(filePath),
+                onOpenWorkspaceFile: () => widget.onOpenWorkspaceFile(
+                  tab.fileAccess?.localPath ?? filePath,
+                ),
               ),
               Expanded(
                 child: KeyedSubtree(
@@ -258,10 +298,6 @@ class _WorkspaceBytesPreviewState extends State<_WorkspaceBytesPreview> {
     switch (tab.previewKind) {
       case WorkspaceFilePreviewKind.image:
         return WorkspaceImagePreview(bytes: bytes, fileName: tab.title);
-      case WorkspaceFilePreviewKind.audio:
-        return WorkspaceAudioPreview(bytes: bytes, title: tab.title);
-      case WorkspaceFilePreviewKind.video:
-        return WorkspaceVideoPreview(bytes: bytes, fileName: tab.title);
       case WorkspaceFilePreviewKind.pdf:
         return WorkspacePdfPreview(bytes: bytes);
       case WorkspaceFilePreviewKind.word:
@@ -270,11 +306,7 @@ class _WorkspaceBytesPreviewState extends State<_WorkspaceBytesPreview> {
         return WorkspaceSpreadsheetPreview(bytes: bytes, fileName: tab.title);
       case WorkspaceFilePreviewKind.presentation:
         return WorkspacePresentationPreview(bytes: bytes);
-      case WorkspaceFilePreviewKind.text:
-      case WorkspaceFilePreviewKind.markdown:
-      case WorkspaceFilePreviewKind.html:
-      case WorkspaceFilePreviewKind.binary:
-      case null:
+      default:
         return WorkspaceOpenOnlyPreview(
           tab: tab,
           icon: Icons.insert_drive_file_outlined,

@@ -65,6 +65,7 @@ macro_rules! route_file {
 
 /// Keeps the staged PNG available for both OCR passes and removes it on cancellation.
 struct TemporaryOcrImage<'a> {
+    _pending: operit_vfs::FileCache::PendingFile,
     vfs: &'a VisualFileSystem,
     path: String,
 }
@@ -77,7 +78,7 @@ impl<'a> TemporaryOcrImage<'a> {
             "{RUNTIME_CLEAN_ON_EXIT_DIR_PATH}/ocr-{}.png",
             uuid::Uuid::new_v4(),
         ))?;
-        let staged = Self { vfs, path };
+        let staged = Self { _pending: vfs.stageCacheFile(&path)?, vfs, path };
         vfs.writeFileBytes(&staged.path, &png)?;
         Ok(staged)
     }
@@ -633,6 +634,40 @@ impl StandardFileSystemTools {
         match filePartContent(&path, &content, startLine, endLine) {
             Ok(data) => successData(tool, ToolResultData::FilePartContentData(data)),
             Err(error) => toolError(tool, String::new(), error),
+        }
+    }
+
+    /// Resolves the owning device once, including self-qualified mounts and received files.
+    pub fn workspaceFileTarget(&self, tool: &AITool) -> Result<(Option<String>, String), String> {
+        match self.fileRouting.prepare(tool, &["path"])? {
+            PreparedFileToolCall::Local(call) => Ok((None, parameterValue(&call, "path"))),
+            PreparedFileToolCall::Remote { call, nodeId, .. } =>
+                Ok((Some(nodeId), parameterValue(&call, "path"))),
+        }
+    }
+
+    /// Returns a local path for the requesting device without ever opening a peer application.
+    pub async fn localWorkspaceFile(&self, tool: &AITool) -> Result<String, String> {
+        let (node, path) = self.workspaceFileTarget(tool)?;
+        let Some(node) = node else { return Ok(path) };
+        let name = path.rsplit('/').next().ok_or("Missing file name")?;
+        if matches!(name, "" | "." | "..") || name.contains(['\\', ':', '\0']) {
+            return Err("Invalid download file name".into());
+        }
+        let destination = VfsPath::runtimeDataPath(&format!(
+            "{RUNTIME_CLEAN_ON_EXIT_DIR_PATH}/workspace_downloads/{}/{name}", uuid::Uuid::new_v4(),
+        ))?;
+        self.fsPullFromRemote(&node, &path, &destination).await?;
+        Ok(destination)
+    }
+
+    /// Resolves the ordinary binary-read address but dispatches only a bounded chunk.
+    pub async fn readFileRange(&self, tool: &AITool, offset: i64, length: i64)
+        -> Result<(i64, Vec<u8>), String> {
+        let (node, path) = self.workspaceFileTarget(tool)?;
+        match node {
+            None => self.readLocalChunk(&path, offset, length),
+            Some(node) => self.readRemoteChunk(&node, &path, offset, length).await,
         }
     }
 

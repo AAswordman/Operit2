@@ -16,22 +16,43 @@
         {
             "name": "operate_ui",
             "description": {
-                "zh": "用户要求操作应用时，把整个跨页面任务一次交给此工具，包含设置修改、后续操作和结果核验。不要拆成逐键调用。小窗由宿主自动创建，task 只写应用内目标，保留用户指定菜单路径的原文和顺序。传入用户的具体任务以及 package_name（启动应用并选择其窗口）或 window_id（已打开窗口）。自动选择快速流式或普通串行，逐步回报。params 内不要放 timeout_ms。若返回 running，等待同一个执行完成。已核验的结果直接报告，无需再次截图。不得用于发送、支付、删除或输入隐私信息。完成后调用 complete_ui_operation。",
-                "en": "For app operations delegate the entire task including navigation, subsequent actions and verification in a single call. Do not split into individual tool calls. The host creates the window. Supply only in-app goals and preserve exact requested path labels in order. Pass a concrete task and either package_name to launch and select the app or window_id for an existing window. Automatically uses streaming or serial control with progress. Keep timeout_ms out of params. Wait on the same execution if running. Report its verified result without another capture. Never send, pay, delete or enter secrets. Call complete_ui_operation afterwards."
+                "zh": "对选中的窗口执行用户任务。可传 window_id 选择或切换窗口，省略则沿用当前选择。收到 retryable=true 时再次调用 operate_ui 继续剩余步骤。结束后调用 complete_ui_operation 释放控制。",
+                "en": "Execute the user's task in the selected window. Supply window_id to select or switch windows, or omit it to keep the current selection. When retryable=true, call operate_ui again to resume the remaining steps. Call complete_ui_operation when finished."
             },
             "parameters": [
-                { "name": "task", "type": "string", "required": true, "description": { "zh": "具体操作及可验证的目标", "en": "Specific task and observable outcome" } },
-                { "name": "window_id", "type": "string", "required": false, "description": { "zh": "已有窗口 ID", "en": "Existing window ID" } },
-                { "name": "package_name", "type": "string", "required": false, "description": { "zh": "要启动的应用标识", "en": "Application identifier to launch" } },
-                { "name": "preview", "type": "boolean", "required": false, "description": { "zh": "仅预演已有窗口的下一步", "en": "Preview the next step in an existing window" } }
+                {
+                    "name": "task",
+                    "type": "string",
+                    "required": true,
+                    "description": {
+                        "zh": "用户的目标和约束",
+                        "en": "The user's goal and constraints"
+                    }
+                },
+                {
+                    "name": "window_id",
+                    "type": "string",
+                    "required": false,
+                    "description": {
+                        "zh": "窗口 ID，省略则使用当前选择",
+                        "en": "Window ID, or the current selection if omitted"
+                    }
+                }
             ],
-            "display": { "label": { "zh": "操作应用", "en": "Operate app" }, "icon": "touch_app", "targetParameter": "task" }
+            "display": {
+                "label": {
+                    "zh": "操作应用",
+                    "en": "Operate app"
+                },
+                "icon": "touch_app",
+                "targetParameter": "task"
+            }
         },
         {
             "name": "usage_advice",
             "description": {
-                "zh": "先用 list_windows 发现系统窗口，再用 focus_window(window_id) 聚焦并选择目标。选择后 UI 树、截图和输入统一使用窗口左上角 (0,0) 坐标；Android 小窗使用其原始虚拟屏幕，窗口列表 bounds 只表示物理预览位置。不传 ID 的 get_page_info 保持当前选择，传入 ID 会选择该窗口但不激活它。focus_window 不传 window_id 可取消选择，恢复主屏幕截图和屏幕坐标。app_launch 按设备配置打开原生小窗属于正常工作模式。树保留屏外节点；不可见或只露出边缘的元素须先滚动进入视口并重新读取，disabled 元素不能点击。根据文本、资源标识、内容描述或边界定位元素；用 index 选择同名元素，partialMatch 显式启用部分匹配。操作后读取页面确认实际变化。失效窗口、未授权或平台不支持时报告实际错误。UI 悬浮提示会穿透点击。完成或放弃操作后，调用 complete_ui_operation 关闭宿主小窗、释放屏幕和提示后再回复用户。",
-                "en": "Discover windows with list_windows and select one with focus_window(window_id). Trees, screenshots and input then share window-local coordinates with (0,0) at the top left; Android floating windows use their original virtual display. Window-list bounds only locate the physical preview. get_page_info without an ID retains selection; an explicit ID selects that window without activating it. Omit window_id from focus_window to clear selection and restore desktop capture and screen coordinates. Native floating app launches are normal. Scroll invisible or edge-clipped nodes into view and refresh the tree; disabled controls cannot be clicked. Select by text, ID, description or bounds; use index for duplicates and partialMatch for substrings. Inspect the page after input to confirm its effect. Report stale windows, permission and unsupported-platform errors. The indicator passes through input. Call complete_ui_operation after completing or abandoning UI operations, before replying."
+                "zh": "列出窗口，选择或切换目标，然后读取界面、执行操作。截图、界面树和输入使用目标窗口的同一坐标系。完成后释放控制。",
+                "en": "List windows, select or switch the target, then inspect and operate it. Screenshots, UI trees and input share the target window coordinate system. Release control when finished."
             },
             "parameters": [],
             "advice": true,
@@ -50,7 +71,38 @@
                 "en": "Finish this chat's UI automation. After the last active operation, close hosted windows, release screens, clear selection and dismiss the overlay. Await completion before replying to the user. Safe to repeat. Release is deferred while another chat is operating."
             },
             "parameters": [],
-            "display": { "label": { "zh": "完成 UI 操作", "en": "Complete UI operation" }, "icon": "check" }
+            "display": {
+                "label": {
+                    "zh": "完成 UI 操作",
+                    "en": "Complete UI operation"
+                },
+                "icon": "check"
+            }
+        },
+        {
+            "name": "list_installed_apps",
+            "description": {
+                "zh": "查找应用的系统标识。将返回的原始标识用于 package_name，不要猜显示名称。",
+                "en": "Discover application IDs. Use the returned identifier verbatim as package_name."
+            },
+            "parameters": [
+                {
+                    "name": "include_system_apps",
+                    "type": "boolean",
+                    "required": false,
+                    "description": {
+                        "zh": "包含系统应用，默认包含。",
+                        "en": "Include system apps, default true."
+                    }
+                }
+            ],
+            "display": {
+                "label": {
+                    "zh": "查找应用",
+                    "en": "Find applications"
+                },
+                "icon": "package"
+            }
         },
         {
             "name": "app_launch",
@@ -62,8 +114,8 @@
                 {
                     "name": "package_name",
                     "description": {
-                        "zh": "系统应用列表返回的应用标识，例如安卓包名。",
-                        "en": "Application identifier from the system app list, such as an Android package name."
+                        "zh": "请原样使用 list_installed_apps 返回的标识。timeout_ms 只放在 package_proxy 外层。",
+                        "en": "Exact ID from list_installed_apps. Put timeout_ms only at the top level of package_proxy."
                     },
                     "type": "string",
                     "required": true
@@ -85,17 +137,39 @@
                 "en": "List native system windows with windowId, title, application, bounds, active, focused and minimized state."
             },
             "parameters": [],
-            "display": { "label": { "zh": "列出系统窗口", "en": "List system windows" }, "icon": "screen" }
+            "display": {
+                "label": {
+                    "zh": "列出系统窗口",
+                    "en": "List system windows"
+                },
+                "icon": "screen"
+            }
         },
         {
             "name": "focus_window",
             "description": {
-                "zh": "传入 list_windows 返回的 windowId 选择操作目标。Android 始终操作对应的原始虚拟屏幕，预览小窗最小化或缩放不影响读取、截图和输入，选择目标不会恢复或放大预览。Windows/macOS/Linux X11 在宿主预览小窗中显示原窗口，不抢占用户的前台工作。后续 UI 树、截图和输入共用窗口左上角 (0,0) 坐标。省略 window_id 可取消选择，恢复主屏幕截图和屏幕坐标。窗口失效时返回错误。",
-                "en": "Select a native windowId. Android operates on its original virtual display: minimizing or resizing the preview does not affect trees, screenshots or input, and selection preserves the preview size. Windows/macOS/Linux X11 show a host-owned preview without bringing the source in front of the user. Trees, screenshots and input then share window-local coordinates with (0,0) at the top left. Omit window_id to clear selection and return to desktop capture and screen coordinates. Stale targets fail."
+                "zh": "用窗口 ID 选择或切换操作目标。读取、截图和后续输入都作用于该窗口，不激活原应用、不移动系统鼠标。省略 ID 取消选择。",
+                "en": "Select or switch the target by window ID. Inspection, capture and subsequent input use this window without activating its application or moving the system pointer. Omit the ID to clear selection."
             },
-            "parameters": [{ "name": "window_id", "type": "string", "required": false,
-                "description": { "zh": "系统窗口 ID；省略可取消窗口选择。", "en": "Native window ID; omit to clear selection." } }],
-            "display": { "label": { "zh": "聚焦系统窗口", "en": "Focus system window" }, "icon": "screen", "targetParameter": "window_id" }
+            "parameters": [
+                {
+                    "name": "window_id",
+                    "type": "string",
+                    "required": false,
+                    "description": {
+                        "zh": "系统窗口 ID；省略可取消窗口选择。",
+                        "en": "Native window ID; omit to clear selection."
+                    }
+                }
+            ],
+            "display": {
+                "label": {
+                    "zh": "聚焦系统窗口",
+                    "en": "Focus system window"
+                },
+                "icon": "screen",
+                "targetParameter": "window_id"
+            }
         },
         {
             "name": "get_page_info",
@@ -103,8 +177,17 @@
                 "zh": "读取完整无障碍树并返回有长度预算的精简摘要。传入 window_id 选择窗口，后续 UI 树、截图和输入共用窗口坐标；省略则保持选择，未选择时读取主屏活动界面并使用屏幕坐标。",
                 "en": "Read the complete accessibility tree and return a bounded summary. An explicit window_id selects that window for local tree, screenshot and input coordinates. Omit it to retain selection, or inspect the active main surface in screen coordinates when no window is selected."
             },
-            "parameters": [{ "name": "window_id", "type": "string", "required": false,
-                "description": { "zh": "系统窗口 ID；省略则保持当前选择。", "en": "Native window ID; omit to retain the current selection." } }],
+            "parameters": [
+                {
+                    "name": "window_id",
+                    "type": "string",
+                    "required": false,
+                    "description": {
+                        "zh": "系统窗口 ID；省略则保持当前选择。",
+                        "en": "Native window ID; omit to retain the current selection."
+                    }
+                }
+            ],
             "display": {
                 "label": {
                     "zh": "读取窗口 UI 树",
@@ -119,7 +202,17 @@
                 "zh": "截取当前选中窗口，截图像素与 UI 树、输入共用窗口左上角 (0,0) 坐标。未选择窗口时截取主屏幕。返回 VFS 文件路径和已注册图片链接。",
                 "en": "Capture the selected window with screenshot pixels matching its tree and input coordinates from (0,0). Capture the main surface when selection is cleared. Return a VFS path and registered image link."
             },
-            "parameters": [],
+            "parameters": [
+                {
+                    "name": "window_id",
+                    "type": "string",
+                    "required": false,
+                    "description": {
+                        "zh": "可选，选择目标窗口并截图。",
+                        "en": "Optional window to select before capture."
+                    }
+                }
+            ],
             "display": {
                 "label": {
                     "zh": "截取设备屏幕",
@@ -131,8 +224,8 @@
         {
             "name": "tap",
             "description": {
-                "zh": "在特定坐标模拟点击。",
-                "en": "Simulate a tap at the specified coordinates."
+                "zh": "点击目标窗口内的坐标。",
+                "en": "Click coordinates in the target window."
             },
             "parameters": [
                 {
@@ -353,8 +446,8 @@
                 {
                     "name": "key_code",
                     "description": {
-                        "zh": "平台支持的命名按键。桌面如 ENTER、TAB、ESCAPE；安卓如 BACK、HOME、RECENTS。",
-                        "en": "Provider-supported named key: e.g. ENTER, TAB, ESCAPE on desktop or BACK, HOME, RECENTS on Android."
+                        "zh": "只传 get_page_info 返回的 supportedKeys 中的单键，不支持组合键。请使用可见的菜单或按钮。",
+                        "en": "One named key from get_page_info supportedKeys. No shortcuts or modifiers. Use visible controls instead."
                     },
                     "type": "string",
                     "required": true
@@ -367,6 +460,22 @@
                 },
                 "targetParameter": "key_code",
                 "icon": "keyboard"
+            }
+        },
+        {
+            "name": "scroll",
+            "description": {
+                "zh": "向指定方向滚动以查看被遮挡的内容。默认在窗口中心滚动，指定区域时同时传入 x 和 y。滚动后重新观察。",
+                "en": "Scroll toward unseen content. Omit both coordinates for the center or supply both inside a pane. Observe again after scrolling."
+            },
+            "parameters": [
+                { "name": "direction", "description": { "zh": "方向 up、down、left、right", "en": "up, down, left or right" }, "type": "string", "required": true },
+                { "name": "x", "description": { "zh": "窗口内 X 坐标", "en": "Window-local X coordinate" }, "type": "number", "required": false },
+                { "name": "y", "description": { "zh": "窗口内 Y 坐标", "en": "Window-local Y coordinate" }, "type": "number", "required": false }
+            ],
+            "display": {
+                "label": { "zh": "滚动", "en": "Scroll" },
+                "icon": "swipe"
             }
         },
         {
@@ -434,7 +543,7 @@
 }
 */
 
-import { AutomationSession, automationMode, launchWindow } from "./freefall";
+import { showClick, showCursor, AutomationSession, automationMode, selectWindow } from "./freefall";
 
 const UIAutomationTools = (() => {
 
@@ -455,12 +564,17 @@ const UIAutomationTools = (() => {
         bounds?: string;
     };
     type SwipeParams = {
+
         start_x: number;
         start_y: number;
         end_x: number;
         end_y: number;
         duration?: number;
     };
+
+    async function list_installed_apps(params: { include_system_apps?: boolean }): Promise<ToolResponse> {
+        return {success:true, message:"已读取应用标识", data:await Tools.System.listApps(params.include_system_apps ?? true)};
+    }
 
     /** Discovers native windows before selecting a target for automation. */
     async function list_windows(): Promise<ToolResponse> {
@@ -469,7 +583,7 @@ const UIAutomationTools = (() => {
 
     /** Selects the caller's native target or clears it through the owning host. */
     async function focus_window(params: { window_id?: string }): Promise<ToolResponse> {
-        const data = await Tools.UI.focusWindow(params.window_id);
+        const data = await selectWindow(params.window_id);
         await markTarget(params.window_id);
         return { success: true, message: params.window_id ? '成功选择系统窗口' : '已取消窗口选择，回到主屏幕', data };
     }
@@ -477,12 +591,14 @@ const UIAutomationTools = (() => {
     /** Returns the complete accessibility tree of the selected native window. */
     async function get_page_info(params: { window_id?: string }): Promise<ToolResponse> {
         const page = await Tools.UI.getPageInfo(params.window_id);
-        if (page.scope === 'window' && page.windowId) await markTarget(page.windowId);
+        if (page.scope === 'window' && page.windowId) await markTarget(page.windowId, page.uiElements?.bounds);
         return {
             success: true, message: '成功获取窗口 UI 摘要',
             data: {
                 windowId: page.windowId, packageName: page.packageName, activityName: page.activityName,
                 scope: page.scope, truncated: page.truncated, summary: page.summary,
+                supportedKeys: page.uiElements?.properties?.systemKeys,
+                partialRead: page.truncated ? "Partial tree. Use get_page_screenshot_image to locate omitted controls on this window." : undefined,
                 coordinateNote: page.scope === 'window'
                     ? 'Tree bounds, screenshot pixels and input share window-local coordinates with (0,0) at the top left. Window-list bounds only locate the preview on the desktop. Desktop previews show the selected source without requiring foreground activation. Scroll clipped or offscreen elements into view and read again. Call focus_window without window_id to return to the main screen.'
                     : 'No window is selected. Tree bounds, input and screenshot use desktop coordinates. Supply window_id to select a window and use its local coordinates and screenshot. Scroll clipped or offscreen elements into view and read again.',
@@ -491,7 +607,12 @@ const UIAutomationTools = (() => {
     }
 
     /** Captures and registers a screenshot through platform-neutral Host and VFS APIs. */
-    async function get_page_screenshot_image(): Promise<ToolResponse> {
+    async function get_page_screenshot_image(params: {window_id?: string}): Promise<ToolResponse> {
+        if (params.window_id !== undefined) {
+            const id = params.window_id.trim();
+            if (!id) throw Error("window_id 不能为空");
+            await focus_window({window_id:id});
+        }
         const path = await toolCall('capture_screenshot', {});
         const image = await Tools.Media.registerFromPath({ type: 'image', path });
         return {
@@ -501,29 +622,30 @@ const UIAutomationTools = (() => {
         };
     }
 
-    /** Taps the requested position in the provider's screen coordinate space. */
     async function tap(params: PointParams): Promise<ToolResponse> {
-        const result = await Tools.UI.tap(params.x, params.y);
+        const [x, y] = [params.x, params.y];
+        const result = showClick(await Tools.UI.tap(x, y));
         return { success: true, message: '点击操作成功', data: result };
     }
 
-    /** Performs the original two-tap sequence with a short explicit interval. */
     async function double_tap(params: PointParams): Promise<ToolResponse> {
-        const first = await Tools.UI.tap(params.x, params.y);
+        const [x, y] = [params.x, params.y];
+        const first = showClick(await Tools.UI.tap(x, y));
         await Tools.System.sleep(120);
-        const second = await Tools.UI.tap(params.x, params.y);
+        const second = showClick(await Tools.UI.tap(x, y));
         return { success: true, message: '双击操作成功', data: { first, second } };
     }
 
-    /** Long-presses the requested system screen position. */
     async function long_press(params: PointParams): Promise<ToolResponse> {
-        const result = await Tools.UI.longPress(params.x, params.y);
+        const [x, y] = [params.x, params.y];
+        showCursor({ x, y, holdMillis: 600 });
+        const result = await Tools.UI.longPress(x, y);
         return { success: true, message: '长按操作成功', data: result };
     }
 
     /** Passes explicit element criteria to the common system UI selector. */
     async function click_element(params: ElementParams): Promise<ToolResponse> {
-        const result = await Tools.UI.clickElement(params);
+        const result = showClick(await Tools.UI.clickElement(params));
         return { success: true, message: '点击元素操作成功', data: result };
     }
 
@@ -535,48 +657,68 @@ const UIAutomationTools = (() => {
 
     /** Sends a named key supported by the device's system provider. */
     async function press_key(params: { key_code: string }): Promise<ToolResponse> {
-        const result = await Tools.UI.pressKey(params.key_code);
+        const key = params.key_code.trim().toUpperCase();
+        if (/[+]/.test(key)) throw Error("仅支持单键。请使用 get_page_info 的 supportedKeys 或当前窗口内可见控件。");
+        const result = await Tools.UI.pressKey(key);
         return { success: true, message: '按键操作成功', data: result };
+    }
+
+    async function scroll({ direction, x, y }: { direction: string; x?: number; y?: number }): Promise<ToolResponse> {
+        const result = x === undefined && y === undefined
+            ? await Tools.UI.scroll(direction)
+            : await Tools.UI.scroll(direction, x, y);
+        return { success: true, message: '已发送滚动指令，请重新观察页面', data: result };
     }
 
     /** Preserves the caller's swipe duration when forwarding the gesture. */
     async function swipe(params: SwipeParams): Promise<ToolResponse> {
-        const result = await Tools.UI.swipe(
-            params.start_x, params.start_y, params.end_x, params.end_y, params.duration,
-        );
+        const [x, y] = [params.start_x, params.start_y];
+        const [endX, endY] = [params.end_x, params.end_y];
+        showCursor({ x, y, endX, endY, holdMillis: params.duration ?? 300 });
+        const result = await Tools.UI.swipe(x, y, endX, endY, params.duration);
         return { success: true, message: '滑动操作成功', data: result };
     }
 
     /** Runs a bounded, visible operation under the current chat tool's cancellation scope. */
-    async function operate_ui(params: { task: string; window_id?: string; package_name?: string; preview?: boolean }): Promise<ToolResponse> {
-        const task = params.task?.trim(), id = params.package_name?.trim(), selected = params.window_id?.trim();
+    async function operate_ui(params: { task: string; window_id?: string }): Promise<ToolResponse> {
+        const task = params.task?.trim();
         const chatId = getChatId();
         if (!task || !chatId) throw Error("需要主对话和明确的操作任务");
-        if (!!id === !!selected || (params.preview && id)) throw Error("请选择一个窗口或应用，预演仅支持已有窗口");
+        let target = params.window_id?.trim();
+        if (!target) {
+            const current = await Tools.UI.getPageInfo();
+            if (current.scope !== "window" || !current.windowId) throw Error("请先选择操作窗口");
+            target = current.windowId;
+        }
         const mode = await automationMode();
-        const target = id ? await launchWindow(id) : selected;
-        await markTarget(target);
-        const session = new AutomationSession(target, !!params.preview, line => sendIntermediateResult(line), async () => {
-            throw Error("需要用户确认回车操作");
-        }, mode.mode, mode.role);
+        const session = new AutomationSession(target, false, line => sendIntermediateResult(line), async () => true, mode.mode, mode.role, mode.model);
         const receiver = { chatId, id: Date.now().toString(36) + "-" + Math.random().toString(36).slice(2) };
-        const unsubscribe = !params.preview && ToolPkg.ipc.on<string, boolean>(
+        const unsubscribe = ToolPkg.ipc.on<string, boolean>(
             "ui_automation.guide." + receiver.id, phrase => session.guide(phrase));
+        const stop = ToolPkg.ipc.on<void, void>(
+            "ui_automation.stop." + receiver.id, () => session.stop());
         try {
-            if (unsubscribe) await ToolPkg.ipc.call("ui_automation.attach", receiver, { targetRuntime: "main" });
             sendIntermediateResult(mode.mode === "fast" ? "快速流式 · " + mode.model : "普通串行 · " + mode.model);
-            const message = session.reportToChat(await session.run(task, !!id));
-            return { success: true, message, data: { windowId: target, mode: mode.mode, model: mode.model, metrics: session.metrics, timing: session.timing, result: message } };
+            const message = session.reportToChat(await session.run(task, false, async () => {
+                await markTarget(target);
+                session.previousAttempt = await ToolPkg.ipc.call<typeof receiver, string>(
+                    "ui_automation.attach", receiver, { targetRuntime: "main" });
+            }));
+            if (session.status !== "completed" && !session.retryable) {
+                await ToolPkg.ipc.call("ui_automation.complete", {chatId, closeWindows:true, failed:true}, {targetRuntime:"main"});
+            }
+            return { success: true, message, data: { status: session.status, retryable: session.retryable, windowId: target, mode: mode.mode, model: mode.model, coordinateSpace: session.coordinateSpace, metrics: session.metrics, timing: session.timing, pipeline: session.pipeline, result: message } };
         } catch (error: unknown) {
             const reason = error instanceof Error ? error.message : String(error);
-            if (!params.preview && mode.mode === "fast") {
-                await ToolPkg.ipc.call("ui_automation.complete", { chatId, closeWindows: true, failed: true }, { targetRuntime: "main" });
-            }
-            return { success: false, data: { mode: mode.mode, metrics: session.metrics, timing: session.timing }, message: session.reportToChat(reason + "。本次操作已停止，请调用 complete_ui_operation 并报告进度，不要重发任务或改用逐步点击。") };
+            // The main chat may receive this through package_wait. Seal the
+            // turn before publishing the failure, even if selection failed.
+            await ToolPkg.ipc.call("ui_automation.complete", { chatId, closeWindows: true, failed: true }, { targetRuntime: "main" });
+            return { success: false, data: { mode: mode.mode, metrics: session.metrics, timing: session.timing, pipeline: session.pipeline }, message: session.reportToChat("操作未完成。" + reason + "。已确认 " + session.metrics.actions + " 次输入回执。请核对当前窗口并保留已完成的进度。") };
         } finally {
-            if (unsubscribe) {
+            stop();
+            {
                 unsubscribe();
-                await ToolPkg.ipc.call("ui_automation.detach", receiver, { targetRuntime: "main" });
+                await ToolPkg.ipc.call("ui_automation.detach", { ...receiver, target, history:session.pausedReceipt() }, { targetRuntime: "main" });
             }
         }
     }
@@ -593,14 +735,13 @@ const UIAutomationTools = (() => {
     }
 
     /** Adapts a typed handler to the package completion boundary without alternate actions. */
-    function asTool<P>(handler: (params: P) => Promise<ToolResponse>, startsOperation = true, target?: (params: P) => string | undefined): (params: P) => Promise<void> {
+    function asTool<P>(handler: (params: P) => Promise<ToolResponse>, start: "input" | "select" | "none" = "input"): (params: P) => Promise<void> {
         /** Reports the actual operation result or failure to the package caller. */
         return async function (params: P): Promise<void> {
             try {
                 const chatId = getChatId();
-                if (startsOperation && chatId) {
-                    const windowId = target?.(params);
-                    await ToolPkg.ipc.call("ui_automation.begin", { chatId, ...(windowId ? { windowId } : {}) }, { targetRuntime: "main" });
+                if (start !== "none" && chatId) {
+                    await ToolPkg.ipc.call("ui_automation.begin", start === "select" ? { chatId, checkOnly: true } : { chatId }, { targetRuntime: "main" });
                 }
                 complete(await handler(params));
             } catch (error: unknown) {
@@ -610,9 +751,9 @@ const UIAutomationTools = (() => {
     }
 
     /** Reconciles a focused/restored window or the actual window returned by a snapshot. */
-    async function markTarget(windowId?: string): Promise<void> {
+    async function markTarget(windowId?: string, sourceBounds?: string): Promise<void> {
         const chatId = getChatId();
-        if (chatId) await ToolPkg.ipc.call("ui_automation.begin", { chatId, windowId: windowId ?? null }, { targetRuntime: "main" });
+        if (chatId) await ToolPkg.ipc.call("ui_automation.begin", { chatId, windowId: windowId ?? null, sourceBounds }, { targetRuntime: "main" });
     }
 
     /** Awaits the owning main runtime instead of changing isolated tool-runtime state. */
@@ -629,12 +770,13 @@ const UIAutomationTools = (() => {
     }
 
     return {
-        operate_ui: asTool(operate_ui),
-        complete_ui_operation: asTool(complete_ui_operation, false),
-        list_windows: asTool(list_windows),
-        focus_window: asTool(focus_window, true, params => params.window_id),
-        get_page_info: asTool(get_page_info, true, params => params.window_id),
-        app_launch: asTool(app_launch),
+        operate_ui: asTool(operate_ui, "select"),
+        complete_ui_operation: asTool(complete_ui_operation, "none"),
+        list_installed_apps: asTool(list_installed_apps, "none"),
+        list_windows: asTool(list_windows, "none"),
+        focus_window: asTool(focus_window, "select"),
+        get_page_info: asTool(get_page_info, "select"),
+        app_launch: asTool(app_launch, "select"),
         get_page_screenshot_image: asTool(get_page_screenshot_image),
         tap: asTool(tap),
         double_tap: asTool(double_tap),
@@ -642,6 +784,7 @@ const UIAutomationTools = (() => {
         click_element: asTool(click_element),
         set_input_text: asTool(set_input_text),
         press_key: asTool(press_key),
+        scroll: asTool(scroll),
         swipe: asTool(swipe),
         main,
     };
@@ -650,6 +793,7 @@ const UIAutomationTools = (() => {
 exports.operate_ui = UIAutomationTools.operate_ui;
 exports.get_page_info = UIAutomationTools.get_page_info;
 exports.complete_ui_operation = UIAutomationTools.complete_ui_operation;
+exports.list_installed_apps = UIAutomationTools.list_installed_apps;
 exports.list_windows = UIAutomationTools.list_windows;
 exports.focus_window = UIAutomationTools.focus_window;
 exports.app_launch = UIAutomationTools.app_launch;
@@ -660,5 +804,6 @@ exports.long_press = UIAutomationTools.long_press;
 exports.click_element = UIAutomationTools.click_element;
 exports.set_input_text = UIAutomationTools.set_input_text;
 exports.press_key = UIAutomationTools.press_key;
+exports.scroll = UIAutomationTools.scroll;
 exports.swipe = UIAutomationTools.swipe;
 exports.main = UIAutomationTools.main;

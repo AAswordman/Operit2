@@ -15,6 +15,7 @@ import 'package:operit2/ui/common/markdown/MarkdownLink.dart';
 import 'package:operit2/ui/common/markdown/MarkdownNodeGrouper.dart';
 import 'package:operit2/ui/features/chat/components/workspace/WorkspaceSession.dart';
 import 'package:operit2/ui/features/chat/components/workspace/WorkspaceTabModels.dart';
+import 'package:operit2/ui/features/chat/components/workspace/WorkspaceFileAccess.dart';
 import 'package:operit2/ui/features/chat/components/workspace/file_preview/WorkspaceOpenOnlyPreview.dart';
 
 void main() {
@@ -119,6 +120,7 @@ void main() {
               onOpenFile: (path) async {
                 opened.add(path);
                 await session.openFile(
+                  inspect: () async => WorkspaceFileAccess(32),
                   path: path,
                   relativePath: path,
                   readText: (path) async {
@@ -255,6 +257,7 @@ void main() {
       final session = WorkspaceSession();
       addTearDown(session.dispose);
       await session.openFile(
+        inspect: () async => WorkspaceFileAccess(32),
         path: '/mnt/project/file.txt',
         relativePath: 'project/file.txt',
         readText: (_) async => 'draft',
@@ -264,6 +267,8 @@ void main() {
       session.secondaryTabs.add(tab);
       session.secondarySelectedIndex = -1;
       await session.openFile(
+        inspect: () async =>
+            throw StateError('must reuse the open tab offline'),
         path: tab.absolutePath!,
         relativePath: tab.absolutePath!,
         readText: (_) async => throw StateError('must reuse the draft'),
@@ -281,6 +286,7 @@ void main() {
     final opens = List.generate(
       2,
       (_) => session.openFile(
+        inspect: () async => WorkspaceFileAccess(32),
         path: '/mnt/project/file.txt',
         relativePath: 'project/file.txt',
         readText: (_) => contents.future,

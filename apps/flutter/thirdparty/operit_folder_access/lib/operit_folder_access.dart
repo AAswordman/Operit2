@@ -12,6 +12,7 @@ import 'src/local_directory_picker.dart';
 export 'src/local_directory_picker.dart'
     show
         LocalDirectoryPickerHost,
+        LocalDirectoryPickerStrings,
         LocalDirectoryAccess,
         DirectoryLocation,
         DirectoryListing;

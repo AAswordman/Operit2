@@ -5,6 +5,9 @@ import 'package:operit2/ui/common/components/OperitDialog.dart';
 import 'package:operit2/ui/features/announcement/RemoteAnnouncementHost.dart';
 import 'package:operit2/ui/features/chat/components/workspace/terminal/WorkspaceTerminalLaunch.dart';
 import 'package:operit_ui/operit_ui.dart';
+import 'package:operit2/l10n/generated/app_localizations.dart';
+import 'package:operit2/data/preferences/UserPreferencesManager.dart';
+import 'package:operit2/data/preferences/AppLanguage.dart';
 
 ThemeData _theme() => buildOperitThemeData(
   ColorScheme.fromSeed(seedColor: Colors.blue, brightness: Brightness.dark),
@@ -35,6 +38,8 @@ void _expectCompactSurface(WidgetTester tester, Size viewport) {
 }
 
 void main() {
+  setUp(() => UserPreferencesManager.appLanguage.value = AppLanguage.chinese);
+  tearDown(() => UserPreferencesManager.appLanguage.value = AppLanguage.system);
   for (final viewport in <Size>[
     const Size(1440, 900),
     const Size(390, 640),
@@ -45,6 +50,9 @@ void main() {
       addTearDown(() => tester.binding.setSurfaceSize(null));
       await tester.pumpWidget(
         MaterialApp(
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           theme: _theme(),
           home: Scaffold(
             body: AlertDialog(
@@ -83,6 +91,9 @@ void main() {
       var acknowledged = false;
       await tester.pumpWidget(
         MaterialApp(
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           theme: _theme(),
           home: Scaffold(
             body: Builder(
@@ -144,6 +155,9 @@ void main() {
       );
       await tester.pumpWidget(
         MaterialApp(
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           theme: _theme(),
           builder: (context, child) => MediaQuery(
             data: MediaQuery.of(
@@ -195,6 +209,9 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(
       MaterialApp(
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
         theme: _theme(),
         home: const Scaffold(
           body: OperitDialogScaffold(

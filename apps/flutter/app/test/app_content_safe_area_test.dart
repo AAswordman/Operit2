@@ -331,7 +331,7 @@ class _ComposerRoute extends OperitScreen {
             controller: controller,
             focusNode: focus,
             isLoading: false,
-            inputState: InputProcessingState.idle(),
+            inputState: AlwaysStoppedAnimation(InputProcessingState.idle()),
             viewModel: viewModel,
             currentChatId: 'empty-chat',
 
@@ -344,7 +344,7 @@ class _ComposerRoute extends OperitScreen {
             controller: controller,
             focusNode: focus,
             isLoading: false,
-            inputState: InputProcessingState.idle(),
+            inputState: AlwaysStoppedAnimation(InputProcessingState.idle()),
             viewModel: viewModel,
             currentChatId: 'empty-chat',
 

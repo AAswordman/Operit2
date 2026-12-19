@@ -1,6 +1,36 @@
 // Appended to the production capture source by test_macos_surface_geometry.py.
 @main struct SurfaceGeometryTests {
     static func main() {
+        let work = CGSize(width: 1470, height: 900)
+        let portrait = CGSize(width: 230, height: 367)
+        precondition(previewSize(content: portrait, workArea: work) == CGSize(width: 135, height: 216))
+        precondition(previewSize(content: CGSize(width: 1280, height: 800), workArea: work) == CGSize(width: 280, height: 175))
+        let tiny = CGSize(width: 80, height: 120)
+        precondition(previewSize(content: tiny, workArea: work) == tiny)
+        precondition(previewSize(content: portrait, workArea: CGSize(width: 800, height: 600)).height == 150)
+        precondition(previewSize(content: portrait, workArea: work, requestedWidth: 320).width == 320)
+        var unsupported = AXError.attributeUnsupported
+        precondition(!UiAutomation.usableAttribute(AXValueCreate(.axError, &unsupported)!))
+        precondition(!UiAutomation.usableAttribute(NSNull()))
+        precondition(UiAutomation.usableAttribute(false))
+        precondition(UiAutomation.usableAttribute(true))
+        // Offscreen AX descendants may expose sentinel values. Never trap or
+        // invent a rectangle at the top left of the selected window.
+        for x: CGFloat in [.nan, .infinity, -.infinity, .greatestFiniteMagnitude, CGFloat(Int32.max)] {
+            precondition(UiAutomation.bounds(CGRect(x: x, y: 0, width: 12, height: 20)) == nil)
+        }
+        precondition(UiAutomation.bounds(CGRect(x: -300, y: 60, width: 40, height: 12),
+            relativeTo: CGPoint(x: -310, y: 20)) == "[10,40][50,52]")
+        // Titles may repeat. Only a unique process and exact frame can receive hosted events.
+        let frame = CGRect(x: 300, y: -80, width: 640, height: 480)
+        let entry: [String: Any] = [kCGWindowOwnerPID as String: pid_t(42), kCGWindowLayer as String: 0,
+                                    kCGWindowBounds as String: frame.dictionaryRepresentation,
+                                    kCGWindowNumber as String: CGWindowID(9)]
+        let matched = try? DeviceSurfaceInput.windowNumber([entry], pid: 42, frame: frame)
+        precondition(matched == 9)
+        precondition((try? DeviceSurfaceInput.windowNumber([entry], pid: 43, frame: frame)) == nil)
+        precondition((try? DeviceSurfaceInput.windowNumber([entry], pid: 42, frame: frame.offsetBy(dx: 2, dy: 0))) == nil)
+        precondition((try? DeviceSurfaceInput.windowNumber([entry, entry], pid: 42, frame: frame)) == nil)
         precondition(surfaceMaxFPS == 120)
         for fps in [1, 15, 30, 60, 90, 120] {
             precondition(abs(CMTimeGetSeconds(surfaceCaptureInterval(fps)) - 0.9 / Double(fps)) < 0.000001)

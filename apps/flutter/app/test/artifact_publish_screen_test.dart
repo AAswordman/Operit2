@@ -17,9 +17,12 @@ import 'package:operit2/ui/features/packages/screens/ArtifactPublishScreen.dart'
 import 'package:operit2/ui/features/packages/market/ArtifactPublishLogo.dart';
 import 'package:operit2/ui/features/packages/components/ExtensionAvatar.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
+import 'package:operit2/data/preferences/AppLanguage.dart';
 
 /// Exercises the real publish page with the Core ABI and local HTTP responses.
 void main() {
+  setUp(() => UserPreferencesManager.appLanguage.value = AppLanguage.chinese);
+  tearDown(() => UserPreferencesManager.appLanguage.value = AppLanguage.system);
   for (final isToolPkg in [false, true]) {
     final kind = isToolPkg ? 'toolpkg' : 'script';
 

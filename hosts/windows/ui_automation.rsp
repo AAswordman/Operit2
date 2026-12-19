@@ -1,0 +1,13 @@
+/nologo
+/target:exe
+/optimize+
+/platform:anycpu
+/codepage:65001
+/reference:System.Drawing.dll
+/reference:System.Windows.Forms.dll
+/reference:System.Web.Extensions.dll
+/reference:UIAutomationClient.dll
+/reference:UIAutomationTypes.dll
+/reference:WindowsBase.dll
+src\ui_automation.cs
+src\ui_provider.cs

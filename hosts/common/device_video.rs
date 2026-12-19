@@ -2,7 +2,7 @@
 use operit_host_api::UiAutomation::{UiVideoFeedback, UiVideoSink};
 use operit_host_api::{HostError, HostResult, HostRuntimeTaskSchedulerHost};
 use std::io::{BufReader, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use operit_host_api::UiVideoWire::{read_response, Response};
@@ -10,14 +10,14 @@ use operit_host_api::UiVideoWire::{read_response, Response};
 /// Retains one exact helper lifetime and its bounded binary response reader.
 pub(super) struct VideoWorker {
     child: Child,
-    input: ChildStdin,
     responses: Option<flume::Receiver<HostResult<Response>>>,
     failed: bool,
+    _slot: tokio::sync::OwnedMutexGuard<()>,
 }
 
 impl VideoWorker {
     /// Starts a video-only pipe and decodes payload bytes directly into packet allocations.
-    pub(super) fn spawn(mut command: Command) -> HostResult<Self> {
+    pub(super) fn spawn(mut command: Command, slot: tokio::sync::OwnedMutexGuard<()>) -> HostResult<Self> {
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -28,7 +28,6 @@ impl VideoWorker {
             command.creation_flags(0x08000000);
         }
         let mut child = command.spawn().map_err(io_error)?;
-        let input = child.stdin.take().expect("piped video input");
         let output = child.stdout.take().expect("piped video output");
         let (send, responses) = flume::bounded(1);
         std::thread::spawn(move || {
@@ -43,12 +42,23 @@ impl VideoWorker {
         });
         let mut worker = Self {
             child,
-            input,
             responses: Some(responses),
             failed: false,
+            _slot: slot,
         };
         worker.write_request("video_worker", serde_json::json!({}))?;
         Ok(worker)
+    }
+
+    /// EOF lets ScreenCaptureKit stop its stream before the slot is reused.
+    /// Drop still reaps a wedged encoder, including a blocked output pipe.
+    #[cfg(target_os = "macos")]
+    pub(super) fn shutdown(&mut self) {
+        self.child.stdin.take();
+        for _ in 0..50 {
+            if matches!(self.child.try_wait(), Ok(Some(_))) { return; }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// Observes the helper without replacing a failed capture session.
@@ -58,12 +68,13 @@ impl VideoWorker {
 
     /// Sends only small session and feedback metadata through the command pipe.
     fn write_request(&mut self, operation: &str, parameters: serde_json::Value) -> HostResult<()> {
+        let input = self.child.stdin.as_mut().ok_or_else(|| HostError::new("Video session closed"))?;
         writeln!(
-            self.input,
+            input,
             "{}",
             serde_json::json!({"operation": operation, "parameters": parameters})
         )
-        .and_then(|_| self.input.flush())
+        .and_then(|_| input.flush())
         .map_err(io_error)
     }
 

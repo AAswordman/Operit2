@@ -22,6 +22,11 @@ impl VisualFileSystem {
         Ok(crate::FileChanges::subscribe(self.resolvePath(root)?.physicalPath, changed))
     }
 
+    /// Identifies namespace-only directories whose children are provided by the VFS mapper.
+    pub fn isVirtualDirectory(&self, path: &str) -> Result<bool, String> {
+        Ok(self.mapper.virtualDirectoryEntries(path)?.is_some())
+    }
+
     /// Validates a virtual address at the backend boundary without exposing its locator.
     pub fn validatePath(&self, path: &str, parameter: &str) -> Result<(), String> {
         let resolved = self.resolvePath(path)?;
@@ -109,6 +114,11 @@ impl VisualFileSystem {
     /// Builds the internal mapping boundary; callers never construct a mapper themselves.
     pub(crate) fn new(host: Arc<dyn FileSystemHost>, mapper: PathMapper) -> Self {
         Self { host, mapper, protectInternalWrites: false }
+    }
+
+    /// Protects an active scratch file from manual cache cleanup until its owner releases it.
+    pub fn stageCacheFile(&self, path: &str) -> Result<crate::FileCache::PendingFile, String> {
+        Ok(crate::FileCache::PendingFile::new(self.resolveWritePath(path)?.physicalPath))
     }
 
     /// Restricts AI tool mutations while retaining the owning runtime's mappings.

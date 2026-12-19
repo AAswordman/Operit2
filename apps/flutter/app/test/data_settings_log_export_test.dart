@@ -67,6 +67,24 @@ void main() {
     });
   }
 
+  testWidgets('full backups point device sync to Device Space', (tester) async {
+    var visits = 0;
+    final l = await _pumpPanel(
+      tester,
+      _LogBridge(),
+      showLogs: false,
+      onOpenDeviceSpace: () => visits++,
+    );
+    final link = find.text(l.settingsCategoryAccessLinksTitle);
+    await _reveal(tester, link);
+    expect(find.text(l.settingsDataSnapshotBackupTitle), findsOneWidget);
+    expect(find.text(l.settingsDataExportRawSnapshot), findsOneWidget);
+    expect(find.text(l.settingsDataImportRawSnapshot), findsOneWidget);
+    await tester.tap(link);
+    await tester.pumpAndSettle();
+    expect(visits, 1);
+  });
+
   testWidgets('Operit1 import opens the shared page before choosing a file', (
     tester,
   ) async {
@@ -93,34 +111,60 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('JSON import writes only after the selected file is confirmed', (
-    tester,
-  ) async {
-    FileSelectorPlatform.instance = _JsonPicker();
-    final bridge = _JsonImportBridge();
-    final l10n = await _pumpPanel(tester, bridge, showLogs: false);
-    final action = find.text(l10n.settingsDataImportChatJson);
-    await _reveal(tester, action);
-    await tester.tap(action);
-    await tester.pumpAndSettle();
-    expect(find.text('chats.json'), findsOneWidget);
-    expect(bridge.imports, 0);
-    await tester.tap(find.text(l10n.cancel));
-    await tester.pumpAndSettle();
-    expect(bridge.imports, 0);
-    await tester.tap(action);
-    await tester.pumpAndSettle();
-    await tester.tap(
-      find.widgetWithText(FilledButton, l10n.settingsDataImportAction),
-    );
-    await tester.pumpAndSettle();
-    expect(bridge.imports, 1);
-    expect(
-      find.text(l10n.settingsDataBackupImportResult(1, 2, 0)),
-      findsOneWidget,
-    );
-    AppToastController.instance.clearSnackBars();
-  });
+  testWidgets(
+    'storage is scanned on demand and only clears after confirmation',
+    (tester) async {
+      final pending = Completer<void>();
+      final bridge = _StorageBridge()..pendingScan = pending.future;
+      final l = await _pumpPanel(tester, bridge, showLogs: false);
+      expect(bridge.scans, 0);
+      expect(find.text(l.settingsDataImportChatJson), findsNothing);
+      await tester.tap(find.text(l.storageUsageTitle));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 450));
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(
+        find.text(l.storageScanningKind(l.storageWorkspaces)),
+        findsOneWidget,
+      );
+      expect(find.text(l.storageScannedFiles(1284)), findsOneWidget);
+      expect(find.text('896 MiB'), findsOneWidget);
+      pending.complete();
+      await tester.pumpAndSettle();
+      expect(bridge.scans, 1);
+      expect(find.text('512 MiB'), findsOneWidget);
+      expect(find.text('400 MiB'), findsWidgets);
+      await tester.tap(find.text(l.storageCacheLimit));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('1 GiB'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(l.save));
+      await tester.pumpAndSettle();
+      expect(bridge.limit, 1024);
+      await tester.tap(find.text(l.storageCacheClear));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(l.cancel));
+      await tester.pumpAndSettle();
+      expect(bridge.clears, 0);
+      await tester.tap(find.text(l.storageCacheClear));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.widgetWithText(FilledButton, l.storageCacheClear).last,
+      );
+      await tester.pumpAndSettle();
+      expect(bridge.clears, 1);
+      expect(find.text('400 MiB'), findsNothing);
+      await tester.ensureVisible(find.text(l.storageWorkspaces));
+      await tester.tap(find.text(l.storageWorkspaces));
+      await tester.pumpAndSettle();
+      expect(find.text('app-release.apk'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(l.storageUsageTitle));
+      await tester.pumpAndSettle();
+      expect(bridge.scans, 2);
+    },
+  );
 
   testWidgets('exports both logs even when the overview cannot load', (
     tester,
@@ -245,6 +289,7 @@ Future<AppLocalizations> _pumpPanel(
   WidgetTester tester,
   _LogBridge bridge, {
   bool showLogs = true,
+  VoidCallback? onOpenDeviceSpace,
 }) async {
   await tester.pumpWidget(
     OperitTheme(
@@ -255,6 +300,7 @@ Future<AppLocalizations> _pumpPanel(
       hostInteractionHostsEnabled: false,
       child: Scaffold(
         body: DataSettingsPanel(
+          onOpenDeviceSpace: onOpenDeviceSpace,
           clients: GeneratedCoreProxyClients(bridge),
           diagnosticLogExporter: DiagnosticLogExporter(
             clients: GeneratedCoreProxyClients(bridge),
@@ -334,37 +380,74 @@ class _LogSavePlatform extends FileSelectorPlatform {
   }
 }
 
-class _JsonPicker extends FileSelectorPlatform {
-  /// Supplies the file selected through the JSON import action.
+class _StorageBridge extends _LogBridge {
+  Future<void>? pendingScan;
+
+  /// Exercises the generated watch with an actual progress snapshot.
   @override
-  Future<XFile?> openFile({
-    List<XTypeGroup>? acceptedTypeGroups,
-    String? initialDirectory,
-    String? confirmButtonText,
-  }) async {
-    expect(acceptedTypeGroups?.single.extensions, ['json']);
-    return XFile.fromData(
-      Uint8List.fromList(utf8.encode('{}')),
-      path: 'chats.json',
-      name: 'chats.json',
+  Stream<CoreEvent> watchStream(CoreWatchRequest request) {
+    expect(request.propertyName, 'storageScanProgressFlow');
+    return Stream.value(
+      CoreEvent.raw(
+        requestId: request.requestId,
+        target: request.target,
+        propertyName: request.propertyName,
+        kind: 'Snapshot',
+        valueBytes: encodeCoreLink({
+          'count': 1284,
+          'bytes': 896 * 1048576,
+          'kind': 'workspaces',
+        }),
+        decodeValue: (bytes) => decodeCoreLink<Object?>(bytes),
+      ),
     );
   }
-}
 
-class _JsonImportBridge extends _LogBridge {
-  int imports = 0;
+  int scans = 0;
+  int limit = 512;
+  int cache = 400;
+  int clears = 0;
 
-  /// Records the actual import request independently of opening the picker.
+  /// Models the result returned by each scan or confirmed mutation.
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
-    if (request.methodName == 'coreVersion') {
-      return encodeCoreLink({'Ok': 'test'});
+    switch (request.methodName) {
+      case 'coreVersion':
+        return encodeCoreLink({'Ok': 'test'});
+      case 'storageUsage':
+        scans++;
+        await pendingScan;
+      case 'setFileCacheLimit':
+        limit = (request.args as Map)['limitMiB'] as int;
+      case 'clearFileCache':
+        clears++;
+        cache = 0;
+      default:
+        throw StateError(request.methodName);
     }
-    expect(request.methodName, 'importChatHistoriesFromJson');
-    imports++;
-    expect(request.args, {'jsonString': '{}'});
     return encodeCoreLink({
-      'Ok': {'new': 1, 'updated': 2, 'skipped': 0},
+      'Ok': {
+        'limitMiB': limit,
+        'categories': [
+          for (final (kind, size, path) in [
+            ('workspaces', 1856, 'workspaces/mobile/build/app-release.apk'),
+            ('attachments', 724, 'runtime/attachments/demo.mp4'),
+            if (cache > 0)
+              ('cache', cache, 'runtime/temp/clean_on_exit/release.apk'),
+            ('chats', 185, 'runtime/data/database/chat.db'),
+            ('plugins', 98, 'runtime/extensions/docs.toolpkg'),
+            ('logs', 12, 'runtime/logs/app.log'),
+          ])
+            {
+              'kind': kind,
+              'bytes': size * 1048576,
+              'count': 1,
+              'largest': [
+                {'path': path, 'bytes': size * 1048576},
+              ],
+            },
+        ],
+      },
     });
   }
 }

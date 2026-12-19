@@ -154,6 +154,22 @@ public final class OperitKeepAlivePlugin: NSObject, FlutterPlugin, NSWindowDeleg
         }
     }
 
+    /// Relabels the existing process actions without changing the native work menu.
+    private func updateMenuLabels(_ arguments: [String: Any]) throws {
+        guard let menu = statusItem?.menu,
+              let open = menu.items.first(where: { $0.action == #selector(openWindow) }),
+              let keepCore = menu.items.first(where: { $0.action == #selector(exitKeepingCore) }),
+              let exit = menu.items.first(where: { $0.action == #selector(exitApplication) }) else {
+            throw NSError(domain: "operit_keep_alive", code: 7)
+        }
+        let openLabel = try string(arguments, "openLabel")
+        let keepCoreLabel = try string(arguments, "exitKeepCoreLabel")
+        let exitLabel = try string(arguments, "exitLabel")
+        open.title = openLabel
+        keepCore.title = keepCoreLabel
+        exit.title = exitLabel
+    }
+
     /// Replaces work menus using stable represented objects for every action.
     private func publishWork(_ arguments: [String: Any]) throws {
         guard let revision = arguments["revision"] as? Int64,
@@ -230,6 +246,7 @@ public final class OperitKeepAlivePlugin: NSObject, FlutterPlugin, NSWindowDeleg
             case "workCapabilities":
                 result(["updatesOwner": "client", "surface": "tray", "liveUpdates": false]); return
             case "workActionsReady": result(nil); return
+            case "updateMenuLabels": try updateMenuLabels(arguments); result(nil); return
             case "publishWork": try publishWork(arguments); result(nil); return
             case "quit":
                 // Dart stops the gateway before calling this; terminate last.

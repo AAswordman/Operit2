@@ -477,19 +477,21 @@ where
     let request_id = request.requestId;
     let target_route = request.target.clone();
     let property_name = request.propertyName;
-    let previous_value = Arc::new(StdMutex::new(None::<CoreValue>));
-    let previous_for_subscriber = previous_value.clone();
+    // StateFlow owns a serial FnMut subscriber, including its retained Link tree.
+    let mut previous = None;
     let subscription_state_flow = state_flow.clone();
     let subscription_id = state_flow.subscribe(move |value| {
-        send_core_watch_value_with_attachments(
-            &sender,
-            previous_for_subscriber.as_ref(),
-            &request_id,
-            target_route.clone(),
-            &property_name,
-            &attachment_adopter,
+        let ((kind, value), attachments) = operit_link::withCoreStreamCaptureSync(|| {
+            CoreValue::watchEvent(&mut previous, value).expect("Core watch value must serialize")
+        });
+        attachment_adopter(attachments);
+        let _ = sender.send(CoreEvent {
+            requestId: Some(request_id.clone()),
+            target: target_route.clone(),
+            propertyName: property_name.clone(),
+            kind,
             value,
-        );
+        });
     });
     Ok(receiver.withOnClose(move || subscription_state_flow.unsubscribe(subscription_id)))
 }

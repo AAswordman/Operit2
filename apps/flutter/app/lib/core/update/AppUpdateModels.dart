@@ -1,5 +1,7 @@
 // ignore_for_file: file_names
 
+import '../../l10n/AppLocalization.dart';
+
 /// A newer package selected by the shared Rust release/channel rules.
 class AppUpdateRelease {
   const AppUpdateRelease({
@@ -157,6 +159,7 @@ class AppUpdateCancelled implements Exception {
 }
 
 class AppUpdatePackageMissing implements Exception {
+  /// Explains why performing the installation requires a new download.
   @override
-  String toString() => '下载的安装包已被清理，请重新下载';
+  String toString() => AppLocalizationContext.current.appUpdatePackageMissing;
 }

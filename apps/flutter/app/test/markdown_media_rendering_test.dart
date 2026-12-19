@@ -118,14 +118,24 @@ void main() {
           ),
         ),
       );
+      if (source == 'clip.mp4') {
+        await tester.pump();
+        await tester.runAsync(() async {
+          final deadline = DateTime.now().add(const Duration(seconds: 5));
+          while (player.sources.isEmpty && DateTime.now().isBefore(deadline)) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+            await tester.pump();
+          }
+        });
+      }
       await tester.pumpAndSettle();
       expect(find.byType(MarkdownVideoRenderer), findsOneWidget);
       expect(find.byType(VideoPlayer), findsOneWidget);
       if (source == 'clip.mp4') {
         expect(bridge.paths, ['clip.mp4']);
-        final data = Uri.parse(player.sources.single.uri!).data!;
-        expect(data.mimeType, 'video/mp4');
-        expect(data.contentAsBytes(), _heic);
+        final uri = Uri.parse(player.sources.single.uri!);
+        expect(uri.host, '127.0.0.1');
+        expect(uri.path, endsWith('.mp4'));
       } else {
         expect(bridge.paths, isEmpty);
         expect(
@@ -184,13 +194,21 @@ class _MediaBridge extends OperitRuntimeBridge {
   /// Verifies actual proxy method names and payloads from the production widgets.
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
-    expect(request.methodName, 'readFileBytes');
     final args = request.args as Map;
     expect(args['directory'], startsWith('/operitapp/outputs'));
     expect(args['preferLocal'], isTrue);
     final path = args['path'] as String;
     paths.add(path);
     await pendingRead?.future;
+    if (path == 'clip.mp4') {
+      expect(request.methodName, 'readFileRange');
+      expect(args['offset'], 0);
+      expect(args['length'], lessThanOrEqualTo(512 * 1024));
+      return encodeCoreLink({
+        'Ok': {'totalSize': _heic.length, 'bytes': _heic},
+      });
+    }
+    expect(request.methodName, 'readFileBytes');
     return encodeCoreLink({'Ok': _heic});
   }
 

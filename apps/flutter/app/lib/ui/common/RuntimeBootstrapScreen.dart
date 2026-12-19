@@ -5,16 +5,17 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
+import '../../l10n/AppLocalization.dart';
 import 'OperitLogoMark.dart';
 
 class RuntimeBootstrapScreen extends StatefulWidget {
   const RuntimeBootstrapScreen({
     super.key,
-    this.message = '正在准备本地运行时',
+    this.message,
     this.errorText,
   });
 
-  final String message;
+  final String? message;
   final String? errorText;
 
   /// Creates the animated runtime bootstrap screen state.
@@ -96,7 +97,7 @@ class _RuntimeBootstrapScreenState extends State<RuntimeBootstrapScreen>
                     ),
                     const SizedBox(height: 12),
                     Text(
-                      widget.message,
+                      widget.message ?? context.l10n.onboardingPreparingRuntime,
                       textAlign: TextAlign.center,
                       style: textTheme.labelMedium?.copyWith(
                         color: colorScheme.onSurfaceVariant,

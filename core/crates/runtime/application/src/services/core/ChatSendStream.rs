@@ -4,10 +4,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use operit_model::ChatTurnOptions::ChatOutputObserver;
-use operit_model::MessagePart::{MessagePart, MessagePartKind};
-use operit_plugin_sdk::js_sdk::chat::{ChatMessagePart, ChatMessagePartKind, ChatSendEvent};
+use operit_model::MessagePart::MessagePart;
+use operit_plugin_sdk::js_sdk::chat::{ChatMessagePart, ChatSendEvent};
 use operit_plugin_sdk::js_sdk::results::MessageSendResultData;
-use operit_plugin_sdk::js_sdk::{JsAsyncIterable, JsAsyncIterator, JsFuture, JsHostError, JsNullable};
+use operit_plugin_sdk::js_sdk::{JsAsyncIterable, JsAsyncIterator, JsFuture, JsHostError};
 use tokio::sync::{watch, Mutex};
 
 /// Caps all retained semantic snapshots for this send; an overflow rejects observation explicitly.
@@ -64,19 +64,7 @@ impl ChatOutputObserver for ChatSendObservation {
         });
         // Bound memory before copying user-controlled model output into the observation mailbox.
         if size > MAX_CHAT_SNAPSHOT_BYTES { self.failed("Chat semantic observation exceeded its 8 MiB snapshot limit".to_string()); return; }
-        let parts = parts.iter().map(|part| ChatMessagePart {
-            partId: part.partId.clone(), sequence: part.sequence,
-            kind: match &part.kind {
-                MessagePartKind::Markdown => ChatMessagePartKind::Markdown,
-                MessagePartKind::Thinking => ChatMessagePartKind::Thinking,
-                MessagePartKind::ToolCall => ChatMessagePartKind::ToolCall,
-                MessagePartKind::ToolResult => ChatMessagePartKind::ToolResult,
-                MessagePartKind::Status => ChatMessagePartKind::Status,
-            },
-            content: part.content.clone(), toolCallId: JsNullable::from_option(part.toolCallId.clone()), toolName: JsNullable::from_option(part.toolName.clone()), attributes: part.attributes.clone(),
-            arguments: part.arguments.clone(),
-            providerData: part.providerData.clone(), incomplete: part.incomplete,
-        }).collect::<Vec<_>>();
+        let parts = parts.iter().map(ChatMessagePart::from).collect::<Vec<_>>();
         self.state.send_modify(|state| {
             if state.closed || state.error.is_some() { return; }
             let total = state.snapshots.iter().filter(|(timestamp, _)| **timestamp != messageTimestamp)
@@ -151,6 +139,7 @@ impl Drop for ChatSendIterator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use operit_plugin_sdk::js_sdk::chat::ChatMessagePartKind;
     use operit_plugin_sdk::js_sdk::results::{JsOptional, MessageSendOutcome, MessageSendStatus};
 
     /// Builds a terminal receipt solely for deterministic mailbox tests, not a live host execution.

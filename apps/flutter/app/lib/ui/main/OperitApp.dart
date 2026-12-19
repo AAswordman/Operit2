@@ -16,6 +16,7 @@ import 'package:operit2/l10n/AppLocalization.dart';
 import '../features/packages/screens/ToolPkgComposeDslWebView.dart';
 import '../theme/OperitTheme.dart';
 import '../common/AppPeerDialogHost.dart';
+import '../common/LocalDirectoryPickerCopy.dart';
 import 'navigation/AppStartupRouteCatalog.dart';
 
 class OperitApp extends StatefulWidget {
@@ -104,6 +105,7 @@ class _OperitAppState extends State<OperitApp> {
       initialThemeIsReady: false,
       unconfiguredChildEnabled: true,
       child: LocalDirectoryPickerHost(
+        stringsFor: localDirectoryPickerCopy,
         child: _AppDialogHost(
           startupWebAccessError: _startupWebAccessError,
           child: AppStartupRouteHost(key: ValueKey<int>(_startupRouteEpoch)),

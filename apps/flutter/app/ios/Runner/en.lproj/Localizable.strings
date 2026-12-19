@@ -1,0 +1,5 @@
+"data_rescue.title" = "Data Rescue";
+"data_rescue.reopen_message" = "Quit Operit completely, then reopen Data Rescue from the Home Screen quick action.";
+"data_rescue.acknowledge" = "OK";
+"incoming_file.unavailable" = "The Operit2 incoming-file App Group is unavailable.";
+"incoming_file.invalid" = "The shared item is not a readable file.";

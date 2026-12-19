@@ -38,6 +38,7 @@ pub const FS_READ_CHUNK_TOOL: &str = "__fs_read_chunk";
 pub const FS_PUSH_FILE_TOOL: &str = "__fs_push_file";
 
 struct TransferSession {
+    _staging: operit_vfs::FileCache::PendingFile,
     filesystem: VisualFileSystem,
     tempPath: String,
     destinationPath: String,
@@ -220,12 +221,17 @@ impl StandardFileSystemTools {
         }
         let transferId = uuid::Uuid::new_v4().to_string();
         let tempPath = format!("{parent}/operit-part-{transferId}");
+        let staging = match vfs.stageCacheFile(&tempPath) {
+            Ok(guard) => guard,
+            Err(error) => return toolError(tool, error),
+        };
         if let Err(error) = vfs.writeFileBytes(&tempPath, &[]) {
             return toolError(tool, format!("Cannot create transfer temp file: {error}"));
         }
         sessions().lock().expect("transfer sessions mutex poisoned").insert(
             transferId.clone(),
             TransferSession {
+                _staging: staging,
                 filesystem: vfs,
                 tempPath,
                 destinationPath: destinationPath.clone(),
@@ -345,32 +351,62 @@ impl StandardFileSystemTools {
             Ok(value) => value,
             Err(error) => return toolError(tool, error),
         };
-        if offset < 0 || length <= 0 || length as usize > TRANSFER_CHUNK_BYTES {
-            return toolError(
-                tool,
-                format!("offset/length out of range: offset={offset}, length={length}"),
-            );
-        }
-        let vfs = self.transferVfs();
-        let totalSize = match vfs.fileInfo(&sourcePath) {
-            Ok(info) if info.exists && info.fileType != "directory" => info.size,
-            Ok(_) => return toolError(tool, format!("Source is not a file: {sourcePath}")),
-            Err(error) => return toolError(tool, error),
-        };
-        let bytes = vfs.readFileBytesRange(&sourcePath, offset as u64, length as usize);
-        let bytes = match bytes {
-            Ok(bytes) => bytes,
-            Err(error) => return toolError(tool, format!("Cannot read source: {error}")),
-        };
-        let eof = offset + bytes.len() as i64 >= totalSize;
-        toolData(
-            tool,
-            jsonResult(serde_json::json!({
+        match self.readLocalChunk(&sourcePath, offset, length) {
+            Ok((totalSize, bytes)) => toolData(tool, jsonResult(serde_json::json!({
                 "contentBase64": STANDARD.encode(&bytes),
                 "totalSize": totalSize,
-                "eof": eof,
-            })),
-        )
+                "eof": offset + bytes.len() as i64 >= totalSize,
+            }))),
+            Err(error) => toolError(tool, error),
+        }
+    }
+
+    /// Keeps local playback in raw bytes and enforces the same bounds as peer reads.
+    pub(crate) fn readLocalChunk(&self, path: &str, offset: i64, length: i64) -> Result<(i64, Vec<u8>), String> {
+        if offset < 0 || !(1..=TRANSFER_CHUNK_BYTES as i64).contains(&length) {
+            return Err(format!("offset/length out of range: offset={offset}, length={length}"));
+        }
+        let vfs = self.transferVfs();
+        let info = vfs.fileInfo(path)?;
+        if !info.exists || info.fileType == "directory" || info.size < 0 {
+            return Err(format!("Source is not a file: {path}"));
+        }
+        if offset >= info.size {
+            return Ok((info.size, Vec::new()));
+        }
+        let length = length.min(info.size - offset) as usize;
+        let bytes = vfs.readFileBytesRange(path, offset as u64, length)
+            .map_err(|error| format!("Cannot read source: {error}"))?;
+        if bytes.is_empty() || bytes.len() > length {
+            return Err("Unexpected file range length".into());
+        }
+        Ok((info.size, bytes))
+    }
+
+    /// Requests one bounded range over the existing peer transfer protocol.
+    pub(crate) async fn readRemoteChunk(&self, node: &str, path: &str, offset: i64, length: i64)
+        -> Result<(i64, Vec<u8>), String> {
+        if offset < 0 || !(1..=TRANSFER_CHUNK_BYTES as i64).contains(&length) {
+            return Err(format!("offset/length out of range: offset={offset}, length={length}"));
+        }
+        let reply = self.executeInternalTool(node, FS_READ_CHUNK_TOOL, serde_json::json!({
+            "source_path": path,
+            "offset": offset.to_string(),
+            "length": length.to_string(),
+        })).await?;
+        let total = reply["totalSize"].as_i64().filter(|size| *size >= 0)
+            .ok_or("Source device returned no total size")?;
+        let encoded = reply["contentBase64"].as_str().ok_or("Source device returned no chunk content")?;
+        let limit = length.min((total - offset).max(0)) as usize;
+        if encoded.len() > limit.div_ceil(3) * 4 {
+            return Err("Source device exceeded the requested range".into());
+        }
+        let bytes = STANDARD.decode(encoded)
+            .map_err(|error| format!("Source device sent invalid base64: {error}"))?;
+        if bytes.len() > limit || (bytes.is_empty() && limit > 0) {
+            return Err("Unexpected remote file range length".into());
+        }
+        Ok((total, bytes))
     }
 
     /// Push orchestrator, runs on the SOURCE device: streams the local source
@@ -538,76 +574,41 @@ impl StandardFileSystemTools {
         filesystem.makeDirectory(parent, true)
             .map_err(|error| format!("Cannot create destination directory: {error}"))?;
         let tempPath = format!("{parent}/operit-part-{}", uuid::Uuid::new_v4());
-        let first = self
-            .executeInternalTool(
-                sourceNodeId,
-                FS_READ_CHUNK_TOOL,
-                serde_json::json!({
-                    "source_path": sourceInnerPath,
-                    "offset": "0",
-                    "length": TRANSFER_CHUNK_BYTES.to_string(),
-                }),
-            )
-            .await?;
-        let totalSize = first
-            .get("totalSize")
-            .and_then(serde_json::Value::as_i64)
-            .ok_or("Source device returned no total size")?;
-        filesystem
-            .writeFileBytes(&tempPath, &[])
+        let (totalSize, mut bytes) = self.readRemoteChunk(
+            sourceNodeId, sourceInnerPath, 0, TRANSFER_CHUNK_BYTES as i64,
+        ).await?;
+        let _staging = filesystem.stageCacheFile(&tempPath)?;
+        filesystem.writeFileBytes(&tempPath, &[])
             .map_err(|error| format!("Cannot open transfer temp file: {error}"))?;
         let mut hasher = Sha256::new();
-        let mut offset: i64 = 0;
-        loop {
-            let contentBase64: String = if offset == 0 {
-                first
-                    .get("contentBase64")
-                    .and_then(serde_json::Value::as_str)
-                    .ok_or("Source device returned no chunk content")?
-                    .to_string()
-            } else {
-                let reply = self
-                    .executeInternalTool(
-                        sourceNodeId,
-                        FS_READ_CHUNK_TOOL,
-                        serde_json::json!({
-                            "source_path": sourceInnerPath,
-                            "offset": offset.to_string(),
-                            "length": TRANSFER_CHUNK_BYTES.to_string(),
-                        }),
-                    )
-                    .await?;
-                reply
-                    .get("contentBase64")
-                    .and_then(serde_json::Value::as_str)
-                    .ok_or("Source device returned no chunk content")?
-                    .to_string()
-            };
-            let bytes = STANDARD
-                .decode(contentBase64.as_bytes())
-                .map_err(|error| format!("Source device sent invalid base64: {error}"))?;
-            if bytes.is_empty() {
-                break;
+        let mut offset = 0;
+        let transfer = async {
+            while offset < totalSize {
+                hasher.update(&bytes);
+                filesystem.appendFileBytes(&tempPath, &bytes)
+                    .map_err(|error| format!("Cannot write transfer temp file: {error}"))?;
+                offset += bytes.len() as i64;
+                if offset < totalSize {
+                    let (size, next) = self.readRemoteChunk(
+                        sourceNodeId, sourceInnerPath, offset, TRANSFER_CHUNK_BYTES as i64,
+                    ).await?;
+                    if size != totalSize {
+                        return Err("Source file size changed during transfer".to_string());
+                    }
+                    bytes = next;
+                }
             }
-            hasher.update(&bytes);
-            filesystem
-                .appendFileBytes(&tempPath, &bytes)
-                .map_err(|error| format!("Cannot write transfer temp file: {error}"))?;
-            offset += bytes.len() as i64;
-            if offset >= totalSize {
-                break;
-            }
-        }
-        if offset != totalSize {
+            Ok(())
+        }.await;
+        if let Err(error) = transfer {
             drop(filesystem.deleteFile(&tempPath, false));
-            return Err(format!(
-                "Transfer incomplete: received {offset} of {totalSize} bytes"
-            ));
+            return Err(error);
         }
         let sha256 = format!("{:x}", hasher.finalize());
-        filesystem
-            .moveFile(&tempPath, destinationPath)
-            .map_err(|error| format!("Cannot publish destination: {error}"))?;
+        if let Err(error) = filesystem.moveFile(&tempPath, destinationPath) {
+            drop(filesystem.deleteFile(&tempPath, false));
+            return Err(format!("Cannot publish destination: {error}"));
+        }
         Ok((totalSize, sha256))
     }
 

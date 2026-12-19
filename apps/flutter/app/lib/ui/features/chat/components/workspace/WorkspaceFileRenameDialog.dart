@@ -6,9 +6,10 @@ import 'package:operit2/l10n/AppLocalization.dart';
 import '../../viewmodel/WorkspaceFileModels.dart';
 
 class WorkspaceFileRenameDialog extends StatefulWidget {
-  const WorkspaceFileRenameDialog({super.key, required this.entry});
+  const WorkspaceFileRenameDialog({super.key, required this.entry, this.title});
 
   final WorkspaceFileEntry entry;
+  final String? title;
 
   @override
   State<WorkspaceFileRenameDialog> createState() =>
@@ -53,7 +54,7 @@ class _WorkspaceFileRenameDialogState extends State<WorkspaceFileRenameDialog> {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     return AlertDialog(
-      title: Text(l10n.workspaceFileRename),
+      title: Text(widget.title ?? l10n.workspaceFileRename),
       content: TextField(
         controller: _controller,
         autofocus: true,
@@ -68,7 +69,10 @@ class _WorkspaceFileRenameDialogState extends State<WorkspaceFileRenameDialog> {
           onPressed: () => Navigator.pop(context),
           child: Text(l10n.cancel),
         ),
-        FilledButton(onPressed: _submit, child: Text(l10n.workspaceFileRename)),
+        FilledButton(
+          onPressed: _submit,
+          child: Text(widget.title ?? l10n.workspaceFileRename),
+        ),
       ],
     );
   }

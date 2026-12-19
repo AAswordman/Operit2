@@ -168,7 +168,10 @@ foreach(OPERIT_NATIVE_SOURCE_ROOT IN LISTS OPERIT_NATIVE_SOURCE_ROOTS)
   list(APPEND OPERIT_NATIVE_INPUTS ${OPERIT_NATIVE_SOURCE_FILES})
 endforeach()
 list(APPEND OPERIT_NATIVE_INPUTS
-  "${OPERIT_REPO_ROOT}/hosts/windows/src/ui_automation.ps1"
+  "${OPERIT_REPO_ROOT}/hosts/windows/src/ui_automation.cs"
+  "${OPERIT_REPO_ROOT}/hosts/windows/src/ui_provider.cs"
+  "${OPERIT_REPO_ROOT}/hosts/windows/build_automation.ps1"
+  "${OPERIT_REPO_ROOT}/hosts/windows/ui_automation.rsp"
   "${OPERIT_FLUTTER_BRIDGE_CRATE}/Cargo.toml"
   "${OPERIT_FLUTTER_BRIDGE_CRATE}/Cargo.lock"
 )

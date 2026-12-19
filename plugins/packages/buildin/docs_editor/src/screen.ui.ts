@@ -35,7 +35,22 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
     let sequence = 0;
     const quotedRequests = new Set<string>();
     let unregister: (() => void) | undefined;
+    /** Enforces the editor budget both before reading and after a concurrent change. */
+    function checkSize(bytes: number, encodedLength = 0): void {
+      if (!Number.isSafeInteger(bytes) || bytes < 0) throw new Error("Invalid document size");
+      if (bytes <= maxBytes && encodedLength <= maxBase64) return;
+      const size = (bytes / 1024 / 1024).toFixed(1);
+      const limit = maxBytes / 1024 / 1024;
+      throw new Error(russianPluginUi() ? `Размер документа ${size} МиБ превышает лимит ${limit} МиБ.` : locale.startsWith("zh")
+        ? `文档大小为 ${size} MiB，超过 ${limit} MiB 限制。`
+        : `The document is ${size} MiB and exceeds the ${limit} MiB limit.`);
+    }
+
+    /** Checks the live file before opening it or comparing a pending save. */
     async function readWorkingCopy(): Promise<string> {
+      const metadata = await Tools.Files.info(path);
+      if (!active || !metadata.exists || metadata.fileType === "directory") throw new Error("Document unavailable");
+      checkSize(metadata.size);
       const file = await Tools.Files.readBinary(path);
       if (!active) throw new Error((russianPluginUi() ? "Документ закрыт. Откройте его снова." : locale.startsWith("zh") ? "文档已关闭，请重新打开。" : "The document was closed. Reopen it."));
       if (!file || typeof file.contentBase64 !== "string") {
@@ -45,12 +60,7 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
           ? `无法读取文档 ${input!.name}：${details || "未返回文件内容，请检查文件是否存在及读取权限。"}`
           : `Could not read ${input!.name}: ${details || "No file content returned. Check that the file exists and is readable."}`));
       }
-      if (file.size > maxBytes || file.contentBase64.length > maxBase64) {
-        const size = (file.size / 1024 / 1024).toFixed(1);
-        throw new Error((russianPluginUi() ? ("Размер документа " + (size) + " МиБ превышает лимит 128 МиБ.") : locale.startsWith("zh")
-          ? `文档大小为 ${size} MiB，超过 128 MiB 限制。`
-          : `The document is ${size} MiB; the limit is 128 MiB.`));
-      }
+      checkSize(file.size, file.contentBase64.length);
       if (!file.contentBase64.length) throw new Error((russianPluginUi() ? "Документ пуст. Запишите в него данные и откройте снова." : locale.startsWith("zh") ? "文档为空，请先写入文件内容再打开。" : "The document is empty. Write the file before opening it."));
       return file.contentBase64;
     }

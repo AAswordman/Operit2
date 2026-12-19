@@ -21,6 +21,7 @@ class PluginWorkspacePresentation {
     required this.tabId,
     required this.title,
     this.fileOpenerId,
+    this.maxBytes,
   });
 
   final GeneratedCoreProxyClients clients;
@@ -36,6 +37,7 @@ class PluginWorkspacePresentation {
   /// Uses the requested tab title or the localized route title.
   final String title;
   final String? fileOpenerId;
+  final int? maxBytes;
 
   /// Reuses the same route instance across both workspace panes.
   String get identity => jsonEncode([
@@ -65,8 +67,11 @@ class PluginWorkspacePresentation {
           if (entry.surface != 'workspace_file' ||
               entry.action != null ||
               params is! Map ||
-              params['extensions'] is! List)
+              params['extensions'] is! List) {
             return false;
+          }
+          final limit = params['maxBytes'];
+          if (limit != null && (limit is! int || limit < 0)) return false;
           return (params['extensions'] as List).whereType<String>().any(
             (extension) =>
                 extension.isNotEmpty &&
@@ -115,6 +120,7 @@ class PluginWorkspacePresentation {
           tabId: path,
           title: entry.title,
           fileOpenerId: entry.entryId,
+          maxBytes: (entry.params as Map)['maxBytes'] as int?,
         ),
       );
     }

@@ -34,6 +34,7 @@ import 'package:operit2/ui/main/screens/ScreenRouteRegistry.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 import 'package:operit2/ui/window/DesktopWindowChrome.dart';
 import 'package:operit2/ui/main/navigation/ToolPkgCatalogChangeBus.dart';
+import 'package:operit2/data/preferences/AppLanguage.dart';
 
 const _tabPreference = 'chat_sidebar_tab_v1';
 const _preferenceFile = 'user_preferences.preferences.json';
@@ -41,6 +42,8 @@ const _workspaceKey = ValueKey('native-workspace-content');
 
 /// Covers real sidebar registrations, embedded routes, and validated host activation.
 void main() {
+  setUp(() => UserPreferencesManager.appLanguage.value = AppLanguage.chinese);
+  tearDown(() => UserPreferencesManager.appLanguage.value = AppLanguage.system);
   testWidgets(
     'desktop conversation panel animates beside a fixed navigation rail',
     (tester) async {
@@ -2309,6 +2312,7 @@ Widget _host(
   unconfiguredChildEnabled: true,
   hostInteractionHostsEnabled: false,
   child: MaterialApp(
+    locale: const Locale('zh'),
     localizationsDelegates: AppLocalizations.localizationsDelegates,
     supportedLocales: AppLocalizations.supportedLocales,
     home: Scaffold(
@@ -2872,6 +2876,7 @@ Widget _tabletSidebar(
   unconfiguredChildEnabled: true,
   hostInteractionHostsEnabled: false,
   child: MaterialApp(
+    locale: const Locale('zh'),
     localizationsDelegates: AppLocalizations.localizationsDelegates,
     supportedLocales: AppLocalizations.supportedLocales,
     home: Scaffold(

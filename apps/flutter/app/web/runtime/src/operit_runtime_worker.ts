@@ -84,6 +84,8 @@ interface WorkerRuntimeStorageBridge {
   setModifiedAt(prefix: string, path: string, modifiedAt: number): void;
   read(prefix: string, path: string): Uint8Array;
   readRange(prefix: string, path: string, offset: number, length: number): Uint8Array;
+  fileSize(prefix: string, path: string): number;
+  move(fromPrefix: string, from: string, toPrefix: string, to: string): void;
   write(prefix: string, path: string, content: Uint8Array): void;
   append(prefix: string, path: string, content: Uint8Array): void;
   /** Flushes one existing record through its worker-owned OPFS handles. */
@@ -726,6 +728,14 @@ function runtimeStorageBridge(): WorkerRuntimeStorageBridge {
     readRange(prefix: string, path: string, offset: number, length: number): Uint8Array {
       return requiredRuntimeStorage().readRange(storageKey(prefix, path), offset, length);
     },
+    /** Resolves a VFS size query without reading any file bytes. */
+    fileSize(prefix: string, path: string): number {
+      return requiredRuntimeStorage().fileSize(storageKey(prefix, path));
+    },
+    /** Transfers ownership of a live record without reading its data. */
+    move(fromPrefix: string, from: string, toPrefix: string, to: string): void {
+      requiredRuntimeStorage().move(storageKey(fromPrefix, from), storageKey(toPrefix, to));
+    },
     write(prefix: string, path: string, content: Uint8Array): void {
       requiredRuntimeStorage().write(storageKey(prefix, path), content);
     },
@@ -872,6 +882,25 @@ class RuntimeWorkerStorage {
   read(itemKey: string): Uint8Array {
     const record = this.records.get(itemKey);
     return record === undefined ? new Uint8Array() : readRecord(this.data, record);
+  }
+
+  /** Returns the byte count from the live record index. */
+  fileSize(itemKey: string): number {
+    const record = this.records.get(itemKey);
+    if (!record) throw new Error("runtime OPFS storage file does not exist");
+    return record.byteLength;
+  }
+
+  /** Publishes a completed download under its final key with one index write. */
+  move(from: string, to: string): void {
+    const record = this.records.get(from);
+    if (!record) throw new Error("runtime OPFS storage file does not exist");
+    if (from === to) return;
+    this.liveBytes -= this.records.get(to)?.byteLength ?? 0;
+    this.records.delete(from);
+    this.records.set(to, record);
+    this.persistIndex();
+    this.compactIfNeeded();
   }
 
   /** Reads one bounded range from an exact live OPFS record. */

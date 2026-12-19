@@ -431,7 +431,7 @@ Future<Map<String, Object?>> runChatSwitchStress(
                         controller: inputController,
                         focusNode: inputFocus,
                         isLoading: false,
-                        inputState: InputProcessingState.idle(),
+                        inputState: AlwaysStoppedAnimation(InputProcessingState.idle()),
                         viewModel: modelViewModel,
                         currentChatId: value.$1,
                         onSendMessage: () {},

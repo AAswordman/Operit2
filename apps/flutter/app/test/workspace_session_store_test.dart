@@ -5,10 +5,48 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/ui/features/chat/components/workspace/WorkspaceSession.dart';
 import 'package:operit2/ui/features/chat/components/workspace/WorkspaceSessionStore.dart';
 import 'package:operit2/ui/features/chat/components/workspace/WorkspaceTabModels.dart';
+import 'package:operit2/ui/features/chat/components/workspace/WorkspaceFileAccess.dart';
 import 'package:operit2/ui/features/chat/components/workspace/WorkspaceFileOpener.dart';
 
 /// Covers local workspace switching, retained drafts, and asynchronous ownership.
 void main() {
+  test(
+    'large files offer details without decoding, while media stays seekable',
+    () async {
+      final session = WorkspaceSession();
+      addTearDown(session.dispose);
+      for (final ext in [
+        'txt',
+        'html',
+        'md',
+        'docx',
+        'pdf',
+        'pptx',
+        'xlsx',
+        'csv',
+        'png',
+        'mp4',
+        'mp3',
+        'apk',
+      ]) {
+        final name = 'large.$ext';
+        await session.openFile(
+          path: '/workspace/$name',
+          relativePath: name,
+          inspect: () async => WorkspaceFileAccess(400 * 1024 * 1024),
+          readText: (_) async => throw StateError('Unexpected text read'),
+        );
+        final tab = session.tabs.last;
+        final media = ext == 'mp4' || ext == 'mp3';
+        expect(
+          tab.fileOpener!.kind,
+          media ? tab.previewKind : WorkspaceFilePreviewKind.binary,
+        );
+        expect(tab.fileOpener!.exceedsLimit, !media && ext != 'apk');
+        expect(tab.textDocument, isNull);
+      }
+    },
+  );
   test('source formats use the editor grammar registry', () {
     for (final path in [
       'index.php',
@@ -87,6 +125,7 @@ void main() {
       final session = WorkspaceSession();
       for (final path in ['index.php', 'index.html', 'README.md']) {
         await session.openFile(
+          inspect: () async => WorkspaceFileAccess(32),
           path: '/workspace/$path',
           relativePath: path,
           readText: (_) async => 'original',
@@ -117,6 +156,7 @@ void main() {
     () async {
       final session = WorkspaceSession();
       await session.openFile(
+        inspect: () async => WorkspaceFileAccess(32),
         path: '/workspace/icon.svg',
         relativePath: 'icon.svg',
         readText: (_) async => throw StateError('Unexpected text read'),
@@ -140,6 +180,7 @@ void main() {
       );
       first.isOpen = true;
       await first.openFile(
+        inspect: () async => WorkspaceFileAccess(32),
         path: '/workspaces/a/readme.txt',
         relativePath: 'readme.txt',
         readText: (_) async => 'saved text',
@@ -263,6 +304,7 @@ void main() {
       final first = store.select(workspacePath: '/workspaces/a', chatId: 'one');
       final read = Completer<String>();
       final opening = first.openFile(
+        inspect: () async => WorkspaceFileAccess(32),
         path: '/workspaces/a/delayed.txt',
         relativePath: 'delayed.txt',
         readText: (_) => read.future,

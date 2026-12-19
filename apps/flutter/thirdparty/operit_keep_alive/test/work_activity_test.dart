@@ -6,9 +6,11 @@ import 'package:operit_keep_alive/operit_keep_alive.dart';
 const options = KeepAliveOptions(
   applicationName: 'Test',
   androidServiceClassName: 'test.CoreService',
-  openLabel: 'Open',
-  exitKeepCoreLabel: 'Quit keeping the core',
-  exitLabel: 'Quit',
+  menuLabels: (
+    openLabel: 'Open',
+    exitKeepCoreLabel: 'Quit keeping the core',
+    exitLabel: 'Quit',
+  ),
 );
 const labels = WorkPresentationLabels(
   open: 'Open',

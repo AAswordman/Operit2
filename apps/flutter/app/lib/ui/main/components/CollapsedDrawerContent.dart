@@ -988,6 +988,9 @@ class _ConversationStatusHandle extends StatelessWidget {
   Widget build(BuildContext context) {
     return ThemeConversationStatusHandle(
       isRunning: isRunning,
+      tooltip: isRunning
+          ? context.l10n.uiTopBarCapsuleModelsExecutionActivityLabel5
+          : context.l10n.drawerDragConversation,
       selected: selected,
       hovered: hovered,
       appearance: appearance,

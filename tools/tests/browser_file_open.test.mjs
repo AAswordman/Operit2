@@ -47,7 +47,7 @@ test('MIME types support documents, media, Unicode names, and unknown binary fil
 test('opens actual binary bytes, isolates active content, and preserves a named download', async context => {
   const { popup, recorded, events } = fixture(context);
   const bytes = new Uint8Array([0, 255, 12, 34]);
-  await openBrowserFile('/workspace/报告 & 100%.PDF', bytes);
+  await openBrowserFile('/workspace/报告 & 100%.PDF', new Blob([new Blob([bytes.slice(0, 2)]), new Blob([bytes.slice(2)])]));
   assert.equal(popup.opener, null);
   assert.equal(popup.document.title, '报告 & 100%.PDF');
   assert.equal(recorded.blob.type, 'application/pdf');

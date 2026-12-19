@@ -14,6 +14,7 @@ pub struct ToolResultMap {
     pub click_element: UIActionResultData,
     pub set_input_text: UIActionResultData,
     pub press_key: UIActionResultData,
+    pub scroll: UIActionResultData,
     pub swipe: UIActionResultData,
     pub edge_execute: EdgePortResultData,
     pub io_execute: EdgePortResultData,

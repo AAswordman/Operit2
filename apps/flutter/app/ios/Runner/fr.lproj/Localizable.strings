@@ -1,0 +1,5 @@
+"data_rescue.title" = "Récupération des données";
+"data_rescue.reopen_message" = "Fermez complètement Operit, puis rouvrez la récupération des données depuis le raccourci de l’écran d’accueil.";
+"data_rescue.acknowledge" = "OK";
+"incoming_file.unavailable" = "Le groupe d’apps de réception des fichiers d’Operit2 est indisponible.";
+"incoming_file.invalid" = "L’élément partagé n’est pas un fichier lisible.";

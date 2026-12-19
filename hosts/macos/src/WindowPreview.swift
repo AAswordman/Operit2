@@ -95,62 +95,59 @@ final class PreviewImageView: NSImageView {
     }
 }
 
-/// Renders capture frames on the stream queue and delivers images to the AppKit main actor.
-@available(macOS 12.3, *)
-private final class PreviewStreamOutput: NSObject, SCStreamOutput {
-    private let context = CIContext()
-    private let sourceHeight: CGFloat
-    private let titlebarInset: CGFloat
-    private let present: @MainActor @Sendable (CGImage) -> Void
-    private let fail: @MainActor @Sendable (String) -> Void
-
-    init(sourceHeight: CGFloat, titlebarInset: CGFloat,
-         present: @escaping @MainActor @Sendable (CGImage) -> Void,
-         fail: @escaping @MainActor @Sendable (String) -> Void) {
-        self.sourceHeight = sourceHeight; self.titlebarInset = titlebarInset
-        self.present = present; self.fail = fail
+/// A still must belong to this exact WindowServer object. Use the same
+/// single-window read as UiAutomation, without a stream/session per request,
+/// a helper process, a temporary file or any fallback to the entire display.
+private func windowStill(_ number: CGWindowID, owner: pid_t) throws -> CGImage {
+    func valid() -> Bool {
+        let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+        guard number != 0, session?["CGSSessionScreenIsLocked"] as? Bool != true,
+              CGPreflightScreenCaptureAccess(),
+              let rows = CGWindowListCopyWindowInfo(.optionIncludingWindow, number) as? [[String: Any]],
+              let row = rows.first else { return false }
+        return row[kCGWindowOwnerPID as String] as? pid_t == owner &&
+               row[kCGWindowNumber as String] as? CGWindowID == number &&
+               row[kCGWindowSharingState as String] as? Int != 0
     }
-
-    /// Crops single-window streams using their actual frame metadata rather than sourceRect.
-    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen, CMSampleBufferIsValid(sampleBuffer),
-              let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
-              let raw = attachments.first?[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete else { return }
-        guard let buffer = CMSampleBufferGetImageBuffer(sampleBuffer), let metadata = attachments.first,
-              var crop = surfaceFrameCrop(buffer, metadata: metadata) else {
-            DispatchQueue.main.async { [fail] in fail("ScreenCaptureKit returned a frame without valid content geometry") }
-            return
-        }
-        crop.size.height -= titlebarInset * crop.height / sourceHeight
-        guard crop.height > 0 else { return }
-        guard let image = context.createCGImage(CIImage(cvPixelBuffer: buffer), from: crop) else {
-            DispatchQueue.main.async { [fail] in fail("ScreenCaptureKit could not render the selected window content") }
-            return
-        }
-        DispatchQueue.main.async { [present] in present(image) }
-    }
+    let unavailable = NSError(domain: "DeviceSurface", code: 8, userInfo: [NSLocalizedDescriptionKey: "Selected window capture unavailable"])
+    guard valid(),
+          let image = CGWindowListCreateImage(.null, .optionIncludingWindow, number,
+                                               [.boundsIgnoreFraming, .nominalResolution]),
+          image.width > 0, image.height > 0, valid() else { throw unavailable }
+    return image
 }
 
-/// Owns one independent window stream while leaving its source visible and interactive.
+/// Fit both axes in points. Automatic sizing only scales down, even for narrow windows.
+private func previewSize(content: CGSize, workArea: CGSize, requestedWidth: CGFloat = 0) -> CGSize {
+    let automatic = requestedWidth == 0
+    let width = automatic ? min(280, workArea.width / 4) : min(requestedWidth, workArea.width - 32)
+    let height = automatic ? min(216, workArea.height / 4) : workArea.height * 0.7
+    let scale = min(automatic ? 1 : CGFloat.infinity, width / content.width, height / content.height)
+    return CGSize(width: max(1, (content.width * scale).rounded()),
+                  height: max(1, (content.height * scale).rounded()))
+}
+
+/// Renders the selected window without creating a new recording session on every switch.
 @available(macOS 12.3, *)
 @MainActor
-final class WindowPreview: NSObject, SCStreamDelegate, NSWindowDelegate {
+final class WindowPreview: NSObject, NSWindowDelegate {
     private let imageView = PreviewImageView()
     private let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 320, height: 240),
         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-    private let frames = DispatchQueue(label: "app.operit.window-preview.frames")
-    private var stream: SCStream?
-    private var output: PreviewStreamOutput?
     private var sourceApplication: NSRunningApplication?
     private var sourceWindow: AXUIElement?
     private var contentSize = CGSize.zero
     private var expandedFrame = CGRect.zero
+    private var requestedWidth: CGFloat = 0
     private var ready = false
     private var closing = false
     private var docked = false
     private var lifetime: Timer?
     private var minimizeItem: NSMenuItem?
     private var failed = false
+    private var sourceID: CGWindowID = 0
+    private var sourceSize = CGSize.zero
+    private var refresh: Task<Void, Never>?
 
     /// Reads a required AX attribute without substituting another window or process.
     private func attribute(_ element: AXUIElement, _ key: CFString) throws -> CFTypeRef {
@@ -180,50 +177,54 @@ final class WindowPreview: NSObject, SCStreamDelegate, NSWindowDelegate {
         return min(max(0, bottom - frame.minY), max(0, frame.height - 1))
     }
 
-    /// Closes the preview when the host closes its pipe, including during capture startup.
+    private var request: String?
+    private lazy var encoder = DeviceSurfaceCapture()
+
+    /// Only one request is outstanding. EOF releases the stream and panel.
     func watchOwner() {
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            _ = FileHandle.standardInput.readDataToEndOfFile()
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            while let line = readLine() {
+                DispatchQueue.main.async { self?.request = line }
+            }
             DispatchQueue.main.async { self?.shutdown() }
         }
     }
 
-    /// Resolves the same opaque AX identity used by the host and starts its exact native window stream.
+    private func reply(_ line: String, identity: String, frame: CGRect, image: CGImage) {
+        let response: [String: Any]
+        do {
+            let payload = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
+            let png = payload?["operation"] as? String == "capture_screenshot"
+            guard CGPreflightScreenCaptureAccess(),
+                  (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool != true,
+                  let params = payload?["parameters"] as? [String: Any],
+                  png || payload?["operation"] as? String == "capture_surface",
+                  params[png ? "window_id" : "target_window_id"] as? String == identity,
+                  frame.width.rounded() == CGFloat(image.width), frame.height.rounded() == CGFloat(image.height)
+            else { throw NSError(domain: "DeviceSurface", code: 8) }
+            response = ["result": try encoder.encode(CIImage(cgImage: image), frame: frame, png: png,
+                parameters: png ? ["quality": 100, "max_width": Int.max] : params)]
+        } catch { response = ["error": error.localizedDescription] }
+        if var data = try? JSONSerialization.data(withJSONObject: response) {
+            data.append(10)
+            FileHandle.standardOutput.write(data)
+        }
+    }
+
+    /// Resolves the same opaque AX identity used by the host and starts its preview.
     func start(_ identity: String) async throws {
         guard CGPreflightScreenCaptureAccess(), AXIsProcessTrusted() else {
             throw NSError(domain: "OperitWindowPreview", code: 1,
                 userInfo: [NSLocalizedDescriptionKey: "Grant Accessibility and Screen Recording permission to Operit before opening a window preview"])
         }
-        let parts = identity.split(separator: ":", omittingEmptySubsequences: false)
-        guard parts.count == 2, let pid = Int32(parts[0]), let hash = UInt(parts[1]),
-              let application = NSRunningApplication(processIdentifier: pid) else {
-            throw NSError(domain: "OperitWindowPreview", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid source window identity"])
-        }
-        let appElement = AXUIElementCreateApplication(pid)
-        let windows = try attribute(appElement, kAXWindowsAttribute as CFString) as! [AXUIElement]
-        let matches = windows.filter { CFHash($0) == hash }
-        guard matches.count == 1 else {
-            throw NSError(domain: "OperitWindowPreview", code: 3, userInfo: [NSLocalizedDescriptionKey: "The selected AX window no longer exists"])
-        }
-        let position = try attribute(matches[0], kAXPositionAttribute as CFString) as! AXValue
-        let size = try attribute(matches[0], kAXSizeAttribute as CFString) as! AXValue
-        var origin = CGPoint.zero, dimensions = CGSize.zero
-        guard AXValueGetValue(position, .cgPoint, &origin), AXValueGetValue(size, .cgSize, &dimensions),
-              dimensions.width > 0, dimensions.height > 0 else {
-            throw NSError(domain: "OperitWindowPreview", code: 4, userInfo: [NSLocalizedDescriptionKey: "The selected AX window has no drawable frame"])
-        }
-        let frame = CGRect(origin: origin, size: dimensions)
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-        let native = content.windows.filter { $0.owningApplication?.processID == pid && $0.windowLayer == 0 &&
-            abs($0.frame.minX - frame.minX) < 1 && abs($0.frame.minY - frame.minY) < 1 &&
-            abs($0.frame.width - frame.width) < 1 && abs($0.frame.height - frame.height) < 1 }
-        guard native.count == 1 else {
-            throw NSError(domain: "OperitWindowPreview", code: 5, userInfo: [NSLocalizedDescriptionKey: "The exact selected capture window is unavailable"])
-        }
-        sourceApplication = application; sourceWindow = matches[0]
-        let inset = titleInset(matches[0], frame: frame)
+        let (pid, window) = try DeviceSurfaceInput.window(identity)
+        let frame = try DeviceSurfaceInput.frame(window)
+        sourceID = try DeviceSurfaceInput.windowNumber(DeviceSurfaceInput.nativeWindows(), pid: pid, frame: frame)
+        sourceApplication = NSRunningApplication(processIdentifier: pid); sourceWindow = window; sourceSize = frame.size
+        let inset = titleInset(window, frame: frame)
         contentSize = CGSize(width: frame.width, height: frame.height - inset)
         panel.title = "Operit Window Preview"
+        panel.animationBehavior = .none
         panel.isFloatingPanel = true; panel.level = .floating
         panel.hidesOnDeactivate = false; panel.isReleasedWhenClosed = false
         panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = true
@@ -232,37 +233,51 @@ final class WindowPreview: NSObject, SCStreamDelegate, NSWindowDelegate {
         imageView.imageScaling = .scaleProportionallyUpOrDown
         imageView.autoresizingMask = [.width, .height]
         imageView.wantsLayer = true
-        imageView.layer?.cornerRadius = 22
         imageView.layer?.masksToBounds = true
         imageView.layer?.backgroundColor = NSColor(calibratedRed: 0.145, green: 0.165, blue: 0.2, alpha: 1).cgColor
         panel.contentView = imageView
-        installActions(); try setPreviewWidth(320)
-        if let screen = NSScreen.main {
-            panel.setFrameTopLeftPoint(NSPoint(x: screen.visibleFrame.maxX - panel.frame.width - 16, y: screen.visibleFrame.maxY - 16))
+        installActions(); try setPreviewWidth(0)
+        // One in-flight read, no queue of stale images. Keep the main actor
+        // available for owner EOF, dismissal and resizing during capture.
+        let number = sourceID
+        refresh = Task { @MainActor [weak self] in
+            do {
+                while let self, !self.closing {
+                    let pending = self.request
+                    self.request = nil
+                    // AX can acknowledge a click before the application commits its paint.
+                    // Allow a short compositor interval even if the old frame is available.
+                    if pending != nil { try await Task.sleep(nanoseconds: 60_000_000) }
+                    let image = try await self.encoder.windowImage(identity, number, pid, try DeviceSurfaceInput.frame(window))
+                    guard !self.closing else { return }
+                    if let pending {
+                        self.reply(pending, identity: identity, frame: try DeviceSurfaceInput.frame(window), image: image)
+                    }
+                    if image.width != Int(self.sourceSize.width.rounded()) ||
+                       image.height != Int(self.sourceSize.height.rounded()) {
+                        let current = try DeviceSurfaceInput.frame(window)
+                        guard current.width.rounded() == CGFloat(image.width),
+                              current.height.rounded() == CGFloat(image.height) else {
+                            try await Task.sleep(nanoseconds: 50_000_000)
+                            continue
+                        }
+                        self.sourceSize = current.size
+                        self.contentSize = CGSize(width: current.width,
+                            height: current.height - self.titleInset(window, frame: current))
+                        if !self.docked { try self.setPreviewWidth(self.requestedWidth) }
+                    }
+                    self.display(image)
+                    try await Task.sleep(nanoseconds: self.docked ? 120_000_000 : 16_000_000)
+                }
+            } catch {
+                if let self, !self.closing { self.fail(error.localizedDescription) }
+            }
         }
-        let configuration = SCStreamConfiguration()
-        configuration.width = max(1, Int(frame.width.rounded()))
-        configuration.height = max(1, Int(frame.height.rounded()))
-        if #available(macOS 14.0, *) {
-            configuration.ignoreShadowsSingleWindow = true
-            configuration.ignoreGlobalClipSingleWindow = true
-        }
-        configuration.pixelFormat = kCVPixelFormatType_32BGRA
-        configuration.minimumFrameInterval = CMTime(value: 1, timescale: 15)
-        configuration.queueDepth = 3; configuration.showsCursor = false
-        let capture = SCStream(filter: SCContentFilter(desktopIndependentWindow: native[0]), configuration: configuration, delegate: self)
-        let output = PreviewStreamOutput(sourceHeight: frame.height, titlebarInset: inset,
-            present: { [weak self] image in self?.present(image) },
-            fail: { [weak self] message in self?.fail(message) })
-        try capture.addStreamOutput(output, type: .screen, sampleHandlerQueue: frames)
-        self.output = output
-        stream = capture
-        try await capture.startCapture()
         lifetime = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self = self, let window = self.sourceWindow else { return }
                 var role: CFTypeRef?
-                if self.sourceApplication?.isTerminated == true || AXUIElementCopyAttributeValue(window, kAXRoleAttribute as CFString, &role) != .success {
+                if AXUIElementCopyAttributeValue(window, kAXRoleAttribute as CFString, &role) == .invalidUIElement {
                     self.shutdown()
                 }
             }
@@ -278,8 +293,8 @@ final class WindowPreview: NSObject, SCStreamDelegate, NSWindowDelegate {
             if action == #selector(toggleMinimize) { minimizeItem = item }
         }
         let sizes = NSMenu(); let sizeItem = NSMenuItem(title: "Preview size", action: nil, keyEquivalent: "")
-        for width in [240, 320, 480] {
-            let item = NSMenuItem(title: "\(width) px", action: #selector(resizePreview(_:)), keyEquivalent: "")
+        for width in [0, 240, 320, 480] {
+            let item = NSMenuItem(title: width == 0 ? "Automatic" : "\(width) px", action: #selector(resizePreview(_:)), keyEquivalent: "")
             item.target = self; item.tag = width; sizes.addItem(item)
         }
         sizeItem.submenu = sizes; menu.addItem(sizeItem); menu.addItem(.separator())
@@ -289,12 +304,18 @@ final class WindowPreview: NSObject, SCStreamDelegate, NSWindowDelegate {
 
     /// Changes only the viewing size while preserving the source application's layout.
     private func setPreviewWidth(_ width: CGFloat) throws {
-        guard let screen = NSScreen.main else {
+        guard let screen = (panel.isVisible ? panel.screen : nil) ?? NSScreen.main else {
             throw NSError(domain: "OperitWindowPreview", code: 8, userInfo: [NSLocalizedDescriptionKey: "macOS has no available preview display"])
         }
-        let limit = screen.visibleFrame.height * 0.7
-        let scale = min(width / contentSize.width, limit / contentSize.height)
-        panel.setContentSize(NSSize(width: max(64, contentSize.width * scale), height: max(64, contentSize.height * scale)))
+        requestedWidth = width
+        let area = screen.visibleFrame
+        let size = previewSize(content: contentSize, workArea: area.size, requestedWidth: width)
+        let right = panel.isVisible ? panel.frame.maxX : area.maxX - 16
+        let top = panel.isVisible ? panel.frame.maxY : area.maxY - 16
+        let origin = CGPoint(x: max(area.minX, min(area.maxX, right) - size.width),
+                             y: max(area.minY, min(area.maxY, top) - size.height))
+        panel.setFrame(CGRect(origin: origin, size: size), display: true)
+        imageView.layer?.cornerRadius = min(22, min(size.width, size.height) * 0.1)
         panel.invalidateShadow()
     }
 
@@ -334,20 +355,15 @@ final class WindowPreview: NSObject, SCStreamDelegate, NSWindowDelegate {
     /// Closes only the preview and leaves the original application running.
     @objc private func closePreview() { shutdown() }
 
-    /// Presents complete frames directly, without encoding a screenshot for every refresh.
-    private func present(_ image: CGImage) {
-        guard !closing else { return }
+    private func display(_ full: CGImage) {
+        let height = Int((CGFloat(full.height) * contentSize.height / sourceSize.height).rounded())
+        guard let image = full.cropping(to: CGRect(x: 0, y: full.height - height, width: full.width, height: height)) else { return }
         imageView.image = NSImage(cgImage: image, size: NSSize(width: CGFloat(image.width), height: CGFloat(image.height)))
         if !ready {
             panel.orderFrontRegardless(); panel.invalidateShadow()
             ready = true
-            print("{\"ready\":true}"); fflush(stdout)
+            print("{\"ready\":true,\"frames\":true}"); fflush(stdout)
         }
-    }
-
-    /// Reports the actual capture failure and closes the viewing panel.
-    nonisolated func stream(_ stream: SCStream, didStopWithError error: Error) {
-        DispatchQueue.main.async { self.fail(error.localizedDescription) }
     }
 
     /// Releases preview resources when AppKit closes the small viewing panel.
@@ -363,12 +379,18 @@ final class WindowPreview: NSObject, SCStreamDelegate, NSWindowDelegate {
         shutdown()
     }
 
-    /// Releases only the viewing panel and stream when its host or preview closes.
+    /// Closing a preview never closes the original application.
     func shutdown() {
         guard !closing else { return }
-        closing = true; lifetime?.invalidate(); panel.orderOut(nil)
-        if failed { exit(1) }
-        NSApplication.shared.terminate(nil)
+        closing = true
+        refresh?.cancel()
+        lifetime?.invalidate()
+        panel.orderOut(nil)
+        Task {
+            await encoder.stop()
+            if failed { exit(1) }
+            NSApplication.shared.terminate(nil)
+        }
     }
 }
 
@@ -767,7 +789,7 @@ private final class DeviceHardwareVideo {
     private var streams: [String: DeviceCaptureSource] = [:]
     private var idleRelease: Task<Void, Never>?
     private let queue = DispatchQueue(label: "app.operit.device-surface.frames")
-    private let context = CIContext()
+    private lazy var context = CIContext()
     private var video: DeviceHardwareVideo?
     private var videoOwner = false
     private var outputStarted = false
@@ -835,16 +857,7 @@ private final class DeviceHardwareVideo {
 
     /// Resolves the exact AX window identity without matching a window title.
     private func resolve(_ identity: String, content: SCShareableContent) throws -> SCWindow {
-        let parts = identity.split(separator: ":")
-        guard parts.count == 2, let pid = Int32(parts[0]), let hash = UInt(parts[1]) else {
-            throw NSError(domain: "DeviceSurface", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid native window identity"])
-        }
-        let app = AXUIElementCreateApplication(pid)
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
-              let windows = value as? [AXUIElement], let window = windows.first(where: { CFHash($0) == hash }) else {
-            throw NSError(domain: "DeviceSurface", code: 3, userInfo: [NSLocalizedDescriptionKey: "The requested AX window no longer exists"])
-        }
+        let (pid, window) = try DeviceSurfaceInput.window(identity)
         var position: CFTypeRef?, size: CFTypeRef?, origin = CGPoint.zero, dimensions = CGSize.zero
         guard AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &position) == .success,
               AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &size) == .success,
@@ -901,9 +914,10 @@ private final class DeviceHardwareVideo {
         configuration.minimumFrameInterval = surfaceCaptureInterval(fps)
         // Capture surfaces also cover the latest buffer, rendering and encoder references.
         // The encoded packet queue remains independently bounded to three frames.
-        configuration.queueDepth = 5; configuration.showsCursor = true
+        configuration.queueDepth = 5; configuration.showsCursor = identity == nil || maxWidth != nil
         if #available(macOS 14.0, *) {
             configuration.ignoreShadowsSingleWindow = true
+            configuration.ignoreGlobalClipSingleWindow = true
             configuration.captureResolution = .best
             configuration.preservesAspectRatio = true
         }
@@ -915,53 +929,83 @@ private final class DeviceHardwareVideo {
         return (output, size)
     }
 
+    private var windowNumber: CGWindowID?
+    func windowImage(_ identity: String, _ number: CGWindowID, _ owner: pid_t, _ frame: CGRect) async throws -> CGImage {
+        let output: DeviceFrameOutput
+        if let active = streams[identity], windowNumber == number && active.size == frame.size {
+            output = active.output
+        } else {
+            await stop()
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+            let actual = try resolve(identity, content: content)
+            guard actual.windowID == number, actual.owningApplication?.processID == owner else {
+                throw NSError(domain:"DeviceSurface",code:8)
+            }
+            output = try await source(identity,display:nil,content:content,fps:60).0
+            windowNumber = number
+        }
+        let start = ProcessInfo.processInfo.systemUptime
+        while try output.latest() == nil && ProcessInfo.processInfo.systemUptime-start < 1 {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        guard let (buffer,crop) = try output.latest(),
+              let image = context.createCGImage(CIImage(cvPixelBuffer:buffer),from:crop)
+        else { throw NSError(domain:"DeviceSurface",code:8,userInfo:[NSLocalizedDescriptionKey:"No initial stream frame"]) }
+        return image
+    }
+
     /// Captures one selected display or explicit window and encodes one bounded JPEG.
-    func capture(_ parameters: [String: Any]) async throws -> [String: Any] {
+    func capture(_ parameters: [String: Any], png: Bool = false) async throws -> [String: Any] {
+        if let session = CGSessionCopyCurrentDictionary() as? [String: Any],
+           session["CGSSessionScreenIsLocked"] as? Bool == true {
+            throw NSError(domain: "DeviceSurface", code: 6, userInfo: [NSLocalizedDescriptionKey: "The desktop session is locked"])
+        }
         guard CGPreflightScreenCaptureAccess() else { throw NSError(domain: "DeviceSurface", code: 6, userInfo: [NSLocalizedDescriptionKey: "Grant Screen Recording permission to Operit"]) }
         let identity = parameters["target_window_id"] as? String
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-        var sources: [(DeviceFrameOutput, CGRect)] = []
-        var frame = CGRect.null
-        let isWindow = identity != nil && !identity!.hasPrefix("display:")
-        let display: SCDisplay? = try (isWindow ? nil : selectedDisplay(identity, content: content))
-        let wanted: Set<String> = isWindow ? Set([identity!]) : Set(["display-\(display!.displayID)"])
-        for key in Array(streams.keys) where !wanted.contains(key) {
-            if let removed = streams.removeValue(forKey: key) { try await removed.stream.stopCapture() }
-        }
-        if let identity = identity, isWindow {
-            let (output,size) = try await source(identity, display: nil, content: content)
-            frame = CGRect(origin: .zero, size: size); sources.append((output,frame))
+        let frame: CGRect
+        let pixels: CIImage
+        if let identity, !identity.hasPrefix("display:") {
+            let (owner, target) = try DeviceSurfaceInput.window(identity)
+            frame = try DeviceSurfaceInput.frame(target)
+            let number = try DeviceSurfaceInput.windowNumber(DeviceSurfaceInput.nativeWindows(), pid: owner, frame: frame)
+            let image = try windowStill(number, owner: owner)
+            guard abs(CGFloat(image.width) - frame.width) < 1,
+                  abs(CGFloat(image.height) - frame.height) < 1,
+                  try DeviceSurfaceInput.frame(target) == frame else {
+                throw NSError(domain: "DeviceSurface", code: 8, userInfo: [NSLocalizedDescriptionKey: "Selected window capture unavailable"])
+            }
+            pixels = CIImage(cgImage: image)
         } else {
-            let (output,_) = try await source(nil, display: display!, content: content)
-            frame = display!.frame; sources.append((output,frame))
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+            let display = try selectedDisplay(identity, content: content)
+            for key in Array(streams.keys) where key != "display-\(display.displayID)" {
+                if let removed = streams.removeValue(forKey: key) { try await removed.stream.stopCapture() }
+            }
+            let (output, _) = try await source(nil, display: display, content: content)
+            frame = display.frame
+            let deadline = ProcessInfo.processInfo.systemUptime + 2
+            while try output.latest() == nil && ProcessInfo.processInfo.systemUptime < deadline {
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            guard let (buffer, crop) = try output.latest() else { throw NSError(domain: "DeviceSurface", code: 8) }
+            pixels = CIImage(cvPixelBuffer: buffer).cropped(to: crop)
         }
-        guard !sources.isEmpty, frame.width > 0, frame.height > 0,
-              let maxWidth = parameters["max_width"] as? Int, let quality = parameters["quality"] as? Int else {
+        return try encode(pixels, frame: frame, png: png, parameters: parameters)
+    }
+
+    func encode(_ pixels: CIImage, frame: CGRect, png: Bool, parameters: [String: Any]) throws -> [String: Any] {
+        guard frame.width > 0, frame.height > 0,
+              let maxWidth = parameters["max_width"] as? Int, maxWidth > 0, let quality = parameters["quality"] as? Int else {
             throw NSError(domain: "DeviceSurface", code: 7, userInfo: [NSLocalizedDescriptionKey: "Invalid capture geometry or encoding request"])
         }
-        let deadline = ProcessInfo.processInfo.systemUptime + 5
-        var buffers: [(CVPixelBuffer, CGRect)] = []
-        while true {
-            buffers = try sources.compactMap { try $0.0.latest() }
-            if buffers.count == sources.count { break }
-            guard ProcessInfo.processInfo.systemUptime < deadline else { throw NSError(domain: "DeviceSurface", code: 8, userInfo: [NSLocalizedDescriptionKey: "ScreenCaptureKit produced no complete frame"]) }
-            try await Task.sleep(nanoseconds: 10_000_000)
-        }
         let width = min(maxWidth, Int(frame.width.rounded())), height = max(1, Int(frame.height * CGFloat(width)/frame.width))
-        let scale = CGFloat(width)/frame.width
-        var composed = CIImage(color: CIColor(red: 0, green: 0, blue: 0)).cropped(to: CGRect(x:0,y:0,width:CGFloat(width),height:CGFloat(height)))
-        for (index,source) in sources.enumerated() {
-            let image = CIImage(cvPixelBuffer: buffers[index].0).cropped(to: buffers[index].1)
-            let geometry = source.1
-            let transform = CGAffineTransform(translationX:-image.extent.minX,y:-image.extent.minY)
-                .concatenating(CGAffineTransform(scaleX:geometry.width*scale/image.extent.width,y:geometry.height*scale/image.extent.height))
-                .concatenating(CGAffineTransform(translationX:(geometry.minX-frame.minX)*scale,y:(frame.maxY-geometry.maxY)*scale))
-            composed = image.transformed(by:transform).composited(over:composed)
-        }
+        let composed = pixels.transformed(by: CGAffineTransform(translationX: -pixels.extent.minX, y: -pixels.extent.minY)
+            .concatenating(CGAffineTransform(scaleX: CGFloat(width)/pixels.extent.width, y: CGFloat(height)/pixels.extent.height)))
         guard let image = context.createCGImage(composed, from: CGRect(x:0,y:0,width:CGFloat(width),height:CGFloat(height))),
-              let data = NSBitmapImageRep(cgImage:image).representation(using:.jpeg,properties:[.compressionFactor:Double(quality)/100]) else {
+              let data = NSBitmapImageRep(cgImage:image).representation(using: png ? .png : .jpeg, properties: png ? [:] : [.compressionFactor:Double(quality)/100]) else {
             throw NSError(domain: "DeviceSurface", code: 9, userInfo: [NSLocalizedDescriptionKey: "macOS could not encode the device frame"])
         }
+        if png { return ["pngBase64": data.base64EncodedString()] }
         return ["jpegBase64":data.base64EncodedString(),"width":width,"height":height,"sourceWidth":Int(frame.width.rounded()),"sourceHeight":Int(frame.height.rounded())]
     }
 
@@ -976,7 +1020,16 @@ private final class DeviceHardwareVideo {
             case "interact_surface":
                 try await input.interact(request["parameters"] as? [String: Any] ?? [:])
                 reply = ["result": [:]]
-            case "list_surface_windows": reply = ["result": DeviceSurfaceInput.listWindows()]
+            case "capture_screenshot":
+                let params = request["parameters"] as? [String:Any] ?? [:]
+                if let id = params["window_id"] as? String {
+                    reply = ["result": try await capture(["target_window_id": id, "max_width": Int.max, "quality": 100], png: true)]
+                } else {
+                    reply = ["result": try await UiAutomation.execute(operation, params)]
+                }
+            case "list_surface_windows", "list_windows", "get_page_info",
+                 "focus_window", "tap", "long_press", "scroll", "swipe", "set_input_text", "press_key":
+                reply = ["result": try await UiAutomation.execute(operation, request["parameters"] as? [String: Any] ?? [:])]
             case "list_displays":
                 // Display inventory does not require capture or accessibility authorization.
                 var count: UInt32 = 0
@@ -1011,7 +1064,7 @@ private final class DeviceHardwareVideo {
                 try await updateVideo(feedback)
                 reply = nil
             case "close_surface_video": await stop(); reply = ["result": [:]]
-            case "surface_capabilities": reply=["result":["maxFps":surfaceMaxFPS,"physicalKeyboard":true,"systemKeys":["ENTER","TAB","ESCAPE","BACKSPACE","DELETE","HOME","END","LEFT","UP","RIGHT","DOWN"],"textMode":"insert"]]
+            case "surface_capabilities": reply=["result":["maxFps":surfaceMaxFPS,"physicalKeyboard":true,"systemKeys":DeviceSurfaceInput.systemKeys,"textMode":"insert"]]
             case "capture_surface": reply=["result":try await capture(request["parameters"] as? [String:Any] ?? [:])]
             default: throw NSError(domain:"DeviceSurface",code:11,userInfo:[NSLocalizedDescriptionKey:"Unknown native capture operation"])
             }
@@ -1059,9 +1112,22 @@ private final class DeviceHardwareVideo {
         guard #available(macOS 12.3, *) else {
             print("{\"ready\":false,\"error\":\"Window previews require macOS 12.3 or later\"}"); return
         }
-        let application = NSApplication.shared
-        application.setActivationPolicy(.accessory)
         let operation = request["operation"] as? String
+        if operation == "preview_window" {
+            if parameters["share_frames"] as? Bool == true {
+                print("{\"startingStream\":true}"); fflush(stdout)
+            }
+            // Closing the old owner pipe starts asynchronous SCStream shutdown.
+            // Let the kernel release this descriptor on exit, after AppKit teardown.
+            // Only the new preview waits, never the host's input or selection lock.
+            guard let path = Bundle.main.executablePath,
+                  open(path, O_RDONLY | O_EXLOCK | O_CLOEXEC) >= 0 else {
+                print("{\"ready\":false,\"error\":\"Cannot acquire window preview ownership\"}")
+                return
+            }
+        }
+        let application = NSApplication.shared
+        application.setActivationPolicy(operation == "preview_window" ? .accessory : .prohibited)
         if operation == "surface_worker" || operation == "video_worker" {
             let binaryVideo = operation == "video_worker"
             let capture=DeviceSurfaceCapture(); controller=capture

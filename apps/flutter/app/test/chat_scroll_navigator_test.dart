@@ -15,6 +15,50 @@ import 'package:operit2/ui/features/chat/viewmodel/ChatViewModel.dart'
 
 /// Exercises the production rail geometry and real pointer gesture boundaries.
 void main() {
+  testWidgets('scroll and anchor updates retain the rail within one message', (
+    tester,
+  ) async {
+    final scroll = ScrollController();
+    final anchors = ValueNotifier(<int, ChatScrollMessageAnchor>{
+      1: ChatScrollMessageAnchor(
+        timestamp: 1,
+        index: 1,
+        key: GlobalKey(),
+        absoluteTopPx: 400,
+        heightPx: 800,
+      ),
+    });
+    addTearDown(scroll.dispose);
+    addTearDown(anchors.dispose);
+    await _pumpNavigator(
+      tester,
+      count: 3,
+      jumps: [],
+      scrollController: scroll,
+      anchorChanges: anchors,
+    );
+    scroll.jumpTo(300);
+    await tester.pumpAndSettle();
+    expect(_activeRailIndex(tester), 1);
+    final paint = find.byKey(const ValueKey('chat-scroll-rail-paint'));
+    final painter = tester.widget<CustomPaint>(paint).painter;
+    final nodeId = find.semantics.byLabel('消息定位').evaluate().single.id;
+    for (var offset = 301; offset <= 320; offset++) {
+      scroll.jumpTo(offset.toDouble());
+      anchors.value = Map.of(anchors.value);
+      await tester.pump();
+      expect(tester.widget<CustomPaint>(paint).painter, same(painter));
+    }
+    scroll.jumpTo(scroll.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    expect(_activeRailIndex(tester), 2);
+    final rail = find.semantics.byLabel('消息定位').evaluate().single;
+    expect(rail.id, nodeId);
+    expect(rail.value, '3');
+    expect(tester.widget<CustomPaint>(paint).painter, isNot(same(painter)));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   for (final onLeft in [false, true]) {
     testWidgets(
       'slider exposes only the index, moves up to previous and down to next, left=$onLeft',
@@ -1290,10 +1334,13 @@ Future<void> _pumpNavigator(
   double contentHeight = 2000,
   Map<int, ChatScrollMessageAnchor> messageAnchors =
       const <int, ChatScrollMessageAnchor>{},
+  ValueNotifier<Map<int, ChatScrollMessageAnchor>>? anchorChanges,
 }) async {
   final visibleMessages =
       messages ?? List<ChatMessage>.generate(count, _message);
   final scroll = scrollController ?? ScrollController();
+  final anchors = anchorChanges ?? ValueNotifier(messageAnchors);
+  if (anchorChanges == null) addTearDown(anchors.dispose);
   final messageNavigation = navigation ?? ChatMessageNavigationController();
   if (navigation == null) addTearDown(messageNavigation.dispose);
   final LoadMessageLocatorEntries load =
@@ -1346,28 +1393,25 @@ Future<void> _pumpNavigator(
                     onTap: onTranscriptTap,
                     child: const SizedBox.expand(),
                   ),
-                AnimatedBuilder(
-                  animation: scroll,
-                  builder: (context, _) => ChatScrollNavigator(
-                    onLeft: onLeft,
-                    messages: visibleMessages,
-                    currentChatId: chatId,
-                    scrollController: scroll,
-                    messageAnchors: messageAnchors,
-                    viewportHeight: 500,
-                    autoScrollToBottom: true,
-                    hasNewerDisplayHistory: false,
-                    messageNavigation: messageNavigation,
-                    loadLocatorEntries: load,
-                    onRequestLatestMessages: () async {},
-                    onAutoScrollToBottomChanged: (_) {},
-                    onJumpToMessageTimestamp: jumps.add,
-                    onJumpToMessage: jumps.add,
-                    onToggleFavoriteMessage: (_, _) async {},
-                    onRequestScrollToBottom: () {},
-                    showNavigatorChip: true,
-                    onNavigatorChipHidden: () {},
-                  ),
+                ChatScrollNavigator(
+                  onLeft: onLeft,
+                  messages: visibleMessages,
+                  currentChatId: chatId,
+                  scrollController: scroll,
+                  messageAnchors: anchors,
+                  viewportHeight: 500,
+                  autoScrollToBottom: true,
+                  hasNewerDisplayHistory: false,
+                  messageNavigation: messageNavigation,
+                  loadLocatorEntries: load,
+                  onRequestLatestMessages: () async {},
+                  onAutoScrollToBottomChanged: (_) {},
+                  onJumpToMessageTimestamp: jumps.add,
+                  onJumpToMessage: jumps.add,
+                  onToggleFavoriteMessage: (_, _) async {},
+                  onRequestScrollToBottom: () {},
+                  showNavigatorChip: true,
+                  onNavigatorChipHidden: () {},
                 ),
               ],
             ),

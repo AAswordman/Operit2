@@ -13,25 +13,6 @@ import '../../../theme/OperitTheme.dart';
 import 'ChatVoiceInputSession.dart';
 import 'ChatVoiceWave.dart';
 
-/// Adds a live microphone beside the stop button only for a registered receiver.
-class ChatToolVoiceButton extends StatelessWidget {
-  const ChatToolVoiceButton({super.key, required this.session});
-
-  final ChatVoiceInputSession session;
-
-  @override
-  Widget build(BuildContext context) => ValueListenableBuilder<ChatVoiceTarget?>(
-    valueListenable: session.target,
-    builder: (context, receiver, _) => receiver == null
-        ? const SizedBox.shrink()
-        : IconButton(
-            tooltip: context.l10n.chatGuideCurrentTurn,
-            icon: const Icon(Icons.mic, size: 20),
-            onPressed: () => session.start(receiver: receiver),
-          ),
-  );
-}
-
 /// Shows the voice card in place of [composer] while [session] is not idle.
 /// The two cross-fade while the composer grows into the card and shrinks back.
 class ChatVoiceInputSwitcher extends StatefulWidget {

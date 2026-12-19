@@ -4,6 +4,8 @@ use std::sync::Arc;
 
 use operit_host_api::RuntimeStorageHost;
 use operit_host_api::TimeUtils::tryCurrentTimeMillis;
+use operit_store::RuntimeFileSyncStore::RuntimeFileSyncStore;
+use operit_util::RuntimeStorageLayout::{RUNTIME_SYNC_DIR_PATH, RUNTIME_THEME_ASSETS_DIR_PATH};
 use operit_store::PreferencesDataStore::{
     stringPreferencesKey, Flow, Preferences, PreferencesDataStore, PreferencesDataStoreError,
 };
@@ -43,13 +45,70 @@ pub struct ThemeConfigState {
 #[derive(Clone)]
 pub struct ThemeConfigManager {
     dataStore: PreferencesDataStore,
+    storage: Arc<dyn RuntimeStorageHost>,
 }
 
 impl ThemeConfigManager {
     /// Opens ordinary user preferences through the owning runtime's actual storage host.
     pub fn new(storageHost: Arc<dyn RuntimeStorageHost>) -> Self {
         Self {
+            storage: storageHost.clone(),
             dataStore: super::UserPreferencesManager::UserPreferencesManager::store(storageHost),
+        }
+    }
+
+    /// Only released references are candidates during edits. Other imports may still be in progress.
+    fn editTheme<T>(
+        &self,
+        edit: impl FnOnce(&mut Preferences) -> Result<T, PreferencesDataStoreError>,
+    ) -> Result<T, PreferencesDataStoreError> {
+        let (result, released) = self.dataStore.try_edit_result(|preferences| {
+            let mut before = assetPaths(preferences);
+            let result = edit(preferences)?;
+            if !before.is_empty() {
+                for path in assetPaths(preferences) {
+                    before.remove(&path);
+                }
+            }
+            Ok::<_, PreferencesDataStoreError>((result, before))
+        })?;
+        if !released.is_empty() {
+            self.collectAssets(Some(released));
+        }
+        Ok(result)
+    }
+
+    /// Recheck committed references under the preference transaction before publishing deletions.
+    /// Startup also covers abandoned imports and old sync records without a local file.
+    pub(super) fn collectAssets(&self, released: Option<BTreeSet<String>>) {
+        let files = RuntimeFileSyncStore::new(self.storage.clone(), RUNTIME_SYNC_DIR_PATH);
+        let cleanup = self.dataStore.try_edit_result(|preferences| {
+            if operit_store::Transaction::preference::has_pending_changes(&self.dataStore)? {
+                return Ok(());
+            }
+            readState(preferences)?;
+            let mut candidates = match released {
+                Some(paths) => paths,
+                None => {
+                    let dir = RUNTIME_THEME_ASSETS_DIR_PATH;
+                    let mut paths = files.liveFilePaths(dir).map_err(PreferencesDataStoreError::Message)?;
+                    if self.storage.exists(dir)? {
+                        paths.extend(self.storage.list(dir)?.into_iter()
+                            .filter(|entry| !entry.isDirectory).map(|entry| entry.path));
+                    }
+                    paths
+                }
+            };
+            for path in assetPaths(preferences) {
+                candidates.remove(&path);
+            }
+            for path in candidates.iter().filter(|path| isThemeAsset(path)) {
+                files.delete(path).map_err(PreferencesDataStoreError::Message)?;
+            }
+            Ok::<_, PreferencesDataStoreError>(())
+        });
+        if let Err(error) = cleanup {
+            operit_util::AppLogger::AppLogger::w("ThemeConfigManager", &format!("Theme asset cleanup failed: {error}"));
         }
     }
 
@@ -79,7 +138,7 @@ impl ThemeConfigManager {
             updatedAt: now,
         };
         validateConfig(&config)?;
-        self.dataStore.try_edit_result(|preferences| {
+        self.editTheme(|preferences| {
             let mut state = readState(preferences)?;
             if state
                 .configs
@@ -104,7 +163,7 @@ impl ThemeConfigManager {
         active_id: Option<&str>,
         abandoned: &[ThemeConfig],
     ) -> Result<BTreeSet<String>, PreferencesDataStoreError> {
-        self.dataStore.try_edit_result(|preferences| {
+        self.editTheme(|preferences| {
             let active_key = stringPreferencesKey(ACTIVE_THEME_CONFIG_ID_KEY);
             for config in abandoned {
                 let key = stringPreferencesKey(&format!("{THEME_CONFIG_PREFIX}{}", config.id));
@@ -152,7 +211,7 @@ impl ThemeConfigManager {
         snapshot: BTreeMap<String, Value>,
     ) -> Result<ThemeConfig, PreferencesDataStoreError> {
         validateThemePreferenceSnapshot(&snapshot)?;
-        self.dataStore.try_edit_result(|preferences| {
+        self.editTheme(|preferences| {
             let mut state = readState(preferences)?;
             let index = findConfigIndex(&state, &id)?;
             let config = ThemeConfig {
@@ -178,7 +237,7 @@ impl ThemeConfigManager {
         id: String,
         name: String,
     ) -> Result<ThemeConfig, PreferencesDataStoreError> {
-        self.dataStore.try_edit_result(|preferences| {
+        self.editTheme(|preferences| {
             let mut state = readState(preferences)?;
             let index = findConfigIndex(&state, &id)?;
             let mut config = state.configs[index].clone();
@@ -194,7 +253,7 @@ impl ThemeConfigManager {
 
     /// Deletes an inactive named theme and rejects deletion of the active selection.
     pub fn delete(&self, id: String) -> Result<(), PreferencesDataStoreError> {
-        self.dataStore.try_edit_result(|preferences| {
+        self.editTheme(|preferences| {
             let mut state = readState(preferences)?;
             let index = findConfigIndex(&state, &id)?;
             if state.activeThemeConfigId.as_deref() == Some(id.as_str()) {
@@ -209,7 +268,7 @@ impl ThemeConfigManager {
 
     /// Applies a complete named theme and its selection in one ordinary preference commit.
     pub fn apply(&self, id: String) -> Result<ThemeConfig, PreferencesDataStoreError> {
-        self.dataStore.try_edit_result(|preferences| {
+        self.editTheme(|preferences| {
             let mut state = readState(preferences)?;
             let config = findConfig(&state, &id)?.clone();
             writeThemePreferenceSnapshot(preferences, &config.snapshot)?;
@@ -241,8 +300,7 @@ impl ThemeConfigManager {
         snapshot: BTreeMap<String, Value>,
     ) -> Result<Option<ThemeConfig>, PreferencesDataStoreError> {
         validateThemePreferenceSnapshot(&snapshot)?;
-        self.dataStore
-            .try_edit_result(|preferences| commitAppearance(preferences, &snapshot))
+        self.editTheme(|preferences| commitAppearance(preferences, &snapshot))
     }
 
     /// Atomically edits ordinary appearance and its active named configuration without losing independent changes.
@@ -264,7 +322,7 @@ impl ThemeConfigManager {
                 "An appearance key cannot be set and removed in the same edit".to_string(),
             ));
         }
-        self.dataStore.try_edit_result(|preferences| {
+        self.editTheme(|preferences| {
             let mut changed = preferences.clone();
             for key in &removeKeys {
                 changed.remove(&stringPreferencesKey(key));
@@ -286,13 +344,31 @@ impl ThemeConfigManager {
         snapshot: BTreeMap<String, Value>,
     ) -> Result<(), PreferencesDataStoreError> {
         validateThemePreferenceSnapshot(&snapshot)?;
-        self.dataStore.try_edit_result(|preferences| {
+        self.editTheme(|preferences| {
             let mut state = readState(preferences)?;
             writeThemePreferenceSnapshot(preferences, &snapshot)?;
             state.activeThemeConfigId = None;
             writeState(preferences, &state)
         })
     }
+}
+
+/// Only direct files in the dedicated import directory belong to the theme pool.
+fn isThemeAsset(path: &str) -> bool {
+    path.rsplit_once('/').is_some_and(|(dir, name)| dir == RUNTIME_THEME_ASSETS_DIR_PATH
+        && !matches!(name, "" | "." | "..") && !name.contains('\\'))
+}
+
+/// Ordinary fields and all saved snapshots retain assets even when a feature is disabled.
+fn assetPaths(preferences: &Preferences) -> BTreeSet<String> {
+    let ordinary = super::ThemePreferenceSnapshot::snapshotFields()
+        .filter_map(|field| preferences.get(&stringPreferencesKey(field.preference_key)));
+    let saved = preferences.iterEntries()
+        .filter(|(key, _)| key.starts_with(THEME_CONFIG_PREFIX))
+        .filter_map(|(_, value)| value["snapshot"].as_object())
+        .flat_map(|snapshot| snapshot.values());
+    ordinary.chain(saved).filter_map(Value::as_str).map(str::trim)
+        .filter(|path| isThemeAsset(path)).map(str::to_owned).collect()
 }
 
 /// Commits a complete appearance and updates the active saved theme in the same preference transaction.

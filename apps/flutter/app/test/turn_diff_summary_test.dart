@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/ui/features/chat/components/workspace/WorkspaceInlineDiff.dart';
+import 'package:operit2/l10n/generated/app_localizations.dart';
 
 /// Keeps coverage for the inline diff renderer still used by tool results.
 void main() {
@@ -34,6 +35,9 @@ void main() {
   testWidgets('folds unchanged regions between hunks', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
         home: Scaffold(
           body: SizedBox(
             width: 800,

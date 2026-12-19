@@ -11,10 +11,13 @@ import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/ui/features/packages/screens/MarketCreatorScreen.dart';
 import 'package:operit2/ui/main/TopBarController.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
+import 'package:operit2/data/preferences/AppLanguage.dart';
 
 /// Verifies the creator center: the GitHub account card, the signed-in
 /// review progress, in-place withdrawal and the signed-out invitation.
 void main() {
+  setUp(() => UserPreferencesManager.appLanguage.value = AppLanguage.chinese);
+  tearDown(() => UserPreferencesManager.appLanguage.value = AppLanguage.system);
   setUpAll(ClientLogger.initialize);
 
   testWidgets('signed out, the account card invites a login and loads nothing', (

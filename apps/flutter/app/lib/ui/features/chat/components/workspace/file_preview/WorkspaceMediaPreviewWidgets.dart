@@ -1,22 +1,83 @@
 // ignore_for_file: file_names
 
-import 'dart:typed_data';
+import 'dart:async';
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
-import 'WorkspaceVideoControllerFactory.dart';
+import 'WorkspaceMediaSource.dart';
+
+/// Owns a player URL for exactly one mounted file, including pending opens.
+class WorkspaceMediaPreview extends StatefulWidget {
+  const WorkspaceMediaPreview({
+    super.key,
+    required this.open,
+    required this.title,
+    required this.video,
+    required this.error,
+  });
+
+  final Future<WorkspaceMediaSource> Function() open;
+  final String title;
+  final bool video;
+  final Widget Function(Object error) error;
+
+  @override
+  State<WorkspaceMediaPreview> createState() => _WorkspaceMediaPreviewState();
+}
+
+class _WorkspaceMediaPreviewState extends State<WorkspaceMediaPreview> {
+  late final Future<WorkspaceMediaSource> _source;
+  WorkspaceMediaSource? _active;
+
+  /// Starts one bounded read for this file identity.
+  @override
+  void initState() {
+    super.initState();
+    _source = widget.open().then((source) {
+      if (mounted) {
+        _active = source;
+      } else {
+        unawaited(source.close());
+      }
+      return source;
+    });
+  }
+
+  /// Cancels any outstanding HTTP response as the tab closes.
+  @override
+  void dispose() {
+    unawaited(_active?.close());
+    super.dispose();
+  }
+
+  /// Hands the same seekable URL to either platform player.
+  @override
+  Widget build(BuildContext context) => FutureBuilder<WorkspaceMediaSource>(
+    future: _source,
+    builder: (context, snapshot) {
+      if (snapshot.hasError) return widget.error(snapshot.error!);
+      final source = snapshot.data;
+      if (source == null) {
+        return const Center(child: CircularProgressIndicator());
+      }
+      return widget.video
+          ? WorkspaceVideoPreview(uri: source.uri)
+          : WorkspaceAudioPreview(uri: source.uri, title: widget.title);
+    },
+  );
+}
 
 class WorkspaceAudioPreview extends StatefulWidget {
   const WorkspaceAudioPreview({
     super.key,
-    required this.bytes,
+    required this.uri,
     required this.title,
   });
 
-  final Uint8List bytes;
+  final Uri uri;
   final String title;
 
   @override
@@ -47,7 +108,18 @@ class _WorkspaceAudioPreviewState extends State<WorkspaceAudioPreview> {
         setState(() => _duration = duration);
       }
     });
-    _player.setSource(BytesSource(widget.bytes));
+    unawaited(_prepare());
+  }
+
+  Object? _error;
+
+  /// Keeps preparation failures on the affected preview.
+  Future<void> _prepare() async {
+    try {
+      await _player.setSourceUrl(widget.uri.toString());
+    } catch (error) {
+      if (mounted) setState(() => _error = error);
+    }
   }
 
   @override
@@ -58,6 +130,7 @@ class _WorkspaceAudioPreviewState extends State<WorkspaceAudioPreview> {
 
   @override
   Widget build(BuildContext context) {
+    if (_error != null) return Center(child: Text(_error.toString()));
     final theme = Theme.of(context);
     final playing = _state == PlayerState.playing;
     return Center(
@@ -86,12 +159,12 @@ class _WorkspaceAudioPreviewState extends State<WorkspaceAudioPreview> {
               ),
               const SizedBox(height: 18),
               Slider(
-                value: _duration.inMilliseconds == 0
+                value: _duration.inMilliseconds <= 0
                     ? 0
                     : _position.inMilliseconds
                           .clamp(0, _duration.inMilliseconds)
                           .toDouble(),
-                max: _duration.inMilliseconds == 0
+                max: _duration.inMilliseconds <= 0
                     ? 1
                     : _duration.inMilliseconds.toDouble(),
                 onChanged: (value) {
@@ -126,43 +199,37 @@ class _WorkspaceAudioPreviewState extends State<WorkspaceAudioPreview> {
 }
 
 class WorkspaceVideoPreview extends StatefulWidget {
-  const WorkspaceVideoPreview({
-    super.key,
-    required this.bytes,
-    required this.fileName,
-  });
+  const WorkspaceVideoPreview({super.key, required this.uri});
 
-  final Uint8List bytes;
-  final String fileName;
+  final Uri uri;
 
   @override
   State<WorkspaceVideoPreview> createState() => _WorkspaceVideoPreviewState();
 }
 
 class _WorkspaceVideoPreviewState extends State<WorkspaceVideoPreview> {
-  Future<WorkspaceVideoControllerHandle>? _handleFuture;
-  WorkspaceVideoControllerHandle? _handle;
+  late final VideoPlayerController _controller;
+  late final Future<void> _initialized;
 
+  /// Retains the controller before initialization so even pending opens can close.
   @override
   void initState() {
     super.initState();
-    _handleFuture = _createHandle();
+    _controller = VideoPlayerController.networkUrl(widget.uri);
+    _initialized = _controller.initialize();
   }
 
+  /// Releases the player when the preview closes.
   @override
   void dispose() {
-    final handle = _handle;
-    if (handle != null) {
-      handle.controller.dispose();
-      handle.disposeSource();
-    }
+    unawaited(_controller.dispose());
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<WorkspaceVideoControllerHandle>(
-      future: _handleFuture,
+    return FutureBuilder<void>(
+      future: _initialized,
       builder: (context, snapshot) {
         if (snapshot.connectionState != ConnectionState.done) {
           return const Center(child: CircularProgressIndicator());
@@ -170,7 +237,7 @@ class _WorkspaceVideoPreviewState extends State<WorkspaceVideoPreview> {
         if (snapshot.hasError) {
           return Center(child: Text(snapshot.error.toString()));
         }
-        final controller = snapshot.data!.controller;
+        final controller = _controller;
         return Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 900),
@@ -216,15 +283,6 @@ class _WorkspaceVideoPreviewState extends State<WorkspaceVideoPreview> {
         );
       },
     );
-  }
-
-  Future<WorkspaceVideoControllerHandle> _createHandle() async {
-    final handle = await createWorkspaceVideoController(
-      widget.bytes,
-      widget.fileName,
-    );
-    _handle = handle;
-    return handle;
   }
 }
 

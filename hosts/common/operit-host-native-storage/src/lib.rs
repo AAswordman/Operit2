@@ -554,7 +554,8 @@ impl NativeRuntimeStorageHost {
         if normalized == "workspaces" || normalized.starts_with("workspaces/") {
             return Ok(Some(self.workspaceRoot.as_path()));
         }
-        if ["runtime/data/chat_outputs", "runtime/data/chat_attachments", "runtime/data/attachment_sources"].iter().any(|root|
+        if ["runtime/data/chat_outputs", "runtime/data/chat_attachments", "runtime/data/attachment_sources",
+            operit_host_contract::RuntimeStorageLayout::RUNTIME_CLEAN_ON_EXIT_DIR_PATH].iter().any(|root|
             normalized == *root || normalized.starts_with(&format!("{root}/")) || root.starts_with(&format!("{normalized}/"))) {
             return Ok(Some(self.runtimeRoot.as_path()));
         }
@@ -813,7 +814,7 @@ impl RuntimeStorageHost for NativeRuntimeStorageHost {
             let Some(metadata) = operit_host_contract::FileScan::readPath(&prefixedPath(&storagePrefix, Path::new(&name)),
                 entry.metadata().map_err(|error| storageIoError("Inspect storage entry", &entry.path(), error)))? else { continue; };
             // Do not copy link targets or try reading sockets, devices and FIFOs as files.
-            if managedWorkspace && (isStorageLink(&metadata) || (!metadata.is_dir() && !metadata.is_file())) {
+            if isStorageLink(&metadata) || (managedWorkspace && !metadata.is_dir() && !metadata.is_file()) {
                 continue;
             }
             entries.push(RuntimeStorageEntry {

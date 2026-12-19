@@ -102,8 +102,8 @@ enum IncomingFileStore {
     /// Explains configuration and provider failures to the application or share sheet.
     var errorDescription: String? {
       switch self {
-      case .unavailable: return "The Operit2 incoming-file App Group is unavailable."
-      case .invalidFile: return "The shared item is not a readable file."
+      case .unavailable: return NSLocalizedString("incoming_file.unavailable", comment: "Incoming file storage configuration error")
+      case .invalidFile: return NSLocalizedString("incoming_file.invalid", comment: "The provided attachment could not be read")
       }
     }
   }

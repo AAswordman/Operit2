@@ -36,6 +36,7 @@ class WorkspaceTabContent extends StatelessWidget {
     this.terminalSessionsListenable,
     required this.onListWorkspaceFiles,
     this.onMutateWorkspaceFile,
+    this.onMutateBindingDirectory,
     this.fileClipboard,
     required this.onListWorkspaceBindingDirectories,
     required this.onReadWorkspaceTextFile,
@@ -50,6 +51,8 @@ class WorkspaceTabContent extends StatelessWidget {
     this.onUnmountFolder,
     required this.onAddFolder,
     required this.filesListingRevision,
+    this.fileChanges,
+    this.onWatchWorkspaceDirectory,
     required this.onOpenTerminal,
     this.onChooseTerminal,
     this.onOpenDeviceSurface,
@@ -86,6 +89,7 @@ class WorkspaceTabContent extends StatelessWidget {
   final Future<List<WorkspaceFileEntry>> Function(String path)
   onListWorkspaceFiles;
   final WorkspaceFileMutation? onMutateWorkspaceFile;
+  final WorkspaceFileMutation? onMutateBindingDirectory;
   final WorkspaceFileClipboard? fileClipboard;
   final Future<List<WorkspaceFileEntry>> Function(String path)
   onListWorkspaceBindingDirectories;
@@ -102,6 +106,8 @@ class WorkspaceTabContent extends StatelessWidget {
   final ValueChanged<WorkspaceMountedFolder>? onUnmountFolder;
   final ValueChanged<WorkspaceFolderAction> onAddFolder;
   final int filesListingRevision;
+  final ValueListenable<int>? fileChanges;
+  final Stream<int> Function(String path)? onWatchWorkspaceDirectory;
   final VoidCallback onOpenTerminal;
   final VoidCallback? onChooseTerminal;
   final VoidCallback? onOpenDeviceSurface;
@@ -174,6 +180,8 @@ class WorkspaceTabContent extends StatelessWidget {
           onListWorkspaceFiles: onListWorkspaceBindingDirectories,
           onOpenFile: onOpenFile,
           onSelectCurrentDirectory: onBindWorkspace,
+          onWatchDirectory: onWatchWorkspaceDirectory,
+          onMutateWorkspaceFile: onMutateBindingDirectory,
         );
       case WorkspaceTabKind.files:
         final initialRelativePath = tab.filePath?.trim() ?? '';
@@ -194,10 +202,12 @@ class WorkspaceTabContent extends StatelessWidget {
           );
         }
         final fileBrowser = WorkspaceFileBrowserContent(
-          key: ValueKey<String>('$filesListingRevision:${tab.filePath ?? ''}'),
-          rootLabel: rootPath,
-          rootRelativePath: initialRelativePath,
-          rootLabelRelativePath: folder?.relativePath ?? '',
+          key: ValueKey<String>('files:${tab.identityToken}'),
+          listingRevision: filesListingRevision,
+          fileChanges: fileChanges,
+          rootLabel: workspacePath ?? rootPath,
+          rootRelativePath: '',
+          initiallyExpandedPath: initialRelativePath,
           onListWorkspaceFiles: onListWorkspaceFiles,
           onMutateWorkspaceFile: onMutateWorkspaceFile,
           fileClipboard: fileClipboard,

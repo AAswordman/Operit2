@@ -73,6 +73,13 @@ class KeepAliveExitRequest {
   final KeepAliveExitMode mode;
 }
 
+/// Labels of the three process actions shared by desktop tray hosts.
+typedef KeepAliveMenuLabels = ({
+  String openLabel,
+  String exitKeepCoreLabel,
+  String exitLabel,
+});
+
 /// Supplies presentation and the host service used by the embedding application.
 @immutable
 class KeepAliveOptions {
@@ -80,28 +87,27 @@ class KeepAliveOptions {
   const KeepAliveOptions({
     required this.applicationName,
     required this.androidServiceClassName,
-    required this.openLabel,
-    required this.exitKeepCoreLabel,
-    required this.exitLabel,
+    required this.menuLabels,
   });
 
   final String applicationName;
   final String androidServiceClassName;
-  final String openLabel;
-  /// Exits the frontend while the gateway keeps running.
-  final String exitKeepCoreLabel;
-  /// Full-stop exit: stops the gateway before quitting the frontend.
-  final String exitLabel;
+  final KeepAliveMenuLabels menuLabels;
 
   /// Encodes identical arguments for every registered platform implementation.
   Map<String, Object> toMap() => {
     'applicationName': applicationName,
     'androidServiceClassName': androidServiceClassName,
-    'openLabel': openLabel,
-    'exitKeepCoreLabel': exitKeepCoreLabel,
-    'exitLabel': exitLabel,
+    ..._menuArguments(menuLabels),
   };
 }
+
+/// Uses the same menu payload for initialization and live translation.
+Map<String, String> _menuArguments(KeepAliveMenuLabels labels) => {
+  'openLabel': labels.openLabel,
+  'exitKeepCoreLabel': labels.exitKeepCoreLabel,
+  'exitLabel': labels.exitLabel,
+};
 
 /// Owns one explicit execution lease independently of a Flutter route or widget.
 class KeepAliveLease {
@@ -170,7 +176,8 @@ class OperitKeepAlive {
 
   /// Quits the frontend through the native residency owner. Callers stop the
   /// gateway first when the exit must end the Core as well.
-  Future<void> quit() => _channel.invokeMethod<void>('quit', <String, Object>{});
+  Future<void> quit() =>
+      _channel.invokeMethod<void>('quit', <String, Object>{});
 
   /// Publishes a complete revision to the registered native presentation host.
   Future<void> publishWork(
@@ -189,6 +196,10 @@ class OperitKeepAlive {
       'json': jsonEncode({...presentation, 'revision': _nextWorkRevision}),
     });
   }
+
+  /// Changes desktop menu text without recreating its native residency owner.
+  Future<void> updateMenuLabels(KeepAliveMenuLabels labels) =>
+      _channel.invokeMethod<void>('updateMenuLabels', _menuArguments(labels));
 
   /// Observes the latest acknowledged capability, including host expiration events.
   ValueListenable<KeepAliveReport?> get report => _report;

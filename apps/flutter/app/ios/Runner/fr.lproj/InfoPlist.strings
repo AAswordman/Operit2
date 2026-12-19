@@ -1,0 +1,8 @@
+"Data Rescue" = "Récupération des données";
+"NSBluetoothAlwaysUsageDescription" = "Operit2 utilise le Bluetooth pour détecter les appareils à proximité et s’y connecter afin de communiquer avec eux et de les contrôler.";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "Operit2 utilise votre position actuelle pour l’ajouter à une conversation lorsque vous le demandez.";
+"NSLocationWhenInUseUsageDescription" = "Operit utilise votre position actuelle uniquement lorsque vous demandez à la joindre.";
+"NSPhotoLibraryAddUsageDescription" = "Operit enregistre les images dans votre photothèque lorsque vous choisissez « Enregistrer l’image » dans le menu de partage.";
+"NSCameraUsageDescription" = "Operit2 utilise la caméra pour scanner les codes de connexion des appareils et prendre des photos à joindre aux conversations.";
+"NSLocalNetworkUsageDescription" = "Operit2 utilise le réseau local pour détecter les appareils à proximité dans votre espace d’appareils et s’y connecter.";
+"NSMicrophoneUsageDescription" = "Operit2 enregistre la parole pour la transcrire en texte.";

@@ -1,4 +1,5 @@
 // ignore_for_file: file_names
+import '../../l10n/AppLocalization.dart';
 import '../bridge/ProxyCoreRuntimeBridge.dart';
 import '../bridge/PlatformCoreProxy.dart';
 import '../proxy/generated/CoreProxyClients.g.dart';
@@ -54,7 +55,9 @@ class CoreAppUpdateBackend extends AppUpdateBackend {
       'incremental' => AppUpdateMode.incremental,
       'needs_base' => AppUpdateMode.needsBase,
       'unavailable' => AppUpdateMode.unavailable,
-      _ => throw StateError('核心未返回可识别的更新方案'),
+      _ => throw StateError(
+        AppLocalizationContext.current.appUpdateUnrecognizedPlan,
+      ),
     },
     fullAvailable: value.fullAvailable,
     incrementalAvailable: value.incrementalAvailable,
@@ -209,7 +212,9 @@ class CoreAppUpdateBackend extends AppUpdateBackend {
         'installer_opened' => AppUpdateInstallState.installerOpened,
         'restart_required' => AppUpdateInstallState.restartRequired,
         'completed' => AppUpdateInstallState.completed,
-        _ => throw StateError('核心未返回可识别的安装状态'),
+        _ => throw StateError(
+          AppLocalizationContext.current.appUpdateUnrecognizedInstallState,
+        ),
       };
       return AppUpdateInstallResult(state, details: result.details);
     } catch (error) {

@@ -10,6 +10,7 @@ import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import 'package:operit2/l10n/AppLocalization.dart';
+import 'package:operit2/ui/common/host_permission_copy.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
 import '../../../common/components/OperitDialog.dart';
 import '../components/SettingsSatinControls.dart';
@@ -697,6 +698,12 @@ class _HostAuthorizationTile extends StatelessWidget {
     final colorScheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
     final satin = SettingsSatinPalette.of(theme);
+    final copy = hostPermissionCopy(
+      l10n,
+      requirement.id,
+      hostTitle: requirement.title,
+      hostDescription: requirement.description,
+    );
     final statusColor = _statusColor(requirement.status, colorScheme);
     final isSatisfied = requirement.status == 'Satisfied';
 
@@ -730,6 +737,7 @@ class _HostAuthorizationTile extends StatelessWidget {
             ),
             const SizedBox(width: 11),
             Expanded(
+              flex: 3,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
@@ -739,7 +747,7 @@ class _HostAuthorizationTile extends StatelessWidget {
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: <Widget>[
                       Text(
-                        requirement.title,
+                        copy.title,
                         style: TextStyle(
                           fontSize: 13,
                           fontWeight: OperitFontWeight.medium,
@@ -796,7 +804,7 @@ class _HostAuthorizationTile extends StatelessWidget {
                   ),
                   const SizedBox(height: 3),
                   Text(
-                    requirement.description,
+                    copy.description,
                     style: TextStyle(
                       fontSize: 11.5,
                       height: 1.38,
@@ -809,41 +817,50 @@ class _HostAuthorizationTile extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 10),
-            FilledButton.tonal(
-              style: FilledButton.styleFrom(
-                minimumSize: const Size(0, 32),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 6,
-                ),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(9),
-                ),
-                backgroundColor: requirement.canRequest && !isSatisfied
-                    ? colorScheme.primary.withValues(
-                        alpha: isDark ? 0.22 : 0.14,
-                      )
-                    : colorScheme.onSurface.withValues(
-                        alpha: isDark ? 0.07 : 0.06,
-                      ),
-                foregroundColor: requirement.canRequest && !isSatisfied
-                    ? colorScheme.primary
-                    : colorScheme.onSurfaceVariant,
-                disabledBackgroundColor: colorScheme.onSurface.withValues(
-                  alpha: isDark ? 0.06 : 0.05,
-                ),
-                disabledForegroundColor: isSatisfied
-                    ? colorScheme.primary.withValues(alpha: 0.80)
-                    : colorScheme.onSurfaceVariant.withValues(alpha: 0.55),
-                textStyle: const TextStyle(
-                  fontSize: 12,
-                  fontWeight: OperitFontWeight.medium,
+            Flexible(
+              flex: 2,
+              child: Align(
+                alignment: AlignmentDirectional.centerEnd,
+                child: FilledButton.tonal(
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(0, 32),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(9),
+                    ),
+                    backgroundColor: requirement.canRequest && !isSatisfied
+                        ? colorScheme.primary.withValues(
+                            alpha: isDark ? 0.22 : 0.14,
+                          )
+                        : colorScheme.onSurface.withValues(
+                            alpha: isDark ? 0.07 : 0.06,
+                          ),
+                    foregroundColor: requirement.canRequest && !isSatisfied
+                        ? colorScheme.primary
+                        : colorScheme.onSurfaceVariant,
+                    disabledBackgroundColor: colorScheme.onSurface.withValues(
+                      alpha: isDark ? 0.06 : 0.05,
+                    ),
+                    disabledForegroundColor: isSatisfied
+                        ? colorScheme.primary.withValues(alpha: 0.80)
+                        : colorScheme.onSurfaceVariant.withValues(alpha: 0.55),
+                    textStyle: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: OperitFontWeight.medium,
+                    ),
+                  ),
+                  onPressed: requirement.canRequest && !requesting
+                      ? onRequest
+                      : null,
+                  child: Text(
+                    _actionLabel(requirement, l10n),
+                    textAlign: TextAlign.center,
+                  ),
                 ),
               ),
-              onPressed: requirement.canRequest && !requesting
-                  ? onRequest
-                  : null,
-              child: Text(_actionLabel(requirement, l10n)),
             ),
           ],
         ),

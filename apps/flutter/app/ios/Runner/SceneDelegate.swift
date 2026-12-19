@@ -43,11 +43,11 @@ class SceneDelegate: FlutterSceneDelegate {
       return
     }
     let alert = UIAlertController(
-      title: "数据救援 / Data Rescue",
-      message: "请先完全关闭 Operit，再从主屏幕快捷入口重新打开数据救援。",
+      title: NSLocalizedString("data_rescue.title", comment: "Data Rescue quick action alert title"),
+      message: NSLocalizedString("data_rescue.reopen_message", comment: "Instructions when Data Rescue is requested while Operit is still running"),
       preferredStyle: .alert
     )
-    alert.addAction(UIAlertAction(title: "知道了", style: .default))
+    alert.addAction(UIAlertAction(title: NSLocalizedString("data_rescue.acknowledge", comment: "Dismiss the Data Rescue alert"), style: .default))
     window?.rootViewController?.present(alert, animated: true)
     completionHandler(true)
   }

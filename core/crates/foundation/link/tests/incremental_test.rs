@@ -118,3 +118,51 @@ fn reusable_encoding_serializes_side_effecting_values_exactly_once() {
     operit_link::encodeLinkInto(&value, &mut output).unwrap();
     assert_eq!(value.0.get(), 1);
 }
+
+/// Checks typed edits against standalone serialization and tracks a retained allocation.
+#[test]
+fn typed_watch_preserves_parts_and_matches_full_serialization() {
+    #[derive(serde::Serialize)]
+    struct Message {
+        parts: Vec<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        optional: Option<String>,
+        attributes: BTreeMap<String, String>,
+    }
+
+    /// Locates the stable prefix without cloning the retained value.
+    fn prefix(base: &CoreValue) -> *const u8 {
+        let CoreValue::List(list) = base else { panic!("list") };
+        let CoreValue::Map(fields) = &list[0] else { panic!("message") };
+        let CoreValue::List(parts) = &fields["parts"] else { panic!("parts") };
+        let CoreValue::String(text) = &parts[0] else { panic!("text") };
+        text.as_ptr()
+    }
+
+    let mut messages = vec![Message {
+        parts: vec!["unchanged".repeat(1024), "old".into(), "tail".into()],
+        optional: Some("present".into()),
+        attributes: BTreeMap::new(),
+    }];
+    let mut base = None;
+    let (kind, mut client) = CoreValue::watchEvent(&mut base, &messages).unwrap();
+    assert_eq!(kind, CoreEventKind::Snapshot);
+    let allocation = prefix(base.as_ref().unwrap());
+    for n in [1, 4, 2, 2] {
+        messages[0].parts.resize(n, "added".into());
+        messages[0].optional = (n == 4).then(|| "new".into());
+        messages[0].attributes.insert("count".into(), n.to_string());
+        let (kind, delta) = CoreValue::watchEvent(&mut base, &messages).unwrap();
+        assert_eq!(kind, CoreEventKind::Delta);
+        client = client.intoIncrementalDelta(&delta).unwrap();
+        assert_eq!(client, operit_link::toCoreValue(&messages).unwrap());
+        assert_eq!(base.as_ref(), Some(&client));
+        assert_eq!(prefix(base.as_ref().unwrap()), allocation);
+    }
+    let invalid = BTreeMap::from([(1, "non-string key")]);
+    assert!(CoreValue::watchEvent(&mut base, &invalid).is_err());
+    assert_eq!(base.as_ref(), Some(&client));
+    let (kind, empty) = CoreValue::watchEvent(&mut base, Vec::<Message>::new()).unwrap();
+    assert_eq!(kind, CoreEventKind::Changed);
+    assert_eq!(empty, CoreValue::List(vec![]));
+}
