@@ -436,8 +436,18 @@ impl ModelsDevCatalog {
                 }
             }
         }
-        let (renamed, _) = self.renamed(&bareId(modelId))?;
-        self.price(providerIds, &renamed)
+        let bare = bareId(modelId);
+        if let Some((renamed, _)) = self.renamed(&bare) {
+            return self.price(providerIds, &renamed);
+        }
+        // A custom gateway may namespace a model with a colon prefix, e.g.
+        // `cn:deepseek-v4.1-flash`. Fall back to the suffix so pricing resolves
+        // for these ids too, mirroring how `facts` recognises them.
+        let (_, suffix) = bare.split_once(':')?;
+        if suffix.is_empty() || suffix == bare {
+            return None;
+        }
+        self.price(providerIds, suffix)
     }
 
     /// Returns the models the providers list, each id once.
@@ -1146,5 +1156,31 @@ mod tests {
         assert_eq!(sameModel("GPT-6 Sol"), "gpt-6-sol");
         assert_eq!(sameModel("deepseek-v4p1-flash"), "deepseek-v4-1-flash");
         assert_eq!(sameModel("qwen3-2507"), "qwen3-2507");
+    }
+
+    #[test]
+    fn colon_prefixed_custom_id_resolves_facts_and_price() {
+        let catalog = catalog();
+        let deepseek = catalog.providerIdsFor(
+            "DEEPSEEK",
+            "https://api.deepseek.com/v1/chat/completions",
+        );
+        // A custom gateway may namespace a model with a colon prefix instead of
+        // a slash. Both the capabilities and the price must match the slash form.
+        let slashFacts = catalog
+            .facts(&deepseek, "deepseek/deepseek-v4.1-flash")
+            .expect("slash-prefixed id resolves facts");
+        let colonFacts = catalog
+            .facts(&deepseek, "cn:deepseek-v4.1-flash")
+            .expect("colon-prefixed id resolves facts");
+        assert_eq!(colonFacts.capabilities.toolCall, slashFacts.capabilities.toolCall);
+
+        let slashPrice = catalog
+            .price(&deepseek, "deepseek/deepseek-v4.1-flash")
+            .expect("slash-prefixed id resolves price");
+        let colonPrice = catalog
+            .price(&deepseek, "cn:deepseek-v4.1-flash")
+            .expect("colon-prefixed id resolves price");
+        assert!((colonPrice.inputPricePerMillion - slashPrice.inputPricePerMillion).abs() < 1e-9);
     }
 }
