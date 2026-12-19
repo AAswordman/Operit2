@@ -1769,14 +1769,12 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
             tab.owner,
           ).tabById(tab.browserSessionId!);
           if (sessionState == null) {
-            tabs.removeAt(i);
             final selectedIndex = _selectedIndexForPane(paneIndex);
-            if (selectedIndex >= tabs.length) {
-              _setSelectedIndexForPane(
-                paneIndex,
-                (tabs.length - 1).clamp(0, tabs.length - 1),
-              );
-            }
+            tabs.removeAt(i);
+            _setSelectedIndexForPane(
+              paneIndex,
+              i < selectedIndex ? selectedIndex - 1 : selectedIndex,
+            );
             needsSetState = true;
           } else {
             final newTitle = sessionState.title.trim().isNotEmpty
