@@ -144,7 +144,8 @@ fn rewriteOperit1ChatWorkspacePath(
     if path.is_empty() {
         return Ok(None);
     }
-    let path = operit_vfs::VfsPath::canonicalizeVfsPath(path)?;
+    // Preserve the source namespace until migration distinguishes app files from public storage.
+    let path = operit_vfs::VfsPath::normalizeVfsPath(path)?;
     if path == "/" {
         return Ok(None);
     }

@@ -1,7 +1,6 @@
 #[derive(Clone, Debug)]
 struct SnapshotFileImportPlan {
-    importedFilesRoot: String,
-    importedExternalFilesRoot: String,
+    externalWorkspaceNames: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,7 +22,6 @@ struct SnapshotFileCopyItem {
 /// Collects every resource file that must be copied from one Operit1 snapshot.
 struct SnapshotFileCopyPlan {
     items: Vec<SnapshotFileCopyItem>,
-    workspaceIds: BTreeSet<String>,
     importedFiles: i32,
     importedExternalFiles: i32,
     importedWorkspaceFiles: i32,
@@ -32,10 +30,40 @@ struct SnapshotFileCopyPlan {
 impl SnapshotFileImportPlan {
     /// Creates a file import plan using stable virtual file-system destinations.
     fn new() -> Self {
-        Self {
-            importedFilesRoot: RUNTIME_IMPORTED_OPERIT1_FILES_DIR_PATH.to_string(),
-            importedExternalFilesRoot: RUNTIME_IMPORTED_OPERIT1_EXTERNAL_FILES_DIR_PATH.to_string(),
+        Self { externalWorkspaceNames: BTreeMap::new() }
+    }
+
+    /// Reserves distinct folder names before importing any section, including chat-only imports.
+    fn forSnapshot(parsed: &ParsedOperit1Snapshot) -> Self {
+        let mut plan = Self::new();
+        let ids = |prefix: &str| parsed.archive.entries.keys().filter_map(|entry| {
+            let path = entry.strip_prefix(prefix)?.strip_prefix(OPERIT1_WORKSPACE_PREFIX)?;
+            let (id, _) = path.split_once('/')?;
+            Some(id.to_string())
+        }).collect::<BTreeSet<_>>();
+        let internal = ids(ENTRY_FILES_PREFIX);
+        let external = ids(ENTRY_EXTERNAL_FILES_PREFIX);
+        let mut reserved: BTreeSet<_> = internal.union(&external).cloned().collect();
+        for id in internal.intersection(&external) {
+            let mut name = format!("{id}-external");
+            let mut suffix = 2;
+            while !reserved.insert(name.clone()) {
+                name = format!("{id}-external-{suffix}");
+                suffix += 1;
+            }
+            plan.externalWorkspaceNames.insert(id.clone(), name);
         }
+        plan
+    }
+
+    /// Resolves the same validated workspace-relative path for file writes and VFS references.
+    fn workspaceDestination(&self, prefix: &str, workspace: &str) -> Result<String, String> {
+        let (id, rest) = splitWorkspaceRelativePath(workspace)?;
+        let folder = match (prefix, self.externalWorkspaceNames.get(id)) {
+            (ENTRY_EXTERNAL_FILES_PREFIX, Some(name)) => name.as_str(),
+            _ => id,
+        };
+        Ok(if rest.is_empty() { folder.to_string() } else { format!("{folder}/{rest}") })
     }
 
     #[allow(non_snake_case)]
@@ -93,19 +121,36 @@ impl SnapshotFileImportPlan {
         serde_json::to_string(&json).map_err(|error| error.to_string())
     }
 
-    #[allow(non_snake_case)]
+    /// Maps stored references using the same workspace subtree as archive extraction.
     fn rewritePath(&self, value: &str) -> Result<String, String> {
-        let trimmed = value.trim();
-        if trimmed.is_empty() {
-            return Ok(value.to_string());
+        self.rewriteFileReference(value, false)
+    }
+
+    /// Public Downloads are outside both application trees exported by Operit1.
+    fn rewriteFileReference(&self, value: &str, workspaceOnly: bool) -> Result<String, String> {
+        let normalized = value.trim().replace('\\', "/");
+        let path = normalized.strip_prefix("file://").unwrap_or(&normalized);
+        for (prefixes, prefix, root) in [
+            (&OPERIT1_INTERNAL_FILES_PREFIXES, ENTRY_FILES_PREFIX, RUNTIME_IMPORTED_OPERIT1_FILES_DIR_PATH),
+            (&OPERIT1_EXTERNAL_FILES_PREFIXES, ENTRY_EXTERNAL_FILES_PREFIX, RUNTIME_IMPORTED_OPERIT1_EXTERNAL_FILES_DIR_PATH),
+        ] {
+            if let Some(relative) = prefixes.iter().find_map(|prefix| path.strip_prefix(prefix)) {
+                validateRelativePath(relative)?;
+                if let Some(workspace) = relative.strip_prefix(OPERIT1_WORKSPACE_PREFIX) {
+                    let destination = self.workspaceDestination(prefix, workspace)?;
+                    return Ok(joinVirtualPath(VFS_WORKSPACE_ROOT, &destination));
+                }
+                if workspaceOnly { return Err(format!("Operit1 工作区路径不是 workspace 子目录：{relative}")); }
+                return Ok(joinVirtualPath(root, relative));
+            }
         }
-        let pathText = trimmed.replace('\\', "/");
-        let localPath = pathText.strip_prefix("file://").unwrap_or(&pathText);
-        if let Some(relative) = operit1InternalFilesRelativePath(localPath) {
-            return self.rewriteInternalFilesRelativePath(relative);
-        }
-        if let Some(relative) = localPath.strip_prefix(OPERIT1_EXTERNAL_DOWNLOAD_PREFIX) {
-            return self.rewriteExternalDownloadRelativePath(relative);
+        if let Some(relative) = OPERIT1_DOWNLOAD_PREFIXES.iter().find_map(|prefix| path.strip_prefix(prefix)) {
+            validateRelativePath(relative)?;
+            if relative.starts_with(OPERIT1_WORKSPACE_PREFIX) {
+                return Ok(format!("/virtual/android/sdcard/Download/Operit/{relative}"));
+            }
+            if workspaceOnly { return Err(format!("Operit1 工作区路径不是 workspace 子目录：{relative}")); }
+            return Ok(joinVirtualPath(RUNTIME_IMPORTED_OPERIT1_EXTERNAL_FILES_DIR_PATH, relative));
         }
         Ok(value.to_string())
     }
@@ -121,57 +166,15 @@ impl SnapshotFileImportPlan {
         self.rewritePath(path).map(Some)
     }
 
-    #[allow(non_snake_case)]
+    /// Keeps workspace preference keys and open documents aligned with chat bindings.
     fn rewriteWorkspacePath(&self, workspace: &str) -> Result<String, String> {
-        let pathText = workspace.trim().replace('\\', "/");
-        if pathText.is_empty() {
-            return Ok(workspace.to_string());
-        }
-        if let Some(relative) = operit1InternalFilesRelativePath(&pathText) {
-            return self.rewriteWorkspaceRelativePath(relative);
-        }
-        if let Some(relative) = pathText.strip_prefix(OPERIT1_EXTERNAL_DOWNLOAD_PREFIX) {
-            return self.rewriteWorkspaceRelativePath(relative);
+        let path = workspace.trim();
+        let path = path.strip_prefix("file://").unwrap_or(path);
+        if path.starts_with('/') || path.starts_with('\\') {
+            return self.rewriteFileReference(&operit_vfs::VfsPath::normalizeVfsPath(path)?, true);
         }
         Ok(workspace.to_string())
     }
-
-    #[allow(non_snake_case)]
-    fn rewriteInternalFilesRelativePath(&self, relative: &str) -> Result<String, String> {
-        validateRelativePath(relative)?;
-        if let Some(workspaceRelative) = relative.strip_prefix("workspace/") {
-            let (workspaceId, rest) = splitWorkspaceRelativePath(workspaceRelative)?;
-            return Ok(workspaceVfsPath(workspaceId, rest));
-        }
-        Ok(joinVirtualPath(&self.importedFilesRoot, relative))
-    }
-
-    #[allow(non_snake_case)]
-    fn rewriteExternalDownloadRelativePath(&self, relative: &str) -> Result<String, String> {
-        validateRelativePath(relative)?;
-        if let Some(workspaceRelative) = relative.strip_prefix("workspace/") {
-            let (workspaceId, rest) = splitWorkspaceRelativePath(workspaceRelative)?;
-            return Ok(workspaceVfsPath(workspaceId, rest));
-        }
-        Ok(joinVirtualPath(&self.importedExternalFilesRoot, relative))
-    }
-
-    #[allow(non_snake_case)]
-    fn rewriteWorkspaceRelativePath(&self, relative: &str) -> Result<String, String> {
-        validateRelativePath(relative)?;
-        let workspaceRelative = relative
-            .strip_prefix("workspace/")
-            .ok_or_else(|| format!("Operit1 工作区路径不是 workspace 子目录：{relative}"))?;
-        let (workspaceId, rest) = splitWorkspaceRelativePath(workspaceRelative)?;
-        Ok(workspaceVfsPath(workspaceId, rest))
-    }
-}
-
-/// Returns the relative path for an Operit1 application-private files URI.
-fn operit1InternalFilesRelativePath(path: &str) -> Option<&str> {
-    OPERIT1_INTERNAL_FILES_PREFIXES
-        .iter()
-        .find_map(|prefix| path.strip_prefix(prefix))
 }
 
 #[allow(non_snake_case)]

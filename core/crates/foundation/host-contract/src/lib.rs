@@ -1061,12 +1061,27 @@ pub struct FindFilesRequest {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GrepCodeRequest {
+    /// Absolute Unix milliseconds shared by directory traversal and every file read.
+    pub deadlineMs: i64,
     pub path: String,
     pub pattern: String,
     pub filePattern: String,
     pub caseInsensitive: bool,
     pub contextLines: usize,
     pub maxResults: usize,
+}
+
+impl GrepCodeRequest {
+    pub const TIMEOUT_MS: u64 = 30_000;
+    pub const TIMEOUT_MESSAGE: &'static str = "grep_code timed out after 30 seconds. Narrow the search path or file pattern.";
+
+    /// Stops the scan before another unit of work can start.
+    pub fn checkDeadline(&self) -> HostResult<()> {
+        if TimeUtils::currentTimeMillis() >= self.deadlineMs {
+            return Err(HostError::timeout(Self::TIMEOUT_MESSAGE));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

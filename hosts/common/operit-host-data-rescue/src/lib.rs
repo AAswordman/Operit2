@@ -217,6 +217,8 @@ struct Journal {
     runtime_root: PathBuf,
     workspace_root: PathBuf,
     cli_config_root: Option<PathBuf>,
+    #[serde(default)]
+    managed_roots_only: bool,
     publications: Vec<Publication>,
     secret_envelope: Option<SecretEnvelope>,
     secret_index: usize,
@@ -301,12 +303,6 @@ impl NativeRescueHost {
         for (role, root) in &self.roots {
             collect_files(root, role, &mut files, &mut nodes, self)?;
         }
-        let entries = self.scan_source("application", fs::read_dir(&self.application))?;
-        for entry in entries.into_iter().flatten() {
-            let Some(entry) = self.scan_source("application", entry)? else { continue; };
-            let name = entry.file_name().into_string().map_err(|_| "Application filename is not UTF-8")?;
-            if !self.excluded_application_entry(&name) { collect_files(&entry.path(), &format!("application/{name}"), &mut files, &mut nodes, self)?; }
-        }
         Ok((files, nodes))
     }
 
@@ -375,13 +371,22 @@ impl NativeRescueHost {
             ("client".into(), client), ("secure".into(), secure),
         ]);
         if let Some(root) = selected.cli_config_root { roots.insert("cli-config".into(), absolute_root(&root)?); }
-        let mut candidates = BTreeMap::new();
-        for (role, root) in &roots {
+        for root in roots.values() {
+            absolute_root(root)?;
             if root.starts_with(application.join("data-rescue")) || application.starts_with(root) {
                 return Err("Selected storage roots overlap maintenance storage".into());
             }
-            let (role, target) = if root.starts_with(&application) {
-                let relative = root.strip_prefix(&application).map_err(text)?;
+        }
+        let publication_roots = Self::publication_targets(&application, &roots, false)?;
+        Ok(Self { application, roots, publication_roots, restore_writers: Mutex::new(BTreeMap::new()), secrets, profile_file_secrets: false, progress: Arc::new(Mutex::new(None)), skipped: Mutex::new(BTreeMap::new()) })
+    }
+
+    /// Groups only overlapping roots. Historical journals staged entire top-level parents.
+    fn publication_targets(application: &Path, roots: &BTreeMap<String, PathBuf>, legacy: bool) -> Result<BTreeMap<String, PathBuf>, String> {
+        let mut candidates = BTreeMap::new();
+        for (role, root) in roots {
+            let (role, target) = if legacy && root.starts_with(application) {
+                let relative = root.strip_prefix(application).map_err(text)?;
                 let name = relative.components().next().ok_or("Missing application storage entry")?;
                 let target = application.join(name.as_os_str());
                 let role = match roots.iter().find(|(_, root)| **root == target) {
@@ -397,7 +402,7 @@ impl NativeRescueHost {
             if candidates.iter().any(|(other_role, other)| root.starts_with(other) && (root != other || other_role < role)) { continue; }
             publication_roots.insert(role.clone(), root.clone());
         }
-        Ok(Self { application, roots, publication_roots, restore_writers: Mutex::new(BTreeMap::new()), secrets, profile_file_secrets: false, progress: Arc::new(Mutex::new(None)), skipped: Mutex::new(BTreeMap::new()) })
+        Ok(publication_roots)
     }
 
     /// Returns the private maintenance catalog storage without entering any business service.
@@ -489,10 +494,7 @@ impl NativeRescueHost {
         if let Some((role, root)) = self.publication_roots.iter().find(|(_, root)| path.starts_with(root)) {
             return self.publication(id, role, root.clone());
         }
-        let relative = path.strip_prefix(&self.application).map_err(text)?;
-        let name = relative.components().next().ok_or("Missing application publication entry")?.as_os_str();
-        let name = name.to_str().ok_or("Application filename is not UTF-8")?;
-        self.publication(id, &format!("application-{name}"), self.application.join(name))
+        Err("Restore destination is outside the selected storage roots".into())
     }
 
     /// Resolves every logical alias into its shared physical staging tree.
@@ -520,10 +522,38 @@ impl NativeRescueHost {
         sync_directory(&self.application.join("data-rescue"))
     }
 
+    /// Cancels outstanding application-wide moves while keeping verified staged data recoverable.
+    fn skip_legacy_extras(&self, journal: &mut Journal) -> Result<(), String> {
+        let roots = Self::publication_targets(&self.application, &self.roots, true)?;
+        for index in 0..journal.publications.len() {
+            let plan = journal.publications[index].clone();
+            if roots.values().any(|root| root == &plan.target) || plan.phase == "skipped" { continue; }
+            // A completed rename belongs to the old transaction. Never overwrite its live result.
+            if !plan.remove && !plan.staged.exists() {
+                if plan.phase == "prepared" || !plan.target.exists() { return Err("Missing staged application entry".into()); }
+                continue;
+            }
+            if plan.remove && plan.staged.exists() { return Err("Unexpected staging for legacy removal".into()); }
+            if plan.retained.exists() {
+                if !plan.had_original || plan.target.exists() { return Err("Conflicting legacy application original".into()); }
+                // Persist the staged state before restoring the local entry so either crash point resumes.
+                journal.publications[index].phase = "prepared".into();
+                self.save_journal(journal)?;
+                durable_rename(&plan.retained, &plan.target)?;
+            }
+            if plan.had_original && !plan.target.exists() { return Err("Missing legacy application original".into()); }
+            journal.publications[index].phase = "skipped".into();
+        }
+        self.save_journal(journal)
+    }
+
     /// Completes the persisted publication state machine without deleting previous data.
     fn publish(&self, mut journal: Journal) -> Result<Value, String> {
         self.verify_publication(&journal)?;
         let secrets = self.open_journal_secrets(&journal)?;
+        if !journal.managed_roots_only {
+            self.skip_legacy_extras(&mut journal)?;
+        }
         let mut progress = RescueProgress::new("publish", Some((journal.publications.len() + if secrets.is_some() { SECRET_KEYS.len() } else { 0 } + 1) as u64), "items");
         self.report_progress(progress.clone());
         for index in 0..journal.publications.len() {
@@ -564,7 +594,7 @@ impl NativeRescueHost {
         let retained = self.application.join("data-rescue").join(&journal.id).join("completed.json");
         durable_rename(&self.application.join("data-rescue/commit.json"), &retained)?;
         progress.advance(self, 1);
-        Ok(json!({"restored": true, "retainedData": journal.publications.iter().filter(|plan| plan.had_original).map(|plan| &plan.retained).collect::<Vec<_>>(), "retainedCatalog": retained}))
+        Ok(json!({"restored": true, "retainedData": journal.publications.iter().filter(|plan| plan.had_original && plan.phase == "published").map(|plan| &plan.retained).collect::<Vec<_>>(), "retainedCatalog": retained}))
     }
 
     /// Moves target-device execution storage into the replacement without reading guest contents.
@@ -593,6 +623,22 @@ impl NativeRescueHost {
         Ok(())
     }
 
+    /// Resolves metadata and payloads against the same verified state, including legacy file targets.
+    fn publication_path(&self, journal: &Journal, logical: &str) -> Result<PathBuf, String> {
+        let live = self.source_path(logical)?;
+        let plan = journal.publications.iter().find(|plan| !plan.remove && live.starts_with(&plan.target))
+            .ok_or("Publication node has no publication plan")?;
+        let base = match (plan.phase.as_str(), plan.staged.exists(), plan.target.exists()) {
+            ("prepared" | "skipped", true, _) | ("originalRetained", true, false) => &plan.staged,
+            ("originalRetained", false, true) | ("published", false, true) => &plan.target,
+            _ => return Err(format!("Publication paths disagree with recorded progress: {logical}")),
+        };
+        let relative = live.strip_prefix(&plan.target).map_err(text)?;
+        let path = if relative.as_os_str().is_empty() { base.clone() } else { base.join(relative) };
+        reject_linked_descendants(base, &path)?;
+        Ok(path)
+    }
+
     /// Rechecks every staged or already published payload before advancing a durable journal.
     fn verify_publication(&self, journal: &Journal) -> Result<(), String> {
         let mut files = journal.verified_files.clone();
@@ -607,19 +653,7 @@ impl NativeRescueHost {
             validate_path(&node.path)?;
             let key = portable_destination_key(&node.path)?;
             if node_paths.insert(key, node).is_some() { return Err(format!("Duplicate publication node: {}", node.path)); }
-            let live = match self.roots.get(&node.path) {
-                Some(root) => root.clone(),
-                None => self.source_path(&node.path)?,
-            };
-            let plan = journal.publications.iter().find(|plan| !plan.remove && live.starts_with(&plan.target)).ok_or("Publication node has no publication plan")?;
-            let base = match (plan.phase.as_str(), plan.staged.exists(), plan.target.exists()) {
-                ("prepared", true, _) | ("originalRetained", true, false) => &plan.staged,
-                ("originalRetained", false, true) | ("published", false, true) => &plan.target,
-                _ => return Err(format!("Publication node disagrees with recorded progress: {}", node.path)),
-            };
-            let relative = live.strip_prefix(&plan.target).map_err(text)?;
-            let path = if relative.as_os_str().is_empty() { base.clone() } else { base.join(relative) };
-            reject_linked_descendants(base, &path)?;
+            let path = self.publication_path(journal, &node.path)?;
             let metadata = fs::symlink_metadata(&path).map_err(text)?;
             if is_storage_link(&metadata) || metadata.is_dir() != node.directory || (!node.directory && !metadata.is_file()) || node_mode(&metadata) != node.unix_mode {
                 return Err(format!("Publication node metadata changed: {}", node.path));
@@ -630,16 +664,7 @@ impl NativeRescueHost {
         for expected in &journal.verified_files {
             validate_path(&expected.path)?;
             if !seen.insert(&expected.path) { return Err("Duplicate publication integrity record".into()); }
-            let live = self.source_path(&expected.path)?;
-            let plan = journal.publications.iter().find(|plan| !plan.remove && live.starts_with(&plan.target)).ok_or("Publication integrity record has no destination")?;
-            let base = match (plan.phase.as_str(), plan.staged.exists(), plan.target.exists()) {
-                ("prepared", true, _) | ("originalRetained", true, false) => &plan.staged,
-                ("originalRetained", false, true) | ("published", false, true) => &plan.target,
-                _ => return Err(format!("Publication paths disagree with recorded progress: {}", live.display())),
-            };
-            let relative = live.strip_prefix(&plan.target).map_err(text)?;
-            let path = base.join(relative);
-            reject_linked_descendants(base, &path)?;
+            let path = self.publication_path(journal, &expected.path)?;
             let actual = hash_file(&path, &expected.path, expected.byte_length, self, &mut progress)?;
             if actual.byte_length != expected.byte_length || actual.sha256 != expected.sha256 { return Err(format!("Pending import payload integrity check failed: {}", expected.path)); }
         }
@@ -648,12 +673,12 @@ impl NativeRescueHost {
 }
 
 impl RescueHost for NativeRescueHost {
-    /// Ignores archived execution storage consistently across payloads, metadata, and publication.
+    /// Filters legacy application extras and device-local data after full archive verification.
     fn filter_import_manifest(&self, manifest: &mut RescueManifest) -> Result<(), String> {
         let excluded = |path: &str| {
             path.split_once('/').is_some_and(|(role, relative)| {
-                let root = if role == "application" { Some(&self.application) } else { self.roots.get(role) };
-                root.is_some_and(|root| self.is_host_private_path(&root.join(relative)))
+                role == "application" || self.roots.get(role)
+                    .is_some_and(|root| self.is_host_private_path(&root.join(relative)))
             })
         };
         let mut nodes: Vec<StorageNode> = serde_json::from_value(manifest.metadata["storageNodes"].clone()).map_err(text)?;
@@ -678,7 +703,7 @@ impl RescueHost for NativeRescueHost {
         Ok(json!({"roots": self.roots, "applicationRoot": self.application, "commitPending": self.application.join("data-rescue/commit.json").exists(), "storageNodes": nodes}))
     }
 
-    /// Enumerates all identities, workspaces, bootstrap data, legacy keys, and extra app files.
+    /// Enumerates declared storage roots and portable Host secrets.
     fn list_files(&self) -> Result<Vec<RescueFile>, String> {
         if self.application.join("data-rescue/commit.json").exists() { return Err("Complete the interrupted import before exporting live data".into()); }
         self.skipped.lock().expect("Rescue scan omissions lock poisoned").clear();
@@ -821,23 +846,6 @@ impl RescueHost for NativeRescueHost {
         }
         let mut publications = Vec::new();
         for (role, root) in &self.publication_roots { publications.push(self.publication(id, role, root.clone())?); }
-        let extras: BTreeSet<String> = nodes.iter().filter_map(|node| node.path.strip_prefix("application/"))
-            .filter_map(|path| path.split('/').next()).map(str::to_owned).collect();
-        for name in &extras {
-            let target = self.application.join(name);
-            if !publications.iter().any(|plan| plan.target == target) {
-                publications.push(self.publication(id, &format!("application-{name}"), target)?);
-            }
-        }
-        for entry in fs::read_dir(&self.application).map_err(text)? {
-            let entry = entry.map_err(text)?;
-            let name = entry.file_name().into_string().map_err(|_| "Application filename is not UTF-8")?;
-            if self.excluded_application_entry(&name) || extras.contains(&name) || publications.iter().any(|plan| plan.target == entry.path()) { continue; }
-            reject_symlink(&entry.path())?;
-            let mut plan = self.publication(id, &format!("application-remove-{name}"), entry.path())?;
-            plan.remove = true;
-            publications.push(plan);
-        }
         let staged_bytes = manifest.files.iter().filter(|file| file.path != SYSTEM_SECRETS).try_fold(0u64, |total, file| {
             let length = fs::metadata(self.staged_path(id, &file.path)?).map_err(text)?.len();
             total.checked_add(length).ok_or_else(|| "Staged payload size overflow".to_string())
@@ -865,6 +873,7 @@ impl RescueHost for NativeRescueHost {
             runtime_root: self.roots["runtime"].clone(),
             workspace_root: self.roots["workspaces"].clone(),
             cli_config_root: self.roots.get("cli-config").cloned(),
+            managed_roots_only: true,
             publications,
             secret_envelope,
             secret_index: 0,
@@ -889,15 +898,18 @@ impl RescueHost for NativeRescueHost {
             return Err("The selected roots do not match the pending import journal".into());
         }
         if journal.secret_index > SECRET_KEYS.len() { return Err("Invalid publication secret progress".into()); }
+        let publication_roots = Self::publication_targets(&self.application, &self.roots, !journal.managed_roots_only)?;
         let mut targets = BTreeSet::new();
         for plan in &journal.publications {
-            absolute_root(&plan.target)?;
-            if !targets.insert(&plan.target) || !["prepared", "originalRetained", "published"].contains(&plan.phase.as_str()) { return Err("Duplicate or invalid publication plan".into()); }
+            if !targets.insert(&plan.target) || !["prepared", "originalRetained", "published", "skipped"].contains(&plan.phase.as_str()) { return Err("Duplicate or invalid publication plan".into()); }
             let role = plan.staged.file_name().and_then(|name| name.to_str()).ok_or("Invalid staging name")?
                 .strip_prefix(&format!(".operit-rescue-{}-", journal.id)).ok_or("Invalid journal staging path")?;
-            if let Some(root) = self.publication_roots.get(role) {
-                if plan.target != *root || plan.remove { return Err("Invalid declared-root publication".into()); }
+            if let Some(root) = publication_roots.get(role) {
+                absolute_root(&plan.target)?;
+                if plan.phase == "skipped" || plan.target != *root || plan.remove { return Err("Invalid declared-root publication".into()); }
             } else {
+                if journal.managed_roots_only { return Err("Unexpected application publication".into()); }
+                reject_symlink(&plan.target)?;
                 let prefix = if plan.remove { "application-remove-" } else { "application-" };
                 let name = role.strip_prefix(prefix).ok_or("Unknown publication namespace")?;
                 validate_path(name)?;
@@ -910,7 +922,7 @@ impl RescueHost for NativeRescueHost {
             reject_symlink(&plan.staged)?;
             reject_symlink(&plan.retained)?;
         }
-        for root in self.publication_roots.values() {
+        for root in publication_roots.values() {
             if !journal.publications.iter().any(|plan| !plan.remove && &plan.target == root) {
                 return Err("The pending journal omits a selected storage root".into());
             }
@@ -918,9 +930,9 @@ impl RescueHost for NativeRescueHost {
         let expected_extras: BTreeSet<_> = journal.storage_nodes.iter()
             .filter_map(|node| node.path.strip_prefix("application/"))
             .filter_map(|path| path.split('/').next())
-            .filter(|name| !self.publication_roots.values().any(|root| root == &self.application.join(name))).collect();
+            .filter(|name| !publication_roots.values().any(|root| root == &self.application.join(name))).collect();
         let published_extras: BTreeSet<_> = journal.publications.iter()
-            .filter(|plan| !plan.remove && !self.publication_roots.values().any(|root| root == &plan.target))
+            .filter(|plan| !plan.remove && !publication_roots.values().any(|root| root == &plan.target))
             .map(|plan| plan.target.file_name().and_then(|name| name.to_str()).ok_or("Invalid application publication target"))
             .collect::<Result<_, _>>()?;
         if expected_extras != published_extras { return Err("The pending journal has inconsistent application destinations".into()); }

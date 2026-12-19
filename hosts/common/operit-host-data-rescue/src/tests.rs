@@ -84,6 +84,8 @@ fn plaintext_roundtrip_preserves_identities_workspaces_secrets_and_originals() {
     source.write("runtime/identities/b/attachment.bin", &vec![23; 140_000]);
     source.write("workspaces/identities/b/project/empty", b"");
     source.write("client/link/local_runtime_storage.json", br#"{"confirmed":true,"runtimeRoot":"old","workspaceRoot":"old","identities":[]}"#);
+    source.write("profileInstalled", b"local marker");
+    source.write("workspaces/profileInstalled/profileInstalled", b"user content");
     source.write("settings/extra.json", b"raw extra app data");
     fs::create_dir_all(source.0.join("runtime/identities/a/empty-directory/nested")).unwrap();
     fs::create_dir_all(source.0.join("empty-application-directory/nested")).unwrap();
@@ -91,10 +93,14 @@ fn plaintext_roundtrip_preserves_identities_workspaces_secrets_and_originals() {
     secrets.values.lock().unwrap().insert(SECRET_KEYS[0].into(), b"portable key bytes".to_vec());
     let mut exporting = source.session(Some(secrets));
     let archive = exporting.execute(json!({"operation":"export"})).unwrap();
+    let host = NativeRescueHost::new(&source.0.join("runtime"), source.roots(), None).unwrap();
+    let (files, nodes) = host.inventory().unwrap();
+    assert!(files.iter().all(|file| !file.path.starts_with("application/")));
+    assert!(nodes.iter().all(|node| !node.path.starts_with("application/")));
 
     let target = Fixture::new();
     target.write("runtime/original", b"old runtime");
-    target.write("obsolete-settings", b"must be retained, not mixed into restored data");
+    target.write("obsolete-settings", b"local only");
     let imported_secrets = Arc::new(Secrets::default());
     let mut importing = target.session(Some(imported_secrets.clone()));
     let id = transfer(&archive, &mut importing);
@@ -106,8 +112,11 @@ fn plaintext_roundtrip_preserves_identities_workspaces_secrets_and_originals() {
     assert_eq!(fs::read(target.0.join("runtime/identities/a/corrupt.sqlite")).unwrap(), b"not a sqlite database\0");
     assert_eq!(fs::metadata(target.0.join("workspaces/identities/b/project/empty")).unwrap().len(), 0);
     assert!(target.0.join("runtime/identities/a/empty-directory/nested").is_dir());
-    assert!(target.0.join("empty-application-directory/nested").is_dir());
-    assert!(!target.0.join("obsolete-settings").exists());
+    assert!(!target.0.join("empty-application-directory").exists());
+    assert!(!target.0.join("settings/extra.json").exists());
+    assert!(!target.0.join("profileInstalled").exists());
+    assert_eq!(fs::read(target.0.join("workspaces/profileInstalled/profileInstalled")).unwrap(), b"user content");
+    assert_eq!(fs::read(target.0.join("obsolete-settings")).unwrap(), b"local only");
     assert_eq!(imported_secrets.readSecret(SECRET_KEYS[0]).unwrap().unwrap(), b"portable key bytes");
     let bootstrap: Value = serde_json::from_slice(&fs::read(target.0.join("client/link/local_runtime_storage.json")).unwrap()).unwrap();
     assert_eq!(bootstrap["runtimeRoot"], json!(target.0.join("runtime")));
@@ -215,15 +224,22 @@ fn rescue_import_ignores_archived_host_storage_and_nodes() {
     let (mut files, mut nodes) = (Vec::new(), Vec::new());
     collect_files(&source.0.join("runtime"), "runtime", &mut files, &mut nodes, &legacy).unwrap();
     files.push(RescueFile { path: SYSTEM_SECRETS.into(), byte_length: 2, sha256: String::new() });
+    source.write("profileInstalled", b"foreign cache");
+    source.write("plugin/state", b"foreign plugin");
+    for name in ["profileInstalled", "plugin"] {
+        collect_files(&source.0.join(name), &format!("application/{name}"), &mut files, &mut nodes, &legacy).unwrap();
+    }
     let archive_path = source.0.join("legacy.zip");
     operit_data_rescue::archive::write_archive(File::create(&archive_path).unwrap(), "operit.files.v1",
         json!({"storageNodes": nodes}), files,
         |path, offset, length| {
-            let bytes = if path == SYSTEM_SECRETS { b"{}".to_vec() } else { fs::read(source.0.join(path)).map_err(text)? };
+            let bytes = if path == SYSTEM_SECRETS { b"{}".to_vec() } else { fs::read(source.0.join(path.strip_prefix("application/").unwrap_or(path))).map_err(text)? };
             let start = (offset as usize).min(bytes.len());
             Ok(bytes[start..start.saturating_add(length).min(bytes.len())].to_vec())
         }, |_| Ok(None), |_| {}).unwrap();
     let target = Fixture::new();
+    target.write("profileInstalled", b"local cache");
+    target.write("plugin/state", b"local plugin");
     let private = "runtime/identities/a/terminal/rootfs/target/bin/sh";
     target.write(private, b"target environment");
     target.write("runtime/sync/local_device_id", b"target identity");
@@ -232,6 +248,8 @@ fn rescue_import_ignores_archived_host_storage_and_nodes() {
     let manifest = importing.execute(json!({"operation":"inspect", "archiveId":id})).unwrap();
     importing.execute(json!({"operation":"restore", "archiveId":id})).unwrap();
     assert_eq!(fs::read(target.0.join("runtime/sync/local_device_id")).unwrap(), b"target identity");
+    assert_eq!(fs::read(target.0.join("profileInstalled")).unwrap(), b"local cache");
+    assert_eq!(fs::read(target.0.join("plugin/state")).unwrap(), b"local plugin");
     assert_eq!(manifest["files"].as_array().unwrap().len(), 2);
     assert!(manifest["metadata"]["storageNodes"].as_array().unwrap().iter().all(|node| {
         !Path::new(node["path"].as_str().unwrap()).strip_prefix("runtime").is_ok_and(is_host_private_runtime_path)
@@ -252,6 +270,61 @@ fn maintenance_collects_staging_beside_selected_runtime() {
     assert!(!fixture.0.join("selected/archive_staging/retired-identity/old.upload").exists());
     assert_eq!(fs::read(fixture.0.join("selected/runtime/data/archive_staging/record")).unwrap(), b"user data");
     drop(session);
+}
+
+/// Replays a legacy journal twice without replacing device files or skipping a same-named workspace.
+#[test]
+fn legacy_extra_file_resume_preserves_local_data() {
+    for retained in [false, true] {
+        let target = Fixture::new();
+        target.write("profileInstalled", b"local");
+        target.write("runtime/original", b"old");
+        let host = NativeRescueHost::new(&target.0.join("runtime"), target.layout("runtime", "other/profileInstalled"), None).unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        fs::create_dir_all(target.0.join("data-rescue").join(&id)).unwrap();
+        let mut publications = Vec::new();
+        let mut storage_nodes = Vec::new();
+        let mut verified_files = Vec::new();
+        for (role, root) in NativeRescueHost::publication_targets(&host.application, &host.roots, true).unwrap() {
+            let plan = host.publication(&id, &role, root).unwrap();
+            fs::create_dir_all(&plan.staged).unwrap();
+            if role == "application-other" {
+                let folder = plan.staged.join("profileInstalled");
+                fs::create_dir_all(&folder).unwrap();
+                fs::write(folder.join("file"), b"project").unwrap();
+                collect_files(&folder, "workspaces", &mut verified_files, &mut storage_nodes, &host).unwrap();
+                verified_files[0].sha256 = format!("{:x}", Sha256::digest(b"project"));
+            }
+            publications.push(plan);
+        }
+        let mut extra = host.publication(&id, "application-profileInstalled", target.0.join("profileInstalled")).unwrap();
+        fs::write(&extra.staged, b"foreign").unwrap();
+        collect_files(&extra.staged, "application/profileInstalled", &mut verified_files, &mut storage_nodes, &host).unwrap();
+        verified_files.last_mut().unwrap().sha256 = format!("{:x}", Sha256::digest(b"foreign"));
+        if retained {
+            fs::rename(&extra.target, &extra.retained).unwrap();
+            extra.phase = "originalRetained".into();
+        }
+        publications.push(extra.clone());
+        let mut journal = Journal {
+            id, runtime_root: host.roots["runtime"].clone(), workspace_root: host.roots["workspaces"].clone(),
+            cli_config_root: None, managed_roots_only: false, publications, storage_nodes, verified_files,
+            secret_envelope: None, secret_index: 0,
+        };
+        host.save_journal(&journal).unwrap();
+        assert!(StorageLease::acquire(&target.0.join("runtime"), false).is_err());
+        fs::write(&extra.staged, b"corrupt").unwrap();
+        assert!(host.resume_restore().unwrap_err().contains("integrity"));
+        fs::write(&extra.staged, b"foreign").unwrap();
+        host.verify_publication(&journal).unwrap();
+        host.skip_legacy_extras(&mut journal).unwrap();
+        let result = host.resume_restore().unwrap();
+        assert_eq!(fs::read(&extra.target).unwrap(), b"local");
+        assert_eq!(fs::read(&extra.staged).unwrap(), b"foreign");
+        assert_eq!(fs::read(host.roots["workspaces"].join("file")).unwrap(), b"project");
+        assert!(result["retainedData"].as_array().unwrap().iter().any(|p| Path::new(p.as_str().unwrap()).join("original").is_file()));
+        assert!(StorageLease::acquire(&target.0.join("runtime"), false).is_ok());
+    }
 }
 
 /// Rejects changed published payloads on resume while retaining every displaced original.
@@ -500,6 +573,7 @@ fn overlapping_roots_roundtrip_and_remain_portable() {
         let archive = exporting.execute(json!({"operation": "export"})).unwrap();
         for (target_runtime, target_workspaces) in [(runtime, workspaces), ("runtime", "workspaces")] {
             let target = Fixture::new();
+            target.write("storage/extra", b"local sibling");
             target.write(&format!("{target_runtime}/original"), b"original data");
             let roots = target.layout(target_runtime, target_workspaces);
             let mut importing = target.session_for(roots.clone(), None);
@@ -508,7 +582,7 @@ fn overlapping_roots_roundtrip_and_remain_portable() {
             assert_eq!(restored["restored"], true);
             assert_eq!(fs::read(roots.runtime_root.join("identities/a/data")).unwrap(), vec![31; 140_000]);
             assert_eq!(fs::read(roots.workspace_root.join("identities/a/project/file")).unwrap(), b"workspace payload");
-            assert_eq!(fs::read(target.0.join("storage/extra")).unwrap(), b"extra application data");
+            assert_eq!(fs::read(target.0.join("storage/extra")).unwrap(), b"local sibling");
             assert!(!roots.runtime_root.join("original").exists());
             let retained: Vec<_> = restored["retainedData"].as_array().unwrap().iter()
                 .map(|path| PathBuf::from(path.as_str().unwrap())).collect();

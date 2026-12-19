@@ -253,11 +253,17 @@ fn datastoreFixture(strings: &[(&str, &str)], sets: &[(&str, &[&str])]) -> Vec<u
 
 /// Builds a real ZIP with a real SQLite database and intact legacy DataStore, memory and user-resource entries.
 fn completeSnapshotFixture(version: i32) -> Arc<SnapshotFixture> {
+    workspaceSnapshotFixture(version, "payload/files/workspace/demo/USER.md", "/data/user/0/com.ai.assistance.operit/files/workspace/demo")
+}
+
+/// Creates a real Room snapshot whose chat binding and archived workspace can be varied independently.
+fn workspaceSnapshotFixture(version: i32, entry: &str, workspace: &str) -> Arc<SnapshotFixture> {
     assert!(matches!(version, 10 | 20 | 21));
     let databasePath = std::env::temp_dir().join(format!("operit1-snapshot-{}.db", Uuid::new_v4()));
     {
         let mut connection = TestSqliteConnection::open(&databasePath);
         connection.executeBatch(ROOM_V10_SQL);
+        connection.execute("UPDATE chats SET workspace = ?1 WHERE id = 'source-chat'", vec![SqliteValue::Text(workspace.to_string())]).unwrap();
         if matches!(version, 20 | 21) { connection.executeBatch(ROOM_V20_SQL); }
         if version == 21 { connection.executeBatch("PRAGMA user_version = 21;"); }
     }
@@ -287,7 +293,7 @@ fn completeSnapshotFixture(version: i32) -> Arc<SnapshotFixture> {
         ("payload/files/doc_index_default_25_1024.hnsw", b"Retired top-level document index".to_vec()),
         ("payload/files/memory_hnsw_default_1024.idx", b"Retired top-level memory index".to_vec()),
         ("payload/files/memory-space-profiles/default/user.md", b"Legacy user document".to_vec()),
-        ("payload/files/workspace/demo/USER.md", b"Workspace-owned USER.md remains a normal file".to_vec()),
+        (entry, b"Workspace-owned USER.md remains a normal file".to_vec()),
         ("payload/files/attachment.txt", b"Preserved attachment".to_vec()),
         ("payload/external_files/document.txt", b"Preserved external document".to_vec()),
     ];
@@ -307,7 +313,7 @@ fn memory_space_validation_uses_metadata_instead_of_raw_database_directories() {
     validateOperit1MemorySpaces(&parsed).unwrap();
     let spaces = buildOperit1MemorySpaces(&parsed).unwrap();
     assert_eq!(spaces.keys().map(String::as_str).collect::<Vec<_>>(), vec!["default"]);
-    let plan = buildSnapshotFileCopyPlan(&parsed).unwrap();
+    let plan = buildSnapshotFileCopyPlan(&parsed, &SnapshotFileImportPlan::forSnapshot(&parsed)).unwrap();
     assert!(plan.items.iter().all(|item| !isOperit1LegacyMemoryEntry(&item.sourceEntry)));
 
     parsed.archive.datastorePreferences.get_mut(ENTRY_USER_PREFERENCES).unwrap().insert(
@@ -783,6 +789,65 @@ fn legacy_root_workspaces_import_as_unbound_chats() {
     }
 }
 
+/// Reads the persisted workspace through the imported chat and verifies the file in the same identity.
+#[test]
+fn external_app_workspace_uses_the_chat_storage_root() {
+    use operit_util::RuntimeStorageLayout::{runtimeStorageOwnership, RuntimeStorageOwnership};
+    let root = std::env::temp_dir().join(format!("operit1-workspace-{}", Uuid::new_v4()));
+    let (manager, host) = snapshotImportManager(&root);
+    let source = "/storage/emulated/0/Android/data/com.ai.assistance.operit/files/workspace/demo";
+    let fixture = workspaceSnapshotFixture(21, "payload/external_files/workspace/demo/USER.md", source);
+    let result = manager.importSnapshotSource(fixture, vec!["files".into(), "chats".into()]).unwrap();
+    assert_eq!((result.importedWorkspaces, result.importedWorkspaceFiles, result.importedExternalFiles), (1, 1, 1));
+    let history = ChatHistoryManager::getInstanceWithStorage(host.clone(), host, RuntimeStorePaths::default()).unwrap();
+    let workspace = history.getWorkspaceForChat("source-chat").unwrap().unwrap();
+    assert_eq!(workspace.primaryFolder().path, "/operitapp/workspaces/demo");
+    let storage = "workspaces/demo/USER.md";
+    assert_eq!(runtimeStorageOwnership(storage).unwrap(), RuntimeStorageOwnership::Space);
+    assert_eq!(std::fs::read(root.join(storage)).unwrap(), b"Workspace-owned USER.md remains a normal file");
+    assert!(!root.join("runtime/imported/operit1/external_files/workspace/demo").exists());
+    let plan = SnapshotFileImportPlan::new();
+    assert_eq!(plan.rewritePreferenceKey(&format!("open_files_file://{source}/")).unwrap(), "open_files_/operitapp/workspaces/demo");
+    assert_eq!(plan.rewritePath(&format!("file://{source}/USER.md")).unwrap(), "/operitapp/workspaces/demo/USER.md");
+}
+
+/// Keeps same-named private workspaces independent even when the first suffix is taken.
+#[test]
+fn archived_workspace_collisions_share_one_mapping_across_sections() {
+    let mut parsed = ParsedOperit1Snapshot::fromSource(completeSnapshotFixture(21)).unwrap();
+    let meta = parsed.archive.entries["payload/files/workspace/demo/USER.md"].clone();
+    for id in ["demo", "demo-external"] {
+        parsed.archive.entries.insert(format!("payload/external_files/workspace/{id}/USER.md"), meta.clone());
+    }
+    let plan = SnapshotFileImportPlan::forSnapshot(&parsed);
+    let copies = buildSnapshotFileCopyPlan(&parsed, &plan).unwrap();
+    let paths: BTreeSet<_> = copies.items.iter().map(|item| item.targetPath.as_str()).collect();
+    assert!(paths.contains("workspaces/demo/USER.md"));
+    assert!(paths.contains("workspaces/demo-external/USER.md"));
+    assert!(paths.contains("workspaces/demo-external-2/USER.md"));
+    let source = "/sdcard/Android/data/com.ai.assistance.operit/files/workspace/demo";
+    assert_eq!(rewriteOperit1ChatWorkspacePath(Some(source), &plan).unwrap().unwrap(), "/operitapp/workspaces/demo-external-2");
+    let key = format!("open_files_{source}");
+    let value = format!(r#"[{{"path":"{source}/USER.md"}}]"#);
+    let state: Value = serde_json::from_str(&plan.rewritePreferenceValue(&key, &value).unwrap()).unwrap();
+    assert_eq!(state[0]["path"], "/operitapp/workspaces/demo-external-2/USER.md");
+}
+
+/// Keeps public Android directories distinct from archived private files with the same name.
+#[test]
+fn public_workspace_aliases_do_not_claim_private_data() {
+    let paths = [
+        Some("/sdcard/Download/Operit/workspace/demo"),
+        Some("file:///storage/emulated/0/Download/Operit/workspace/demo"),
+        Some("/data/data/com.ai.assistance.operit/files/workspace/demo"),
+    ];
+    let archive = importChatsWithWorkspacePaths(21, &paths).unwrap();
+    assert_eq!(archive.workspaces.len(), 2);
+    assert_eq!(archive.workspaces[0].primaryFolder().path, "/virtual/android/sdcard/Download/Operit/workspace/demo");
+    assert_eq!(archive.chats[0].workspaceId, archive.chats[1].workspaceId);
+    assert_ne!(archive.chats[0].workspaceId, archive.chats[2].workspaceId);
+}
+
 /// Deduplicates equivalent legacy paths into one real workspace and preserves separate folders.
 #[test]
 fn legacy_workspace_aliases_share_real_workspace_ids() {
@@ -1050,7 +1115,7 @@ fn complete_snapshot_keeps_legacy_source_entries_and_preview_domains() {
 fn resource_copy_plan_keeps_normal_files_and_does_not_copy_legacy_domain_storage() {
     let fixture = completeSnapshotFixture(20);
     let parsed = ParsedOperit1Snapshot::fromSource(fixture).unwrap();
-    let plan = buildSnapshotFileCopyPlan(&parsed).unwrap();
+    let plan = buildSnapshotFileCopyPlan(&parsed, &SnapshotFileImportPlan::forSnapshot(&parsed)).unwrap();
     assert_eq!((plan.importedFiles, plan.importedExternalFiles, plan.importedWorkspaceFiles), (1, 1, 1));
     let sources = plan.items.iter().map(|item| item.sourceEntry.clone()).collect::<Vec<_>>();
     assert_eq!(sources, vec!["payload/files/workspace/demo/USER.md", "payload/files/attachment.txt", "payload/external_files/document.txt"]);

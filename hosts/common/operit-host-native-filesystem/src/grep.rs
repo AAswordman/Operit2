@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::io;
+use std::io::{self, Read};
 
 use globset::GlobBuilder;
 use grep_regex::RegexMatcherBuilder;
@@ -9,9 +9,25 @@ use operit_host_contract::{
     GrepCodeRequest, GrepCodeResult, GrepFileMatch, GrepLineMatch, HostError, HostResult,
 };
 
+/// Checks the deadline even when a large file produces no matches or context callbacks.
+struct GrepReader<'a, R> {
+    request: &'a GrepCodeRequest,
+    input: R,
+}
+
+impl<R: Read> Read for GrepReader<'_, R> {
+    /// Stops before reading any more bytes after expiry.
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.request.checkDeadline()
+            .map_err(|error| io::Error::new(io::ErrorKind::TimedOut, error.message))?;
+        self.input.read(buffer)
+    }
+}
+
 /// Searches native files once, sharing a result budget across the entire directory walk.
 #[allow(non_snake_case)]
 pub fn grepCode(request: GrepCodeRequest) -> HostResult<GrepCodeResult> {
+    request.checkDeadline()?;
     if request.pattern.trim().is_empty() {
         return Err(HostError::new("Pattern parameter is required"));
     }
@@ -42,6 +58,7 @@ pub fn grepCode(request: GrepCodeRequest) -> HostResult<GrepCodeResult> {
         .before_context(request.contextLines)
         .after_context(request.contextLines);
     for entry in WalkBuilder::new(&request.path).build() {
+        request.checkDeadline()?;
         let Some(entry) = crate::scanWalkEntry(entry)? else { continue; };
         let filePath = entry.path();
         if !filePath.is_file() || !fileMatcher.is_match(filePath) {
@@ -49,10 +66,12 @@ pub fn grepCode(request: GrepCodeRequest) -> HostResult<GrepCodeResult> {
         }
         let remaining = request.maxResults - result.totalMatches;
         let mut sink = GrepSink::new(remaining, request.contextLines);
-        let searched = builder
-            .max_matches(Some(remaining as u64))
-            .build()
-            .search_path(&matcher, filePath, &mut sink);
+        let searched = std::fs::File::open(filePath).and_then(|input| {
+            let reader = GrepReader { request: &request, input };
+            builder.max_matches(Some(remaining as u64)).build()
+                .search_reader(&matcher, reader, &mut sink)
+        });
+        request.checkDeadline()?;
         if operit_host_contract::FileScan::readPath(&filePath.to_string_lossy(), searched.map_err(Into::into))?.is_none() {
             continue;
         }
@@ -69,6 +88,7 @@ pub fn grepCode(request: GrepCodeRequest) -> HostResult<GrepCodeResult> {
             break;
         }
     }
+    request.checkDeadline()?;
     Ok(result)
 }
 

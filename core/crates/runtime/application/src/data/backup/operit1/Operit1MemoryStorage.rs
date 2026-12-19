@@ -1,62 +1,41 @@
 /// Builds the exact resource-copy plan before opening the ZIP for streaming extraction.
 fn buildSnapshotFileCopyPlan(
     parsed: &ParsedOperit1Snapshot,
+    destinations: &SnapshotFileImportPlan,
 ) -> Result<SnapshotFileCopyPlan, String> {
     let mut plan = SnapshotFileCopyPlan {
         items: Vec::new(),
-        workspaceIds: BTreeSet::new(),
         importedFiles: 0,
         importedExternalFiles: 0,
         importedWorkspaceFiles: 0,
     };
-    for entry in parsed.archive.entries.keys() {
-        let Some(relative) = entry.strip_prefix(ENTRY_WORKSPACE_FILES_PREFIX) else {
-            continue;
-        };
-        validateRelativePath(relative)?;
-        let (workspaceId, rest) = splitWorkspaceRelativePath(relative)?;
-        plan.workspaceIds.insert(workspaceId.to_string());
-        if !rest.is_empty() {
+    for prefix in [ENTRY_FILES_PREFIX, ENTRY_EXTERNAL_FILES_PREFIX] {
+        for entry in parsed.archive.entries.keys() {
+            let Some(relative) = entry.strip_prefix(prefix) else { continue; };
+            let Some(workspace) = relative.strip_prefix(OPERIT1_WORKSPACE_PREFIX) else { continue; };
+            let workspace = destinations.workspaceDestination(prefix, workspace)?;
+            if !workspace.contains('/') { continue; }
             plan.items.push(SnapshotFileCopyItem {
                 sourceEntry: entry.clone(),
-                targetPath: format!("{WORKSPACE_DIR_PATH}/{workspaceId}/{rest}"),
+                targetPath: format!("{WORKSPACE_DIR_PATH}/{workspace}"),
             });
             plan.importedWorkspaceFiles += 1;
         }
     }
-    for entry in parsed.archive.entries.keys() {
-        if !entryMatchesCopyPrefix(entry, ENTRY_FILES_PREFIX) {
-            continue;
+    for (prefix, root) in [
+        (ENTRY_FILES_PREFIX, RUNTIME_IMPORTED_OPERIT1_FILES_DIR_PATH),
+        (ENTRY_EXTERNAL_FILES_PREFIX, RUNTIME_IMPORTED_OPERIT1_EXTERNAL_FILES_DIR_PATH),
+    ] {
+        for entry in parsed.archive.entries.keys().filter(|entry| entryMatchesCopyPrefix(entry, prefix)) {
+            let relative = &entry[prefix.len()..];
+            validateRelativePath(relative)?;
+            plan.items.push(SnapshotFileCopyItem {
+                sourceEntry: entry.clone(),
+                targetPath: format!("{root}/{relative}"),
+            });
+            if prefix == ENTRY_FILES_PREFIX { plan.importedFiles += 1; }
+            else { plan.importedExternalFiles += 1; }
         }
-        let relative = entry
-            .strip_prefix(ENTRY_FILES_PREFIX)
-            .ok_or_else(|| format!("快照资源路径前缀不匹配：{entry}"))?;
-        validateRelativePath(relative)?;
-        plan.items.push(SnapshotFileCopyItem {
-            sourceEntry: entry.clone(),
-            targetPath: format!(
-                "{}/{relative}",
-                RUNTIME_IMPORTED_OPERIT1_FILES_DIR_PATH.trim_end_matches('/')
-            ),
-        });
-        plan.importedFiles += 1;
-    }
-    for entry in parsed.archive.entries.keys() {
-        if !entryMatchesCopyPrefix(entry, ENTRY_EXTERNAL_FILES_PREFIX) {
-            continue;
-        }
-        let relative = entry
-            .strip_prefix(ENTRY_EXTERNAL_FILES_PREFIX)
-            .ok_or_else(|| format!("快照资源路径前缀不匹配：{entry}"))?;
-        validateRelativePath(relative)?;
-        plan.items.push(SnapshotFileCopyItem {
-            sourceEntry: entry.clone(),
-            targetPath: format!(
-                "{}/{relative}",
-                RUNTIME_IMPORTED_OPERIT1_EXTERNAL_FILES_DIR_PATH.trim_end_matches('/')
-            ),
-        });
-        plan.importedExternalFiles += 1;
     }
     Ok(plan)
 }
@@ -78,10 +57,9 @@ fn isOperit1LegacyMemoryEntry(entry: &str) -> bool {
 
 /// Returns whether an entry is an adopted non-workspace resource, leaving legacy preferences and memory source data unmodified.
 fn entryMatchesCopyPrefix(entry: &str, sourcePrefix: &str) -> bool {
-    entry.starts_with(sourcePrefix)
+    entry.strip_prefix(sourcePrefix).is_some_and(|relative| !relative.starts_with(OPERIT1_WORKSPACE_PREFIX))
         && !entry.starts_with(ENTRY_DATASTORE_PREFIX)
         && !isOperit1LegacyMemoryEntry(entry)
-        && !(sourcePrefix == ENTRY_FILES_PREFIX && entry.starts_with(ENTRY_WORKSPACE_FILES_PREFIX))
 }
 
 /// Reads the declared source layout for splitWorkspaceRelativePath.
@@ -109,16 +87,6 @@ fn validateWorkspaceIdSegment(value: &str) -> Result<(), String> {
         return Err(format!("Operit1 工作区 ID 无效：{value}"));
     }
     Ok(())
-}
-
-/// Reads the declared source layout for workspaceVfsPath.
-#[allow(non_snake_case)]
-fn workspaceVfsPath(workspaceId: &str, rest: &str) -> String {
-    if rest.trim().is_empty() {
-        format!("/operitapp/workspaces/{workspaceId}")
-    } else {
-        format!("/operitapp/workspaces/{workspaceId}/{rest}")
-    }
 }
 
 /// Joins a validated relative path to one stable virtual file-system root.

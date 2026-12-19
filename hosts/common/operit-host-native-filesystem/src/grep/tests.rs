@@ -22,6 +22,7 @@ impl Fixture {
     /// Builds a search whose file filter includes every fixture file.
     fn request(&self, maximum: usize, context: usize) -> GrepCodeRequest {
         GrepCodeRequest {
+            deadlineMs: operit_host_contract::TimeUtils::currentTimeMillis() + GrepCodeRequest::TIMEOUT_MS as i64,
             path: self.0.to_string_lossy().into_owned(),
             pattern: "needle".into(),
             filePattern: "*".into(),
@@ -37,6 +38,32 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         fs::remove_dir_all(&self.0).unwrap();
     }
+}
+
+/// Expired jobs must not start walking or return a successful empty search.
+#[test]
+fn expired_search_stops_before_traversal() {
+    let fixture = Fixture::new();
+    let mut request = fixture.request(10, 0);
+    request.deadlineMs = 0;
+    let error = grepCode(request).unwrap_err();
+    assert_eq!(error.kind, operit_host_contract::HostErrorKind::Timeout);
+    assert_eq!(error.message, GrepCodeRequest::TIMEOUT_MESSAGE);
+}
+
+/// A deadline reached between chunks stops even a file with no matches.
+#[test]
+fn expired_reader_does_not_consume_the_next_chunk() {
+    let fixture = Fixture::new();
+    let mut request = fixture.request(10, 0);
+    let mut input = Cursor::new(b"no matches");
+    let mut buffer = [0; 2];
+    let mut reader = GrepReader { request: &request, input: &mut input };
+    assert_eq!(reader.read(&mut buffer).unwrap(), 2);
+    request.deadlineMs = 0;
+    let mut reader = GrepReader { request: &request, input: &mut input };
+    assert_eq!(reader.read(&mut buffer).unwrap_err().kind(), io::ErrorKind::TimedOut);
+    assert_eq!(input.position(), 2);
 }
 
 /// A request limit spans files and stops traversal as soon as it is satisfied.

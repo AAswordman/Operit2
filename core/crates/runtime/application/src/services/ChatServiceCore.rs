@@ -3437,7 +3437,22 @@ impl ChatServiceCore {
     /// Returns messages from this local Core for one explicit chat.
     #[allow(non_snake_case)]
     pub fn localChatMessagesFlow(&self, chatId: String) -> StateFlow<Vec<ChatMessage>> {
-        self.chatHistoryDelegate.chatMessageFlowForChat(chatId)
+        let flow = self.chatHistoryDelegate.chatMessageFlowForChat(chatId.clone());
+        // A background turn may have published its placeholder before anyone opened the window.
+        // Register the window first so subsequent checkpoints and the terminal commit reach it.
+        if let Some((timestamp, variant, stream)) =
+            self.messageProcessingDelegate.activeDisplayStream(chatId.clone())
+        {
+            self.chatHistoryDelegate.updateOpenedChatMessage(&chatId, timestamp, |message| {
+                if message.completedAt == 0
+                    && message.selectedVariantIndex == variant
+                    && message.contentStream.is_none()
+                {
+                    message.contentStream = Some(stream.clone());
+                }
+            });
+        }
+        flow
     }
 
     /// Returns runtime state from the Core selected by Binding for one explicit chat.
@@ -3992,6 +4007,27 @@ mod chat_deletion_tests {
         }
     }
 
+    /// Opens a background reply while it is waiting for a tool and no new checkpoint is arriving.
+    fn assert_late_observer_sees_live_reply(core: &mut ChatServiceCore, mut reply: ChatMessage) {
+        let id = "live-chat";
+        let source = reply.contentStream.as_ref().unwrap().localSource().unwrap();
+        reply.parts = ChatMessage::new_with_markdown_timestamp("ai".into(), "thinking".into(), 456).parts;
+        core.chatHistoryDelegate.addMessageToChat(reply.clone(), Some(id.into()));
+        let flow = core.localChatMessagesFlow(id.into());
+        let observed = flow.value().pop().unwrap();
+        assert_eq!(observed.displayText(), "thinking");
+        let attached = observed.contentStream.expect("late observer must receive the active stream");
+        assert!(Arc::ptr_eq(&attached.localSource().unwrap(), &source));
+        reply.contentStream = None;
+        reply.selectedVariantIndex = 1;
+        core.chatHistoryDelegate.publishChatMessage(id, reply.clone());
+        assert!(core.localChatMessagesFlow(id.into()).value().last().unwrap().contentStream.is_none());
+        reply.selectedVariantIndex = 0;
+        reply.completedAt = 789;
+        core.chatHistoryDelegate.publishChatMessage(id, reply);
+        assert!(core.localChatMessagesFlow(id.into()).value().last().unwrap().contentStream.is_none());
+    }
+
     /// Exercises deletion cleanup and route handoff against the same process-wide native history manager.
     #[tokio::test]
     async fn chat_deletion_and_route_handoff_preserve_execution_ownership() {
@@ -4020,11 +4056,20 @@ mod chat_deletion_tests {
         ]);
         let mut streams = Vec::new();
         let observer = core.messageProcessingDelegate.clone_for_core();
+        let mut reply = ChatMessage::new_with_markdown_timestamp("ai".into(), String::new(), 456);
         for id in ["deleted-chat", "live-chat"] {
             let stream = SharedAiResponseStream::new();
             let mut runtime = ChatRuntime::new();
             runtime.activeTurnId = 7;
             runtime.responseStream = Some(stream.clone());
+            if id == "live-chat" {
+                let key = format!("chat-message-stream:{id}:456");
+                let source = crate::services::core::MessageProcessingDelegate::coreResponseStreamSource(
+                    stream.clone(), key.clone(), None,
+                );
+                reply.contentStream = Some(CoreStream::fromSourceWithId(key, source));
+                runtime.activeStreamingAiMessage = Some(reply.clone());
+            }
             core.messageProcessingDelegate.chatRuntimes.lock().unwrap().insert(id.into(), runtime);
             core.messageProcessingDelegate.setChatExecutionStateForTest(id.into(), ChatExecutionState {
                 taskTitle: None,
@@ -4041,6 +4086,7 @@ mod chat_deletion_tests {
             streams.push(stream);
         }
         assert_eq!(core.activeStreamingChatIds().len(), 2);
+        assert_late_observer_sees_live_reply(&mut core, reply);
         assert!(observer.isChatLoading("deleted-chat".into()));
         assert!(observer.isChatProcessing("deleted-chat"));
         assert!(SqlChatSyncStore::newWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default(), &operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap()).unwrap().deleteChat("deleted-chat").unwrap());

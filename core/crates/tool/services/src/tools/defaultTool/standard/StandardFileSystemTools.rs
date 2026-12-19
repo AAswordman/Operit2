@@ -1086,7 +1086,7 @@ impl StandardFileSystemTools {
 
     #[allow(non_snake_case)]
     /// Searches source text and returns structured grep matches.
-    pub async fn grepCode(&self, tool: &AITool) -> ToolResult {
+    async fn grepCode(&self, tool: &AITool, deadlineMs: i64) -> ToolResult {
         let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["path"]));
         let path = parameterValue(tool, "path");
         let pattern = parameterValue(tool, "pattern");
@@ -1100,6 +1100,7 @@ impl StandardFileSystemTools {
         }
 
         let request = GrepCodeRequest {
+            deadlineMs,
             path: path.clone(),
             pattern: pattern.clone(),
             filePattern: match optionalParameterValue(tool, "file_pattern") {
@@ -1625,11 +1626,18 @@ impl AsyncToolExecutor for FileSystemToolExecutor {
         let request = tool.clone();
         let context = context.clone();
         let (sender, receiver) = tokio::sync::oneshot::channel();
-        let scheduled = operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost()
+        let scheduler = operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost();
+        let grepDeadline = (operation == FileSystemToolOperation::GrepCode).then(|| {
+            operit_host_api::TimeUtils::currentTimeMillis() + GrepCodeRequest::TIMEOUT_MS as i64
+        });
+        let scheduled = scheduler
             .scheduleHostRuntimeBlockingAsyncTask(
                 "file-tool-invocation",
                 Box::new(move || {
                     Box::pin(async move {
+                        if grepDeadline.is_some() && sender.is_closed() {
+                            return;
+                        }
                         let invocation = async move {
                             let tool = &request;
                             let result = match operation {
@@ -1655,7 +1663,9 @@ impl AsyncToolExecutor for FileSystemToolExecutor {
                                 FileSystemToolOperation::MakeDirectory => tools.makeDirectory(tool).await,
                                 FileSystemToolOperation::FindFiles => tools.findFiles(tool).await,
                                 FileSystemToolOperation::FileInfo => tools.fileInfo(tool).await,
-                                FileSystemToolOperation::GrepCode => tools.grepCode(tool).await,
+                                FileSystemToolOperation::GrepCode => {
+                                    tools.grepCode(tool, grepDeadline.expect("grep has a deadline")).await
+                                }
                                 FileSystemToolOperation::DownloadFile => tools.downloadFile(tool).await,
                                 FileSystemToolOperation::ApplyFile => return tools.applyFile(tool).await,
                                 FileSystemToolOperation::CreateFile => tools.createFile(tool).await,
@@ -1673,23 +1683,35 @@ impl AsyncToolExecutor for FileSystemToolExecutor {
                 }),
             );
         Box::pin(async move {
-            match scheduled {
-                Err(error) => vec![toolError(
-                    tool,
-                    String::new(),
-                    format!("File tool scheduling failed: {error}"),
-                )],
-                Ok(()) => match receiver.await {
-                    Ok(results) => results,
-                    Err(error) => vec![toolError(
-                        tool,
-                        String::new(),
-                        format!("File tool execution ended: {error}"),
-                    )],
-                },
+            let failure = |error| vec![toolError(tool, String::new(), error)];
+            if let Err(error) = scheduled {
+                return failure(format!("File tool scheduling failed: {error}"));
             }
+            let timeout = grepDeadline.map(|deadline| {
+                let remaining = (deadline - operit_host_api::TimeUtils::currentTimeMillis()).max(0) as u64;
+                scheduler.waitForHostRuntimeDelay(remaining)
+            });
+            await_file_results(receiver, timeout).await.unwrap_or_else(failure)
         })
     }
+}
+
+/// Releases the caller at the grep deadline even if a host read is still inside the OS.
+async fn await_file_results(
+    receiver: tokio::sync::oneshot::Receiver<Vec<ToolResult>>,
+    timeout: Option<operit_host_api::HostRuntimeTurnFuture>,
+) -> Result<Vec<ToolResult>, String> {
+    let result = match timeout {
+        Some(timer) => tokio::select! {
+            result = receiver => result,
+            elapsed = timer => {
+                elapsed.map_err(|error| error.message)?;
+                return Err(GrepCodeRequest::TIMEOUT_MESSAGE.to_owned());
+            }
+        },
+        None => receiver.await,
+    };
+    result.map_err(|error| format!("File tool execution ended: {error}"))
 }
 
 /// Validates only the required operation fields; write payloads may be empty or omitted.
@@ -2492,6 +2514,16 @@ fn withReadContinuation(mut output: String, offset: usize, lines: usize, byte_li
 mod file_read_tests {
     use super::*;
     use std::io::{BufReader, Cursor};
+
+    /// The deadline settles the caller without waiting for an outstanding OS operation.
+    #[tokio::test]
+    async fn grep_timeout_releases_the_caller_and_rejects_late_results() {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let elapsed = Box::pin(async { Ok(()) });
+        let result = await_file_results(receiver, Some(elapsed)).await;
+        assert_eq!(result.err().as_deref(), Some(GrepCodeRequest::TIMEOUT_MESSAGE));
+        assert!(sender.send(Vec::new()).is_err());
+    }
 
     /// Rejects invalid plugin ranges instead of reading an unrelated last line.
     #[test]

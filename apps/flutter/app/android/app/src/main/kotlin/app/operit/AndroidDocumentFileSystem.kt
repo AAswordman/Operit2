@@ -506,12 +506,14 @@ class AndroidDocumentFileSystem(
             .put("permissions", if (metadata.writable) "rw" else "r-")
     }
 
-    private fun readBounded(input: InputStream, maximum: Long): ByteArray {
+    /** Checks the caller's deadline between chunks without changing the byte limit. */
+    private fun readBounded(input: InputStream, maximum: Long, beforeRead: () -> Unit = {}): ByteArray {
         require(maximum in 0..Int.MAX_VALUE.toLong()) { "Invalid read size limit" }
         val output = java.io.ByteArrayOutputStream()
         val buffer = ByteArray(64 * 1024)
         var remaining = maximum
         while (remaining > 0) {
+            beforeRead()
             val count = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
             if (count < 0) break
             output.write(buffer, 0, count)
@@ -575,6 +577,14 @@ class AndroidDocumentFileSystem(
     }
     /** Shares the match budget across files and stops document traversal when it is exhausted. */
     private fun grep(request: JSONObject): JSONObject {
+        val deadline = request.getLong("deadlineMs")
+        /** Stop traversal, reads and matching under the same deadline as the calling tool. */
+        fun checkDeadline() {
+            if (System.currentTimeMillis() >= deadline) {
+                throw java.util.concurrent.TimeoutException("grep_code timed out. Narrow the search path or file pattern.")
+            }
+        }
+        checkDeadline()
         val pattern = Regex(request.getString("pattern"), if (request.optBoolean("caseInsensitive")) setOf(RegexOption.IGNORE_CASE) else emptySet())
         val filter = glob(request.optString("filePattern", "*").ifEmpty { "*" }, false)
         val matches = JSONArray()
@@ -582,17 +592,22 @@ class AndroidDocumentFileSystem(
         val context = request.optInt("contextLines", 0).coerceIn(0, 1000)
         var total = 0
         var searched = 0
-        walk(node(request.getString("path")), -1, { total < maximum }) { current, relative ->
+        walk(node(request.getString("path")), -1, { checkDeadline(); total < maximum }) { current, relative ->
             if (total < maximum && !current.stat().getBoolean("isDirectory") && (filter.matches(current.name()) || filter.matches(relative))) {
                 // Bound individual search reads so a provider cannot exhaust the runtime heap.
-                val bytes = current.input().use { readBounded(it, 8L * 1024 * 1024 + 1) }
+                checkDeadline()
+                val bytes = current.input().use { readBounded(it, 8L * 1024 * 1024 + 1, ::checkDeadline) }
+                checkDeadline()
                 require(bytes.size <= 8 * 1024 * 1024) { "Document exceeds the 8 MiB content-search limit: ${current.name()}" }
                 val text = bytes.toString(Charsets.UTF_8)
                 searched++
                 if (!text.contains('\u0000')) {
                     val lines = text.lines()
                     val hits = JSONArray()
-                    for ((index, line) in lines.withIndex()) if (total < maximum && pattern.containsMatchIn(line)) {
+                    for ((index, line) in lines.withIndex()) {
+                        if (total >= maximum) break
+                        checkDeadline()
+                        if (!pattern.containsMatchIn(line)) continue
                         val hit = JSONObject().put("lineNumber", index + 1).put("lineContent", line)
                         hit.put("matchContext", if (context == 0) JSONObject.NULL else lines.subList(maxOf(0, index - context), minOf(lines.size, index + context + 1)).joinToString("\n"))
                         hits.put(hit)
@@ -602,6 +617,7 @@ class AndroidDocumentFileSystem(
                 }
             }
         }
+        checkDeadline()
         return JSONObject().put("matches", matches).put("totalMatches", total).put("filesSearched", searched)
     }
     private fun archive(source: Node, relative: String, zip: ZipOutputStream, depth: Int, seen: MutableSet<String>) {

@@ -480,10 +480,10 @@ impl ChatHistoryDelegate {
         message
     }
 
-    /// Applies one runtime mutation to a message in an already opened chat-scoped flow.
-    pub fn updateOpenedChatMessage<F>(&self, chatId: &str, timestamp: i64, update: F)
+    /// Mutates an open message atomically with respect to concurrent checkpoints and final commits.
+    pub fn updateOpenedChatMessage<F>(&self, chatId: &str, timestamp: i64, mut update: F)
     where
-        F: FnOnce(&mut ChatMessage),
+        F: FnMut(&mut ChatMessage),
     {
         let flow = self
             .chatMessageFlowsByChatId
@@ -494,14 +494,11 @@ impl ChatHistoryDelegate {
         let Some(flow) = flow else {
             return;
         };
-        let mut messages = flow.value();
-        if let Some(message) = messages
-            .iter_mut()
-            .find(|message| message.timestamp == timestamp)
-        {
-            update(message);
-            flow.set_value(messages);
-        }
+        flow.update(|messages| {
+            if let Some(message) = messages.iter_mut().find(|message| message.timestamp == timestamp) {
+                update(message);
+            }
+        });
     }
 
     /// Removes one message from an already opened chat-scoped flow.

@@ -1223,6 +1223,21 @@ impl MessageProcessingDelegate {
         true
     }
 
+    /// Exposes the current revision's display stream without copying the growing response.
+    #[allow(non_snake_case)]
+    pub(crate) fn activeDisplayStream(
+        &self,
+        chatId: String,
+    ) -> Option<(i64, i32, CoreStream<MarkdownStreamEvent>)> {
+        self.withExistingRuntime(Some(chatId), |runtime| {
+            let message = runtime.activeStreamingAiMessage.as_ref()?;
+            if runtime.isCancelling || !runtime.currentTurnOptions.persistTurn || message.completedAt > 0 {
+                return None;
+            }
+            Some((message.timestamp, message.selectedVariantIndex, message.contentStream.clone()?))
+        }).flatten()
+    }
+
     /// Clones the active provider response stream for internal runtime coordination.
     #[allow(non_snake_case)]
     pub(crate) fn activeResponseStreamForChat(

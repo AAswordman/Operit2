@@ -18,6 +18,24 @@ import java.util.concurrent.atomic.AtomicBoolean
 class AndroidDocumentFileSystemTest {
     @get:Rule val temporary = TemporaryFolder()
 
+    /** An expired search fails explicitly and does not cancel the next request. */
+    @Test
+    fun grepDeadlineIsPerRequest() {
+        val root = temporary.newFolder()
+        File(root, "test.txt").writeText("needle")
+        val path = JSONObject().put("backend", "android_documents").put("root", "fixture").put("path", "")
+        val request = JSONObject().put("operation", "grepCode").put("path", "operit-resource:$path")
+            .put("pattern", "needle").put("deadlineMs", 0)
+        AndroidDocumentFileSystem(RenamingDocumentProvider(root)).use { filesystem ->
+            val expired = JSONObject(filesystem.execute(request.toString()))
+            assertTrue(!expired.getBoolean("ok"))
+            assertTrue(expired.getString("error").startsWith("TimeoutException:"))
+            request.put("deadlineMs", System.currentTimeMillis() + 30_000)
+            val fresh = JSONObject(filesystem.execute(request.toString()))
+            assertEquals(1, fresh.getJSONObject("value").getInt("totalMatches"))
+        }
+    }
+
     /** Writes two files through the document bridge while their shared parent is being created. */
     @Test
     fun concurrentWritesReuseTheSameDocumentDirectory() {

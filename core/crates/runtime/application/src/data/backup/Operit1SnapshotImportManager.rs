@@ -21,7 +21,7 @@ use operit_util::RuntimeStorageLayout::{
     OPERIT1_SNAPSHOT_SQLITE_INSPECTION_PATH, OPERIT1_SNAPSHOT_SQLITE_INSPECTION_SHM_PATH,
     OPERIT1_SNAPSHOT_SQLITE_INSPECTION_WAL_PATH, RUNTIME_IMPORTED_OPERIT1_EXTERNAL_FILES_DIR_PATH,
     RUNTIME_IMPORTED_OPERIT1_FILES_DIR_PATH, UI_PREFERENCES_PATH, USER_PREFERENCES_PATH,
-    WAIFU_SETTINGS_PREFERENCES_PATH, WAKE_WORD_PREFERENCES_PATH, WORKSPACE_DIR_PATH,
+    WAIFU_SETTINGS_PREFERENCES_PATH, WAKE_WORD_PREFERENCES_PATH, VFS_WORKSPACE_ROOT, WORKSPACE_DIR_PATH, WORKSPACE_ROOT_PATH_PREFIX,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -88,7 +88,7 @@ const ENTRY_DATABASE_SHM: &str = "payload/databases/app_database-shm";
 const ENTRY_OBJECTBOX_DEFAULT_DATA: &str = "payload/files/objectbox/data.mdb";
 const ENTRY_DATASTORE_PREFIX: &str = "payload/files/datastore/";
 const ENTRY_FILES_PREFIX: &str = "payload/files/";
-const ENTRY_WORKSPACE_FILES_PREFIX: &str = "payload/files/workspace/";
+const OPERIT1_WORKSPACE_PREFIX: &str = "workspace/";
 const ENTRY_EXTERNAL_FILES_PREFIX: &str = "payload/external_files/";
 const KEY_CONFIG_LIST: &str = "config_list";
 const KEY_FUNCTION_CONFIG_MAPPING: &str = "function_config_mapping";
@@ -107,7 +107,13 @@ const OPERIT1_INTERNAL_FILES_PREFIXES: [&str; 4] = [
     "/data/user/0/com.ai.assistance.operit.debug/files/",
     "/data/data/com.ai.assistance.operit.debug/files/",
 ];
-const OPERIT1_EXTERNAL_DOWNLOAD_PREFIX: &str = "/storage/emulated/0/Download/Operit/";
+const OPERIT1_EXTERNAL_FILES_PREFIXES: [&str; 4] = [
+    "/storage/emulated/0/Android/data/com.ai.assistance.operit/files/",
+    "/sdcard/Android/data/com.ai.assistance.operit/files/",
+    "/storage/emulated/0/Android/data/com.ai.assistance.operit.debug/files/",
+    "/sdcard/Android/data/com.ai.assistance.operit.debug/files/",
+];
+const OPERIT1_DOWNLOAD_PREFIXES: [&str; 2] = ["/storage/emulated/0/Download/Operit/", "/sdcard/Download/Operit/"];
 const OPERIT1_DEFAULT_AI_AVATAR_URI: &str = "file:///android_asset/operit.png";
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -426,7 +432,7 @@ impl Operit1SnapshotImportManager {
             return Err("请选择有效的导入部分".to_string());
         }
         let parsed = ParsedOperit1Snapshot::fromSource(source)?;
-        let plan = SnapshotFileImportPlan::new();
+        let plan = SnapshotFileImportPlan::forSnapshot(&parsed);
         let mut result = Operit1SnapshotImportResult { issues: parsed.archive.issues.clone(), ..Default::default() };
         for (index, section) in SECTIONS.iter().enumerate() {
             if !sections.iter().any(|selected| selected == section) { continue; }
@@ -440,7 +446,7 @@ impl Operit1SnapshotImportManager {
                     "preferences" => (result.importedDatastoreFiles, result.importedDatastoreKeys) =
                         self.importDataStorePreferences(&parsed, &plan, &mut result.issues)?,
                     "files" => {
-                        let files = self.importSnapshotFiles(&parsed, &mut result.issues)?;
+                        let files = self.importSnapshotFiles(&parsed, &plan, &mut result.issues)?;
                         result.importedFiles = files.importedFiles;
                         result.importedExternalFiles = files.importedExternalFiles;
                         result.importedWorkspaces = files.importedWorkspaces;
@@ -841,9 +847,10 @@ impl Operit1SnapshotImportManager {
     fn importSnapshotFiles(
         &self,
         parsed: &ParsedOperit1Snapshot,
+        destinations: &SnapshotFileImportPlan,
         issues: &mut Vec<String>,
     ) -> Result<Operit1SnapshotFileImportResult, String> {
-        let copyPlan = buildSnapshotFileCopyPlan(parsed)?;
+        let copyPlan = buildSnapshotFileCopyPlan(parsed, destinations)?;
         let totalFileCount = copyPlan.items.len();
         let mut imported = Operit1SnapshotFileImportResult { importedFiles: 0, importedExternalFiles: 0, importedWorkspaces: 0, importedWorkspaceFiles: 0 };
         let mut workspaceIds = BTreeSet::new();
@@ -851,7 +858,7 @@ impl Operit1SnapshotImportManager {
         for (index, item) in copyPlan.items.iter().enumerate() {
             match writeArchiveEntryToStorage(self.storageWriteHost.as_ref(), parsed, &item.sourceEntry, &item.targetPath) {
                 Ok(()) => {
-                    if item.sourceEntry.starts_with(ENTRY_WORKSPACE_FILES_PREFIX) {
+                    if item.targetPath.starts_with(WORKSPACE_ROOT_PATH_PREFIX) {
                         imported.importedWorkspaceFiles += 1;
                         if let Some(id) = item.targetPath.split('/').nth(1) { workspaceIds.insert(id.to_string()); }
                     } else if item.sourceEntry.starts_with(ENTRY_EXTERNAL_FILES_PREFIX) { imported.importedExternalFiles += 1; }

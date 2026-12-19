@@ -169,6 +169,7 @@ pub(crate) fn find_files_request_to_js(request: &FindFilesRequest) -> JsValue {
 
 pub(crate) fn grep_code_request_to_js(request: &GrepCodeRequest) -> JsValue {
     let object = Object::new();
+    set_property(&object, "deadlineMs", JsValue::from_f64(request.deadlineMs as f64));
     set_property(&object, "path", JsValue::from_str(&request.path));
     set_property(&object, "pattern", JsValue::from_str(&request.pattern));
     set_property(
