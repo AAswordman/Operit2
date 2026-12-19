@@ -273,7 +273,23 @@ class WebViewProxyAPITests: XCTestCase {
       })
 
     XCTAssertEqual(instance.evaluateJavaScriptArgs, [javaScriptString])
-    XCTAssertEqual(resultValue as! String, "returnValue")
+    XCTAssertEqual(resultValue as? String, #"{"value":"returnValue"}"#)
+  }
+
+  @MainActor func testRejectsNonJSONJavaScriptResult() {
+    let registrar = TestProxyApiRegistrar()
+    let api = webViewProxyAPI(forRegistrar: registrar)
+    let instance = TestViewWKWebView()
+    instance.evaluateJavaScriptResult = ["items": [["timestamp": Date()]]]
+    var receivedError: String?
+    api.pigeonDelegate.evaluateJavaScript(
+      pigeonApi: api, pigeonInstance: instance, javaScriptString: "myString",
+      completion: { result in
+        if case .failure(let error) = result {
+          receivedError = (error as? PigeonError)?.code
+        }
+      })
+    XCTAssertEqual(receivedError, "FWFUnsupportedJavaScriptResult")
   }
 
   @MainActor func testSetInspectable() {
@@ -382,6 +398,7 @@ class TestViewWKWebView: WKWebView {
   var setAllowsBackForwardNavigationGesturesArgs: [AnyHashable?]? = nil
   var setCustomUserAgentArgs: [AnyHashable?]? = nil
   var evaluateJavaScriptArgs: [AnyHashable?]? = nil
+  var evaluateJavaScriptResult: Any? = "returnValue"
   var setInspectableArgs: [AnyHashable?]? = nil
 
   override var configuration: WKWebViewConfiguration {
@@ -468,14 +485,14 @@ class TestViewWKWebView: WKWebView {
       completionHandler: (@MainActor @Sendable (Any?, (Error)?) -> Void)? = nil
     ) {
       evaluateJavaScriptArgs = [javaScriptString]
-      completionHandler?("returnValue", nil)
+      completionHandler?(evaluateJavaScriptResult, nil)
     }
   #else
     public override func evaluateJavaScript(
       _ javaScriptString: String, completionHandler: ((Any?, Error?) -> Void)? = nil
     ) {
       evaluateJavaScriptArgs = [javaScriptString]
-      completionHandler?("returnValue", nil)
+      completionHandler?(evaluateJavaScriptResult, nil)
     }
   #endif
 

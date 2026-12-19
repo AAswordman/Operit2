@@ -1,180 +1,229 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/ui/features/packages/screens/ToolPkgComposeDslWebView.dart';
 import 'package:operit2/ui/features/packages/screens/ToolPkgUiLauncherScreen.dart';
-import 'package:operit2/ui/features/packages/screens/compose_dsl/glow_border.dart';
+import 'package:operit2/ui/features/packages/screens/compose_dsl/automation_cursor.dart';
 
-/// Fixture exported from the production TypeScript screen through the real SDK:
+/// Fixture exported through the production SDK with
 /// OPERIT_AUTOMATION_PREVIEW_TREE=apps/flutter/app/test/fixtures/automation_indicator.json
 /// node --test tools/tests/automatic_ui_base.test.mjs
 void main() {
   final tree =
-      (jsonDecode(
-                File(
-                  'test/fixtures/automation_indicator.json',
-                ).readAsStringSync(),
-              )
-              as Map)
-          .cast<String, Object?>();
+      jsonDecode(
+            File('test/fixtures/automation_indicator.json').readAsStringSync(),
+          )
+          as Map<String, dynamic>;
   const capture = ValueKey('capture');
 
-  Widget screen({bool reducedMotion = false}) => MaterialApp(
+  Widget screen({
+    bool reduced = false,
+    Map<String, Object?> props = const {},
+  }) => MaterialApp(
     home: MediaQuery(
-      data: MediaQueryData(disableAnimations: reducedMotion),
+      data: MediaQueryData(disableAnimations: reduced),
       child: RepaintBoundary(
         key: capture,
-        child: ColoredBox(
-          color: const Color(0xFF131922),
-          child: buildComposeDslLayoutForTest(
-            node: tree,
-            onTextInput: (_, _) async => null,
-            hostContext: ComposeDslWebViewHostContext(
-              packageName: 'com.operit.ui_automation',
-              routeInstanceId: 'indicator',
-              executionContextKey: 'indicator-test',
-              dispatchAction: (_, [payload]) async => null,
-              runtimeOptionsProvider: () => {},
-            ),
-            splitMarkdownContent: (_) async => [],
+        child: buildComposeDslLayoutForTest(
+          node: {
+            ...tree,
+            'props': {...tree['props'] as Map, ...props},
+          },
+          onTextInput: (_, _) async => null,
+          hostContext: ComposeDslWebViewHostContext(
+            packageName: 'com.operit.ui_automation',
+            routeInstanceId: 'indicator',
+            executionContextKey: 'indicator-test',
+            dispatchAction: (_, [payload]) async => null,
+            runtimeOptionsProvider: () => {},
           ),
+          splitMarkdownContent: (_) async => [],
         ),
       ),
     ),
   );
 
-  Future<Uint8List> glowPixels(
-    WidgetTester tester, {
-    ui.ImageByteFormat format = ui.ImageByteFormat.rawRgba,
-  }) async => (await tester.runAsync(() async {
-    final boundary =
-        tester.renderObject(
-              find.descendant(
-                of: find.byType(ComposeGlowBorder),
-                matching: find.byType(RepaintBoundary),
-              ),
-            )
-            as RenderRepaintBoundary;
-    final image = await boundary.toImage();
-    final bytes = (await image.toByteData(
-      format: format,
-    ))!.buffer.asUint8List();
-    image.dispose();
-    return bytes;
-  }))!;
+  void viewport(WidgetTester tester, Size size, [double density = 1]) {
+    tester.view.physicalSize = size;
+    tester.view.devicePixelRatio = density;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+  }
 
-  for (final scenario in <(Size, double)>[
-    (const Size(1080, 2400), 3),
-    (const Size(2400, 1080), 3),
-    (const Size(3840, 2160), 1.5),
-    (const Size(2560, 1600), 2),
-  ]) {
-    testWidgets(
-      'indicator fills physical ${scenario.$1} at DPR ${scenario.$2}',
-      (tester) async {
-        tester.view.physicalSize = scenario.$1;
-        tester.view.devicePixelRatio = scenario.$2;
-        addTearDown(tester.view.resetPhysicalSize);
-        addTearDown(tester.view.resetDevicePixelRatio);
-        await tester.pumpWidget(screen());
-        final logical = scenario.$1 / scenario.$2;
-        expect(
-          tester.getRect(
-            find.byKey(const ValueKey<Object?>('automation-glow')),
-          ),
-          Offset.zero & logical,
+  Future<Uint8List> pixels(WidgetTester tester) async =>
+      (await tester.runAsync(() async {
+        final boundary = tester.renderObject<RenderRepaintBoundary>(
+          find.byKey(capture),
         );
-        expect(tester.takeException(), isNull);
+        final image = await boundary.toImage();
+        final bytes = (await image.toByteData(
+          format: ui.ImageByteFormat.rawRgba,
+        ))!.buffer.asUint8List();
+        image.dispose();
+        return bytes;
+      }))!;
+
+  // Opaque pixels bound the arrow, excluding shadows and ripples.
+  Rect ink(Uint8List bytes, [int width = 640]) {
+    var rect = Rect.zero;
+    for (var i = 0; i < bytes.length ~/ 4; i++) {
+      if (bytes[i * 4 + 3] < 230) continue;
+      final pixel = Rect.fromLTWH(
+        (i % width).toDouble(),
+        (i ~/ width).toDouble(),
+        1,
+        1,
+      );
+      rect = rect.isEmpty ? pixel : rect.expandToInclude(pixel);
+    }
+    return rect;
+  }
+
+  for (final density in [1.0, 1.5, 2.0, 3.0]) {
+    testWidgets(
+      'physical pointer maps to logical coordinates at DPR $density',
+      (tester) async {
+        viewport(tester, const Size(640, 360) * density, density);
+        await tester.pumpWidget(screen());
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(
+          tester.getSize(find.byType(ComposeAutomationCursor)),
+          const Size(640, 360),
+        );
+        final bounds = ink(await pixels(tester));
+        expect(bounds.left, closeTo(120 / density, 2));
+        expect(bounds.top, closeTo(180 / density, 2));
+        expect(bounds.width, inInclusiveRange(24, 31));
+        expect(bounds.height, lessThan(34));
         await tester.pumpWidget(const SizedBox());
       },
     );
   }
 
+  testWidgets('macOS uses AppKit points and excludes the cropped title bar', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    try {
+      viewport(tester, const Size(1280, 720), 2);
+      await tester.pumpWidget(screen(reduced: true));
+      expect(ink(await pixels(tester)).left, closeTo(120, 2));
+      await tester.pumpWidget(
+        screen(
+          reduced: true,
+          props: {
+            'sequence': 2,
+            'x': 640,
+            'y': 400,
+            'sourceWidth': 1280,
+            'sourceHeight': 760,
+          },
+        ),
+      );
+      final projected = ink(await pixels(tester));
+      expect(projected.left, closeTo(320, 2));
+      expect(projected.top, closeTo(180, 2));
+      await tester.pumpWidget(const SizedBox());
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
   testWidgets(
-    'glow reaches all four edges, feathers inward, animates and leaves center transparent',
+    'curved motion retargets from the painted tip and rests until completion',
     (tester) async {
-      tester.view.physicalSize = const Size(960, 640);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
+      viewport(tester, const Size(640, 360));
       await tester.pumpWidget(screen());
-      await tester.pump(const Duration(milliseconds: 100));
-      final before = await glowPixels(tester);
-      int alpha(int x, int y) => before[(y * 960 + x) * 4 + 3];
-      expect(alpha(480, 320), 0);
-      for (final point in [
-        const Offset(480, 2),
-        const Offset(2, 320),
-        const Offset(957, 320),
-        const Offset(480, 637),
-      ]) {
-        expect(alpha(point.dx.toInt(), point.dy.toInt()), greaterThan(100));
-      }
-      expect(alpha(480, 15), greaterThan(5));
-      expect(alpha(480, 30), greaterThan(10));
-      expect(alpha(480, 120), lessThan(3));
-      for (final point in [
-        const Offset(0, 0),
-        const Offset(959, 0),
-        const Offset(0, 639),
-        const Offset(959, 639),
-      ]) {
-        expect(
-          alpha(point.dx.toInt(), point.dy.toInt()),
-          greaterThan(30),
-          reason: 'Square display corners must contain light',
-        );
-      }
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpWidget(screen(props: {'sequence': 2, 'x': 520}));
+      await tester.pump(const Duration(milliseconds: 160));
+      final mid = ink(await pixels(tester));
+      expect(mid.left, closeTo(320, 3));
+      expect(mid.top, lessThan(145));
+      await tester.pumpWidget(
+        screen(props: {'sequence': 3, 'x': 460, 'y': 300}),
+      );
+      final next = ink(await pixels(tester));
+      expect(next.left, closeTo(mid.left, 2));
+      expect(next.top, closeTo(mid.top, 2));
       await tester.pump(const Duration(milliseconds: 900));
-      final after = await glowPixels(tester);
-      expect(after, isNot(orderedEquals(before)));
-      final preview = Platform.environment['OPERIT_AUTOMATION_PREVIEW_PNG'];
-      if (preview != null) {
-        await tester.runAsync(() async {
-          final boundary =
-              tester.renderObject(find.byKey(capture)) as RenderRepaintBoundary;
-          final image = await boundary.toImage();
-          File(preview).writeAsBytesSync(
-            (await image.toByteData(
-              format: ui.ImageByteFormat.png,
-            ))!.buffer.asUint8List(),
-          );
-          image.dispose();
-        });
-      }
+      expect(ink(await pixels(tester)).left, closeTo(460, 2));
+      expect(tester.binding.hasScheduledFrame, isFalse);
+      final resting = await pixels(tester);
+      await tester.pump(const Duration(minutes: 2));
+      expect(await pixels(tester), orderedEquals(resting));
+      expect(tester.binding.hasScheduledFrame, isFalse);
       await tester.pumpWidget(const SizedBox());
     },
   );
 
   testWidgets(
-    'rotation reuses the animated surface and reduced motion stops its ticker',
+    'repeat click triggers a new ring, swipe follows the scaled preview',
     (tester) async {
-      tester.view.physicalSize = const Size(390, 840);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
+      viewport(tester, const Size(640, 360));
       await tester.pumpWidget(screen());
-      final state = tester.state(find.byType(ComposeGlowBorder));
-      tester.view.physicalSize = const Size(840, 390);
-      await tester.pump();
-      expect(
-        tester.getSize(find.byType(ComposeGlowBorder)),
-        const Size(840, 390),
+      await tester.pump(const Duration(milliseconds: 500));
+      final still = await pixels(tester);
+      await tester.pumpWidget(screen(props: {'sequence': 2}));
+      await tester.pump(const Duration(milliseconds: 100));
+      final pressed = await pixels(tester);
+      int alpha(Uint8List values, int x, int y) =>
+          values[(640 * y + x) * 4 + 3];
+      expect(alpha(still, 105, 180), 0);
+      expect(alpha(pressed, 105, 180), greaterThan(0));
+      await tester.pumpWidget(
+        screen(
+          props: {
+            'sequence': 3,
+            'sourceWidth': 1280,
+            'sourceHeight': 720,
+            'x': 240,
+            'y': 360,
+            'endX': 1040,
+            'endY': 360,
+            'holdMillis': 500,
+          },
+        ),
       );
-      expect(tester.state(find.byType(ComposeGlowBorder)), same(state));
-      await tester.pumpWidget(screen(reducedMotion: true));
-      await tester.pump();
-      final first = await glowPixels(tester);
-      await tester.pump(const Duration(seconds: 1));
-      final second = await glowPixels(tester);
-      expect(first, orderedEquals(second));
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(ink(await pixels(tester)).center.dx, inInclusiveRange(315, 350));
+      await tester.pump(const Duration(milliseconds: 800));
+      expect(ink(await pixels(tester)).left, closeTo(520, 2));
       await tester.pumpWidget(const SizedBox());
-      expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('compact portrait preview keeps a small cursor on target', (tester) async {
+    viewport(tester, const Size(135, 216));
+    await tester.pumpWidget(
+      screen(reduced: true, props: {'sequence': 2, 'x': 42, 'y': 90}),
+    );
+    final bounds = ink(await pixels(tester), 135);
+    expect(bounds.left, closeTo(42, 2));
+    expect(bounds.top, closeTo(90, 2));
+    expect(bounds.width, inInclusiveRange(14, 20));
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('reduced motion snaps to target and keeps the arrow inside', (
+    tester,
+  ) async {
+    viewport(tester, const Size(640, 360));
+    await tester.pumpWidget(screen(reduced: true));
+    await tester.pumpWidget(
+      screen(reduced: true, props: {'sequence': 2, 'x': 639, 'y': 359}),
+    );
+    final before = await pixels(tester);
+    expect(ink(before).width, inInclusiveRange(24, 31));
+    expect(ink(before).right, closeTo(640, 2));
+    expect(tester.binding.hasScheduledFrame, isFalse);
+    await tester.pump(const Duration(minutes: 2));
+    expect(await pixels(tester), orderedEquals(before));
+    await tester.pumpWidget(const SizedBox());
+  });
 }

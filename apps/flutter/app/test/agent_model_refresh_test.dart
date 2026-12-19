@@ -82,7 +82,7 @@ void main() {
             controller: controller,
             focusNode: focus,
             isLoading: false,
-            inputState: InputProcessingState.idle(),
+            inputState: AlwaysStoppedAnimation(InputProcessingState.idle()),
             viewModel: viewModel,
             currentChatId: chatId,
             onSendMessage: () {},

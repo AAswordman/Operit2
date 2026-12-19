@@ -43,6 +43,9 @@ pub struct UiWindow {
     pub title: String,
     pub package_name: String,
     pub bounds: Option<String>,
+    /// Window-local input rectangle displayed inside the preview bounds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_bounds: Option<String>,
     pub is_active: bool,
     pub is_focused: bool,
     pub is_minimized: bool,
@@ -71,6 +74,11 @@ pub struct UiPage {
     pub truncated: bool,
 }
 
+/// Direction in which the viewport moves, independent of gesture polarity.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum ScrollDirection { Up, Down, Left, Right }
+
 /// Describes one validated input action without string-based platform dispatch.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(
@@ -93,6 +101,13 @@ pub enum UiAction {
     LongPress {
         x: f64,
         y: f64,
+    },
+    Scroll {
+        direction: ScrollDirection,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        x: Option<f64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        y: Option<f64>,
     },
     Swipe {
         start_x: f64,

@@ -2422,6 +2422,27 @@ pub struct BoxProps {
     /// Default placement of children within the box bounds.
     pub contentAlignment: Option<ComposeAlignment>,
 }
+/// Animated pointer with its hotspot at the native action coordinates.
+pub struct AutomationCursorProps {
+    /// Shared layout, drawing and identity properties.
+    pub base_compose_common_props: ComposeCommonProps,
+    /// A new gesture id, including repeated taps at one point.
+    pub sequence: u32,
+    /// Native input x coordinate.
+    pub x: Option<f64>,
+    /// Native input y coordinate.
+    pub y: Option<f64>,
+    /// Optional swipe destination x coordinate.
+    pub endX: Option<f64>,
+    /// Optional swipe destination y coordinate.
+    pub endY: Option<f64>,
+    /// Press or swipe duration in milliseconds.
+    pub holdMillis: Option<u32>,
+    /// Original input surface width for scaled previews.
+    pub sourceWidth: Option<f64>,
+    /// Original input surface height for scaled previews.
+    pub sourceHeight: Option<f64>,
+}
 /// Transparent animated perimeter, painted by the host without JavaScript frames.
 pub struct GlowBorderProps {
     /// Shared layout, drawing and identity properties.
@@ -3404,6 +3425,8 @@ pub struct AlertDialogProps {
 pub struct ComposeUiFactoryRegistry {
     /// Creates a floating media surface using the host camera and window controls.
     pub MediaStage: ComposeNodeFactory<MediaStageProps>,
+    /// Paints a click-through automation pointer with host-driven motion.
+    pub AutomationCursor: ComposeNodeFactory<AutomationCursorProps>,
     /// Paints a host-animated gradient perimeter with a transparent center.
     pub GlowBorder: ComposeNodeFactory<GlowBorderProps>,
     /// Creates one native paragraph with individually styled spans.

@@ -309,8 +309,18 @@ class WebViewProxyAPIDelegate: PigeonApiDelegateWKWebView, PigeonApiDelegateUIVi
       }
       // Encode the native result so nested arrays, objects and nulls do not
       // enter Pigeon's proxy-instance codec or get converted to descriptions.
+      let envelope = ["value": result ?? NSNull()]
+      // Foundation can raise an Objective-C exception for invalid nested values.
+      // Swift's catch below only handles errors thrown by the serializer.
+      guard JSONSerialization.isValidJSONObject(envelope) else {
+        completion(.failure(PigeonError(
+          code: "FWFUnsupportedJavaScriptResult",
+          message: "The JavaScript result is not JSON-compatible.",
+          details: nil)))
+        return
+      }
       do {
-        let data = try JSONSerialization.data(withJSONObject: ["value": result ?? NSNull()])
+        let data = try JSONSerialization.data(withJSONObject: envelope)
         completion(.success(String(decoding: data, as: UTF8.self)))
       } catch {
         completion(.failure(PigeonError(

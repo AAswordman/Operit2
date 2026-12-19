@@ -1,11 +1,13 @@
 // ignore_for_file: file_names
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
 import '../file_preview/WorkspaceMediaSource.dart';
 import 'WorkspaceHtmlPreviewServer.dart';
+import 'WorkspaceHtmlPreviewTheme.dart';
 
 /// Gives one player a private, short-lived loopback URL for a single resource.
 Future<WorkspaceMediaSource> serveWorkspaceMedia(
@@ -108,9 +110,18 @@ class WorkspaceHtmlPreviewServerImpl implements WorkspaceHtmlPreviewServer {
     try {
       final reader = _onReadWorkspaceFileBytes!;
       final bytes = await reader(relativePath);
-      request.response.headers.contentType = _contentTypeForPath(relativePath);
+      final contentType = _contentTypeForPath(relativePath);
+      request.response.headers.contentType = contentType;
       request.response.headers.set('Access-Control-Allow-Origin', '*');
-      request.response.add(bytes);
+      request.response.add(
+        contentType.mimeType == 'text/html'
+            ? utf8.encode(
+                await applyWorkspaceHtmlPreviewTheme(
+                  utf8.decode(bytes, allowMalformed: true),
+                ),
+              )
+            : bytes,
+      );
       await request.response.close();
     } on Object catch (error) {
       request.response.statusCode = HttpStatus.notFound;

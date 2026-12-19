@@ -327,8 +327,8 @@ mod platform {
 mod platform {
     use super::*;
     use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     pub struct Mapping {
-        fd: libc::c_int,
         semaphore: *mut libc::sem_t,
         address: *mut libc::c_void,
         length: usize,
@@ -355,6 +355,10 @@ mod platform {
                 if fd < 0 {
                     return Err(io::Error::last_os_error());
                 }
+                // mmap retains the pages independently of the descriptor. In particular
+                // Dart views can outlive hundreds of subsequent publications.
+                let handle = OwnedFd::from_raw_fd(fd);
+                let fd = handle.as_raw_fd();
                 let semaphore = if owner {
                     libc::sem_open(
                         ready.as_ptr(),
@@ -363,10 +367,9 @@ mod platform {
                         0u32,
                     )
                 } else {
-                    libc::sem_open(ready.as_ptr(), 0)
+                    libc::SEM_FAILED
                 };
                 let mut region = Self {
-                    fd,
                     semaphore,
                     address: libc::MAP_FAILED,
                     length,
@@ -374,7 +377,7 @@ mod platform {
                     name,
                     ready,
                 };
-                if semaphore == libc::SEM_FAILED {
+                if owner && semaphore == libc::SEM_FAILED {
                     return Err(io::Error::last_os_error());
                 }
                 if owner && libc::ftruncate(fd, length as libc::off_t) != 0 {
@@ -405,7 +408,7 @@ mod platform {
         pub fn create(name: &str) -> io::Result<Self> {
             Self::bind(name, REGION_CAPACITY, true)
         }
-        /// Maps the producer's published range and retains its file descriptor.
+        /// Maps only the producer's published range.
         pub fn open(name: &str, length: usize) -> io::Result<Self> {
             Self::bind(name, length, false)
         }
@@ -417,12 +420,27 @@ mod platform {
         pub fn commit(&mut self, _: usize) -> io::Result<()> {
             Ok(())
         }
-        /// Signals that the consumer owns a live mapping.
+        /// A consumer needs a semaphore only while acknowledging each publication.
+        /// The producer keeps the name alive until that acknowledgement arrives.
         pub fn signal(&self) -> io::Result<()> {
-            if unsafe { libc::sem_post(self.semaphore) } == 0 {
-                Ok(())
-            } else {
-                Err(io::Error::last_os_error())
+            unsafe {
+                let semaphore = if self.owner {
+                    self.semaphore
+                } else {
+                    libc::sem_open(self.ready.as_ptr(), 0)
+                };
+                if semaphore == libc::SEM_FAILED {
+                    return Err(io::Error::last_os_error());
+                }
+                let result = if libc::sem_post(semaphore) == 0 {
+                    Ok(())
+                } else {
+                    Err(io::Error::last_os_error())
+                };
+                if !self.owner {
+                    libc::sem_close(semaphore);
+                }
+                result
             }
         }
         /// Checks the semaphore once; an absent signal is explicit carrier backpressure.
@@ -456,7 +474,6 @@ mod platform {
                 if self.semaphore != libc::SEM_FAILED {
                     libc::sem_close(self.semaphore);
                 }
-                libc::close(self.fd);
                 if self.owner {
                     libc::shm_unlink(self.name.as_ptr());
                     if self.semaphore != libc::SEM_FAILED {
@@ -509,4 +526,43 @@ mod platform {
             Err(unsupported())
         }
     }
+}
+
+/// Hold imported bytes longer than the transport, like a Dart view awaiting collection.
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn retained_imports_do_not_exhaust_descriptors() {
+    const CHILD: &str = "OPERIT_TEST_SHARED_REGION_FDS";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["retained_imports_do_not_exhaust_descriptors", "--test-threads=1", "--nocapture"])
+            .env(CHILD, "1")
+            .output().unwrap();
+        eprintln!("{}", String::from_utf8_lossy(&output.stderr));
+        assert!(output.status.success());
+        return;
+    }
+    // Never lower the parent test runner's descriptor limit.
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    unsafe {
+        assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
+        limit.rlim_cur = limit.rlim_cur.min(256);
+        assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
+    }
+    let mut views = Vec::new();
+    for i in 0..512u32 {
+        let mut sender = SharedRegion::create().unwrap_or_else(|e| panic!("create {i}: {e}"));
+        sender.write_all(&i.to_le_bytes()).unwrap();
+        let view = SharedRegion::open(sender.name.clone(), 4).unwrap_or_else(|e| panic!("open {i}: {e}"));
+        assert!(sender.opened().unwrap());
+        let again = SharedRegion::open(sender.name.clone(), 4).unwrap();
+        assert_eq!(view.as_ptr(), again.as_ptr());
+        assert!(sender.opened().unwrap());
+        assert!(!sender.opened().unwrap());
+        views.push(view);
+    }
+    for (index, view) in views.iter().enumerate() {
+        assert_eq!(&view[..], &(index as u32).to_le_bytes());
+    }
+    eprintln!("limit={} retained={} acknowledgements={} bytes verified", limit.rlim_cur, views.len(), views.len()*2);
 }

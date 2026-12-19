@@ -192,6 +192,53 @@ internal class AndroidUiAutomation(
         }
     }
 
+    /** Describes input supported by the selected Android provider. */
+    private fun systemKeys(): JSONArray {
+        val keys = mutableListOf("BACK", "HOME", "RECENTS", "ENTER", "BACKSPACE", "DELETE", "LEFT", "RIGHT", "NOTIFICATIONS", "QUICK_SETTINGS")
+        if (uiServer.isAuthorized()) keys.addAll(listOf("SPACE", "TAB", "ESCAPE", "UP", "DOWN"))
+        return JSONArray(keys)
+    }
+
+    private fun scrollGesture(params: JSONObject, target: JSONObject): JSONObject {
+        // Resolve the same window/display as any other gesture. Both Android
+        // providers already support swipes on an explicit display.
+        val (width, height) = if (target.has("window_id")) {
+            val bounds = readProviderResponse(JSONObject().put("operation", "get_window_frame").put("parameters", target))
+            bounds.getInt("width") to bounds.getInt("height")
+        } else {
+            val display = context.getSystemService(DisplayManager::class.java)
+                .getDisplay(target.optInt("display_id", Display.DEFAULT_DISPLAY))
+            val metrics = DisplayMetrics().also { checkNotNull(display).getRealMetrics(it) }
+            metrics.widthPixels to metrics.heightPixels
+        }
+        return scrollGesture(params, width, height)
+    }
+
+    /** Move the finger opposite the viewport, keeping the original hit inside the pane. */
+    private fun scrollGesture(params: JSONObject, width: Int, height: Int): JSONObject {
+        require(params.has("x") == params.has("y")) { "Scroll requires both coordinates" }
+        val x = if (params.has("x")) params.getDouble("x") else width * 0.5
+        val y = if (params.has("y")) params.getDouble("y") else height * 0.5
+        require(x >= 0 && x < width && y >= 0 && y < height) { "Scroll point outside the target" }
+        val (dx, dy) = when (params.getString("direction")) {
+            "down" -> 0.0 to -height * 0.4
+            "up" -> 0.0 to height * 0.4
+            "right" -> -width * 0.4 to 0.0
+            "left" -> width * 0.4 to 0.0
+            else -> error("Invalid scroll direction")
+        }
+        val endX = (x + dx).coerceIn(0.0, width - 1.0)
+        val endY = (y + dy).coerceIn(0.0, height - 1.0)
+        require(kotlin.math.abs(endX - x) + kotlin.math.abs(endY - y) >= 16) {
+            "Insufficient room to scroll. Choose a point farther from the edge."
+        }
+        return JSONObject(params.toString()).apply {
+            remove("direction"); remove("x"); remove("y")
+            put("start_x", x); put("start_y", y); put("end_x", endX); put("end_y", endY)
+            put("duration", 260)
+        }
+    }
+
     /** Serializes selection, control acquisition and input without holding capture behind input. */
     private fun executeOperation(request: JSONObject): JSONObject = synchronized(operationLock) {
         val operation = request.getString("operation")
@@ -199,7 +246,7 @@ internal class AndroidUiAutomation(
         if (operation == "surface_capabilities") {
             check(Build.VERSION.SDK_INT >= 30) { "Remote device capture requires Android 11 or later" }
             return@synchronized JSONObject().put("maxFps", 60).put("physicalKeyboard", uiServer.isAuthorized())
-                .put("systemKeys", JSONArray(listOf("BACK", "HOME", "RECENTS", "ENTER", "BACKSPACE", "DELETE", "LEFT", "RIGHT", "NOTIFICATIONS", "QUICK_SETTINGS"))).put("textMode", "insert")
+                .put("systemKeys", systemKeys()).put("textMode", "insert")
         }
         if (operation == "begin_surface_control") {
             check(manualControl == null) { "Another page already controls this device" }
@@ -247,6 +294,9 @@ internal class AndroidUiAutomation(
             }
             hosted.forEach { (displayId, overlay) ->
                 val active = native.filter { it.optInt("displayId", -1) == displayId }
+                val width = overlay.getInt("sourceWidth")
+                val height = overlay.getInt("sourceHeight")
+                overlay.put("inputBounds", "[0,0][$width,$height]")
                 overlay.put("isActive", active.any { it.getBoolean("isActive") })
                     .put("isFocused", active.any { it.getBoolean("isFocused") })
                 overlay.remove("displayId")
@@ -278,10 +328,20 @@ internal class AndroidUiAutomation(
             parameters.remove("window_id")
             parameters.put("display_id", displayId)
         }
+        if (operation == "scroll") {
+            val gesture = scrollGesture(parameters, parameters)
+            return@synchronized readProviderResponse(JSONObject().put("operation", "swipe").put("parameters", gesture))
+        }
         val result = readProviderResponse(JSONObject().put("operation", operation).put("parameters", parameters))
         if (operation == "focus_window") selectedWindowId = checkNotNull(targetId)
         if (virtual != null && operation == "get_page_info") result.put("windowId", targetId)
         if (operation == "get_page_info" && targetId != null) selectedWindowId = targetId
+        if (operation == "get_page_info") {
+            result.optJSONObject("uiElements")?.let { root ->
+                val properties = root.optJSONObject("properties") ?: JSONObject().also { root.put("properties", it) }
+                properties.put("systemKeys", systemKeys())
+            }
+        }
         result.remove("displayId")
         result
     }
@@ -298,6 +358,16 @@ internal class AndroidUiAutomation(
                     check(uiServer.isAuthorized()) { "Remote secondary display access requires authorized shell or Root access" }
                     put("display_id", target.substring(8).toInt())
                 } else if (hosted != null) put("display_id", hosted.getInt("displayId")) else put("window_id", target)
+            }
+        }
+        // Translate semantic actions only. Raw wheel events retain their original deltas.
+        mapped.optJSONArray("inputs")?.objects()?.forEach { input ->
+            if (input.optString("type") == "action") {
+                val action = input.getJSONObject("action")
+                if (action.getString("operation") == "scroll") {
+                    val gesture = scrollGesture(action.getJSONObject("parameters"), mapped)
+                    action.put("operation", "swipe").put("parameters", gesture)
+                }
             }
         }
         return readProviderResponse(JSONObject().put("operation", request.getString("operation")).put("parameters", mapped))

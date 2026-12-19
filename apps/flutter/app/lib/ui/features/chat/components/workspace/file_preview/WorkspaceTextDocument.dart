@@ -37,6 +37,14 @@ class WorkspaceTextDocument extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Applies an external snapshot only while the draft remains unchanged since reading began.
+  void refreshText(String text, String expectedText) {
+    if (_saving || _isDirty || _text != expectedText || _text == text) return;
+    _text = text;
+    _savedText = text;
+    notifyListeners();
+  }
+
   /// Changes text zoom while keeping the editor within readable bounds.
   void updateScale(double scale) {
     final next = scale.clamp(0.6, 2.5);

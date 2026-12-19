@@ -5,24 +5,39 @@ export const INDICATOR_ROUTE = "toolpkg:com.operit.ui_automation:ui:indicator";
 const WINDOW_ID = "automation-activity";
 const AUTOMATION_TOOLS = new Set([
   "list_windows", "focus_window", "get_page_info", "tap", "long_press",
-  "click_element", "set_input_text", "press_key", "swipe",
+  "click_element", "set_input_text", "press_key", "scroll", "swipe",
 ]);
 type Bounds = { left: number; top: number; right: number; bottom: number };
-type Surface = { id: string; bounds?: Bounds; visible: boolean };
+type Surface = { id: string; bounds?: Bounds; input?: Bounds; visible: boolean };
+export type CursorTarget = {
+  x: number; y: number; endX?: number; endY?: number; holdMillis?: number;
+  sourceWidth?: number; sourceHeight?: number;
+};
+type Source = Pick<CursorTarget, "sourceWidth" | "sourceHeight">;
+const sources = new Map<string, Source>();
+let sequence = 0;
 const activeChats = new Map<string, string | undefined>();
 const voiceTargets = new Map<string, string>();
+// Tool runtimes are per invocation. Retain only a bounded text receipt for
+// the next attempt on this chat's selected window, never frames or commands to run.
+const pausedHistory = new Map<string, string>();
 // An aborted planner must not be replaced by individual clicks in the same response.
 const failedTurns = new Set<string>();
 
 /** Publishes a single live tool receiver per chat, scoped to this invocation. */
-export function attachVoice(chatId: string, id: string): void {
+export function attachVoice(chatId: string, id: string): string {
   if (!activeChats.has(chatId) || voiceTargets.has(chatId)) throw Error("当前对话无法接入语音引导");
   voiceTargets.set(chatId, id);
+  const history = pausedHistory.get(chatId);
+  pausedHistory.delete(chatId);
+  return history || "";
 }
 
 /** Prevents a finishing invocation from detaching its successor. */
-export function detachVoice(chatId: string, id: string): void {
-  if (voiceTargets.get(chatId) === id) voiceTargets.delete(chatId);
+export function detachVoice(chatId: string, id: string, history?: string, target?: string): void {
+  if (voiceTargets.get(chatId) !== id) return;
+  voiceTargets.delete(chatId);
+  if (history && target && activeChats.get(chatId) === target) pausedHistory.set(chatId, history.slice(0, 2048));
 }
 
 /** Offers only the running operation to the host and rejects stale recording targets. */
@@ -40,7 +55,6 @@ let serial = 0;
 let visibility: "unknown" | "foreground" | "background" | "detached" = "unknown";
 let pending: Promise<void> = Promise.resolve();
 let refresh: ReturnType<typeof setTimeout> | undefined;
-let querying = false;
 let closeWindowsPending = false;
 
 /** Serializes chat changes, target refreshes and host requests. */
@@ -51,12 +65,20 @@ function enqueue(action: () => Promise<void>): Promise<void> {
 }
 
 /** Keeps the chosen window across subsequent coordinate/key operations. */
-export function beginOperation(chatId: string, windowId?: string | null): Promise<void> {
+export function beginOperation(chatId: string, windowId?: string | null, sourceBounds?: string, checkOnly = false): Promise<void> {
   return enqueue(async () => {
     if (!chatId?.trim()) throw new Error("UI operation requires a chat context");
     if (failedTurns.has(chatId)) throw Error("本轮 UI 自动化已停止，禁止改用基础工具或重新启动。请报告进度并等待用户下一条消息。");
-    if (visibility === "detached") return;
+    if (checkOnly || visibility === "detached") return;
     const target = windowId === null ? undefined : windowId?.trim() || activeChats.get(chatId);
+    if (activeChats.get(chatId) !== target) {
+      sources.delete(chatId);
+      pausedHistory.delete(chatId);
+    }
+    const source = target && parseBounds(sourceBounds);
+    if (source && source.left === 0 && source.top === 0) {
+      sources.set(chatId, { sourceWidth: source.right, sourceHeight: source.bottom });
+    }
     // The refresh loop already follows this window while the action queue runs.
     if (target && activeChats.get(chatId) === target && refresh !== undefined) return;
     activeChats.set(chatId, target);
@@ -68,10 +90,13 @@ export function beginOperation(chatId: string, windowId?: string | null): Promis
 export function completeOperation(chatId: string, closeWindows = false, failed = false): Promise<void> {
   return enqueue(async () => {
     if (!chatId?.trim()) throw new Error("UI operation requires a chat context");
-    if (failed && activeChats.has(chatId)) failedTurns.add(chatId);
+    // Selection can fail before an overlay is attached. It still ends this turn.
+    if (failed) failedTurns.add(chatId);
     closeWindowsPending ||= closeWindows || activeChats.has(chatId);
     voiceTargets.delete(chatId);
     activeChats.delete(chatId);
+    pausedHistory.delete(chatId);
+    sources.delete(chatId);
     await releaseScreens();
     await reconcile();
   });
@@ -119,10 +144,8 @@ async function reconcile(): Promise<void> {
 
   let native: Awaited<ReturnType<typeof Tools.UI.listWindows>>["windows"] = [];
   if ([...targets].some(target => target !== undefined)) {
-    querying = true;
     try { native = (await Tools.UI.listWindows()).windows; }
     catch { /* An unavailable provider hides the target instead of marking a different window. */ }
-    finally { querying = false; }
   }
 
   // Recover after a main-runtime restart without adopting another plugin surface.
@@ -133,6 +156,19 @@ async function reconcile(): Promise<void> {
     }
   }
   const desired = new Set([...targets].map(target => target ?? ""));
+  // A handover within one chat keeps the same native pointer window alive.
+  // Never take a surface still owned by another active target.
+  for (const target of targets) {
+    if (!target || surfaces.has(target)) continue;
+    const selected = native.find(window => window.windowId === target && !window.isMinimized);
+    if (!parseBounds(selected?.bounds)) continue;
+    const unused = [...surfaces].find(([key, surface]) =>
+      !!key && !desired.has(key) && owned.some(window => window.id === surface.id));
+    if (unused) {
+      surfaces.delete(unused[0]);
+      surfaces.set(target, unused[1]);
+    }
+  }
   for (const [target, surface] of surfaces) {
     if (!desired.has(target)) {
       if (owned.some(window => window.id === surface.id)) await windows.close(surface.id);
@@ -147,6 +183,7 @@ async function reconcile(): Promise<void> {
     if (surface && !owned.some(window => window.id === surface!.id)) {
       surfaces.delete(key); surface = undefined;
     }
+    const input = parseBounds(selected?.inputBounds);
     if (target !== undefined && !bounds) {
       if (surface?.visible) { await windows.hide(surface.id); surface.visible = false; }
       continue;
@@ -158,8 +195,9 @@ async function reconcile(): Promise<void> {
         ...(bounds ? {} : { fill: true }),
         options: { clickThrough: true, focusable: false, ...(bounds ? { screenBounds: bounds } : {}) },
       });
-      surfaces.set(key, { id, bounds, visible: true });
+      surfaces.set(key, { id, bounds, input, visible: true });
     } else {
+      surface.input = input;
       if (bounds && JSON.stringify(bounds) !== JSON.stringify(surface.bounds)) {
         await windows.update(surface.id, { screenBounds: bounds });
         surface.bounds = bounds;
@@ -169,23 +207,73 @@ async function reconcile(): Promise<void> {
   }
 }
 
-/** Native tool calls also propagate their explicit window selection. */
+/** Dispatches only to the live, visible surface. Never reopen a finished operation. */
+export async function pointCursor({ chatId, gesture }: { chatId: string; gesture: CursorTarget }): Promise<void> {
+  if (!activeChats.has(chatId) || visibility === "detached") return;
+  const target = activeChats.get(chatId);
+  const surface = surfaces.get(target ?? "") ?? surfaces.get("");
+  if (!surface?.visible || !Number.isFinite(gesture.x) || !Number.isFinite(gesture.y)) return;
+  const cursor = { ...sources.get(chatId), ...gesture, sequence: ++sequence };
+  const input = surface.input;
+  if (input) {
+    cursor.x -= input.left;
+    cursor.y -= input.top;
+    if (cursor.endX !== undefined) cursor.endX -= input.left;
+    if (cursor.endY !== undefined) cursor.endY -= input.top;
+    cursor.sourceWidth = input.right - input.left;
+    cursor.sourceHeight = input.bottom - input.top;
+  }
+  await ToolPkg.ui.floatingWindows.update(surface.id, {}, { cursor });
+}
+
+/** Direct native calls bypass the package wrappers. Selectors resolve only after execution. */
 export async function onToolLifecycle(event: ToolPkg.ToolLifecycleHookEvent): Promise<void> {
-  if (event.eventName !== "tool_execution_started" || visibility === "detached") return;
-  const { toolName, runtimeContext, parameters } = event.eventPayload;
-  if (querying && toolName === "list_windows") return;
+  if (visibility === "detached") return;
+  const { toolName, runtimeContext, parameters, success, resultJson } = event.eventPayload;
+  if (toolName === "list_windows") return;
   if (toolName === "focus_window" && parameters?.close_windows === "true") return;
   const chatId = runtimeContext?.chatId;
   if (!chatId || !AUTOMATION_TOOLS.has(toolName)) return;
-  await beginOperation(chatId, toolName === "focus_window" ? parameters?.window_id ?? null :
-    toolName === "get_page_info" ? parameters?.window_id : undefined);
+  if (toolName === "focus_window" || (toolName === "get_page_info" && parameters?.window_id)) {
+    if (event.eventName === "tool_execution_result" && success) {
+      await beginOperation(chatId, parameters?.window_id ?? null, (resultJson as UIPageResultData | undefined)?.uiElements?.bounds);
+    }
+    return;
+  }
+  if (event.eventName === "tool_execution_result" && success && activeChats.has(chatId)) {
+    const data = resultJson as { coordinates?: number[]; uiElements?: { bounds?: string } } | undefined;
+    if (toolName === "get_page_info" && data?.uiElements?.bounds) {
+      await beginOperation(chatId, undefined, data.uiElements.bounds);
+    }
+    if ((toolName === "click_element" || toolName === "tap") && data?.coordinates) {
+      const [x, y] = data.coordinates;
+      await pointCursor({ chatId, gesture: { x, y } });
+    }
+    return;
+  }
+  if (event.eventName !== "tool_execution_started") return;
+  await beginOperation(chatId);
+  if (toolName === "long_press") {
+    await pointCursor({ chatId, gesture: { x: Number(parameters?.x), y: Number(parameters?.y), holdMillis: 600 } });
+  } else if (toolName === "swipe") {
+    await pointCursor({ chatId, gesture: {
+      x: Number(parameters?.start_x), y: Number(parameters?.start_y),
+      endX: Number(parameters?.end_x), endY: Number(parameters?.end_y), holdMillis: Number(parameters?.duration ?? 300),
+    } });
+  }
 }
 
 export async function onChatState(event: ToolPkg.ChatRuntimeHookEvent): Promise<void> {
   const { chatId, isActive } = event.eventPayload;
   if (!isActive) {
-    await completeOperation(chatId);
-    failedTurns.delete(chatId);
+    // Closing the overlay alone leaves an in-flight tool free to dispatch.
+    const receiver = voiceTargets.get(chatId);
+    try {
+      if (receiver) await ToolPkg.ipc.call("ui_automation.stop." + receiver, {});
+    } finally {
+      if (!voiceTargets.has(chatId) || voiceTargets.get(chatId) === receiver) await completeOperation(chatId);
+      failedTurns.delete(chatId);
+    }
   }
 }
 
@@ -199,6 +287,8 @@ export async function onAppLifecycle(event: ToolPkg.AppLifecycleHookEvent): Prom
       voiceTargets.clear();
       failedTurns.clear();
       activeChats.clear();
+      pausedHistory.clear();
+      sources.clear();
       await releaseScreens();
     }
     await reconcile();

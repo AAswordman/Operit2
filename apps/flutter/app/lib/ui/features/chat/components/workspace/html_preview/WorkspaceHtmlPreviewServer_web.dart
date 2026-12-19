@@ -5,6 +5,7 @@ import 'dart:js_interop';
 
 import '../file_preview/WorkspaceMediaSource.dart';
 import 'WorkspaceHtmlPreviewServer.dart';
+import 'WorkspaceHtmlPreviewTheme.dart';
 
 /// Registers only the active file's range callbacks with the browser Host.
 @JS('operitMedia.open')
@@ -61,7 +62,8 @@ class WorkspaceHtmlPreviewServerImpl implements WorkspaceHtmlPreviewServer {
     final bytes = await onReadWorkspaceFileBytes(entryPath);
     final html = utf8.decode(bytes, allowMalformed: true);
     final expandedHtml = await _inlineHtmlResources(html, entryPath);
-    _uri = Uri.dataFromBytes(utf8.encode(expandedHtml), mimeType: 'text/html');
+    final themedHtml = await applyWorkspaceHtmlPreviewTheme(expandedHtml);
+    _uri = Uri.dataFromBytes(utf8.encode(themedHtml), mimeType: 'text/html');
     return _uri!;
   }
 

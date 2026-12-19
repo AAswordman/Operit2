@@ -19,7 +19,8 @@
             "cwd": "${workspaceFolder}/apps/flutter/app",
             "program": "${workspaceFolder}/apps/flutter/app/lib/main.dart",
             "request": "launch",
-            "type": "dart"
+            "type": "dart",
+            "toolArgs": ["--no-start-paused"]
         },
         {
             "name": "Operit2 Debug: Web (isolated)",

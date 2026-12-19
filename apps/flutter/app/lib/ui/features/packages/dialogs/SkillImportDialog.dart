@@ -193,9 +193,7 @@ class _SkillImportDialogState extends State<SkillImportDialog> {
                                         overflow: TextOverflow.ellipsis,
                                       ),
                                       trailing: IconButton(
-                                        tooltip: l10n.removeAttachment(
-                                          _attachments[index].name,
-                                        ),
+                                        tooltip: l10n.close,
                                         onPressed: _busy
                                             ? null
                                             : () {

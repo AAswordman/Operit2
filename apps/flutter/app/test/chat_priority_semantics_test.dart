@@ -129,11 +129,26 @@ void main() {
           expect(tester.getSemantics(target).childrenCount, 0);
           return target;
         }
+        Finder expectUnnamedAction() {
+          final target = find.byKey(const ValueKey<String>('chat.send'));
+          expect(target, findsOneWidget);
+          expect(
+            tester.getSemantics(target),
+            isSemantics(
+              isButton: true,
+              hasEnabledState: true,
+              isEnabled: true,
+              hasTapAction: true,
+            ),
+          );
+          expect(tester.getSemantics(target).childrenCount, 0);
+          return target;
+        }
 
-        expectAction(l10n.chatVoiceInput);
+        expectUnnamedAction();
         controller.text = '   ';
         await tester.pump();
-        expectAction(l10n.chatVoiceInput);
+        expectUnnamedAction();
         controller.text = 'Draft';
         await tester.pump();
         expectAction(l10n.send);
@@ -187,10 +202,10 @@ void main() {
           attachments = [];
         });
         await tester.pump();
-        expectAction(l10n.chatVoiceInput);
+        expectUnnamedAction();
         _perform(
           tester,
-          expectAction(l10n.chatVoiceInput),
+          expectUnnamedAction(),
           SemanticsAction.tap,
         );
         await tester.pump();

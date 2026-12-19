@@ -1049,6 +1049,18 @@ fn internalToolCategoriesEnSource() -> Vec<SystemToolPromptCategory> {
                     "",
                 ),
                 tool(
+                    "scroll",
+                    "Scroll the content and observe again. Omit both coordinates for the center.",
+                    "",
+                    vec![
+                        param("direction", "string", "Viewport direction (up/down/left/right)", true, None),
+                        param("x", "integer", "Optional pane x", false, None),
+                        param("y", "integer", "Optional pane y", false, None),
+                    ],
+                    "",
+                    "",
+                ),
+                tool(
                     "swipe",
                     "Swipe from start to end coordinates.",
                     "",
@@ -2301,6 +2313,18 @@ fn internalToolCategoriesCnSource() -> Vec<SystemToolPromptCategory> {
                     vec![
                         param("x", "integer", "x 坐标", true, None),
                         param("y", "integer", "y 坐标", true, None),
+                    ],
+                    "",
+                    "",
+                ),
+                tool(
+                    "scroll",
+                    "滚动后重新观察。省略坐标时滚动窗口中心。",
+                    "",
+                    vec![
+                        param("direction", "string", "滚动方向 (up/down/left/right)", true, None),
+                        param("x", "integer", "可选，区域 x 坐标", false, None),
+                        param("y", "integer", "可选，区域 y 坐标", false, None),
                     ],
                     "",
                     "",

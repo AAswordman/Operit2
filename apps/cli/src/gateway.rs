@@ -1310,6 +1310,19 @@ async fn dispatch_identity_operation(
 
 /// Admits one identity and connects its persistent standard Link client.
 pub(crate) async fn attach_gateway_client() -> Option<GatewayCoreLinkClient> {
+    // A restarted owner can publish its control endpoint before the identity's
+    // standard Link endpoint accepts clients. Retry only connection setup.
+    // No command or model request has been submitted at this boundary.
+    for delay in [0, 50, 100, 200, 400, 800] {
+        if delay != 0 { tokio::time::sleep(std::time::Duration::from_millis(delay)).await; }
+        if let Some(client) = attach_gateway_client_once().await { return Some(client); }
+        let paths = GatewayPaths::for_active_identity().ok()?;
+        if !owner_lock_held(&paths) && !device_owner_starting() { return None; }
+    }
+    None
+}
+
+async fn attach_gateway_client_once() -> Option<GatewayCoreLinkClient> {
     let paths = GatewayPaths::for_active_identity().ok()?;
     if !owner_lock_held(&paths) && !device_owner_starting() {
         return None;

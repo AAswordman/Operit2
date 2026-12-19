@@ -68,3 +68,49 @@ async fn accessibility_worker_keeps_one_channel_and_clears_the_target() {
     assert!(host.list_windows().await.unwrap().is_empty());
     assert_eq!(starts.load(Ordering::Relaxed), 2);
 }
+
+/// Exercises hidden-process startup, error recovery and live page decoding through the real host.
+#[tokio::test]
+async fn embedded_windows_provider_handles_cold_starts_and_invalid_targets() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().to_owned();
+    let provider = Arc::new(move || {
+        let command = super::ui_provider::command(&root)?;
+        assert_eq!(
+            std::path::Path::new(command.get_program())
+                .extension()
+                .unwrap(),
+            "exe"
+        );
+        Ok(command)
+    });
+    let host =
+        ScriptUiAutomationHost::from_command(provider.clone()).with_window_previews(provider);
+    let (windows, displays) = tokio::join!(host.list_windows(), host.list_displays());
+    windows.unwrap();
+    assert!(!displays.unwrap().is_empty());
+    host.surface_capabilities().await.unwrap();
+    let error = host.get_page_info(Some("0")).await.unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("get_page_info: InvalidOperationException"),
+        "{}",
+        error.message
+    );
+    host.list_windows().await.unwrap();
+    if let Ok(id) = std::env::var("OPERIT_UI_STRESS_WINDOW") {
+        let (page, frame) = tokio::join!(
+            host.get_page_info(Some(&id)),
+            host.capture_surface(Some(&id), 640, 80)
+        );
+        assert_eq!(page.unwrap().window_id, id);
+        assert!(frame.unwrap().width > 0);
+        assert_eq!(host.get_page_info(None).await.unwrap().window_id, id);
+        assert!(host
+            .capture_screenshot()
+            .await
+            .unwrap()
+            .starts_with(b"\x89PNG"));
+    }
+}

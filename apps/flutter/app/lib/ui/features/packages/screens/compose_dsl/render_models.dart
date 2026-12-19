@@ -60,6 +60,7 @@ const _composeNodeTypes = <String, String>{
   'inkwell': 'InkWell',
   'svg': 'Svg',
   'gradientrule': 'GradientRule',
+  'automationcursor': 'AutomationCursor',
   'glowborder': 'GlowBorder',
   'loadingindicator': 'LoadingIndicator',
   'activitydots': 'ActivityDots',

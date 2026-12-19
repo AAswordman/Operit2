@@ -112,39 +112,6 @@ void main() {
     RecordPlatform.instance = originalPlatform;
   });
 
-  testWidgets('only a live receiver exposes a tool microphone', (tester) async {
-    final core = FakeChatVoiceInputCore();
-    final session = _listeningSession(core);
-    final received = <String>[];
-    await _pumpSwitcher(
-      tester,
-      session,
-      composer: ChatToolVoiceButton(session: session),
-    );
-    expect(find.byIcon(Icons.mic), findsNothing);
-    session.setTarget((
-      id: 'task',
-      send: (phrase) async {
-        received.add(phrase);
-        return true;
-      },
-    ));
-    await tester.pump();
-    expect(find.byIcon(Icons.mic), findsOneWidget);
-    final receiver = session.target.value;
-    session.setTarget(null);
-    await tester.pump();
-    expect(find.byIcon(Icons.mic), findsNothing);
-    session.setTarget(receiver);
-    await tester.pump();
-    await tester.tap(find.byIcon(Icons.mic));
-    await _settleSwap(tester);
-    core.partials.add('下一步');
-    await tester.pump();
-    expect(received, ['下一步']);
-    await _release(tester, session);
-  });
-
   testWidgets('swaps the composer for the card while listening', (tester) async {
     final core = FakeChatVoiceInputCore();
     final session = _listeningSession(core);

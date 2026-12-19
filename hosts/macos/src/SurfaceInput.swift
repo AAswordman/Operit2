@@ -13,13 +13,15 @@ final class DeviceSurfaceInput {
     private var clickAt: TimeInterval = 0
     private var clickCount: Int64 = 0
     private let permitted: () -> Bool
-    private let post: (CGEvent) -> Void
+    private let displayPost: (CGEvent) throws -> Void
+    private var post: (CGEvent) throws -> Void
+    private var destination: String?
     private let displayFrame: (String?) throws -> CGRect
 
     init(permitted: @escaping () -> Bool = { AXIsProcessTrusted() && CGPreflightPostEventAccess() },
-         post: @escaping (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) },
+         post: @escaping (CGEvent) throws -> Void = { $0.post(tap: .cghidEventTap) },
          displayFrame: @escaping (String?) throws -> CGRect = DeviceSurfaceInput.display) {
-        self.permitted = permitted; self.post = post; self.displayFrame = displayFrame
+        self.permitted = permitted; self.displayPost = post; self.post = post; self.displayFrame = displayFrame
     }
 
     nonisolated private static func failure(_ message: String) -> NSError {
@@ -44,15 +46,26 @@ final class DeviceSurfaceInput {
         return frame
     }
 
-    private static func attribute(_ element: AXUIElement, _ name: String) throws -> CFTypeRef {
+    static func requestAccessibilityTree(_ application: AXUIElement) {
+        for attribute in ["AXManualAccessibility", "AXEnhancedUserInterface"] {
+            AXUIElementSetAttributeValue(application, attribute as CFString, kCFBooleanTrue)
+        }
+    }
+
+    static func attribute(_ element: AXUIElement, _ name: String) throws -> CFTypeRef {
         var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success, let value = value else {
-            throw failure("The selected window is unavailable; refresh the window list")
+        var status = AXUIElementCopyAttributeValue(element, name as CFString, &value)
+        // Only a read can be retried safely. Never replay an action with an uncertain result.
+        if status == .cannotComplete {
+            status = AXUIElementCopyAttributeValue(element, name as CFString, &value)
+        }
+        guard status == .success, let value else {
+            throw failure("Cannot read \(name) on the selected window (AX \(status.rawValue))")
         }
         return value
     }
 
-    private static func frame(_ window: AXUIElement) throws -> CGRect {
+    static func frame(_ window: AXUIElement) throws -> CGRect {
         let position = try attribute(window, kAXPositionAttribute)
         let size = try attribute(window, kAXSizeAttribute)
         var origin = CGPoint.zero, dimensions = CGSize.zero
@@ -64,40 +77,105 @@ final class DeviceSurfaceInput {
         return CGRect(origin: origin, size: dimensions)
     }
 
-    private static func window(_ identity: String) throws -> (NSRunningApplication, AXUIElement) {
-        let parts = identity.split(separator: ":")
-        guard parts.count == 2, let pid = Int32(parts[0]), let hash = UInt(parts[1]),
-              let application = NSRunningApplication(processIdentifier: pid), !application.isTerminated else {
-            throw failure("The selected window is unavailable; refresh the window list")
+    /// The PID and the unique matching AX window are the routing authority.
+    /// Launch Services metadata can briefly disappear while switching apps.
+    static func window(_ identity: String) throws -> (pid_t, AXUIElement) {
+        let parts = identity.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 2, let pid = pid_t(parts[0]), pid > 0, let hash = UInt(parts[1]) else {
+            throw failure("Invalid native window identity")
         }
-        let value = try attribute(AXUIElementCreateApplication(pid), kAXWindowsAttribute)
-        guard let windows = value as? [AXUIElement], let window = windows.first(where: { CFHash($0) == hash }) else {
-            throw failure("The selected window has closed; refresh the window list")
+        let owner = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(owner, 0.25)
+        let windows = try attribute(owner, kAXWindowsAttribute) as? [AXUIElement] ?? []
+        let matches = windows.filter { CFHash($0) == hash }
+        var actual: pid_t = 0
+        guard matches.count == 1,
+              let target = matches.first, AXUIElementGetPid(target, &actual) == .success, actual == pid else {
+            throw failure("The selected window has closed or is ambiguous; refresh the window list")
         }
-        return (application, window)
+        return (pid, target)
     }
 
-    /// Screen viewing remains available before Accessibility is granted; only window targets need AX.
-    static func listWindows() -> [[String: Any]] {
-        guard AXIsProcessTrusted() else { return [] }
-        var result: [[String: Any]] = []
-        for app in NSWorkspace.shared.runningApplications where !app.isTerminated {
-            guard let value = try? attribute(AXUIElementCreateApplication(app.processIdentifier), kAXWindowsAttribute),
-                  let windows = value as? [AXUIElement] else { continue }
-            for window in windows {
-                guard let frame = try? frame(window) else { continue }
-                let focused = (try? attribute(window, kAXFocusedAttribute)) as? Bool == true
-                result.append([
-                    "windowId": "\(app.processIdentifier):\(CFHash(window))",
-                    "title": (try? attribute(window, kAXTitleAttribute)) as? String ?? app.localizedName ?? "Window",
-                    "packageName": app.bundleIdentifier ?? "",
-                    "bounds": "[\(Int(frame.minX.rounded())),\(Int(frame.minY.rounded()))][\(Int(frame.maxX.rounded())),\(Int(frame.maxY.rounded()))]",
-                    "isActive": app.isActive && focused, "isFocused": app.isActive && focused,
-                    "isMinimized": (try? attribute(window, kAXMinimizedAttribute)) as? Bool == true,
-                ])
-            }
+    static func nativeWindows() -> [[String: Any]] {
+        CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    }
+
+    /// Resolve the WindowServer number only for pixel capture and raw pointer delivery.
+    nonisolated static func windowNumber(_ native: [[String: Any]], pid: pid_t, frame: CGRect) throws -> CGWindowID {
+        let matches = native.compactMap { row -> CGWindowID? in
+            guard row[kCGWindowOwnerPID as String] as? pid_t == pid, row[kCGWindowLayer as String] as? Int == 0,
+                  let geometry = row[kCGWindowBounds as String] as? NSDictionary,
+                  let candidate = CGRect(dictionaryRepresentation: geometry),
+                  abs(candidate.minX - frame.minX) < 1, abs(candidate.minY - frame.minY) < 1,
+                  abs(candidate.width - frame.width) < 1, abs(candidate.height - frame.height) < 1 else { return nil }
+            return row[kCGWindowNumber as String] as? CGWindowID
         }
-        return result
+        guard matches.count == 1 else { throw failure("Could not resolve the exact selected capture window") }
+        return matches[0]
+    }
+
+    static func windowWheel(_ event: CGEvent, number: CGWindowID, location: CGPoint) throws -> CGEvent {
+        // A wheel posted to a PID alone arrives with windowNumber 0.
+        // Keep AppKit's window binding while replacing the carrier's payload.
+        guard let wheel = NSEvent.mouseEvent(with: .mouseMoved, location: location,
+            modifierFlags: NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue)),
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: Int(number),
+            context: nil, eventNumber: 0, clickCount: 0, pressure: 0)?.cgEvent else {
+            throw Self.failure("Could not bind scroll to the selected window")
+        }
+        wheel.type = .scrollWheel
+        for field: CGEventField in [.scrollWheelEventIsContinuous, .scrollWheelEventDeltaAxis1,
+            .scrollWheelEventDeltaAxis2, .scrollWheelEventPointDeltaAxis1, .scrollWheelEventPointDeltaAxis2,
+            .scrollWheelEventFixedPtDeltaAxis1, .scrollWheelEventFixedPtDeltaAxis2] {
+            wheel.setIntegerValueField(field, value: event.getIntegerValueField(field))
+        }
+        return wheel
+    }
+
+    /// Both AI and window-scoped manual input bypass the global event tap. The
+    /// route stays bound through release, even if the window subsequently closes.
+    func routeToWindow(pid: pid_t, window: AXUIElement, frame: CGRect, pointer: Bool) throws {
+        let number = pointer ? try Self.windowNumber(Self.nativeWindows(), pid: pid, frame: frame) : nil
+        let top = CGDisplayBounds(CGMainDisplayID()).height
+        post = { event in
+            if event.type == .keyDown || event.type == .keyUp || event.type == .flagsChanged {
+                let focused = try Self.attribute(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute)
+                guard CFEqual(focused, window) else { throw Self.failure("No keyboard destination in the selected window") }
+                event.postToPid(pid)
+                return
+            }
+            guard let number = number else { throw Self.failure("Missing pointer destination") }
+            // Even PID-targeted mouseDown can raise a covered window without
+            // activating its application. Never fall back to it in the background.
+            if [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type) {
+                let top = Self.nativeWindows().first {
+                    $0[kCGWindowLayer as String] as? Int == 0 && $0[kCGWindowIsOnscreen as String] as? Bool == true
+                }
+                guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+                      top?[kCGWindowNumber as String] as? CGWindowID == number else {
+                    throw Self.failure("UI_INPUT_REJECTED: This control has no supported background action.")
+                }
+            }
+            // The NSEvent bridge flips the window-local ordinate against the main display.
+            let location = CGPoint(x: event.location.x - frame.minX, y: top - (event.location.y - frame.minY))
+            let native: CGEvent
+            if event.type == .scrollWheel {
+                native = try Self.windowWheel(event, number: number, location: location)
+            } else {
+                guard let kind = NSEvent.EventType(rawValue: UInt(event.type.rawValue)),
+                      let click = NSEvent.mouseEvent(with: kind, location: location,
+                          modifierFlags: NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue)),
+                          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: Int(number), context: nil,
+                          eventNumber: 1, clickCount: Int(event.getIntegerValueField(.mouseEventClickState)),
+                          pressure: [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type) ? 1 : 0)?.cgEvent
+                else { throw Self.failure("Could not create a window-local pointer event") }
+                click.setIntegerValueField(.mouseEventButtonNumber, value: event.getIntegerValueField(.mouseEventButtonNumber))
+                native = click
+            }
+            native.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(number))
+            native.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(number))
+            native.postToPid(pid)
+        }
     }
 
     private var flags: CGEventFlags {
@@ -112,8 +190,11 @@ final class DeviceSurfaceInput {
 
     private func emit(_ event: CGEvent?) throws {
         guard let event = event else { throw Self.failure("macOS could not create a remote input event") }
-        event.flags = flags; post(event)
+        event.flags = flags; try post(event)
     }
+
+    private static let usages = ["ENTER":40,"SPACE":44,"TAB":43,"ESCAPE":41,"BACKSPACE":42,"DELETE":76,"HOME":74,"END":77,"LEFT":80,"UP":82,"RIGHT":79,"DOWN":81]
+    static let systemKeys = usages.keys.sorted()
 
     private static let keyCodes: [Int: CGKeyCode] = {
         var codes: [Int: CGKeyCode] = [30:18,31:19,32:20,33:21,34:23,35:22,36:26,37:28,38:25,39:29,
@@ -174,7 +255,7 @@ final class DeviceSurfaceInput {
                     throw Self.failure("macOS could not create a Unicode input event")
                 }
                 chunk.withUnsafeBufferPointer { event.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: $0.baseAddress!) }
-                event.flags = []; post(event)
+                event.flags = []; try post(event)
             }
             start = end
         }
@@ -219,26 +300,25 @@ final class DeviceSurfaceInput {
             }
             return
         }
+        if destination != identity {
+            try release()
+            destination = identity
+            clickButton = -1
+            point = .zero
+        }
         var target: AXUIElement?
         let frame: CGRect
         if let identity = identity, !identity.hasPrefix("display:") {
-            let (app, window) = try Self.window(identity)
+            let (pid, window) = try Self.window(identity)
             guard (try Self.attribute(window, kAXMinimizedAttribute)) as? Bool != true else {
                 throw Self.failure("The selected window is minimized; restore it before taking control")
             }
-            if !app.isActive || (try? Self.attribute(window, kAXFocusedAttribute)) as? Bool != true {
-                if !app.isActive { app.activate(options: []) }
-                guard AXUIElementPerformAction(window, kAXRaiseAction as CFString) == .success else {
-                    throw Self.failure("macOS denied focus to the selected window")
-                }
-            }
-            let deadline = ProcessInfo.processInfo.systemUptime + 2
-            while !app.isActive || (try? Self.attribute(window, kAXFocusedAttribute)) as? Bool != true {
-                guard ProcessInfo.processInfo.systemUptime < deadline else { throw Self.failure("macOS did not focus the selected window") }
-                try await Task.sleep(nanoseconds: 20_000_000)
-            }
             frame = try Self.frame(window); target = window
-        } else { frame = try displayFrame(identity) }
+            try routeToWindow(pid: pid, window: window, frame: frame, pointer: true)
+        } else {
+            frame = try displayFrame(identity)
+            post = displayPost
+        }
         do {
             for input in inputs {
                 switch input["type"] as? String {
@@ -251,7 +331,8 @@ final class DeviceSurfaceInput {
                 case "scroll":
                     guard let dx = input["dx"] as? Double, let dy = input["dy"] as? Double, dx.isFinite, dy.isFinite,
                           abs(dx) <= 100000, abs(dy) <= 100000 else { throw Self.failure("Invalid scroll delta") }
-                    try emit(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(-dy.rounded()), wheel2: Int32(-dx.rounded()), wheel3: 0))
+                    let location = target == nil ? nil : try coordinate(input, x: "x", y: "y", frame: frame)
+                    try wheel(dx, dy, at: location)
                 case "text":
                     guard let value = input["text"] as? String else { throw Self.failure("Invalid text input") }
                     try text(value)
@@ -268,6 +349,13 @@ final class DeviceSurfaceInput {
         }
     }
 
+    private func wheel(_ dx: Double, _ dy: Double, at location: CGPoint?) throws {
+        let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                            wheel1: Int32(-dy.rounded()), wheel2: Int32(-dx.rounded()), wheel3: 0)
+        if let location { event?.location = location }
+        try emit(event)
+    }
+
     private func coordinate(_ input: [String: Any], x: String, y: String, frame: CGRect) throws -> CGPoint {
         guard let px = input[x] as? Double, let py = input[y] as? Double,
               px.isFinite, py.isFinite, px >= 0, py >= 0, px < frame.width, py < frame.height else {
@@ -277,14 +365,28 @@ final class DeviceSurfaceInput {
     }
 
     /// Keeps semantic actions on the stream's exact display/window instead of the AI's selected window.
-    private func perform(_ action: [String: Any], frame: CGRect, target: AXUIElement?) async throws {
+    func perform(_ action: [String: Any], frame: CGRect, target: AXUIElement?) async throws {
         guard let params = action["parameters"] as? [String: Any] else { throw Self.failure("Invalid semantic input parameters") }
         switch action["operation"] as? String {
         case "tap", "long_press":
             let location = try coordinate(params, x: "x", y: "y", frame: frame)
+            if let target, action["operation"] as? String == "tap",
+               try UiAutomation.pressAtPoint(location, window: target) { return }
             try pointer(location, phase: "down", button: 0)
             if action["operation"] as? String == "long_press" { try await Task.sleep(nanoseconds: 600_000_000) }
             try pointer(location, phase: "up", button: 0)
+        case "scroll":
+            let location = params["x"] == nil && params["y"] == nil
+                ? CGPoint(x: frame.midX, y: frame.midY)
+                : try coordinate(params, x: "x", y: "y", frame: frame)
+            let dx = min(360, frame.width * 0.4), dy = min(360, frame.height * 0.4)
+            switch params["direction"] as? String {
+            case "down": try wheel(0, dy, at: location)
+            case "up": try wheel(0, -dy, at: location)
+            case "right": try wheel(dx, 0, at: location)
+            case "left": try wheel(-dx, 0, at: location)
+            default: throw Self.failure("Invalid scroll direction")
+            }
         case "swipe":
             let start = try coordinate(params, x: "start_x", y: "start_y", frame: frame)
             let end = try coordinate(params, x: "end_x", y: "end_y", frame: frame)
@@ -296,8 +398,9 @@ final class DeviceSurfaceInput {
             }
             try pointer(end, phase: "up", button: 0)
         case "press_key":
-            let usages = ["ENTER":40,"TAB":43,"ESCAPE":41,"BACKSPACE":42,"DELETE":76,"HOME":74,"END":77,"LEFT":80,"UP":82,"RIGHT":79,"DOWN":81]
-            guard let name = params["key_code"] as? String, let usage = usages[name.uppercased()] else { throw Self.failure("Unsupported UI key") }
+            guard let name = params["key_code"] as? String, let usage = Self.usages[name.uppercased()] else {
+                throw Self.failure("Unsupported UI key: " + (params["key_code"] as? String ?? "?") + ". Supported: " + Self.systemKeys.joined(separator: ", "))
+            }
             try key(usage, down: true); try key(usage, down: false)
         case "set_input_text":
             guard let value = params["text"] as? String else { throw Self.failure("Invalid input text") }
@@ -312,9 +415,33 @@ final class DeviceSurfaceInput {
                 guard matches.count == 1 else { throw Self.failure("Select one unique input resource ID") }
                 element = matches[0]
             } else {
-                let focused = try Self.attribute(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute)
-                guard CFGetTypeID(focused) == AXUIElementGetTypeID() else { throw Self.failure("No focused editable element") }
+                var owner = AXUIElementCreateSystemWide()
+                if let target = target {
+                    var pid: pid_t = 0
+                    guard AXUIElementGetPid(target, &pid) == .success else { throw Self.failure("Invalid window owner") }
+                    owner = AXUIElementCreateApplication(pid)
+                }
+                var field = try? Self.attribute(owner, kAXFocusedUIElementAttribute)
+                if field == nil, let target {
+                    // Browsers may expose the window before their renderer publishes
+                    // its accessibility tree. Request it only for the selected app.
+                    Self.requestAccessibilityTree(owner)
+                    for delay in [20, 40, 80, 160, 320, 400] {
+                        try await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000)
+                        let current = try Self.attribute(owner, kAXFocusedWindowAttribute)
+                        guard CFEqual(current, target) else { throw Self.failure("Focus an input in the selected window") }
+                        field = try? Self.attribute(owner, kAXFocusedUIElementAttribute)
+                        if field != nil { break }
+                    }
+                }
+                guard let focused = field, CFGetTypeID(focused) == AXUIElementGetTypeID() else {
+                    throw Self.failure("No focused editable element in the selected window")
+                }
                 element = focused as! AXUIElement
+                if let target = target {
+                    guard let window = try? Self.attribute(element, kAXWindowAttribute), CFEqual(window, target)
+                    else { throw Self.failure("Focus an input in the selected window") }
+                }
             }
             guard AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, value as CFString) == .success else {
                 throw Self.failure("The selected accessibility value is not editable")

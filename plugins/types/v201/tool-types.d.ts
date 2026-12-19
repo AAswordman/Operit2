@@ -15,6 +15,7 @@ export interface ToolResultMap {
   click_element: UIActionResultData;
   set_input_text: UIActionResultData;
   press_key: UIActionResultData;
+  scroll: UIActionResultData;
   swipe: UIActionResultData;
   edge_execute: EdgePortResultData;
   io_execute: EdgePortResultData;

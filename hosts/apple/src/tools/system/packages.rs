@@ -89,7 +89,8 @@ fn resolve(name: &str) -> HostResult<PathBuf> {
 }
 pub(super) fn start(name: &str) -> HostResult<AppOperationData> {
     let path = resolve(name)?;
-    run_command_output("/usr/bin/open", &["-a", &path.to_string_lossy()])?;
+    // Launch Services must not bring the target in front of the user's work.
+    run_command_output("/usr/bin/open", &["-g", "-a", &path.to_string_lossy()])?;
     Ok(result("start", name, "Application launch requested"))
 }
 pub(super) fn stop(name: &str) -> HostResult<AppOperationData> {

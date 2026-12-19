@@ -5090,27 +5090,6 @@
   "hostPermissionOhosLocationDescription": "允许 Host 读取设备位置，并支持依赖位置权限的附近设备发现。",
   "hostPermissionOhosBluetoothTitle": "蓝牙授权",
   "hostPermissionOhosBluetoothDescription": "允许 Host 扫描、连接和读写经典蓝牙或 BLE 设备。",
-  "chatVoiceInput": "语音输入",
-  "mediaPlay": "播放",
-  "mediaPlaybackProgress": "播放进度",
-  "mediaPlaybackPosition": "{position} / {duration}",
-  "removeAttachment": "移除附件：{name}",
-  "dismissNotice": "关闭提示",
-  "@mediaPlaybackPosition": {
-    "placeholders": {
-      "position": {
-        "type": "String"
-      },
-      "duration": {
-        "type": "String"
-      }
-    }
-  },
-  "@removeAttachment": {
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  }
+  "workspaceNewFile": "新建文件",
+  "workspaceNewFolder": "新建文件夹"
 }

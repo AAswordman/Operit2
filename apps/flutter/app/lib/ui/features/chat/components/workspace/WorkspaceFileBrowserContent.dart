@@ -1,5 +1,8 @@
 // ignore_for_file: file_names
 
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
@@ -8,6 +11,7 @@ import '../../viewmodel/WorkspaceFileModels.dart';
 import 'WorkspacePathBar.dart';
 import 'WorkspaceFileIcon.dart';
 import 'WorkspaceFileTree.dart';
+import 'WorkspaceFileRenameDialog.dart';
 
 class WorkspaceFileBrowserContent extends StatefulWidget {
   const WorkspaceFileBrowserContent({
@@ -17,6 +21,10 @@ class WorkspaceFileBrowserContent extends StatefulWidget {
     required this.onListWorkspaceFiles,
     required this.onOpenFile,
     this.onOpenWorkspaceFile,
+    this.initiallyExpandedPath = '',
+    this.listingRevision = 0,
+    this.fileChanges,
+    this.onWatchDirectory,
     this.rootLabelRelativePath = '',
     this.protectWorkspaceRoots = false,
     this.onMutateWorkspaceFile,
@@ -24,6 +32,10 @@ class WorkspaceFileBrowserContent extends StatefulWidget {
     this.onSelectCurrentDirectory,
   });
 
+  final String initiallyExpandedPath;
+  final int listingRevision;
+  final ValueListenable<int>? fileChanges;
+  final Stream<int> Function(String path)? onWatchDirectory;
   final WorkspaceFileMutation? onMutateWorkspaceFile;
   final WorkspaceFileClipboard? fileClipboard;
   final bool protectWorkspaceRoots;
@@ -43,6 +55,8 @@ class WorkspaceFileBrowserContent extends StatefulWidget {
 
 class _WorkspaceFileBrowserContentState
     extends State<WorkspaceFileBrowserContent> {
+  StreamSubscription<int>? _directoryChanges;
+  String? _watchedPath;
   late String _currentPath;
   final List<String> _history = <String>[];
   final ScrollController _scrollController = ScrollController();
@@ -59,10 +73,13 @@ class _WorkspaceFileBrowserContentState
     super.initState();
     _currentPath = widget.rootRelativePath;
     _loadCurrentPath();
+    widget.fileChanges?.addListener(_filesChanged);
   }
 
   @override
   void dispose() {
+    widget.fileChanges?.removeListener(_filesChanged);
+    unawaited(_directoryChanges?.cancel());
     _scrollController.dispose();
     _pathController.dispose();
     super.dispose();
@@ -71,12 +88,24 @@ class _WorkspaceFileBrowserContentState
   @override
   void didUpdateWidget(WorkspaceFileBrowserContent oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.fileChanges != widget.fileChanges) {
+      oldWidget.fileChanges?.removeListener(_filesChanged);
+      widget.fileChanges?.addListener(_filesChanged);
+    }
+    if (oldWidget.onWatchDirectory != widget.onWatchDirectory ||
+        (oldWidget.onSelectCurrentDirectory == null) !=
+            (widget.onSelectCurrentDirectory == null)) {
+      _watchedPath = null;
+      _watchCurrentDirectory();
+    }
     if (oldWidget.rootLabel != widget.rootLabel ||
         oldWidget.rootLabelRelativePath != widget.rootLabelRelativePath ||
         oldWidget.rootRelativePath != widget.rootRelativePath) {
       _history.clear();
       _currentPath = widget.rootRelativePath;
       _pathError = null;
+      _loadCurrentPath();
+    } else if (oldWidget.listingRevision != widget.listingRevision) {
       _loadCurrentPath();
     }
   }
@@ -106,6 +135,18 @@ class _WorkspaceFileBrowserContentState
             onEditToggle: _selectingCurrentDirectory ? null : _startEditingPath,
             onSubmitted: _selectingCurrentDirectory ? null : _submitEditedPath,
           ),
+          if (_directorySelectionEnabled &&
+              widget.onMutateWorkspaceFile != null)
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                onPressed: _selectingCurrentDirectory
+                    ? null
+                    : () => _editBindingDirectory(),
+                icon: const Icon(Icons.create_new_folder_outlined, size: 18),
+                label: Text(l10n.workspaceNewFolder),
+              ),
+            ),
           if (_pathError != null)
             Align(
               alignment: Alignment.centerLeft,
@@ -124,6 +165,7 @@ class _WorkspaceFileBrowserContentState
                 ? WorkspaceFileTree(
                     key: ValueKey(_currentPath),
                     rootPath: _currentPath,
+                    initiallyExpandedPath: widget.initiallyExpandedPath,
                     rootLabel: _displayPath(),
                     rootEntries: _entriesFuture!,
                     onListDirectory: _listTreeDirectory,
@@ -137,7 +179,8 @@ class _WorkspaceFileBrowserContentState
                 : FutureBuilder<List<WorkspaceFileEntry>>(
                     future: _entriesFuture,
                     builder: (context, snapshot) {
-                      if (snapshot.connectionState != ConnectionState.done) {
+                      if (snapshot.connectionState != ConnectionState.done &&
+                          !snapshot.hasData) {
                         return const Center(child: CircularProgressIndicator());
                       }
                       if (snapshot.hasError) {
@@ -202,11 +245,29 @@ class _WorkspaceFileBrowserContentState
                                   ),
                                 ),
                                 trailing: entry.isDirectory
-                                    ? Icon(
-                                        Icons.chevron_right,
-                                        size: 16,
-                                        color:
-                                            theme.colorScheme.onSurfaceVariant,
+                                    ? Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          if (widget.onMutateWorkspaceFile !=
+                                              null)
+                                            IconButton(
+                                              tooltip: l10n.workspaceFileRename,
+                                              icon: const Icon(
+                                                Icons.edit_outlined,
+                                                size: 17,
+                                              ),
+                                              onPressed:
+                                                  _selectingCurrentDirectory
+                                                  ? null
+                                                  : () => _editBindingDirectory(
+                                                      entry,
+                                                    ),
+                                            ),
+                                          const Icon(
+                                            Icons.chevron_right,
+                                            size: 16,
+                                          ),
+                                        ],
                                       )
                                     : null,
                                 onTap:
@@ -235,8 +296,41 @@ class _WorkspaceFileBrowserContentState
   bool get _directorySelectionEnabled =>
       widget.onSelectCurrentDirectory != null;
 
+  /// Refreshes the current location while retaining its path, scroll and expanded branches.
+  void _filesChanged() {
+    if (mounted) setState(_loadCurrentPath);
+  }
+
+  /// Replaces the binding directory subscription when navigation changes its exact address.
+  void _watchCurrentDirectory() {
+    final watch = widget.onWatchDirectory;
+    if (!_directorySelectionEnabled || watch == null) {
+      unawaited(_directoryChanges?.cancel());
+      _directoryChanges = null;
+      _watchedPath = null;
+      return;
+    }
+    if (_watchedPath == _currentPath) return;
+    unawaited(_directoryChanges?.cancel());
+    final path = _currentPath;
+    _watchedPath = path;
+    _directoryChanges = watch(path)
+        .skip(1)
+        .listen(
+          (_) {
+            if (mounted && _currentPath == path) _filesChanged();
+          },
+          onError: (Object error, StackTrace stack) {
+            if (mounted && _currentPath == path) {
+              setState(() => _selectionError = error.toString());
+            }
+          },
+        );
+  }
+
   /// Requests entries for the current path only after validating its namespace.
   void _loadCurrentPath() {
+    _watchCurrentDirectory();
     final entries = Future<List<WorkspaceFileEntry>>.sync(() {
       if (!_directorySelectionEnabled &&
           !_isWorkspaceRelativePath(_currentPath)) {
@@ -441,6 +535,49 @@ class _WorkspaceFileBrowserContentState
     );
   }
 
+  /// Creates or renames a folder in the storage-location picker and refreshes its listing.
+  Future<void> _editBindingDirectory([WorkspaceFileEntry? entry]) async {
+    final path = _currentPath;
+    final name = await showDialog<String>(
+      context: context,
+      useRootNavigator: false,
+      builder: (_) => WorkspaceFileRenameDialog(
+        entry:
+            entry ??
+            WorkspaceFileEntry(
+              name: '',
+              path: '',
+              relativePath: '',
+              isDirectory: true,
+              size: 0,
+              lastModified: '',
+            ),
+        title: entry == null ? context.l10n.workspaceNewFolder : null,
+      ),
+    );
+    if (!mounted || name == null || path != _currentPath) return;
+    final destination = '${path.replaceFirst(RegExp(r'/+$'), '')}/$name';
+    setState(() {
+      _selectingCurrentDirectory = true;
+      _selectionError = null;
+    });
+    try {
+      await widget.onMutateWorkspaceFile!(
+        entry == null
+            ? WorkspaceFileOperation.createDirectory
+            : WorkspaceFileOperation.move,
+        entry == null ? destination : entry.relativePath,
+        entry == null ? null : destination,
+      );
+      if (mounted && path == _currentPath) setState(_loadCurrentPath);
+    } catch (error) {
+      if (mounted) setState(() => _selectionError = error.toString());
+    } finally {
+      if (mounted) setState(() => _selectingCurrentDirectory = false);
+    }
+  }
+
+  /// Binds the selected directory while preserving visible errors.
   Future<void> _selectCurrentDirectory() async {
     final onSelect = widget.onSelectCurrentDirectory;
     if (onSelect == null || _selectingCurrentDirectory) {

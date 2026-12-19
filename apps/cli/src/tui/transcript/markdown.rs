@@ -1410,6 +1410,7 @@ fn tool_leading_symbol(tool_name: &str) -> &'static str {
         | BuiltinToolName::ClickElement
         | BuiltinToolName::SetInputText
         | BuiltinToolName::PressKey
+        | BuiltinToolName::Scroll
         | BuiltinToolName::Swipe
         | BuiltinToolName::EdgeExecute
         | BuiltinToolName::IoExecute

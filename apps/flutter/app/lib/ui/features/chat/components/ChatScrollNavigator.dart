@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
@@ -88,7 +89,7 @@ class ChatScrollNavigator extends StatefulWidget {
   final List<ChatUiMessage> messages;
   final String? currentChatId;
   final ScrollController scrollController;
-  final Map<int, ChatScrollMessageAnchor> messageAnchors;
+  final ValueListenable<Map<int, ChatScrollMessageAnchor>> messageAnchors;
   final double viewportHeight;
   final bool autoScrollToBottom;
   final bool hasNewerDisplayHistory;
@@ -114,12 +115,17 @@ class _ChatScrollNavigatorState extends State<ChatScrollNavigator> {
   int? _hoveredEntryIndex;
   double _hoveredEntryCenter = 0;
   int _locatorLoadGeneration = 0;
+  int? _activeTimestamp;
 
   /// Loads global index metadata and bounded previews through the dedicated index API.
   @override
   void initState() {
     super.initState();
     widget.messageNavigation?.addListener(_onMessageNavigation);
+    widget.scrollController.addListener(_updateActiveMessage);
+    widget.messageAnchors.addListener(_updateActiveMessage);
+    _activeTimestamp = _resolveActiveTimestamp();
+    _scheduleActiveMessageUpdate();
     _loadLocatorEntries();
   }
 
@@ -127,6 +133,19 @@ class _ChatScrollNavigatorState extends State<ChatScrollNavigator> {
   @override
   void didUpdateWidget(ChatScrollNavigator oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.scrollController != widget.scrollController) {
+      oldWidget.scrollController.removeListener(_updateActiveMessage);
+      widget.scrollController.addListener(_updateActiveMessage);
+    }
+    if (oldWidget.messageAnchors != widget.messageAnchors) {
+      oldWidget.messageAnchors.removeListener(_updateActiveMessage);
+      widget.messageAnchors.addListener(_updateActiveMessage);
+    }
+    _activeTimestamp = _resolveActiveTimestamp();
+    if (oldWidget.scrollController != widget.scrollController ||
+        oldWidget.viewportHeight != widget.viewportHeight) {
+      _scheduleActiveMessageUpdate();
+    }
     if (oldWidget.messageNavigation != widget.messageNavigation) {
       oldWidget.messageNavigation?.removeListener(_onMessageNavigation);
       widget.messageNavigation?.addListener(_onMessageNavigation);
@@ -163,7 +182,7 @@ class _ChatScrollNavigatorState extends State<ChatScrollNavigator> {
     }
 
     final entries = _getEntries();
-    final activeTimestamp = _resolveActiveTimestamp();
+    final activeTimestamp = _activeTimestamp;
     final geometry = entries.isEmpty
         ? null
         : ChatScrollRailGeometry(
@@ -284,7 +303,7 @@ class _ChatScrollNavigatorState extends State<ChatScrollNavigator> {
     final viewportCenter = scroll.offset + widget.viewportHeight / 2;
     ChatScrollMessageAnchor? centeredAnchor;
     double? centeredDistance;
-    for (final anchor in widget.messageAnchors.values) {
+    for (final anchor in widget.messageAnchors.value.values) {
       final distance =
           ((anchor.absoluteTopPx + anchor.heightPx / 2) - viewportCenter).abs();
       if (centeredDistance == null || distance < centeredDistance) {
@@ -293,6 +312,20 @@ class _ChatScrollNavigatorState extends State<ChatScrollNavigator> {
       }
     }
     return centeredAnchor?.timestamp ?? widget.messages.lastOrNull?.timestamp;
+  }
+
+  /// Rebuilds the index only when scrolling selects a different message.
+  void _updateActiveMessage() {
+    final timestamp = _resolveActiveTimestamp();
+    if (_activeTimestamp == timestamp) return;
+    setState(() => _activeTimestamp = timestamp);
+  }
+
+  /// Resolves boundary selection after a viewport first receives its dimensions.
+  void _scheduleActiveMessageUpdate() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _updateActiveMessage();
+    });
   }
 
   /// Returns the current cached history preview collection.
@@ -336,6 +369,8 @@ class _ChatScrollNavigatorState extends State<ChatScrollNavigator> {
   @override
   void dispose() {
     widget.messageNavigation?.removeListener(_onMessageNavigation);
+    widget.scrollController.removeListener(_updateActiveMessage);
+    widget.messageAnchors.removeListener(_updateActiveMessage);
     super.dispose();
   }
 

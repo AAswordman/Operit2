@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:floating_windows/floating_windows.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -10,6 +11,34 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+  test(
+    'early readiness probes preserve the retryable NO_HANDLER code',
+    () async {
+      const child = WindowMethodChannel('registering-child');
+      await child.setMethodCallHandler(null);
+      const codec = StandardMethodCodec();
+      final response = Completer<ByteData?>();
+      await messenger.handlePlatformMessage(
+        'mixin.one/desktop_multi_window/channels',
+        codec.encodeMethodCall(
+          const MethodCall('methodCall', {
+            'channel': 'registering-child',
+            'method': 'ready',
+          }),
+        ),
+        response.complete,
+      );
+      final envelope = await response.future;
+      expect(
+        () => codec.decodeEnvelope(envelope!),
+        throwsA(
+          isA<PlatformException>().having((e) => e.code, 'code', 'NO_HANDLER'),
+        ),
+      );
+    },
+  );
+
   final live = <String>{};
   final calls = <MethodCall>[];
   var sequence = 0;

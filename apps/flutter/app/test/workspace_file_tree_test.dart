@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:operit2/ui/features/chat/components/workspace/WorkspaceTabModels.dart';
 import 'package:operit2/ui/features/chat/components/workspace/file_preview/WorkspaceTextDocument.dart';
@@ -67,6 +68,7 @@ void main() {
     WorkspaceFileMutation? mutate,
     WorkspaceFileClipboard? clipboard,
     bool protectWorkspaceRoots = false,
+    ValueListenable<int>? fileChanges,
   }) async {
     await tester.pumpWidget(
       _app(
@@ -79,6 +81,7 @@ void main() {
           onMutateWorkspaceFile: mutate,
           fileClipboard: clipboard,
           protectWorkspaceRoots: protectWorkspaceRoots,
+          fileChanges: fileChanges,
         ),
         textScale: textScale,
       ),
@@ -778,4 +781,180 @@ void main() {
     expect(find.byIcon(Icons.folder_zip_outlined), findsOneWidget);
     expect(find.byIcon(Icons.tune), findsOneWidget);
   });
+  testWidgets('expanded directories refresh without losing expansion', (
+    tester,
+  ) async {
+    var changed = false;
+    var reads = 0;
+    final changes = ValueNotifier<int>(0);
+    await mount(
+      tester,
+      fileChanges: changes,
+      list: (path) async {
+        reads++;
+        if (path == '') return [_entry('src', folder: true)];
+        return [_entry(changed ? 'src/new.dart' : 'src/old.dart')];
+      },
+    );
+    await tester.tap(find.text('src'));
+    await tester.pumpAndSettle();
+    expect(find.text('old.dart'), findsOneWidget);
+    final idleReads = reads;
+    await tester.pump(const Duration(seconds: 30));
+    expect(reads, idleReads);
+    changed = true;
+    changes.value++;
+    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(find.text('new.dart'), findsOneWidget);
+    expect(find.text('old.dart'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('new file toolbar creates inside the selected folder', (
+    tester,
+  ) async {
+    final operations = <(WorkspaceFileOperation, String)>[];
+    await mount(
+      tester,
+      mutate: (operation, path, destination) async {
+        operations.add((operation, path));
+      },
+    );
+    await tester.tap(find.text('src'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.note_add_outlined));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'created.txt');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(operations, [
+      (WorkspaceFileOperation.createFile, 'src/created.txt'),
+    ]);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('storage picker creates and renames folders before mounting', (
+    tester,
+  ) async {
+    final operations = <(WorkspaceFileOperation, String, String?)>[];
+    await tester.pumpWidget(
+      _app(
+        WorkspaceFileBrowserContent(
+          rootLabel: '/',
+          rootRelativePath: '/',
+          onListWorkspaceFiles: (_) async => [_entry('/storage', folder: true)],
+          onOpenFile: (_) async {},
+          onSelectCurrentDirectory: (_) async {},
+          onMutateWorkspaceFile: (operation, path, destination) async {
+            operations.add((operation, path, destination));
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.create_new_folder_outlined));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'project');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(operations.last, (
+      WorkspaceFileOperation.createDirectory,
+      '/project',
+      null,
+    ));
+    await tester.tap(find.byIcon(Icons.edit_outlined).last);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'renamed');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(operations.last, (
+      WorkspaceFileOperation.move,
+      '/storage',
+      '/renamed',
+    ));
+    await tester.pumpWidget(const SizedBox());
+  });
+  testWidgets(
+    'all mounts remain available with the requested folder expanded',
+    (tester) async {
+      await tester.pumpWidget(
+        _app(
+          WorkspaceFileBrowserContent(
+            rootLabel: 'workspace',
+            rootRelativePath: '',
+            initiallyExpandedPath: 'internal',
+            onListWorkspaceFiles: (path) async => switch (path) {
+              '' => [
+                _entry('internal', folder: true),
+                _entry('external', folder: true),
+                _entry('mounted', folder: true),
+              ],
+              'internal' => [_entry('internal/inside.txt')],
+              'external' => [_entry('external/outside.txt')],
+              _ => [],
+            },
+            onOpenFile: (_) async {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('inside.txt'), findsOneWidget);
+      expect(find.text('mounted'), findsOneWidget);
+      await tester.tap(find.text('external'));
+      await tester.pumpAndSettle();
+      expect(find.text('inside.txt'), findsOneWidget);
+      expect(find.text('outside.txt'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+  testWidgets(
+    'storage navigation replaces watches and refreshes only on events',
+    (tester) async {
+      final rootEvents = StreamController<int>.broadcast();
+      final childEvents = StreamController<int>.broadcast();
+      final reads = <String>[];
+      await tester.pumpWidget(
+        _app(
+          WorkspaceFileBrowserContent(
+            rootLabel: '/',
+            rootRelativePath: '/',
+            onListWorkspaceFiles: (path) async {
+              reads.add(path);
+              return path == '/' ? [_entry('/storage', folder: true)] : [];
+            },
+            onWatchDirectory: (path) =>
+                path == '/' ? rootEvents.stream : childEvents.stream,
+            onOpenFile: (_) async {},
+            onSelectCurrentDirectory: (_) async {},
+          ),
+        ),
+      );
+      rootEvents.add(0);
+      await tester.pumpAndSettle();
+      final initialReads = reads.length;
+      await tester.pump(const Duration(minutes: 1));
+      expect(reads.length, initialReads);
+      rootEvents.add(1);
+      await tester.pumpAndSettle();
+      expect(reads.length, initialReads + 1);
+      await tester.tap(find.text('storage'));
+      await tester.pumpAndSettle();
+      childEvents.add(0);
+      await tester.pumpAndSettle();
+      expect(rootEvents.hasListener, isFalse);
+      final beforeChange = reads.length;
+      rootEvents.add(2);
+      await tester.pumpAndSettle();
+      expect(reads.length, beforeChange);
+      childEvents.add(1);
+      await tester.pumpAndSettle();
+      expect(reads.last, '/storage');
+      expect(reads.length, beforeChange + 1);
+      await tester.pumpWidget(const SizedBox());
+      expect(childEvents.hasListener, isFalse);
+      await rootEvents.close();
+      await childEvents.close();
+    },
+  );
 }

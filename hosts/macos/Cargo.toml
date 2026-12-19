@@ -14,7 +14,7 @@ daemon = ["tokio/io-util", "tokio/macros", "tokio/net", "tokio/rt", "tokio/signa
 flume = { version = "0.11", default-features = false, features = ["async"] }
 serde_json = "1"
 operit-host-local-inference = { path = "../common/operit-host-local-inference" }
-tokio = { version = "1", features = ["sync"] }
+tokio = { version = "1", features = ["sync", "time"] }
 operit-host-apple-native = { path = "../apple" }
 operit-host-api = { path = "../../core/crates/foundation/host-api" }
 operit-host-native-common = { path = "../common/operit-host-native-common", default-features = false, features = ["tcp", "serial", "storage"] }
