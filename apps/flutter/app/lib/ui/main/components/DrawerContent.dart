@@ -1090,6 +1090,11 @@ class _DrawerContentState extends State<DrawerContent> {
                         tooltip: _searchExpanded
                             ? context.l10n.uiDrawerContentTooltip3
                             : context.l10n.uiCollapsedDrawerContentHintText,
+                        semanticLabel:
+                            context.l10n.uiCollapsedDrawerContentHintText,
+                        semanticHint: _searchExpanded
+                            ? context.l10n.uiDrawerContentSearchCollapseHint
+                            : context.l10n.uiDrawerContentSearchExpandHint,
                         appearance: widget.appearance,
                         active: _searchExpanded || searching,
                         onClick: _toggleSearchExpanded,
@@ -1466,6 +1471,8 @@ class _ToolbarIconButton extends StatelessWidget {
     required this.tooltip,
     required this.appearance,
     required this.onClick,
+    required this.semanticLabel,
+    required this.semanticHint,
     this.active = false,
   });
 
@@ -1473,6 +1480,8 @@ class _ToolbarIconButton extends StatelessWidget {
   final String tooltip;
   final NavigationDrawerAppearance appearance;
   final VoidCallback onClick;
+  final String semanticLabel;
+  final String semanticHint;
   final bool active;
 
   @override
@@ -1480,6 +1489,8 @@ class _ToolbarIconButton extends StatelessWidget {
     return ThemeDrawerToolbarIconButton(
       icon: icon,
       tooltip: tooltip,
+      semanticLabel: semanticLabel,
+      semanticHint: semanticHint,
       appearance: appearance,
       onClick: onClick,
       active: active,
