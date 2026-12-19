@@ -4,11 +4,20 @@ import { Repository } from "./storage.js";
 
 let manager: AgentManager | null = null;
 
+const CHARACTER_SELECTION_NAMESPACE = "com.operit.character_cards";
+
 /** Binds platform-independent execution exclusively through the current host Chat SDK. */
 const chat: ChatPort = {
   /** Creates a persisted child without changing the visible parent chat. */
-  async create(parentChatId) {
-    return (await Tools.Chat.createNew({ setAsCurrentChat: false, sourceChatId: parentChatId, parentChatId })).chatId;
+  async create(parentChatId, modelBinding) {
+    if (modelBinding === null) {
+      return (await Tools.Chat.createNew({ setAsCurrentChat: false, sourceChatId: parentChatId, parentChatId })).chatId;
+    }
+    return (await Tools.Chat.createNew({
+      setAsCurrentChat: false, sourceChatId: parentChatId, parentChatId,
+      modelBinding,
+      input: { [CHARACTER_SELECTION_NAMESPACE]: { version: 1, selection: "model:chat" } },
+    })).chatId;
   },
   /** Native chat owns generation, persistence and the displayed transcript. */
   send(request) { return Tools.Chat.sendMessage(request); },
@@ -61,7 +70,13 @@ export function decodeRequest(value: unknown): Request {
     case "list": return { action: "list", parentChatId };
     case "spawn": {
       const participantId = input.participantId === null ? null : requireText(input.participantId, "participantId");
-      return { action: "spawn", parentChatId, task: requireText(input.task, "task"), name: requireText(input.name, "name"), participantId };
+      const providerId = input.providerId === undefined || input.providerId === null ? null : requireText(input.providerId, "providerId");
+      const modelId = input.modelId === undefined || input.modelId === null ? null : requireText(input.modelId, "modelId");
+      if ((providerId === null) !== (modelId === null)) throw new Error("providerId and modelId must be provided together");
+      const task = requireText(input.task, "task"), name = requireText(input.name, "name");
+      return providerId === null || modelId === null
+        ? { action: "spawn", parentChatId, task, name, participantId }
+        : { action: "spawn", parentChatId, task, name, participantId, providerId, modelId };
     }
     case "wait": {
       if (!Array.isArray(input.agentIds) || !input.agentIds.every(id => typeof id === "string")) throw new Error("agentIds must be a string array");

@@ -36,6 +36,8 @@ use crate::services::core::ChatTurnTransport::{
 use crate::core::chat::ChatRuntimeHolder::{ChatRuntimeHolder, ChatRuntimeProcessingState};
 use crate::core::chat::ChatRuntimeSlot::ChatRuntimeSlot;
 use crate::data::preferences::EnvPreferences::EnvPreferences;
+use crate::data::preferences::FunctionalConfigManager::FunctionModelBinding;
+use crate::services::ChatModelBindingService::ChatModelBindingService;
 use crate::data::preferences::SkillVisibilityPreferences::SkillVisibilityPreferences;
 use crate::plugins::BuiltinPluginAssets::{BUILTIN_PLUGIN_ASSETS, BUNDLED_EXTERNAL_PLUGIN_ASSETS};
 use crate::plugins::BundledExternalSkillAssets::{
@@ -859,8 +861,15 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
         sourceChatId: Option<String>,
         parentChatId: Option<String>,
         input: Option<serde_json::Value>,
+        modelBinding: Option<operit_plugin_sdk::js_sdk::chat::ChatModelBindingSelection>,
     ) -> ToolRuntimeSupportFuture<'a, Result<String, String>> {
         Box::pin(async move {
+            let modelBinding = modelBinding.map(|binding| FunctionModelBinding::new(binding.providerId, binding.modelId));
+            if let Some(binding) = &modelBinding {
+                self.modelConfigManager()
+                    .getModelProfile(&binding.providerId, &binding.modelId)
+                    .map_err(|error| error.to_string())?;
+            }
             // Creating an unopened conversation only needs the shared record manager
             // and publication flows. Do not reserve every chat runtime while plugins run.
             if !setAsCurrentChat {
@@ -871,7 +880,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                         .ok_or_else(|| "Chat creation requires an initialized AI runtime".to_string())?;
                     (core.chatHistoryDelegate.clone_for_core(), service)
                 };
-                return history
+                let chatId = history
                     .createNewChat(
                         &service,
                         false,
@@ -880,13 +889,27 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                         None,
                         input,
                     )
-                    .await;
+                    .await?;
+                if let Some(binding) = modelBinding {
+                    ChatModelBindingService::write(
+                        &history.chatHistoryManager,
+                        &self.modelConfigManager(),
+                        &chatId,
+                        Some(binding),
+                    )?;
+                }
+                return Ok(chatId);
             }
             let mut holder = self.chatRuntimeHolder.lock().await;
             let chatId = holder
                 .getCore(ChatRuntimeSlot::MAIN)
                 .createNewChat(setAsCurrentChat, sourceChatId, parentChatId, None, input)
                 .await?;
+            if let Some(binding) = modelBinding {
+                holder
+                    .getCore(ChatRuntimeSlot::MAIN)
+                    .setChatModelBinding(chatId.clone(), Some(binding))?;
+            }
             holder.observeStats();
             Ok(chatId)
         })

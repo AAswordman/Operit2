@@ -17,8 +17,13 @@ export const Agents = {
   /** Applies a complete, validated preference snapshot. */
   async setSettings(settings: AgentSettings): Promise<AgentSettings> { return ToolPkg.ipc.call("subagents.capacity", { action: "set_settings", settings }, { targetRuntime: "main" }); },
   /** Creates a child using an explicit source chat and execution participant. */
-  async spawn(parentChatId: string, name: string, task: string, participantId: string | null): Promise<AgentSummary> {
-    return await call({ action: "spawn", parentChatId, name, task, participantId }) as AgentSummary;
+  async spawn(parentChatId: string, name: string, task: string, participantId: string | null, providerId: string | null = null, modelId: string | null = null): Promise<AgentSummary> {
+    const request: Request = { action: "spawn", parentChatId, name, task, participantId };
+    if (providerId !== null && modelId !== null) {
+      request.providerId = providerId;
+      request.modelId = modelId;
+    }
+    return await call(request) as AgentSummary;
   },
   /** Returns the currently retained children of exactly one parent chat. */
   async list(parentChatId: string): Promise<ParentSnapshot> {

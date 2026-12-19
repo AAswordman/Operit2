@@ -55,6 +55,13 @@ impl ChatExtensionTarget {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[allow(non_snake_case)]
+#[serde(deny_unknown_fields)]
+pub struct ChatModelBindingSelection {
+    pub providerId: String,
+    pub modelId: String,
+}
 /// Configures workspace conversation creation without exposing plugin associations.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -70,6 +77,8 @@ pub struct ChatCreateOptions {
     /// Supplies opaque creation input interpreted solely by registered plugins.
     #[serde(default, skip_serializing_if = "JsOptional::is_undefined")]
     pub input: JsOptional<JsonObject>,
+    #[serde(default, skip_serializing_if = "JsOptional::is_undefined")]
+    pub modelBinding: JsOptional<ChatModelBindingSelection>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

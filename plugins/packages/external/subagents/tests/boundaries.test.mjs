@@ -550,3 +550,40 @@ test("real Compose workspace preserves the child transcript after parent switchi
   assert.equal(h.chat.cancellations.length, 0);
   assert.equal(fixture.errors.length, 0);
 });
+/** An explicit model choice is carried into native creation and its selection marker. */
+test("service creates a model-constrained child with an explicit binding", async () => {
+  const storage = chatHost(), creations = [];
+  const runtime = modules({
+    ToolPkg: { getSpaceDataDir: () => "/space/subagents" },
+    Tools: { ...storage.tools, Chat: { ...storage.tools.Chat,
+      async createNew(options) { creations.push(copy(options)); return { chatId: "native-child" }; },
+      async sendMessage() { return { chatId: "native-child", outcome: { type: "not_persisted", status: "completed" } }; },
+    } },
+  });
+  await runtime.load("./service").receive({ action: "spawn", parentChatId: "parent", name: "worker", task: "independent task", participantId: null, providerId: "provider-a", modelId: "model-b" });
+  await flush();
+  assert.deepEqual(creations, [{
+    setAsCurrentChat: false, sourceChatId: "parent", parentChatId: "parent",
+    modelBinding: { providerId: "provider-a", modelId: "model-b" },
+    input: { "com.operit.character_cards": { version: 1, selection: "model:chat" } },
+  }]);
+});
+/** Half-specified bindings never silently fall back to the inherited model. */
+test("service rejects a half-specified model binding", () => {
+  const runtime = modules(); const { decodeRequest } = runtime.load("./service");
+  assert.throws(() => decodeRequest({ action: "spawn", parentChatId: "parent", name: "n", task: "t", participantId: null, providerId: "provider-a" }), /together/);
+  assert.deepEqual(copy(decodeRequest({ action: "spawn", parentChatId: "parent", name: "n", task: "t", participantId: null, providerId: "provider-a", modelId: "model-b" })), { action: "spawn", parentChatId: "parent", task: "t", name: "n", participantId: null, providerId: "provider-a", modelId: "model-b" });
+});
+/** The tool forwards the explicit model pair after authenticated origin capture. */
+test("spawn_agent forwards an explicit model identity", async () => {
+  const requests = [];
+  const runtime = modules({
+    getChatId: () => "parent",
+    getCallerParticipantId: () => undefined,
+    ToolPkg: { ipc: { async call(channel, payload) { requests.push(copy(payload)); return payload; } } },
+  });
+  const tools = runtime.load("./tools");
+  await tools.spawn_agent({ name: "Inspect", task: "task", provider_id: "provider-a", model_id: "model-b" });
+  assert.deepEqual(requests[0], { action: "spawn", parentChatId: "parent", name: "Inspect", task: "task", participantId: null, providerId: "provider-a", modelId: "model-b" });
+  await assert.rejects(tools.spawn_agent({ name: "Inspect", task: "task", provider_id: "provider-a" }), /together/);
+});

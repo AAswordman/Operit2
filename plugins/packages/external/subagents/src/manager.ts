@@ -1,5 +1,5 @@
-import type { Chat } from "../../../../types/v200/chat.js";
-import type { ChatSendMessageResultData, ChatMessageInfo } from "../../../../types/v200/results.js";
+import type { Chat } from "../../../../types/v201/chat.js";
+import type { ChatSendMessageResultData, ChatMessageInfo } from "../../../../types/v201/results.js";
 import type { AgentRepository } from "./storage.js";
 import { ownedForegroundTerminals } from "./terminal-cleanup.js";
 import {
@@ -10,7 +10,7 @@ import {
 /** Supplies only current public Chat capabilities; tests control the actual admission and terminal boundaries. */
 export interface ChatPort {
   /** Creates an independent conversation using the explicit source's configuration hooks. */
-  create(parentChatId: string): Promise<string>;
+  create(parentChatId: string, modelBinding: { providerId: string; modelId: string } | null): Promise<string>;
   /** Resolves the exact native receipt after the send has settled. */
   send(request: Chat.SendRequest): Promise<ChatSendMessageResultData>;
   /** Reads one committed revision without observing the generation a second time. */
@@ -217,7 +217,10 @@ export class AgentManager {
     const creating = this.creatingChildren.get(request.parentChatId);
     this.creatingChildren.set(request.parentChatId, creating === undefined ? 1 : creating + 1);
     try {
-      const chatId = requireText(await this.chat.create(request.parentChatId), "created chatId");
+      const modelBinding = request.providerId !== undefined && request.modelId !== undefined
+        ? { providerId: request.providerId, modelId: request.modelId }
+        : null;
+      const chatId = requireText(await this.chat.create(request.parentChatId, modelBinding), "created chatId");
       if (this.agents.has(chatId) || chatId === request.parentChatId) throw new Error("Native creation returned a reused conversation identity");
       const now = this.clock.now();
       const agent: Agent = {
