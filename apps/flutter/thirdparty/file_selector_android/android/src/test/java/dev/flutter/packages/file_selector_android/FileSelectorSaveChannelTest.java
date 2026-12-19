@@ -73,6 +73,21 @@ public class FileSelectorSaveChannelTest {
     assertEquals("UNKNOWN_SOURCE", release(selected).errorCode);
   }
 
+  /** Transfers the cache inode without moving the original or losing it on picker release. */
+  @Test
+  public void moveOnlyOwnedSelection() throws Exception {
+    File original = directory.newFile("original.zip");
+    Files.write(original.toPath(), new byte[] {4, 2});
+    File selected = select(original);
+    File destination = new File(directory.getRoot(), "reserved.upload");
+    org.junit.Assert.assertThrows(java.io.IOException.class,
+        () -> channel.moveSelectedFile(original.getAbsolutePath(), destination));
+    channel.moveSelectedFile(selected.getAbsolutePath(), destination);
+    assertFalse(selected.exists());
+    assertNull(release(selected).errorCode);
+    assertArrayEquals(Files.readAllBytes(original.toPath()), Files.readAllBytes(destination.toPath()));
+  }
+
   /** Rejects arbitrary paths without deleting either the original or the owned copy. */
   @Test
   public void releaseRejectsUnownedOriginal() throws Exception {

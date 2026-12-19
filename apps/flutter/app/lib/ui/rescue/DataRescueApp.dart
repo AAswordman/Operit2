@@ -35,10 +35,12 @@ class DataRescueApp extends StatelessWidget {
     this.request,
     this.canStopNormalProcess = false,
     this.canManageFiles = false,
+    this.canMoveSelectedFile = false,
   });
   final DataRescueRequest? request;
   final bool canStopNormalProcess;
   final bool canManageFiles;
+  final bool canMoveSelectedFile;
 
   /// Builds only framework widgets and a fixed theme independent of user preferences.
   @override
@@ -56,6 +58,7 @@ class DataRescueApp extends StatelessWidget {
       request: request ?? platformCoreProxy.dataRescue,
       canStopNormalProcess: canStopNormalProcess,
       canManageFiles: canManageFiles,
+      canMoveSelectedFile: canMoveSelectedFile,
     ),
   );
 }
@@ -66,10 +69,12 @@ class _DataRescueScreen extends StatefulWidget {
     required this.request,
     required this.canStopNormalProcess,
     required this.canManageFiles,
+    required this.canMoveSelectedFile,
   });
   final DataRescueRequest request;
   final bool canStopNormalProcess;
   final bool canManageFiles;
+  final bool canMoveSelectedFile;
 
   /// Creates the maintenance state owned by this standalone launch.
   @override
@@ -361,7 +366,47 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
     });
   }
 
-  /// Uploads bounded file chunks and verifies every payload before enabling import.
+  /// Streams bounded ranges for hosts that receive file contents through the bridge.
+  Future<void> _uploadChunks(XFile file, int length) async {
+    var sent = 0;
+    for (var start = 0; start < length; start += 1024 * 1024) {
+      final end = (start + 1024 * 1024).clamp(0, length);
+      var received = 0;
+      await for (final chunk in file.openRead(start, end)) {
+        if (received + chunk.length > end - start) {
+          throw StateError('Selected backup exceeded its requested read range');
+        }
+        for (var offset = 0; offset < chunk.length; offset += 65536) {
+          final limit = (offset + 65536).clamp(0, chunk.length);
+          final bytes = Uint8List.sublistView(chunk, offset, limit);
+          await widget.request({
+            'operation': 'uploadChunk',
+            'archiveId': _archiveId,
+            'bytes': base64Encode(bytes),
+          });
+          received += bytes.length;
+          sent += bytes.length;
+          if (mounted) {
+            setState(() {
+              _status = AppLocalizationContext.current.uiDataRescueAppInspect3;
+              _progress = sent / length;
+              _progressDetail = AppLocalizationContext.current
+                  .uiDataRescueAppInspect4(
+                    (sent).toString(),
+                    (length).toString(),
+                    ((_progress! * 100).toStringAsFixed(1)).toString(),
+                  );
+            });
+          }
+        }
+      }
+      if (received != end - start) {
+        throw StateError('Selected backup was truncated while reading');
+      }
+    }
+  }
+
+  /// Stages the selection and verifies every payload before enabling import.
   Future<void> _inspect() async {
     await _run(AppLocalizationContext.current.uiDataRescueAppInspect, () async {
       final picker = FileSelectorPlatform.instance;
@@ -392,49 +437,22 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
           'byteLength': length,
         });
         _archiveId = upload['archiveId']! as String;
-        var sent = 0;
-        for (var start = 0; start < length; start += 1024 * 1024) {
-          final end = (start + 1024 * 1024).clamp(0, length);
-          var received = 0;
-          await for (final chunk in file.openRead(start, end)) {
-            if (received + chunk.length > end - start) {
-              throw StateError(
-                'Selected backup exceeded its requested read range',
-              );
-            }
-            for (var offset = 0; offset < chunk.length; offset += 65536) {
-              final limit = (offset + 65536).clamp(0, chunk.length);
-              final bytes = Uint8List.sublistView(chunk, offset, limit);
-              await widget.request({
-                'operation': 'uploadChunk',
-                'archiveId': _archiveId,
-                'bytes': base64Encode(bytes),
-              });
-              received += bytes.length;
-              sent += bytes.length;
-              if (mounted) {
-                setState(() {
-                  _status =
-                      AppLocalizationContext.current.uiDataRescueAppInspect3;
-                  _progress = sent / length;
-                  _progressDetail = AppLocalizationContext.current
-                      .uiDataRescueAppInspect4(
-                        (sent).toString(),
-                        (length).toString(),
-                        ((_progress! * 100).toStringAsFixed(1)).toString(),
-                      );
-                });
-              }
-            }
-          }
-          if (received != end - start) {
-            throw StateError('Selected backup was truncated while reading');
-          }
+        if (widget.canMoveSelectedFile) {
+          await widget.request({
+            'operation': 'moveSelectedFile',
+            'archiveId': _archiveId,
+            'path': file.path,
+          });
+        } else {
+          await _uploadChunks(file, length);
         }
         await widget.request({
           'operation': 'sealUpload',
           'archiveId': _archiveId,
         });
+      } catch (_) {
+        await _discardArchive();
+        rethrow;
       } finally {
         await picker.releaseFile(file);
       }
@@ -444,10 +462,15 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
           _progress = null;
         });
       }
-      _manifest = await _taskMap({
-        'operation': 'inspect',
-        'archiveId': _archiveId,
-      });
+      try {
+        _manifest = await _taskMap({
+          'operation': 'inspect',
+          'archiveId': _archiveId,
+        });
+      } catch (_) {
+        await _discardArchive();
+        rethrow;
+      }
       _status = AppLocalizationContext.current.uiDataRescueAppInspect6;
     });
   }

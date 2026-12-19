@@ -16,6 +16,13 @@ public class FileSelectorAndroidPlugin implements FlutterPlugin, ActivityAware {
   @Nullable private FileSelectorSaveChannel fileSelectorSaveChannel;
   private FlutterPluginBinding pluginBinding;
 
+  /** Transfers a selected cache file to a destination reserved by the native host. */
+  public void moveSelectedFile(String path, java.io.File destination) throws java.io.IOException {
+    FileSelectorSaveChannel channel = fileSelectorSaveChannel;
+    if (channel == null) throw new java.io.IOException("File selector is detached");
+    channel.moveSelectedFile(path, destination);
+  }
+
   @Override
   public void onAttachedToEngine(@NonNull FlutterPluginBinding binding) {
     pluginBinding = binding;

@@ -1202,6 +1202,25 @@ test('queued IDs require a unique visible target even before the next frame samp
   }
 });
 
+test('the visual monitor tolerates twenty percent local churn after input before interrupting', async () => {
+  const {session, actions, feeds, frame, plugin} = fastFixture();
+  const active = session();
+  const pending = active.run('select a point');
+  await settleFast();
+  feeds[0].emit('click 200 100\n');
+  await settleFast();
+  frame.luma.fill(220, 0, 153);
+  await plugin.poll();
+  assert.equal(feeds[0].closed, false);
+  frame.luma[153] = 220;
+  await plugin.poll();
+  assert.equal(feeds[0].closed, true);
+  assert.deepEqual(actions, [[400, 200]]);
+  feeds[1].emit('ask "changed"\n');
+  assert.match(await pending, /任务暂停.*changed/);
+  assert.equal(active.metrics.interruptions, 1);
+});
+
 test('the visual monitor still invalidates replaced controls, large overlays and queued coordinates', async () => {
   for (const kind of ['disabled','hidden','overlay','coordinate','moved','duplicate']) {
     const {session, actions, feeds, frame, plugin, page} = fastFixture();
@@ -1218,12 +1237,12 @@ test('the visual monitor still invalidates replaced controls, large overlays and
     if (kind === 'hidden') page.uiElements.children[1].properties.isVisible = false;
     if (kind === 'moved') page.uiElements.children[1].bounds = '[9,0][17,8]';
     if (kind === 'duplicate') page.uiElements.children.push(node('Y'));
-    frame.luma.fill(220,0,kind === 'overlay' ? 220 : 40);
-    await plugin.poll();
+    frame.luma.fill(220,0,kind === 'overlay' ? 220 : 160);
     if (kind === 'coordinate') {
       feeds[0].emit('click "X"\nclick 4 4\n');
       await settleFast();
     }
+    await plugin.poll();
     assert.equal(feeds[0].closed,true,kind);
     assert.deepEqual(actions,['X']);
     feeds[1].emit('ask "changed"\n');

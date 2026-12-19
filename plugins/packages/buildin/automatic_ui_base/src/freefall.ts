@@ -1492,7 +1492,7 @@ export class AutomationSession {
                 // During named navigation only the live tree can authorize another action.
                 // Only a substantial whole-window change invalidates the plan.
                 // Retain smaller differences for checking the next target locally.
-                if (routing || !changed(reference, sample, .02)) return;
+                if (routing || !changed(reference, sample, after ? .20 : .02)) return;
                 // Before the first token we do not yet know the target. Defer
                 // small changes to dispatch, where the exact control is known.
                 if (!after && !semanticInput && !changed(frame, sample)) {

@@ -1,6 +1,7 @@
 package app.operit
 
-import android.os.Bundle
+import android.app.ActivityManager
+import android.os.Build
 import android.os.Process
 import android.content.Intent
 import android.util.Log
@@ -20,7 +21,9 @@ class DataRescueActivity : FlutterActivity() {
 
     /** Registers only the offline Host ABI alongside ordinary file-picker plugins. */
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
-        flutterEngine.plugins.add(FileSelectorAndroidPlugin())
+        val picker = FileSelectorAndroidPlugin()
+        flutterEngine.plugins.add(picker)
+        rescueRequests.execute { logMaintenanceExit() }
         storageHost = AndroidRuntimeHost(applicationContext)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "operit/runtime").setMethodCallHandler { call, result ->
             if (call.method != "dataRescue") {
@@ -33,7 +36,7 @@ class DataRescueActivity : FlutterActivity() {
                     try {
                         val command = JSONObject(encoded)
                         when (command.getString("operation")) {
-                            "launchMode" -> result.success("{\"ok\":true,\"value\":{\"rescue\":true,\"canStopNormalProcess\":true,\"canManageFiles\":true}}")
+                            "launchMode" -> result.success("{\"ok\":true,\"value\":{\"rescue\":true,\"canStopNormalProcess\":true,\"canManageFiles\":true,\"canMoveSelectedFile\":true}}")
                             "manageFiles" -> {
                                 OperitDocumentManagement.open(this)
                                 result.success("{\"ok\":true,\"value\":null}")
@@ -51,13 +54,21 @@ class DataRescueActivity : FlutterActivity() {
                             }
                             else -> rescueRequests.execute {
                                 try {
-                                    val response = OperitRuntimeNative.dataRescue(storageHost.defaultRuntimeRootPath(), encoded, storageHost)
+                                    val transfer = command.getString("operation") == "moveSelectedFile"
+                                    val request = if (transfer) JSONObject()
+                                        .put("operation", "claimImportPath")
+                                        .put("archiveId", command.getString("archiveId")).toString() else encoded
+                                    val response = OperitRuntimeNative.dataRescue(storageHost.defaultRuntimeRootPath(), request, storageHost)
                                     val outcome = JSONObject(response)
+                                    if (transfer && outcome.getBoolean("ok")) {
+                                        picker.moveSelectedFile(command.getString("path"), java.io.File(outcome.getString("value")))
+                                        outcome.put("value", JSONObject.NULL)
+                                    }
                                     if (command.getString("operation") == "poll" && outcome.getBoolean("ok") &&
                                         outcome.optJSONObject("value")?.optBoolean("done") == true) {
                                         OperitDocumentManagement.notifyRootsChanged(applicationContext)
                                     }
-                                    runOnUiThread { result.success(response) }
+                                    runOnUiThread { result.success(if (transfer) outcome.toString() else response) }
                                 } catch (error: Throwable) {
                                     runOnUiThread { result.error("DATA_RESCUE_ERROR", error.message, null) }
                                 }
@@ -66,6 +77,19 @@ class DataRescueActivity : FlutterActivity() {
                     } catch (error: Throwable) { result.error("DATA_RESCUE_ERROR", error.message, null) }
                 }
             }
+        }
+    }
+
+    /** Records the last maintenance process exit separately from normal app exits. */
+    private fun logMaintenanceExit() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        try {
+            val manager = getSystemService(ACTIVITY_SERVICE) as ActivityManager
+            val exit = manager.getHistoricalProcessExitReasons(packageName, 0, 32)
+                .firstOrNull { it.processName == "$packageName:maintenance" } ?: return
+            Log.i("DataRescueActivity", "Previous maintenance exit at ${exit.timestamp}: reason=${exit.reason} status=${exit.status} pssKiB=${exit.pss}")
+        } catch (error: RuntimeException) {
+            Log.w("DataRescueActivity", "Cannot read maintenance exit history", error)
         }
     }
 

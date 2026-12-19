@@ -76,6 +76,30 @@ fn transfer(source: &Value, destination: &mut NativeRescueSession) -> String {
     id
 }
 
+/// Accepts a picker transfer exactly once and enforces its original byte count before sealing.
+#[test]
+fn selected_archive_requires_an_empty_leased_import_and_matching_length() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session(None);
+    let upload = session.execute(json!({"operation": "beginUpload", "byteLength": 4})).unwrap();
+    let id = &upload["archiveId"];
+    let query = json!({"operation": "claimImportPath", "archiveId": id});
+    let path: PathBuf = serde_json::from_value(session.execute(query.clone()).unwrap()).unwrap();
+    assert!(session.execute(json!({"operation": "claimImportPath", "archiveId": "unknown"})).is_err());
+    assert!(!path.exists());
+    assert!(session.execute(query.clone()).is_err());
+    fixture.write("picker.cache", b"abc");
+    fs::rename(fixture.0.join("picker.cache"), &path).unwrap();
+    assert!(session.execute(query.clone()).is_err());
+    let seal = json!({"operation": "sealUpload", "archiveId": id});
+    assert!(session.execute(seal.clone()).is_err());
+    fs::write(&path, b"abcd").unwrap();
+    assert_eq!(session.execute(seal).unwrap()["byteLength"], 4);
+    assert!(session.execute(query).is_err());
+    session.execute(json!({"operation": "discardArchive", "archiveId": id})).unwrap();
+    assert!(!path.with_extension("sealed").exists());
+}
+
 /// Verifies complete portable storage and preserves the displaced live data.
 #[test]
 fn plaintext_roundtrip_preserves_identities_workspaces_secrets_and_originals() {

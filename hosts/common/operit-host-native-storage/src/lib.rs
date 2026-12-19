@@ -356,6 +356,20 @@ impl NativeArchiveStagingHost {
         Ok(())
     }
 
+    /// Removes the empty placeholder while retaining its lease for a single picker rename.
+    pub fn claimImportPath(&self, archiveId: &str) -> HostResult<PathBuf> {
+        let path = self.uploadingArchivePath(archiveId)?;
+        let uploads = self.uploads.lock()
+            .map_err(|_| HostError::new("Archive staging upload state is poisoned"))?;
+        let upload = uploads.get(archiveId)
+            .ok_or_else(|| HostError::new("Unknown archive upload"))?;
+        if upload.sealed || upload.expectedByteLength.is_none() || fs::metadata(&path)?.len() != 0 {
+            return Err(HostError::new("Archive is not an empty pending import"));
+        }
+        fs::remove_file(&path)?;
+        Ok(path)
+    }
+
     /// Resolves one upload-in-progress path from a validated opaque archive ID.
     fn uploadingArchivePath(&self, archiveId: &str) -> HostResult<PathBuf> {
         self.validateArchiveId(archiveId)?;

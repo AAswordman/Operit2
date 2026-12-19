@@ -310,6 +310,58 @@ void main() {
     },
   );
 
+  /// Moves a multi-gigabyte cache file without reading any of its bytes in Dart.
+  for (final fail in [false, true]) {
+    testWidgets('host file transfer with failure=$fail', (tester) async {
+      final original = FileSelectorPlatform.instance;
+      final file = _PickedBackup(size: 2230000000);
+      final picker = _BackupPicker(file);
+      FileSelectorPlatform.instance = picker;
+      addTearDown(() => FileSelectorPlatform.instance = original);
+      final host = _MaintenanceHost();
+      final calls = <String>[];
+      await tester.pumpWidget(
+        DataRescueApp(
+          canMoveSelectedFile: true,
+          request: (request) async {
+            final op = request['operation']! as String;
+            calls.add(op);
+            if (op == 'beginUpload') expect(request['byteLength'], file.size);
+            if (op == 'moveSelectedFile') {
+              expect(request['path'], file.path);
+              expect(request['archiveId'], 'selected-archive');
+              if (fail) throw StateError('Transfer rejected');
+              return null;
+            }
+            if (op == 'sealUpload') return {'byteLength': file.size};
+            return host.request(request);
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('从备份恢复'));
+      await tester.tap(find.text('从备份恢复'));
+      await tester.pumpAndSettle();
+      expect(file.ranges, isEmpty);
+      expect(picker.released, [file]);
+      expect(calls, isNot(contains('uploadChunk')));
+      expect(
+        calls,
+        containsAllInOrder([
+          'beginUpload',
+          'moveSelectedFile',
+          fail ? 'discardArchive' : 'sealUpload',
+        ]),
+      );
+      expect(host.operations.contains('inspect'), !fail);
+      expect(host.operations, isNot(contains('restore')));
+      expect(
+        find.textContaining(fail ? 'Transfer rejected' : '完整性校验通过'),
+        findsOneWidget,
+      );
+    });
+  }
+
   /// Releases the selected source even when the Host rejects its first upload chunk.
   testWidgets('releases picker staging after upload failure', (tester) async {
     final original = FileSelectorPlatform.instance;
@@ -457,6 +509,7 @@ class _MaintenanceHost {
         return null;
       case 'open':
         return <String, Object?>{'commitPending': pending};
+      case 'discardArchive':
       case 'stopNormalProcess':
         return null;
       case 'configureAutomatic':
@@ -528,8 +581,10 @@ class _BackupPicker extends FileSelectorPlatform {
 
 /// Rejects unbounded archive reads so browser imports cannot allocate the whole backup.
 class _PickedBackup extends XFile {
-  /// Creates a declared 2500000-byte source without disk storage.
-  _PickedBackup({this.failLength = false}) : super('/selected/backup.zip');
+  /// Creates a sized source without disk storage.
+  _PickedBackup({this.failLength = false, this.size = 2500000})
+    : super('/selected/backup.zip');
+  final int size;
   final bool failLength;
   final ranges = <int>[];
 
@@ -537,7 +592,7 @@ class _PickedBackup extends XFile {
   @override
   Future<int> length() async {
     if (failLength) throw StateError('Source metadata is unavailable');
-    return 2500000;
+    return size;
   }
 
   /// Allows only the bounded ranges used by the rescue upload loop.

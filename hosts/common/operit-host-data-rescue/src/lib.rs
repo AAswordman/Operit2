@@ -64,6 +64,7 @@ pub struct NativeRescueSession {
     secret_store: Option<Arc<dyn HostSecretStore>>,
     profile_file_secrets: bool,
     service: Option<DataRescue>,
+    archives: Arc<NativeArchiveStagingHost>,
     progress: Arc<Mutex<Option<RescueProgress>>>,
 }
 impl NativeRescueSession {
@@ -71,7 +72,8 @@ impl NativeRescueSession {
     pub fn open(default_runtime: PathBuf, secret_store: Option<Arc<dyn HostSecretStore>>) -> Result<Self, String> {
         let default_runtime = absolute_root(&default_runtime)?;
         let lease = StorageLease::acquire(&default_runtime, true)?;
-        Ok(Self { _lease: lease, default_runtime, secret_store, profile_file_secrets: false, service: None, progress: Arc::new(Mutex::new(None)) })
+        let archives = Arc::new(NativeArchiveStagingHost::new(application_root(&default_runtime)?.join("data-rescue/staging")));
+        Ok(Self { _lease: lease, archives, default_runtime, secret_store, profile_file_secrets: false, service: None, progress: Arc::new(Mutex::new(None)) })
     }
 
     /// Opens maintenance with the CLI profile-file secret contract for every identity.
@@ -162,12 +164,15 @@ impl NativeRescueSession {
             host.progress = self.progress.clone();
             host.cleanup_abandoned_archives()?;
             let host = Arc::new(host);
-            let archives = Arc::new(NativeArchiveStagingHost::new(application_root(&self.default_runtime)?.join("data-rescue/staging")));
-            archives.cleanupAbandonedArchivesDuringMaintenance().map_err(text)?;
-            let service = DataRescue { host, archives };
+            self.archives.cleanupAbandonedArchivesDuringMaintenance().map_err(text)?;
+            let service = DataRescue { host, archives: self.archives.clone() };
             let description = service.host.describe()?;
             self.service = Some(service);
             return Ok(description);
+        }
+        if request["operation"] == "claimImportPath" {
+            let id = request["archiveId"].as_str().ok_or("Missing archive identifier")?;
+            return serde_json::to_value(self.archives.claimImportPath(id).map_err(text)?).map_err(text);
         }
         if request["operation"] == "saveArchive" {
             let service = self.service.as_ref().ok_or("Prepare the data rescue storage session before continuing")?;

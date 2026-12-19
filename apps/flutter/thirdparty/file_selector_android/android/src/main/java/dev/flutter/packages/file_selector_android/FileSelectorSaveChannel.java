@@ -24,6 +24,7 @@ import java.io.File;
 import java.util.List;
 import java.io.IOException;
 import java.util.HashMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.Map;
 import android.os.Handler;
 import android.os.Looper;
@@ -40,7 +41,7 @@ final class FileSelectorSaveChannel
   private final Handler main = new Handler(Looper.getMainLooper());
 
   private final MethodChannel channel;
-  private final Map<String, File> selectedSources = new HashMap<>();
+  private final Map<String, File> selectedSources = new ConcurrentHashMap<>();
   private final ExecutorService saveExecutor = Executors.newSingleThreadExecutor();
   @Nullable private ActivityPluginBinding activityPluginBinding;
   @Nullable private PendingSave pendingSave;
@@ -68,7 +69,7 @@ final class FileSelectorSaveChannel
     channel.setMethodCallHandler(null);
     saveExecutor.execute(() -> {
       for (File source : selectedSources.values()) {
-        if (!source.delete()) throw new IllegalStateException("Cannot release selected document: " + source);
+        if (source.exists() && !source.delete()) throw new IllegalStateException("Cannot release selected document: " + source);
       }
       selectedSources.clear();
     });
@@ -96,6 +97,15 @@ final class FileSelectorSaveChannel
     }
   }
 
+  /** Moves only a picker-owned cache copy into a host-reserved file on the same volume. */
+  void moveSelectedFile(String path, File destination) throws IOException {
+    File source = selectedSources.get(path);
+    if (source == null) throw new IOException("The source is not owned by this picker");
+    if (destination.exists() || !source.renameTo(destination)) {
+      throw new IOException("Cannot transfer selected document to archive staging");
+    }
+  }
+
   /** Deletes only a source copy registered by this picker, on the same queue as its creator. */
   private void releaseSelectedFile(MethodCall call, MethodChannel.Result result) {
     final String path = call.argument("path");
@@ -105,7 +115,7 @@ final class FileSelectorSaveChannel
         main.post(() -> result.error("UNKNOWN_SOURCE", "The source is not owned by this picker", null));
         return;
       }
-      if (!source.delete()) {
+      if (source.exists() && !source.delete()) {
         main.post(() -> result.error("SOURCE_RELEASE_FAILED", "Cannot remove selected document staging", null));
         return;
       }
