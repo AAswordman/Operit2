@@ -242,6 +242,104 @@ fn rescue_import_ignores_archived_host_storage_and_nodes() {
     assert!(!target.0.join("runtime/config/preferences/terminal_profiles.json").exists());
 }
 
+/// AndroidX writes `profileInstalled` as a plain file in the application files dir.
+/// It must never be archived or published as a storage root (issue: "Data root is not
+/// a directory"), for both fresh exports and legacy archives that already contain it.
+#[test]
+fn generated_application_marker_files_are_never_archived_or_restored() {
+    let source = Fixture::new();
+    source.write("runtime/data/record", b"portable data");
+    source.write("profileInstalled", b"androidx marker");
+    source.write("settings/extra.json", b"real user data");
+    let mut exporting = source.session(None);
+    let archive = exporting.execute(json!({"operation":"export"})).unwrap();
+
+    // New exports omit the generated marker but keep real application data.
+    let fresh = exporting.execute(json!({"operation":"inspect","archiveId":archive["archiveId"]})).unwrap();
+    let fresh_paths: BTreeSet<_> = fresh["files"].as_array().unwrap().iter()
+        .map(|file| file["path"].as_str().unwrap()).collect();
+    assert!(fresh_paths.contains("application/settings/extra.json"));
+    assert!(!fresh_paths.iter().any(|path| path.starts_with("application/profileInstalled")));
+
+    // A legacy archive that (wrongly) contains the marker is filtered on import.
+    // Build it with collect_files so storage-node permissions match the real files.
+    let legacy = NativeRescueHost::new(&source.0.join("runtime"), source.layout("unused", "workspaces"), None).unwrap();
+    let (mut files, mut nodes) = (Vec::new(), Vec::new());
+    // Collect only the marker and a real directory tree, with authentic node metadata.
+    collect_files(&source.0.join("profileInstalled"), "application/profileInstalled", &mut files, &mut nodes, &legacy).unwrap();
+    collect_files(&source.0.join("settings"), "application/settings", &mut files, &mut nodes, &legacy).unwrap();
+    files.push(RescueFile { path: SYSTEM_SECRETS.into(), byte_length: 2, sha256: String::new() });
+    let legacy_path = source.0.join("legacy-profile.zip");
+    operit_data_rescue::archive::write_archive(File::create(&legacy_path).unwrap(), "operit.files.v1",
+        json!({"storageNodes": nodes}), files,
+        |path, offset, length| {
+            let bytes = if path == SYSTEM_SECRETS { b"{}".to_vec() } else { fs::read(source.0.join(path.strip_prefix("application/").unwrap_or(path))).map_err(text)? };
+            let start = (offset as usize).min(bytes.len());
+            Ok(bytes[start..start.saturating_add(length).min(bytes.len())].to_vec())
+        }, |_| Ok(None), |_| {}).unwrap();
+
+    let target = Fixture::new();
+    let mut importing = target.session(None);
+    let id = transfer(&json!({"fileReference": legacy_path}), &mut importing);
+    let inspected = importing.execute(json!({"operation":"inspect","archiveId":id})).unwrap();
+    let inspected_paths: BTreeSet<_> = inspected["files"].as_array().unwrap().iter()
+        .map(|file| file["path"].as_str().unwrap()).collect();
+    assert!(inspected_paths.contains("application/settings/extra.json"));
+    assert!(!inspected_paths.iter().any(|path| path.starts_with("application/profileInstalled")));
+    let restored = importing.execute(json!({"operation":"restore","archiveId":id})).unwrap();
+    assert_eq!(restored["restored"], true);
+    assert_eq!(fs::read(target.0.join("settings/extra.json")).unwrap(), b"real user data");
+    assert!(!target.0.join("profileInstalled").exists());
+}
+
+/// An import interrupted by an older build whose journal already recorded the generated
+/// marker as a publication must still be resumable, instead of failing with
+/// "Data root is not a directory" and blocking normal startup forever.
+#[test]
+fn resume_discards_generated_marker_publications_from_legacy_journals() {
+    let source = Fixture::new();
+    source.write("runtime/data/record", b"user data");
+    let secrets = Arc::new(Secrets::default());
+    secrets.values.lock().unwrap().insert(SECRET_KEYS[0].into(), b"a key".to_vec());
+    let mut exporting = source.session(Some(secrets));
+    let archive = exporting.execute(json!({"operation":"export"})).unwrap();
+
+    let target = Fixture::new();
+    let write_secrets = Arc::new(Secrets::default());
+    write_secrets.fail_writes.store(true, Ordering::SeqCst);
+    {
+        let mut importing = target.session(Some(write_secrets.clone()));
+        let id = transfer(&archive, &mut importing);
+        assert!(importing.execute(json!({"operation":"restore","archiveId":id})).is_err());
+    }
+
+    // Inject into the interrupted journal what an older, buggy build would have
+    // persisted: the generated marker as a published application publication.
+    let mut journal: Journal = serde_json::from_slice(&fs::read(target.0.join("data-rescue/commit.json")).unwrap()).unwrap();
+    let id = journal.id.clone();
+    journal.publications.push(Publication {
+        target: target.0.join("profileInstalled"),
+        staged: target.0.join(format!(".operit-rescue-{id}-application-profileInstalled")),
+        retained: target.0.join(format!(".operit-retained-{id}-application-profileInstalled")),
+        had_original: true, remove: false, phase: "published".into(),
+    });
+    journal.storage_nodes.push(StorageNode { path: "application/profileInstalled".into(), directory: false, unix_mode: None });
+    fs::write(target.0.join("data-rescue/commit.json"), serde_json::to_vec(&journal).unwrap()).unwrap();
+
+    // The stale journal must resume cleanly: no "Data root is not a directory" error,
+    // the marker publication is discarded, and normal shared access is restored.
+    write_secrets.fail_writes.store(false, Ordering::SeqCst);
+    {
+        let mut importing = NativeRescueSession::open(target.0.join("runtime"), Some(write_secrets)).unwrap();
+        importing.execute(json!({"operation":"configureAutomatic"})).unwrap();
+        let restored = importing.execute(json!({"operation":"resumeRestore"})).unwrap();
+        assert_eq!(restored["restored"], true);
+        assert!(!restored["retainedData"].as_array().unwrap().iter().any(|path| path.as_str().unwrap().contains("profileInstalled")));
+    }
+    assert!(!target.0.join("data-rescue/commit.json").exists());
+    assert!(StorageLease::acquire(&target.0.join("runtime"), false).is_ok());
+}
+
 /// Finds legacy staging beside a selected runtime outside the default application layout.
 #[test]
 fn maintenance_collects_staging_beside_selected_runtime() {

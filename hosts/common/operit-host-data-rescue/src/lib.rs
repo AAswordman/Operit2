@@ -22,6 +22,18 @@ pub use operit_data_rescue::RescueProgress;
 const BOOTSTRAP: &str = "runtime/link/local_runtime_storage.json";
 use operit_data_rescue::secrets::{self, SECRET_KEYS, SYSTEM_SECRETS};
 
+/// Files generated directly in the application files dir by AndroidX / the Flutter
+/// toolchain (e.g. the `profileInstalled` marker). These are platform bookkeeping, not
+/// user data, and some are plain files rather than directories. Archiving them makes a
+/// later import try to publish them as storage roots and fail with
+/// "Data root is not a directory". Keep them out of both the export inventory and any
+/// imported legacy archive.
+const GENERATED_APPLICATION_FILES: &[&str] = &["profileInstalled"];
+
+fn is_generated_application_entry(name: &str) -> bool {
+    GENERATED_APPLICATION_FILES.contains(&name)
+}
+
 /// Holds the operating-system file lock until every user of this lease has stopped.
 pub struct StorageLease { _file: File }
 impl StorageLease {
@@ -224,6 +236,27 @@ struct Journal {
     storage_nodes: Vec<StorageNode>,
 }
 
+impl Journal {
+    /// Drops platform-generated application files that an older build recorded as
+    /// restore publications. The OS regenerates these on its own; publishing them over
+    /// the live files directory is both pointless and the source of the
+    /// "Data root is not a directory" resume failure. Applied to already-persisted
+    /// journals so an import interrupted by an older build can still be completed.
+    fn discard_generated_application_entries(&mut self) {
+        let generated = |path: &str| {
+            path.split_once('/').is_some_and(|(role, relative)| {
+                role == "application"
+                    && relative.split('/').next().is_some_and(is_generated_application_entry)
+            })
+        };
+        self.publications.retain(|plan| {
+            !plan.target.file_name().and_then(|name| name.to_str()).is_some_and(is_generated_application_entry)
+        });
+        self.storage_nodes.retain(|node| !generated(&node.path));
+        self.verified_files.retain(|file| !generated(&file.path));
+    }
+}
+
 /// Preserves empty directories and portable Unix permission bits in authenticated metadata.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -305,7 +338,9 @@ impl NativeRescueHost {
         for entry in entries.into_iter().flatten() {
             let Some(entry) = self.scan_source("application", entry)? else { continue; };
             let name = entry.file_name().into_string().map_err(|_| "Application filename is not UTF-8")?;
-            if !self.excluded_application_entry(&name) { collect_files(&entry.path(), &format!("application/{name}"), &mut files, &mut nodes, self)?; }
+            if !self.excluded_application_entry(&name) && !is_generated_application_entry(&name) {
+                collect_files(&entry.path(), &format!("application/{name}"), &mut files, &mut nodes, self)?;
+            }
         }
         Ok((files, nodes))
     }
@@ -652,6 +687,9 @@ impl RescueHost for NativeRescueHost {
     fn filter_import_manifest(&self, manifest: &mut RescueManifest) -> Result<(), String> {
         let excluded = |path: &str| {
             path.split_once('/').is_some_and(|(role, relative)| {
+                if role == "application" && relative.split('/').next().is_some_and(is_generated_application_entry) {
+                    return true;
+                }
                 let root = if role == "application" { Some(&self.application) } else { self.roots.get(role) };
                 root.is_some_and(|root| self.is_host_private_path(&root.join(relative)))
             })
@@ -883,7 +921,8 @@ impl RescueHost for NativeRescueHost {
 
     /// Resumes only the publication plan explicitly persisted by a previous import.
     fn resume_restore(&self) -> Result<Value, String> {
-        let journal: Journal = serde_json::from_slice(&self.catalog().readBytes("runtime/commit.json").map_err(text)?).map_err(text)?;
+        let mut journal: Journal = serde_json::from_slice(&self.catalog().readBytes("runtime/commit.json").map_err(text)?).map_err(text)?;
+        journal.discard_generated_application_entries();
         uuid::Uuid::parse_str(&journal.id).map_err(text)?;
         if self.roots["runtime"] != journal.runtime_root || self.roots["workspaces"] != journal.workspace_root || self.roots.get("cli-config") != journal.cli_config_root.as_ref() {
             return Err("The selected roots do not match the pending import journal".into());
