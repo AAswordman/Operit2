@@ -186,7 +186,7 @@ the referenced source files and CI workflows when changing a build dependency.
 
 | Input | Version or pin | Source of truth |
 | --- | --- | --- |
-| Flutter SDK | AAswordman/flutter-ohos, 3.41.10-ohos-0.0.2-beta.operit.22 | `apps/flutter/app/.fvmrc`, installed through FVM |
+| Flutter SDK | AAswordman/flutter-ohos, 3.41.10-ohos-0.0.2-beta.operit.23 | `apps/flutter/app/.fvmrc`, installed through FVM |
 | FVM | 4.3.0 | `FVM_VERSION` in the Flutter CI workflows; Dart pub global package |
 | Dart SDK | `^3.10.8` | `apps/flutter/app/pubspec.yaml`; supplied by the pinned Flutter SDK |
 | Rust toolchain | 1.95.0 | `RUST_TOOLCHAIN_VERSION` in `.github/workflows/`; rustup |
@@ -743,19 +743,19 @@ OpenHarmony builds require the OpenHarmony Flutter SDK maintained at:
 https://github.com/AAswordman/flutter-ohos.git
 ```
 
-All platforms use the pinned Operit fork release **3.41.10-ohos-0.0.2-beta.operit.22** configured in
+All platforms use the pinned Operit fork release **3.41.10-ohos-0.0.2-beta.operit.23** configured in
 `apps/flutter/app/.fvmrc`. FVM installs the tagged source at
 `.fvm/flutter_sdk`. Android resolves the Java embedding and arm64 engine for
-Debug, Profile, and Release from Maven version `1.0.0-42d3d75a-operit.21-56ca9a0d2`.
+Debug, Profile, and Release from Maven version `1.0.0-42d3d75a-operit.23-777b080be`.
 Android and OpenHarmony use the same engine source commit
-`56ca9a0d2710efb9e60679f00f1df401db102b6a`.
-The operit.22 framework release reuses the unchanged operit.21 native engines;
-keep the Android Maven and OpenHarmony HAR pins at operit.21.
+`777b080bec99255e96150cdc1965a5318b698777`.
+The operit.23 release retains in-flight Impeller HostBuffer allocations until
+GPU submission retirement, preventing premature reuse across frames.
 The Android Vulkan backend preserves pixels outside the damaged rectangle on
 both AHB and KHR swapchains. On Adreno, partial MSAA updates copy only the
 damaged region from a reusable resolve texture.
 OpenHarmony downloads six native engine and ArkUI embedding archives from
-the `.21` release, covering arm64 and x64 in Debug, Profile, and Release. The WebView
+the `.23` release, covering arm64 and x64 in Debug, Profile, and Release. The WebView
 uses native ArkUI display composition and native input; Flutter content above it
 is rendered into transparent overlay surfaces. This requires engine `.19` or later.
 Keep the SDK's platform compiler selection: Android and desktop use

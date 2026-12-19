@@ -114,6 +114,25 @@ class AndroidNativePagesTests(unittest.TestCase):
                             else:
                                 verify(path)
 
+    def test_sqlite_temp_store_in_merged_bridge_and_apk(self):
+        """Catch memory-only VACUUM builds and recognize an option spanning two reads."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            apk = root / "app.apk"
+            library = root / "arm64-v8a/liboperit_flutter_bridge.so"
+            library.parent.mkdir()
+            data = elf_fixture().ljust(1024 * 1024 - 5, b"\0")
+            for option in (b"TEMP_STORE=3\0", b"TEMP_STORE=1\0"):
+                library.write_bytes(data + option)
+                with zipfile.ZipFile(apk, "w", zipfile.ZIP_DEFLATED) as archive:
+                    archive.write(library, f"lib/arm64-v8a/{library.name}")
+                for verify, path in ((pages.verify_directory, root), (pages.verify_apk, apk)):
+                    if option == b"TEMP_STORE=3\0":
+                        with self.assertRaisesRegex(ValueError, "liboperit_flutter_bridge.so.*TEMP_STORE=1"):
+                            verify(path)
+                    else:
+                        self.assertEqual(verify(path), 1)
+
     def test_apk_compressed_and_uncompressed_libraries(self):
         """Require ZIP page alignment only for libraries loaded directly from the APK."""
         with tempfile.TemporaryDirectory() as temporary:

@@ -57,6 +57,8 @@ case "$1" in
         trap 'rm -f "$PIDFILE"' EXIT
         export LD_LIBRARY_PATH="$HOST_LIB"
         export CLASSPATH="$HOST_APK"
+        # The standalone Core runs without the APK's Application.onCreate.
+        export SQLITE_TMPDIR="$DATADIR/run"
         trap 'touch "$DATADIR/run/stop"; if owned_core; then kill -TERM "$COREPID"; fi' TERM INT
         while [ "$(getprop sys.boot_completed)" != 1 ]; do
             [ -f "$DATADIR/run/stop" ] && exit 0

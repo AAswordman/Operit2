@@ -6,6 +6,7 @@ import android.app.Application
 import android.os.Build
 import android.os.Bundle
 import android.os.Process
+import android.system.Os
 import android.util.Log
 import org.json.JSONObject
 
@@ -32,11 +33,13 @@ class OperitApplication : Application() {
         }
     }
 
-    /** Installs the process-wide Android uncaught-exception handler. */
+    /** Configures SQLite before native startup and installs the main process crash handler. */
     override fun onCreate() {
         super.onCreate()
         // The diagnostic process must not relaunch itself or initialize the Core host.
         if (isCrashProcess) return
+        // SQLite caches the directory on first use, including in the data rescue process.
+        Os.setenv("SQLITE_TMPDIR", cacheDir.absolutePath, true)
         if (isMaintenanceProcess) return
 
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->

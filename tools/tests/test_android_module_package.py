@@ -52,8 +52,12 @@ class ModuleFixture:
                 if name == missing_library:
                     continue
                 data = b"invalid ELF" if name == invalid_library else self.elf
-                if name == "liboperit_flutter_bridge.so" and with_jni:
-                    data += builder.APP_JNI
+                if name == "liboperit_proot.so":
+                    data += b"--operit-document-fs\0"
+                if name == "liboperit_flutter_bridge.so":
+                    data += b"TEMP_STORE=1\0"
+                    if with_jni:
+                        data += builder.APP_JNI
                 archive.writestr("lib/arm64-v8a/" + name, data)
             archive.writestr(builder.ROOTFS_ENTRY, rootfs)
             archive.writestr(builder.ROOTFS_ENTRY + ".sha256", checksum + "\n")
@@ -81,6 +85,7 @@ class ModuleApplicationTests(ModuleFixture, unittest.TestCase):
         self.assertNotIn(b"\r", script)
         self.assertNotIn(b"pm install", script)
         self.assertIn(b"/system/bin/app_process", script)
+        self.assertIn(b'export SQLITE_TMPDIR="$DATADIR/run"', script)
         self.assertIn(b"app.operit.ModuleMain", script)
         self.assertTrue((self.output.parent / "module.verification.json").is_file())
 
