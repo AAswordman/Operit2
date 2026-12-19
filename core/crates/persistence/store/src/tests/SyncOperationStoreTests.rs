@@ -2430,6 +2430,98 @@ fn controlTestCommand(
     operation
 }
 
+/// The backwards-compatible revision is calculated from local data. It can
+/// never discard unknown command fields to match an older serializer.
+#[test]
+fn legacy_control_revision_reproduces_author_order_without_dropping_fields() {
+    use crate::NetworkControlStore::{NetworkControlCommandRecord, NetworkControlStore, SpaceControlManifest};
+    use sha2::{Digest, Sha256};
+    let store = NetworkControlStore::new(Arc::new(MemoryStorageHost::default())).unwrap();
+    let space = store.bootstrapCurrentSpace().unwrap().spaceId;
+    let mut op = store.admitMember("phone".into()).unwrap();
+    let record: NetworkControlCommandRecord = serde_json::from_value(op.payload.clone()).unwrap();
+    let bytes = serde_json::to_vec(&op.with_payload(record)).unwrap();
+    let mut hash = Sha256::new();
+    hash.update(b"operit.endpoint-control-export.v1\0");
+    for field in [space.as_bytes(), op.opId.as_bytes(), bytes.as_slice()] {
+        hash.update((field.len() as u64).to_be_bytes());
+        hash.update(field);
+    }
+    let revision = |op: &SyncOperation| SpaceControlManifest::legacy_replica(
+        &space, std::slice::from_ref(op), &op.originDeviceId);
+    assert_eq!(revision(&op).unwrap().revision, format!("{:x}", hash.finalize()));
+    op.payload["futureField"] = json!(true);
+    assert!(revision(&op).is_err());
+}
+
+/// Full replicas must converge across JSON map implementations. Exact content
+/// and cursor correlation still matter when the command set changes.
+#[test]
+fn replica_control_manifest_normalizes_payloads_and_invalidates_cached_pages() {
+    use crate::NetworkControlStore::{NetworkControlStore, SpaceControlManifest};
+    let store = NetworkControlStore::new(Arc::new(MemoryStorageHost::default())).unwrap();
+    let space = store.bootstrapCurrentSpace().unwrap().spaceId;
+    let initial = store.spaceControlManifest(&space).unwrap();
+    let mut command = store.admitMember("phone".into()).unwrap();
+    let current = store.spaceControlManifest(&space).unwrap();
+    assert_eq!(initial.count + 1, current.count);
+    assert_ne!(initial.revision, current.revision);
+    assert!(store.spaceControlExport(&space, Some(&initial.revision), None).is_err());
+    let mut ops = store.spaceOperations(&space).unwrap();
+    ops.reverse();
+    assert_eq!(current, SpaceControlManifest::from_replica(&space, &ops).unwrap());
+
+    let manifest = |op: &SyncOperation| SpaceControlManifest::from_replica(&space, std::slice::from_ref(op)).unwrap();
+    command.payload = json!({"b": [{"z": 1, "a": 2}], "a": 3});
+    let expected = manifest(&command);
+    command.payload = json!({"a": 3, "b": [{"a": 2, "z": 1}]});
+    assert_eq!(expected, manifest(&command));
+    command.payload["b"][0]["z"] = json!(4);
+    assert_ne!(expected, manifest(&command));
+    assert!(SpaceControlManifest::from_replica(&space, &[command.clone(), command]).is_err());
+}
+
+/// An idle peer repeats its entire authority snapshot. Exact repeats must not
+/// wake the synchronization worker, even before the control cache is loaded.
+#[test]
+fn replayed_control_snapshots_only_notify_for_new_journal_rows() {
+    use crate::NetworkControlStore::{NetworkControlCommand, NetworkControlStore};
+    let source = NetworkControlStore::new(Arc::new(MemoryStorageHost::default())).unwrap();
+    source.bootstrapCurrentSpace().unwrap();
+    let first = source.admitMember("phone".into()).unwrap();
+    let next = controlTestCommand(&first, first.sequence + 1, first.createdAt + 1,
+        NetworkControlCommand::DisconnectNode { nodeId: "phone".into() });
+    let host = Arc::new(MemoryStorageHost::default());
+    let target = NetworkControlStore::new(host.clone()).unwrap();
+    let counter = Arc::new(AtomicUsize::new(0));
+    let events = counter.clone();
+    let owner = std::thread::current().id();
+    let _subscription = subscribeSyncMutations(move || {
+        if std::thread::current().id() == owner {
+            events.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+
+    target.applySyncedOperation(&first).unwrap();
+    assert_eq!(counter.load(Ordering::Relaxed), 1);
+    target.applySyncedOperation(&first).unwrap();
+    assert_eq!(counter.load(Ordering::Relaxed), 1);
+    let journal = SyncOperationStore::new(host, operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH);
+    journal.networkControlReadModel(false).unwrap();
+    // Exclude first-use projection initialization from the batch notification count.
+    counter.store(0, Ordering::Relaxed);
+    let batch = [first, next];
+    target.applySyncedOperations(&batch).unwrap();
+    assert_eq!(counter.load(Ordering::Relaxed), 1);
+    target.applySyncedOperations(&batch).unwrap();
+    assert_eq!(counter.load(Ordering::Relaxed), 1);
+
+    let mut conflicting = batch[1].clone();
+    conflicting.createdAt += 1;
+    assert!(target.applySyncedOperation(&conflicting).is_err());
+    assert_eq!(counter.load(Ordering::Relaxed), 1);
+}
+
 /// State follows deterministic command order, including commands delivered late,
 /// and is already maintained before the next query or duplicate delivery.
 #[test]

@@ -11,7 +11,7 @@ use operit_host_api::RuntimeStorageHost;
 
 use crate::NetworkControlStore::{
     decodeControlOperation, emptyControlState, replayControlCommands, NetworkControlState,
-    NETWORK_CONTROL_SYNC_DOMAIN,
+    NETWORK_CONTROL_SYNC_DOMAIN, SpaceControlManifest,
 };
 use crate::SyncOperationStore::{SyncOperation, SyncOperationOrder, SyncOperationStoreError};
 
@@ -23,6 +23,7 @@ pub(crate) struct NetworkControlReadModel {
     received: BTreeMap<String, SyncOperation>,
     projected: BTreeMap<String, SyncOperation>,
     commands: BTreeMap<String, Vec<SyncOperation>>,
+    export: Option<(String, SpaceControlManifest)>,
     states: BTreeMap<String, Arc<NetworkControlState>>,
     errors: BTreeMap<String, String>,
     recovery_error: Option<String>,
@@ -66,6 +67,19 @@ impl NetworkControlReadModel {
     pub(crate) fn commands(&self, space_id: &str) -> Result<Vec<SyncOperation>, String> {
         self.check(space_id)?;
         Ok(self.commands.get(space_id).cloned().unwrap_or_default())
+    }
+
+    /// Hold only the last manifest. The same lock protects its source commands
+    /// and invalidates it on every rebuild, including projection replacement.
+    pub(crate) fn replica_export(&mut self, space: &str) -> Result<(SpaceControlManifest, &[SyncOperation]), String> {
+        self.check(space)?;
+        let commands = self.commands.get(space).map(Vec::as_slice).unwrap_or_default();
+        if let Some((id, manifest)) = &self.export {
+            if id == space { return Ok((manifest.clone(), commands)); }
+        }
+        let manifest = SpaceControlManifest::from_replica(space, commands)?;
+        self.export = Some((space.to_owned(), manifest.clone()));
+        Ok((manifest, commands))
     }
 
     pub(crate) fn unavailable(&mut self, error: String) {
@@ -146,6 +160,7 @@ impl NetworkControlReadModel {
     /// Replaying the small control set on mutations preserves the existing order
     /// and rejection semantics without putting replay in the query path.
     fn rebuild(&mut self) {
+        self.export = None;
         self.commands.clear();
         self.states.clear();
         self.errors.clear();
@@ -256,6 +271,16 @@ pub(crate) struct ControlWrite {
 }
 
 impl ControlWrite {
+    /// A projected or pending command is not a durable journal receipt. Only
+    /// identical originals may skip the transaction under the write guard.
+    pub(crate) fn contains_journal_batch(&self, operations: &[SyncOperation]) -> Result<bool, SyncOperationStoreError> {
+        let Some(model) = &self.model else { return Ok(false); };
+        let model = lockControlReadModel(model)?;
+        Ok(model.recovery_error.is_none() && operations.iter().all(|op| {
+            op.domain == NETWORK_CONTROL_SYNC_DOMAIN && model.journal.get(&op.opId) == Some(op)
+        }))
+    }
+
     pub(crate) fn update(
         &self,
         update: impl FnOnce(&mut NetworkControlReadModel),

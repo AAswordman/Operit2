@@ -7,7 +7,7 @@ use operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost;
 use operit_host_api::TimeUtils::currentTimeMillis;
 use operit_link::{fromCoreValue, toCoreValue, CoreCallRequest, CorePushRequest, CoreValue};
 use operit_store::CoreSpaceStore::{CoreSpace, CoreSpaceStore};
-use operit_store::NetworkControlStore::NetworkControlStore;
+use operit_store::NetworkControlStore::{NetworkControlStore, SpaceControlManifest};
 use operit_store::WorkspaceFileSyncStore::WorkspaceFileSyncStore;
 use operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH;
 use operit_store::RuntimeFileSyncStore::{RuntimeFileSyncReference, RuntimeFileSyncStore};
@@ -54,6 +54,21 @@ const WORKSPACE_SCAN_ACTIVE_INTERVAL_MS: u64 = 2_000;
 /// Bound idle polling for local edits. Unchanged files
 /// reuse metadata and blob references; the five-second ceiling leaves time to apply.
 const WORKSPACE_SCAN_IDLE_INTERVAL_MS: u64 = 5_000;
+/// File discovery stays fast. A quiet scan need not repeat a successful
+/// peer probe, but keep a fallback for remote changes without notifications.
+const IDLE_PEER_PROBE_MS: i64 = 20_000;
+
+fn recentSuccess(at: i64, now: i64, window: i64) -> bool {
+    at > 0 && (0..window).contains(&now.saturating_sub(at))
+}
+
+fn needsIdleProbe<'a>(last: i64, now: i64, mut peers: impl Iterator<Item = &'a PeerSyncGate>) -> bool {
+    !recentSuccess(last, now, IDLE_PEER_PROBE_MS) || peers.any(|gate| {
+        gate.pendingWork || gate.correctionError.is_some()
+            || (gate.consecutiveFailures > 0 && gate.backoffElapsed(now))
+    })
+}
+
 const WORKSPACE_CHANGED: &str = "workspace_changed";
 const WORKSPACE_RETRY_POLL: &str = "workspace_retry_poll";
 
@@ -82,6 +97,9 @@ pub(crate) struct PeerSyncStatus {
 /// without creating business operations.
 #[derive(Clone, Default)]
 struct PeerSyncGate {
+    /// Only a scheduling hint for older peers with byte-ordered export hashes.
+    /// Scoped by peer and by both revisions. Never used for authorization.
+    equivalentControl: Option<(SpaceControlManifest, String)>,
     /// Every caller uses the same peer pass, including route changes.
     execution: Arc<tokio::sync::Mutex<()>>,
     /// Summarized remote clock observed at the last completed full pass.
@@ -99,6 +117,10 @@ struct PeerSyncGate {
 }
 
 impl PeerSyncGate {
+    fn matchesExport(&self, local: &SpaceControlManifest, remote: &str) -> bool {
+        self.equivalentControl.as_ref().is_some_and(|(ours, theirs)| local == ours && remote == theirs)
+    }
+
     fn backoffElapsed(&self, now: i64) -> bool {
         if self.consecutiveFailures == 0 {
             return true;
@@ -174,6 +196,8 @@ struct SpacePersistenceSyncState {
     peerChangesStop: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     synchronizationRequested: AtomicBool,
     synchronizationReasons: Mutex<BTreeSet<&'static str>>,
+    lastScanAt: AtomicI64,
+    lastCycleAt: AtomicI64,
     workspaceScanStop: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     peerGates: Mutex<BTreeMap<String, PeerSyncGate>>,
     progress: SyncProgressTracker,
@@ -207,6 +231,8 @@ impl SpacePersistenceSyncService {
             peerChangesStop: Mutex::new(None),
             synchronizationRequested: AtomicBool::new(false),
             synchronizationReasons: Mutex::new(BTreeSet::new()),
+            lastScanAt: AtomicI64::new(0),
+            lastCycleAt: AtomicI64::new(0),
             workspaceScanStop: Mutex::new(None),
             peerGates: Mutex::new(BTreeMap::new()),
             progress: SyncProgressTracker::default(),
@@ -340,9 +366,13 @@ impl SpacePersistenceSyncService {
                     if !state.active.load(Ordering::Acquire) { break; }
                     let service = SpacePersistenceSyncService { state };
                     let mut changes = 0;
+                    let scanStarted = currentTimeMillis();
                     if let Err(error) = crate::fault_isolation::run("workspace file scanner", || service.workspaceFiles().scan().map(|scanned| changes = scanned)) {
                         operit_util::AppLogger::AppLogger::w("SpacePersistenceSyncService",
                             &format!("Workspace scan failed; no missing-file deletions published: {error}"));
+                        service.state.lastScanAt.store(0, Ordering::Release);
+                    } else {
+                        service.state.lastScanAt.store(scanStarted, Ordering::Release);
                     }
                     // Reclamation belongs to background maintenance, never a file commit.
                     operit_store::SyncOperationStore::SyncOperationStore::new(
@@ -355,8 +385,14 @@ impl SpacePersistenceSyncService {
                     } else {
                         (intervalMs * 2).min(WORKSPACE_SCAN_IDLE_INTERVAL_MS)
                     };
-                    // Also retry interrupted transfers even when no new edits occur.
-                    let _ = service.scheduleSynchronization(if changes > 0 { WORKSPACE_CHANGED } else { WORKSPACE_RETRY_POLL });
+                    if changes > 0 {
+                        let _ = service.scheduleSynchronization(WORKSPACE_CHANGED);
+                    } else {
+                        let retry = service.state.peerGates.lock().map(|gates| needsIdleProbe(
+                            service.state.lastCycleAt.load(Ordering::Acquire), currentTimeMillis(), gates.values(),
+                        )).unwrap_or(true);
+                        if retry { let _ = service.scheduleSynchronization(WORKSPACE_RETRY_POLL); }
+                    }
                 }
             })),
         ).map_err(|e| e.to_string())?;
@@ -729,6 +765,15 @@ impl SpacePersistenceSyncService {
         Ok(format!("digest:{digest}"))
     }
 
+    /// Advertise the same independently computed revision to the old reader.
+    /// A local change invalidates the mapping before another page can be read.
+    pub(crate) fn exportRevision(&self, peer: &str, manifest: &SpaceControlManifest) -> String {
+        let gates = self.state.peerGates.lock().unwrap_or_else(|err| err.into_inner());
+        gates.get(peer).and_then(|gate| gate.equivalentControl.as_ref())
+            .filter(|(ours, _)| ours == manifest)
+            .map(|(_, legacy)| legacy.clone()).unwrap_or_else(|| manifest.revision.clone())
+    }
+
     /// Checks pairing-authorized authority metadata before any Space-scoped clock probe.
     async fn pairedPeerPassRequired(
         &self,
@@ -747,7 +792,10 @@ impl SpacePersistenceSyncService {
         let local = self.state.spaceStore.space()?;
         let manifest = NetworkControlStore::new(self.state.localRuntime.runtimeStorageHost())?
             .spaceControlManifest(&local.spaceId)?;
-        if header.space != local || !header.departures.is_empty() || header.controlRevision != manifest.revision {
+        let sameControl = header.controlCount == manifest.count && (header.controlRevision == manifest.revision
+            || self.state.peerGates.lock().map_err(|error| error.to_string())?
+                .get(peer).is_some_and(|gate| gate.matchesExport(&manifest, &header.controlRevision)));
+        if header.space != local || !header.departures.is_empty() || !sameControl {
             // A changed authority boundary must be reconciled through the pairing.
             // A scoped clock RPC here would reject the very exit that repairs it.
             cycleDecisions.insert(peer.to_owned(), true);
@@ -1108,12 +1156,27 @@ impl SpacePersistenceSyncService {
         service.observePeerSpaceSnapshot(peerNodeId, remote)?;
         self.applyRemovedMemberEffects(&snapshotControlOperations)?;
         let local = crate::NodeSpaceService::peerSpaceSnapshotForPeer(&service, peerNodeId)?;
-        let useReference = protocol.as_ref().is_some_and(|protocol| protocol.projectionReference)
-            && referenceRevision.is_some() && local.space.spaceId == remoteSpaceId
+        let sameControl = referenceRevision.is_some() && local.space.spaceId == remoteSpaceId
             && !remoteHasDepartures && local.departures.is_empty()
             && crate::NodeSpaceService::space_projection::sameControlOperations(
                 &local.controlOperations, &snapshotControlOperations);
         drop(snapshotControlOperations);
+        // Bind an older peer's byte-sensitive digest to the exact snapshot we
+        // compared, never to a later store read that could include a new edit.
+        let equivalent = match referenceRevision.as_ref() {
+            Some(remote) if sameControl => {
+                let manifest = SpaceControlManifest::from_replica(&local.space.spaceId, &local.controlOperations)?;
+                if manifest.revision == *remote {
+                    None
+                } else {
+                    SpaceControlManifest::legacy_replica(&local.space.spaceId, &local.controlOperations, peerNodeId)
+                        .ok().filter(|legacy| legacy.revision == *remote)
+                        .map(|legacy| (manifest, legacy.revision))
+                }
+            }
+            _ => None,
+        };
+        let useReference = sameControl && protocol.as_ref().is_some_and(|protocol| protocol.projectionReference);
         let (method, arguments) = if useReference {
             use crate::NodeSpaceService::space_projection::ProjectionObservation;
             let observation = ProjectionObservation { controlRevision: referenceRevision.unwrap(),
@@ -1132,7 +1195,10 @@ impl SpacePersistenceSyncService {
         }
         let response = self.state.nodeRouter.callNode(peerNodeId.to_owned(), request).await;
         let remoteSpace: CoreSpace = decodeCoreResponse(response.result.map_err(syncLinkError)?)?;
-        Ok(self.state.spaceStore.space()?.spaceId == remoteSpace.spaceId)
+        let sameSpace = self.state.spaceStore.space()?.spaceId == remoteSpace.spaceId;
+        let mut gates = self.state.peerGates.lock().map_err(|error| error.to_string())?;
+        gates.entry(peerNodeId.to_owned()).or_default().equivalentControl = if sameSpace { equivalent } else { None };
+        Ok(sameSpace)
     }
 
     /// Validates that one reachable CoreNode belongs to the same synchronized Device Space.
@@ -1403,9 +1469,12 @@ impl SpacePersistenceSyncService {
                     service.state.synchronizationRequested.store(false, Ordering::Release);
                     let reasons = std::mem::take(&mut *service.state.synchronizationReasons.lock()
                         .unwrap_or_else(|error| error.into_inner()));
-                    // A workspace tick has already scanned (and reported any failure).
-                    // Other wakeups keep the immediate scan before exchanging with peers.
-                    let scanWorkspace = !reasons.contains(WORKSPACE_CHANGED) && !reasons.contains(WORKSPACE_RETRY_POLL);
+                    // Connectivity and mutation events still probe peers immediately.
+                    // Avoid rewalking the same tree while the scanner's result is fresh.
+                    let scanWorkspace = !reasons.contains(WORKSPACE_CHANGED) && !reasons.contains(WORKSPACE_RETRY_POLL)
+                        && (reasons.contains("service_start") || reasons.contains("space_joined")
+                            || !recentSuccess(service.state.lastScanAt.load(Ordering::Acquire),
+                                currentTimeMillis(), WORKSPACE_SCAN_IDLE_INTERVAL_MS as i64));
                     let reasons = reasons.into_iter().collect::<Vec<_>>().join(",");
                     let synchronizedRevision = syncMutationRevision();
                     let syncStartedAt = currentTimeMillis();
@@ -1418,7 +1487,9 @@ impl SpacePersistenceSyncService {
                         ),
                         operit_util::AppLogger::VERBOSE_LEVEL_5,
                     );
-                    match crate::fault_isolation::operation("Space synchronization pass", service.synchronizeCycle(scanWorkspace)).await {
+                    let result = crate::fault_isolation::operation("Space synchronization pass", service.synchronizeCycle(scanWorkspace)).await;
+                    service.state.lastCycleAt.store(if result.is_ok() { currentTimeMillis() } else { 0 }, Ordering::Release);
+                    match result {
                         Ok(()) => {
                             operit_util::AppLogger::AppLogger::v_with_level(
                                 "SpacePersistenceSyncService",
@@ -1736,6 +1807,35 @@ fn pageAddsNewOperations(
 #[cfg(test)]
 mod page_budget_tests {
     use super::*;
+
+    #[test]
+    fn quiet_scans_preserve_pending_work_failure_retries_and_fallback_probes() {
+        let mut gate = PeerSyncGate::default();
+        let due = |now, gate: &PeerSyncGate| needsIdleProbe(100, now, std::iter::once(gate));
+        assert!(!due(5100, &gate));
+        assert!(due(100 + IDLE_PEER_PROBE_MS, &gate));
+        assert!(due(99, &gate));
+        assert!(needsIdleProbe(0, 1, std::iter::empty()));
+        gate.pendingWork = true;
+        assert!(due(101, &gate));
+        gate.pendingWork = false;
+        gate.consecutiveFailures = 1;
+        gate.nextFullSyncAllowedAt = 2100;
+        assert!(!due(2099, &gate));
+        assert!(due(2100, &gate));
+    }
+
+    #[test]
+    fn legacy_control_equivalence_requires_both_verified_revisions() {
+        let mut gate = PeerSyncGate::default();
+        let local = SpaceControlManifest { revision: "local".into(), count: 2 };
+        assert!(!gate.matchesExport(&local, "peer"));
+        gate.equivalentControl = Some((local.clone(), "peer".into()));
+        assert!(gate.matchesExport(&local, "peer"));
+        assert!(!gate.matchesExport(&local, "edited"));
+        let changed = SpaceControlManifest { revision: "changed".into(), count: 2 };
+        assert!(!gate.matchesExport(&changed, "peer"));
+    }
 
     #[test]
     fn borrowed_application_batch_preserves_wire_arguments() {

@@ -141,18 +141,29 @@ pub(crate) fn header(service: &dyn NodeSpaceContext, peer: &str) -> Result<Snaps
         .filter(|(node, _)| space.members.contains(node)).map(|(_, record)| record).collect();
     let header = SnapshotHeader { space, deviceProfiles, topology,
         departures: space_departure::pending(service, peer)?,
-        controlRevision: manifest.revision, controlCount: manifest.count };
+        controlRevision: service.controlExportRevision(peer, &manifest), controlCount: manifest.count };
     requirePayloadFits(&header, service.peers()?.maxMessageBytes())?;
     Ok(header)
 }
 /// Returns one operation correlated to the exact current export manifest.
-pub(crate) fn controlPage(service: &dyn NodeSpaceContext, args: CoreValue) -> Result<CoreValue, String> {
+pub(crate) fn controlPage(service: &dyn NodeSpaceContext, peer: &str, args: CoreValue) -> Result<CoreValue, String> {
     let request: ControlPageRequest = fromCoreValue(args).map_err(|error| error.to_string())?;
     if request.spaceId != service.spaceStore().space()?.spaceId {
         return Err("SPACE_EXPORT_CHANGED: Endpoint Space changed".into());
     }
-    let page = service.networkControlStore().spaceControlExport(&request.spaceId,
-        Some(&request.revision), request.after.as_deref())?;
+    // Check the peer-facing token first, then pin the actual read to the
+    // canonical revision so a concurrent edit cannot cross page boundaries.
+    let mut revision = request.revision.clone();
+    if !service.isSpaceEndpoint() {
+        let manifest = service.networkControlStore().spaceControlManifest(&request.spaceId)?;
+        if service.controlExportRevision(peer, &manifest) != request.revision {
+            return Err("SPACE_EXPORT_CHANGED: Restart the endpoint export".into());
+        }
+        revision = manifest.revision;
+    }
+    let mut page = service.networkControlStore().spaceControlExport(&request.spaceId,
+        Some(&revision), request.after.as_deref())?;
+    page.revision = request.revision;
     requirePayloadFits(&page, service.peers()?.maxMessageBytes())?;
     toCoreValue(page).map_err(|error| error.to_string())
 }
