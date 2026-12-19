@@ -1,5 +1,5 @@
-import type { Chat } from "../../../../types/v200/chat.js";
-import type { MessageSendOutcome } from "../../../../types/v200/results.js";
+import type { Chat } from "../../../../types/v201/chat.js";
+import type { MessageSendOutcome } from "../../../../types/v201/results.js";
 
 export const PACKAGE_ID = "com.operit.subagents";
 export const CHANNEL = "subagents.control";
@@ -73,7 +73,7 @@ export interface WaitResult {
 export interface TerminalCleanupResult { closed: string[]; retained: string[] }
 
 export type Request =
-  | { action: "spawn"; parentChatId: string; task: string; name: string; participantId: string | null }
+  | { action: "spawn"; parentChatId: string; task: string; name: string; participantId: string | null; providerId?: string; modelId?: string }
   | { action: "list"; parentChatId: string }
   | { action: "wait"; parentChatId: string; agentIds: string[]; timeoutMs: number }
   | { action: "send"; parentChatId: string; agentId: string; message: string; interrupt: boolean }

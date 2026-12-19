@@ -419,3 +419,13 @@ test("native membership changes revoke stale manager controls", async () => {
   await assert.rejects(h.request("close", {agentId:agent.id}), /does not belong/);
   assert.equal(h.chat.cancellations.length, 0);
 });
+/** An explicitly selected model reaches native creation without changing inherited tasks. */
+test("spawn forwards an explicit model binding only when both identities are present", async () => {
+  const h = harness();
+  await h.spawn({ providerId: "provider-a", modelId: "model-b" });
+  await h.spawn();
+  assert.deepEqual(copy(h.chat.created), [
+    { chatId: "child-1", parentChatId: "parent", modelBinding: { providerId: "provider-a", modelId: "model-b" } },
+    { chatId: "child-2", parentChatId: "parent" },
+  ]);
+});

@@ -1,5 +1,5 @@
-import type { Chat } from "../../../../types/v200/chat";
-import type { Storage } from "../../../../types/v200/storage";
+import type { Chat } from "../../../../types/v201/chat";
+import type { Storage } from "../../../../types/v201/storage";
 import { concurrencyLimit, DEFAULT_SETTINGS, MAX_ACTIVE_AGENTS, parseAgent, parseSettings, requireText, type Agent, type AgentSettings, type ParentSnapshot } from "./model.js";
 
 export interface AgentRepository {
