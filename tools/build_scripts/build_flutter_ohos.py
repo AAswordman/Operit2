@@ -76,6 +76,18 @@ OHOS_SHERPA_ARTIFACTS = {
 LIBCLANG_PACKAGE_VERSION = "21.1.8"
 OHOS_REQUIRED_SDK_COMPONENTS = ("ets", "js", "native", "previewer", "toolchains")
 OHOS_SIGNING_SECRET_OPTIONS = {"-keyPwd", "-keystorePwd"}
+OHOS_SDK_PATCH_DIR = REPO_ROOT / "tools" / "build_scripts" / "ohos_sdk_patches"
+OHOS_HMS_SHARE_DECLARATION_NAME = "@hms.collaboration.systemShare.d.ts"
+OHOS_ETS_LOADER_MODULE_PREFIX_PATCHES = (
+    (
+        "let sdkConfigPrefix = 'ohos|system|kit|arkts';",
+        "let sdkConfigPrefix = 'ohos|system|kit|arkts|hms';",
+    ),
+    (
+        "  sdkConfigPrefix = 'ohos|system|kit';",
+        "  sdkConfigPrefix = 'ohos|system|kit|hms';",
+    ),
+)
 
 
 @dataclass(frozen=True)
@@ -770,13 +782,13 @@ def ohos_flutter_embedding_replacements() -> dict[str, list[tuple[str, str]]]:
             (
                 "      // Use event.isCapsLockOn to check CapsLock state\n"
                 "      const isCapsLockOn = event.isCapsLockOn !== undefined ? event.isCapsLockOn : false;",
-                "      // Uses the ArkUI modifier state API for CapsLock.\n"
+                "      // Reads lock state through the public ArkUI modifier API.\n"
                 "      const isCapsLockOn = this.getModifierKeyStateSafe(event, ['CapsLock']);",
             ),
             (
                 "          // Use event.isNumLockOn to check NumLock state\n"
                 "          const isNumLockOn = event.isNumLockOn !== undefined ? event.isNumLockOn : true; // Default to true if not available",
-                "          // Uses the ArkUI modifier state API for NumLock.\n"
+                "          // Reads lock state through the public ArkUI modifier API.\n"
                 "          const isNumLockOn = this.getModifierKeyStateSafe(event, ['NumLock']);",
             ),
         ],
@@ -795,6 +807,8 @@ def ohos_flutter_embedding_replacements() -> dict[str, list[tuple[str, str]]]:
 
 # Replaces an expected source fragment and reports the member when the fragment is absent.
 def replace_required(text: str, old: str, new: str, member_name: str) -> str:
+    if new in text:
+        return text
     if old not in text:
         raise RuntimeError(f"Flutter OHOS embedding source changed, patch fragment missing in {member_name}")
     return text.replace(old, new)
@@ -1120,7 +1134,48 @@ def select_ohos_sdk_version(sdk_dir: Path, target: OhosTargetPlatform = OhosTarg
 def verify_ohos_sdk_preflight(target: OhosTargetPlatform = OhosTargetPlatform.ARM64) -> None:
     sdk_dir = ohos_sdk_dir()
     verify_ohos_hvigor_sdk_components(sdk_dir)
+    patch_ohos_sdk_hms_share_api(sdk_dir)
     select_ohos_sdk_version(sdk_dir, target)
+
+
+# Adds the HMS Share Kit module to every requested OpenHarmony SDK version that lacks it.
+def patch_ohos_sdk_hms_share_api(sdk_dir: Path) -> None:
+    for version in ohos_requested_sdk_versions():
+        version_dir = sdk_dir / version
+        if version_dir.is_dir():
+            apply_ohos_sdk_hms_share_api_patch(version_dir)
+
+
+# Copies the HMS Share Kit declaration and enables the hms prefix in one OpenHarmony SDK version.
+def apply_ohos_sdk_hms_share_api_patch(version_dir: Path) -> None:
+    declaration = version_dir / "ets" / "api" / OHOS_HMS_SHARE_DECLARATION_NAME
+    if not declaration.is_file():
+        source = OHOS_SDK_PATCH_DIR / OHOS_HMS_SHARE_DECLARATION_NAME
+        if not source.is_file():
+            raise RuntimeError(f"HMS Share Kit declaration patch source is missing: {source}")
+        declaration.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, declaration)
+        print(f"+ patched OpenHarmony SDK declaration: {declaration}", flush=True)
+    loader = version_dir / "ets" / "build-tools" / "ets-loader" / "main.js"
+    if not loader.is_file():
+        raise RuntimeError(f"OpenHarmony ETS loader is missing: {loader}")
+    content = loader.read_text(encoding="utf-8")
+    patched = content
+    for old, new in OHOS_ETS_LOADER_MODULE_PREFIX_PATCHES:
+        if new in patched:
+            continue
+        if old not in patched:
+            raise RuntimeError(
+                f"OpenHarmony ETS loader changed, module prefix fragment missing in {loader}: {old.strip()}"
+            )
+        patched = patched.replace(old, new, 1)
+    if patched == content:
+        return
+    backup = loader.with_name(loader.name + ".orig")
+    if not backup.exists():
+        shutil.copyfile(loader, backup)
+    loader.write_text(patched, encoding="utf-8")
+    print(f"+ patched OpenHarmony SDK ETS loader: {loader}", flush=True)
 
 
 # Verifies SDK components required by the HarmonyOS Hvigor project configuration.
