@@ -257,7 +257,7 @@ impl DeepseekProvider {
             let mut result = ownedResult
                 .take()
                 .expect("Deepseek parent stream must only be collected once");
-            let mut parent = ownedParent
+            let parent = ownedParent
                 .take()
                 .expect("Deepseek parent stream must only be collected once");
             let mut provider = ownedProvider
@@ -267,15 +267,12 @@ impl DeepseekProvider {
             Box::pin(async move {
                 let mut decoder = DeepseekDsmlDecoder::default();
                 let mut savepoints = HashMap::new();
-                let mut decodingError = None;
+                let mut checkpointError = None;
                 result.collect(&mut |event| {
-                    if decodingError.is_some() { return; }
+                    if checkpointError.is_some() { return; }
                     match event {
                         AiResponseEvent::Text { kind: operit_model::MessagePart::MessagePartKind::Markdown, text } if !provider.enable_tool_call => {
-                            match decoder.push(&text) {
-                                Ok(events) => for event in events { emit(event); },
-                                Err(error) => { decodingError = Some(error.to_string()); parent.cancel_streaming(); }
-                            }
+                            for event in decoder.push(&text) { emit(event); }
                         }
                         AiResponseEvent::Checkpoint(id) => {
                             savepoints.insert(id.clone(), decoder.clone());
@@ -284,19 +281,16 @@ impl DeepseekProvider {
                         AiResponseEvent::Restore(id) => {
                             match savepoints.get(&id) {
                                 Some(saved) => { decoder = saved.clone(); emit(AiResponseEvent::Restore(id)); }
-                                None => decodingError = Some(format!("DeepSeek checkpoint is missing: {id}")),
+                                None => checkpointError = Some(format!("DeepSeek checkpoint is missing: {id}")),
                             }
                         }
                         event => emit(event),
                     }
                 }).await;
-                if let Some(error) = decodingError.or_else(|| result.terminal_failure()) {
+                if let Some(error) = checkpointError.or_else(|| result.terminal_failure()) {
                     producerTerminalFailure.set(error);
-                } else {
-                    match decoder.finish() {
-                        Ok(events) => for event in events { emit(event); },
-                        Err(error) => producerTerminalFailure.set(error.to_string()),
-                    }
+                } else if let Some(event) = decoder.finish() {
+                    emit(event);
                 }
                 AppLogger::v_with_level(
                     PROVIDER_TRANSPORT_LOG_TAG,
@@ -619,11 +613,11 @@ impl DeepseekProvider {
             let mut decoder = DeepseekDsmlDecoder::default();
             for event in parsed.events {
                 match event {
-                    AiResponseEvent::Text { kind: operit_model::MessagePart::MessagePartKind::Markdown, text } if !self.enable_tool_call => chunks.extend(decoder.push(&text)?),
+                    AiResponseEvent::Text { kind: operit_model::MessagePart::MessagePartKind::Markdown, text } if !self.enable_tool_call => chunks.extend(decoder.push(&text)),
                     event => chunks.push(event),
                 }
             }
-            chunks.extend(decoder.finish()?);
+            chunks.extend(decoder.finish());
             return Ok(chunks);
         }
 
@@ -648,7 +642,7 @@ impl DeepseekProvider {
         }
         if let Some(content) = extract_content_chunk(response) {
             if self.enable_tool_call { chunks.push(AiResponseEvent::text(content)); }
-            else { chunks.extend(DeepseekDsmlDecoder::decode([content.as_str()])?); }
+            else { chunks.extend(DeepseekDsmlDecoder::decode([content.as_str()])); }
         }
         if let Some(calls) = response.pointer("/choices/0/message/tool_calls").and_then(Value::as_array) {
             chunks.extend(super::ProviderResponse::native_tool_calls(calls)?);
@@ -949,24 +943,29 @@ fn is_partial_dsml_opening(text: &str, namespace: &str, name: &str) -> bool {
 #[derive(Clone, Default)]
 struct DeepseekDsmlDecoder {
     pending: String,
-    container: Option<usize>,
+    // Retain the original opening tag alongside the body until the whole block validates.
+    container: Option<(usize, usize)>,
     reasoning: bool,
 }
 
 impl DeepseekDsmlDecoder {
     /// Emits ordinary text immediately and converts each complete DSML container atomically.
-    fn push(&mut self, text: &str) -> Result<Vec<AiResponseEvent>, AiServiceError> {
+    fn push(&mut self, text: &str) -> Vec<AiResponseEvent> {
         self.pending.push_str(text);
         let mut output = Vec::new();
         loop {
-            if let Some(index) = self.container {
+            if let Some((index, body_start)) = self.container {
                 let (namespace, name) = CONTAINERS[index];
-                let Some((end, consumed)) = find_dsml_tag(&self.pending, namespace, name, true) else {
+                let body = &self.pending[body_start..];
+                let Some((end, consumed)) = find_dsml_tag(body, namespace, name, true) else {
                     break;
                 };
-                let calls = parse_calls(&self.pending[..end], namespace)?;
-                output.extend(super::ProviderResponse::native_tool_calls(&calls)?);
-                self.pending.drain(..consumed);
+                let block_end = body_start + consumed;
+                match parse_calls(&body[..end], namespace) {
+                    Ok(calls) => output.extend(calls),
+                    Err(reason) => output.push(literal_dsml(self.pending[..block_end].into(), &reason)),
+                }
+                self.pending.drain(..block_end);
                 self.container = None;
                 continue;
             }
@@ -994,10 +993,11 @@ impl DeepseekDsmlDecoder {
                 }
                 if index == CONTAINERS.len() {
                     self.reasoning = !self.reasoning;
+                    self.pending.drain(..consumed);
                 } else {
-                    self.container = Some(index);
+                    self.container = Some((index, consumed - offset));
+                    self.pending.drain(..offset);
                 }
-                self.pending.drain(..consumed);
                 continue;
             }
 
@@ -1024,43 +1024,48 @@ impl DeepseekDsmlDecoder {
             self.pending.drain(..emitted);
             break;
         }
-        Ok(output)
+        output
     }
 
-    /// Rejects truncated DSML while releasing a trailing literal opening angle bracket.
-    fn finish(&mut self) -> Result<Vec<AiResponseEvent>, AiServiceError> {
-        if self.container.is_some()
-            || CONTAINERS
-                .iter()
-                .any(|(namespace, _)| self.pending.starts_with(&format!("<{namespace}")))
-        {
-            return Err(invalid_dsml("incomplete tool-call container"));
-        }
+    /// Releases any unfinished block as a single non-executable part at end of stream.
+    fn finish(&mut self) -> Option<AiResponseEvent> {
         let text = std::mem::take(&mut self.pending);
-        Ok(if text.is_empty() { Vec::new() } else { vec![if self.reasoning { AiResponseEvent::thinking(text) } else { AiResponseEvent::text(text) }] })
+        if self.container.take().is_some() {
+            return Some(literal_dsml(text, "incomplete tool-call container"));
+        }
+        if text.is_empty() { return None; }
+        Some(if self.reasoning { AiResponseEvent::thinking(text) } else { AiResponseEvent::text(text) })
     }
 
     /// Converts buffered content through the same decoder used for streaming deltas.
-    fn decode<'a>(chunks: impl IntoIterator<Item = &'a str>) -> Result<Vec<AiResponseEvent>, AiServiceError> {
+    fn decode<'a>(chunks: impl IntoIterator<Item = &'a str>) -> Vec<AiResponseEvent> {
         let mut decoder = Self::default();
         let mut output = Vec::new();
         for chunk in chunks {
-            output.extend(decoder.push(chunk)?);
+            output.extend(decoder.push(chunk));
         }
-        output.extend(decoder.finish()?);
-        Ok(output)
+        output.extend(decoder.finish());
+        output
     }
 }
 
+/// Emits a final Markdown part so the text tool protocol cannot execute markup inside rejected DSML.
+fn literal_dsml(text: String, reason: &str) -> AiResponseEvent {
+    AppLogger::w(
+        PROVIDER_TRANSPORT_LOG_TAG,
+        &format!("provider.deepseek.dsml.literal bytes={} reason={reason}", text.len()),
+    );
+    AiResponseEvent::Part(operit_model::MessagePart::MessagePart::markdown(
+        format!("dsml-{}", uuid::Uuid::new_v4().simple()), 0, text,
+    ))
+}
+
 /// Parses all invocations before producing executable markup for one container.
-fn parse_calls(mut body: &str, namespace: &str) -> Result<Vec<Value>, AiServiceError> {
+fn parse_calls(mut body: &str, namespace: &str) -> Result<Vec<AiResponseEvent>, String> {
     let mut calls = Vec::new();
     while !body.trim_start().is_empty() {
         let attributes = consume_opening(&mut body, namespace, "invoke")?;
         let name = required_attribute(&attributes, "name")?;
-        if attributes.len() != 1 {
-            return Err(invalid_dsml("unexpected invocation attribute"));
-        }
         let mut arguments = Map::new();
         loop {
             body = body.trim_start();
@@ -1072,38 +1077,34 @@ fn parse_calls(mut body: &str, namespace: &str) -> Result<Vec<Value>, AiServiceE
             let key = required_attribute(&attributes, "name")?;
             let is_string = attributes.get("string").and_then(Value::as_str);
             if attributes.len() != 1 + usize::from(is_string.is_some()) {
-                return Err(invalid_dsml("unexpected parameter attribute"));
+                return Err("unexpected parameter attribute".into());
             }
             let (end, consumed) = find_dsml_tag(body, namespace, "parameter", true)
-                .ok_or_else(|| invalid_dsml("missing parameter closing token"))?;
+                .ok_or("missing parameter closing token")?;
             let raw = &body[..end];
             let value = match is_string {
                 Some("true") => Value::String(raw.to_string()),
                 Some("false") => serde_json::from_str(raw)
-                    .map_err(|error| invalid_dsml(&format!("invalid JSON parameter: {error}")))?,
+                    .map_err(|error| format!("invalid JSON parameter: {error}"))?,
                 // Unannotated DSML parameters accept JSON values or literal text.
                 None => match serde_json::from_str(raw) {
                     Ok(value) => value,
                     Err(_) => Value::String(raw.to_string()),
                 },
                 Some(_) => {
-                    return Err(invalid_dsml(
-                        "parameter string attribute must be true or false",
-                    ))
+                    return Err("parameter string attribute must be true or false".into())
                 }
             };
             if arguments.insert(key.to_string(), value).is_some() {
-                return Err(invalid_dsml("duplicate parameter name"));
+                return Err("duplicate parameter name".into());
             }
             body = &body[consumed..];
         }
-        calls.push(json!({
-            "type": "function",
-            "function": {"name": name, "arguments": Value::Object(arguments).to_string()}
-        }));
+        calls.push(super::ProviderResponse::native_tool_call("", name, Value::Object(arguments))
+            .map_err(|error| error.to_string())?);
     }
     if calls.is_empty() {
-        return Err(invalid_dsml("empty tool-call container"));
+        return Err("empty tool-call container".into());
     }
     Ok(calls)
 }
@@ -1113,10 +1114,10 @@ fn consume_opening<'a>(
     body: &mut &'a str,
     namespace: &str,
     name: &str,
-) -> Result<Map<String, Value>, AiServiceError> {
+) -> Result<Map<String, Value>, String> {
     let rest = dsml_tag_rest(body.trim_start(), namespace, name, false)
         .filter(|rest| rest.starts_with(char::is_whitespace))
-        .ok_or_else(|| invalid_dsml(&format!("expected <{namespace}{name}")))?;
+        .ok_or_else(|| format!("expected <{namespace}{name}"))?;
     let mut rest = rest.trim_start();
     let mut attributes = Map::new();
     loop {
@@ -1125,37 +1126,34 @@ fn consume_opening<'a>(
             return Ok(attributes);
         }
         let name_end = rest
-            .find(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
-            .ok_or_else(|| invalid_dsml("incomplete attribute"))?;
+            .find(|ch: char| !ch.is_ascii_alphanumeric() && !matches!(ch, '_' | '-' | ':' | '.'))
+            .ok_or("incomplete attribute")?;
         if name_end == 0 {
-            return Err(invalid_dsml("invalid attribute name"));
+            return Err("invalid attribute name".into());
         }
         let name = &rest[..name_end];
         rest = rest[name_end..]
             .trim_start()
             .strip_prefix('=')
-            .ok_or_else(|| invalid_dsml("expected attribute assignment"))?
+            .ok_or("expected attribute assignment")?
             .trim_start();
         let quote = rest
             .chars()
             .next()
             .filter(|quote| matches!(quote, '\'' | '"'))
-            .ok_or_else(|| invalid_dsml("expected quoted attribute"))?;
+            .ok_or("expected quoted attribute")?;
         rest = &rest[quote.len_utf8()..];
         let end = rest
             .find(quote)
-            .ok_or_else(|| invalid_dsml("unterminated attribute"))?;
+            .ok_or("unterminated attribute")?;
         if attributes
             .insert(name.to_string(), Value::String(rest[..end].to_string()))
             .is_some()
         {
-            return Err(invalid_dsml("duplicate attribute"));
+            return Err("duplicate attribute".into());
         }
-        rest = &rest[end + quote.len_utf8()..];
-        if !rest.starts_with('>') && !rest.starts_with(char::is_whitespace) {
-            return Err(invalid_dsml("expected whitespace between attributes"));
-        }
-        rest = rest.trim_start();
+        // Closing quotes delimit adjacent attributes even when the model omits spaces.
+        rest = rest[end + quote.len_utf8()..].trim_start();
     }
 }
 
@@ -1163,17 +1161,12 @@ fn consume_opening<'a>(
 fn required_attribute<'a>(
     attributes: &'a Map<String, Value>,
     name: &str,
-) -> Result<&'a str, AiServiceError> {
+) -> Result<&'a str, String> {
     attributes
         .get(name)
         .and_then(Value::as_str)
         .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| invalid_dsml(&format!("missing {name} attribute")))
-}
-
-/// Reports malformed DSML through the provider's existing terminal error path.
-fn invalid_dsml(message: &str) -> AiServiceError {
-    AiServiceError::RequestFailed(format!("Invalid DeepSeek DSML: {message}"))
+        .ok_or_else(|| format!("missing {name} attribute"))
 }
 
 #[cfg(test)]
@@ -1231,6 +1224,49 @@ mod dsml_tests {
         assert_eq!(names, ["use_package"]);
     }
 
+    /// Keeps malformed and unfinished DSML literal through both provider and text protocol decoding.
+    #[tokio::test]
+    async fn malformed_dsml_does_not_cancel_the_stream_or_execute_nested_markup() {
+        use operit_model::AiResponseStream::SharedAiResponseStream;
+        let provider = DeepseekProvider::new("https://fixture.invalid/chat/completions".into(), "".into(), "deepseek".into(), "DEEPSEEK".into(), vec![], false, false, false, vec![], false, test_runtime_context());
+        let invalid = concat!(
+            "<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name='first'></｜｜DSML｜｜ invoke>",
+            "<｜｜DSML｜｜ invoke name='second'><tool name=\"nested\"></tool>",
+            "</｜｜DSML｜｜ invoke></｜｜DSML｜｜ calls>"
+        );
+        let truncated = "<｜DSML｜calls><｜DSML｜invoke name='unfinished'>";
+        let parent = SharedAiResponseStream::new();
+        for chunk in ["前文", invalid, "后文", SCREENSHOT_CALL, truncated] {
+            parent.emit(AiResponseEvent::text(chunk));
+        }
+        parent.close();
+        let stream = provider.decode_parent_stream(provider.open_ai_parent(false), Box::new(parent));
+        let mut output = crate::chat::llmprovider::ProviderResponse::normalize_text_protocol(stream, vec![]);
+        let mut events = Vec::new();
+        output.collect(&mut |event| events.push(event)).await;
+        assert_eq!(output.terminal_failure(), None);
+        let (text, calls) = decoded_calls(&events);
+        assert_eq!(text, format!("前文{invalid}后文{truncated}"));
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["function"]["name"], "use_package");
+    }
+
+    /// Ignores invocation metadata and recognizes adjacent quoted attributes across stream deltas.
+    #[test]
+    fn invocation_metadata_and_adjacent_attributes_preserve_typed_arguments() {
+        let source = concat!(
+            "<｜｜DSML｜｜calls><｜｜DSML｜｜invoke call-id='1'name='example' extra=\"x\">",
+            "<｜｜DSML｜｜parameter name='v'string='true'>false</｜｜DSML｜｜parameter>",
+            "</｜｜DSML｜｜invoke></｜｜DSML｜｜calls>"
+        );
+        let pieces = source.char_indices().map(|(i, ch)| &source[i..i + ch.len_utf8()]);
+        let (text, calls) = decoded_calls(&DeepseekDsmlDecoder::decode(pieces));
+        assert!(text.is_empty());
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["function"]["name"], "example");
+        assert_eq!(calls[0]["function"]["arguments"], r#"{"v":"false"}"#);
+    }
+
     /// Reads typed DSML output through the same production reducer used by message persistence.
     fn decoded_calls(events: &[AiResponseEvent]) -> (String, Vec<Value>) {
         let parts = crate::chat::llmprovider::ProviderResponse::response_parts(events.to_vec());
@@ -1241,7 +1277,7 @@ mod dsml_tests {
     /// Verifies the exact DSML call shown in the user's screenshot becomes executable markup.
     #[test]
     fn screenshot_dsml_converts_to_operit_tool_markup() {
-        let output = DeepseekDsmlDecoder::decode([SCREENSHOT_CALL]).unwrap();
+        let output = DeepseekDsmlDecoder::decode([SCREENSHOT_CALL]);
         let (visible, calls) = decoded_calls(&output);
         assert!(visible.is_empty());
         assert_eq!(calls.len(), 1);
@@ -1271,7 +1307,7 @@ mod dsml_tests {
             .unwrap()
             .strip_suffix("</｜｜DSML｜｜ calls>")
             .unwrap();
-        let calls = parse_calls(body, "｜｜DSML｜｜").unwrap();
+        let calls = decoded_calls(&parse_calls(body, "｜｜DSML｜｜").unwrap()).1;
         assert_eq!(calls.len(), expected.len());
         for (call, (name, arguments)) in calls.iter().zip(&expected) {
             assert_eq!(call["function"]["name"], *name);
@@ -1279,7 +1315,7 @@ mod dsml_tests {
                 serde_json::from_str(call["function"]["arguments"].as_str().unwrap()).unwrap();
             assert_eq!(&parsed, arguments);
         }
-        let output = DeepseekDsmlDecoder::decode([UNANNOTATED_SCREENSHOT_CALLS]).unwrap();
+        let output = DeepseekDsmlDecoder::decode([UNANNOTATED_SCREENSHOT_CALLS]);
         let (visible, replayed) = decoded_calls(&output);
         assert!(visible.trim().is_empty());
         assert_eq!(replayed.len(), expected.len());
@@ -1299,8 +1335,7 @@ mod dsml_tests {
             let split = DeepseekDsmlDecoder::decode([
                 &UNANNOTATED_SCREENSHOT_CALLS[..offset],
                 &UNANNOTATED_SCREENSHOT_CALLS[offset..],
-            ])
-            .unwrap();
+            ]);
             assert_eq!(
                 decoded_calls(&split),
                 (visible.clone(), replayed.clone()),
@@ -1311,7 +1346,7 @@ mod dsml_tests {
             .char_indices()
             .map(|(offset, ch)| &UNANNOTATED_SCREENSHOT_CALLS[offset..offset + ch.len_utf8()]);
         assert_eq!(
-            decoded_calls(&DeepseekDsmlDecoder::decode(pieces).unwrap()),
+            decoded_calls(&DeepseekDsmlDecoder::decode(pieces)),
             (visible, replayed)
         );
     }
@@ -1342,7 +1377,7 @@ mod dsml_tests {
                  <｜DSML｜parameter name='text' string='true'>false</｜DSML｜parameter>\
                  <｜DSML｜parameter name='json' string='false'>false</｜DSML｜parameter></｜DSML｜invoke>"
             );
-            let calls = parse_calls(&body, "｜DSML｜").unwrap();
+            let calls = decoded_calls(&parse_calls(&body, "｜DSML｜").unwrap()).1;
             let arguments: Value =
                 serde_json::from_str(calls[0]["function"]["arguments"].as_str().unwrap()).unwrap();
             assert_eq!(
@@ -1359,7 +1394,7 @@ mod dsml_tests {
         let source = format!("开始😀{SCREENSHOT_CALL}完成");
         for (offset, _) in source.char_indices() {
             let output =
-                DeepseekDsmlDecoder::decode([&source[..offset], &source[offset..]]).unwrap();
+                DeepseekDsmlDecoder::decode([&source[..offset], &source[offset..]]);
             let (visible, calls) = decoded_calls(&output);
             assert_eq!(visible, "开始😀完成", "split at {offset}");
             assert_eq!(calls.len(), 1, "split at {offset}");
@@ -1367,7 +1402,7 @@ mod dsml_tests {
         let pieces = source
             .char_indices()
             .map(|(offset, ch)| &source[offset..offset + ch.len_utf8()]);
-        let output = DeepseekDsmlDecoder::decode(pieces).unwrap();
+        let output = DeepseekDsmlDecoder::decode(pieces);
         assert_eq!(decoded_calls(&output).1.len(), 1);
     }
 
@@ -1376,20 +1411,19 @@ mod dsml_tests {
     fn text_is_live_and_incomplete_dsml_is_never_executable() {
         let mut decoder = DeepseekDsmlDecoder::default();
         assert_eq!(
-            decoded_calls(&decoder.push("普通文本 & <literal>").unwrap()).0,
+            decoded_calls(&decoder.push("普通文本 & <literal>")).0,
             "普通文本 & <literal>"
         );
-        assert_eq!(decoded_calls(&decoder.push("前缀<｜DS").unwrap()).0, "前缀");
+        assert_eq!(decoded_calls(&decoder.push("前缀<｜DS")).0, "前缀");
         assert!(decoder
             .push("ML｜calls><｜DSML｜invoke name=\"use_package\">")
-            .unwrap()
             .is_empty());
-        assert!(decoder.push("</｜DSML｜invoke>").unwrap().is_empty());
-        let completed = decoder.push("</｜DSML｜calls>后缀").unwrap();
+        assert!(decoder.push("</｜DSML｜invoke>").is_empty());
+        let completed = decoder.push("</｜DSML｜calls>后缀");
         assert_eq!(decoded_calls(&completed).1.len(), 1);
         assert!(decoded_calls(&completed).0.ends_with("后缀"));
-        assert!(decoder.finish().unwrap().is_empty());
-        assert!(decoder.finish().unwrap().is_empty());
+        assert!(decoder.finish().is_none());
+        assert!(decoder.finish().is_none());
     }
 
     /// Covers both DSML container generations and their ASCII token spelling.
@@ -1402,7 +1436,7 @@ mod dsml_tests {
                 "<{namespace}invoke name='first'></{namespace}invoke>\n<{namespace}invoke name=\"second\"></{namespace}invoke>"
             );
             let source = format!("{opening}{body}{closing}{opening}{body}{closing}");
-            let output = DeepseekDsmlDecoder::decode([source.as_str()]).unwrap();
+            let output = DeepseekDsmlDecoder::decode([source.as_str()]);
             let names = decoded_calls(&output).1
                 .into_iter()
                 .map(|call| call["function"]["name"].as_str().unwrap().to_string())
@@ -1426,7 +1460,7 @@ mod dsml_tests {
         );
         for (offset, _) in source.char_indices() {
             let output =
-                DeepseekDsmlDecoder::decode([&source[..offset], &source[offset..]]).unwrap();
+                DeepseekDsmlDecoder::decode([&source[..offset], &source[offset..]]);
             let (visible, calls) = decoded_calls(&output);
             assert!(visible.starts_with("Before"), "split at {offset}");
             assert!(visible.ends_with("After"), "split at {offset}");
@@ -1442,7 +1476,7 @@ mod dsml_tests {
             .char_indices()
             .map(|(offset, ch)| &source[offset..offset + ch.len_utf8()]);
         assert_eq!(
-            decoded_calls(&DeepseekDsmlDecoder::decode(pieces).unwrap())
+            decoded_calls(&DeepseekDsmlDecoder::decode(pieces))
                 .1
                 .len(),
             2
@@ -1464,7 +1498,7 @@ mod dsml_tests {
             let pieces = source
                 .char_indices()
                 .map(|(offset, ch)| &source[offset..offset + ch.len_utf8()]);
-            let output = DeepseekDsmlDecoder::decode(pieces).unwrap();
+            let output = DeepseekDsmlDecoder::decode(pieces);
             let calls = decoded_calls(&output).1;
             assert_eq!(calls.len(), 1);
             let arguments: Value =
@@ -1473,17 +1507,17 @@ mod dsml_tests {
         }
     }
 
-    /// Rejects truncated spaced containers without accepting tag-name prefixes.
+    /// Keeps truncated and mismatched spaced tags literal without accepting tag-name prefixes.
     #[test]
     fn spaced_container_boundaries_are_strict() {
         for source in ["<｜DSML｜ calls", "<｜DSML｜ \n", "<｜DSML｜ calls>"] {
-            assert!(DeepseekDsmlDecoder::decode([source]).is_err());
+            assert_eq!(decoded_calls(&DeepseekDsmlDecoder::decode([source])), (source.into(), vec![]));
         }
         for source in ["<｜DSML｜ calls_extra>", "<｜DSML｜ calls invalid>"] {
-            assert_eq!(decoded_calls(&DeepseekDsmlDecoder::decode([source]).unwrap()).0, source);
+            assert_eq!(decoded_calls(&DeepseekDsmlDecoder::decode([source])).0, source);
         }
         let source = "<｜DSML｜ calls><｜DSML｜ invoke name='file_info'></｜DSML｜ invoke_extra></｜DSML｜ calls>";
-        assert!(DeepseekDsmlDecoder::decode([source]).is_err());
+        assert_eq!(decoded_calls(&DeepseekDsmlDecoder::decode([source])), (source.into(), vec![]));
     }
 
     /// Preserves raw string bytes and parses explicitly nonstring values as strict JSON.
@@ -1499,7 +1533,7 @@ mod dsml_tests {
             "<｜DSML｜parameter name=\"boolean\" string=\"false\">false</｜DSML｜parameter>",
             "</｜DSML｜invoke>"
         );
-        let calls = parse_calls(body, "｜DSML｜").unwrap();
+        let calls = decoded_calls(&parse_calls(body, "｜DSML｜").unwrap()).1;
         let arguments: Value =
             serde_json::from_str(calls[0]["function"]["arguments"].as_str().unwrap()).unwrap();
         assert_eq!(arguments["text"], "  中文😀 &amp; <x>\"\\n\n  ");
@@ -1512,7 +1546,7 @@ mod dsml_tests {
         );
 
         let source = format!("<｜DSML｜calls>{body}</｜DSML｜calls>");
-        let output = DeepseekDsmlDecoder::decode([source.as_str()]).unwrap();
+        let output = DeepseekDsmlDecoder::decode([source.as_str()]);
         assert_eq!(decoded_calls(&output).1[0]["function"]["name"], "package_proxy");
         let replayed = decoded_calls(&output).1;
         let replayed_arguments: Value =
@@ -1520,9 +1554,9 @@ mod dsml_tests {
         assert_eq!(replayed_arguments["params"], arguments["params"]);
     }
 
-    /// Rejects invalid JSON, duplicate keys, malformed structure, and missing attributes.
+    /// Keeps invalid JSON, duplicate keys, malformed structure, and missing attributes inert.
     #[test]
-    fn malformed_dsml_returns_a_provider_error() {
+    fn malformed_dsml_remains_literal() {
         for body in [
             "",
             "<｜DSML｜invoke></｜DSML｜invoke>",
@@ -1531,25 +1565,25 @@ mod dsml_tests {
             "<｜DSML｜invoke name=\"x\"><｜DSML｜parameter name=\"a\" string=\"maybe\">x</｜DSML｜parameter></｜DSML｜invoke>",
             "<｜DSML｜invoke name=\"x\"><｜DSML｜parameter name=\"a\" string=\"true\">x</｜DSML｜parameter><｜DSML｜parameter name=\"a\" string=\"true\">y</｜DSML｜parameter></｜DSML｜invoke>",
             "<｜DSML｜invoke name=\"x\" name=\"y\"></｜DSML｜invoke>",
-            "<｜DSML｜invoke name=\"x\" unexpected=\"y\"></｜DSML｜invoke>",
+            "<｜DSML｜invoke name=\"x\"name=\"y\"></｜DSML｜invoke>",
             "<｜DSML｜invoke name=\"x\"><｜DSML｜parameter>x</｜DSML｜parameter></｜DSML｜invoke>",
             "<｜DSML｜invoke name=\"x\"><｜DSML｜parameter name=\"a\" unexpected=\"y\">x</｜DSML｜parameter></｜DSML｜invoke>",
             "<｜DSML｜invoke name=\"x\"><｜DSML｜parameter name=\"a\">x</｜DSML｜parameter><｜DSML｜parameter name=\"a\">y</｜DSML｜parameter></｜DSML｜invoke>",
         ] {
             let source = format!("<｜DSML｜calls>{body}</｜DSML｜calls>");
-            assert!(DeepseekDsmlDecoder::decode([source.as_str()]).is_err(), "{source}");
+            assert_eq!(decoded_calls(&DeepseekDsmlDecoder::decode([source.as_str()])), (source, vec![]));
         }
     }
 
-    /// Rejects truncated containers but keeps ordinary trailing token-like text literal.
+    /// Preserves unfinished containers and ordinary trailing token-like text byte for byte.
     #[test]
-    fn completion_rejects_truncated_dsml_without_changing_literal_text() {
+    fn completion_preserves_truncated_dsml_and_literal_text() {
         for source in [
             "<｜DSML｜calls",
             "<｜DSML｜calls>",
             "<｜DSML｜calls><｜DSML｜invoke name=\"x\">",
         ] {
-            assert!(DeepseekDsmlDecoder::decode([source]).is_err());
+            assert_eq!(decoded_calls(&DeepseekDsmlDecoder::decode([source])), (source.into(), vec![]));
         }
         for source in [
             "普通文本",
@@ -1558,7 +1592,7 @@ mod dsml_tests {
             "partial <｜DS",
             "<tool name=\"x\"></tool>",
         ] {
-            assert_eq!(decoded_calls(&DeepseekDsmlDecoder::decode([source]).unwrap()).0, source);
+            assert_eq!(decoded_calls(&DeepseekDsmlDecoder::decode([source])).0, source);
         }
     }
 
@@ -1569,7 +1603,7 @@ mod dsml_tests {
         let pieces = source
             .char_indices()
             .map(|(offset, ch)| &source[offset..offset + ch.len_utf8()]);
-        let output = DeepseekDsmlDecoder::decode(pieces).unwrap();
+        let output = DeepseekDsmlDecoder::decode(pieces);
         assert!(crate::chat::llmprovider::ProviderResponse::response_parts(output.clone()).iter().any(|part| part.kind == operit_model::MessagePart::MessagePartKind::Thinking && part.content == SCREENSHOT_CALL));
         assert_eq!(decoded_calls(&output).1.len(), 1);
     }
@@ -1581,15 +1615,14 @@ mod dsml_tests {
         let savepoint = decoder.clone();
         assert!(decoder
             .push("<｜DSML｜calls><｜DSML｜invoke name=\"partial\">")
-            .unwrap()
             .is_empty());
         decoder.clone_from(&savepoint);
-        let output = decoder.push(SCREENSHOT_CALL).unwrap();
+        let output = decoder.push(SCREENSHOT_CALL);
         assert_eq!(
             decoded_calls(&output).1[0]["function"]["name"],
             "use_package"
         );
-        assert!(decoder.finish().unwrap().is_empty());
+        assert!(decoder.finish().is_none());
     }
 
     /// Exercises the real nonstreaming provider paths and preserves native tool calls and usage.
@@ -1616,8 +1649,9 @@ mod dsml_tests {
                 test_runtime_context(),
             );
             let reasoning = format!("Reasoning example: {SCREENSHOT_CALL}");
+            let invalid = "<｜DSML｜calls><｜DSML｜invoke name='broken'>?</｜DSML｜invoke></｜DSML｜calls>";
             let content = format!(
-                "Before{}{}After",
+                "Before{invalid}{}{}After",
                 SCREENSHOT_CALL.replace("DSML｜｜", "DSML｜｜ "),
                 UNANNOTATED_SCREENSHOT_CALLS,
             );
@@ -1635,7 +1669,9 @@ mod dsml_tests {
                 }}], "usage": {"prompt_tokens": 100, "prompt_cache_hit_tokens": 20, "completion_tokens": 30}})
             };
             let output = provider.parse_response_chunks(&response).unwrap();
-            let names = decoded_calls(&output).1
+            let (visible, calls) = decoded_calls(&output);
+            assert_eq!(visible, format!("Before{invalid}After"));
+            let names = calls
                 .into_iter()
                 .map(|call| call["function"]["name"].as_str().unwrap().to_string())
                 .collect::<Vec<_>>();
