@@ -12,7 +12,8 @@ class SelectedFileInput {
     required Stream<Uint8List> stream,
     this.mimeType,
     this.sourceJson,
-  }) : token = null,
+  }) : lengthIsEstimate = false,
+       token = null,
        _input = StreamIterator<Uint8List>(stream),
        _nativeChannel = null;
 
@@ -22,12 +23,16 @@ class SelectedFileInput {
     required this.byteLength,
     this.mimeType,
     this.sourceJson,
+    this.lengthIsEstimate = false,
     MethodChannel channel = _fileInputChannel,
   }) : _input = null,
        _nativeChannel = channel;
 
   final String name;
   final int? byteLength;
+
+  /// A provider estimate can guide transfer policy but cannot validate the stream.
+  final bool lengthIsEstimate;
   final String? mimeType;
   final String? token;
 

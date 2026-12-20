@@ -2,6 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart' show MethodChannel;
+import 'package:operit_folder_access/operit_folder_access.dart'
+    show OperitFolderAccessAndroid, OperitFolderAccessPlatform;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
 import 'package:operit2/core/host/SelectedFileInput.dart';
@@ -127,6 +130,62 @@ class UploadSink implements CorePushSink {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test(
+    'gallery upload uses the opened stream size including JPEG trailer',
+    () async {
+      const channel = MethodChannel('operit/file_input');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final original = OperitFolderAccessPlatform.instance;
+      OperitFolderAccessAndroid.registerWith();
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(channel, null);
+        OperitFolderAccessPlatform.instance = original;
+      });
+      final jpeg = Uint8List.fromList([0xff, 0xd8, 0xff, 0xd9]);
+      final trailer = Uint8List(99);
+      final chunks = [jpeg, trailer, Uint8List(0)].iterator;
+      final actual = jpeg.length + trailer.length;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        switch (call.method) {
+          case 'pickImages':
+            return [
+              {
+                'token': 'photo',
+                'name': 'Screenshot.jpg',
+                'byteLength': jpeg.length,
+              },
+            ];
+          case 'readChunk':
+            expect(chunks.moveNext(), isTrue);
+            return chunks.current;
+          case 'close':
+            return null;
+          default:
+            throw StateError(call.method);
+        }
+      });
+      final file = (await SelectedFileInput.pick(imagesOnly: true)).single;
+      final bridge = UploadBridge();
+      await ChatViewModel(
+        bridge: bridge,
+      ).attachSelectedFile(file, expectedChatId: 'chat-a');
+      expect(bridge.chunkLengths, [jpeg.length, trailer.length]);
+      expect(bridge.methods.last, 'attachUploadedFile');
+      for (final request in bridge.requests.where(
+        (r) =>
+            r.methodName == 'beginAttachmentUpload' ||
+            r.methodName == 'completeSelectedAttachment',
+      )) {
+        expect(
+          (request.args! as Map)['expectedByteLength'],
+          request.methodName == 'beginAttachmentUpload' ? null : actual,
+        );
+      }
+    },
+  );
   test('a missing chat rejects input before reading or allocating', () async {
     final bridge = UploadBridge();
     final file = SelectedFileInput.fromStream(

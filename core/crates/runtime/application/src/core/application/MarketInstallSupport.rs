@@ -90,6 +90,7 @@ fn mcp_config_marker_root(server_id: &str) -> PathBuf {
 /// Enumerates loaded installations without checking whether each source can be exported.
 fn installed_marker_installations(
     tools: &operit_tools::tools::AIToolHandler::AIToolHandler,
+    skills: &BTreeMap<String, operit_tools::tools::skill::SkillPackage::SkillPackage>,
 ) -> Result<Vec<(&'static str, String, PathBuf)>, String> {
     let fs = tools.getContext().vfs()?;
     let mut installations = Vec::new();
@@ -114,11 +115,8 @@ fn installed_marker_installations(
             artifact_marker_root(tools, &package_name)?,
         ));
     }
-    for skill in operit_tools::tools::skill_runtime::SkillRepository::SkillRepository::getInstance(&tools.getContext(), tools.runtimeSupport())
-        .getAvailableSkillPackages()
-        .into_values()
-    {
-        installations.push(("skill", skill.name.clone(), skill.directory));
+    for skill in skills.values() {
+        installations.push(("skill", skill.name.clone(), skill.directory.clone()));
     }
     let mcp = MCPLocalServer::getInstance(&tools.getContext());
     for id in mcp.getAllMCPServersChecked()?.keys() {
@@ -141,7 +139,9 @@ pub(super) fn installed_versions(
     app: &OperitApplication,
 ) -> Result<BTreeMap<String, String>, String> {
     let fs = app.hostManager.vfs()?;
-    let mut versions: BTreeMap<_, _> = installed_marker_installations(&app.toolHandler)?
+    let tools = &app.toolHandler;
+    let skills = operit_tools::tools::skill_runtime::SkillRepository::SkillRepository::getInstance(&tools.getContext(), tools.runtimeSupport()).getAvailableSkillPackages();
+    let mut versions: BTreeMap<_, _> = installed_marker_installations(tools, &skills)?
         .into_iter()
         .filter_map(|(_, _, root)| read_marker(&fs, &root))
         .map(|marker| (marker.entry_id, marker.version_id))
@@ -155,9 +155,10 @@ pub(super) fn installed_versions(
 /// Returns market ownership markers keyed by the extension kind and local id.
 pub(super) fn installed_marker_origins(
     tools: &operit_tools::tools::AIToolHandler::AIToolHandler,
+    skills: &BTreeMap<String, operit_tools::tools::skill::SkillPackage::SkillPackage>,
 ) -> Result<BTreeMap<(String, String), MarketInstallMarker>, String> {
     let fs = tools.getContext().vfs()?;
-    let mut origins: BTreeMap<_,_> = installed_marker_installations(tools)?
+    let mut origins: BTreeMap<_,_> = installed_marker_installations(tools, skills)?
         .into_iter()
         .filter_map(|(kind, id, root)| {
             read_marker(&fs, &root).map(|marker| ((kind.to_string(), id), marker))

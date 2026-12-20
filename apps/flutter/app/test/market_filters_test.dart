@@ -383,6 +383,25 @@ void main() {
       matching: find.byType(StoreMarketRow),
     );
     expect(tester.getSize(finalRow).width, greaterThan(900));
+
+    final action = find.descendant(
+      of: finalRow,
+      matching: find.byType(StoreMarketGetButton),
+    );
+    final details = find
+        .ancestor(of: find.text('灵感收集箱'), matching: find.byType(Column))
+        .first;
+    for (final width in [1000.0, 456.0, 360.0]) {
+      tester.view.physicalSize = Size(width, 940);
+      await tester.pumpAndSettle();
+      final rowRect = tester.getRect(finalRow);
+      final buttonRect = tester.getRect(action);
+      expect(rowRect.right - buttonRect.right, closeTo(10, 0.01));
+      expect(
+        buttonRect.left - tester.getRect(details).right,
+        closeTo(12, 0.01),
+      );
+    }
     expect(tester.takeException(), isNull);
   });
 

@@ -54,6 +54,7 @@ class ExtensionCatalogController extends ChangeNotifier {
   final Map<String, bool> _pendingEnabled = <String, bool>{};
   final Set<String> _marketUpdateEntryIds = <String>{};
   int _attachments = 0;
+  int _writesInFlight = 0;
   StreamSubscription<void>? _busSubscription;
   StreamSubscription<int>? _revisionSubscription;
   final Map<String, DateTime> _recentChanges = <String, DateTime>{};
@@ -95,16 +96,19 @@ class ExtensionCatalogController extends ChangeNotifier {
   void attach() {
     _attachments += 1;
     if (_attachments == 1) {
-      _busSubscription = ToolPkgCatalogChangeBus.listen(() {
-        unawaited(refresh());
-      });
+      // Each write requests a fresh snapshot when it finishes.
+      void onChange() {
+        if (_writesInFlight == 0) unawaited(refresh());
+      }
+
+      _busSubscription = ToolPkgCatalogChangeBus.listen(onChange);
       // The refresh below reads the current revision; follow only later ones.
       _revisionSubscription = clients.application
           .extensionCatalogRevisionFlow()
           .skip(1)
-          .listen((_) => unawaited(refresh()));
+          .listen((_) => onChange());
+      unawaited(refresh());
     }
-    unawaited(refresh());
   }
 
   /// Stops following changes once no visible page shows the catalog.
@@ -326,7 +330,7 @@ class ExtensionCatalogController extends ChangeNotifier {
         default:
           throw StateError('Unsupported extension kind: ${entry.kind}');
       }
-    }, reloadPluginCode: entry.kind == 'toolpkg' || entry.kind == 'script');
+    }, reloadPluginCode: false);
   }
 
   /// Deletes an extension; for customized built-ins this restores the bundled copy.
@@ -545,12 +549,14 @@ class ExtensionCatalogController extends ChangeNotifier {
       return;
     }
     notifyListeners();
+    _writesInFlight++;
     try {
       await action();
       ToolPkgCatalogChangeBus.notifyCatalogChanged(
         reloadPluginCode: reloadPluginCode,
       );
     } finally {
+      _writesInFlight--;
       await refresh();
       _busy.remove(key);
       notifyListeners();

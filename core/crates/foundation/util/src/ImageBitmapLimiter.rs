@@ -2,7 +2,7 @@
 use std::io::Cursor;
 
 use image::{
-    codecs::jpeg::JpegEncoder, imageops::FilterType, DynamicImage, ImageDecoder, ImageFormat,
+    codecs::jpeg::JpegEncoder, imageops::FilterType, DynamicImage, GenericImageView, ImageDecoder, ImageFormat,
     ImageReader, RgbImage, RgbaImage,
 };
 
@@ -14,6 +14,9 @@ use operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost;
 use tokio::sync::{oneshot, Semaphore};
 
 pub(crate) const MAX_SOURCE_BYTES: usize = 32 * 1024 * 1024;
+// Reserve room for history and other attachments on relay requests. Base64
+// expands each three bytes to four, including padding on the final block.
+pub(crate) const MAX_MODEL_IMAGE_BYTES: usize = (2 * 1024 * 1024 / 4) * 3;
 const MAX_PIXELS: u64 = 64 * 1024 * 1024;
 const MAX_DECODE_BYTES: u64 = 256 * 1024 * 1024;
 const THUMBNAIL_EDGE: u32 = 1024;
@@ -56,13 +59,21 @@ impl ImageBitmapLimiter {
             output_format: ImageOutputFormat::PNG,
             ..ImageRegistrationOptions::default()
         };
-        Self::prepare(bytes, &options).map(|image| image.bytes)
+        Self::prepare_inner(bytes, &options, false).map(|image| image.bytes)
     }
 
     /// Decodes, orients, resizes, and encodes a single still image for model input.
     pub(crate) fn prepare(
         bytes: &[u8],
         options: &ImageRegistrationOptions,
+    ) -> Result<PreparedImage, String> {
+        Self::prepare_inner(bytes, options, true)
+    }
+
+    fn prepare_inner(
+        bytes: &[u8],
+        options: &ImageRegistrationOptions,
+        for_model: bool,
     ) -> Result<PreparedImage, String> {
         if bytes.is_empty() || bytes.len() > MAX_SOURCE_BYTES {
             return Err("Image input must contain 1 byte to 32 MiB".into());
@@ -89,34 +100,45 @@ impl ImageBitmapLimiter {
             ImageOutputFormat::PNG => ImageFormat::Png,
             ImageOutputFormat::JPEG => ImageFormat::Jpeg,
             ImageOutputFormat::AUTO => {
-                if image.has_alpha() {
+                // Screenshots often have an alpha channel despite being fully opaque.
+                if image.has_alpha() && image.pixels().any(|(_, _, pixel)| pixel[3] != 255) {
                     ImageFormat::Png
                 } else {
                     ImageFormat::Jpeg
                 }
             }
         };
-        let mut output = Cursor::new(Vec::new());
         if format == ImageFormat::Jpeg {
-            let rgb = flatten_on_white(image);
-            let quality = options
-                .jpeg_quality
-                .unwrap_or(DEFAULT_JPEG_QUALITY)
-                .clamp(1, 100) as u8;
-            JpegEncoder::new_with_quality(&mut output, quality)
-                .encode_image(&rgb)
-                .map_err(|error| format!("Cannot encode JPEG image: {error}"))?;
-        } else {
-            DynamicImage::ImageRgba8(image.into_rgba8())
-                .write_to(&mut output, format)
-                .map_err(|error| format!("Cannot encode PNG image: {error}"))?;
+            image = DynamicImage::ImageRgb8(flatten_on_white(image));
         }
-        Ok(PreparedImage {
-            bytes: output.into_inner(),
-            format,
-            width,
-            height,
-        })
+        let mut quality = options.jpeg_quality.unwrap_or(DEFAULT_JPEG_QUALITY).clamp(1, 100) as u8;
+        loop {
+            let mut output = Cursor::new(Vec::new());
+            if format == ImageFormat::Jpeg {
+                JpegEncoder::new_with_quality(&mut output, quality)
+                    .encode_image(&image)
+                    .map_err(|error| format!("Cannot encode JPEG image: {error}"))?;
+            } else {
+                image.write_to(&mut output, format)
+                    .map_err(|error| format!("Cannot encode PNG image: {error}"))?;
+            }
+            let bytes = output.into_inner();
+            if !for_model || bytes.len() <= MAX_MODEL_IMAGE_BYTES {
+                return Ok(PreparedImage { bytes, format, width, height });
+            }
+            // Preserve text resolution first. Always encode from pixels, never a prior JPEG.
+            if format == ImageFormat::Jpeg && quality > 75 {
+                quality = 75;
+                continue;
+            }
+            if width == 1 && height == 1 {
+                return Err("Image exceeds the model input byte limit".into());
+            }
+            let ratio = (MAX_MODEL_IMAGE_BYTES as f64 / bytes.len() as f64).sqrt() * 0.95;
+            width = ((width as f64 * ratio) as u32).max(1);
+            height = ((height as f64 * ratio) as u32).max(1);
+            image = image.resize_exact(width, height, FilterType::Triangle);
+        }
     }
 }
 

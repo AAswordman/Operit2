@@ -60,10 +60,7 @@ impl SkillRepository {
     pub fn getAvailableSkillPackagesSnapshot(
         &self,
     ) -> (BTreeMap<String, SkillPackage>, BTreeMap<String, String>) {
-        let mut errors = self.skillManager.ensureBuiltinSkills(self.runtimeSupport.as_ref());
-        let (skills, scanErrors) = self.skillManager.getAvailableSkillsSnapshot();
-        errors.extend(scanErrors);
-        (skills, errors)
+        self.skillManager.snapshotWithBuiltinSkills(self.runtimeSupport.as_ref())
     }
 
     /// Reads a skill's display label without changing its installation or command identity.

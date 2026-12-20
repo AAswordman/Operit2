@@ -7,7 +7,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 
 use crate::AppLogger::AppLogger;
-use crate::ImageBitmapLimiter::{ImageBitmapLimiter, MAX_SOURCE_BYTES};
+use crate::ImageBitmapLimiter::{ImageBitmapLimiter, MAX_MODEL_IMAGE_BYTES, MAX_SOURCE_BYTES};
 
 const TAG: &str = "ImagePoolManager";
 pub(crate) const DEFAULT_SCALE_PERCENT: i32 = 100;
@@ -123,16 +123,26 @@ impl ImagePoolManager {
                 return "error".to_string();
             }
         };
-        Self::insert(ImageData {
-            base64: encode_base64(&image.bytes),
-            mime_type: image.format.to_mime_type().to_string(),
-            width: image.width as i32,
-            height: image.height as i32,
-        })
+        Self::insert(Self::prepared_data(image))
     }
 
-    /// Retains an already decoded native screen frame without a second lossy encode.
+    fn prepared_data(image: crate::ImageBitmapLimiter::PreparedImage) -> ImageData {
+        ImageData {
+            base64: encode_base64(&image.bytes),
+            mime_type: image.format.to_mime_type().into(),
+            width: image.width as i32,
+            height: image.height as i32,
+        }
+    }
+
     pub fn add_surface_frame(frame: &operit_host_api::UiAutomation::UiSurfaceFrame) -> Result<String, String> {
+        Self::add_surface_frame_with_size(frame).map(|(id, _, _)| id)
+    }
+
+    /// Reuse small native frames verbatim. Report the actual model dimensions for pointer mapping.
+    pub fn add_surface_frame_with_size(
+        frame: &operit_host_api::UiAutomation::UiSurfaceFrame,
+    ) -> Result<(String, u32, u32), String> {
         if frame.bytes.len() > MAX_SOURCE_BYTES || frame.width == 0 || frame.height == 0 {
             return Err("Invalid surface frame size".into());
         }
@@ -140,12 +150,25 @@ impl ImagePoolManager {
         if !matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg) {
             return Err("Expected a JPEG or PNG surface frame".into());
         }
-        Ok(Self::insert(ImageData {
-            base64: encode_base64(&frame.bytes),
-            mime_type: format.to_mime_type().into(),
-            width: frame.width as i32,
-            height: frame.height as i32,
-        }))
+        let data = if frame.bytes.len() > MAX_MODEL_IMAGE_BYTES
+            || frame.width.max(frame.height) > DEFAULT_MAX_LONG_EDGE as u32
+        {
+            let options = ImageRegistrationOptions {
+                jpeg_quality: Some(75),
+                normalize_exif: false,
+                ..Default::default()
+            };
+            Self::prepared_data(ImageBitmapLimiter::prepare(&frame.bytes, &options)?)
+        } else {
+            ImageData {
+                base64: encode_base64(&frame.bytes),
+                mime_type: format.to_mime_type().into(),
+                width: frame.width as i32,
+                height: frame.height as i32,
+            }
+        };
+        let (width, height) = (data.width as u32, data.height as u32);
+        Ok((Self::insert(data), width, height))
     }
 
     /// Registers an image from base64 data.

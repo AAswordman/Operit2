@@ -333,6 +333,8 @@ class OperitFolderAccessAndroid extends _FileSelectorFolderAccess
             token: token,
             name: name,
             byteLength: length as int?,
+            // Transient providers can report a stale size for the returned stream.
+            lengthIsEstimate: info['sourceJson'] == null,
             mimeType: info['mimeType'] as String?,
             sourceJson: info['sourceJson'] as String?,
           ),

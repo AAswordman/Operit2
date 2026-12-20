@@ -431,13 +431,14 @@ class ChatViewModel {
       final fileLimit = policy['maxFileBytes'] as int;
       final totalLimit = policy['maxTotalBytes'] as int;
       final limit = fileLimit < totalLimit ? fileLimit : totalLimit;
-      final large = file.byteLength == null || file.byteLength! > limit;
+      final length = file.byteLength;
+      final large = length == null || length > limit;
       final core_proxy.AttachmentInfo attachment;
-      if (large && file.sourceJson != null && file.byteLength != null) {
+      if (large && file.sourceJson != null && length != null) {
         final reference = await sourceTransfer.registerAttachmentSource(
           sourceJson: file.sourceJson!,
           fileName: file.name,
-          expectedByteLength: file.byteLength!,
+          expectedByteLength: length,
         );
         checkCancellation();
         attachment = await transfer.createReferenceAttachment(
@@ -445,14 +446,17 @@ class ChatViewModel {
           referenceJson: reference,
         );
       } else {
-        if (large && file.byteLength != null && file.byteLength! > totalLimit) {
+        final expected = file.lengthIsEstimate ? null : length;
+        if (expected != null && expected > totalLimit) {
           throw StateError(
             'This file has no reusable source and exceeds the retention limit in .operit/sync.json.',
           );
         }
+        var received = 0;
         Stream<Uint8List> checkedChunks() async* {
           await for (final chunk in file.chunks()) {
             checkCancellation();
+            received += chunk.length;
             yield chunk;
           }
           checkCancellation();
@@ -462,20 +466,20 @@ class ChatViewModel {
 
         final uploadId = await transfer.beginAttachmentUpload(
           fileName: file.name,
-          expectedByteLength: file.byteLength,
+          expectedByteLength: expected,
         );
         if (large) {
           await sourceTransfer.writeAttachmentSource(
             uploadId: uploadId,
             fileName: file.name,
-            expectedByteLength: file.byteLength,
+            expectedByteLength: expected,
             maxBytes: totalLimit,
             bytes: checkedChunks(),
           );
           final reference = await sourceTransfer.completeAttachmentSource(
             uploadId: uploadId,
             fileName: file.name,
-            expectedByteLength: file.byteLength,
+            expectedByteLength: received,
           );
           checkCancellation();
           attachment = await transfer.createReferenceAttachment(
@@ -487,14 +491,14 @@ class ChatViewModel {
             chatId: expectedChatId,
             uploadId: uploadId,
             fileName: file.name,
-            expectedByteLength: file.byteLength,
+            expectedByteLength: expected,
             bytes: checkedChunks(),
           );
           attachment = await transfer.completeSelectedAttachment(
             chatId: expectedChatId,
             uploadId: uploadId,
             fileName: file.name,
-            expectedByteLength: file.byteLength,
+            expectedByteLength: received,
           );
         }
       }

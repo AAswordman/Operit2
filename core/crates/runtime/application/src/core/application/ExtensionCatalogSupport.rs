@@ -144,9 +144,13 @@ fn catalog_entry(
 /// Projects loaded package metadata without enumerating exportable source files.
 pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot, String> {
     let package_scopes = extension_scopes(tools, "package")?;
-    let skill_scopes = extension_scopes(tools, "skill")?;
+    let skill_repository = operit_tools::tools::skill_runtime::SkillRepository::SkillRepository::getInstance(&tools.getContext(), tools.runtimeSupport());
+    let (skills, skill_errors) = skill_repository.getAvailableSkillPackagesSnapshot();
+    let skill_records = extension_store(tools).activeRecords("skill")?;
+    let skill_scopes = skill_records.iter().map(|r| (r.id.clone(), r.scope.clone())).collect();
+    let skill_settings = skill_records.iter().map(|r| (r.id.as_str(), &r.settings)).collect::<BTreeMap<_, _>>();
     let mcp_scopes = extension_scopes(tools, "mcp")?;
-    let market_origins = MarketInstallSupport::installed_marker_origins(tools)?;
+    let market_origins = MarketInstallSupport::installed_marker_origins(tools, &skills)?;
 
     let mut bundled_updates = BTreeSet::<String>::new();
     let mut bundled_available = Vec::<ExtensionCatalogCandidate>::new();
@@ -287,12 +291,13 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
         });
     }
 
-    let skill_repository = operit_tools::tools::skill_runtime::SkillRepository::SkillRepository::getInstance(&tools.getContext(), tools.runtimeSupport());
-    let (skills, skill_errors) = skill_repository.getAvailableSkillPackagesSnapshot();
     for skill in skills.values() {
         let market_marker = market_origins.get(&("skill".into(), skill.name.clone()));
-        let builtin = extension_store(tools)
-            .record("skill", &skill.name)?.settings["builtin"] == true;
+        let Some(settings) = skill_settings.get(skill.name.as_str()) else {
+            // The skill was removed while the catalog was being read.
+            continue;
+        };
+        let builtin = settings["builtin"] == true;
         let bundled_update = if market_marker.is_none() {
             skill_repository.bundledSkillNeedsUpdate(skill)?
         } else {
@@ -309,10 +314,10 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
                 None if market_marker.is_some() => "unknown",
                 None => "noSource",
             }.into(),
-            display_name: skill_repository.readSkillDisplayName(skill)?,
+            display_name: skill.display_name.clone(),
             description: skill.description.clone(),
             category: "Skill".into(),
-            activation_state: if skill_repository.isSkillVisibleToAi(&skill.name) {
+            activation_state: if settings["visible"] == true {
                 "aiVisible".into()
             } else {
                 "aiHidden".into()
@@ -441,7 +446,8 @@ pub(super) async fn check_updates(
     let mut results = Vec::new();
     let mut checked_entry_ids = BTreeSet::new();
     let api = operit_providers::market::MarketStatsApiService::MarketStatsApiService::new(std::sync::Arc::new(crate::data::preferences::GitHubAuthPreferences::GitHubAuthPreferences::withStorage(tools.getContext().runtimeStorageHost.clone().ok_or("Marketplace requires runtime storage")?)), tools.getContext().httpHost.clone().ok_or("Marketplace requires HTTP")?);
-    for marker in MarketInstallSupport::installed_marker_origins(tools)?.into_values()
+    let skills = operit_tools::tools::skill_runtime::SkillRepository::SkillRepository::getInstance(&tools.getContext(), tools.runtimeSupport()).getAvailableSkillPackages();
+    for marker in MarketInstallSupport::installed_marker_origins(tools, &skills)?.into_values()
         .filter(|marker| checked_entry_ids.insert(marker.entry_id.clone()))
     {
         let entry = api.get_entry_by_id(&marker.entry_id).await?;

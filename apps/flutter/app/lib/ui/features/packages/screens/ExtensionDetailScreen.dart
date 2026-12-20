@@ -1590,6 +1590,16 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
     ];
   }
 
+  String _removeMessage(core_proxy.ExtensionCatalogEntry entry) {
+    final customized = entry.isCustomized;
+    final name = '「${entry.displayName}」';
+    return customized
+        ? context.l10n.uiExtensionDetailScreenManageCard((name).toString())
+        : entry.scope == 'space'
+        ? context.l10n.uiExtensionDetailScreenManageCard2((name).toString())
+        : context.l10n.uiExtensionDetailScreenManageCard3((name).toString());
+  }
+
   Widget _manageCard(core_proxy.ExtensionCatalogEntry entry, bool busy) {
     final colorScheme = Theme.of(context).colorScheme;
     final customized = entry.isCustomized;
@@ -1597,16 +1607,10 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
     if (!removable) {
       return _EmptyLine(text: context.l10n.uiExtensionDetailScreenText8);
     }
-    final name = '「${entry.displayName}」';
-    final message = customized
-        ? context.l10n.uiExtensionDetailScreenManageCard((name).toString())
-        : entry.scope == 'space'
-        ? context.l10n.uiExtensionDetailScreenManageCard2((name).toString())
-        : context.l10n.uiExtensionDetailScreenManageCard3((name).toString());
     return StoreGroupedList(
       children: <Widget>[
         StoreInlineConfirm(
-          message: message,
+          message: _removeMessage(entry),
           confirmLabel: customized
               ? context.l10n.uiExtensionDetailScreenConfirmLabel3
               : context.l10n.creatorRemove,
@@ -1652,12 +1656,34 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
     }
   }
 
+  Future<void> _confirmRemoval(core_proxy.ExtensionCatalogEntry entry) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        content: Text(_removeMessage(entry)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(context.l10n.cancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(context.l10n.creatorRemove),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) await _remove(entry);
+  }
+
   Widget _overflowMenu(core_proxy.ExtensionCatalogEntry entry) {
     return PopupMenuButton<String>(
       tooltip: context.l10n.extensionsMore,
       icon: const Icon(Icons.more_vert_rounded),
       onSelected: (value) {
         switch (value) {
+          case 'remove':
+            unawaited(_confirmRemoval(entry));
           case 'copy-id':
             unawaited(Clipboard.setData(ClipboardData(text: entry.id)));
             ScaffoldMessenger.of(context).showSnackBar(
@@ -1685,6 +1711,17 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
             title: Text(context.l10n.uiExtensionDetailScreenTitle13),
           ),
         ),
+        if (entry.source != 'builtin' && !entry.isCustomized)
+          PopupMenuItem<String>(
+            value: 'remove',
+            enabled: !_controller.isBusy(
+              ExtensionCatalogController.entryKey(entry),
+            ),
+            child: ListTile(
+              leading: const Icon(Icons.delete_outline_rounded),
+              title: Text(context.l10n.uiExtensionDetailScreenTitle12),
+            ),
+          ),
       ],
     );
   }

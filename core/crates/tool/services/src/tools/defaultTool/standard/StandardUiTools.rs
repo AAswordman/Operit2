@@ -219,7 +219,10 @@ fn frame_result(frame: operit_host_api::UiAutomation::UiSurfaceFrame, include_im
         luma, imageLink: None,
     };
     if include_image {
-        let id = ImagePoolManager::add_surface_frame(&frame)?;
+        drop(image);
+        let (id, width, height) = ImagePoolManager::add_surface_frame_with_size(&frame)?;
+        result.width = width;
+        result.height = height;
         result.imageLink = Some(MediaLinkBuilder::image(&id));
     }
     let value = serde_json::to_value(result).map_err(|e| e.to_string())?;

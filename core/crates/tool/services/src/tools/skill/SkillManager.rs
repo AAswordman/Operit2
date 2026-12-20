@@ -142,12 +142,14 @@ impl SkillManager {
         let primary = self.filesystem.fileExists(&hostPath(&skillFile))?;
         if !primary.exists || primary.isDirectory {
             skillFile = directory.join("skill.md");
+            let info = self.filesystem.fileExists(&hostPath(&skillFile))?;
+            if !info.exists || info.isDirectory {
+                return Err(format!("Missing SKILL.md in {}", directory.display()));
+            }
         }
-        let info = self.filesystem.fileExists(&hostPath(&skillFile))?;
-        if !info.exists || info.isDirectory {
-            return Err(format!("Missing SKILL.md in {}", directory.display()));
-        }
-        let (name, description) = parseSkillMetadata(self.filesystem.as_ref(), &skillFile)?;
+
+        let content = self.filesystem.readFile(&hostPath(&skillFile))?;
+        let (name, description) = parseSkillMetadataContent(&content);
         let name = if name.trim().is_empty() {
             directory
                 .file_name()
@@ -158,6 +160,7 @@ impl SkillManager {
             name
         };
         Ok(SkillPackage {
+            display_name: Self::displayName(&content, &name),
             name,
             description,
             directory: directory.into(),
@@ -169,18 +172,22 @@ impl SkillManager {
     #[allow(non_snake_case)]
     pub fn readSkillDisplayName(&self, skill: &SkillPackage) -> Result<String, String> {
         let content = self.filesystem.readFile(&hostPath(&skill.skillFile))?;
+        Ok(Self::displayName(&content, &skill.name))
+    }
+
+    fn displayName(content: &str, name: &str) -> String {
         let mut lines = content.lines();
         if lines.next().map(str::trim) == Some("---") {
             for line in lines.take_while(|line| line.trim() != "---") {
                 if let Some(("display_name", value)) = line.trim().split_once(':') {
                     let label = unquote(value);
                     if !label.is_empty() {
-                        return Ok(label);
+                        return label;
                     }
                 }
             }
         }
-        Ok(skill.name.clone())
+        name.to_owned()
     }
 
     /// Returns all valid skill packages currently installed.
@@ -209,16 +216,25 @@ impl SkillManager {
         &self,
         runtimeSupport: &dyn ToolRuntimeSupport,
     ) -> BTreeMap<String, String> {
-        let (installed, mut errors) = self.refreshAvailableSkills();
+        self.snapshotWithBuiltinSkills(runtimeSupport).1
+    }
+
+    /// Reuse the scan that determines which built-ins need installation.
+    pub(crate) fn snapshotWithBuiltinSkills(
+        &self,
+        runtimeSupport: &dyn ToolRuntimeSupport,
+    ) -> (BTreeMap<String, SkillPackage>, BTreeMap<String, String>) {
+        let (mut installed, mut errors) = self.refreshAvailableSkills();
         for name in runtimeSupport.builtinSkillNames() {
             if installed.contains_key(*name) || errors.contains_key(*name) {
                 continue;
             }
-            if let Err(error) = self.importBundledExternalSkill(name, runtimeSupport) {
-                errors.insert((*name).to_string(), error);
+            match self.importBundledExternalSkill(name, runtimeSupport) {
+                Ok(skill) => { installed.insert(skill.name.clone(), skill); }
+                Err(error) => { errors.insert((*name).to_string(), error); }
             }
         }
-        errors
+        (installed, errors)
     }
 
     /// Lists bundled external skills that have not been installed yet.
@@ -343,10 +359,9 @@ impl SkillManager {
             }
             let skillFile = directSkillFile(self.filesystem.as_ref(), &prepared)
                 .ok_or("Bundled skill has no SKILL.md")?;
-            let (name, description) = parseSkillMetadata(self.filesystem.as_ref(), &skillFile)?;
-            let defaultVisibility = parseSkillDefaultVisibility(
-                &self.filesystem.readFile(&hostPath(&skillFile))?,
-            )?;
+            let content = self.filesystem.readFile(&hostPath(&skillFile))?;
+            let (name, description) = parseSkillMetadataContent(&content);
+            let defaultVisibility = parseSkillDefaultVisibility(&content)?;
             if name != skillName {
                 return Err(format!(
                     "Bundled skill identity mismatch: expected {skillName}, got {name}"
@@ -396,6 +411,7 @@ impl SkillManager {
             }
             operit_store::ExtensionStore::notifyCatalogChanged();
             Ok(SkillPackage {
+                display_name: Self::displayName(&content, &name),
                 name,
                 description,
                 skillFile: skillRoot.join(fileName),

@@ -16,7 +16,7 @@ use operit_host_contract::{
     RuntimeSqliteTransaction, RuntimeStorageEntry, RuntimeStorageHost, RuntimeStorageWriteHost,
     RuntimeStorageWriteSession, SqliteRow, SqliteValue,
 };
-use rusqlite::types::Value;
+use rusqlite::types::{Value, ValueRef};
 
 #[derive(Clone, Debug)]
 pub struct NativeRuntimeStorageHost {
@@ -1234,9 +1234,11 @@ fn visitRows(
         let mut values = Vec::new();
         for index in 0..columns.len() {
             let value = row
-                .get::<_, Value>(index)
+                .get_ref(index)
                 .map_err(|error| HostError::new(error.to_string()))?;
-            values.push(fromRusqliteValue(value));
+            values.push(fromRusqliteValue(value).map_err(|error| {
+                HostError::new(format!("Invalid UTF-8 in SQLite column {}: {error}", columns[index]))
+            })?);
         }
         visitor(SqliteRow {
             columns: columns.clone(),
@@ -1256,14 +1258,15 @@ fn toRusqliteValue(value: SqliteValue) -> Value {
     }
 }
 
-fn fromRusqliteValue(value: Value) -> SqliteValue {
-    match value {
-        Value::Null => SqliteValue::Null,
-        Value::Integer(value) => SqliteValue::Integer(value),
-        Value::Real(value) => SqliteValue::Real(value),
-        Value::Text(value) => SqliteValue::Text(value),
-        Value::Blob(value) => SqliteValue::Blob(value),
-    }
+fn fromRusqliteValue(value: ValueRef<'_>) -> Result<SqliteValue, std::str::Utf8Error> {
+    // rusqlite's owned Value conversion panics on malformed SQLite TEXT.
+    Ok(match value {
+        ValueRef::Null => SqliteValue::Null,
+        ValueRef::Integer(value) => SqliteValue::Integer(value),
+        ValueRef::Real(value) => SqliteValue::Real(value),
+        ValueRef::Text(value) => SqliteValue::Text(std::str::from_utf8(value)?.to_owned()),
+        ValueRef::Blob(value) => SqliteValue::Blob(value.to_vec()),
+    })
 }
 
 #[cfg(test)]
@@ -1275,6 +1278,16 @@ mod tests {
     use operit_host_contract::{ArchiveStagingHost, RuntimeStorageHost, RuntimeStorageWriteHost};
 
     use super::{NativeArchiveStagingHost, NativeRuntimeStorageHost};
+
+    /// A malformed legacy TEXT row must return an error without killing the import worker.
+    #[test]
+    fn sqlite_invalid_text_returns_error_and_keeps_connection_usable() {
+        let connection = rusqlite::Connection::open_in_memory().unwrap();
+        let result = super::queryRowsConnection(&connection, "SELECT CAST(x'80' AS TEXT) AS content", vec![]);
+        assert!(result.is_err());
+        let rows = super::queryRowsConnection(&connection, "SELECT x'80', '聊天'", vec![]).unwrap();
+        assert_eq!(rows.len(), 1);
+    }
 
     /// Cached query metadata follows SQLite's automatic reprepare after an ALTER TABLE.
     #[test]

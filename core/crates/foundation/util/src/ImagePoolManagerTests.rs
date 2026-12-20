@@ -47,6 +47,14 @@ fn transparent_input_is_reencoded_as_png() {
     );
 }
 
+#[test]
+fn opaque_rgba_screenshots_use_jpeg_in_auto_mode() {
+    let pixels = DynamicImage::ImageRgba8(RgbaImage::from_pixel(80, 40, image::Rgba([30, 60, 90, 255])));
+    let bytes = encode(&pixels, ImageFormat::Png);
+    let image = take(&ImagePoolManager::add_image_bytes(&bytes, None, None));
+    assert_eq!(image.mime_type, "image/jpeg");
+}
+
 /// Shrinks an oversized photograph and sends a valid JPEG with canonical MIME.
 #[test]
 fn opaque_input_is_limited_to_2048_and_reencoded_as_jpeg() {
@@ -269,4 +277,63 @@ fn oversized_inputs_are_rejected_before_decoding() {
         ImagePoolManager::add_image_bytes(&bytes, None, None),
         "error"
     );
+}
+
+#[test]
+fn oversized_transparent_image_fits_model_budget_without_affecting_ocr() {
+    let mut state = 7u32;
+    let pixels = DynamicImage::ImageRgba8(RgbaImage::from_fn(1000, 800, |_, _| {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        image::Rgba(state.to_le_bytes())
+    }));
+    let bytes = encode(&pixels, ImageFormat::Png);
+    assert!(STANDARD.encode(&bytes).len() > 2 * 1024 * 1024);
+    let image = take(&ImagePoolManager::add_image_bytes(&bytes, None, None));
+    assert!(image.base64.len() <= 2 * 1024 * 1024);
+    assert_eq!(image.mime_type, "image/png");
+    assert!(image.width < 1000 && (image.width * 4 - image.height * 5).abs() < 5);
+    let ocr = ImageBitmapLimiter::prepare_ocr_png(&bytes).unwrap();
+    assert_eq!(image::load_from_memory(&ocr).unwrap().into_rgba8(), pixels.into_rgba8());
+}
+
+#[test]
+fn screen_frame_reports_model_dimensions_and_preserves_small_payloads() {
+    for (width, height) in [(80, 40), (2560, 1280)] {
+        let pixels = DynamicImage::ImageRgb8(RgbImage::from_pixel(width, height, image::Rgb([30, 60, 90])));
+        let frame = operit_host_api::UiAutomation::UiSurfaceFrame {
+            bytes: encode(&pixels, ImageFormat::Png),
+            width, height, source_width: 2560, source_height: 1280,
+        };
+        let (id, w, h) = ImagePoolManager::add_surface_frame_with_size(&frame).unwrap();
+        let image = take(&id);
+        assert_eq!((w, h), (image.width as u32, image.height as u32));
+        assert_eq!((w, h), (width.min(2048), height.min(1024)));
+        if width == 80 {
+            assert_eq!(STANDARD.decode(image.base64).unwrap(), frame.bytes);
+        }
+    }
+}
+
+#[test]
+fn high_detail_photo_fits_base64_budget() {
+    let mut state = 19u32;
+    let pixels = DynamicImage::ImageRgb8(RgbImage::from_fn(2048, 1536, |_, _| {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        let [r, g, b, _] = state.to_le_bytes();
+        image::Rgb([r, g, b])
+    }));
+    let mut original = Vec::new();
+    JpegEncoder::new_with_quality(&mut original, 85).encode_image(&pixels).unwrap();
+    let bytes = encode(&pixels, ImageFormat::Bmp);
+    let image = take(&ImagePoolManager::add_image_bytes(&bytes, None, None));
+    let initial = STANDARD.encode(original).len();
+    println!("JPEG base64 {} -> {} ({}x{})", initial, image.base64.len(), image.width, image.height);
+    assert!(initial > 2 * 1024 * 1024);
+    assert!(image.base64.len() <= 2 * 1024 * 1024);
+    assert_eq!(image.mime_type, "image/jpeg");
+    assert!((image.width * 3 - image.height * 4).abs() < 4);
 }

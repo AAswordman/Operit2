@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 pub struct SkillPackage {
     pub name: String,
     pub description: String,
+    /// Localized label from this scan, excluded from the wire format.
+    #[serde(skip)]
+    pub display_name: String,
     #[serde(
         serialize_with = "serialize_virtual_path",
         deserialize_with = "deserialize_virtual_path"
