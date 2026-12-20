@@ -6,6 +6,7 @@ use futures_util::{stream, StreamExt};
 use operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost;
 use operit_host_api::TimeUtils::currentTimeMillis;
 use operit_link::{fromCoreValue, toCoreValue, CoreCallRequest, CorePushRequest, CoreValue};
+use operit_store::sync::SPACE_SYNC_DOMAINS;
 use operit_store::CoreSpaceStore::{CoreSpace, CoreSpaceStore};
 use operit_store::NetworkControlStore::NetworkControlStore;
 use operit_store::WorkspaceFileSyncStore::WorkspaceFileSyncStore;
@@ -23,14 +24,6 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use crate::CoreNodeRouter::{CoreNodeLocalRuntime, CoreNodeRouter};
 
-const SYNC_DOMAINS: [&str; 6] = [
-    "preferences",
-    "chat",
-    "binding",
-    "runtime_file",
-    "network_control",
-    "plugin_storage",
-];
 const SYNC_BLOB_CHUNK_BYTES: usize = 1024 * 1024;
 /// Bounds transfer concurrency while each stream assembles at most one chunk.
 const SYNC_BLOB_TRANSFER_CONCURRENCY: usize = 8;
@@ -666,7 +659,7 @@ impl SpacePersistenceSyncService {
         // still reach the peer, while later edits reopen the existing gate.
         let businessReplication = if self.storageReplicationAllowed(targetNodeId)? {
             self.validateReachableDeviceSpace(targetNodeId).await?;
-            Box::pin(self.synchronizeDomains(targetNodeId, limit, &SYNC_DOMAINS)).await?
+            Box::pin(self.synchronizeDomains(targetNodeId, limit, SPACE_SYNC_DOMAINS)).await?
         } else { false };
         // Small device-owned preferences are available to every admitted member;
         // their clocks and payloads are separate from business replica clocks.

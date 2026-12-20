@@ -1080,6 +1080,16 @@ mod tests {
         assert_eq!(ledger[0].model, "deepseek-reasoner");
         assert_eq!(ledger[0].cacheWriteTokens, Some(40));
 
+        // A peer missing this original must receive it through normal Space export.
+        let (journal, _) = usageSyncContext(crate::RuntimeStorageHost::defaultRuntimeStorageHost()).unwrap();
+        let domains = crate::sync::SPACE_SYNC_DOMAINS.iter().copied().map(str::to_owned).collect::<Vec<_>>();
+        let page = journal.planOperationsSinceWithInventory(
+            &crate::SyncOperationStore::SyncReceipt::default(), &domains, 100, None,
+        ).unwrap();
+        assert!(page.into_iter().map(|op| (op.read)().unwrap()).any(|op|
+            op.domain == USAGE_SYNC_DOMAIN && op.entityId == recorded.id && op.operation == "upsert"
+        ));
+
         let peerRecord = UsageRequestRecord {
             reportedUsage: None,
             id: "peer-record-1".to_string(),
@@ -1140,6 +1150,11 @@ mod tests {
         assert_eq!(store.getAllRequestRecords().unwrap().len(), 1);
         assert_eq!(store.getAllTokenUsageRecords().unwrap().len(), 1);
 
+        let receipt = journal.receipt().unwrap();
+        store.clearUsageStatistics(UsageResetScope::ALL_DEVICES_IN_SPACE).unwrap();
+        let delta = journal.operationsSince(&receipt, &domains, 100).unwrap();
+        assert!(delta.iter().any(|op| op.domain == USAGE_SYNC_DOMAIN && op.operation == "delete_before"));
+        assert!(!delta.iter().any(|op| op.entityId == recorded.id));
         AppDatabase::closeDatabase();
     }
 }
