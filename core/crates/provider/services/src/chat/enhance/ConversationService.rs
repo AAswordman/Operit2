@@ -526,14 +526,14 @@ impl ConversationService {
         };
         let startedAtMs = currentTimeMillis();
         let mut firstOutputAtMs = None::<i64>;
-        let mut title_stream = {
+        let title_stream = {
             let mut service = title_service.lock().await;
             service
                 .send_message(SendMessageRequest {
                     chat_history: prepared_history,
                     model_parameters,
                     thinking: RequestThinking::default(),
-                    stream: false,
+                    stream: true,
                     available_tools: Vec::new(),
                     preserve_think_in_history: false,
                     enable_retry: false,
@@ -607,7 +607,7 @@ impl ConversationService {
                 keyFingerprint: operit_model::ProviderQuota::mask_api_key_fingerprint(&titleConfig.apiKey),
                 estimatedCost,
                 currency,
-                stream: false,
+                stream: true,
             })
             .map_err(AiServiceError::RequestFailed)?;
         Ok(title)

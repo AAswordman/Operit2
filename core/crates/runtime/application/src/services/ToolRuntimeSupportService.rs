@@ -1134,7 +1134,8 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                 provider.provider_model()
             };
             let startedAtMs = operit_host_api::TimeUtils::currentTimeMillis();
-            let stream = request.snapshots.is_some();
+            // Snapshots control delivery to the caller, independently of provider streaming.
+            let stream = true;
             let mut firstOutputAtMs = None::<i64>;
             let mut response = {
                 let mut provider = aiService.lock().await;
