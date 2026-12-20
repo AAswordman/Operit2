@@ -301,9 +301,7 @@ impl OpenAIResponsesProvider {
         messagesArray: &[Value],
         toolsJson: Option<&str>,
     ) {
-        if !self.should_attach_prompt_cache_key() {
-            return;
-        }
+        // Cache affinity belongs to the Responses protocol, including custom routes.
         let Some(object) = requestObject.as_object_mut() else {
             return;
         };
@@ -314,13 +312,6 @@ impl OpenAIResponsesProvider {
             return;
         };
         object.insert("prompt_cache_key".to_string(), json!(promptCacheKey));
-    }
-
-    fn should_attach_prompt_cache_key(&self) -> bool {
-        matches!(
-            self.responsesProviderType.as_str(),
-            "OPENAI_RESPONSES" | "OPENAI_CODEX"
-        )
     }
 
     fn build_prompt_cache_key(

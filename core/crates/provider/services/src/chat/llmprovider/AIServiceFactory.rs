@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use crate::chat::llmprovider::AIService::AiServiceError;
 use crate::chat::llmprovider::EndpointCompleter::EndpointCompleter;
 use operit_model::ModelConfigData::{
-    AnthropicPromptCachePolicy, ApiProviderType, ModelBuiltinTool, ResolvedModelConfig,
+    AnthropicPromptCachePolicy, ApiProviderType, ModelApiProtocol, ModelBuiltinTool, ResolvedModelConfig,
 };
 
 /// Trace metadata attached to one outbound LLM request attempt.
@@ -313,10 +313,7 @@ impl AIServiceFactory {
                 kind: ProviderServiceKind::LocalGatewayProvider,
                 params: ProviderCreateParams::LocalGatewayProvider { config },
             }),
-            ApiProviderType::OPENAI
-            | ApiProviderType::XAI
-            | ApiProviderType::OPENAI_GENERIC
-            | ApiProviderType::OPENAI_LOCAL => Self::open_ai_provider(
+            ApiProviderType::XAI | ApiProviderType::OPENAI_LOCAL => Self::open_ai_provider(
                 api_endpoint,
                 api_key_provider,
                 model_name,
@@ -327,20 +324,6 @@ impl AIServiceFactory {
                 supports_video,
                 enable_tool_call,
             ),
-            ApiProviderType::OPENAI_RESPONSES | ApiProviderType::OPENAI_RESPONSES_GENERIC => {
-                Self::open_ai_responses_provider(
-                    api_endpoint,
-                    api_key_provider,
-                    model_name,
-                    custom_headers,
-                    provider_type,
-                    supports_vision,
-                    supports_audio,
-                    supports_video,
-                    builtin_tools,
-                    enable_tool_call,
-                )
-            }
             ApiProviderType::OPENAI_CODEX => Self::open_ai_responses_provider(
                 api_endpoint,
                 api_key_provider,
@@ -350,26 +333,6 @@ impl AIServiceFactory {
                 supports_vision,
                 supports_audio,
                 supports_video,
-                builtin_tools,
-                enable_tool_call,
-            ),
-            ApiProviderType::ANTHROPIC | ApiProviderType::ANTHROPIC_GENERIC => {
-                Self::claude_provider(
-                    api_endpoint,
-                    api_key_provider,
-                    model_name,
-                    custom_headers,
-                    provider_type,
-                    enable_tool_call,
-                    anthropic_prompt_cache_policy,
-                )
-            }
-            ApiProviderType::GOOGLE | ApiProviderType::GEMINI_GENERIC => Self::gemini_provider(
-                api_endpoint,
-                api_key_provider,
-                model_name,
-                custom_headers,
-                provider_type,
                 builtin_tools,
                 enable_tool_call,
             ),
@@ -565,6 +528,27 @@ impl AIServiceFactory {
                 supports_video,
                 enable_tool_call,
             ),
+            // Standard routes share a wire adapter without losing the original
+            // provider identity used for auth, model discovery and billing.
+            _ => match provider_type.standard_protocol() {
+                Some(ModelApiProtocol::ChatCompletions) => Self::open_ai_provider(
+                    api_endpoint, api_key_provider, model_name, custom_headers, provider_type,
+                    supports_vision, supports_audio, supports_video, enable_tool_call,
+                ),
+                Some(ModelApiProtocol::Responses) => Self::open_ai_responses_provider(
+                    api_endpoint, api_key_provider, model_name, custom_headers, provider_type,
+                    supports_vision, supports_audio, supports_video, builtin_tools, enable_tool_call,
+                ),
+                Some(ModelApiProtocol::AnthropicMessages) => Self::claude_provider(
+                    api_endpoint, api_key_provider, model_name, custom_headers, provider_type,
+                    enable_tool_call, anthropic_prompt_cache_policy,
+                ),
+                Some(ModelApiProtocol::Gemini) => Self::gemini_provider(
+                    api_endpoint, api_key_provider, model_name, custom_headers, provider_type,
+                    builtin_tools, enable_tool_call,
+                ),
+                None => Err(AiServiceError::ProviderNotImplemented(provider_type_id)),
+            },
         }?;
 
         Ok(spec)
