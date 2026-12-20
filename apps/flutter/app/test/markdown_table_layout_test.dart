@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
@@ -37,6 +38,60 @@ void main() {
     expect(find.text('new a'), findsNWidgets(12));
     expect(calls.length, 9);
   });
+
+  testWidgets(
+    'table cells are single semantic targets and expose offscreen columns',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      const headers = [
+        '修复前（上一版实测）及其较长说明内容，用于确保表格列超出屏幕范围',
+        '当前版本中引发无障碍焦点错位的详细情况与复现方式',
+        '表格右侧列及其需要通过横向遍历到达的内容',
+      ];
+      const values = [
+        '第一个数据单元格及其实际朗读文本',
+        '第二个数据单元格及其实际朗读文本',
+        '最右侧列可以通过 TalkBack 到达',
+      ];
+      final source =
+          '| ${headers.join(' | ')} |\n'
+          '| ${List.filled(headers.length, '---').join(' | ')} |\n'
+          '| ${values.join(' | ')} |';
+
+      await _pumpTable(tester, source);
+
+      final headerNodes = find.semantics
+          .byPredicate(
+            (node) =>
+                node.getSemanticsData().role == SemanticsRole.columnHeader,
+          )
+          .evaluate();
+      expect(headerNodes, hasLength(headers.length));
+      for (var index = 0; index < headers.length; index++) {
+        final node = find.semantics.byLabel(headers[index]).evaluate().single;
+        expect(node.getSemanticsData().role, SemanticsRole.columnHeader);
+        expect(node.rect.width, greaterThan(0));
+      }
+
+      final cells = find.semantics
+          .byPredicate(
+            (node) => node.getSemanticsData().role == SemanticsRole.cell,
+          )
+          .evaluate();
+      expect(cells, hasLength(values.length));
+      expect(find.semantics.byLabel(values.last), findsOneWidget);
+
+      final scrollable = tester.state<ScrollableState>(
+        find.descendant(
+          of: find.byType(EnhancedTableBlock),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      expect(scrollable.position.maxScrollExtent, greaterThan(0));
+      expect(tester.takeException(), isNull);
+      semantics.dispose();
+    },
+  );
 
   testWidgets(
     'mouse dragging the bottom scrollbar moves the table and keeps copy fixed',

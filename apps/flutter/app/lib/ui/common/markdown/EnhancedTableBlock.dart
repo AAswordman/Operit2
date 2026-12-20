@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:operit_ui/operit_ui.dart';
 
@@ -136,6 +137,14 @@ class _EnhancedTableBlockState extends State<EnhancedTableBlock> {
     const copyButtonSize = 24.0;
     const copyButtonInset = 4.0;
 
+    Future<List<MarkdownNodeStable>> nodesFor(String text) =>
+        _nodes.putIfAbsent(
+          text,
+          () => text.isEmpty
+              ? Future.value(const [])
+              : widget.splitMarkdownContent(text).then(markdownNodesFromEvents),
+        );
+
     /// Shares immutable cell configurations while each element owns its gestures.
     Widget cell(int row, int column) {
       final text = column < rows[row].length ? rows[row][column] : '';
@@ -153,15 +162,33 @@ class _EnhancedTableBlockState extends State<EnhancedTableBlock> {
               textAlign: align,
               style: style,
               textColor: widget.textColor,
-              nodes: _nodes.putIfAbsent(
-                text,
-                () => text.isEmpty
-                    ? Future.value(const [])
-                    : widget
-                          .splitMarkdownContent(text)
-                          .then(markdownNodesFromEvents),
-              ),
+              nodes: nodesFor(text),
             ),
+      );
+    }
+
+    /// Gives TalkBack one stable cell node with the same bounds as the painted cell.
+    Widget semanticCell(int row, int column) {
+      final text = column < rows[row].length ? rows[row][column] : '';
+      return _MarkdownTableCellSemantics(
+        text: text,
+        nodes: nodesFor(text),
+        role: row == 0 ? SemanticsRole.columnHeader : SemanticsRole.cell,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: tableMinColumnWidth),
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+              tableCellHorizontalPadding,
+              tableCellVerticalPadding,
+              // Clear the pinned button when the last header is visible.
+              row == 0 && column == maxColumns - 1
+                  ? copyButtonSize + copyButtonInset * 2
+                  : tableCellHorizontalPadding,
+              tableCellVerticalPadding,
+            ),
+            child: cell(row, column),
+          ),
+        ),
       );
     }
 
@@ -180,23 +207,7 @@ class _EnhancedTableBlockState extends State<EnhancedTableBlock> {
             ),
             children: <Widget>[
               for (var columnIndex = 0; columnIndex < maxColumns; columnIndex++)
-                ConstrainedBox(
-                  constraints: const BoxConstraints(
-                    minWidth: tableMinColumnWidth,
-                  ),
-                  child: Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      tableCellHorizontalPadding,
-                      tableCellVerticalPadding,
-                      // Clear the pinned button when the last header is visible.
-                      rowIndex == 0 && columnIndex == maxColumns - 1
-                          ? copyButtonSize + copyButtonInset * 2
-                          : tableCellHorizontalPadding,
-                      tableCellVerticalPadding,
-                    ),
-                    child: cell(rowIndex, columnIndex),
-                  ),
-                ),
+                semanticCell(rowIndex, columnIndex),
             ],
           ),
       ],
@@ -364,6 +375,85 @@ bool _isSeparatorRow(List<String> cells) {
         return true;
       });
 }
+
+/// Exposes one complete semantic node for a table cell while retaining the
+/// selectable Markdown widget as the visual child.
+class _MarkdownTableCellSemantics extends StatelessWidget {
+  const _MarkdownTableCellSemantics({
+    required this.text,
+    required this.nodes,
+    required this.role,
+    required this.child,
+  });
+
+  final String text;
+  final Future<List<MarkdownNodeStable>> nodes;
+  final SemanticsRole role;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<List<MarkdownNodeStable>>(
+    future: nodes,
+    builder: (context, snapshot) {
+      final label = _tableCellSemanticsLabel(text, snapshot.data);
+      return Semantics(
+        container: true,
+        excludeSemantics: true,
+        label: label,
+        role: role,
+        textDirection: Directionality.of(context),
+        child: child,
+      );
+    },
+  );
+}
+
+String _tableCellSemanticsLabel(
+  String source,
+  List<MarkdownNodeStable>? nodes,
+) {
+  if (nodes != null) {
+    final buffer = StringBuffer();
+
+    void append(MarkdownNodeStable node) {
+      if (node.children.isNotEmpty) {
+        for (final child in node.children) {
+          append(child);
+        }
+        return;
+      }
+      buffer.write(
+        node.type == MarkdownNodeType.htmlBreak ? '\n' : node.content,
+      );
+    }
+
+    for (final node in nodes) {
+      append(node);
+    }
+    final label = _normalizeTableCellSemanticsLabel(buffer.toString());
+    if (label.isNotEmpty || source.trim().isEmpty) {
+      return label;
+    }
+  }
+
+  // The fallback is used only while the cell's semantic Markdown snapshot is
+  // resolving. It avoids exposing common formatting markers in that frame.
+  return _normalizeTableCellSemanticsLabel(
+    source
+        .replaceAllMapped(
+          RegExp(r'!\[([^\]]*)\]\([^)]*\)'),
+          (match) => match.group(1) ?? '',
+        )
+        .replaceAllMapped(
+          RegExp(r'\[([^\]]+)\]\([^)]*\)'),
+          (match) => match.group(1) ?? '',
+        )
+        .replaceAll(RegExp(r'(```|`|\*\*|__|~~)'), ''),
+  );
+}
+
+String _normalizeTableCellSemanticsLabel(String value) =>
+    value.replaceAll(RegExp(r'\s+'), ' ').trim();
 
 class _MarkdownTableCellText extends StatefulWidget {
   const _MarkdownTableCellText({
