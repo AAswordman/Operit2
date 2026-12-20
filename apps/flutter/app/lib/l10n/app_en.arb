@@ -517,6 +517,8 @@
   "noDownloadTasks": "No download tasks yet",
   "openFile": "Open file",
   "openInOtherApp": "Open in other app",
+  "workspaceRevealFile": "Show in file manager",
+  "workspaceOpenDefault": "Open with default app",
   "workspaceFileOpening": "Opening file…",
   "workspaceFileDetails": "File details",
   "workspaceFileTooLarge": "File exceeds the preview size limit",

@@ -489,6 +489,8 @@
   "noDownloadTasks": "还没有下载任务",
   "openFile": "打开文件",
   "openInOtherApp": "用其他应用打开",
+  "workspaceRevealFile": "在文件管理器中显示",
+  "workspaceOpenDefault": "用默认应用打开",
   "workspaceFileOpening": "正在打开文件…",
   "workspaceFileDetails": "文件信息",
   "workspaceFileTooLarge": "文件较大，超出预览限制",

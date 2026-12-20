@@ -5,10 +5,28 @@ import '../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 final _wordInitial = RegExp(r'(^|\s)(\S)');
 final _numericSequence = RegExp(r'(?<![\w.])\d+(?:-\d+)+(?![\w.])');
 
+/// Returns the local part used for the display title and family grouping.
+String modelIdName(String modelId) =>
+    modelId.substring(modelId.lastIndexOf('/') + 1);
+
+/// Returns the full namespace unless the provider already labels it explicitly.
+String? modelIdPrefix(String modelId, {String? listedName}) {
+  final slash = modelId.lastIndexOf('/');
+  if (slash <= 0) return null;
+  final prefix = modelId.substring(0, slash).trim();
+  if (prefix.isEmpty) return null;
+  final label = listedModelName(listedName, modelId)?.toLowerCase();
+  final key = prefix.toLowerCase();
+  if (label != null &&
+      (label.startsWith('$key:') || label.startsWith('$key/'))) {
+    return null;
+  }
+  return prefix;
+}
+
 /// Formats a model ID for UI labels without changing its stored identity.
 String formatModelDisplayName(String modelId) {
-  final name = modelId
-      .substring(modelId.lastIndexOf('/') + 1)
+  final name = modelIdName(modelId)
       .replaceAllMapped(_numericSequence, (match) {
         final parts = match[0]!.split('-');
         return parts.every((part) => part.length <= 2)
@@ -35,7 +53,8 @@ String? listedModelName(String? name, String modelId) {
 /// Formats a model for a label: the name the provider's list gave it (`listedName`), else
 /// the formatted id.
 String modelDisplayName(String modelId, {String? listedName}) {
-  return listedModelName(listedName, modelId) ?? formatModelDisplayName(modelId);
+  return listedModelName(listedName, modelId) ??
+      formatModelDisplayName(modelId);
 }
 
 /// The name the provider's list gave a configured model, by provider and model id, from

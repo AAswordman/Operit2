@@ -1742,7 +1742,7 @@ class _ModelFamilyRow extends StatelessWidget {
   }
 }
 
-/// Derives a model family label from the model id prefix.
+/// Groups models by their local name across provider namespaces.
 String? _modelFamilyOf(String modelId) {
   const rules = <(String, String)>[
     (r'^(gpt|o[134])', 'GPT'),
@@ -1756,7 +1756,7 @@ String? _modelFamilyOf(String modelId) {
     (r'^doubao', 'Doubao'),
     (r'^minimax', 'MiniMax'),
   ];
-  final lower = modelId.toLowerCase();
+  final lower = modelIdName(modelId).toLowerCase();
   for (final (pattern, label) in rules) {
     if (RegExp(pattern).hasMatch(lower)) {
       return label;
@@ -1900,11 +1900,18 @@ class _ModelNameRow extends StatelessWidget {
   final bool selected;
   final VoidCallback onTap;
 
-  /// Builds one flat selectable model row with metadata and hover only.
+  /// Keeps the model title above its namespace and capabilities.
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
+    final details = [
+      ?modelIdPrefix(model.id, listedName: model.listed?.name),
+      if (summary?.capabilities.directImage == true)
+        context.l10n.uiAgentModelSelectorPopupLabel,
+      if (summary?.thinking.supported == true) context.l10n.thinkingChip,
+      ?_formatContextChip(summary?.context.maxContextTokens),
+    ];
     return ThemeComposerTactilePress(
       pressScale: 0.96,
       child: InkWell(
@@ -1920,7 +1927,7 @@ class _ModelNameRow extends StatelessWidget {
           duration: const Duration(milliseconds: 160),
           curve: Curves.easeOutCubic,
           width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
           constraints: const BoxConstraints(minHeight: 20),
           decoration: BoxDecoration(
             color: selected
@@ -1931,21 +1938,38 @@ class _ModelNameRow extends StatelessWidget {
           child: Row(
             children: <Widget>[
               Expanded(
-                child: Text(
-                  modelDisplayName(model.id, listedName: model.listed?.name),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: textTheme.labelSmall!.copyWith(
-                    color: selected
-                        ? colorScheme.primary
-                        : colorScheme.onSurface,
-                    fontWeight: selected
-                        ? OperitFontWeight.bold
-                        : OperitFontWeight.regular,
-                  ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      modelDisplayName(
+                        model.id,
+                        listedName: model.listed?.name,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.labelSmall!.copyWith(
+                        color: selected
+                            ? colorScheme.primary
+                            : colorScheme.onSurface,
+                        fontWeight: selected
+                            ? OperitFontWeight.bold
+                            : OperitFontWeight.regular,
+                      ),
+                    ),
+                    if (details.isNotEmpty)
+                      Text(
+                        details.join(' · '),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.labelSmall!.copyWith(
+                          fontSize: 10,
+                          color: colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                  ],
                 ),
               ),
-              ..._modelMetaChips(context, summary),
               if (selected) ...<Widget>[
                 const SizedBox(width: 4),
                 Icon(Icons.check, size: 11, color: colorScheme.primary),
@@ -1956,64 +1980,6 @@ class _ModelNameRow extends StatelessWidget {
       ),
     );
   }
-}
-
-class _ModelMetaChip extends StatelessWidget {
-  const _ModelMetaChip({required this.label, this.outlined = false});
-
-  final String label;
-  final bool outlined;
-
-  /// Builds one compact model metadata chip.
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final decoration = outlined
-        ? BoxDecoration(
-            borderRadius: BorderRadius.circular(4),
-            border: Border.all(color: colorScheme.outlineVariant),
-          )
-        : BoxDecoration(
-            color: Colors.white.withValues(alpha: 0.045),
-            borderRadius: BorderRadius.circular(4),
-          );
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-      decoration: decoration,
-      child: Text(
-        label,
-        style: Theme.of(context).textTheme.labelSmall!.copyWith(
-          fontSize: 10,
-          letterSpacing: 0.3,
-          color: colorScheme.onSurfaceVariant,
-        ),
-      ),
-    );
-  }
-}
-
-/// Builds the metadata chips (capability tag and context length) for one model.
-List<Widget> _modelMetaChips(
-  BuildContext context,
-  core_proxy.ProviderModelSummary? summary,
-) {
-  final contextLabel = _formatContextChip(summary?.context.maxContextTokens);
-  final chips = <Widget>[
-    if (summary?.capabilities.directImage == true)
-      _ModelMetaChip(
-        label: AppLocalizationContext.current.uiAgentModelSelectorPopupLabel,
-        outlined: true,
-      ),
-    if (summary?.thinking.supported == true)
-      _ModelMetaChip(label: context.l10n.thinkingChip, outlined: true),
-    if (contextLabel != null) _ModelMetaChip(label: contextLabel),
-  ];
-  if (chips.isEmpty) {
-    return chips;
-  }
-  return chips
-      .expand((chip) => <Widget>[const SizedBox(width: 4), chip])
-      .toList();
 }
 
 /// Formats a context length token count as a compact chip label.

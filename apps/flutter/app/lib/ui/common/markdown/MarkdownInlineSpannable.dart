@@ -158,6 +158,10 @@ InlineSpan _inlineSpan(
       ],
     );
   }
+  final scope = linkUrl == null ? null : MarkdownFileScope.maybeOf(context);
+  final file = linkUrl == null || scope == null
+      ? null
+      : markdownFileLinkPath(linkUrl);
   return TextSpan(
     text: node.type == MarkdownNodeType.htmlBreak ? '\n' : node.content,
     style: style,
@@ -167,12 +171,20 @@ InlineSpan _inlineSpan(
             linkUrl,
             (url) => openMarkdownFileLink(
               url,
-              MarkdownFileScope.maybeOf(context)?.clients,
+              scope?.clients,
               onLinkClick: onLinkClick,
               onOpenFile: MarkdownLinkScope.maybeOf(context)?.onOpenFile,
-              basePath: MarkdownFileScope.maybeOf(context)?.basePath,
-              nodeId: MarkdownFileScope.maybeOf(context)?.nodeId,
+              basePath: scope?.basePath,
+              nodeId: scope?.nodeId,
             ),
+            onSecondaryTapUp: file == null
+                ? null
+                : (details) => showMarkdownFileMenu(
+                    context,
+                    details.globalPosition,
+                    scope!,
+                    file,
+                  ),
           ),
   );
 }
@@ -201,25 +213,17 @@ class MarkdownLinkGestureOwner {
   /// Returns the recognizer for the next link in this build pass.
   TapGestureRecognizer? recognizerFor(
     String url,
-    void Function(String url)? onLinkClick,
-  ) {
+    void Function(String url)? onLinkClick, {
+    GestureTapUpCallback? onSecondaryTapUp,
+  }) {
     final destination = url.trim();
-    if (destination.isEmpty) {
-      return null;
+    if (destination.isEmpty) return null;
+    if (_count == _recognizers.length) {
+      _recognizers.add(TapGestureRecognizer());
     }
-    void openLink() {
-      activateMarkdownLink(destination, onLinkClick);
-    }
-
-    if (_count < _recognizers.length) {
-      final recognizer = _recognizers[_count];
-      recognizer.onTap = openLink;
-      _count++;
-      return recognizer;
-    }
-    final recognizer = TapGestureRecognizer()..onTap = openLink;
-    _recognizers.add(recognizer);
-    _count++;
+    final recognizer = _recognizers[_count++];
+    recognizer.onTap = () => activateMarkdownLink(destination, onLinkClick);
+    recognizer.onSecondaryTapUp = onSecondaryTapUp;
     return recognizer;
   }
 

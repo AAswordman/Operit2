@@ -8,6 +8,8 @@ pub use web_visit::NativeHttpWebVisitHost;
 #[cfg(feature = "tls-profiles")]
 mod profiled;
 mod connector;
+#[cfg(windows)]
+mod windows_proxy;
 use futures_util::{SinkExt, StreamExt};
 use operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost;
 pub use server::NativeHttpServerHost;
@@ -859,6 +861,12 @@ fn buildHttpStreamClient(
         builder = builder.proxy(
             Proxy::all(format!("http://{}:{}", proxyHost.trim(), proxyPort)).map_err(httpError)?,
         );
+    }
+    #[cfg(windows)]
+    if proxyHost.trim().is_empty() {
+        if let Some(proxy) = windows_proxy::system_proxy() {
+            builder = builder.proxy(proxy);
+        }
     }
     builder.build().map_err(httpError)
 }

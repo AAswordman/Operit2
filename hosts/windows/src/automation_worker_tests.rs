@@ -17,7 +17,12 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     $request = $line | ConvertFrom-Json
     $target = $request.parameters.window_id
     switch ($request.operation) {
-        'list_windows' { '{"result":[]}' }
+        'list_windows' {
+            while ($env:OPERIT_TEST_RELEASE_SIGNAL -and !(Test-Path -LiteralPath $env:OPERIT_TEST_RELEASE_SIGNAL)) {
+                Start-Sleep -Milliseconds 10
+            }
+            '{"result":[]}'
+        }
         'focus_window' { '{"result":{}}' }
         'tap' {
             if ($target -ne '42') { '{"error":"wrong target"}'; continue }
@@ -64,9 +69,35 @@ async fn accessibility_worker_keeps_one_channel_and_clears_the_target() {
         host.perform_action(&tap).await.unwrap_err().message,
         "wrong target"
     );
-    assert_eq!(starts.load(Ordering::Relaxed), 1);
+    // A rejected input must not discard the independent inventory worker.
+    assert_eq!(starts.load(Ordering::Relaxed), 2);
     assert!(host.list_windows().await.unwrap().is_empty());
     assert_eq!(starts.load(Ordering::Relaxed), 2);
+}
+
+/// A native enumeration that needs the release signal cannot block selection cleanup.
+#[tokio::test]
+async fn inventory_does_not_hold_selection_while_waiting_for_native_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    let released = dir.path().join("released");
+    let signal = released.clone();
+    let host = ScriptUiAutomationHost::from_command(Arc::new(move || {
+        let mut command = Command::new("powershell.exe");
+        command.env("OPERIT_TEST_RELEASE_SIGNAL", &signal);
+        command.args(["-NoProfile", "-NonInteractive", "-Command", PROVIDER]);
+        Ok(command)
+    }));
+    host.get_page_info(Some("42")).await.unwrap();
+    // Poll inventory first so it dispatches before the release request.
+    let (windows, ()) = tokio::join!(biased; host.list_windows(), async {
+        host.perform_action(&UiAction::FocusWindow {
+            window_id: None,
+            close_windows: Some(true),
+        }).await.unwrap();
+        std::fs::write(released, []).unwrap();
+    });
+    assert!(windows.unwrap().is_empty());
+    assert_eq!(host.get_page_info(None).await.unwrap().window_id, "");
 }
 
 /// Exercises hidden-process startup, error recovery and live page decoding through the real host.

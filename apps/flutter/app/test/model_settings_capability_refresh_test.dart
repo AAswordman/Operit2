@@ -37,6 +37,43 @@ void main() {
   setUp(() => UserPreferencesManager.appLanguage.value = AppLanguage.chinese);
   tearDown(() => UserPreferencesManager.appLanguage.value = AppLanguage.system);
 
+  testWidgets('same-name models show and retain their full namespace', (
+    tester,
+  ) async {
+    const id = 'Pro/deepseek-ai/DeepSeek-R1';
+    final bridge = _ModelSettingsBridge();
+    bridge.overrideModels = [
+      bridge.buildModel('deepseek-ai/DeepSeek-R1'),
+      bridge.buildModel(id),
+    ];
+    await _pumpModelSettings(tester, bridge, GlobalKey<ModelSettingsPanelState>());
+    await tester.tap(find.text('Test Provider'));
+    await tester.pumpAndSettle();
+    expect(find.text('deepseek-ai'), findsOneWidget);
+    expect(find.text('Pro/deepseek-ai'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(
+      _themed(
+        Center(
+          child: AgentModelSelectorPopup(
+            viewModel: ChatViewModel(bridge: bridge),
+            currentChatId: 'chat',
+            onDismiss: () {},
+            onModelChanged: (modelId, {providerTypeId, providerName}) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Test Provider').first);
+    await tester.pumpAndSettle();
+    expect(find.text('DeepSeek R1'), findsNWidgets(2));
+    await tester.tap(find.textContaining('Pro/deepseek-ai'));
+    await tester.pumpAndSettle();
+    expect(bridge.chatBindings['chat']?.modelId, id);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('current provider wraps model badges and balance', (
     tester,
   ) async {

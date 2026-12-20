@@ -106,12 +106,19 @@ struct Automation {
     selection: Option<String>,
     preview: Option<NativeWindowPreview>,
     worker: Option<SurfaceWorker>,
-    window_scan: Option<(Instant, Vec<UiWindow>)>,
+}
+
+/// Read-only inventory must never retain the selection lock during native IO.
+#[derive(Default)]
+struct WindowInventory {
+    worker: Option<SurfaceWorker>,
+    scan: Option<(Instant, Vec<UiWindow>)>,
 }
 
 /// Runs accessibility, continuous capture and manual input on independent channels.
 pub struct ScriptUiAutomationHost {
     automation: Arc<AsyncMutex<Automation>>,
+    inventory: Arc<AsyncMutex<WindowInventory>>,
     capture_command: ProviderCommand,
     input_command: ProviderCommand,
     surface_capture: Arc<AsyncMutex<Option<SurfaceWorker>>>,
@@ -134,8 +141,8 @@ impl ScriptUiAutomationHost {
                 selection: None,
                 preview: None,
                 worker: None,
-                window_scan: None,
             })),
+            inventory: Arc::default(),
             surface_capture: Arc::new(AsyncMutex::new(None)),
             surface_input: std::sync::Mutex::new(None),
             manual_control: std::sync::Mutex::new(None),
@@ -183,7 +190,6 @@ impl ScriptUiAutomationHost {
         operation: impl FnOnce(&mut Automation) -> HostResult<T> + Send + 'static,
     ) -> HostResult<T> {
         let mut channel = self.automation.clone().lock_owned().await;
-        channel.window_scan = None;
         operit_host_native_common::runNativeBlockingOperation("ui-automation", move || operation(&mut channel)).await
     }
 }
@@ -274,15 +280,20 @@ impl Automation {
         Ok(())
     }
 
+    /// Copy the preview identity before handing a read to a separate worker.
+    fn attach_preview(&self, parameters: &mut serde_json::Value) {
+        if let Some(state) = self.preview.as_ref() {
+            parameters["preview_process_id"] = state.child.id().into();
+            parameters["preview_window_id"] = state.window_id.clone().into();
+        }
+    }
+
     /// Sends fresh selection metadata on every request without caching UI elements or input targets.
     fn invoke(&mut self, operation: &str, mut parameters: serde_json::Value) -> HostResult<serde_json::Value> {
         if self.preview_command.is_some() && parameters.get("window_id").is_some() {
             parameters["hosted_window"] = true.into();
         }
-        if let Some(state) = self.preview.as_ref() {
-            parameters["preview_process_id"] = state.child.id().into();
-            parameters["preview_window_id"] = state.window_id.clone().into();
-        }
+        self.attach_preview(&mut parameters);
         SurfaceWorker::request(&mut self.worker, &self.provider_command, operation, parameters, 75, cfg!(target_os = "macos"))
     }
 }
@@ -389,18 +400,25 @@ impl UiAutomationHost for ScriptUiAutomationHost {
         // Share a scan only with readers already queued before it began.
         // A sequential poll, including a launch check, always reads the host again.
         let requested = Instant::now();
-        let mut channel = self.automation.clone().lock_owned().await;
-        if let Some((started, windows)) = &channel.window_scan {
+        let mut inventory = self.inventory.clone().lock_owned().await;
+        if let Some((started, windows)) = &inventory.scan {
             if requested < *started {
                 return Ok(windows.clone());
             }
         }
-        channel.window_scan = None;
-        operit_host_native_common::runNativeBlockingOperation("ui-automation", move || {
-            let started = Instant::now();
-            let windows: Vec<UiWindow> = serde_json::from_value(channel.invoke("list_windows", serde_json::json!({}))?)
+        let mut parameters = serde_json::json!({});
+        let (command, started) = {
+            let channel = self.automation.lock().await;
+            channel.attach_preview(&mut parameters);
+            (channel.provider_command.clone(), Instant::now())
+        };
+        operit_host_native_common::runNativeBlockingOperation("ui-inventory", move || {
+            let result = SurfaceWorker::request(
+                &mut inventory.worker, &command, "list_windows", parameters, 5, false,
+            )?;
+            let windows: Vec<UiWindow> = serde_json::from_value(result)
                 .map_err(|e| HostError::new(e.to_string()))?;
-            channel.window_scan = Some((started, windows.clone()));
+            inventory.scan = Some((started, windows.clone()));
             Ok(windows)
         }).await
     }
@@ -428,7 +446,12 @@ impl UiAutomationHost for ScriptUiAutomationHost {
     /// Serializes an action against manual takeover before dispatching it once.
     async fn perform_action(&self, action: &UiAction) -> HostResult<()> {
         let mut channel = self.automation.clone().lock_owned().await;
-        channel.window_scan = None;
+        // Releasing selection dispatches no input and needs no provider task.
+        if matches!(action, UiAction::FocusWindow { window_id: None, .. }) {
+            channel.stop_preview();
+            channel.selection = None;
+            return Ok(());
+        }
         if self.manual_control.lock().map_err(|_| HostError::new("Manual control lock is poisoned"))?.is_some() {
             return Err(HostError::new("A user is controlling this device; release manual control before UI automation continues"));
         }
@@ -453,11 +476,6 @@ impl Automation {
     }
     /// Sends one input command to the same platform provider.
     fn perform_action(&mut self, action: &UiAction) -> HostResult<()> {
-        if matches!(action, UiAction::FocusWindow { window_id: None, .. }) {
-            self.stop_preview();
-            self.selection = None;
-            return Ok(());
-        }
         let envelope =
             serde_json::to_value(action).map_err(|error| HostError::new(error.to_string()))?;
         let operation = envelope["operation"]
@@ -596,8 +614,8 @@ impl SurfaceWorker {
                 .map_err(|e| match e {
                     std::sync::mpsc::RecvTimeoutError::Disconnected => worker.stopped_error(),
                     std::sync::mpsc::RecvTimeoutError::Timeout => {
-                        if operation.starts_with("capture_") {
-                            // A wedged capture process owns no input that needs release.
+                        if operation.starts_with("capture_") || operation == "list_windows" {
+                            // Read-only workers hold no input that needs release.
                             let _ = worker.child.kill();
                         }
                         HostError::timeout(format!("Surface provider timed out during {operation}"))

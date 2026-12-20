@@ -12,6 +12,8 @@ import 'RuntimeWindowRecording.dart';
 import 'RuntimeWindowCamera.dart';
 import 'RuntimeWindowCameraFrameStore.dart';
 
+const _windowRequestTimeout = Duration(seconds: 5);
+
 class _OwnedFloatingWindow {
   _OwnedFloatingWindow(
     this.window,
@@ -32,7 +34,7 @@ class _OwnedFloatingWindow {
 
   /// Reports measured geometry separately from the validated configuration.
   Future<Map<String, Object?>> info(String id) async {
-    final bounds = await window.getBounds();
+    final bounds = await window.getBounds().timeout(_windowRequestTimeout);
     return {
       'id': id,
       'route': route,
@@ -54,7 +56,7 @@ class RuntimeFloatingWindowController {
   static final _windows = <String, _OwnedFloatingWindow>{};
   static final _owners = <String, String>{};
   static final _ids = <String, String>{};
-  static Future<void> _tail = Future<void>.value();
+  static final _tails = <String, Future<void>>{};
   static Timer? _audit;
   static StreamSubscription<void>? _catalog;
   static RuntimeWindowRecording? _activeRecording;
@@ -70,22 +72,42 @@ class RuntimeFloatingWindowController {
     }
   }
 
-  /// Serializes lifecycle mutations while letting a pending recording finish independently.
+  /// Preserve mutation order within an owner without blocking other plugins.
+  static Future<T> _serialize<T>(String owner, Future<T> Function() action) {
+    final previous = _tails[owner] ?? Future<void>.value();
+    final work = previous.then((_) => action());
+    final tail = work.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    _tails[owner] = tail;
+    unawaited(
+      tail.then((_) {
+        if (identical(_tails[owner], tail)) _tails.remove(owner);
+      }),
+    );
+    return work;
+  }
+
+  /// Keep permission dialogs, read-only probes and media waits out of mutation queues.
   static Future<Object?> command(Map<String, Object?> request) {
+    final owner = request['packageName'];
+    if (owner is! String || owner.isEmpty) {
+      return Future.error(ArgumentError('Missing authenticated window owner'));
+    }
     final serial = ++_serial;
     final waiting = Stopwatch()..start();
     final identity =
         'command=$serial owner=${request['packageName']} '
         'operation=${request['operation']} id=${request['id']}';
     _log('$identity queued', routine: true);
-    final work = _tail.then((_) async {
+
+    /// Log actual dispatch separately from time spent awaiting earlier mutations.
+    Future<Object?> dispatch() async {
       final elapsed = Stopwatch()..start();
       _log(
         '$identity begin queueWaitMs=${waiting.elapsedMilliseconds}',
         routine: waiting.elapsedMilliseconds < 250,
       );
       try {
-        final result = await _command(request);
+        final result = await _command(owner, request);
         _log(
           '$identity done elapsedMs=${elapsed.elapsedMilliseconds} '
           'totalMs=${waiting.elapsedMilliseconds}',
@@ -104,8 +126,13 @@ class RuntimeFloatingWindowController {
         }
         rethrow;
       }
-    });
-    _tail = work.then<void>((_) {}, onError: (Object _, StackTrace stack) {});
+    }
+
+    final work = switch (request['operation']) {
+      'capabilities' || 'requestPermission' => dispatch(),
+      'list' => (_tails[owner] ?? Future<void>.value()).then((_) => dispatch()),
+      _ => _serialize(owner, dispatch),
+    };
     return work.then((value) async {
       if (value case (
         final _OwnedFloatingWindow window,
@@ -151,9 +178,9 @@ class RuntimeFloatingWindowController {
   }) async {
     final support = await FloatingWindows.capabilities(
       applicationOnly: applicationOnly,
-    );
+    ).timeout(_windowRequestTimeout);
     final native = applicationOnly
-        ? await FloatingWindows.capabilities()
+        ? await FloatingWindows.capabilities().timeout(_windowRequestTimeout)
         : support;
     return {
       ...support,
@@ -164,12 +191,11 @@ class RuntimeFloatingWindowController {
     };
   }
 
-  /// Applies one authenticated plugin command in host arrival order.
-  static Future<Object?> _command(Map<String, Object?> request) async {
-    final owner = request['packageName'];
-    if (owner is! String || owner.isEmpty) {
-      throw ArgumentError('Missing authenticated window owner');
-    }
+  /// Applies an authenticated request within its plugin's namespace.
+  static Future<Object?> _command(
+    String owner,
+    Map<String, Object?> request,
+  ) async {
     final operation = request['operation'];
     if (operation == 'capabilities') {
       return _capabilities(applicationOnly: _applicationOnly(request));
@@ -177,13 +203,22 @@ class RuntimeFloatingWindowController {
     if (operation == 'requestPermission') {
       return FloatingWindows.requestPermission();
     }
-    await _prune();
     if (operation == 'list') {
-      return [
-        for (final entry in _windows.entries)
-          if (_owners[entry.key] == owner)
-            await entry.value.info(_ids[entry.key]!),
-      ];
+      final snapshot = _owned(owner);
+      if (snapshot.isEmpty) return [];
+      final live = await FloatingWindows.liveIds().timeout(
+        _windowRequestTimeout,
+      );
+      return Future.wait([
+        for (final entry in snapshot.entries)
+          if (identical(_windows[entry.key], entry.value) &&
+              live.contains(entry.value.window.id))
+            entry.value.info(_ids[entry.key]!),
+      ]);
+    }
+    if (operation == 'open' ||
+        (operation == 'set' && request['visible'] == true)) {
+      await _prune(owner);
     }
     final id = request['id'];
     if (id is! String || id.isEmpty || id.trim() != id || id.length > 128) {
@@ -207,12 +242,14 @@ class RuntimeFloatingWindowController {
       case 'update':
         await _update(owned, request);
       case 'show':
-        await owned.window.show();
+        await owned.window.show().timeout(_windowRequestTimeout);
         owned.visible = true;
       case 'hide':
         owned.visible = false;
-        await owned.window.contentCommand(windowCameraStopCommand);
-        await owned.window.hide();
+        await owned.window
+            .contentCommand(windowCameraStopCommand)
+            .timeout(_windowRequestTimeout);
+        await owned.window.hide().timeout(_windowRequestTimeout);
         _discardRecording(owned);
       case 'close':
         await _close(key, owned);
@@ -222,26 +259,30 @@ class RuntimeFloatingWindowController {
         if (fullscreen is! bool) {
           throw ArgumentError('fullscreen must be a boolean');
         }
-        await owned.window.contentCommand(
-          fullscreen ? 'window.fullscreen.enter' : 'window.fullscreen.exit',
-        );
+        await owned.window
+            .contentCommand(
+              fullscreen ? 'window.fullscreen.enter' : 'window.fullscreen.exit',
+            )
+            .timeout(_windowRequestTimeout);
         return null;
       case 'captureCameraFrame':
         if (!owned.visible || !windowCameraSupported) return null;
         return (owned, const _CameraCaptureRequest());
       case 'record':
         if (!owned.visible) throw StateError('The recording window is hidden');
-        if (_activeRecording != null) {
-          throw StateError('A floating window is already recording');
-        }
         final maxDuration =
             _duration(request, 'maxDurationMs', 1000, 20000) ?? 15000;
         final silence = _duration(request, 'silenceMs', 300, 3000);
         final echoCancellation = request['echoCancellation'] == true;
         if (echoCancellation &&
-            (await FloatingWindows.capabilities())['recordingEchoCancellation'] !=
+            (await FloatingWindows.capabilities().timeout(
+                  _windowRequestTimeout,
+                ))['recordingEchoCancellation'] !=
                 true) {
           throw UnsupportedError('Recording echo cancellation is unavailable');
+        }
+        if (_activeRecording != null) {
+          throw StateError('A floating window is already recording');
         }
         final capture = RuntimeWindowRecording(
           maxDuration,
@@ -330,7 +371,7 @@ class RuntimeFloatingWindowController {
     } else {
       await _update(owned, request);
       if (!owned.visible) {
-        await owned.window.show();
+        await owned.window.show().timeout(_windowRequestTimeout);
         owned.visible = true;
       }
     }
@@ -367,7 +408,7 @@ class RuntimeFloatingWindowController {
     if (request['state'] != null && request['state'] is! Map) {
       throw ArgumentError('Window state must be an object');
     }
-    final window = await FloatingWindows.open(
+    final opening = FloatingWindows.open(
       applicationOnly: applicationOnly,
       payload: {
         'plugin': request['plugin'],
@@ -378,6 +419,19 @@ class RuntimeFloatingWindowController {
       },
       options: options,
       fill: fill,
+    );
+    // A native create can outlive the caller. Never publish a late handle.
+    final window = await opening.timeout(
+      const Duration(seconds: 40),
+      onTimeout: () {
+        unawaited(
+          opening.then<void>(
+            (lateWindow) => lateWindow.close(),
+            onError: (Object _, StackTrace _) {},
+          ),
+        );
+        throw TimeoutException('Floating window creation timed out: $id');
+      },
     );
     final owned = _OwnedFloatingWindow(
       window,
@@ -413,10 +467,9 @@ class RuntimeFloatingWindowController {
     final state = rawState == null
         ? null
         : {...owned.state, ...Map<String, Object?>.from(rawState as Map)};
-    await owned.window.update(
-      patch,
-      payload: state == null ? null : {'state': state},
-    );
+    await owned.window
+        .update(patch, payload: state == null ? null : {'state': state})
+        .timeout(_windowRequestTimeout);
     owned.options = owned.options.merge(patch);
     if (state != null) owned.state = state;
   }
@@ -429,7 +482,7 @@ class RuntimeFloatingWindowController {
         'owner=${_owners[key]} id=${_ids[key]} nativeId=${owned.window.id}';
     _log('close.begin $identity');
     _discardRecording(owned);
-    await owned.window.close();
+    await owned.window.close().timeout(const Duration(seconds: 18));
     _remove(key);
     _log('close.done $identity elapsedMs=${stopwatch.elapsedMilliseconds}');
   }
@@ -472,54 +525,80 @@ class RuntimeFloatingWindowController {
     }
   }
 
-  /// Removes handles whose surfaces have already been closed externally.
-  static Future<void> _prune() async {
-    if (_windows.isEmpty) return;
-    final live = await FloatingWindows.liveIds();
-    for (final entry in _windows.entries.toList()) {
-      if (!live.contains(entry.value.window.id)) {
-        _log(
-          'prune owner=${_owners[entry.key]} id=${_ids[entry.key]} '
-          'nativeId=${entry.value.window.id} reason=native-window-absent',
-        );
-        _remove(entry.key);
-      }
+  /// Snapshot only the authenticated owner's handles before asynchronous reads.
+  static Map<String, _OwnedFloatingWindow> _owned(String owner) => {
+    for (final entry in _windows.entries)
+      if (_owners[entry.key] == owner) entry.key: entry.value,
+  };
+
+  /// Prune only inside the owner's mutation queue.
+  static Future<void> _prune(String owner) async {
+    final windows = _owned(owner);
+    if (windows.isEmpty) return;
+    final live = await FloatingWindows.liveIds().timeout(_windowRequestTimeout);
+    for (final entry in windows.entries) {
+      if (!live.contains(entry.value.window.id)) _remove(entry.key);
     }
+  }
+
+  /// Query Core and native liveness without holding a command queue.
+  @visibleForTesting
+  static Future<void> auditOwners(Future<Set<String>> enabledOwners) async {
+    final snapshot = Map.of(_windows);
+    final enabled = await enabledOwners.timeout(_windowRequestTimeout);
+    final live = await FloatingWindows.liveIds().timeout(_windowRequestTimeout);
+    await Future.wait([
+      for (final entry in snapshot.entries)
+        if (identical(_windows[entry.key], entry.value) &&
+            (!live.contains(entry.value.window.id) ||
+                !enabled.contains(_owners[entry.key])))
+          _serialize(_owners[entry.key]!, () async {
+            if (!identical(_windows[entry.key], entry.value)) return;
+            if (live.contains(entry.value.window.id)) {
+              await _close(entry.key, entry.value);
+            } else {
+              _remove(entry.key);
+            }
+          }),
+    ]);
   }
 
   /// Releases windows belonging to disabled or uninstalled packages.
   static void _startAudit() {
     if (_audit != null) return;
+    var running = false;
 
-    /// Schedules catalog cleanup in the same lifecycle queue as plugin commands.
-    void reconcile() {
-      final work = _tail.then((_) async {
-        await _prune();
-        if (_windows.isEmpty) return;
-        final enabled =
-            (await _clients.application
-                    .packageManager()
-                    .getEnabledToolPkgContainerRuntimes())
-                .map((plugin) => plugin.packageName)
-                .toSet();
-        for (final entry in _windows.entries.toList()) {
-          if (!enabled.contains(_owners[entry.key])) {
-            _discardRecording(entry.value);
-            await entry.value.window.close();
-            _remove(entry.key);
-          }
-        }
-      });
-      _tail = work.catchError((Object error, StackTrace stack) {
+    /// Coalesce timer and catalog notifications into one outstanding audit.
+    Future<void> reconcile() async {
+      if (running || _windows.isEmpty) return;
+      running = true;
+      final serial = ++_serial;
+      _log('audit=$serial begin', routine: true);
+      try {
+        await auditOwners(
+          _clients.application
+              .packageManager()
+              .getEnabledToolPkgContainerRuntimes()
+              .then(
+                (plugins) =>
+                    plugins.map((plugin) => plugin.packageName).toSet(),
+              ),
+        );
+        _log('audit=$serial done', routine: true);
+      } catch (error, stack) {
         FlutterError.reportError(
           FlutterErrorDetails(
             exception: error,
             stack: stack,
             library: 'floating windows',
-            context: ErrorDescription('reconciling plugin windows'),
+            context: ErrorDescription(
+              'reconciling plugin windows audit=$serial',
+            ),
           ),
         );
-      });
+      } finally {
+        running = false;
+      }
     }
 
     _audit = Timer.periodic(const Duration(seconds: 5), (_) => reconcile());

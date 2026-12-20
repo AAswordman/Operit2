@@ -510,6 +510,8 @@
   "noDownloadTasks": "Загрузок пока нет",
   "openFile": "Открыть файл",
   "openInOtherApp": "Открыть в другом приложении",
+  "workspaceRevealFile": "Показать в файловом менеджере",
+  "workspaceOpenDefault": "Открыть в приложении по умолчанию",
   "workspaceFileOpening": "Открытие файла…",
   "workspaceFileDetails": "Сведения о файле",
   "workspaceFileTooLarge": "Файл слишком велик для просмотра",

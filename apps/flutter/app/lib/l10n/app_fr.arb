@@ -503,6 +503,8 @@
   "noDownloadTasks": "Aucun téléchargement pour le moment",
   "openFile": "Ouvrir le fichier",
   "openInOtherApp": "Ouvrir avec une autre app",
+  "workspaceRevealFile": "Afficher dans le gestionnaire de fichiers",
+  "workspaceOpenDefault": "Ouvrir avec l’application par défaut",
   "workspaceFileOpening": "Ouverture du fichier…",
   "workspaceFileDetails": "Informations sur le fichier",
   "workspaceFileTooLarge": "Fichier trop volumineux pour l’aperçu",
