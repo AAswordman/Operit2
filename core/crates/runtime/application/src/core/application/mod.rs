@@ -8,7 +8,7 @@ pub mod ForegroundServiceCompat;
 pub mod OperitApplication;
 pub mod StorageUsage;
 
-mod NodeIdentityReplacement;
+pub(crate) mod NodeIdentityReplacement;
 
 #[path = "MarketInstallSupport.rs"]
 mod MarketInstallSupport;

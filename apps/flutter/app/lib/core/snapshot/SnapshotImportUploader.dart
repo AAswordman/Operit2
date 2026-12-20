@@ -30,6 +30,14 @@ class SnapshotImportSession {
     );
   }
 
+  /// Stages a rebind of restored Bindings from the snapshot's source node to the
+  /// current device, applied at next startup.
+  Future<void> stageRebind(String sourceNodeId) {
+    return clients.servicesSnapshotImportManager.stageRestoredSnapshotRebind(
+      sourceNodeId: sourceNodeId,
+    );
+  }
+
   /// Reads Operit1 snapshot metadata from the staged archive.
   Future<core_proxy.Operit1SnapshotPreview> completeOperit1() {
     return clients.servicesSnapshotImportManager.inspectOperit1Snapshot(

@@ -240,14 +240,19 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
 
   /// Pauses progress while waiting for the user to approve the transfer.
   Future<bool> _confirmTransfer(Future<bool?> Function() showReview) async {
+    final confirmed = await _reviewTransfer<bool?>(showReview);
+    return confirmed == true && mounted;
+  }
+
+  /// Pauses progress while a review collects a typed decision, then restores it.
+  Future<T?> _reviewTransfer<T>(Future<T?> Function() showReview) async {
     final title = _activeTransfer;
     setState(() {
       _activeTransfer = null;
     });
-    final confirmed = await showReview();
-    if (confirmed != true || !mounted) return false;
-    setState(() => _activeTransfer = title);
-    return true;
+    final result = await showReview();
+    if (mounted) setState(() => _activeTransfer = title);
+    return result;
   }
 
   /// Reviews a portable archive and restarts the application after replacing runtime data.
@@ -267,7 +272,19 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
           widget.clients,
         ).stage(file);
         var restored = false;
+        _SnapshotIdentityChoice? identityChoice;
         try {
+          // Capture the current device id before restore; the identity store is
+          // host-private and survives, but reading it here keeps the comparison
+          // independent of any post-restore in-memory state.
+          String? currentNodeId;
+          try {
+            final topology = await widget.clients.server.runtimeRemoteLinkService
+                .deviceSpaceTopology();
+            currentNodeId = topology.currentDeviceId;
+          } catch (_) {
+            // Without a topology we cannot compare; fall back to a plain restore.
+          }
           final manifest = await session.completeRaw();
           if (!mounted) return;
           final confirmed = await _confirmTransfer(
@@ -278,8 +295,28 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
             ),
           );
           if (!confirmed) return;
+
+          final sourceNodeId = manifest.sourceNodeId;
+          if (sourceNodeId != null &&
+              sourceNodeId.isNotEmpty &&
+              currentNodeId != null &&
+              sourceNodeId != currentNodeId) {
+            identityChoice = await _reviewTransfer<_SnapshotIdentityChoice>(
+              () => _SnapshotDeviceMismatchDialog.show(
+                context: context,
+                sourceNodeId: sourceNodeId,
+                currentNodeId: currentNodeId,
+              ),
+            );
+            if (identityChoice == null || !mounted) return;
+          }
+
           await session.commitRaw();
           restored = true;
+          if (identityChoice == _SnapshotIdentityChoice.rebind) {
+            // Stage on the restored identity store; applied at next startup.
+            await session.stageRebind(sourceNodeId!);
+          }
         } finally {
           try {
             await session.discard();
@@ -287,7 +324,16 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
             if (restored) await platformCoreProxy.restartApplication();
           }
         }
-        if (mounted) _showMessage(l10n.settingsDataSnapshotImported);
+        if (mounted) {
+          if (identityChoice == _SnapshotIdentityChoice.rebind) {
+            _showMessage(l10n.settingsDataSnapshotDeviceMismatchRebindDone);
+          } else {
+            _showMessage(l10n.settingsDataSnapshotImported);
+          }
+        }
+        if (identityChoice == _SnapshotIdentityChoice.joinSpace) {
+          widget.onOpenDeviceSpace?.call();
+        }
       },
     );
   }
@@ -1690,6 +1736,66 @@ class _StorageRootEditField extends StatelessWidget {
         fontSize: 13,
         letterSpacing: 0,
       ),
+    );
+  }
+}
+
+enum _SnapshotIdentityChoice { rebind, joinSpace, skip }
+
+/// Warns that a snapshot's source device no longer matches this device and lets
+/// the user rebind, join the source device space, or restore without changes.
+class _SnapshotDeviceMismatchDialog extends StatelessWidget {
+  const _SnapshotDeviceMismatchDialog({
+    required this.sourceNodeId,
+    required this.currentNodeId,
+  });
+
+  final String sourceNodeId;
+  final String currentNodeId;
+
+  static Future<_SnapshotIdentityChoice?> show({
+    required BuildContext context,
+    required String sourceNodeId,
+    required String currentNodeId,
+  }) {
+    return showDialog<_SnapshotIdentityChoice>(
+      context: context,
+      builder: (context) => _SnapshotDeviceMismatchDialog(
+        sourceNodeId: sourceNodeId,
+        currentNodeId: currentNodeId,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    return AlertDialog(
+      title: Text(l10n.settingsDataSnapshotDeviceMismatchTitle),
+      scrollable: true,
+      content: Text(
+        l10n.settingsDataSnapshotDeviceMismatchMessage(
+          sourceNodeId,
+          currentNodeId,
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () =>
+              Navigator.of(context).pop(_SnapshotIdentityChoice.skip),
+          child: Text(l10n.settingsDataSnapshotDeviceMismatchSkip),
+        ),
+        TextButton(
+          onPressed: () =>
+              Navigator.of(context).pop(_SnapshotIdentityChoice.joinSpace),
+          child: Text(l10n.settingsDataSnapshotDeviceMismatchJoinSpace),
+        ),
+        FilledButton(
+          onPressed: () =>
+              Navigator.of(context).pop(_SnapshotIdentityChoice.rebind),
+          child: Text(l10n.settingsDataSnapshotDeviceMismatchRebind),
+        ),
+      ],
     );
   }
 }

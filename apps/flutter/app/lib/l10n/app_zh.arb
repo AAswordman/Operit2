@@ -2160,6 +2160,22 @@
     }
   },
   "settingsDataSnapshotRestoreConfirmAction": "确认恢复",
+  "settingsDataSnapshotDeviceMismatchTitle": "快照设备身份不匹配",
+  "settingsDataSnapshotDeviceMismatchMessage": "此快照没有与本设备相符的设备 ID。\n快照来源设备：{sourceNodeId}\n当前设备：{currentNodeId}\n直接恢复后，原设备的工作区可能无法打开。请选择处理方式。",
+  "@settingsDataSnapshotDeviceMismatchMessage": {
+    "placeholders": {
+      "sourceNodeId": {
+        "type": "String"
+      },
+      "currentNodeId": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsDataSnapshotDeviceMismatchRebind": "重绑到本设备（推荐）",
+  "settingsDataSnapshotDeviceMismatchJoinSpace": "加入空间",
+  "settingsDataSnapshotDeviceMismatchSkip": "跳过，原样恢复",
+  "settingsDataSnapshotDeviceMismatchRebindDone": "已安排将快照中的设备重绑到本设备，应用即将重启。",
   "settingsDataImportOperit1Snapshot": "从 Operit 1 导入",
   "settingsDataOperit1SnapshotImported": "Operit1 快照导入完成。",
   "settingsDataOperit1SnapshotImportError": "Operit1 快照导入失败：{error}",

@@ -2273,6 +2273,22 @@
     }
   },
   "settingsDataSnapshotRestoreConfirmAction": "Восстановить",
+  "settingsDataSnapshotDeviceMismatchTitle": "Несовпадение идентификатора устройства снимка",
+  "settingsDataSnapshotDeviceMismatchMessage": "У этого снимка нет ID устройства, совпадающего с текущим.\nИсходное устройство снимка: {sourceNodeId}\nТекущее устройство: {currentNodeId}\nПри восстановлении без изменений рабочие пространства исходного устройства могут не открыться. Выберите действие.",
+  "@settingsDataSnapshotDeviceMismatchMessage": {
+    "placeholders": {
+      "sourceNodeId": {
+        "type": "String"
+      },
+      "currentNodeId": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsDataSnapshotDeviceMismatchRebind": "Привязать к этому устройству (рекомендуется)",
+  "settingsDataSnapshotDeviceMismatchJoinSpace": "Присоединиться к пространству",
+  "settingsDataSnapshotDeviceMismatchSkip": "Пропустить и восстановить как есть",
+  "settingsDataSnapshotDeviceMismatchRebindDone": "Устройства снимка будут привязаны к этому устройству. Приложение перезапустится.",
   "settingsDataImportOperit1Snapshot": "Импорт из Operit1",
   "settingsDataOperit1SnapshotImported": "Снимок Operit1 импортируется.",
   "settingsDataOperit1SnapshotImportError": "Импорт снимков Operit1 не удался: {error}",

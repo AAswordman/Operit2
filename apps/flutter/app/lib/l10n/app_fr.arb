@@ -2266,6 +2266,22 @@
     }
   },
   "settingsDataSnapshotRestoreConfirmAction": "Restaurer",
+  "settingsDataSnapshotDeviceMismatchTitle": "Incohérence d'identité de l'appareil de l'instantané",
+  "settingsDataSnapshotDeviceMismatchMessage": "Cet instantané n'a aucun ID d'appareil correspondant à cet appareil.\nAppareil d'origine : {sourceNodeId}\nAppareil actuel : {currentNodeId}\nUne restauration telle quelle peut empêcher l'ouverture des espaces de travail de l'appareil d'origine. Choisissez comment procéder.",
+  "@settingsDataSnapshotDeviceMismatchMessage": {
+    "placeholders": {
+      "sourceNodeId": {
+        "type": "String"
+      },
+      "currentNodeId": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsDataSnapshotDeviceMismatchRebind": "Réattacher à cet appareil (recommandé)",
+  "settingsDataSnapshotDeviceMismatchJoinSpace": "Rejoindre l'espace d'appareils",
+  "settingsDataSnapshotDeviceMismatchSkip": "Ignorer et restaurer tel quel",
+  "settingsDataSnapshotDeviceMismatchRebindDone": "Les appareils de l'instantané seront réattachés à cet appareil. L'application va redémarrer.",
   "settingsDataImportOperit1Snapshot": "Importer depuis Operit1",
   "settingsDataOperit1SnapshotImported": "Instantané Operit1 importé.",
   "settingsDataOperit1SnapshotImportError": "Échec de l'importation de l'instantané Operit1 : {error}",

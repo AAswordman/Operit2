@@ -5,14 +5,22 @@ use operit_store::CoreNodeBindingStore::CoreNodeBindingStore;
 use operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore;
 use operit_store::PreferencesDataStore::{stringPreferencesKey, CoreNodeStateStore, PreferencesDataStoreError};
 use operit_store::SyncOperationStore::SyncOperationStore;
+use operit_store::repository::WorkspacePreferenceStore::WorkspacePreferenceStore;
 use operit_util::RuntimeStorageLayout::*;
 
 const REPLACEMENT_KEY: &str = "pendingNodeIdentityReplacement";
+const SNAPSHOT_REBIND_KEY: &str = "pendingSnapshotRebind";
 
 #[derive(serde::Deserialize, serde::Serialize)]
 struct Replacement {
     previousNodeId: String,
     nodeId: String,
+}
+
+/// A restored snapshot whose portable Bindings still name the exporting node.
+#[derive(serde::Deserialize, serde::Serialize)]
+struct SnapshotRebind {
+    sourceNodeId: String,
 }
 
 /// Stages one replacement while the running Core keeps its current identity until restart.
@@ -31,14 +39,101 @@ pub(super) fn prepare(storage: Arc<dyn RuntimeStorageHost>) -> Result<String, St
     }).map_err(|error| error.to_string())
 }
 
+/// Stages a rebind of restored Bindings from a snapshot's source node to this
+/// device's current node. The marker is written into the node-local identity store,
+/// which snapshots preserve, so it survives the file replacement and is applied by
+/// `complete` on the next startup with fresh caches and open stores.
+pub(crate) fn prepareSnapshotRebind(
+    storage: Arc<dyn RuntimeStorageHost>,
+    sourceNodeId: String,
+) -> Result<(), String> {
+    if sourceNodeId.trim().is_empty() {
+        return Err("Snapshot source node id must not be empty".to_string());
+    }
+    let identity = CoreNodeIdentityStore::new(storage);
+    let localNodeId = identity.identity()?.nodeId;
+    if sourceNodeId == localNodeId {
+        return Ok(());
+    }
+    identity.dataStore().edit(|preferences| {
+        preferences.set(
+            &stringPreferencesKey(SNAPSHOT_REBIND_KEY),
+            serde_json::to_value(SnapshotRebind { sourceNodeId }).unwrap_or(serde_json::Value::Null),
+        );
+    }).map_err(|error| error.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use operit_host_native_storage::NativeRuntimeStorageHost;
 
+    // CoreNodeBindingStore::replaceLocalIdentity takes a process-global lock via
+    // try_lock (non-blocking by design for startup). Serialize the tests that
+    // drive `complete` so they never contend on that global lock.
+    static COMPLETE_SERIAL_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Rebinds only the snapshot's source-node Bindings onto a changed local identity
+    /// while leaving other nodes' Bindings and Space/pairing data untouched.
+    #[test]
+    fn snapshot_rebind_moves_source_bindings_and_keeps_others() {
+        let _guard = COMPLETE_SERIAL_GUARD.lock().unwrap_or_else(|error| error.into_inner());
+        let root = std::env::temp_dir().join(format!("operit-snapshot-rebind-{}", uuid::Uuid::new_v4()));
+        let storage = Arc::new(NativeRuntimeStorageHost::new(root.join("runtime"), root.join("workspaces")));
+        let identity = CoreNodeIdentityStore::new(storage.clone());
+        let local = identity.initialize().unwrap();
+        let sourceNodeId = format!("{}-source", local.nodeId);
+        let bindings = CoreNodeBindingStore::new(storage.clone()).unwrap();
+        // Simulate restored portable Bindings: one owned by the source node, one by a peer.
+        bindings.create("restored-chat", &sourceNodeId).unwrap();
+        bindings.create("peer-chat", "remote-peer").unwrap();
+        let spaceRecord = format!("{RUNTIME_SPACE_MEMBERS_DIR_PATH}/peer.preferences.json");
+        storage.writeBytes(&spaceRecord, b"kept membership").unwrap();
+        // Simulate a restored private workspace whose folder path carries the source node.
+        let workspaceStore = WorkspacePreferenceStore::withStorage(storage.clone());
+        let mut workspace = operit_model::Workspace::Workspace {
+            id: "rebind-workspace".to_string(),
+            name: "Main".to_string(),
+            folders: vec![operit_model::Workspace::WorkspaceFolder {
+                name: "Main".to_string(),
+                path: operit_vfs::VfsPath::nodePath(&sourceNodeId, "/operitapp/data/data/local_workspaces/main"),
+            }],
+            createdAt: 1,
+            updatedAt: 1,
+        };
+        workspaceStore.upsert(workspace.clone()).unwrap();
+
+        // A different local identity, as after reinstall/cleared data.
+        identity.writeNodeId("core-new-local".to_string()).unwrap();
+        prepareSnapshotRebind(storage.clone(), sourceNodeId.clone()).unwrap();
+        assert_eq!(bindings.binding("restored-chat").unwrap().nodeId, sourceNodeId);
+
+        complete(storage.clone()).unwrap();
+
+        let rebound = CoreNodeBindingStore::new(storage.clone()).unwrap();
+        assert_eq!(rebound.binding("restored-chat").unwrap().nodeId, "core-new-local");
+        assert_eq!(rebound.binding("peer-chat").unwrap().nodeId, "remote-peer");
+        assert_eq!(storage.readBytes(&spaceRecord).unwrap(), b"kept membership");
+        assert_eq!(identity.identity().unwrap().nodeId, "core-new-local");
+        // The restored workspace folder path is now owned by the local node.
+        let reboundWorkspace = workspaceStore.getById("rebind-workspace").unwrap().unwrap();
+        assert_eq!(
+            reboundWorkspace.folders[0].path,
+            operit_vfs::VfsPath::nodePath("core-new-local", "/operitapp/data/data/local_workspaces/main")
+        );
+        // Re-applying is a no-op once the marker is consumed.
+        complete(storage.clone()).unwrap();
+        assert_eq!(rebound.binding("restored-chat").unwrap().nodeId, "core-new-local");
+
+        drop(rebound);
+        drop(bindings);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// Keeps the live identity until startup and retries an interrupted cleanup with the same ID.
     #[test]
     fn replacement_is_deferred_retryable_and_preserves_business_data() {
+        let _guard = COMPLETE_SERIAL_GUARD.lock().unwrap_or_else(|error| error.into_inner());
         let root = std::env::temp_dir().join(format!("operit-node-replacement-{}", uuid::Uuid::new_v4()));
         let storage = Arc::new(NativeRuntimeStorageHost::new(root.join("runtime"), root.join("workspaces")));
         let identity = CoreNodeIdentityStore::new(storage.clone());
@@ -96,8 +191,14 @@ mod tests {
     }
 }
 
-/// Completes a staged replacement before startup creates routers, pairings or Space workers.
+/// Completes staged node changes before startup creates routers, pairings or Space workers.
 pub(super) fn complete(storage: Arc<dyn RuntimeStorageHost>) -> Result<(), String> {
+    completeReplacement(storage.clone())?;
+    completeSnapshotRebind(storage)
+}
+
+/// Applies a staged full node identity replacement (fresh id, cleared Space/pairing).
+fn completeReplacement(storage: Arc<dyn RuntimeStorageHost>) -> Result<(), String> {
     let identity = CoreNodeIdentityStore::new(storage.clone()).dataStore();
     let Some(replacement) = identity.typedEntry::<Replacement>(REPLACEMENT_KEY).map_err(|error| error.to_string())? else {
         return Ok(());
@@ -118,5 +219,28 @@ pub(super) fn complete(storage: Arc<dyn RuntimeStorageHost>) -> Result<(), Strin
     CoreNodeBindingStore::new(storage)?.replaceLocalIdentity(&replacement.previousNodeId)?;
     identity.edit(|preferences| {
         preferences.remove(&stringPreferencesKey(REPLACEMENT_KEY));
+    }).map_err(|error| error.to_string())
+}
+
+/// Applies a staged snapshot rebind: move the exporting node's Bindings and workspace
+/// folder ownership to the local node. Space and pairing data stay untouched because
+/// they are already this device's own.
+fn completeSnapshotRebind(storage: Arc<dyn RuntimeStorageHost>) -> Result<(), String> {
+    let identity = CoreNodeIdentityStore::new(storage.clone()).dataStore();
+    let Some(rebind) = identity.typedEntry::<SnapshotRebind>(SNAPSHOT_REBIND_KEY).map_err(|error| error.to_string())? else {
+        return Ok(());
+    };
+    let localNodeId = CoreNodeIdentityStore::new(storage.clone()).identity()?.nodeId;
+    if rebind.sourceNodeId != localNodeId {
+        CoreNodeBindingStore::new(storage.clone())?.replaceLocalIdentity(&rebind.sourceNodeId)?;
+        // Private workspace folders persist a `node://path` owner. Rewriting it is
+        // what stops every tool call from failing to resolve the exporting node
+        // in the current device space after a snapshot restore.
+        WorkspacePreferenceStore::withStorage(storage.clone())
+            .rebindFolderOwner(&rebind.sourceNodeId, &localNodeId)
+            .map_err(|error| error.to_string())?;
+    }
+    identity.edit(|preferences| {
+        preferences.remove(&stringPreferencesKey(SNAPSHOT_REBIND_KEY));
     }).map_err(|error| error.to_string())
 }
