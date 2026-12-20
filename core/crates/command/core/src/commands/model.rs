@@ -2,8 +2,9 @@ use crate::commands::util::{parse_bool_arg, parse_f32_arg};
 use crate::output::CoreCommandOutput;
 use operit_model::ApiKeyInfo::ApiKeyInfo;
 use operit_model::FunctionType::FunctionType;
+use operit_model::ModelCatalog::ModelCatalog;
 use operit_model::ModelConfigData::{
-    ApiProviderType, ModelBuiltinTool, ModelContextSpec, ModelPricing, ModelSummarySettings,
+    ApiProviderType, ModelApiProtocol, ModelBuiltinTool, ModelContextSpec, ModelPricing, ModelSummarySettings,
     ProviderCatalogEntry, ProviderProfile, ResolvedModelConfig,
 };
 use operit_model::ModelParameter::ModelParameter;
@@ -18,6 +19,27 @@ use serde_json::{json, Value};
 
 const PROVIDER_CREATE_USAGE: &str =
     "operit2 model provider-create <name> <provider-type-id> <endpoint> [--auth-method <id>]";
+const PROVIDER_PRESET_USAGE: &str =
+    "operit2 model provider-preset <provider-type-id> <api-key|@vfs-file> [name]";
+const PROVIDER_CUSTOM_USAGE: &str =
+    "operit2 model provider-custom <name> <protocol> <base-url> [api-key|@vfs-file]";
+const CUSTOM_PROTOCOLS: &str =
+    "Protocols: openai-completions, openai-responses, anthropic-messages, google-generative-ai";
+
+/// Report what Core actually persisted, including any legacy endpoint conversion.
+fn print_created_provider(provider: &ProviderProfile, output: &mut CoreCommandOutput) {
+    output.push_stdout_line(format!("Created provider {}", provider.id));
+    let mut result = json!({
+        "providerId": provider.id,
+        "name": provider.name,
+        "providerTypeId": provider.providerTypeId,
+        "endpoint": provider.endpoint
+    });
+    if let Some(method) = &provider.authMethodId {
+        result["authMethodId"] = json!(method);
+    }
+    output.setJsonStdout(result);
+}
 
 struct ModelCommand {
     storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
@@ -233,6 +255,46 @@ pub async fn run_model_command(
             print_provider_profile(&provider, output);
             output.setJsonStdout(provider_profile_json(&provider));
         }
+        "provider-preset" | "provider-custom" => {
+            let (name, kind, endpoint, key) = if args[0] == "provider-preset" {
+                let [_, id, key, names @ ..] = args else {
+                    return Err(format!("usage: {PROVIDER_PRESET_USAGE}"));
+                };
+                if names.len() > 1 {
+                    return Err(format!("usage: {PROVIDER_PRESET_USAGE}"));
+                }
+                let entry = ModelCatalog::provider(id)?;
+                if !matches!(entry.category.as_str(), "vendor" | "relay") || entry.defaultEndpoint.is_empty() {
+                    return Err("Choose a vendor or relay from model provider-type-list; use provider-custom for a gateway".into());
+                }
+                let kind = ApiProviderType::fromProviderTypeId(&entry.providerTypeId)
+                    .ok_or("Unsupported preset provider type")?;
+                let name = names.first().cloned().unwrap_or(entry.displayName);
+                (name, kind, entry.defaultEndpoint, Some(key))
+            } else {
+                let [_, name, protocol, endpoint, keys @ ..] = args else {
+                    return Err(format!("usage: {PROVIDER_CUSTOM_USAGE}\n{CUSTOM_PROTOCOLS}"));
+                };
+                if keys.len() > 1 || endpoint.trim().is_empty() {
+                    return Err(format!("usage: {PROVIDER_CUSTOM_USAGE}"));
+                }
+                let protocol = ModelApiProtocol::from_id(protocol).ok_or(CUSTOM_PROTOCOLS)?;
+                (name.clone(), protocol.custom_provider_type(), endpoint.trim().to_string(), keys.first())
+            };
+            if name.trim().is_empty() {
+                return Err("Provider name cannot be empty".into());
+            }
+            let mut provider = ProviderProfile::new(String::new(), name, kind, endpoint);
+            if let Some(key) = key {
+                let key = crate::commands::util::read_content_arg(&context, key)?;
+                if key.trim().is_empty() {
+                    return Err("API key cannot be empty".into());
+                }
+                provider.apiKey = key.trim().to_string();
+            }
+            let saved = application.createProviderProfile(provider)?;
+            print_created_provider(&saved, output);
+        }
         "provider-create" => {
             let [_, name, provider_type_id, endpoint, options @ ..] = args else {
                 return Err(format!("usage: {PROVIDER_CREATE_USAGE}"));
@@ -246,7 +308,7 @@ pub async fn run_model_command(
                 _ => return Err(format!("usage: {PROVIDER_CREATE_USAGE}")),
             };
 
-            let (provider_id, saved_type_id, saved_auth_method_id) =
+            let provider =
                 if ApiProviderType::isToolPkgProviderTypeId(provider_type_id) {
                     let auth_method_id = auth_method_id.ok_or_else(|| {
                         format!("{provider_type_id} requires --auth-method <id>. See model provider-type-list for method IDs.")
@@ -266,30 +328,17 @@ pub async fn run_model_command(
                     );
                     provider.providerTypeId = entry.providerTypeId;
                     provider.authMethodId = Some(auth_method_id.to_string());
-                    let provider = application.createProviderProfile(provider)?;
-                    (provider.id, provider.providerTypeId, provider.authMethodId)
+                    provider
                 } else {
                     if auth_method_id.is_some() {
                         return Err("--auth-method is only supported for ToolPkg provider types".into());
                     }
-                    let provider_id = command
-                        .modelManager()
-                        .createProvider(name.clone(), provider_type_id.clone(), endpoint.clone())
-                        .map_err(|error| error.to_string())?;
-                    (provider_id, provider_type_id.clone(), None)
+                    let kind = ApiProviderType::fromProviderTypeId(provider_type_id)
+                        .ok_or_else(|| format!("Invalid provider type: {provider_type_id}"))?;
+                    ProviderProfile::new(String::new(), name.clone(), kind, endpoint.clone())
                 };
-
-            output.push_stdout_line(format!("Created provider {provider_id}"));
-            let mut result = json!({
-                "providerId": provider_id,
-                "name": name,
-                "providerTypeId": saved_type_id,
-                "endpoint": endpoint
-            });
-            if let Some(auth_method_id) = saved_auth_method_id {
-                result["authMethodId"] = json!(auth_method_id);
-            }
-            output.setJsonStdout(result);
+            let saved = application.createProviderProfile(provider)?;
+            print_created_provider(&saved, output);
         }
         "provider-set-key" => {
             let providerId = requiredArg(
@@ -354,15 +403,16 @@ pub async fn run_model_command(
             let mut provider = manager
                 .getProviderProfile(providerId)
                 .map_err(|error| error.to_string())?;
-            provider.endpoint = endpoint.clone();
-            manager
+            provider.endpoint = endpoint;
+            let saved = manager
                 .updateProviderProfile(provider)
                 .map_err(|error| error.to_string())?;
             output.push_stdout_line(format!("Updated provider endpoint for {providerId}"));
-            output.push_stdout_line(format!("Endpoint: {endpoint}"));
+            output.push_stdout_line(format!("Endpoint: {}", saved.endpoint));
             output.setJsonStdout(json!({
                 "providerId": providerId,
-                "endpoint": endpoint,
+                "providerTypeId": saved.providerTypeId,
+                "endpoint": saved.endpoint,
                 "updated": true
             }));
         }
@@ -1247,7 +1297,13 @@ fn print_model_usage(output: &mut CoreCommandOutput) {
         "operit2 model provider-test-key <provider-id> <key-id>",
         "operit2 model codex-status",
         "operit2 model codex-logout",
+        PROVIDER_PRESET_USAGE,
+        "  Vendor/relay from provider-type-list: use its catalog endpoint and default name.",
+        PROVIDER_CUSTOM_USAGE,
+        CUSTOM_PROTOCOLS,
+        "  Prefer @vfs-file for keys to avoid exposing them in shell history or process arguments.",
         PROVIDER_CREATE_USAGE,
+        "  Legacy: off-catalog preset URLs become custom when supported, otherwise rejected.",
         "  For ToolPkg types, pass --auth-method with an ID from model provider-type-list.",
         "operit2 model provider-set-key <provider-id> <api-key>",
         "operit2 model provider-save <provider-json|@vfs-file>",

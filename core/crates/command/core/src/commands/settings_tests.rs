@@ -120,6 +120,7 @@ async fn exercise_settings() {
         "zh-CN"
     );
     exercise_usage_clear(&mut app).await;
+    exercise_provider_creation(&mut app, &root).await;
     exercise_model_options(&mut app, &root).await;
 
     let mut snapshot: Value = serde_json::from_str(include_str!(
@@ -370,6 +371,51 @@ async fn exercise_usage_clear(app: &mut OperitApplication) {
     assert_eq!(store.getAllRequestRecords().unwrap(), remaining);
 }
 
+/// Presets use catalog defaults; only custom protocols accept arbitrary endpoints.
+async fn exercise_provider_creation(app: &mut OperitApplication, root: &std::path::Path) {
+    let file = "@/operitapp/workspaces/demo/provider-key";
+    std::fs::write(root.join("workspaces/demo/provider-key"), "fixture-token\n").unwrap();
+    let preset = execute(app, &["model", "provider-preset", "OPENAI_RESPONSES", file])
+        .await
+        .unwrap();
+    assert_eq!(preset["name"], "OpenAI Responses");
+    assert_eq!(preset["providerTypeId"], "OPENAI_RESPONSES");
+    assert_eq!(preset["endpoint"], "https://api.openai.com/v1/responses");
+    assert!(!preset.to_string().contains("fixture-token"));
+    let id = preset["providerId"].as_str().unwrap();
+    let saved = execute(app, &["model", "provider-show", id]).await.unwrap();
+    assert_eq!(saved["apiKeyLength"], "fixture-token".len());
+    let relay = execute(app, &["model", "provider-preset", "OPENROUTER", file, "Relay"])
+        .await
+        .unwrap();
+    assert_eq!(relay["name"], "Relay");
+    assert_eq!(relay["endpoint"], "https://openrouter.ai/api/v1/chat/completions");
+
+    let url = "https://gateway.example.test/v1";
+    for (protocol, expected) in [
+        ("openai-completions", "OPENAI_GENERIC"),
+        ("openai-responses", "OPENAI_RESPONSES_GENERIC"),
+        ("anthropic-messages", "ANTHROPIC_GENERIC"),
+        ("google-generative-ai", "GEMINI_GENERIC"),
+    ] {
+        let custom = execute(app, &["model", "provider-custom", protocol, protocol, url, file])
+            .await
+            .unwrap();
+        assert_eq!(custom["providerTypeId"], expected);
+        assert_eq!(custom["endpoint"], url);
+        assert!(!custom.to_string().contains("fixture-token"));
+    }
+    for invalid in [
+        vec!["model", "provider-preset", "OPENAI_GENERIC", file],
+        vec!["model", "provider-preset", "OPENAI_CODEX", file],
+        vec!["model", "provider-preset", "OPENAI", "  "],
+        vec!["model", "provider-custom", "Gateway", "unsupported", url],
+        vec!["model", "provider-custom", "Gateway", "openai-responses", ""],
+    ] {
+        assert!(execute(app, &invalid).await.is_err());
+    }
+}
+
 /// Checks single-option edits, inheritance, VFS input and rejected writes through the public router.
 async fn exercise_model_options(app: &mut OperitApplication, root: &std::path::Path) {
     let created = execute(
@@ -384,12 +430,14 @@ async fn exercise_model_options(app: &mut OperitApplication, root: &std::path::P
     )
     .await
     .unwrap();
+    assert_eq!(created["providerTypeId"], "OPENAI_GENERIC");
     let provider = created["providerId"].as_str().unwrap();
+    // These synthetic IDs are custom models, not entries from an HTTP discovery response.
     execute(
         app,
         &[
             "model",
-            "provider-model-add",
+            "provider-model-create",
             provider,
             "cli-settings-model",
         ],
@@ -855,7 +903,7 @@ async fn exercise_model_options(app: &mut OperitApplication, root: &std::path::P
 /// Checks global selection changes, explicit targets, argument validation and missing bound models.
 async fn exercise_model_query_targets(app: &mut OperitApplication, provider: &str, model: &str) {
     let other = "cli-query-other-model";
-    execute(app, &["model", "provider-model-add", provider, other])
+    execute(app, &["model", "provider-model-create", provider, other])
         .await
         .unwrap();
     execute(
