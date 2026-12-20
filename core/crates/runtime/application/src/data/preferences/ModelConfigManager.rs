@@ -84,6 +84,10 @@ pub enum ModelConfigError {
     MissingModelRequestSpec(String),
     #[error("invalid provider type: {0}")]
     InvalidProviderType(String),
+    #[error("{0} uses catalog endpoints only; choose a custom service protocol for another URL")]
+    CustomProtocolRequired(String),
+    #[error("Custom model services require an HTTP(S) URL without embedded credentials")]
+    InvalidCustomEndpoint,
     #[error("dynamic provider is unavailable: {0}")]
     DynamicProviderUnavailable(String),
     #[error("invalid provider auth method for {providerTypeId}: {authMethodId}")]
@@ -391,6 +395,7 @@ impl ModelConfigManager {
     /// Saves a fully configured new provider in a single profile write; Core owns the new ID.
     pub fn createProviderProfile(&self, mut provider: ProviderProfile) -> Result<ProviderProfile, ModelConfigError> {
         self.normalizeProviderProfile(&mut provider)?;
+        Self::resolveProviderRoute(&mut provider, None)?;
         provider.id = self.createProviderId();
         provider.currentKeyIndex = 0;
         provider.models.clear();
@@ -424,6 +429,55 @@ impl ModelConfigManager {
             return Err(error);
         }
         Ok(provider)
+    }
+
+    /// Preserve existing endpoint overrides on unrelated edits. New custom URLs must
+    /// never be labelled as official. Only standard adapters have an unambiguous
+    /// custom equivalent; never guess a proprietary adapter's wire protocol.
+    fn resolveProviderRoute(provider: &mut ProviderProfile, current: Option<&ProviderProfile>) -> Result<(), ModelConfigError> {
+        if ApiProviderType::isToolPkgProviderTypeId(&provider.providerTypeId) {
+            return Ok(());
+        }
+        let Ok(entry) = ModelCatalog::provider(&provider.providerTypeId) else {
+            return Ok(()); // Retired provider retained for existing profiles.
+        };
+        let preset = matches!(entry.category.as_str(), "vendor" | "relay");
+        if preset && provider.name.trim().is_empty() {
+            provider.name = entry.displayName;
+        }
+        if current.is_some_and(|old| old.providerType == provider.providerType && old.endpoint == provider.endpoint) {
+            return Ok(());
+        }
+        if !preset {
+            return if provider.providerType.standard_protocol().is_some() {
+                Self::validateCustomEndpoint(&provider.endpoint)
+            } else {
+                Ok(())
+            };
+        }
+        let endpoint = provider.endpoint.trim().trim_end_matches('/');
+        if provider.endpoint.trim().is_empty() || endpoint == entry.defaultEndpoint.trim_end_matches('/') {
+            provider.endpoint = entry.defaultEndpoint;
+        } else if let Some(option) = entry.endpointOptions.iter().find(|o| endpoint == o.endpoint.trim_end_matches('/')) {
+            provider.endpoint = option.endpoint.clone();
+        } else {
+            let protocol = provider.providerType.standard_protocol()
+                .ok_or_else(|| ModelConfigError::CustomProtocolRequired(provider.providerTypeId.clone()))?;
+            Self::validateCustomEndpoint(&provider.endpoint)?;
+            provider.providerType = protocol.custom_provider_type();
+            provider.providerTypeId = provider.providerType.name().to_string();
+        }
+        Ok(())
+    }
+
+    fn validateCustomEndpoint(endpoint: &str) -> Result<(), ModelConfigError> {
+        let url = url::Url::parse(endpoint.trim()).map_err(|_| ModelConfigError::InvalidCustomEndpoint)?;
+        if !matches!(url.scheme(), "http" | "https") || !url.has_host()
+            || !url.username().is_empty() || url.password().is_some()
+        {
+            return Err(ModelConfigError::InvalidCustomEndpoint);
+        }
+        Ok(())
     }
 
     /// Checks the selected definition and prevents non-API-key methods from storing API keys.
@@ -477,6 +531,7 @@ impl ModelConfigManager {
         self.editProviderProfiles(|preferences| {
             self.assertProviderExistsInPreferences(preferences, &provider.id)?;
             let current = self.readProviderFromPreferences(preferences, &provider.id)?;
+            Self::resolveProviderRoute(&mut provider, Some(&current))?;
             let clearToolPkgCredential = toolPkgAuthIdentityChanged(&current, &provider);
             // Credentials belong to the selected provider type/auth method. Never let an
             // editor switch carry a key from the previous dynamic registration into the new
@@ -584,6 +639,7 @@ impl ModelConfigManager {
         if provider.id != Self::DEFAULT_PROVIDER_ID {
             return Err(ModelConfigError::ProviderNotFound(provider.id));
         }
+        // Snapshot restore must preserve legacy adapter/endpoint pairs, just like bulk import.
         if ApiProviderType::isToolPkgProviderTypeId(&provider.providerTypeId) {
             self.normalizeProviderProfile(&mut provider)?;
         }
@@ -2305,6 +2361,41 @@ mod tests {
     use std::path::{Component, Path, PathBuf};
     use std::sync::Arc;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn preset_routes_preserve_existing_overrides_and_require_an_explicit_protocol_for_new_ones() {
+        use operit_model::ModelConfigData::ProviderProfile;
+        let mut profile = ProviderProfile::new(
+            "stable".into(), String::new(), ApiProviderType::OPENAI_RESPONSES, String::new(),
+        );
+        ModelConfigManager::resolveProviderRoute(&mut profile, None).unwrap();
+        assert_eq!(profile.name, "OpenAI Responses");
+        assert_eq!(profile.endpoint, "https://api.openai.com/v1/responses");
+        profile.endpoint = "https://custom.invalid/v1".into();
+        let legacy = profile.clone();
+        ModelConfigManager::resolveProviderRoute(&mut profile, Some(&legacy)).unwrap();
+        assert_eq!(profile, legacy);
+        ModelConfigManager::resolveProviderRoute(&mut profile, None).unwrap();
+        assert_eq!(profile.providerType, ApiProviderType::OPENAI_RESPONSES_GENERIC);
+        assert_eq!(profile.providerTypeId, profile.providerType.name());
+        assert_eq!(profile.endpoint, legacy.endpoint);
+        assert_eq!(profile.id, legacy.id);
+        for invalid in ["", "file:///tmp/test", "https://user:password@example.invalid"] {
+            profile.endpoint = invalid.into();
+            assert!(matches!(ModelConfigManager::resolveProviderRoute(&mut profile, None),
+                Err(super::ModelConfigError::InvalidCustomEndpoint)));
+        }
+
+        let mut regional = ProviderProfile::new(
+            "regional".into(), String::new(), ApiProviderType::ALIYUN,
+            "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions".into(),
+        );
+        ModelConfigManager::resolveProviderRoute(&mut regional, None).unwrap();
+        assert_eq!(regional.providerType, ApiProviderType::ALIYUN);
+        regional.endpoint = legacy.endpoint;
+        assert!(matches!(ModelConfigManager::resolveProviderRoute(&mut regional, None),
+            Err(super::ModelConfigError::CustomProtocolRequired(_))));
+    }
 
     #[test]
     fn completed_connection_tests_survive_reopen_and_follow_model_lifecycle() {

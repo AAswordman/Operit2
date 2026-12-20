@@ -59,7 +59,49 @@ pub enum ApiProviderType {
     OTHER,
 }
 
+/// Wire protocol, independent of the catalog identity, credentials and model bindings.
+/// Existing profiles keep their stable type IDs; no stored enum values are renumbered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelApiProtocol {
+    ChatCompletions,
+    Responses,
+    AnthropicMessages,
+    Gemini,
+}
+
+impl ModelApiProtocol {
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id.trim() {
+            "openai-completions" => Some(Self::ChatCompletions),
+            "openai-responses" => Some(Self::Responses),
+            "anthropic-messages" => Some(Self::AnthropicMessages),
+            "google-generative-ai" => Some(Self::Gemini),
+            _ => None,
+        }
+    }
+
+    pub fn custom_provider_type(self) -> ApiProviderType {
+        match self {
+            Self::ChatCompletions => ApiProviderType::OPENAI_GENERIC,
+            Self::Responses => ApiProviderType::OPENAI_RESPONSES_GENERIC,
+            Self::AnthropicMessages => ApiProviderType::ANTHROPIC_GENERIC,
+            Self::Gemini => ApiProviderType::GEMINI_GENERIC,
+        }
+    }
+}
+
 impl ApiProviderType {
+    /// Dedicated adapters (including Codex OAuth and ToolPkg) retain their own transport.
+    pub fn standard_protocol(&self) -> Option<ModelApiProtocol> {
+        match self {
+            Self::OPENAI | Self::OPENAI_GENERIC => Some(ModelApiProtocol::ChatCompletions),
+            Self::OPENAI_RESPONSES | Self::OPENAI_RESPONSES_GENERIC => Some(ModelApiProtocol::Responses),
+            Self::ANTHROPIC | Self::ANTHROPIC_GENERIC => Some(ModelApiProtocol::AnthropicMessages),
+            Self::GOOGLE | Self::GEMINI_GENERIC => Some(ModelApiProtocol::Gemini),
+            _ => None,
+        }
+    }
+
     #[allow(non_snake_case)]
     /// Parses a stable provider type id into its enum representation.
     pub fn fromProviderTypeId(providerTypeId: &str) -> Option<Self> {
