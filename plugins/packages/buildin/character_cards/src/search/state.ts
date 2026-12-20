@@ -10,6 +10,15 @@ interface Source { identity: string; parent: string; label: bigint; group: strin
 interface Group { index: VectorIndex; sources: Map<bigint, Source>; parents: Map<string, number> }
 export interface Scope { ids: Set<string>; restricted: boolean }
 const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
+/** First journal page size; hops rejected by the host's structured-value budget halve instead of failing the refresh. */
+const CHANGES_PAGE_LIMIT = 250;
+const MIN_CHANGES_PAGE_LIMIT = 32;
+
+/** Recognizes the host's structured-value budget rejection so oversized journal pages can shrink. */
+function isNodeBudgetError(error: unknown): boolean {
+  const message = String(error).toLowerCase();
+  return message.includes("depth/node") || message.includes("node limit") || message.includes("depth limit");
+}
 const groupKey = (embedding: SourceEmbedding) => JSON.stringify([embedding.space, embedding.vector.length]);
 function addTo(map: Map<string, Set<string>>, key: string, value: string): void {
   let values = map.get(key); if (!values) { values = new Set(); map.set(key, values); } values.add(value);
@@ -59,8 +68,18 @@ export class MemoryIndex {
       }
       this.dates.sort((a, b) => a.time - b.time || compare(a.id, b.id)); this.initialized = true;
     }
+    let pageSize = CHANGES_PAGE_LIMIT;
     for (;;) {
-      const page = await this.database.changes(this.cursor);
+      let page: Awaited<ReturnType<CharacterMemoryDatabase["changes"]>>;
+      for (;;) {
+        try { page = await this.database.changes(this.cursor, pageSize); break; }
+        catch (error) {
+          // Sizes above the long-standing 100 baseline may exceed the host budget for heavy records; anything at
+          // or below it already failed upstream, so only oversized hops retry smaller.
+          if (pageSize > MIN_CHANGES_PAGE_LIMIT && (pageSize > 100 || isNodeBudgetError(error))) { pageSize = Math.floor(pageSize / 2); continue; }
+          throw error;
+        }
+      }
       if (page.reset) return false;
       for (const change of page.changes) if (change.key.startsWith(this.ownerKey + "/")) {
         await this.apply(change.collection, change.key, change.entry as Storage.Entry<Envelope<Memory | DocumentChunk | MemoryLink>> | null);
