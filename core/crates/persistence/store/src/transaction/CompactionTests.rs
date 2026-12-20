@@ -748,6 +748,62 @@ fn disk_initializers_preserve_bytes_migrate_old_text_and_reject_changed_envelope
         assert!(fixture.store.storage.as_ref().unwrap().list("runtime/sync/staging").unwrap().is_empty());
     }
 }
+/// Checkpoints sealed by independent lineages carry disjoint covered sets.
+/// Adopting one must not erase the others: coverage-only history (originals
+/// sealed elsewhere before this database ever received them) lives nowhere
+/// except this table, so replacing it makes every peer holding the dropped
+/// lineage re-ship its whole checkpoint on every seal.
+#[test]
+fn adopting_checkpoints_across_lineages_accumulates_coverage() {
+    let fixture = Fixture::new();
+    let data = Data::empty(super::super::Owner {
+        backend: super::super::Backend::Sql,
+        path: "runtime/compaction.sqlite".into(),
+        format: 1,
+        layout: 1,
+    });
+    let checkpoint = |covered: &[&str]| {
+        Initialization {
+            data: data.clone(),
+            covered: covered.iter().map(|id| (*id).to_owned()).collect(),
+            definition: None,
+        }
+        .operation("plugin_storage", false)
+        .unwrap()
+    };
+    let first = checkpoint(&["a:1"]);
+    let second = checkpoint(&["b:2"]);
+    fixture
+        .store
+        .transaction(|tx| save_initialization(tx, &first, &BTreeSet::from(["a:1".to_owned()]), &data))
+        .unwrap();
+    fixture
+        .store
+        .transaction(|tx| save_initialization(tx, &second, &BTreeSet::from(["b:2".to_owned()]), &data))
+        .unwrap();
+    let mut receipt = crate::SyncOperationStore::SyncReceipt::default();
+    observe_coverage(&fixture.store, &mut receipt).unwrap();
+    let mut expected = crate::SyncOperationStore::SyncReceipt::default();
+    expected.observe("a", 1);
+    expected.observe("b", 2);
+    assert!(
+        receipt.includes(&expected),
+        "adopting a second lineage must retain the first lineage's coverage"
+    );
+    // The transfer gate follows the same knowledge: a peer holding only the
+    // newer lineage still misses the older covered original, while a peer
+    // holding both needs no checkpoint transfer at all.
+    let mut partial_peer = crate::SyncOperationStore::SyncReceipt::default();
+    partial_peer.observe("b", 2);
+    assert!(matches!(
+        initialization_transfer_reason(&fixture.store, &partial_peer).unwrap(),
+        Some(CheckpointTransferReason::MissingCovered(_))
+    ));
+    let mut complete_peer = partial_peer;
+    complete_peer.observe("a", 1);
+    assert!(initialization_transfer_reason(&fixture.store, &complete_peer).unwrap().is_none());
+}
+
 /// Dependency-selected JSON map storage cannot change immutable operation fingerprints.
 #[test]
 fn object_field_order_preserves_transaction_identity() {

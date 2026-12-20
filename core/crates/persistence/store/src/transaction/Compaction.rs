@@ -515,7 +515,10 @@ pub(crate) fn initialization(
 }
 
 #[cfg(feature = "full")]
-/// Callers supply coverage from the already validated initializer or the committed snapshot.
+/// Stores one adopted or sealed checkpoint. Callers supply coverage from the
+/// already validated initializer or the committed snapshot; the recorded set
+/// unions with any previous one because covered ids describe state this
+/// database already durably holds.
 pub(crate) fn save_initialization(
     tx: &mut crate::SqliteStore::SqliteTransaction<'_>,
     operation: &SyncOperation,
@@ -536,10 +539,13 @@ pub(crate) fn save_initialization(
         ON CONFLICT(id) DO UPDATE SET operation_id=excluded.operation_id,origin=excluded.origin,sequence=excluded.sequence,original=excluded.original",
         vec![text(&operation.opId),text(&operation.originDeviceId),SqliteValue::Integer(operation.sequence),SqliteValue::Text(original)])?;
     tx.execute("INSERT INTO _operit_initialization_metadata VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET data=excluded.data",vec![text(&serde_json::to_string(&serde_json::json!({"owner":data.owner,"revision":data.revision,"restoration":data.restoration,"originalFingerprint":super::digest(operation).map_err(fail)?})).map_err(|e|fail(e.to_string()))?)])?;
-    tx.execute("DELETE FROM _operit_initialization_coverage", vec![])?;
+    // Coverage must only grow. Every retained id describes state this database
+    // durably holds from an earlier adoption, and wiping it makes peers that
+    // still hold the older lineage see this database as missing covered
+    // originals, re-shipping their whole checkpoint on every seal.
     for id in covered {
         tx.execute(
-            "INSERT INTO _operit_initialization_coverage VALUES(?1)",
+            "INSERT OR IGNORE INTO _operit_initialization_coverage VALUES(?1)",
             vec![text(id)],
         )?;
     }
