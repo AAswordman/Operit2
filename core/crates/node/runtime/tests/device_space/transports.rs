@@ -33,7 +33,7 @@ async fn spaceMeshWithTransport(transport: PeerTransport) {
             ..HostManager::default()
         });
         let peer = HostRuntimePeerService::newWithLimits(host, router,
-            LinkDeviceInfo { platform: "test".into(), model: "mesh".into(), pairingIncarnation: None },
+            LinkDeviceInfo { platform: "test".into(), model: "mesh".into(), customName: None, pairingIncarnation: None },
             crate::HostRuntimePeerService::PeerRuntimeLimits {
                 automaticConnections: 1, ..crate::HostRuntimePeerService::PeerRuntimeLimits::default()
             }).unwrap();
@@ -156,6 +156,7 @@ async fn tcpAdmissionSingleChannel(macBind: &str, mixed: bool) {
         LinkDeviceInfo {
             platform: "mac".into(),
             model: "test".into(),
+        customName: None,
         pairingIncarnation: None,
     },
     )
@@ -166,6 +167,7 @@ async fn tcpAdmissionSingleChannel(macBind: &str, mixed: bool) {
         LinkDeviceInfo {
             platform: "ios".into(),
             model: "test".into(),
+        customName: None,
         pairingIncarnation: None,
     },
     )
@@ -500,6 +502,7 @@ async fn real_tcp_space_remove_deletes_pairing_and_allows_repairing() {
         LinkDeviceInfo {
             platform: "mac".into(),
             model: "test".into(),
+        customName: None,
         pairingIncarnation: None,
     },
     )
@@ -510,6 +513,7 @@ async fn real_tcp_space_remove_deletes_pairing_and_allows_repairing() {
         LinkDeviceInfo {
             platform: "ios".into(),
             model: "test".into(),
+        customName: None,
         pairingIncarnation: None,
     },
     )
@@ -667,6 +671,7 @@ async fn real_tcp_listener_gate_reports_revocation_to_dialer() {
         LinkDeviceInfo {
             platform: "mac".into(),
             model: "test".into(),
+        customName: None,
         pairingIncarnation: None,
     },
     )
@@ -677,6 +682,7 @@ async fn real_tcp_listener_gate_reports_revocation_to_dialer() {
         LinkDeviceInfo {
             platform: "ios".into(),
             model: "test".into(),
+        customName: None,
         pairingIncarnation: None,
     },
     )
@@ -815,6 +821,7 @@ async fn outboundOnlyPairing(mixed: bool) {
         let info = LinkDeviceInfo {
             platform: "test".into(),
             model: scheme.into(),
+        customName: None,
         pairingIncarnation: None,
     };
         let clientPeer =
@@ -914,7 +921,7 @@ async fn outboundOnlyPairing(mixed: bool) {
             drop((promptFlow, clientPromptFlow, overview));
             clientPeer.stop().await.unwrap();
             let restored = HostRuntimePeerService::new(clientHost.clone(), &clientRouter,
-                LinkDeviceInfo { platform: "test".into(), model: "restored".into(), pairingIncarnation: None }).unwrap();
+                LinkDeviceInfo { platform: "test".into(), model: "restored".into(), customName: None, pairingIncarnation: None }).unwrap();
             let mut changed = restored.subscribePeerChanges();
             while !restored.activePeerNodeIds().unwrap().contains(&serverRouter.localNodeId()) {
                 changed.recv().await.unwrap();
@@ -972,6 +979,7 @@ async fn listener_capabilities_validate_all_transports_before_binding() {
         LinkDeviceInfo {
             platform: "test".into(),
             model: "test".into(),
+        customName: None,
         pairingIncarnation: None,
     },
     )
@@ -1101,6 +1109,7 @@ async fn core_discovery_returns_only_unpaired_devices_for_all_callers() {
     let info = LinkDeviceInfo {
         platform: "test".into(),
         model: "test".into(),
+    customName: None,
     pairingIncarnation: None,
 };
     let peer = HostRuntimePeerService::new(host, &router, info.clone()).unwrap();
@@ -1186,6 +1195,7 @@ async fn listener_port_policy_uses_host_allocation_and_preserves_explicit_fixed_
         LinkDeviceInfo {
             platform: "test".into(),
             model: "test".into(),
+            customName: None,
             pairingIncarnation: None,
         },
     )
@@ -1300,6 +1310,7 @@ async fn automatic_default_listener_advertises_its_actual_shared_port() {
         LinkDeviceInfo {
             platform: "test".into(),
             model: "test".into(),
+            customName: None,
             pairingIncarnation: None,
         },
     )
@@ -1386,7 +1397,7 @@ async fn qr_pairing_authenticates_invitation_and_auto_approves_on_admin() {
         hostRuntimeTaskSchedulerHost: Some(defaultHostRuntimeTaskSchedulerHost()),
         ..HostManager::default()
     });
-    let info = LinkDeviceInfo { platform: "test".into(), model: "qr".into(), pairingIncarnation: None };
+    let info = LinkDeviceInfo { platform: "test".into(), model: "qr".into(), customName: None, pairingIncarnation: None };
     let serverOwner = Arc::new(serverRouter.clone());
     let serverPeer = HostRuntimePeerService::new(serverHost, &serverOwner, info.clone()).unwrap();
     serverRouter.installNodeServices(NodeServices::new(serverPeer.clone())).unwrap();

@@ -251,6 +251,7 @@ pub(crate) fn print_link_usage() {
     println!("operit2 cli link unpair [device-name|number] | peers | prompts");
     println!("operit2 cli link listen <http|ws|tcp|serial|bluetooth> [--automatic-port|--fixed-port] [--bind <host:port>]");
     println!("operit2 cli link space <show|topology|status <device-name>|rename <name>|join [device-name|number]|disconnect <device-name>|admit <device-name>|remove <device-name>|leave>");
+    println!("operit2 cli link space device-name <name>  # rename this device");
     println!("operit2 cli link space user-name <name>  # publish the current device's user name");
     println!("operit2 cli link space requests <incoming|outgoing> | refresh [space-name|number] | cancel [space-name|number]");
     println!("operit2 cli link space approve|reject [device-name|number] | sync  # a single pending request is selected automatically");

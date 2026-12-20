@@ -853,6 +853,9 @@ pub struct CoreCallResponse {
 pub struct LinkDeviceInfo {
     pub platform: String,
     pub model: String,
+    /// Explicit device label, independent of the host model and account name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub customName: Option<String>,
     /// The local pairing generation, stamped by the runtime identity and sent
     /// with each pairing handshake. A paired record keeps the generation the
     /// peer was in when it paired, so a removal that revokes an older
@@ -905,11 +908,14 @@ impl LinkDeviceInfo {
         Self {
             platform: std::env::consts::OS.to_string(),
             model: std::env::consts::ARCH.to_string(),
+            customName: None,
             pairingIncarnation: None,
         }
     }
 
+    /// Uses the device owner's label when one has been configured.
     pub fn displayName(&self) -> String {
+        if let Some(name) = &self.customName { return name.clone(); }
         [self.platform.trim(), self.model.trim()]
             .into_iter()
             .filter(|part| !part.is_empty())

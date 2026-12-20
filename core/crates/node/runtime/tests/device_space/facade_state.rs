@@ -93,6 +93,7 @@ fn test_paired_device(device_id: &str) -> RuntimePairedDevice {
         deviceInfo: LinkDeviceInfo {
             platform: "test".to_string(),
             model: "peer".to_string(),
+        customName: None,
         pairingIncarnation: None,
     },
         inbound: false,

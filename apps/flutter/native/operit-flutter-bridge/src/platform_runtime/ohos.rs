@@ -80,6 +80,7 @@ pub(crate) fn startup_device_info(
     Ok(LinkDeviceInfo {
         platform: context.hostEnvironment.id.clone(),
         model: model.clone(),
+        customName: None,
         pairingIncarnation: None,
     })
 }

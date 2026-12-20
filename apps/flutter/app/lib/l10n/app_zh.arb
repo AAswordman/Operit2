@@ -1439,6 +1439,8 @@
   "settingsRuntimeConnectionDescription": "当前设备及其所在设备空间的连接状态。",
   "settingsRuntimeCurrentSpace": "当前设备空间",
   "settingsRuntimeOverviewDescription": "在同一设备空间内，设备可以建立连接，共享数据和路由。",
+  "settingsRuntimeRenameDevice": "重命名本机",
+  "settingsRuntimeDeviceName": "设备名称",
   "settingsRuntimeRenameSpace": "重命名设备空间",
   "settingsRuntimeResetTransactions": "重置事务基线",
   "settingsRuntimeReplaceNodeIdentity": "更换节点 ID 身份",

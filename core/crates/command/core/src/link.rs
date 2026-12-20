@@ -106,7 +106,7 @@ const USAGE: &[&str] = &[
     "link peers | prompts | unpair [device]",
     "link host show | set <config-json>",
     "link listen [transports] [--bind <address>] [--fixed-port | --automatic-port] | stop",
-    "link space <show|topology|join|requests|approve|reject|refresh|cancel|sync|leave>",
+    "link space <show|topology|device-name <name>|rename <space-name>|join|requests|approve|reject|refresh|cancel|sync|leave>",
     "link control <show|bootstrap|audit|identity|device|policy>",
     "link doctor [--repair]",
 ];

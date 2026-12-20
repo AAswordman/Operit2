@@ -344,6 +344,7 @@ async fn space_modes_survive_plugin_reload_without_workspace_state() {
                 operit_link::protocol::LinkDeviceInfo {
                     platform: "test".into(),
                     model: "plugin-route-integration".into(),
+                    customName: None,
                     pairingIncarnation: None,
                 },
             )

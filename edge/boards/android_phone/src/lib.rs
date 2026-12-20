@@ -106,6 +106,7 @@ impl PhoneNode {
             LinkDeviceInfo {
                 platform: "android-edge".into(),
                 model,
+                customName: None,
                 pairingIncarnation: None,
             },
             node,

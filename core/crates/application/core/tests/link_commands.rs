@@ -39,6 +39,7 @@ fn core(root: &std::path::Path, name: &str) -> CoreApplication {
         operit_link::protocol::LinkDeviceInfo {
             platform: "test".into(),
             model: name.into(),
+            customName: None,
             pairingIncarnation: None,
         },
     )
@@ -82,11 +83,16 @@ async fn application_commands_pair_and_admit_a_server_without_cli_or_second_core
                 .clone()
                 .unwrap();
             let original_space = command(&phone_exec, &["space", "show"]).await;
+            let renamed = command(&phone_exec, &["space", "device-name", "  My Phone  "]).await;
+            assert_eq!(renamed["deviceName"], "My Phone");
+            assert_eq!(command(&phone_exec, &["space", "show"]).await["spaceName"], original_space["spaceName"]);
             let (phone_topology, server_topology) = tokio::join!(
                 command(&phone_exec, &["space", "topology"]),
                 command(&server_exec, &["space", "topology"]),
             );
             assert_eq!(phone_topology["currentDeviceId"], phone_id);
+            assert_eq!(phone_topology["devices"][0]["deviceName"], "My Phone");
+            assert_eq!(phone_topology["devices"][0]["model"], "phone");
             assert_eq!(server_topology["currentDeviceId"], server_id);
             let (text, structured) = tokio::join!(
                 phone_exec(vec!["link".into(), "space".into(), "show".into()]),
@@ -108,6 +114,7 @@ async fn application_commands_pair_and_admit_a_server_without_cli_or_second_core
                 .find(|prompt| prompt["pairingId"] == pending["pairingId"])
                 .unwrap();
             assert_eq!(prompt["peerNodeId"], phone_id);
+            assert_eq!(prompt["displayName"], "My Phone");
             let paired = command(
                 &phone_exec,
                 &[

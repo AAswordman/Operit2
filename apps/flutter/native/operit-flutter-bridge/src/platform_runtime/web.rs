@@ -31,6 +31,7 @@ pub(crate) fn startup_device_info(
         model: operit_host_web::WebSystemOperationHost::readDeviceInfo()
             .map_err(|error| error.to_string())?
             .model,
+    customName: None,
     pairingIncarnation: None,
 })
 }

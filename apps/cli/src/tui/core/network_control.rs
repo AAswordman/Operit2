@@ -96,7 +96,7 @@ tui_network_methods! {
     localHostConfig() -> Option<operit_node_runtime::PeerStateStore::PeerHostConfig>;
     saveLocalHostConfig(config: operit_node_runtime::PeerStateStore::PeerHostConfig) -> ();
     initializeDeviceInfo(supplied: operit_link::protocol::LinkDeviceInfo) -> operit_link::protocol::LinkDeviceInfo;
-    updateDeviceInfo(supplied: operit_link::protocol::LinkDeviceInfo) -> operit_link::protocol::LinkDeviceInfo;
+    renameCurrentDevice(name: String) -> String;
     deviceSpace() -> operit_store::CoreSpaceStore::CoreSpace;
     deviceSpaceSnapshot() -> operit_node_runtime::RuntimeRemoteLinkService::RuntimeDeviceSpaceSnapshot;
     devicePreferences(nodeId: String) -> std::collections::BTreeMap<String, serde_json::Value>;

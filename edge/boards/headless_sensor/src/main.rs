@@ -98,6 +98,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         LinkDeviceInfo {
             platform: "headless".into(),
             model: "Temperature sensor".into(),
+            customName: None,
             pairingIncarnation: None,
         },
         node,
