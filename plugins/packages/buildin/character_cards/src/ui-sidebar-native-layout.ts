@@ -171,21 +171,39 @@ function sidebarRowBuilders(ctx: ComposeDslContext, current: CurrentSidebar, sta
       ctx.UI.Icon({ name: section.kind === 'group' ? 'Groups' : 'AccountTree', size: 14, tint: colors.onSurfaceVariant }));
     // Only role-card headers participate in manual reordering; role groups keep their member-driven order.
     const reorderable = section.kind === 'card';
+    /** Shared drag payload: both the whole-header long press and the handle drag reorder the same section. */
+    const sectionDragData = { sectionId: section.id };
+    /** Card-shaped feedback shown while a section is dragged. */
+    const sectionFeedback = () => ctx.UI.Row({ width: 180, height: 30, paddingHorizontal: 10, verticalAlignment: 'center',
+      background: colors.surfaceContainerHighest, backgroundShape: { cornerRadius: 8 } },
+      ctx.UI.Text({ text: section.title, weight: 1, maxLines: 1, overflow: 'ellipsis', fontSize: 13, color: colors.onSurface }));
+    // The handle sits at the right edge. With the pointer anchor, feedback would
+    // start at the handle and paint the card to its right, so the card appears to
+    // begin at the right side instead of where it was. Shift the handled feedback
+    // left by its own width so the grabbed right edge stays under the pointer.
+    const handleFeedback = ctx.UI.Row({ width: 180, height: 30, paddingHorizontal: 10, verticalAlignment: 'center',
+      background: colors.surfaceContainerHighest, backgroundShape: { cornerRadius: 8 },
+      modifier: ctx.Modifier.offset({ x: -180 }) },
+      ctx.UI.Text({ text: section.title, weight: 1, maxLines: 1, overflow: 'ellipsis', fontSize: 13, color: colors.onSurface }));
+    // A dedicated immediate Draggable on the icon makes a plain press start the
+    // drag; the enclosing header keeps its long-press-only Draggable as before.
+    const dragHandle = ctx.UI.Draggable({ key: 'sidebar-section-handle-' + section.id,
+      data: sectionDragData, dragType: sectionDragType, enabled: !state.busy,
+      feedback: handleFeedback },
+      ctx.UI.Tooltip({ message: text("reorderCharacterCard") },
+        ctx.UI.Icon({ name: 'DragIndicator', size: 16, tint: colors.onSurfaceVariant.copy({ alpha: 0.5 }) })));
     const header = ctx.UI.Row({ fillMaxWidth: true, verticalAlignment: 'center', height: 24, onClick: () => actions.toggleSection(section.id),
       modifier: ctx.Modifier.clip({ cornerRadius: m.categoryRadius }) }, [avatar, gap(8),
       ctx.UI.Text({ text: section.title, style: 'titleSmall', fontWeight: '700', maxLines: 1, overflow: 'ellipsis',
         modifier: ctx.Modifier.widthIn({ max: 170 }), color: colors.onSurface }), gap(8),
       ctx.UI.Text({ text: String(section.chats.length), style: 'labelSmall', fontWeight: '700', color: colors.onSurfaceVariant.copy({ alpha: 0.64 }) }),
       ctx.UI.GradientRule({ weight: 1, paddingHorizontal: 10, height: 2, startColor: colors.outlineVariant.copy({ alpha: 0.62 }), endColor: colors.outlineVariant.copy({ alpha: 0 }) }),
-      ...(reorderable ? [ctx.UI.Tooltip({ message: text("reorderCharacterCard") },
-        ctx.UI.Icon({ name: 'DragIndicator', size: 16, tint: colors.onSurfaceVariant.copy({ alpha: 0.5 }) }))] : []),
+      ...(reorderable ? [dragHandle] : []),
       ctx.UI.Icon({ name: sectionCollapsed ? 'KeyboardArrowDown' : 'KeyboardArrowUp', size: 18, tint: colors.onSurfaceVariant.copy({ alpha: 0.78 }) }),
     ]);
     const draggableHeader = reorderable ? ctx.UI.Draggable({ key: 'sidebar-section-drag-' + section.id,
-      data: { sectionId: section.id }, dragType: sectionDragType, enabled: !state.busy, longPress: true,
-      feedback: ctx.UI.Row({ width: 180, height: 30, paddingHorizontal: 10, verticalAlignment: 'center',
-        background: colors.surfaceContainerHighest, backgroundShape: { cornerRadius: 8 } },
-      ctx.UI.Text({ text: section.title, weight: 1, maxLines: 1, overflow: 'ellipsis', fontSize: 13, color: colors.onSurface })) }, header) : header;
+      data: sectionDragData, dragType: sectionDragType, enabled: !state.busy, longPress: true,
+      feedback: sectionFeedback() }, header) : header;
     return ctx.UI.Column({ key: 'sidebar-section-' + section.id, fillMaxWidth: true,
       paddingStart: m.categoryStart, paddingEnd: m.categoryEnd, paddingTop: 5, paddingBottom: 5 },
       ctx.UI.DragTarget({ key: 'sidebar-category-drop-' + section.id,

@@ -577,8 +577,19 @@ test('role header drag reorders cards including hidden empty cards without movin
   const drag = keyedNode(tree, 'sidebar-section-drag-card:travel');
   assert.equal(drag.props.longPress, true);
   assert.equal(drag.props.dragType, 'character-sidebar.section');
+  // The drag handle starts a drag immediately (no long press) and shares the
+  // header's payload so a drop on either path reorders the same section.
+  const handle = keyedNode(tree, 'sidebar-section-handle-card:travel');
+  assert.equal(handle.type, 'Draggable');
+  assert.equal(handle.props.longPress, undefined);
+  assert.equal(handle.props.dragType, 'character-sidebar.section');
+  assert.deepEqual(handle.props.data, drag.props.data);
+  // The handle sits on the right, so its feedback shifts left to keep the
+  // grabbed right edge under the pointer instead of starting the card there.
+  const handleFeedback = handle.slots.feedback[0];
+  assert.deepEqual(handleFeedback.props.modifier.__modifierOps.find(op => op.name === 'offset').args[0], { x: -180 });
   const result = await screen.dispatch(keyedNode(tree, 'sidebar-category-drop-card:second').props.onDrop, drag.props.data);
-  assert.deepEqual(composeNodes(result.tree, node => node.type === 'Draggable' && node.props.dragType === 'character-sidebar.section')
+  assert.deepEqual(composeNodes(result.tree, node => node.type === 'Draggable' && node.props.dragType === 'character-sidebar.section' && node.props.key?.startsWith('sidebar-section-drag-'))
     .map(node => node.props.data.sectionId), ['card:second', 'card:travel']);
   assert.equal(screen.calls.filter(call => call.name === 'character-memory.domain').length, 1);
   assert.ok(screen.calls.filter(call => call.name === 'character-sidebar.catalog').length >= 2);
