@@ -51,8 +51,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let udp = tokio::net::UdpSocket::bind(&stun_bind).await?;
     println!("Operit relay listening on {}", listener.local_addr()?);
     println!("Operit STUN listening on {}", udp.local_addr()?);
+    // Losing STUN must not disconnect established TCP sessions.
+    tokio::spawn(async move {
+        if let Err(error) = operit_relay::stun::serve(udp).await {
+            eprintln!("STUN responder stopped, continuing with TCP relay only: {error}");
+        }
+    });
     tokio::select! {
-        result = operit_relay::stun::serve(udp) => result?,
         result = async move {
             match admin {
                 Some((listener, app)) => axum::serve(listener, app).await,

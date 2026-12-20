@@ -47,13 +47,34 @@ pub fn binding_response(request: &[u8], source: SocketAddr) -> Option<Vec<u8>> {
     Some(response)
 }
 
+// Windows can report a closed destination port on the next UDP receive.
+fn is_datagram_error(error: &io::Error) -> bool {
+    use io::ErrorKind::*;
+    matches!(
+        error.kind(),
+        ConnectionReset
+            | ConnectionRefused
+            | ConnectionAborted
+            | NotConnected
+            | Interrupted
+            | WouldBlock
+            | TimedOut
+            | HostUnreachable
+            | NetworkUnreachable
+    ) || (cfg!(windows) && error.raw_os_error() == Some(10040)) // WSAEMSGSIZE
+}
+
 /// Serves binding requests with bounded output and no persistent client state.
 pub async fn serve(socket: UdpSocket) -> io::Result<()> {
     let mut packet = [0u8; 1201];
     let mut window = tokio::time::Instant::now();
     let mut remaining = 1000;
     loop {
-        let (size, source) = socket.recv_from(&mut packet).await?;
+        let (size, source) = match socket.recv_from(&mut packet).await {
+            Ok(received) => received,
+            Err(error) if is_datagram_error(&error) => continue,
+            Err(error) => return Err(error),
+        };
         if window.elapsed().as_secs() >= 1 {
             window = tokio::time::Instant::now();
             remaining = 1000;
@@ -63,7 +84,11 @@ pub async fn serve(socket: UdpSocket) -> io::Result<()> {
         }
         if let Some(response) = binding_response(&packet[..size], source) {
             remaining -= 1;
-            socket.send_to(&response, source).await?;
+            if let Err(error) = socket.send_to(&response, source).await {
+                if !is_datagram_error(&error) {
+                    return Err(error);
+                }
+            }
         }
     }
 }
