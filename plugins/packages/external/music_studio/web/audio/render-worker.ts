@@ -2,12 +2,12 @@ import { DspRuntime } from './dsp-runtime';
 import { encodeWav, analyzeAudio } from './wav';
 import type { Project } from '../../src/shared/model';
 const scope=self as unknown as {onmessage: ((event:MessageEvent)=>void)|null;postMessage(message:unknown,transfer?:Transferable[]):void};
-scope.onmessage=({data}:{data:{module:WebAssembly.Module;project:Project}})=>{
+scope.onmessage=({data}:{data:{module:WebAssembly.Module;project:Project;clips:(Float32Array|null)[]}})=>{
   try {
     const rate=44100,project=data.project;
     const duration=project.bars*project.beatsPerBar*60/project.bpm+3.2;
     const length=Math.ceil(duration*rate),left=new Float32Array(length),right=new Float32Array(length);
-    const runtime=new DspRuntime(data.module,rate);runtime.load(project,false);runtime.playing=true;
+    const runtime=new DspRuntime(data.module,rate);runtime.load(project,false,data.clips);runtime.playing=true;
     const l=new Float32Array(128),r=new Float32Array(128);
     for(let frame=0;frame<length;frame+=128){
       runtime.process(l,r,true);const count=Math.min(128,length-frame);

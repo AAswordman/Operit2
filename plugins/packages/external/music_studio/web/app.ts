@@ -1,3 +1,5 @@
+import { SAMPLE_RATE } from "../src/shared/samples";
+import { samplerPanel, sampleValue, markSample, chooseAudio, selectClip } from "./ui/sampler";
 import { icon } from "./ui/icons";
 import "./styles.css";
 import { followStudioTheme } from "./ui/theme";
@@ -57,7 +59,7 @@ const project = (): Project => snapshot.project;
 const navigation = new ViewNavigation(root, resolveNavigation);
 const knobs = new KnobControls(root);
 const audition = new KeyboardAudition(root, {
-  enabled: () => editorOpen && tab === "synth" && Boolean(track()) && !rendering,
+  enabled: () => editorOpen && tab === "synth" && Boolean(track()) && !rendering && !document.querySelector(".sample-dialog"),
   base: () => (previewOctave+1)*12, velocity: () => previewVelocity,
   on: (pitch,velocity) => engine.previewNoteOn(selected,pitch,velocity),
   off: pitch => engine?.previewNoteOff(pitch), clear: () => engine?.previewClear(),
@@ -193,7 +195,8 @@ function closeEditor(): void {
 }
 function openDevice(id: string, next = "synth"): void {
   selected = id; selectedRegion = null; pianoView = null;
-  previewOctave = track()?.synth.engine === "drums" || track()?.preset.includes("bass") ? 2 : 3; editorOrigin = `[data-device="${CSS.escape(id)}"]`;
+  const sample = track()?.sample;
+  previewOctave = sample ? clamp(Math.floor(sample.root/12)-1,0,7) : track()?.synth.engine === "drums" || track()?.preset.includes("bass") ? 2 : 3; editorOrigin = `[data-device="${CSS.escape(id)}"]`;
   openEditor(next); $("#editor-body").scrollTop = 0;
 }
 function openRegion(region: Region): void {
@@ -271,7 +274,7 @@ function renderEditor(): void {
   if (!editorOpen) return;
   if (tab === "settings") { renderSettings(); return; }
   if (tab === "help") {
-    body.innerHTML = `<div class="help-panel"><strong style="color:var(--fg)">AI 是编曲师，这里是你的聆听空间。</strong><br>七组工具：<code>music_project / tracks / notes / instruments / effects / arrangement / transport</code><br>先调用 <code>music_project.get</code> 与 <code>catalog</code>，所有修改携带工程 ID 和 revision。<br>音符时间单位为拍（四分音符），音高用 MIDI 编号。<br>可让 AI：「做一段 A 小调、112 BPM 的电子音乐，增加渐进的鼓组与宽阔织体。」<br>编辑立即保存，AI 改动自动同步。播放需首次点击解锁音频；关闭页面后停止播放。<br>这是独立的纯合成工作台，不支持 VST、采样库、录音或硬件 MIDI。<br><button data-action="export-json">导出当前工程 JSON</button> <button data-action="import">导入工程</button> <button data-action="new">新建空白工程</button></div>`; return;
+    body.innerHTML = `<div class="help-panel"><strong style="color:var(--fg)">AI 是编曲师，这里是你的聆听空间。</strong><br>七组工具：<code>music_project / tracks / notes / instruments / effects / arrangement / transport</code><br>先调用 <code>music_project.get</code> 与 <code>catalog</code>，所有修改携带工程 ID 和 revision。<br>音符时间单位为拍（四分音符），音高用 MIDI 编号。<br>可让 AI：「做一段 A 小调、112 BPM 的电子音乐，增加渐进的鼓组与宽阔织体。」<br>编辑立即保存，AI 改动自动同步。播放需首次点击解锁音频；关闭页面后停止播放。<br>从音色库导入音频采样，设置原音后用钢琴卷帘演奏。变调会同步改变时长。<br><button data-action="export-json">导出当前工程 JSON</button> <button data-action="import">导入工程</button> <button data-action="new">新建空白工程</button></div>`; return;
   }
   if (!t) { body.innerHTML = '<div class="fx-empty">添加或选择一条轨道，然后探索声音。</div>'; return; }
   if (tab === "piano") {
@@ -281,7 +284,7 @@ function renderEditor(): void {
     body.innerHTML = `<div class="piano-toolbar"><span class="region-range">BAR ${Math.floor(view.start/project().beatsPerBar)+1}–${Math.ceil(view.end/project().beatsPerBar)}</span><button data-action="prev-bars" aria-label="前一组小节" ${view.start <= selectedRegion.start ? "disabled" : ""}>←</button><button data-action="next-bars" aria-label="后一组小节" ${view.end >= selectedRegion.end ? "disabled" : ""}>→</button><select id="zoom" aria-label="钢琴卷帘显示小节数">${[1, 2, 4, 8].map(n => `<option value="${n}" ${visibleBars === n ? "selected" : ""}>${n} 小节</option>`).join("")}</select><button data-action="region-device" class="region-device-link">∿ 乐器</button><div class="spacer"></div><span class="editing-hint">Ctrl/⌘ 滚轮缩放 · Shift 横移 · Alt 音高 · 双指缩放/移动</span><select id="pattern" aria-label="生成音型">${PATTERNS.map(k => `<option>${k}</option>`).join("")}</select><button data-action="generate">填充当前窗口</button></div><div class="piano-ruler" aria-label="当前乐段小节标尺"><span class="piano-ruler-gutter">BAR</span><div>${ruler}</div></div><canvas class="piano-canvas" id="piano" tabindex="0" aria-label="${esc(selectedRegion.name)} 钢琴卷帘，仅编辑此乐段内的音符"></canvas>`;
     updatePianoChrome();
   } else if (tab === "synth") {
-    const s = t.synth; const names = { spectral: "SPECTRA / 双振荡器", fm: "ION / 双算子 FM", ensemble: "ATELIER / 合成乐器", drums: "CIRCUIT / 模拟鼓机", atmosphere: "AETHER / 立体声环境" };
+    const s = t.synth; const names = { spectral: "SPECTRA / 双振荡器", fm: "ION / 双算子 FM", ensemble: "ATELIER / 合成乐器", drums: "CIRCUIT / 模拟鼓机", atmosphere: "AETHER / 立体声环境", piano: "FELT / 琴弦共振", sampler: "SAMPLER / 采样器" };
     const labels: Record<string,string> = { blend:"A/B 混合",detune:"失谐 · ct",unison:"声部",width:"宽度",unisonB:"声部",detuneB:"失谐 · ct",widthB:"宽度",oscBOctave:"八度",oscBSemitone:"半音",oscBFine:"微调 · ct",subLevel:"Sub 电平",subOctave:"Sub 八度",noiseLevel:"噪声",phase:"起始相位",phaseRandom:"随机相位",haasMs:"延迟 · ms",haasMix:"干湿",bassMono:"低频收窄 · Hz",attack:"Attack",decay:"Decay",sustain:"Sustain",release:"Release",cutoff:"Cutoff · Hz",resonance:"Resonance",fmRatio:"比率",fmDepth:"深度",brightness:"明亮度",filterEnv:"Env · oct",lfoRate:"LFO · Hz",lfoDepth:"LFO · oct",pitchSweep:"滑音 · st" };
     const synthParam = (key: string): string => { const [min, max] = SYNTH_RANGES[key]; return param(key, labels[key], s[key as keyof typeof s] as number, min, max, SYNTH_INTEGERS.has(key) ? 1 : ["cutoff", "bassMono"].includes(key) ? 10 : ["detune", "detuneB", "oscBFine"].includes(key) ? 1 : key === "haasMs" ? .1 : .01); };
     const section = (title: string, keys: string[], help = ""): string => `<section class="synth-section"><h3>${title}</h3><div class="parameters">${keys.map(synthParam).join("")}</div>${help ? `<details class="synth-help" data-disclosure="help-${esc(title)}"><summary aria-label="${esc(title)} 说明" title="参数说明">ⓘ</summary><p>${help}</p></details>` : ""}</section>`;
@@ -295,18 +298,19 @@ function renderEditor(): void {
       }).join(" ");
       return `<div class="wave-control"><svg class="wave-preview" viewBox="0 0 192 48" aria-hidden="true"><path class="wave-axis" d="M0,24H192"/><path d="${points}"/></svg><label for="${key}">${bank} 波形</label><select id="${key}" data-synth-choice="${key}" aria-label="${bank} 波形">${Object.entries(waveNames).map(([value, name]) => `<option value="${value}" ${w === value ? "selected" : ""}>${name}</option>`).join("")}</select></div>`;
     };
-    body.innerHTML = `<div class="synth-scroll"><div class="synth-panel"><div class="synth-top"><div class="synth-symbol">∿</div><div><div class="synth-name">${names[s.engine]}</div><div class="synth-sub">${esc(t.preset)} · PURE SYNTHESIS</div></div><div class="spacer"></div><select id="change-preset" aria-label="更换轨道音色">${PRESETS.map(p => `<option value="${p.id}" ${p.id === t.preset ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></div>
-    <div class="synth-engine"><label for="synth-engine">合成引擎</label><select id="synth-engine" data-synth-choice="engine" aria-label="合成引擎">${Object.entries(names).map(([value, name]) => `<option value="${value}" ${s.engine === value ? "selected" : ""}>${name}</option>`).join("")}</select></div>
+    body.innerHTML = `<div class="synth-scroll"><div class="synth-panel"><div class="synth-top"><div class="synth-symbol">∿</div><div><div class="synth-name">${names[s.engine]}</div><div class="synth-sub">${esc(t.preset)} · ${s.engine==="sampler"?"SAMPLER":"SYNTH"}</div></div><div class="spacer"></div><select id="change-preset" aria-label="更换轨道音色">${t.preset==="user-sample"?'<option selected value="user-sample">自定义采样</option>':""}${PRESETS.map(p => `<option value="${p.id}" ${p.id === t.preset ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></div>
+    <div class="synth-engine"><label for="synth-engine">合成引擎</label><select id="synth-engine" data-synth-choice="engine" aria-label="合成引擎">${Object.entries(names).map(([value, name]) => `<option value="${value}" ${s.engine === value ? "selected" : ""}>${name}</option>`).join("")}</select><button data-action="replace-sample">${t.sample?"替换采样":"导入采样"}</button></div>
+    ${s.engine==="sampler" && t.sample ? samplerPanel(t.sample,param) : ""}
     ${dual ? `<div class="oscillator-grid"><section class="oscillator-card"><h3>OSC A <small>${s.unison} VOICES · 主振荡器</small></h3>${waveSelect("wave", "A")}<div class="parameters">${["unison", "detune", "width"].map(synthParam).join("")}</div></section><section class="oscillator-card"><h3>OSC B <small>${s.unisonB} VOICES · 叠层</small></h3>${waveSelect("waveB", "B")}<div class="parameters">${["unisonB", "detuneB", "widthB", "oscBOctave", "oscBSemitone", "oscBFine"].map(synthParam).join("")}</div></section></div>` : ""}
     ${s.engine === "atmosphere" ? `<div class="air-description">分频气流 · 谐波泛音 · 缓慢漂移</div>` : ""}
     <div class="synth-modules">
-    ${dual ? section("MIX · 相位", ["blend", "phase", "phaseRandom"], "相位随机量为0时固定起相；声部控制叠加振荡器数量。") : s.engine === "fm" ? section("FM · 双算子", ["fmRatio", "fmDepth", "phase"]) : s.engine === "drums" ? section("DRUM · 鼓音色", ["decay", "brightness"]) : s.engine === "atmosphere" ? `<section class="synth-section"><h3>AIR · 环境纹理</h3><div class="parameters">${param("brightness", "明亮度", s.brightness, 0, 1, .01)}${param("blend", "谐波比例", s.blend, 0, 1, .01)}${param("noiseLevel", "空气量", s.noiseLevel, 0, 1, .01)}${param("width", "立体声宽度", s.width, 0, 1, .01)}</div><details class="synth-help" data-disclosure="help-air"><summary aria-label="环境纹理说明" title="参数说明">ⓘ</summary><p>三段滤波气流缓慢漂移，谐波跟随当前音高；宽度为0时完全居中，不用延迟制造宽度。空气量与谐波比例可以分别调整。</p></details></section>` : ""}
+    ${dual ? section("MIX · 相位", ["blend", "phase", "phaseRandom"], "相位随机量为0时固定起相；声部控制叠加振荡器数量。") : s.engine === "fm" ? section("FM · 双算子", ["fmRatio", "fmDepth", "phase", "brightness", "width"]) : s.engine === "piano" ? section("PIANO · 琴弦", ["brightness", "width", "detune"], "明亮度控制击弦泛音，失谐调整同音弦间的拍频，宽度控制两侧琴弦的分离程度。") : s.engine === "drums" ? section("DRUM · 鼓音色", ["decay", "brightness"]) : s.engine === "atmosphere" ? `<section class="synth-section"><h3>AIR · 环境纹理</h3><div class="parameters">${param("brightness", "明亮度", s.brightness, 0, 1, .01)}${param("blend", "谐波比例", s.blend, 0, 1, .01)}${param("noiseLevel", "空气量", s.noiseLevel, 0, 1, .01)}${param("width", "立体声宽度", s.width, 0, 1, .01)}</div><details class="synth-help" data-disclosure="help-air"><summary aria-label="环境纹理说明" title="参数说明">ⓘ</summary><p>三段滤波气流缓慢漂移，谐波跟随当前音高；宽度为0时完全居中，不用延迟制造宽度。空气量与谐波比例可以分别调整。</p></details></section>` : ""}
     ${tonal ? section("SUB / NOISE", ["subLevel", "subOctave", "noiseLevel"], "SUB为居中正弦层；低八度可补厚Bass。") : ""}
     ${s.engine !== "drums" ? section("AMP · 包络", ["attack", "decay", "sustain", "release"]) + section("FILTER / LFO", ["cutoff", "resonance", "filterEnv", "lfoRate", "lfoDepth", "pitchSweep"]) : ""}
     ${section("STEREO / HAAS", ["haasMs", "haasMix", "bassMono"], "延迟正值=右声道，负值=左声道，0=关闭。低频收窄衰减侧信号；Haas折叠单声道可能改变音色。")}
     <section class="synth-section"><h3>OUTPUT · 输出</h3><div class="parameters">${param("gain", "音量", t.gain, 0, 1.5, 0.01, "track")}${param("pan", "声像", t.pan, -1, 1, 0.01, "track")}</div></section>
     </div>
-    <details class="device-disclosure" data-disclosure="instrument-notes"><summary>关于此乐器</summary><p class="small muted">FM 为两算子；双振荡器与合成乐器支持每组 1–8 声部。弦乐等为振荡器合成近似音色，并非采样真实乐器。最大同时音符数仍为 64；叠加越多越耗 CPU。</p></details></div></div>${auditionKeyboard(previewOctave,previewVelocity)}`;
+    <details class="device-disclosure" data-disclosure="instrument-notes"><summary>关于此乐器</summary><p class="small muted">FM 为两算子；双振荡器与合成乐器支持每组 1–8 声部。采样器以原音为基准变速移调。循环延音会保留起音并交叉淡化后段。最大同时音符数仍为 64；叠加越多越耗 CPU。</p></details></div></div>${auditionKeyboard(previewOctave,previewVelocity)}`;
   } else if (tab === "effects") {
     body.innerHTML = `<div class="fx-list">${t.effects.map((fx, i) => `<div class="fx"><div class="fx-title"><span class="mono muted">0${i + 1}</span><strong>${EFFECTS[fx.type].name}</strong><span class="spacer"></span><button data-fx-toggle="${fx.id}" class="${fx.enabled ? "active" : ""}">${fx.enabled ? "ON" : "BYPASS"}</button><button data-fx-remove="${fx.id}" aria-label="移除效果器">×</button></div><details class="fx-details" data-disclosure="fx-${fx.id}"><summary>展开参数 / PARAMETERS</summary><div class="parameters">${param("mix", "DRY / WET", fx.mix, 0, 1, 0.01, "effect", fx.id)}${Object.entries(EFFECTS[fx.type].ranges).map(([key, [min, max]]) => param(key, key.toUpperCase(), fx.params[key], min, max, max > 100 ? 10 : max > 10 ? 0.1 : 0.001, "fxparam", fx.id)).join("")}</div></details></div>`).join("") || '<div class="fx-empty">干净的声音，留给你无限可能。<br><br>添加一个效果器，开始塑造空间与质感。</div>'}</div><div class="fx-add"><select id="effect-type" aria-label="效果器类型">${Object.entries(EFFECTS).map(([k, v]) => `<option value="${k}">${v.name}</option>`).join("")}</select><button data-action="add-effect">＋ 添加效果器</button></div>`;
   } else if (tab === "drums") {
@@ -315,6 +319,7 @@ function renderEditor(): void {
     const view = pianoWindow(); const start = view.start, bar = Math.floor(start/project().beatsPerBar);
     body.innerHTML = `<div class="piano-toolbar"><span>BAR ${bar + 1} · 前4拍 / 16 STEPS</span><button data-action="prev-drum" ${start <= selectedRegion.start ? "disabled" : ""}>←</button><button data-action="next-drum" ${view.end >= selectedRegion.end ? "disabled" : ""}>→</button><span class="spacer"></span><select id="pattern" aria-label="鼓组节奏类型">${["four-floor", "half-time", "breakbeat"].map(k => `<option>${k}</option>`).join("")}</select><button data-action="generate">填充当前小节</button></div><div class="drum-grid">${[[36, "KICK"], [38, "SNARE"], [39, "CLAP"], [42, "CLOSED HAT"], [46, "OPEN HAT"], [45, "TOM"], [49, "CRASH"], [56, "COWBELL"]].map(([pitch, name]) => `<div class="drum-row"><span>${name}</span>${Array.from({ length: 16 }, (_, step) => `<button class="drum-step ${t.notes.some(n => n.pitch === pitch && Math.abs(n.start - start - step / 4) < 0.01) ? "active" : ""}" data-drum="${pitch}" data-step="${step}" ${start + step / 4 >= view.end ? "disabled" : ""} aria-label="${name} 第${step + 1}步"></button>`).join("")}</div>`).join("")}</div>`;
   }
+  if (tab === "synth" && t.synth.engine === "sampler" && t.sample) markSample(body,t.sample);
   knobs.refresh(); paintDirty = true;
 }
 function bind(): void {
@@ -333,7 +338,11 @@ function bind(): void {
         engine.previewParameter(gainId,"track","gain",value);
       } else {
         const out=input.parentElement?.querySelector("output");if(out)out.textContent=value.toFixed(Number(input.step)<.01?3:2);
-        if(input.dataset.group)engine.previewParameter(selected,input.dataset.group,input.dataset.param!,value,input.dataset.effect);
+        if(input.dataset.group==="sample" && track()?.sample){
+          const clip=track()!.sample!, key=input.dataset.param!, frames=sampleValue(key,value,clip);
+          markSample(root,{...clip,[key]:frames});
+          engine.previewParameter(selected,"sample",key,frames);
+        } else if(input.dataset.group)engine.previewParameter(selected,input.dataset.group,input.dataset.param!,value,input.dataset.effect);
       }
     }
   };
@@ -365,16 +374,41 @@ async function handleChange(input: HTMLInputElement): Promise<void> {
   }
   else if (input.id === "section-jump") { const beat = Number(input.value); engine.seek(beat); page = Math.min(project().bars - 1, Math.floor(beat / project().beatsPerBar)); const timeline = $("#timeline-scroll"); const ruler = $("#ruler"); if (timeline && ruler) timeline.scrollLeft = beat / (project().bars * project().beatsPerBar) * ruler.clientWidth; paintDirty = true; updateTransport(); }
   else if (input.id === "change-preset") currentTrackOp("track.preset", { preset: input.value });
+  else if (input.dataset.sample) currentTrackOp("sample.set", { patch: { [input.dataset.sample]: input.dataset.sample === "root" ? Number(input.value) : input.value } });
+  else if (input.dataset.synthChoice === "engine" && input.value === "sampler" && !track()?.sample)
+    currentTrackOp("track.preset", { preset: "sample-grand" });
   else if (input.dataset.synthChoice) currentTrackOp("synth.set", { patch: { [input.dataset.synthChoice]: input.value } });
   else if (input.dataset.group) {
     const value = Number(input.value), key = input.dataset.param!; const group = input.dataset.group;
     if (group === "project") await batch([{ type: "project.set", patch: { [key]: value } }]);
     else if (group === "track") currentTrackOp("track.set", { patch: { [key]: value } });
+    else if (group === "sample") currentTrackOp("sample.set", { patch: { [key]: sampleValue(key,value,track()!.sample!) } });
     else if (group === "synth") currentTrackOp("synth.set", { patch: { [key]: value } });
     else currentTrackOp("effect.set", { effectId: input.dataset.effect, patch: group === "effect" ? { [key]: value } : { params: { [key]: value } } });
   } else if (input.id === "import-file" && input.files?.[0]) {
     const file = input.files[0]; if (file.size > LIMITS.jsonBytes) throw new Error("工程文件不能超过8MB"); await mutate({ action: "import", json: await file.text() }, "导入工程");
   }
+}
+async function importSample(replace:boolean):Promise<void>{
+  const before=revision(), id=replace?selected:uid("track");
+  const file=await chooseAudio();
+  if(!file)return;
+  engine.pause();audition.stopAll();
+  const clip=await selectClip(file,!replace);
+  if(!clip)return;
+  const {sample,place}=clip;
+  if(project().id!==before.projectId||project().revision!==before.revision)throw Error("工程已变更，请重新导入采样");
+  const ops:Operation[]=[];
+  if(!replace)ops.push({type:"track.add",id,preset:"sample-grand",name:sample.name});
+  ops.push({type:"sample.load",trackId:id,sample});
+  if(place){
+    const p=project(),end=p.bars*p.beatsPerBar;
+    const start=engine.beat>end-.01?0:engine.beat;
+    const duration=Math.min(end-start,Math.max(.01,sample.frames/SAMPLE_RATE*p.bpm/60));
+    ops.push({type:"notes.add",trackId:id,notes:[{pitch:sample.root,start,duration,velocity:.85}]});
+  }
+  await batch(ops,"导入音频采样");
+  if(project().tracks.find(t=>t.id===id)?.sample?.data===sample.data){panel=null;openDevice(id);}
 }
 async function handleClick(target: HTMLElement, event: MouseEvent): Promise<void> {
   const d = target.dataset;
@@ -389,7 +423,7 @@ async function handleClick(target: HTMLElement, event: MouseEvent): Promise<void
   }
   if (d.newRegion) { newRegion(d.newRegion); return; }
   if (d.select) { selected = d.select; render(); return; }
-  if (d.preset) { await batch([{ type: "track.add", preset: d.preset }], "添加合成音色"); selected = project().tracks[project().tracks.length - 1]?.id ?? selected; panel = null; openDevice(selected); return; }
+  if (d.preset) { await batch([{ type: "track.add", preset: d.preset }], "添加音色"); selected = project().tracks[project().tracks.length - 1]?.id ?? selected; panel = null; openDevice(selected); return; }
   if (d.template) { projectMenuOpen = false; panel = null; await mutate({ action: "create", template: d.template }, "从模板创建工程"); return; }
   if (d.mute || d.solo) { const id = d.mute || d.solo; const t = project().tracks.find(t => t.id === id)!; const key = d.mute ? "mute" : "solo"; await batch([{ type: "track.set", trackId: id, patch: { [key]: !t[key] } }]); return; }
   if (d.fxRemove) { currentTrackOp("effect.remove", { effectId: d.fxRemove }); return; }
@@ -418,6 +452,7 @@ async function handleClick(target: HTMLElement, event: MouseEvent): Promise<void
     engine.seek(beat); paintDirty = true; return;
   }
   switch (d.action) {
+    case "new-sample": case "replace-sample": await importSample(d.action==="replace-sample"); break;
     case "play": if (engine.playing) engine.pause(); else await engine.play(); updateTransport(); break;
     case "stop": engine.stop(); updateTransport(); paintDirty = true; break;
     case "loop": await batch([{ type: "project.set", patch: { loop: { ...project().loop, enabled: !project().loop.enabled } } }]); break;
@@ -540,7 +575,7 @@ async function sync(): Promise<void> {
 }
 async function exportAudio(command?: Command): Promise<string> {
   if (rendering) throw new Error("已有渲染任务进行中"); rendering = true; engine.pause(); audition.stopAll(); const p = copy(project());
-  const overlay = document.createElement("div"); overlay.className = "render-overlay"; overlay.setAttribute("role", "status"); overlay.innerHTML = '<div class="render-spinner"></div><h2>把灵感变成声音文件。</h2><div class="muted" id="render-progress">准备离线渲染…</div><div class="small muted">本地合成 · 不上传任何音频</div>'; document.body.append(overlay);
+  const overlay = document.createElement("div"); overlay.className = "render-overlay"; overlay.setAttribute("role", "status"); overlay.innerHTML = '<div class="render-spinner"></div><h2>把灵感变成声音文件。</h2><div class="muted" id="render-progress">准备离线渲染…</div><div class="small muted">本地渲染 · 不上传任何音频</div>'; document.body.append(overlay);
   try {
     const result = await renderWav(p, message => { overlay.querySelector("#render-progress")!.textContent = message; });
     if (command) { const current = await request({ action: "get" }); if (current.project.id !== command.projectId || current.project.revision !== command.revision || !current.commands.some(c => c.id === command.id)) throw new Error("工程在渲染期间被修改，已取消导出；请重新渲染"); }
@@ -554,7 +589,7 @@ async function initialize(): Promise<void> {
   try {
     let next: Snapshot | undefined; let lastError: unknown;
     for (let attempt = 0; attempt < 8; attempt++) { try { next = await request({ action: "get" }); break; } catch (e) { lastError = e; await new Promise(resolve => setTimeout(resolve, 400)); } }
-    if (!next) throw lastError; accept(next, "工程就绪 · 所有音色均为本地合成");
+    if (!next) throw lastError; accept(next, "工程就绪 · 音频在本地处理");
     const schedulePoll = async (): Promise<void> => { await sync(); pollTimer = setTimeout(schedulePoll, document.hidden ? 2000 : 700); }; void schedulePoll();
     engine.onEnded = updateTransport;
     window.addEventListener("resize", () => { paintDirty = true; });

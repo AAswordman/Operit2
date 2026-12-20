@@ -13,7 +13,7 @@
   "tools": [
     {
       "name": "add",
-      "description": "添加纯合成轨道。先 catalog 查看 preset；返回创建的轨道 ID。",
+      "description": "添加合成或采样轨道。先 catalog 查看 preset；返回创建的轨道 ID。",
       "parameters": [
         {
           "name": "projectId",
@@ -100,7 +100,7 @@
 */
 import {call,batch,json} from "./client";
 
-/** 添加纯合成轨道。先 catalog 查看 preset；返回创建的轨道 ID。 */
+/** 添加合成或采样轨道。先 catalog 查看 preset；返回创建的轨道 ID。 */
 export async function add(p: { projectId: string; revision: number; preset: string; name?: string }): Promise<unknown> { return batch(p,[{type:"track.add",preset:p.preset,...(p.name?{name:p.name}:{})}]); }
 
 /** 修改轨道 JSON：name,color(#RRGGBB),gain(0..1.5线性),pan(-1..1),mute,solo。 */

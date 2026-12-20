@@ -11,6 +11,18 @@ use std::sync::Arc;
 #[path = "AndroidJniTaskScheduler.rs"]
 mod task_scheduler;
 
+/// Preserves provider flags on the borrowed descriptor without requiring Android 11's Os.fcntlInt.
+#[no_mangle]
+pub extern "system" fn Java_app_operit_AndroidDocumentFileSystem_addStatusFlags(
+    _env: JNIEnv, _class: JClass, fd: i32, flags: i32,
+) -> i32 {
+    let current = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if current < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, current | flags) } < 0 {
+        return unsafe { *libc::__errno() };
+    }
+    0
+}
+
 /// Reads a directory or file from the exact capability held by the terminal session.
 #[no_mangle]
 pub extern "system" fn Java_app_operit_PeerDocuments_fetch(

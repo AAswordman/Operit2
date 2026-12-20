@@ -8,6 +8,7 @@
 -keep class app.operit.OperitRuntimeNative {
     *;
 }
+-keep class app.operit.AndroidDocumentFileSystem { native <methods>; }
 -keep class app.operit.PeerDocuments { native <methods>; }
 
 # Shizuku's direct process API launches this standalone terminal entry point by name.

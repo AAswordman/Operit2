@@ -23,7 +23,7 @@
     },
     {
       "name": "create",
-      "description": "创建并打开空白工程或内置模板：the-world-revolving / field-of-hopes-and-dreams（用户 MIDI 示范）。",
+      "description": "创建并打开空白工程或内置模板：the-world-revolving / field-of-hopes-and-dreams / operit-coda / bach-prelude。",
       "parameters": [
         {
           "name": "projectId",
@@ -193,7 +193,7 @@ export async function get(): Promise<unknown> { return call({action:"get"}); }
 /** 列出全部乐器预置、效果器参数范围、工程模板与资源限制。 */
 export async function catalog(): Promise<unknown> { return call({action:"catalog"}); }
 
-/** 创建并打开空白工程或内置模板：the-world-revolving / field-of-hopes-and-dreams（用户 MIDI 示范）。 */
+/** 创建并打开空白工程或内置模板：the-world-revolving / field-of-hopes-and-dreams / operit-coda / bach-prelude。 */
 export async function create(p: { projectId: string; revision: number; name?: string; template?: string }): Promise<unknown> { return call({action:"create",...p}); }
 
 /** 切换工程；停止当前演奏，未保存改动不会静默覆盖。 */

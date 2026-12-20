@@ -13,6 +13,7 @@ def main():
     cache = Path.home() / ".gradle/caches/modules-2/files-2.1"
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--proot", type=Path)
+    parser.add_argument("--bridge", type=Path, help="Android JNI library for descriptor flag checks")
     parser.add_argument("--loader", type=Path)
     arguments = parser.parse_args()
     if bool(arguments.proot) != bool(arguments.loader):
@@ -52,8 +53,15 @@ def main():
                 subprocess.run(["adb", "push", str(source), destination], check=True)
                 subprocess.run(["adb", "shell", "chmod", "700", destination], check=True)
                 helpers.append(destination)
-        result = subprocess.run(["adb", "shell", f"CLASSPATH={remote}", "app_process", "/system/bin",
-                                 "app.operit.DocumentBridgeSmoke", *helpers], capture_output=True, text=True, timeout=45)
+        terminal_args = helpers.copy()
+        environment = [f"CLASSPATH={remote}"]
+        if arguments.bridge:
+            library = f"{remote}.so"
+            subprocess.run(["adb", "push", str(arguments.bridge), library], check=True)
+            helpers.append(library)
+            environment.append(f"OPERIT_TEST_BRIDGE={library}")
+        result = subprocess.run(["adb", "shell", *environment, "app_process", "/system/bin",
+                                 "app.operit.DocumentBridgeSmoke", *terminal_args], capture_output=True, text=True, timeout=45)
         print(result.stdout)
         if result.returncode or "ANDROID_DOCUMENT_BRIDGE_PASSED" not in result.stdout:
             raise RuntimeError(result.stderr)

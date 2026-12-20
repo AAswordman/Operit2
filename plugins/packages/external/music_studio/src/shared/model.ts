@@ -1,5 +1,5 @@
 /** Beat positions are quarter-note units, MIDI pitch is 0..127, all gains linear. */
-export type Engine = "spectral" | "fm" | "ensemble" | "drums" | "atmosphere";
+export type Engine = "spectral" | "fm" | "ensemble" | "drums" | "atmosphere" | "piano" | "sampler";
 export type Wave = "sine" | "triangle" | "sawtooth" | "square" | "glass" | "hollow";
 export interface Synth {
   engine: Engine; wave: Wave; waveB: Wave; blend: number; detune: number; unison: number;
@@ -19,7 +19,14 @@ export interface Note { id: string; pitch: number; start: number; duration: numb
 export type AutomationTarget = "level" | "pan" | "cutoff";
 export interface AutomationPoint { beat: number; value: number }
 export interface AutomationLane { target: AutomationTarget; points: AutomationPoint[] }
+/** PCM frame boundaries are half-open. Factory sources are references, imports carry packed audio. */
+export interface Sample {
+  name: string; source: string; data?: string; frames: number; channels: number;
+  start: number; end: number; root: number; transpose: number; fine: number;
+  mode: "gate" | "loop" | "once";
+}
 export interface Track {
+  sample?: Sample;
   id: string; name: string; color: string; preset: string; synth: Synth; notes: Note[]; effects: Effect[];
   gain: number; pan: number; mute: boolean; solo: boolean; automation: AutomationLane[];
 }
@@ -37,7 +44,7 @@ export interface Command { id: string; type: "play" | "pause" | "stop" | "seek" 
 export interface PlaybackStatus { connected: boolean; unlocked: boolean; playing: boolean; beat: number; peak: number; voices: number; dropped: number; updatedAt: number; projectId: string }
 export interface Receipt { id: string; state: "queued" | "done" | "failed"; message: string; path?: string }
 export interface Snapshot { project: Project; projects: { id: string; name: string; revision: number }[]; status: PlaybackStatus; commands: Command[]; receipts: Receipt[] }
-export const LIMITS = { tracks: 24, notes: 6000, totalNotes: 16000, bars: 256, voices: 64, projects: 30, renderSeconds: 240, effects: 6, jsonBytes: 8000000 };
+export const LIMITS = { tracks: 24, notes: 6000, totalNotes: 16000, bars: 256, voices: 64, projects: 30, renderSeconds: 240, effects: 6, jsonBytes: 8000000, sampleValues: 2000000, sampleSeconds: 12, audioBytes: 16 * 1024 * 1024 };
 export const COLORS = ["#b8f36b", "#b6a0ff", "#ffb56b", "#65dbe5", "#ed8ac5", "#879eff", "#dfd27d", "#88d5ae"];
 export function uid(prefix = "id"): string { return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 9)}`; }
 export function copy<T>(value: T): T { return JSON.parse(JSON.stringify(value)) as T; }

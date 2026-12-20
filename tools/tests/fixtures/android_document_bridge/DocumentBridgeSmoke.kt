@@ -202,6 +202,23 @@ object DocumentBridgeSmoke {
             val read = call(endpoint, 2, "/mnt/android/documents/test/项目 with spaces/data.bin")
             check(read.status == 0 && read.descriptors.size == 1)
             check(FileInputStream(read.descriptors.single()).use { it.readBytes() }.contentEquals(original))
+            Os.getenv("OPERIT_TEST_BRIDGE")?.let { library ->
+                System.load(library)
+                val append = call(endpoint, 2, "$mount/项目 with spaces/data.bin", 1 or 32 or 128)
+                check(append.status == 0)
+                val fdAppend = append.descriptors.single()
+                try {
+                    ParcelFileDescriptor.dup(fdAppend).use { copy ->
+                        val flags = File("/proc/self/fdinfo/${copy.fd}").readLines()
+                            .single { it.startsWith("flags:") }.substringAfter(':').trim().toInt(8)
+                        check(flags and OsConstants.O_NONBLOCK != 0)
+                    }
+                    Os.lseek(fdAppend, 0, OsConstants.SEEK_SET)
+                    check(Os.write(fdAppend, byteArrayOf(42), 0, 1) == 1)
+                } finally { Os.close(fdAppend) }
+                check(stored.readBytes().contentEquals(original + byteArrayOf(42)))
+                println("ANDROID_DOCUMENT_FLAGS_PASSED")
+            }
             check(call(endpoint, 6, "$mount/项目 with spaces/data.bin", target = "$mount/项目 with spaces/renamed.bin").status == 0)
             documents.writable = false
             check(call(endpoint, 2, "$mount/项目 with spaces/renamed.bin", 1).status == -OsConstants.EACCES)

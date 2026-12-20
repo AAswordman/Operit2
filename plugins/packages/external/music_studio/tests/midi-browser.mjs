@@ -22,13 +22,16 @@ try {
         await page.screenshot({ path: `.test-output/${engine}-midi-default-${width}.png` });
         await page.locator('[data-action="library"]').click();
         await page.locator('.library .panel-disclosure summary').click();
-        assert.equal(await page.locator('[data-template]').count(), 2);
+        assert.equal(await page.locator('[data-template]').count(), 4);
         assert.ok(await page.locator('[data-template="the-world-revolving"]').isVisible());
         assert.ok(await page.locator('[data-template="field-of-hopes-and-dreams"]').isVisible());
+        for (const id of ['operit-coda', 'bach-prelude']) {
+          assert.ok(await page.locator('[data-template="' + id + '"]').isVisible());
+        }
         await page.locator('[data-action="close-panel"]').last().click();
         await page.locator('[data-action="project-menu"]').click();
         assert.ok(await page.getByText('新建示范工程', { exact: true }).isVisible());
-        assert.equal(await page.locator('.project-menu [data-template]').count(), 2);
+        assert.equal(await page.locator('.project-menu [data-template]').count(), 4);
         assert.ok(await page.locator('.project-menu [data-action="new"]').isVisible());
         await page.screenshot({ path: `.test-output/${engine}-new-demo-menu-${width}.png` });
         await page.locator('.project-menu [data-template="field-of-hopes-and-dreams"]').click();
@@ -61,6 +64,22 @@ try {
         assert.equal(final.projects.length, 3); assert.ok(final.projects.some(p => p.id === original.id));
         await page.reload(); await page.waitForFunction(() => window.__musicTest);
         assert.equal((await page.evaluate(() => window.__musicTest.snapshot())).projects.length, 3, 'large demo catalog must survive reload');
+        for (const [id, count] of [['operit-coda', 9], ['bach-prelude', 2]]) {
+          await page.locator('[data-action="project-menu"]').click();
+          await page.locator('.project-menu [data-template="' + id + '"]').click();
+          await page.waitForFunction(n => window.__musicTest.project().tracks.length === n, count);
+          const project = await page.evaluate(() => window.__musicTest.project());
+          assert.equal(project.tracks[0].synth.engine, id === 'operit-coda' ? 'sampler' : 'piano');
+          assert.equal(project.beatsPerBar, 4);
+          if (engine === 'chromium' && width === 1440 && id === 'operit-coda') {
+            const result = await page.evaluate(() => window.__musicTest.render(true));
+            assert.equal(result.dropped, 0);
+            assert.ok(result.peak > .1 && result.peak < .99);
+            assert.ok(result.analysis.sections.every(s => s.rms > .002));
+            await writeFile('.test-output/operit-coda.wav', Buffer.from(result.audio, 'base64'));
+            console.log('PASS sampled Coda WAV', result.peak, result.duration);
+          }
+        }
         if (width === 1440) {
           const legacyContext = await browser.newContext(), legacyPage = await legacyContext.newPage();
           await legacyPage.addInitScript(store => {
@@ -82,7 +101,7 @@ try {
           await legacyContext.close();
         }
         assert.deepEqual(errors, []); await context.close();
-        console.log(`PASS ${engine} ${width}: two templates, all notes, persistence and no overflow`);
+        console.log(`PASS ${engine} ${width}: four templates, all notes, persistence and no overflow`);
       }
     } finally { await browser.close(); }
   }

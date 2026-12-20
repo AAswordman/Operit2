@@ -489,3 +489,21 @@ input[type=range]::-moz-range-thumb { width:12px; height:12px; border-radius:50%
 
 .demo-project-actions button { min-width:0; }
 .menu-actions button .demo-project-name { min-width:0; width:auto; color:var(--fg); font:inherit; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
+.import-sample { width:100%; padding:10px; margin:0 0 9px; color:var(--accent-ink); border-color:var(--selection-line); background:var(--selected); }
+.clip-panel { margin-bottom:8px!important; }
+.clip-row { display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap; }
+.clip-row strong,.clip-name { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; max-width:100%; }
+.clip-row label,.sample-dialog label { display:flex; align-items:center; gap:8px; }
+.clip-row span,.clip-panel small,.sample-dialog small { color:var(--muted); font-size:11px; }
+.clip-wave { position:relative; overflow:hidden; color:var(--accent-ink); background:var(--soft); border-radius:4px; margin:8px 0; }
+.clip-wave svg { display:block; width:100%; height:60px; }
+.clip-wave i { position:absolute; inset:0; border-inline:2px solid var(--accent); box-shadow:0 0 0 2000px var(--scrim); }
+.clip-panel .parameters { margin:8px 0; }
+.clip-panel select { min-width:0; font-size:12px; }
+.sample-dialog { margin:auto; width:min(440px,94vw); background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:18px; color:var(--fg); }
+.sample-dialog::backdrop { background:var(--scrim); }
+.sample-dialog form { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; }
+.sample-dialog input[type=range] { min-width:0; flex:1; accent-color:var(--accent); }
+.sample-dialog output { font-variant-numeric:tabular-nums; min-width:64px; text-align:right; }
+.sample-dialog .clip-wave svg { height:90px; }

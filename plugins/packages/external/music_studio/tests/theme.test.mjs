@@ -8,7 +8,7 @@ test('native screen bootstraps, publishes and disposes host theme without reload
   const scripts=[], state=new Map(), refs=new Map();
   const controller={
     addJavascriptInterface(name,value){assert.equal(name,'MusicHost');bridge=value;},
-    removeJavascriptInterface(name){assert.equal(name,'MusicHost');removed=true;},
+    async removeJavascriptInterface(name){assert.equal(name,'MusicHost');removed=true;},
     async evaluateJavascript(script){scripts.push(script);},
   };
   const ctx={

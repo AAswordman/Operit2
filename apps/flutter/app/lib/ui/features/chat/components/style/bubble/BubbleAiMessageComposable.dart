@@ -238,11 +238,8 @@ class _BubbleAiMessageComposableState extends State<BubbleAiMessageComposable> {
             avatarCornerRadius: snapshot.avatarCornerRadius,
             onAvatarLongPress: _avatarLongPressCallback(),
             onIdentityTap: widget.enableDialogs ? widget.onIdentityTap : null,
-            displayText: _normalDisplayText(
-              widget.message,
-              snapshot,
-              l10n: l10n,
-            ),
+            roleNameText: roleNameText,
+            metadataText: metadataText,
             tooltipText: tooltipText,
             isInteracting: isInteracting,
             imageMarkdown: imageMarkdown,
@@ -483,7 +480,8 @@ class _NormalAiBubbleLayout extends StatelessWidget {
     required this.avatarCornerRadius,
     required this.onAvatarLongPress,
     required this.onIdentityTap,
-    required this.displayText,
+    required this.roleNameText,
+    required this.metadataText,
     required this.tooltipText,
     required this.isInteracting,
     required this.imageMarkdown,
@@ -504,7 +502,8 @@ class _NormalAiBubbleLayout extends StatelessWidget {
   final double avatarCornerRadius;
   final VoidCallback? onAvatarLongPress;
   final VoidCallback? onIdentityTap;
-  final String displayText;
+  final String roleNameText;
+  final String metadataText;
   final String tooltipText;
   final bool isInteracting;
   final String? imageMarkdown;
@@ -542,6 +541,18 @@ class _NormalAiBubbleLayout extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
+                  if (roleNameText.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 4, bottom: 4),
+                      child: InkWell(
+                        onTap: onIdentityTap,
+                        child: _BubbleMetadataLabel(
+                          text: roleNameText,
+                          tooltip: tooltipText,
+                          idleOpacity: 1,
+                        ),
+                      ),
+                    ),
                   LayoutBuilder(
                     builder: (context, constraints) {
                       final maxBubbleWidth = resolveThemeBubbleMaxWidth(
@@ -577,13 +588,13 @@ class _NormalAiBubbleLayout extends StatelessWidget {
                       );
                     },
                   ),
-                  if (displayText.isNotEmpty)
+                  if (metadataText.isNotEmpty)
                     Padding(
                       padding: const EdgeInsets.only(top: 4, left: 4),
                       child: InkWell(
                         onTap: onIdentityTap,
                         child: _BubbleMetadataLabel(
-                          text: displayText,
+                          text: metadataText,
                           tooltip: tooltipText,
                           externalActive: isInteracting,
                         ),
@@ -708,11 +719,13 @@ class _BubbleMetadataLabel extends StatelessWidget {
     required this.text,
     required this.tooltip,
     this.externalActive = false,
+    this.idleOpacity = 0.38,
   });
 
   final String text;
   final String tooltip;
   final bool externalActive;
+  final double idleOpacity;
 
   @override
   Widget build(BuildContext context) {
@@ -727,6 +740,7 @@ class _BubbleMetadataLabel extends StatelessWidget {
     return MouseFollowingTooltip(
       message: tooltip,
       externalActive: externalActive,
+      idleOpacity: idleOpacity,
       child: label,
     );
   }
@@ -738,28 +752,6 @@ String _metadataText(
   AppLocalizations? l10n,
 }) {
   final parts = <String>[];
-  final modelProvider = formatModelProviderLabel(message, snapshot);
-  if (modelProvider.isNotEmpty) {
-    parts.add(modelProvider);
-  }
-  final stats = formatMessageStatsText(message, snapshot, l10n: l10n);
-  if (stats.isNotEmpty) {
-    parts.add(stats);
-  }
-  return parts.join(' · ');
-}
-
-/// Combines the explicit participant or model name with the enabled secondary metadata.
-String _normalDisplayText(
-  ChatUiMessage message,
-  ThemePreferenceSnapshot snapshot, {
-  AppLocalizations? l10n,
-}) {
-  final parts = <String>[];
-  final title = bubbleAiPrimaryTitle(message, snapshot);
-  if (title.isNotEmpty) {
-    parts.add(title);
-  }
   final modelProvider = formatModelProviderLabel(message, snapshot);
   if (modelProvider.isNotEmpty) {
     parts.add(modelProvider);

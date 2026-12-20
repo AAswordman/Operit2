@@ -1,5 +1,11 @@
 Operit Music Studio: original TypeScript UI/scheduler and C/WebAssembly DSP.
 MIDI demos: THE_WORLD_REVOLVING_[Jevil's_Battle_Theme]_-_DELTARUNE.mid and The_Field_of_Hopes_and_Dreams_(Deltarune).mid, supplied by the user; preserved verbatim in resources/midi/. Workstation playback uses original synthesis, not source instrument sounds.
-No Tone.js runtime, samples, SoundFonts, fonts, third-party presets or IR recordings are bundled.
+Operit 2 - Coda: MIDI adaptation of the user-provided film score (Operit2-Coda.flp). No FL Studio assets or effects are included.
+J. S. Bach, Prelude in C major BWV 846: MIDI typeset by Tobias Erbsland, Mutopia-2011/09/12-5, Public Domain. https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=5
+Sampler credits (also retain when distributing renders using the piano):
+Salamander Grand Piano v3 by Alexander Holm, remapped by kinwie. CC BY 3.0 https://creativecommons.org/licenses/by/3.0/ https://github.com/sfzinstruments/SalamanderGrandPiano/tree/3382bf9496bba2486f5ab0de55a264d1dfc38404
+VS Chamber Orchestra 2 Community Edition by Versilian Studios. CC0 https://creativecommons.org/publicdomain/zero/1.0/ https://github.com/sgossner/VSCO-2-CE/tree/440300901dfe9275fd84e0b7763af1f8443ae62e
+Operit2-Reprise and Windowlight key recordings: retuned, filtered, trimmed, gain adjusted, resampled at 24 kHz and encoded as stereo IMA ADPCM.
+No Tone.js runtime, SoundFonts, fonts, third-party presets or IR recordings are bundled.
 Build/test dependencies: TypeScript (Apache-2.0), esbuild (MIT), fflate (MIT), Playwright (Apache-2.0), LLVM (Apache-2.0 with LLVM exceptions).
 Serum and Kontakt are not included, endorsed or proprietary-compatible products.

@@ -1,4 +1,5 @@
 import { type Note, type Project, uid, LIMITS } from "./model";
+import { MIDI_DEMOS } from "./templates/midi-data";
 import { midiProject } from "./templates/midi-project";
 import { number, choice } from "./validation";
 export const SCALES: Record<string, number[]> = { minor: [0, 2, 3, 5, 7, 8, 10], major: [0, 2, 4, 5, 7, 9, 11], dorian: [0, 2, 3, 5, 7, 9, 10], pentatonic: [0, 3, 5, 7, 10] };
@@ -31,8 +32,8 @@ export function generatePattern(options: PatternOptions, beatsPerBar = 4): Note[
   }
   return notes;
 }
-export const TEMPLATES = ["the-world-revolving", "field-of-hopes-and-dreams"] as const;
-export const TEMPLATE_LABELS: Record<string, string> = { "the-world-revolving": "THE WORLD REVOLVING · MIDI", "field-of-hopes-and-dreams": "The Field of Hopes and Dreams · MIDI" };
+export const TEMPLATES = MIDI_DEMOS.map(d => d.id);
+export const TEMPLATE_LABELS: Record<string, string> = Object.fromEntries(MIDI_DEMOS.map(d => [d.id, d.title + " · MIDI"]));
 export function demoProject(template: string = TEMPLATES[0]): Project {
   choice(template, TEMPLATES, "template");
   return midiProject(template);

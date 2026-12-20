@@ -23,7 +23,6 @@ const LOG_PREFIX = "[message_insert]";
 export const MIN_INJECTION_TIMEOUT_SECONDS = 1;
 export const MAX_INJECTION_TIMEOUT_SECONDS = 120;
 const DEFAULT_INJECTION_TIMEOUT_SECONDS = 8;
-// Weather is a pre-send injection path, so the shared Hook deadline bounds its location and HTTP work.
 const WEATHER_INJECTION_STEP_TIMEOUT_SECONDS = 5;
 
 export type ExtraInfoInjectionSettings = {
@@ -164,9 +163,9 @@ const ZH_CN_I18N: ExtraInfoI18n = {
   batteryToggleTitle: "注入电量",
   batteryToggleDescription: "每次发送消息时都插入当前电量与充电状态。",
   weatherToggleTitle: "注入天气",
-  weatherToggleDescription: "每次发送消息时都插入当前天气信息。",
+  weatherToggleDescription: "发送时查询天气，后续消息可使用 10 分钟内的结果。",
   locationToggleTitle: "注入位置",
-  locationToggleDescription: "每次发送消息时都插入当前定位信息与地址。",
+  locationToggleDescription: "发送时启动定位，后续消息可使用 1 分钟内的位置与地址。",
   preciseLocationToggleTitle: "精确定位",
   preciseLocationToggleDescription: "仅在注入位置时生效；开启后使用高精度定位，可能更慢也更耗电。",
   currentScreenAppToggleTitle: "注入当前屏幕应用",
@@ -178,7 +177,7 @@ const ZH_CN_I18N: ExtraInfoI18n = {
   notificationsToggleTitle: "注入通知",
   notificationsToggleDescription: "每次发送消息时都插入最近通知摘要。",
   injectionTimeoutFieldLabel: "注入超时",
-  injectionTimeoutFieldDescription: "整轮额外信息采集的最长等待时间，单位为秒。超时项目会标注 timeout。范围为 1 到 120 秒。",
+  injectionTimeoutFieldDescription: "实时采集的最长等待时间，单位为秒。发送时不会等待天气和位置。超时项目会标注 timeout。范围为 1 到 120 秒。",
   injectionTimeoutFieldPlaceholder: "例如 8",
   injectionTimeoutApplyButton: "保存超时设置",
   invalidInjectionTimeoutMessage: "注入超时必须是 1 到 120 之间的整数秒",
@@ -191,9 +190,9 @@ const ZH_CN_I18N: ExtraInfoI18n = {
   summaryTimeDisabled: "时间：已关闭",
   summaryBatteryEnabled: "电量：每次发送都注入",
   summaryBatteryDisabled: "电量：已关闭",
-  summaryWeatherEnabled: "天气：每次发送都注入",
+  summaryWeatherEnabled: "天气：就绪后注入",
   summaryWeatherDisabled: "天气：已关闭",
-  summaryLocationEnabled: "位置：每次发送都注入",
+  summaryLocationEnabled: "位置：就绪后注入",
   summaryLocationDisabled: "位置：已关闭",
   summaryPreciseLocationEnabled: "精确定位：注入位置时使用高精度定位",
   summaryPreciseLocationDisabled: "精确定位：已关闭",
@@ -270,9 +269,9 @@ const EN_US_I18N: ExtraInfoI18n = {
   batteryToggleTitle: "Inject Battery",
   batteryToggleDescription: "Insert the current battery level and charging state on every send.",
   weatherToggleTitle: "Inject Weather",
-  weatherToggleDescription: "Insert current weather information on every send.",
+  weatherToggleDescription: "Fetch weather on send. Later messages can use results up to 10 minutes old.",
   locationToggleTitle: "Inject Location",
-  locationToggleDescription: "Insert current location and address on every send.",
+  locationToggleDescription: "Request location on send. Later messages can use a fix up to 1 minute old.",
   preciseLocationToggleTitle: "Precise Location",
   preciseLocationToggleDescription: "Only applies to location injection. When enabled, high accuracy mode is used and may be slower or use more battery.",
   currentScreenAppToggleTitle: "Inject Current Screen App",
@@ -284,7 +283,7 @@ const EN_US_I18N: ExtraInfoI18n = {
   notificationsToggleTitle: "Inject Notifications",
   notificationsToggleDescription: "Insert a summary of recent notifications on every send.",
   injectionTimeoutFieldLabel: "Injection timeout",
-  injectionTimeoutFieldDescription: "Maximum wait for the whole extra-info collection round in seconds. Timed-out items are marked timeout. Range: 1 to 120 seconds.",
+  injectionTimeoutFieldDescription: "Maximum wait for live items in seconds. Sending never waits for weather or location. Timed-out items are marked timeout. Range: 1 to 120 seconds.",
   injectionTimeoutFieldPlaceholder: "For example 8",
   injectionTimeoutApplyButton: "Save timeout settings",
   invalidInjectionTimeoutMessage: "Injection timeout must be an integer between 1 and 120 seconds",
@@ -297,9 +296,9 @@ const EN_US_I18N: ExtraInfoI18n = {
   summaryTimeDisabled: "Time: disabled",
   summaryBatteryEnabled: "Battery: inject on every send",
   summaryBatteryDisabled: "Battery: disabled",
-  summaryWeatherEnabled: "Weather: inject on every send",
+  summaryWeatherEnabled: "Weather: inject when ready",
   summaryWeatherDisabled: "Weather: disabled",
-  summaryLocationEnabled: "Location: inject on every send",
+  summaryLocationEnabled: "Location: inject when ready",
   summaryLocationDisabled: "Location: disabled",
   summaryPreciseLocationEnabled: "Precise location: use high accuracy mode for location injection",
   summaryPreciseLocationDisabled: "Precise location: disabled",
@@ -503,6 +502,7 @@ export async function saveSettings(
 ): Promise<ExtraInfoInjectionSettings> {
   const config = await useSettingsConfig();
   const next = applySettingsPatch(config, patch);
+  invalidateSnapshots(next);
   config.masterEnabled = next.masterEnabled;
   config.persistInjectedContent = next.persistInjectedContent;
   config.injectTime = next.injectTime;
@@ -885,10 +885,10 @@ async function buildWeatherContent(): Promise<string> {
   ].join("\n");
 }
 
-async function buildLocationContent(): Promise<string> {
+/** Formats a fix using the accuracy selected when collection started. */
+async function buildLocationContent(precise: boolean): Promise<string> {
   const text = resolveExtraInfoI18n();
-  const settings = await loadSettings();
-  const locationSnapshot = await readLocationSnapshot(settings.usePreciseLocation);
+  const locationSnapshot = await readLocationSnapshot(precise);
   const { location, latitude, longitude, addressParts } = locationSnapshot;
 
   const coordinates = formatCoordinates(latitude, longitude);
@@ -1099,11 +1099,55 @@ export async function appendExtraInfoToMessage(
   return result;
 }
 
+type SnapshotItem = "location" | "weather";
+type Snapshot = { key: string; content?: string; expiresAt: number };
+
+// The ToolPkg module survives hook calls. Keep sensitive data in this runtime only.
+const snapshots = new Map<SnapshotItem, Snapshot>();
+const snapshotLifetimeMs = { location: 60_000, weather: 600_000 };
+
+/** Drop disabled items and invalidate pending work when accuracy changes. */
+function invalidateSnapshots(settings: ExtraInfoInjectionSettings): void {
+  if (!settings.masterEnabled || !settings.injectWeather) snapshots.delete("weather");
+  if (!settings.masterEnabled || !settings.injectLocation ||
+      snapshots.get("location")?.key !== locationKey(settings.usePreciseLocation)) {
+    snapshots.delete("location");
+  }
+}
+
+/** Keep rendered coordinates separate across language and accuracy settings. */
+function locationKey(precise: boolean): string {
+  return `${getLang()}:${precise}`;
+}
+
+/** Start one host request on a miss. Only a later send may consume its result. */
+function readSnapshot(item: SnapshotItem, key: string, collect: () => Promise<string>): string | undefined {
+  const current = snapshots.get(item);
+  if (current?.key === key && (current.content === undefined || Date.now() < current.expiresAt)) {
+    return current.content;
+  }
+
+  const pending: Snapshot = { key, expiresAt: 0 };
+  snapshots.set(item, pending);
+  void collect().then(
+    (content) => {
+      pending.content = content;
+      pending.expiresAt = Date.now() + snapshotLifetimeMs[item];
+    },
+    (error) => {
+      if (snapshots.get(item) === pending) snapshots.delete(item);
+      logExtraInfoInjectionError("snapshot.failed", error, `item=${item}`);
+    }
+  );
+  return undefined;
+}
+
 /** Builds enabled attachment content within the configured injection deadline. */
 export async function buildExtraInfoAttachmentTags(
   messageText: string
 ): Promise<string[]> {
   const settings = await loadSettings();
+  invalidateSnapshots(settings);
   if (!settings.masterEnabled || containsExtraInfoAttachment(messageText)) {
     logExtraInfoInjectionInfo(
       "attachment_build.skipped",
@@ -1143,25 +1187,14 @@ export async function buildExtraInfoAttachmentTags(
   }
 
   if (settings.injectWeather) {
-    contentTasks.push(
-      buildOptionalContent(
-        "weather",
-        resolveExtraInfoI18n().attachmentWeatherTitle,
-        buildWeatherContent,
-        deadlineAt
-      )
-    );
+    const weather = readSnapshot("weather", getLang(), buildWeatherContent);
+    if (weather) contentTasks.push(Promise.resolve(weather));
   }
 
   if (settings.injectLocation) {
-    contentTasks.push(
-      buildOptionalContent(
-        "location",
-        resolveExtraInfoI18n().attachmentLocationTitle,
-        buildLocationContent,
-        deadlineAt
-      )
-    );
+    const precise = settings.usePreciseLocation;
+    const location = readSnapshot("location", locationKey(precise), () => buildLocationContent(precise));
+    if (location) contentTasks.push(Promise.resolve(location));
   }
 
   if (settings.injectCurrentScreenApp) {
@@ -1213,7 +1246,7 @@ export async function buildExtraInfoAttachmentTags(
   if (!contentBlocks.length) {
     logExtraInfoInjectionInfo(
       "attachment_build.skipped",
-      contentTasks.length ? "reason=no_items_completed_before_deadline" : "reason=no_items_enabled"
+      "reason=no_content_ready"
     );
     return [];
   }

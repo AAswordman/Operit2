@@ -52,3 +52,14 @@ test('Field demo includes the authored mixer, sax patch and effects without leav
   assert.equal(fresh.tracks[0].synth.cutoff,2000);assert.notEqual(fresh.tracks[0].effects[0].mix,.9);
   assert.equal(demoProject('field-of-hopes-and-dreams').tracks[0].gain,1.42);
 });
+
+test('Coda keeps the bow expression, percussion entrance and final piano sweep',()=>{
+  const p=demoProject('operit-coda');
+  const strings=p.tracks.slice(2,6);
+  assert.ok(strings.every(t=>t.notes.every(n=>n.pitch>28)));
+  assert.deepEqual(strings.map(t=>t.automation[0].points.length),[172,218,263,224]);
+  assert.ok(strings.every(t=>t.automation[0].target==='level'));
+  assert.ok(p.tracks.slice(6).every(t=>t.notes[0].start===57));
+  assert.deepEqual(p.tracks[0].notes.slice(-7).map(n=>n.pitch),[53,57,60,65,69,72,77]);
+  assert.equal(p.tracks[0].notes.at(-1).start,85.6875*2);
+});

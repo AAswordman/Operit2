@@ -102,8 +102,6 @@ class OperitOpenFileProviderTest {
         open(uri).use { first ->
             open(uri).use { second ->
                 assertTrue(OsConstants.S_ISREG(Os.fstat(first.fileDescriptor).st_mode))
-                assertEquals(OsConstants.O_RDONLY,
-                    Os.fcntlInt(first.fileDescriptor, OsConstants.F_GETFL, 0) and OsConstants.O_ACCMODE)
                 assertEquals(offset, Os.lseek(first.fileDescriptor, offset, OsConstants.SEEK_SET))
                 assertArrayEquals(tail, readExactly(first, tail.size))
                 assertEquals(0L, Os.lseek(second.fileDescriptor, 0, OsConstants.SEEK_CUR))

@@ -1,4 +1,5 @@
 import { type Synth, type Preset, type Track, type Effect, COLORS, uid, copy } from "./model";
+import { FACTORY_SAMPLES } from "./samples";
 const base: Synth = { engine: "spectral", wave: "sawtooth", waveB: "triangle", blend: 0.25, detune: 12, unison: 2, attack: 0.008, decay: 0.22, sustain: 0.6, release: 0.3, cutoff: 6500, resonance: 0.7, fmRatio: 2, fmDepth: 2, brightness: 0.65, width: 0.65, filterEnv: 0, lfoRate: 0, lfoDepth: 0, pitchSweep: 0, unisonB: 2, detuneB: 10.44, widthB: 0.65, oscBOctave: 0, oscBSemitone: 0, oscBFine: 3, subLevel: 0, subOctave: -1, noiseLevel: 0, phase: 0, phaseRandom: 1, haasMs: 0, haasMix: 1, bassMono: 0 };
 function preset(id: string, name: string, category: string, description: string, options: Partial<Synth>): Preset {
   const a = { ...base, ...options };
@@ -18,13 +19,14 @@ export const PRESETS: Preset[] = [
   preset("reese-bass", "Reese / 双生", "Bass", "失谐锯齿贝斯", { cutoff: 1100, detune: 20, unison: 3, release: 0.14 }),
   preset("aurora-pad", "Aurora / 极光织体", "Texture", "慢起音宽阔合成织体", { wave: "hollow", waveB: "sawtooth", blend: 0.22, attack: 0.8, decay: 0.7, sustain: 0.65, release: 1.7, cutoff: 2600, detune: 18, unison: 3 }),
   preset("cloud-pad", "Cloud / 云层", "Texture", "柔和正弦叠层", { engine: "ensemble", wave: "sine", waveB: "triangle", attack: 1.1, release: 2.2, cutoff: 1800, unison: 3 }),
-  preset("string-ensemble", "Strings / 弦乐群", "Ensemble", "纯振荡器模拟弦乐，非采样真实乐器", { engine: "ensemble", wave: "sawtooth", waveB: "triangle", attack: 0.3, release: 0.8, cutoff: 3300, detune: 9, unison: 3 }),
+  preset("string-ensemble", "Strings / 弦乐群", "Ensemble", "纯振荡器模拟弦乐，非采样真实乐器", { engine: "ensemble", wave: "sawtooth", waveB: "triangle", attack: .14, decay: .65, sustain: .8, release: .56, cutoff: 2500, detune: 7, unison: 3, width: .92, oscBOctave: 0, phaseRandom: .52, bassMono: 140 }),
   preset("brass-ensemble", "Brass / 铜管群", "Ensemble", "减法合成铜管色彩", { engine: "ensemble", wave: "square", waveB: "sawtooth", attack: 0.08, decay: 0.25, release: 0.24, cutoff: 2000, unison: 2 }),
   preset("organ", "Organ / 风琴", "Keys", "空心谐波风琴", { wave: "hollow", waveB: "sine", unison: 1, attack: 0.008, decay: 0.05, sustain: 0.9, release: 0.06, cutoff: 8500 }),
-  preset("fm-keys", "FM / 电钢琴", "Keys", "双算子调频电钢音色", { engine: "fm", wave: "sine", unison: 1, attack: 0.002, decay: 0.9, sustain: 0.12, release: 0.5, fmRatio: 1, fmDepth: 2.4, cutoff: 9000 }),
+  preset("felt-piano", "Felt / 毡槌钢琴", "Keys", "十二个独立衰减的琴弦模态与柔和击弦声", { engine: "piano", unison: 1, detune: 2.2, width: .85, brightness: .65, attack: .003, decay: 2.4, sustain: .42, release: .65, cutoff: 8200, bassMono: 135 }),
+  preset("fm-keys", "FM / 电钢琴", "Keys", "双算子调频电钢音色", { engine: "fm", wave: "sine", unison: 1, attack: 0.002, decay: 1.15, sustain: .31, release: .44, fmRatio: 1, fmDepth: 1.72, brightness: .54, cutoff: 5900 }),
   preset("fm-bell", "Bell / 星铃", "Keys", "非整数频比金属钟声", { engine: "fm", unison: 1, attack: 0.002, decay: 1.1, sustain: 0.02, release: 1.1, fmRatio: 3.5, fmDepth: 4, cutoff: 12000 }),
-  preset("fm-bass", "FM / 弹性低音", "Bass", "调频短促贝斯", { engine: "fm", unison: 1, attack: 0.003, decay: 0.22, sustain: 0.12, release: 0.08, fmRatio: 2, fmDepth: 3, cutoff: 2000 }),
-  preset("soft-pluck", "Pluck / 木质拨弦", "Keys", "三角波短包络拨弦", { wave: "triangle", waveB: "sine", unison: 1, attack: 0.002, decay: 0.28, sustain: 0.02, release: 0.18, cutoff: 3600 }),
+  preset("fm-bass", "FM / 弹性低音", "Bass", "调频短促贝斯", { engine: "fm", unison: 1, attack: 0.003, decay: .32, sustain: .58, release: .11, fmRatio: 2, fmDepth: 2, cutoff: 1250, width: 0, filterEnv: .8 }),
+  preset("soft-pluck", "Pluck / 木质拨弦", "Keys", "三角波短包络拨弦", { wave: "triangle", waveB: "sine", unison: 1, attack: .004, decay: .37, sustain: .09, release: .22, cutoff: 1650, filterEnv: 1.4 }),
   preset("drift-texture", "Drift / 漂移", "Texture", "宽失谐空心织体", { engine: "ensemble", wave: "hollow", waveB: "glass", unison: 4, detune: 30, attack: 1.2, sustain: 0.5, release: 2, cutoff: 4000 }),
   preset("eclipse-chords", "Eclipse / 超锯齿和弦", "Chords", "宽立体声多锯齿，melodic dubstep 和弦主体", { wave: "sawtooth", waveB: "sawtooth", blend: 0.38, unison: 3, detune: 18, width: 0.95, attack: 0.015, decay: 0.28, sustain: 0.68, release: 0.26, cutoff: 6200, filterEnv: 0.7, resonance: 0.65 }),
   preset("halo-chords", "Halo / 空灵和声层", "Chords", "高八度泛音层，适合加九与挂留和弦", { wave: "hollow", waveB: "triangle", blend: 0.4, unison: 2, detune: 9, width: 0.8, attack: 0.045, decay: 0.4, sustain: 0.55, release: 0.5, cutoff: 4800 }),
@@ -36,9 +38,12 @@ export const PRESETS: Preset[] = [
   preset("aether-air", "Aether / 空气与风", "Texture", "三段共振气流、缓慢漂移与同调谐波，无录音素材", { engine: "atmosphere", noiseLevel: .7, blend: .12, unison: 1, attack: 1.8, decay: 1.2, sustain: 0.5, release: 2.3, cutoff: 2800, resonance: 0.6, brightness: 0.5, width: 0.9, lfoRate: 0.17, lfoDepth: 0.45 }),
   preset("ascension-riser", "Ascension / 升空", "Texture", "分频气流渐开与上行谐波，适用于 build-up", { engine: "atmosphere", noiseLevel: .9, blend: .15, unison: 1, attack: 3, decay: 0.2, sustain: 0.9, release: 0.2, cutoff: 11000, filterEnv: -6, pitchSweep: 24, brightness: 0.9, width: 1 }),
   preset("afterglow-pad", "Afterglow / 余晖弦幕", "Texture", "慢包络暖锯齿弦乐与缓慢滤波漂移", { engine: "ensemble", wave: "sawtooth", waveB: "hollow", blend: 0.35, unison: 2, detune: 7, width: 0.9, attack: 0.9, decay: 0.9, sustain: 0.65, release: 1.8, cutoff: 1900, lfoRate: 0.12, lfoDepth: 0.18 }),
-  preset("starlight-bell", "Starlight / 星尘", "Keys", "清脆 FM 星铃，适合呼应旋律", { engine: "fm", unison: 1, attack: 0.002, decay: 0.65, sustain: 0.035, release: 0.8, cutoff: 9000, fmRatio: 2, fmDepth: 1.8 }),
+  preset("starlight-bell", "Starlight / 星尘", "Keys", "清脆 FM 星铃，适合呼应旋律", { engine: "fm", unison: 1, attack: .005, decay: .72, sustain: .06, release: .48, cutoff: 4700, fmRatio: 2, fmDepth: 1.35 }),
   preset("cinematic-kit", "Impact / 电影打击", "Drums", "鼓、通鼓、噪声冲击与金属镲", { engine: "drums", unison: 1, decay: 0.27, brightness: 0.68, release: 0.12 }),
   preset("analog-kit", "Circuit / 模拟鼓组", "Drums", "GM: 底鼓、军鼓、拍手、踩镲、六档通鼓、49/57等镲片、56牛铃、60/61邦戈、62–64康加", { engine: "drums", unison: 1, attack: 0.001, decay: 0.18, sustain: 0, release: 0.05 }),
+  ...Object.entries(FACTORY_SAMPLES).map(([id, clip]) => preset(id, clip.name + " / 立体声采样", "Sampler",
+    "宣传片配乐单音录音，可替换为自己的声音", { engine: "sampler", unison: 1, attack: .002, sustain: 1,
+      release: clip.mode === "loop" ? .36 : .64, cutoff: 18000, resonance: .707 })),
   preset("tight-kit", "Tight / 紧致鼓组", "Drums", "短促电子鼓", { engine: "drums", brightness: 0.85, unison: 1, decay: 0.1, release: 0.04 }),
   preset("deep-kit", "Deep / 深鼓", "Drums", "长尾低频电子鼓", { engine: "drums", brightness: 0.4, unison: 1, decay: 0.4, release: 0.1 }),
 ];
@@ -57,5 +62,5 @@ export function makeEffect(type: string): Effect {
 }
 export function makeTrack(presetId: string, index = 0): Track {
   const p = PRESETS.find(p => p.id === presetId); if (!p) throw new Error(`Unknown preset: ${presetId}`);
-  return { id: uid("track"), name: p.name, color: COLORS[index % COLORS.length], preset: p.id, synth: copy(p.synth), notes: [], effects: [], gain: 0.65, pan: 0, mute: false, solo: false, automation: [] };
+  return { id: uid("track"), name: p.name, color: COLORS[index % COLORS.length], preset: p.id, synth: copy(p.synth), ...(FACTORY_SAMPLES[p.id] ? { sample: copy(FACTORY_SAMPLES[p.id]) } : {}), notes: [], effects: [], gain: 0.65, pan: 0, mute: false, solo: false, automation: [] };
 }

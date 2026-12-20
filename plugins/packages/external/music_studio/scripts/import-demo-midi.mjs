@@ -20,7 +20,7 @@ export function parseMidi(bytes) {
     if (tag() !== 'MTrk') throw Error('Missing MIDI track');
     const size = u32(); need(size); const end = pos + size;
     let tick = 0, running = 0, port = 0, name = '';
-    const active = new Map(), notes = [], configs = new Map(), pedal = new Map(), held = new Map();
+    const active = new Map(), notes = [], expression = new Map(), configs = new Map(), pedal = new Map(), held = new Map();
     const config = channel => {
       if (!configs.has(channel)) configs.set(channel, { ...(inherited.get(`${port}:${channel}`) ?? { program: 0, volume: 100, pan: 64 }) });
       return configs.get(channel);
@@ -47,6 +47,7 @@ export function parseMidi(bytes) {
         if (op === 12) config(channel).program = a;
         if (op === 11) {
           if (a === 7) config(channel).volume = c;
+          if (a === 11) expression.set(tick, c);
           if (a === 10) config(channel).pan = c;
           if (a === 64) { pedal.set(channel, c >= 64); if (c < 64) releasePedal(channel); }
         }
@@ -66,7 +67,7 @@ export function parseMidi(bytes) {
     if ([...active.values()].some(queue => queue.length)) throw Error(`Unclosed notes in track ${index}`);
     for (const [channel, value] of configs) inherited.set(`${port}:${channel}`, value);
     notes.sort((a, c) => a.tick - c.tick || a.pitch - c.pitch);
-    lastTick = Math.max(lastTick, tick); tracks.push({ index, name, notes });
+    lastTick = Math.max(lastTick, tick); tracks.push({ index, name, notes, expression });
   }
   return { format, division, tracks, tempos: tempos.sort((a, c) => a.tick - c.tick), signatures, lastTick };
 }
@@ -74,6 +75,8 @@ export function parseMidi(bytes) {
 export const DEMO_SOURCES = [
   { id: 'the-world-revolving', title: 'THE WORLD REVOLVING', filename: 'the-world-revolving.mid', original: "THE_WORLD_REVOLVING_[Jevil's_Battle_Theme]_-_DELTARUNE.mid" },
   { id: 'field-of-hopes-and-dreams', title: 'The Field of Hopes and Dreams', filename: 'field-of-hopes-and-dreams.mid', original: 'The_Field_of_Hopes_and_Dreams_(Deltarune).mid' },
+  { id: 'operit-coda', title: 'Operit 2 · Coda', filename: 'operit-coda.mid', original: 'Operit2-Coda.flp' },
+  { id: 'bach-prelude', title: '巴赫 · C 大调前奏曲 BWV 846', filename: 'bach-prelude.mid', original: 'wtk1-prelude1.mid' },
 ];
 export async function importDemos() {
   const demos = [];
@@ -91,6 +94,7 @@ export async function importDemos() {
       tracks: midi.tracks.filter(t => t.notes.length).map(t => ({
         index: t.index, name: t.name, channel: t.notes[0].channel, program: t.notes[0].program,
         volume: t.notes[0].volume, pan: t.notes[0].pan,
+        ...(t.expression.size ? { expression: [...t.expression] } : {}),
         // Note-on tick, pedal-aware duration and velocity retained as integer MIDI values.
         notes: t.notes.map(n => [n.pitch, n.tick, n.end - n.tick, n.velocity]),
       })),

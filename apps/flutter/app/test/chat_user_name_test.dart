@@ -9,6 +9,7 @@ import 'package:operit2/core/runtime/RuntimeBootstrapManager.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/features/chat/components/style/ThemedChatMessage.dart';
+import 'package:operit2/ui/features/chat/components/style/bubble/BubbleSurface.dart';
 import 'package:operit2/ui/features/settings/appearance/ChatAppearancePreview.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 
@@ -44,6 +45,12 @@ void main() {
         await _pump(tester, style, message: _message());
         await tester.pumpAndSettle();
         expect(find.text('小明'), findsOneWidget);
+        if (style != 'cursor') {
+          expect(
+            tester.getRect(find.text('小明')).bottom,
+            lessThanOrEqualTo(tester.getRect(find.byType(BubbleSurface)).top),
+          );
+        }
         expect(find.text('AI recipient'), findsNothing);
 
         await tester.runAsync(() => _rename('小红'));

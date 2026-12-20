@@ -5,6 +5,7 @@ import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/features/chat/components/style/MessageHeaderMetadata.dart';
 import 'package:operit2/ui/features/chat/components/style/ThemedChatMessage.dart';
+import 'package:operit2/ui/features/chat/components/style/bubble/BubbleSurface.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 import 'package:operit2/ui/common/ChatAvatarImage.dart';
 import 'package:operit2/ui/common/ChatMessageIdentity.dart';
@@ -12,6 +13,33 @@ import 'package:operit2/ui/features/settings/model/ProviderLogo.dart';
 
 /// Exercises model/provider switches in production message renderers, not samples.
 void main() {
+  for (final style in ['bubble', 'bubble-wide']) {
+    for (final showAvatar in [false, true]) {
+      testWidgets(
+        '$style: name sits above the bubble and metadata below, avatar=$showAvatar',
+        (tester) async {
+          final snapshot = ThemePreferenceSnapshot.fromJson({
+            ..._snapshot(style, true, true).toJson(),
+            'showRoleName': true,
+            'bubbleShowAvatar': showAvatar,
+          });
+          final message = _message();
+          await _pumpMessage(tester, message, snapshot);
+          await tester.pumpAndSettle();
+          final surface = tester.getRect(find.byType(BubbleSurface));
+          final name = tester.getRect(find.text(message.roleName));
+          final metadata = tester.getRect(
+            find.text(formatModelProviderLabel(message, snapshot)),
+          );
+          expect(name.bottom, lessThanOrEqualTo(surface.top));
+          expect(metadata.top, greaterThanOrEqualTo(surface.bottom));
+          expect(tester.takeException(), isNull);
+          await tester.pumpWidget(const SizedBox.shrink());
+        },
+      );
+    }
+  }
+
   for (final style in ['cursor', 'bubble', 'bubble-wide']) {
     for (final showModel in [false, true]) {
       for (final showProvider in [false, true]) {
@@ -174,6 +202,10 @@ void main() {
           expect(find.byType(ProviderIdentityLogo), findsNothing);
           expect(find.byType(ChatAvatarImage), findsNothing);
         } else {
+          expect(
+            tester.getRect(find.text('Model:latest')).bottom,
+            lessThanOrEqualTo(tester.getRect(find.byType(BubbleSurface)).top),
+          );
           final logo = tester.widget<ProviderIdentityLogo>(
             find.byType(ProviderIdentityLogo),
           );

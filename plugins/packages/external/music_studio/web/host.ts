@@ -5,7 +5,7 @@ import type { Request, Snapshot, Project } from "../src/shared/model";
 declare global {
   interface Window {
     musicStudioControl?: LiveControl;
-    MusicHost?: { getTheme(): Promise<{ brightness: string }>; request(request: Request): Promise<unknown>; saveFile(name: string, base64: string): Promise<unknown> };
+    MusicHost?: { pickAudio(): Promise<{name:string; data:string}|null>; getTheme(): Promise<{ brightness: string }>; request(request: Request): Promise<unknown>; saveFile(name: string, base64: string): Promise<unknown> };
     __musicTest?: { audition(): unknown; navigation(): unknown; editor(): unknown; project(): Project; snapshot(): Promise<Snapshot>; request(request: Request): Promise<unknown>; render(includeAudio?: boolean): Promise<{ peak: number; bytes: number; dropped: number; audio?: string }>; play(): Promise<void>; stop(): void; state(): unknown };
   }
 }

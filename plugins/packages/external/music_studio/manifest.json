@@ -2,7 +2,7 @@
   "schema_version": 1,
   "toolpkg_id": "com.operit.music_studio",
   "api_version": "2.0.1",
-  "version": "0.1.4",
+  "version": "0.1.7",
   "main": "dist/main.js",
   "public_api": "src/api.ts",
   "display_name": {
@@ -10,8 +10,8 @@
     "en": "Music Studio", "ru": "Музыкальная студия"
   },
   "description": {
-    "zh": "AI优先的纯合成音乐工作台：时间线、钢琴卷帘、鼓机、合成音色、混音与效果器。七组AI子包，离线工程与WAV导出，无音频采样包。",
-    "en": "AI-first sample-free synthesis studio with piano roll, drums, mixer, effects and seven tool subpackages.", "ru": "Студия синтеза музыки без сэмплов: нотный редактор, ударные, микшер, эффекты и семь наборов инструментов для ИИ."
+    "zh": "支持采样和合成的音乐工作台：时间线、钢琴卷帘、鼓机、合成音色、混音与效果器。七组AI子包，离线工程与WAV导出，内置钢琴与弦乐采样。",
+    "en": "Music studio with sampling and synthesis with piano roll, drums, mixer, effects and seven tool subpackages.", "ru": "Музыкальная студия с семплером и синтезатором: нотный редактор, ударные, микшер, эффекты и семь наборов инструментов для ИИ."
   },
   "enabled_by_default": false,
   "subpackages": [

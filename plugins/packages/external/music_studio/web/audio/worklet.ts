@@ -22,15 +22,16 @@ class StudioProcessor extends AudioWorkletProcessor {
       try {
         if(data.type==='preview-load') {
           this.preview ??= new DspRuntime(this.module,sampleRate);
-          this.preview.load(data.project,false);
+          this.preview.load(data.project,false,data.clips);
         }
         else if(data.type==='preview-on')this.preview?.previewOn(data.pitch,data.velocity);
         else if(data.type==='preview-off')this.preview?.previewOff(data.pitch);
         else if(data.type==='preview-clear')this.preview?.api.reset();
         else if(data.type==='update') {
-          this.updateRuntime(data.project);
+          this.updateRuntime(data.project,data.clips);
           if(this.preview&&data.previewProject) {
-            if(!this.preview.updateProject(data.previewProject)) { this.preview.load(data.previewProject,false); }
+            if(!this.preview.updateProject(data.previewProject)) { const i=data.project.tracks.findIndex((t:Project['tracks'][number])=>t.id===data.previewProject.tracks[0].id);
+              this.preview.load(data.previewProject,false,[this.runtime.clips[i]]); }
           } else if(this.preview&&!data.previewProject)this.preview.api.reset();
         }
         else if(data.type==='parameter') {
@@ -42,7 +43,7 @@ class StudioProcessor extends AudioWorkletProcessor {
           }
           this.preview?.liveParameter(data.trackId,data.group,data.key,data.value,data.effectId);
         }
-        else if(data.type==='load')this.runtime.load(data.project);
+        else if(data.type==='load')this.runtime.load(data.project,true,data.clips);
         else if(data.type==='play'){this.runtime.seek(data.beat);this.runtime.playing=true;}
         else if(data.type==='pause'){this.runtime.playing=false;}
         else if(data.type==='stop'){this.runtime.playing=false;this.runtime.seek(data.beat??0);}
@@ -53,10 +54,10 @@ class StudioProcessor extends AudioWorkletProcessor {
     };
     this.port.postMessage({ready:true});
   }
-  private updateRuntime(project: Project): void {
+  private updateRuntime(project: Project,clips=this.runtime.clips): void {
     if(this.runtime.updateProject(project))return;
     const previous=this.runtime,next=new DspRuntime(this.module,sampleRate);
-    next.load(project);next.seek(previous.beat);next.playing=previous.playing;
+    next.load(project,true,clips);next.seek(previous.beat);next.playing=previous.playing;
     if(next.playing)next.resumeHeldNotes();
     this.runtime=next;
     this.fading=previous.playing?previous:null;this.fadePosition=0;

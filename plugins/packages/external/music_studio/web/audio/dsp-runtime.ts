@@ -1,10 +1,12 @@
 import { type Project, type Effect, audible, eventBeat } from '../../src/shared/model';
+import { SAMPLE_RATE } from '../../src/shared/samples';
 import { canUpdateInPlace } from './project-update';
 import { parseSynth } from '../../src/shared/validation';
 import { automationValue } from '../../src/shared/automation';
 export interface DspExports {
   memory: WebAssembly.Memory; scratch(): number; output(): number;
   init(rate: number, gain: number): void; set_track(t: number): void;
+  sample_buffer(t:number,frames:number,channels:number):number;
   add_fx(t: number, type: number, mix: number): number;
   update_fx(f: number,mix: number): number; has_note(t: number,pitch: number): number;
   update_track(t: number): void; set_gain(t: number,gain: number): void; set_master(gain: number): void;
@@ -14,7 +16,7 @@ export interface DspExports {
   render(frames: number): void; active(): number; dropped(): number; max_active(): number; track_peak(t: number): number;
 }
 interface Event { frame: number; duration: number; track: number; pitch: number; velocity: number }
-const engines = ['spectral', 'fm', 'ensemble', 'drums', 'atmosphere'];
+const engines = ['spectral', 'fm', 'ensemble', 'drums', 'atmosphere', 'piano', 'sampler'];
 const waves = ['sine', 'triangle', 'sawtooth', 'square', 'glass', 'hollow'];
 const effects = ['eq', 'filter', 'drive', 'chorus', 'delay', 'reverb', 'compressor'];
 /** RBJ normalized biquads, coefficients calculated once off the audio render hot path. */
@@ -70,11 +72,19 @@ export class DspRuntime {
     this.left=new Float32Array(this.api.memory.buffer,this.api.output(),128);
     this.right=new Float32Array(this.api.memory.buffer,this.api.output()+128*4,128);
   }
-  load(project: Project, allowLoop=true): void {
+  clips: (Float32Array|null)[] = [];
+  load(project: Project, allowLoop=true, clips: (Float32Array|null)[]=[]): void {
+    this.clips=clips;
     this.project=project; this.playing=false;this.blocks=this.wraps=0;
     this.api.init(this.rate,project.masterGain);
     project.tracks.forEach((t,i)=>{
       this.writeTrack(project,i);this.api.set_track(i);
+      if(t.sample){
+        const pcm=clips[i], {frames,channels}=t.sample;
+        const offset=this.api.sample_buffer(i,frames,channels);
+        if(!offset||pcm?.length!==frames*channels)throw Error('采样缓冲区无效');
+        new Float32Array(this.api.memory.buffer,offset,pcm.length).set(pcm);
+      }
       for(const e of t.effects.filter(e=>e.enabled)) {
         this.scratch.fill(0);this.scratch.set(effectParams(e,this.rate,project.bpm));
         if(this.api.add_fx(i,effects.indexOf(e.type),e.mix)<0) throw Error('DSP 效果器固定内存不足，请减少长延迟效果器');
@@ -91,6 +101,8 @@ export class DspRuntime {
       const s=parseSynth(t.synth);
       this.scratch.fill(0);
       this.scratch.set([engines.indexOf(s.engine), waves.indexOf(s.wave), waves.indexOf(s.waveB), s.blend,s.detune,s.unison,s.attack,s.decay,s.sustain,s.release,s.cutoff,s.resonance,s.fmRatio,s.fmDepth,s.brightness,s.width,s.filterEnv,s.lfoRate,s.lfoDepth,s.pitchSweep,audible(t,project)?t.gain:0,t.pan,s.unisonB,s.detuneB,s.widthB,s.oscBOctave,s.oscBSemitone,s.oscBFine,s.subLevel,s.subOctave,s.noiseLevel,s.phase,s.phaseRandom,s.haasMs,s.haasMix,s.bassMono]);
+      const clip=t.sample;
+      if(clip)this.scratch.set([clip.start,clip.end,clip.root,clip.transpose,clip.fine,['gate','loop','once'].indexOf(clip.mode),SAMPLE_RATE],36);
 
   }
   /** Returns false only when track/effect topology needs a crossfaded replacement. */
@@ -123,6 +135,9 @@ export class DspRuntime {
     if(group==='project'&&key==='masterGain'){this.project.masterGain=value;this.api.set_master(value);return true;}
     const i=this.project.tracks.findIndex(t=>t.id===trackId);if(i<0)return false;
     const t=this.project.tracks[i];
+    if(group==='sample'&&t.sample){
+      t.sample={...t.sample,[key]:value};this.writeTrack(this.project,i);this.api.update_track(i);return true;
+    }
     if(group==='track'&&key==='gain'){t.gain=value;this.api.set_gain(i,audible(t,this.project)?value:0);return true;}
     if(group==='track'&&key==='pan'){t.pan=value;this.updateAutomation();return true;}
     if(group==='synth'){t.synth={...t.synth,[key]:value};this.writeTrack(this.project,i);this.api.update_track(i);return true;}

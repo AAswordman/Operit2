@@ -8,7 +8,7 @@ const { PRESETS, makeEffect } = await load("src/shared/presets.ts");
 const { encodeWav } = await load("web/audio/wav.ts");
 const clone = x => JSON.parse(JSON.stringify(x));
 test("every factory template round trips with original presets", () => {
-  for (const id of TEMPLATES) { const p = demoProject(id); assert.deepEqual(parseProject(JSON.parse(JSON.stringify(p))), p); assert.ok(p.tracks.length >= 4); }
+  for (const id of TEMPLATES) { const p = demoProject(id); assert.deepEqual(parseProject(JSON.parse(JSON.stringify(p))), p); assert.ok(p.tracks.length >= 2); }
   for (const preset of PRESETS) assert.deepEqual(parseSynth(preset.synth), preset.synth);
 });
 test("seeded patterns deterministic apart from generated IDs", () => {
@@ -58,18 +58,20 @@ test("PCM16 WAV header, samples, finite clipping, stereo interleaving", () => {
   assert.equal(v.getInt16(44, true), -32768); assert.equal(v.getInt16(46, true), 16384); assert.equal(v.getInt16(52, true), 32767); assert.equal(v.getInt16(56, true), 0);
 });
 
-test("only the two supplied MIDIs are built in, without truncating note tracks", () => {
-  assert.deepEqual(TEMPLATES, ['the-world-revolving', 'field-of-hopes-and-dreams']);
-  for (const [template, title, tracks, notes, bars, tempo] of [
-    ['the-world-revolving', 'THE WORLD REVOLVING', 19, 11410, 160, 631580],
-    ['field-of-hopes-and-dreams', 'The Field of Hopes and Dreams', 17, 5275, 168, 480001],
+test("built-in MIDI demos retain their meters, duration and note tracks", () => {
+  assert.deepEqual(TEMPLATES, ['the-world-revolving', 'field-of-hopes-and-dreams', 'operit-coda', 'bach-prelude']);
+  for (const [template, title, tracks, notes, bars, tempo, meter, drums] of [
+    ['the-world-revolving', 'THE WORLD REVOLVING', 19, 11410, 160, 631580, 2, true],
+    ['field-of-hopes-and-dreams', 'The Field of Hopes and Dreams', 17, 5275, 168, 480001, 2, true],
+    ['operit-coda', 'Operit 2 · Coda', 9, 798, 45, 500000, 4, true],
+    ['bach-prelude', '巴赫 · C 大调前奏曲 BWV 846', 2, 549, 35, 1000000, 4, false],
   ]) {
     const p = parseProject(demoProject(template));
-    assert.equal(p.name, title); assert.equal(p.beatsPerBar, 2); assert.equal(p.bars, bars);
+    assert.equal(p.name, title); assert.equal(p.beatsPerBar, meter); assert.equal(p.bars, bars);
     assert.equal(p.bpm, 60000000 / tempo); assert.equal(p.tracks.length, tracks);
     assert.equal(p.tracks.reduce((n, t) => n + t.notes.length, 0), notes);
-    assert.equal(p.loop.enabled, false); assert.equal(p.sections.at(-1).start + p.sections.at(-1).length, p.bars * 2);
-    assert.ok(p.tracks.some(t => t.synth.engine === 'drums'));
+    assert.equal(p.loop.enabled, false); assert.equal(p.sections.at(-1).start + p.sections.at(-1).length, p.bars * meter);
+    assert.equal(p.tracks.some(t => t.synth.engine === 'drums'), drums);
     assert.ok(p.tracks.some(t => t.synth.engine !== 'drums'));
     const other = demoProject(template); p.tracks[0].notes[0].pitch = 0;
     assert.notEqual(other.tracks[0].notes[0].pitch, 0, 'templates must return independent projects');

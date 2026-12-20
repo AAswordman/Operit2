@@ -1,4 +1,5 @@
 import { LIMITS, type Project, type Synth, type Note, type Effect, type Track, type Section, type AutomationLane, copy } from "./model";
+import { FACTORY_SAMPLES, SAMPLE_RATE } from "./samples";
 import { EFFECTS } from "./presets";
 export function object(value: unknown, label = "object"): Record<string, unknown> { if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${label} must be an object`); return value as Record<string, unknown>; }
 export function number(value: unknown, min: number, max: number, label: string, integer = false): number { if (typeof value !== "number" || !Number.isFinite(value) || value < min || value > max || (integer && !Number.isInteger(value))) throw new Error(`${label}: expected ${integer ? "integer" : "number"} ${min}..${max}`); return value; }
@@ -12,7 +13,7 @@ export const SYNTH_RANGES: Record<string, [number, number]> = { blend: [0, 1], d
 export const SYNTH_INTEGERS = new Set(["unison", "unisonB", "oscBOctave", "oscBSemitone", "subOctave"]);
 export function parseSynth(raw: unknown): Synth {
   const o = object(raw, "synth"); const s: Record<string, unknown> = {
-    engine: choice(o.engine, ["spectral", "fm", "ensemble", "drums", "atmosphere"], "engine"),
+    engine: choice(o.engine, ["spectral", "fm", "ensemble", "drums", "atmosphere", "piano", "sampler"], "engine"),
     wave: choice(o.wave, ["sine", "triangle", "sawtooth", "square", "glass", "hollow"], "wave"),
     waveB: choice(o.waveB, ["sine", "triangle", "sawtooth", "square", "glass", "hollow"], "waveB"),
   };
@@ -49,13 +50,44 @@ export function parseAutomation(raw: unknown, end: number): AutomationLane[] {
   if (new Set(lanes.map(l => l.target)).size !== lanes.length) throw new Error("Duplicate automation target");
   return lanes;
 }
+function parseSample(raw: unknown): NonNullable<Track["sample"]> {
+  const o = object(raw, "sample");
+  const source = id(o.source), name = text(o.name, "sample.name");
+  const frames = number(o.frames, 32, SAMPLE_RATE * LIMITS.sampleSeconds, "sample.frames", true);
+  const channels = number(o.channels, 1, 2, "sample.channels", true);
+  const start = number(o.start, 0, frames - 32, "sample.start", true);
+  const end = number(o.end, start + 32, frames, "sample.end", true);
+  const clip: NonNullable<Track["sample"]> = { name, source, frames, channels, start, end,
+    root: number(o.root, 0, 127, "sample.root", true),
+    transpose: number(o.transpose, -24, 24, "sample.transpose", true),
+    fine: number(o.fine, -100, 100, "sample.fine", true),
+    mode: choice(o.mode, ["gate", "loop", "once"], "sample.mode") };
+  if (source === "user") {
+    const bytes = Math.ceil(frames * channels / 2);
+    const size = Math.ceil(bytes / 3) * 4;
+    const data = text(o.data, "sample.data", size);
+    if (data.length !== size || !/^[A-Za-z0-9+/]+={0,2}$/.test(data) ||
+        size / 4 * 3 - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0) !== bytes)
+      throw Error("采样数据长度或编码错误");
+    clip.data = data;
+  } else {
+    const original = FACTORY_SAMPLES["sample-" + source];
+    if (!original || frames !== original.frames || channels !== original.channels) throw Error("内置采样无效");
+  }
+  return clip;
+}
 export function parseProject(raw: unknown): Project {
   const p = object(raw, "project"); if (p.format !== "operit-music" || p.version !== 1) throw new Error("Unsupported project format/version");
   const bars = number(p.bars, 1, LIMITS.bars, "bars", true); const beatsPerBar = number(p.beatsPerBar, 1, 7, "beatsPerBar", true); const end = bars * beatsPerBar;
   const tracks = unique(array(p.tracks, LIMITS.tracks, "tracks").map((item): Track => {
     const t = object(item, "track"); const color = text(t.color, "color", 7); if (!/^#[a-fA-F0-9]{6}$/.test(color)) throw new Error("Expected #RRGGBB color");
-    return { id: id(t.id), name: text(t.name, "track.name"), color, preset: text(t.preset, "preset"), synth: parseSynth(t.synth), notes: unique(array(t.notes, LIMITS.notes, "notes").map(n => parseNote(n, end)), "notes"), effects: unique(array(t.effects, LIMITS.effects, "effects").map(parseEffect), "effects"), gain: number(t.gain, 0, 1.5, "gain"), pan: number(t.pan, -1, 1, "pan"), mute: bool(t.mute, "mute"), solo: bool(t.solo, "solo"), automation: parseAutomation(t.automation ?? [], end) };
+    const synth = parseSynth(t.synth);
+    const sample = t.sample === undefined ? undefined : parseSample(t.sample);
+    if (synth.engine === "sampler" && !sample) throw Error("请先选择采样音色或导入音频");
+    return { id: id(t.id), name: text(t.name, "track.name"), color, preset: text(t.preset, "preset"), synth, ...(sample ? { sample } : {}), notes: unique(array(t.notes, LIMITS.notes, "notes").map(n => parseNote(n, end)), "notes"), effects: unique(array(t.effects, LIMITS.effects, "effects").map(parseEffect), "effects"), gain: number(t.gain, 0, 1.5, "gain"), pan: number(t.pan, -1, 1, "pan"), mute: bool(t.mute, "mute"), solo: bool(t.solo, "solo"), automation: parseAutomation(t.automation ?? [], end) };
   }), "tracks");
+  if (tracks.reduce((n, t) => n + (t.sample ? t.sample.frames * t.sample.channels : 0), 0) > LIMITS.sampleValues)
+    throw Error("工程采样容量不足，请缩短选区或移除不用的采样轨");
   if (tracks.reduce((n, t) => n + t.notes.length, 0) > LIMITS.totalNotes) throw new Error(`Project has more than ${LIMITS.totalNotes} notes`);
   const loop = object(p.loop, "loop"); const start = number(loop.start, 0, end - 0.01, "loop.start");
   const sections = unique(array(p.sections, 64, "sections").map((raw): Section => {

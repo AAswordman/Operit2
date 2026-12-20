@@ -1,4 +1,4 @@
-/* Fixed-memory, sample-free stereo DSP. No malloc, host imports, or audio-node creation.
+/* Fixed-memory, stereo DSP. No malloc, host imports, or audio-node creation.
  * ABI: write parameters into scratch(), then configure tracks/effects; render <=128 frames.
  * All sound generation AND all seven insert effects execute in WebAssembly.
  */
@@ -8,7 +8,13 @@ typedef unsigned int u32;
 #define FX 144
 #define ARENA (8*1024*1024)
 #define UNISON 8
-#define PARAMS 36
+#define PARAMS 43
+#define SAMPLE_VALUES 2000000
+#define SAMPLER 6
+/* Track parameters 36..42: first frame, exclusive end, root, transpose,
+ * cents, playback mode (gate/loop/one-shot), source rate. */
+static float samples[SAMPLE_VALUES];
+static int samplesUsed;
 #define HAAS_SIZE 8192
 #define PI 3.14159265358979323846f
 static float sr=48000, master=.72f, smMaster=.72f, mixAlpha=.004f, scratchpad[128], output[256];
@@ -19,7 +25,17 @@ static float clamp(float x,float a,float b){return x<a?a:x>b?b:x;}
 static float absf(float x){return x<0?-x:x;}
 static float wrap(float x){return x-__builtin_floorf(x);}
 static float sinp(float p){p=wrap(p)*2048;int i=(int)p;return sine[i]+(sine[i+1]-sine[i])*(p-i);}
-static float exp2f_(float x){x=clamp(x,-32,24);int n=(int)__builtin_floorf(x);float f=(x-n)*.69314718056f;union{u32 i;float f;}v;v.i=(u32)(n+127)<<23;return v.f*(1+f*(1+f*(.5f+f*(.16666667f+f*(.04166667f+f*.00833333f)))));}
+/* Center the polynomial on the nearest power of two. In particular, a
+ * per-sample decay exponent just below zero must not approximate exp(ln 2)
+ * thousands of times per second: that error used to choke long sustains. */
+static float exp2f_(float x){
+ x=clamp(x,-32,24);
+ int n=(int)__builtin_floorf(x+.5f);
+ float f=(x-n)*.69314718056f;
+ union{u32 i;float f;}v;
+ v.i=(u32)(n+127)<<23;
+ return v.f*(1+f*(1+f*(.5f+f*(.16666667f+f*(.04166667f+f*(.00833333f+f*.001388889f))))));
+}
 static float decayFactor(float seconds){return exp2f_(-1.442695f/(sr*seconds));}
 static float noise(void){randomState^=randomState<<13;randomState^=randomState>>17;randomState^=randomState<<5;return (float)(randomState>>8)*(1.f/8388608.f)-1;}
 static float sat(float x){x=clamp(x,-3,3);return x*(27+x*x)/(27+9*x*x);}
@@ -40,8 +56,15 @@ static float osc(int type,float p,float dt){
 }
 typedef struct{float z1,z2;} BState;
 typedef struct{int type,next,offset,size,pos;float mix,p[24],state[12],phase;BState b[6];} Effect;
-typedef struct{float p[PARAMS],det[16],pl[16],pr[16],level,pan,cutoff,smLevel,smPan,smCutoff,smGain,peak,lp[2],sideLow[2],sideAlpha;int first,last,haasPos;} Track;
+typedef struct{float p[PARAMS],det[16],pl[16],pr[16],level,pan,cutoff,smLevel,smPan,smCutoff,smGain,peak,lp[2],sideLow[2],sideAlpha;int first,last,haasPos,sampleOffset,frames,channels;} Track;
+#define MODES 12
+typedef struct {
+ float phase[MODES],step[MODES],level[MODES],damping[MODES];
+ float beating,hammer,hammerDecay,hammerLow,bridge,bridgeDecay;
+ u32 seed;
+} Piano;
 typedef struct{int live,track,pitch,age,gate,release,attack,decay,total;BState filter[2];float phase[16],inc[16],coeff[5],coeffStep[5],env,amp,releaseStart,lp[4],fm,decayMul,noiseLow,drumPhase,subPhase,subInc;
+ Piano piano;float motion,center;double cursor;
  BState airFilter[6];float airCoeff[15],airStep[15],airMotion[2],airControl[4];u32 airRandom;} Voice;
 static Track tracks[TRACKS]; static Voice voices[VOICES];static Effect effects[FX]; static int fxCount;
 static float busL[TRACKS][128],busR[TRACKS][128],haasL[TRACKS][HAAS_SIZE],haasR[TRACKS][HAAS_SIZE];
@@ -53,7 +76,7 @@ __attribute__((export_name("max_active"))) int max_active(void){return maxActive
 __attribute__((export_name("track_peak"))) float track_peak(int t){return t>=0&&t<trackCount?tracks[t].peak:0;}
 static void clear(void* p,int bytes){unsigned char* c=p;for(int i=0;i<bytes;i++)c[i]=0;}
 __attribute__((export_name("init"))) void init(float rate,float gain){
- sr=rate;master=smMaster=gain;mixAlpha=1-exp2f_(-1.442695f/(sr*.005f));used=fxCount=trackCount=activeCount=droppedCount=maxActive=0;randomState=0x12345678;
+ samplesUsed=0;sr=rate;master=smMaster=gain;mixAlpha=1-exp2f_(-1.442695f/(sr*.005f));used=fxCount=trackCount=activeCount=droppedCount=maxActive=0;randomState=0x12345678;
  clear(tracks,sizeof(tracks));clear(voices,sizeof(voices));clear(effects,sizeof(effects));
  for(int i=0;i<=2048;i++){float x=(float)i/2048*2*PI; if(x>PI)x-=2*PI;if(x>PI*.5f)x=PI-x;else if(x<-PI*.5f)x=-PI-x;float x2=x*x;sine[i]=x*(1+x2*(-1.f/6+x2*(1.f/120+x2*(-1.f/5040+x2*(1.f/362880+x2*(-1.f/39916800))))));}
  sine[0]=sine[1024]=sine[2048]=0;sine[512]=1;sine[1536]=-1;
@@ -78,6 +101,12 @@ __attribute__((export_name("set_track"))) void set_track(int t){
  update_spread(tr);
 
 }
+__attribute__((export_name("sample_buffer"))) float* sample_buffer(int t,int frames,int channels){
+ if(t<0||t>=trackCount||channels<1||channels>2||frames<32||frames>(SAMPLE_VALUES-samplesUsed)/channels)return 0;
+ Track* tr=&tracks[t];tr->sampleOffset=samplesUsed;tr->frames=frames;tr->channels=channels;
+ samplesUsed+=frames*channels;
+ return samples+tr->sampleOffset;
+}
 /* Live controls keep all phase/envelope/filter/effect state and transport position. */
 __attribute__((export_name("set_master"))) void set_master(float gain){master=clamp(gain,0,1);}
 __attribute__((export_name("set_gain"))) void set_gain(int t,float gain){if(t>=0&&t<trackCount)tracks[t].p[20]=clamp(gain,0,1.5f);}
@@ -101,7 +130,7 @@ __attribute__((export_name("update_track"))) void update_track(int t){
 __attribute__((export_name("add_fx"))) int add_fx(int t,int type,float mix){
  if(t<0||t>=trackCount||fxCount>=FX)return -1;
  Effect* e=&effects[fxCount];e->type=type;e->mix=mix;e->next=-1;for(int i=0;i<24;i++)e->p[i]=scratchpad[i];
- int size=type==4?(int)e->p[2]:type==3?4096:type==5?16384:0; // 4 independent 4096-sample reverb lines
+ int size=type==4?(int)e->p[2]:type==3?4096:type==5?16384:0; // 4 feedback + 4 diffusion lines, 4096 samples each
  if(used+size*2>ARENA)return -2;
  e->offset=used;e->size=size;clear(arena+used,size*2*sizeof(float));used+=size*2;
  if(tracks[t].last>=0)effects[tracks[t].last].next=fxCount;else tracks[t].first=fxCount;
@@ -137,7 +166,12 @@ __attribute__((export_name("note"))) void note(int track,int pitch,float velocit
  if(slot<0){droppedCount++;return;}
  Voice* v=&voices[slot];clear(v,sizeof(*v));v->live=1;v->track=track;v->pitch=pitch;v->gate=duration;
  Track* t=&tracks[track];float* p=t->p;v->attack=(int)(clamp(p[6]*sr,1,duration*.45f));v->decay=(int)(p[7]*sr);v->release=(int)(p[9]*sr);v->amp=velocity;
- v->decayMul=decayFactor(p[7]*.3f);v->total=duration+v->release;
+ if(p[0]==SAMPLER){
+  if(!t->frames){v->live=0;return;}
+  v->cursor=p[36];
+  if(p[41]==2)v->gate=(int)(sr*240);
+ }
+ v->decayMul=decayFactor(p[7]*.3f);v->total=v->gate+v->release;
  if(p[0]==3){float length=drum_length(pitch,p[7]);v->total=(int)(length*sr);v->decayMul=decayFactor(length*.2f);v->env=1;}
  for(int bank=0;bank<2;bank++)for(int u=0;u<(int)p[bank?22:5];u++){
   int slot=bank*UNISON+u;
@@ -151,7 +185,7 @@ __attribute__((export_name("note"))) void note(int track,int pitch,float velocit
 __attribute__((export_name("note_off"))) void note_off(int track,int pitch){
  for(int i=0;i<VOICES;i++){
   Voice* v=&voices[i];if(!v->live||v->track!=track||(pitch>=0&&v->pitch!=pitch)||v->age>=v->gate)continue;
-  if(tracks[track].p[0]==3)continue; /* Percussion remains a natural one-shot. */
+  if(tracks[track].p[0]==3||(tracks[track].p[0]==SAMPLER&&tracks[track].p[41]==2))continue; /* Percussion remains a natural one-shot. */
   v->gate=v->age;v->releaseStart=v->env;v->total=v->age+v->release;
  }
 }
@@ -160,6 +194,7 @@ static float biquad(float x,float* c,BState* s){float y=c[0]*x+s->z1;s->z1=c[1]*
  * Interpolate RBJ coefficients over 16 samples to avoid stepped cutoff/LFO modulation. */
 static void voice_coeff(Voice* v,float* p,int age,float* coeff){
  float cutoff=p[10]*exp2f_(p[16]*(1-clamp((float)age/(p[16]<0?v->gate:(v->decay?v->decay:1)),0,1))+p[18]*sinp((float)age/sr*p[17]));
+ if(p[0]==2)cutoff*=.52f+.64f*v->amp;
  cutoff=clamp(cutoff,40,sr*.4f);
  float c=sinp(cutoff/sr+.25f),a=sinp(cutoff/sr)/(2*clamp(p[11],.1f,12)),inv=1/(1+a);
  coeff[0]=(1-c)*.5f*inv;coeff[1]=(1-c)*inv;coeff[2]=coeff[0];coeff[3]=-2*c*inv;coeff[4]=(1-a)*inv;
@@ -168,7 +203,11 @@ static void voice_coeff(Voice* v,float* p,int age,float* coeff){
  * Independent mid/side excitations have a per-voice PRNG: render chunk size and
  * other voices cannot change the stochastic texture. Width=0 collapses to mono.
  * Slow drift is continuous across blocks; coefficient ramps are sample-clocked. */
-static float air_noise(Voice* v){v->airRandom^=v->airRandom<<13;v->airRandom^=v->airRandom>>17;v->airRandom^=v->airRandom<<5;return (float)(v->airRandom>>8)*(1.f/8388608.f)-1;}
+static float excitation(u32* seed){
+ *seed^=*seed<<13;*seed^=*seed>>17;*seed^=*seed<<5;
+ return (float)(*seed>>8)*(1.f/8388608.f)-1;
+}
+static float air_noise(Voice* v){return excitation(&v->airRandom);}
 static void air_coeff(Voice* v,float* p,float* c){
  float bright=clamp(p[14],0,1),drift=.15f*sinp(v->airMotion[0])+.08f*sinp(v->airMotion[1]);
  float centers[3]={650,1900,5100};float qs[3]={.62f,.8f,.65f};
@@ -206,10 +245,123 @@ static void air_sample(Voice* v,float* p,float pitchFactor,float* left,float* ri
  for(int j=0;j<15;j++)v->airCoeff[j]+=v->airStep[j];
  v->airMotion[0]=wrap(v->airMotion[0]+.037f/sr);v->airMotion[1]=wrap(v->airMotion[1]+.061f/sr);
 }
+/* Stiff string modes. Normalize the dispersion curve at the fundamental.
+ * Higher modes lose energy faster, especially in the treble register. */
+static void piano_start(Voice* v){
+ Piano* s=&v->piano;
+ const float weights[MODES]={1,.52f,.33f,.19f,.14f,.10f,.046f,.014f,-.036f,-.067f,-.058f,-.04f};
+ float hz=frequencies[v->pitch],b=.00011f+.00022f*(hz/440)*(hz/440);
+ for(int j=0;j<MODES;j++){
+  float h=j+1;
+  s->step[j]=hz/sr*h*__builtin_sqrtf((1+b*h*h)/(1+b));
+  s->level[j]=weights[j];
+  s->phase[j]=wrap(.08f*sinp(.31f*h+.013f*v->pitch));
+  s->damping[j]=decayFactor(2.8f/(1+hz/390+j*.46f+j*j*.30f));
+ }
+ s->hammer=1;s->hammerDecay=decayFactor(.014f);
+ s->bridge=1;s->bridgeDecay=decayFactor(.058f);
+ s->seed=0xa2b3c409u^(u32)v->pitch;
+}
+static void piano_sample(Voice* v,float* p,float pitchFactor,float* left,float* right){
+ Piano* s=&v->piano;
+ if(!s->seed)piano_start(v);
+ float dt=s->step[0]*pitchFactor;
+ float strike=(.24f+.76f*v->amp)*(.32f+1.22f*p[14]);
+ float mid=0,side=0;
+ /* Two slightly detuned outer strings reinforce the center string. Keep
+  * the bass centered and taper all modes before their Nyquist crossing. */
+ float split=dt*p[4]*.00057762f;
+ s->beating=wrap(s->beating+split);
+ for(int j=0;j<MODES;j++){
+  float f=s->step[j]*pitchFactor;
+  s->phase[j]=wrap(s->phase[j]+f);
+  float edge=f+(j<4?(j+1)*split:0);
+  float gain=s->level[j]*clamp((.475f-edge)*16,0,1);
+  s->level[j]=absf(s->level[j])<1.e-20f?0:s->level[j]*s->damping[j];
+  if(gain==0)continue;
+  if(j)gain*=j<3?strike*(.74f+.46f*s->bridge):strike*strike*(.58f+1.55f*s->bridge);
+  float phase=s->phase[j],x=sinp(phase);
+  if(j<4){
+   float offset=(j+1)*s->beating;
+   float a=sinp(phase+offset),b=sinp(phase-offset);
+   side+=gain*.23f*(a-b);
+   x=.64f*x+.18f*(a+b);
+  }
+  mid+=x*gain;
+ }
+ if(s->bridge>.00001f)s->bridge*=s->bridgeDecay;
+ if(s->hammer>.00001f){
+  s->hammerLow+=clamp(9500/sr,0,1)*(excitation(&s->seed)-s->hammerLow);
+  /* Short, low-passed key impact under the pitched attack. */
+  mid+=s->hammerLow*s->hammer*strike*.54f;
+  mid+=.13f*s->hammer*sinp(118.f*v->age/sr);
+  s->hammer*=s->hammerDecay;
+ }
+ side*=p[15]*clamp((frequencies[v->pitch]-65)/130,0,1);
+ *left=.235f*(mid+side);*right=.235f*(mid-side);
+}
+/* Parallel clean carrier preserves the fundamental at high modulation depth.
+ * Limit the index as the available sideband bandwidth shrinks. */
+static void fm_sample(Voice* v,float* p,float pitchFactor,float* left,float* right){
+ float dt=clamp(frequencies[v->pitch]/sr*pitchFactor,.000001f,.45f),mod=dt*p[12];
+ float strike=(.28f+.72f*v->amp)*(.38f+.82f*p[14]);
+ float index=p[13]*strike*(.16f+.84f*exp2f_(-(float)v->age/(sr*p[7])*5));
+ index=clamp(index,0,clamp((.46f-dt)/mod-1,0,10));
+ v->fm=wrap(v->fm+mod);v->phase[0]=wrap(v->phase[0]+dt);
+ float phase=v->phase[0],pm=sinp(v->fm)*index*.15915494f;
+ float mid=.105f*sinp(phase)+.17f*sinp(phase+pm);
+ v->motion=wrap(v->motion+dt*.00145f);
+ float side=.054f*p[15]*clamp((frequencies[v->pitch]-100)/200,0,1)
+            *sinp(v->motion)*sinp(phase+.25f+pm);
+ *left=mid+side;*right=mid-side;
+}
+/* Cubic interpolation within the selected range. A shared fractional
+ * read head keeps the stereo image intact during pitch changes. */
+static float read_clip(float* pcm,int stride,int start,int end,double at){
+ int i=(int)at;float x=(float)(at-i);
+ float a=pcm[(i>start?i-1:i)*stride],b=pcm[i*stride];
+ float c=pcm[(i+1<end?i+1:end-1)*stride],d=pcm[(i+2<end?i+2:end-1)*stride];
+ return b+.5f*x*(c-a+x*(2*a-5*b+4*c-d+x*(3*(b-c)+d-a)));
+}
+static void play_clip(Voice* v,Track* tr,float pitchFactor,float* l,float* r){
+ float* p=tr->p;
+ int start=(int)clamp(p[36],0,tr->frames-32),end=(int)clamp(p[37],start+32,tr->frames);
+ int loop=p[41]==1,channels=tr->channels;
+ float speed=p[42]/sr*exp2f_((v->pitch-p[38]+p[39]+p[40]*.01f)/12)*pitchFactor;
+ float fade=clamp(p[42]*.045f,1,(end-start)*.125f);
+ /* The first pass includes the attack. Only repeat the sustain portion. */
+ int repeat=start+(end-start)/3;
+ if(v->cursor<start)v->cursor=start;
+ if(v->cursor>=end){
+  if(!loop){v->total=v->age;return;}
+  double span=end-repeat-fade;
+  v->cursor-=span*(1+__builtin_floor((v->cursor-end)/span));
+ }
+ float remaining=(float)(end-v->cursor);
+ float mix=loop?clamp(1-remaining/fade,0,1):0;
+ mix=mix*mix*(3-2*mix);
+ float level=.49f*(loop?1:clamp(remaining/(.006f*sr*speed),0,1));
+ for(int ch=0;ch<channels;ch++){
+  float* pcm=samples+tr->sampleOffset+ch;
+  float x=read_clip(pcm,channels,start,end,v->cursor);
+  if(mix>0)x+=mix*(read_clip(pcm,channels,start,end,repeat+fade-remaining)-x);
+  if(ch==0)*l=level*x;else *r=level*x;
+ }
+ if(channels==1)*r=*l;
+ v->cursor+=speed;
+}
 /* Coherent zero-detune stacks must not grow louder just because voice count increases. */
 static float bank_gain(float* p,int bank){
  float count=p[bank?22:5],detune=p[bank?23:4];
  return .22f/(detune==0&&p[32]==0?count:__builtin_sqrtf(count));
+}
+/* Diffuse the first reflections in the unused half of the FDN arena.
+ * Two all-pass stages per side, with different lengths and unity energy. */
+static float diffuse(float x,float* line,int pos,int lag){
+ float delayed=line[(pos-lag)&4095];
+ float y=delayed-.62f*x;
+ line[pos]=absf(y)<1.e-20f && absf(x)<1.e-20f?0:x+.62f*y;
+ return y;
 }
 static void fx_sample(Effect* e,float* l,float* r){
  float a=*l,b=*r,dl=a,dr=b;float* p=e->p;float* d=arena+e->offset;
@@ -224,9 +376,11 @@ static void fx_sample(Effect* e,float* l,float* r){
   dl=d[at];dr=d[e->size+at];float fb=p[1];d[pos]=a+(p[3]>.5f?dr:dl)*fb;d[e->size+pos]=b+(p[3]>.5f?dl:dr)*fb;e->pos=pos+1==e->size?0:pos+1;
  }else if(e->type==5){ // Four-line damped, orthogonal feedback delay network, stereo output.
   int pos=e->pos;float v[4];int lengths[4]={1499,1789,2131,2539};
-  for(int j=0;j<4;j++){int len=(int)(lengths[j]*p[0]);len= (int)clamp(len,80,4095);int at=(pos-len)&4095;float x=d[j*4096+at];e->state[j]+=.32f*(x-e->state[j]);v[j]=e->state[j];}
+  for(int j=0;j<4;j++){int len=(int)(lengths[j]*p[0]);len= (int)clamp(len,80,4095);int at=(pos-len)&4095;float x=d[j*4096+at];e->state[j]+=.32f*(x-e->state[j]);if(absf(e->state[j])<1.e-20f)e->state[j]=0;v[j]=e->state[j];}
   float sum=(v[0]+v[1]+v[2]+v[3])*.5f;
-  for(int j=0;j<4;j++)d[j*4096+pos]=((j&1)?b:a)*.4f+(sum-v[j])*p[j+1];
+  float sendL=diffuse(diffuse(a,d+16384,pos,(int)(sr*.00473f)),d+20480,pos,(int)(sr*.00917f));
+  float sendR=diffuse(diffuse(b,d+24576,pos,(int)(sr*.00541f)),d+28672,pos,(int)(sr*.00827f));
+  for(int j=0;j<4;j++)d[j*4096+pos]=((j&1)?sendR:sendL)*.48f+(sum-v[j])*p[j+1];
   dl=(v[0]+v[2]-v[1])*.65f;dr=(v[1]+v[3]-v[2])*.65f;e->pos=(pos+1)&4095;
  }else if(e->type==6){float peak=absf(a)>absf(b)?absf(a):absf(b);float coef=peak>e->state[0]?p[2]:p[3];e->state[0]=peak+(e->state[0]-peak)*coef;float ratio=e->state[0]/p[0];float gain=ratio>1?1/(1+(ratio-1)*(1-1/p[1])):1;dl=a*gain;dr=b*gain;}
  *l=a*(1-e->mix)+dl*e->mix;*r=b*(1-e->mix)+dr*e->mix;
@@ -248,7 +402,11 @@ __attribute__((export_name("render"))) void render(int frames){
    if(engine==3){
     float t=(float)v->age/sr;int pitch=v->pitch;float n=noise();v->noiseLow+=.12f*(n-v->noiseLow);float high=(n-v->noiseLow)*(.25f+.75f*p[14]);
     if(pitch==35||pitch==36){float hz=47+125*exp2f_(-t*70);v->drumPhase=wrap(v->drumPhase+hz/sr);l=sat(sinp(v->drumPhase)*1.8f)*v->env*.72f+high*.1f*exp2f_(-t*280);}
-    else if(pitch==38||pitch==40){v->drumPhase=wrap(v->drumPhase+(175+80*exp2f_(-t*50))/sr);l=(sinp(v->drumPhase)*exp2f_(-t*35)*.55f+high*.65f)*v->env;}
+    else if(pitch==38||pitch==40){
+     v->drumPhase=wrap(v->drumPhase+(175+80*exp2f_(-t*50))/sr);
+     float body=sinp(v->drumPhase)+.46f*sinp(v->drumPhase*2);
+     v->lp[0]+=.48f*(high-v->lp[0]);
+     l=(body*exp2f_(-t*19)*.46f+v->lp[0]*.62f+high*.17f)*v->env;}
     else if(pitch==39){float burst=t<.024f?(.3f+.7f*sinp(t*130)*sinp(t*130)):1;l=high*.7f*v->env*burst;}
     else if(pitch==42||pitch==44||pitch==46||is_cymbal(pitch)){l=high*v->env*.25f;}
     else if(tom_hz(pitch)>0){float hz=tom_hz(pitch);v->drumPhase=wrap(v->drumPhase+hz/sr*(1+.5f*exp2f_(-t*30)));l=sinp(v->drumPhase)*v->env*.5f+high*.03f*v->env;}
@@ -266,14 +424,30 @@ __attribute__((export_name("render"))) void render(int frames){
    }else{
     if(v->age<v->gate){if(v->age<v->attack){float u=(float)v->age/(v->attack?v->attack:1);v->env=u*u*(3-2*u);}else if(v->age==v->attack)v->env=1;else v->env=p[8]+(v->env-p[8])*v->decayMul;v->releaseStart=v->env;}
     else {float remaining=clamp(1.f-(float)(v->age-v->gate)/(v->release?v->release:1),0,1);v->env=v->releaseStart*remaining*remaining;}
-    if(engine==4)air_sample(v,p,pitchFactor,&l,&r);
-    else if(engine==1){float index=p[13]*(.12f+.88f*exp2f_(-(float)v->age/(sr*p[7])*4));v->fm=wrap(v->fm+v->inc[0]*p[12]*pitchFactor);v->phase[0]=wrap(v->phase[0]+v->inc[0]*pitchFactor);l=r=sinp(v->phase[0]+sinp(v->fm)*index*.15915494f)*.28f;}
-    else for(int bank=0;bank<2;bank++){
-     float gain=norms[bank]*(bank?p[3]:1-p[3]);
-     if(gain==0)continue;
-     for(int u=0;u<(int)p[bank?22:5];u++){int slot=bank*UNISON+u;float dt=clamp(v->inc[slot]*pitchFactor,.000001f,.45f);
-      v->phase[slot]=wrap(v->phase[slot]+dt);float x=osc((int)p[bank?2:1],v->phase[slot],dt)*gain;
-      l+=x*tr->pl[slot];r+=x*tr->pr[slot];
+    if(engine==SAMPLER)play_clip(v,tr,pitchFactor,&l,&r);
+    else if(engine==5)piano_sample(v,p,pitchFactor,&l,&r);
+    else if(engine==4)air_sample(v,p,pitchFactor,&l,&r);
+    else if(engine==1)fm_sample(v,p,pitchFactor,&l,&r);
+    else {
+     float vibrato=0;
+     if(engine==2){
+      /* A held bow settles into vibrato. Independent banks drift around a
+       * centered player so random unison phases cannot hollow out the note. */
+      v->motion=wrap(v->motion+(4.6f+.73f*sinp(v->pitch*.37f))/sr);
+      vibrato=.0028f*sinp(v->motion)*clamp((v->age/sr-.08f)*3,0,1);
+      float dt=clamp(frequencies[v->pitch]/sr*pitchFactor*(1+vibrato),.000001f,.45f);
+      v->center=wrap(v->center+dt);
+      l=r=.065f*osc((int)p[1],v->center,dt)*(1-p[3]);
+     }
+     for(int bank=0;bank<2;bank++){
+      float gain=norms[bank]*(bank?p[3]:1-p[3]);
+      float tuning=pitchFactor*(1+(bank?-.66f:1)*vibrato);
+      if(gain==0)continue;
+      for(int u=0;u<(int)p[bank?22:5];u++){
+       int slot=bank*UNISON+u;float dt=clamp(v->inc[slot]*tuning,.000001f,.45f);
+       v->phase[slot]=wrap(v->phase[slot]+dt);float x=osc((int)p[bank?2:1],v->phase[slot],dt)*gain;
+       l+=x*tr->pl[slot];r+=x*tr->pr[slot];
+      }
      }
     }
     if((engine==0||engine==1||engine==2)&&p[30]>0){float n=noise()*.22f*p[30];l+=n;r+=n;}
@@ -303,7 +477,7 @@ __attribute__((export_name("render"))) void render(int frames){
    }
    // Complementary M/S crossover: retain the mid, attenuate low-frequency side.
    // After inserts and Haas, so neither can spread the sub again.
-   if(tr->p[35]>0){float mid=(l+r)*.5f,side=(l-r)*.5f;for(int pole=0;pole<2;pole++){tr->sideLow[pole]+=tr->sideAlpha*(side-tr->sideLow[pole]);side-=tr->sideLow[pole];}l=mid+side;r=mid-side;}
+   if(tr->p[35]>0){float mid=(l+r)*.5f,side=(l-r)*.5f;for(int pole=0;pole<2;pole++){tr->sideLow[pole]+=tr->sideAlpha*(side-tr->sideLow[pole]);if(absf(tr->sideLow[pole])<1.e-20f)tr->sideLow[pole]=0;side-=tr->sideLow[pole];}l=mid+side;r=mid-side;}
    float pan=tr->smPan;if(pan>0){r+=l*pan;l*=1-pan;}else{l-=r*pan;r*=1+pan;}
    tr->smGain+=(tr->p[20]-tr->smGain)*mixAlpha;
    if(absf(tr->p[20]-tr->smGain)<.0000001f)tr->smGain=tr->p[20];

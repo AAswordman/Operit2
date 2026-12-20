@@ -19,14 +19,24 @@
 | `music_arrangement` | configure, generate_pattern, sections, automation, batch |
 | `music_transport` | status, control, render_wav |
 
-以 `src/packages/*.ts` 中的 METADATA 为实际参数签名来源。`music_project.create` 的 template 可为 `the-world-revolving`、`field-of-hopes-and-dreams`；不指定则新建空白工程。初次安装展示工程则默认为用户提供的 THE WORLD REVOLVING 完整 MIDI 示范。
+以 `src/packages/*.ts` 中的 METADATA 为实际参数签名来源。`music_project.create` 的 template 可为 `the-world-revolving`、`field-of-hopes-and-dreams`、`operit-coda`、`bach-prelude`；不指定则新建空白工程。初次安装展示工程则默认为用户提供的 THE WORLD REVOLVING 完整 MIDI 示范。
+
+## 采样音色
+
+用 `track.add` 或 `track.preset` 选择 `sample-grand`、`sample-low`、`sample-violin`、`sample-viola`、`sample-cello` 或 `sample-bass`。录音由用户从工作台选择并裁切。在 `music_arrangement.batch` 中通过 `sample.set` 调整已有采样，例如：
+
+```json
+[{"type":"sample.set","trackId":"midi_t3","patch":{"root":76,"transpose":0,"fine":-5,"mode":"loop"}}]
+```
+
+`root` 是原音 MIDI 编号，`transpose` 为 ±24 半音，`fine` 为 ±100 音分。`start` 和 `end` 是 24 kHz 采样帧，左闭右开，最短 32 帧。`mode` 可选 `gate`、`loop` 和 `once`。变速移调会同时改变时长。
 
 ## 时间、音高与增益
 
 - `start / duration / beat` 是从 0 开始的**四分音符拍**，不是秒或小节。4/4 的第 17 小节起点为 64 拍。
 - 音高 MIDI 0..127，力度 0.01..1，音符时长至少 0.01 拍，不得越过工程结尾。
 - `gain` 是线性轨道增益，`pan` 为 -1..1；自动化 level 是轨道效果之后的额外倍率。
-- 空白工程默认循环；两首 MIDI 示范默认完整 song mode。
+- 空白工程默认循环；四首 MIDI 示范默认完整 song mode。
 - 不要把每拍/每个音符拆成工具调用，用 batch 或一批 notes。最多 100 个操作，整批原子验证，失败不保存部分结果。
 
 ## 示例：一笔事务创建音色与渐进包络
@@ -58,7 +68,7 @@
 
 `music_instruments.design` 接受部分 synth patch。新增参数：`width` 0..1、`filterEnv` -6..6 八度、`lfoRate` 0..16 Hz、`lfoDepth` 0..3 八度、`pitchSweep` -48..48 半音。filterEnv 为负时随音符时长渐开，为正时从高频衰减；LFO 调制声部滤波，pitchSweep 在音符内滑向相对终点。
 
-`atmosphere` 是三段共振气流与同调谐波的运行时环境，不是音频文件。此引擎的 `noiseLevel` 是气流量（0关闭），`blend` 是谐波比例（1为纯谐波），`brightness` 调整分频位置/高频权重，`width=0` 使引擎输出居中；参数范围均为0..1。`ensemble` 是合成弦/管等近似音色，不是采样乐器。FM 只有两算子。低频建议 width=0、detune=0、unison=1，并与宽中高频分层。
+`atmosphere` 是三段共振气流与同调谐波的运行时环境，不是音频文件。此引擎的 `noiseLevel` 是气流量（0关闭），`blend` 是谐波比例（1为纯谐波），`brightness` 调整分频位置/高频权重，`width=0` 使引擎输出居中；参数范围均为0..1。`ensemble` 是合成弦/管等近似音色，不是采样乐器。FM 使用双算子，`brightness` 和力度影响调制深度。`piano` 使用琴弦模态合成，`brightness`、`detune` 和 `width` 分别控制击弦亮度、同音弦失谐和立体声宽度。低频建议 width=0、detune=0、unison=1，并与宽中高频分层。
 
 Effect 链按数组顺序串联。delay 的 `pingPong >= 0.5` 开启左右交替；并非连续宽度控制。所有具体参数从 catalog 查询，未知键会报错。
 

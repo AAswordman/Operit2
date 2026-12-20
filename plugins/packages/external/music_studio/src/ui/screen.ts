@@ -1,5 +1,5 @@
 import type { ComposeDslContext, ComposeNode } from "../../../../../types/v201/compose-dsl";
-import type { Request } from "../shared/model";
+import { LIMITS, type Request } from "../shared/model";
 const URL = "https://music.operit.local/";
 /** Only the bundled page gets a bridge; remote navigation and resources are rejected. */
 export default function screen(ctx: ComposeDslContext): ComposeNode {
@@ -17,6 +17,13 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
       await controller.addJavascriptInterface("MusicHost", {
         getTheme: () => { themeReady.current = true; return { brightness: ctx.Theme.getCurrent().brightness }; },
         request: async (...args: unknown[]) => { const [request] = args[0] as [Request]; return ToolPkg.ipc.call<Request, unknown>("music.service", request, { targetRuntime: "main" }); },
+        pickAudio: async () => {
+          const result = await ctx.openFilePicker({ picker: "document", allowMultiple: false, mimeTypes: ["audio/*"], maxContentBytes: LIMITS.audioBytes });
+          if (result.cancelled) return null;
+          const file = result.files[0];
+          if (!file?.contentBase64 || file.size > LIMITS.audioBytes) throw Error("请选择 16 MiB 以内的音频");
+          return { name: file.name || "我的采样", data: file.contentBase64 };
+        },
         saveFile: async (...args: unknown[]) => {
           const [name, contentBase64] = args[0] as [string, string];
           // 240 seconds of stereo PCM plus the effect tail fits within 64 MiB.

@@ -1,4 +1,6 @@
 import { type Project } from '../../src/shared/model';
+import { sampleBuffers } from './samples';
+import { canUpdateInPlace } from './project-update';
 import { auditionProject } from './audition';
 import { parseProject } from '../../src/shared/validation';
 import { wasmModule, WASM_SHA256 } from './wasm-loader';
@@ -37,7 +39,7 @@ export class WasmAudioEngine {
       await this.unlock();
       if(this.previewNotes.get(pitch)!==token)return; // Released before audio initialization finished.
       const key=`${this.project.id}:${this.project.revision}:${trackId}`;
-      if(key!==this.previewKey) { this.previewTrackId=trackId; this.previewKey=key; this.node!.port.postMessage({ type:'preview-load',project:auditionProject(this.project,trackId) }); }
+      if(key!==this.previewKey) { this.previewTrackId=trackId; this.previewKey=key; const project=auditionProject(this.project,trackId);this.node!.port.postMessage({ type:'preview-load',project,clips:sampleBuffers(project) }); }
       await this.message('preview-on',{ pitch,velocity });
     } catch(error) { if(this.previewNotes.get(pitch)===token)this.previewNotes.delete(pitch); throw error; }
   }
@@ -84,7 +86,7 @@ export class WasmAudioEngine {
     this.split=ctx.createChannelSplitter(2);this.channels=[ctx.createAnalyser(),ctx.createAnalyser()];
     this.node.connect(this.analyser).connect(ctx.destination);this.node.connect(this.split);
     this.channels.forEach((a,i)=>{a.fftSize=256;this.split!.connect(a,i);});
-    await this.message('load',{project:this.project});
+    await this.message('load',{project:this.project,clips:sampleBuffers(this.project)});
     this.metronome=this.click;
   }
   /** Gesture preview is small and realtime; committed projects still go through durable validation. */
@@ -94,13 +96,18 @@ export class WasmAudioEngine {
   setProject(project:Project):void{
     const next=parseProject(project),same=this.project.id===next.id;
     if(same){
+      const reload=this.node && !canUpdateInPlace(this.project,next);
       this.project=next;
-      if(this.node)void this.message('update',{ project:next,previewProject:this.previewTrackId&&next.tracks.some(t=>t.id===this.previewTrackId)?auditionProject(next,this.previewTrackId):null }).catch(e=>{this.failure=e;});
+      if(this.node){
+        const previewProject=this.previewTrackId&&next.tracks.some(t=>t.id===this.previewTrackId)?auditionProject(next,this.previewTrackId):null;
+        const clips=reload?sampleBuffers(next):undefined;
+        void this.message('update',{project:next,previewProject,clips}).catch(e=>{this.failure=e;});
+      }
       if(this.previewTrackId)this.previewKey=`${next.id}:${next.revision}:${this.previewTrackId}`;
       return;
     }
     const wasPlaying=this.playing;this.previewClear();this.previewKey='';this.previewTrackId='';this.pause();this.project=next;this.position=0;
-    if(this.node)void this.message('load',{project:next}).then(()=>{if(wasPlaying)return this.play();}).catch(e=>{this.failure=e;});
+    if(this.node)void this.message('load',{project:next,clips:sampleBuffers(next)}).then(()=>{if(wasPlaying)return this.play();}).catch(e=>{this.failure=e;});
   }
 
   async play():Promise<void>{
