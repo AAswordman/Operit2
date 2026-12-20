@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:operit_ui/operit_ui.dart';
 
@@ -148,7 +149,7 @@ class _EnhancedTableBlockState extends State<EnhancedTableBlock> {
           : TextAlign.left;
       final style = row == 0 ? headerTextStyle : bodyTextStyle;
       final key = (text, align, style, widget.textColor);
-      return _cells.putIfAbsent(
+      final content = _cells.putIfAbsent(
         key,
         () =>
             previous[key] ??
@@ -166,6 +167,22 @@ class _EnhancedTableBlockState extends State<EnhancedTableBlock> {
                           .then(markdownNodesFromEvents),
               ),
             ),
+      );
+      if (text.isEmpty) return content;
+      // Give RenderTable a single, text-sized cell in row coordinates.
+      return Align(
+        widthFactor: 1,
+        alignment: switch (align) {
+          TextAlign.right => Alignment.centerRight,
+          TextAlign.center => Alignment.center,
+          _ => Alignment.centerLeft,
+        },
+        child: _TableCellSemantics(
+          header: row == 0,
+          column: column,
+          controller: _scrollController,
+          child: content,
+        ),
       );
     }
 
@@ -309,6 +326,76 @@ class _EnhancedTableBlockState extends State<EnhancedTableBlock> {
         ],
       ),
     );
+  }
+}
+
+/// Binds the semantic cell to its position, independently of cached text.
+class _TableCellSemantics extends SingleChildRenderObjectWidget {
+  const _TableCellSemantics({
+    required this.header,
+    required this.column,
+    required this.controller,
+    required super.child,
+  });
+
+  final bool header;
+  final int column;
+  final ScrollController controller;
+
+  /// Creates the accessibility boundary for this cell.
+  @override
+  _RenderTableCellSemantics createRenderObject(BuildContext context) =>
+      _RenderTableCellSemantics(this);
+
+  /// Refreshes the row and column when the table changes shape.
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderTableCellSemantics renderObject,
+  ) {
+    renderObject.cell = this;
+    renderObject.markNeedsSemanticsUpdate();
+  }
+}
+
+class _RenderTableCellSemantics extends RenderProxyBox {
+  _RenderTableCellSemantics(this.cell);
+
+  _TableCellSemantics cell;
+
+  /// Move only the table, leaving the enclosing conversation in place.
+  void _reveal() {
+    cell.controller.position.ensureVisible(this, alignment: 0.5);
+  }
+
+  /// Keep header spans together and preserve independent actions in body cells.
+  @override
+  void describeSemanticsConfiguration(SemanticsConfiguration config) {
+    super.describeSemanticsConfiguration(config);
+    config
+      ..isSemanticBoundary = true
+      ..isMergingSemanticsOfDescendants = cell.header
+      ..isHeader = cell.header
+      ..role = cell.header ? SemanticsRole.columnHeader : SemanticsRole.cell
+      ..sortKey = OrdinalSortKey(cell.column.toDouble())
+      ..onDidGainAccessibilityFocus = _reveal;
+  }
+
+  /// Allow traversal across the horizontal clip, but respect vertical clipping.
+  @override
+  void assembleSemanticsNode(
+    SemanticsNode node,
+    SemanticsConfiguration config,
+    Iterable<SemanticsNode> children,
+  ) {
+    final clip = node.parentPaintClipRect;
+    if (config.isHidden &&
+        clip != null &&
+        clip.top < node.rect.bottom &&
+        clip.bottom > node.rect.top) {
+      config = config.copy()..isHidden = false;
+    }
+    super.assembleSemanticsNode(node, config, children);
   }
 }
 

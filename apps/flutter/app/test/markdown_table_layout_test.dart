@@ -1,7 +1,8 @@
 import 'dart:async';
-import 'dart:ui' show PointerDeviceKind;
+import 'dart:ui' show PointerDeviceKind, SemanticsAction, SemanticsRole;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
@@ -15,6 +16,59 @@ import 'support/semantic_markdown_fixture.dart';
 
 /// Verifies table sizing with indivisible math and wrapping prose.
 void main() {
+  testWidgets('table exposes ordered cells and reveals accessibility focus', (
+    tester,
+  ) async {
+    const headers = ['A', 'Before (previous version)', 'C', 'D', 'E', 'F', 'G'];
+    const values = ['one', 'two', 'three', 'four', 'five', 'six', 'seven'];
+    await _pumpTable(
+      tester,
+      "| ${headers.join(' | ')} |\n| ${values.join(' | ')} |",
+    );
+    final viewport = tester.getRect(
+      find.descendant(
+        of: find.byType(EnhancedTableBlock),
+        matching: find.byType(SingleChildScrollView),
+      ),
+    );
+    expect(
+      tester.getRect(find.text('G', findRichText: true)).left,
+      greaterThan(viewport.right),
+    );
+    for (final (index, label) in [...headers, ...values].indexed) {
+      final text = find.text(label, findRichText: true);
+      final cell = tester.getSemantics(text);
+      expect(cell.label, label);
+      expect(
+        cell.role,
+        index < headers.length
+            ? SemanticsRole.columnHeader
+            : SemanticsRole.cell,
+      );
+      expect(cell.flagsCollection.isHidden, isFalse);
+      expect(cell.indexInParent, index % headers.length);
+      cell.owner!.performAction(
+        cell.id,
+        SemanticsAction.didGainAccessibilityFocus,
+      );
+      await tester.pumpAndSettle();
+      final bounds = tester.getRect(text);
+      expect(bounds.left, greaterThanOrEqualTo(viewport.left));
+      expect(bounds.right, lessThanOrEqualTo(viewport.right));
+      final row = cell.parent!;
+      final table = tester.getTopLeft(find.byType(Table));
+      final rect = MatrixUtils.transformRect(cell.transform!, cell.rect)
+          .shift(
+            Offset(
+              0,
+              index < headers.length ? 0 : row.transform!.getTranslation().y,
+            ),
+          )
+          .shift(table);
+      expect(rect, rectMoreOrLessEquals(bounds));
+    }
+  });
+
   testWidgets('shares cell parsing only within the current table and parser', (
     tester,
   ) async {
