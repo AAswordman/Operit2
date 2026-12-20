@@ -197,7 +197,7 @@ fn independently_resealed_replicas_converge_without_conflicting_operations() {
     // Upgrade night: both replicas re-seal their own divergent snapshots.
     a_store
         .execute("INSERT INTO probe VALUES(1000,?1)", vec![
-            operit_host_api::SqliteValue::Text("a-local".repeat(512)),
+            operit_host_api::SqliteValue::Text("a-local".repeat(640)),
         ])
         .unwrap();
     b_store
@@ -224,30 +224,24 @@ fn independently_resealed_replicas_converge_without_conflicting_operations() {
     let b_op = files
         .hydrateTransaction(files.prepareTransactionForTransport(stored_initialization(&b_store)).unwrap())
         .unwrap();
-    let b_accepted = dataset(&b_store, "B", owner.clone())
-        .receive_initialization(&a_op, |_, _| Ok(()))
-        .expect("receiving a peer re-seal must not conflict");
-    let a_accepted = dataset(&a_store, "A", owner.clone())
-        .receive_initialization(&b_op, |_, _| Ok(()))
-        .expect("receiving a peer re-seal must not conflict");
-    drop(a_op);
-    drop(b_op);
-    assert!(
-        b_accepted || a_accepted,
-        "one replica must adopt the other's re-sealed initialization"
-    );
-    assert_eq!(
-        initialization_id(&a_store),
-        initialization_id(&b_store),
-        "both replicas must converge on one initialization"
-    );
+    // Neither re-seal can replay the other side's local row. Compare intact
+    // replicas before selecting authority, even when the smaller one is newer.
+    let a = dataset(&a_store, "A", owner.clone());
+    let b = dataset(&b_store, "B", owner);
+    assert!(!b.receive_initialization(&a_op, |_, _| Ok(())).unwrap());
+    assert!(!a.receive_initialization(&b_op, |_, _| Ok(())).unwrap());
+    assert_eq!(initialization_id(&a_store), Some(a_op.opId));
+    assert_eq!(initialization_id(&b_store), Some(b_op.opId));
+    let left = a.snapshot().unwrap();
+    let right = b.snapshot().unwrap();
+    assert!(left.data.revision < right.data.revision);
+    let repair = operit_store::Transaction::compare(&left, &right).unwrap().unwrap();
+    assert_eq!(repair.source.data, left.data);
+    assert!(a.repair(&repair.local_token, &repair.source).unwrap());
+    assert!(b.repair(&repair.remote_token, &repair.source).unwrap());
+    assert_eq!(a.snapshot().unwrap().data, b.snapshot().unwrap().data);
+    assert_eq!(initialization_id(&a_store), initialization_id(&b_store));
 
-    // Repeated delivery of the settled initialization stays conflict-free.
-    let settled = stored_initialization(&b_store);
-    let receiver = dataset(&a_store, "A", owner.clone());
-    let redelivered = files.hydrateTransaction(files.prepareTransactionForTransport(settled).unwrap()).unwrap();
-    assert!(
-        !receiver.receive_initialization(&redelivered, |_, _| Ok(())).unwrap(),
-        "an already converged replica must skip the settled initialization"
-    );
+    let settled = files.prepareTransactionForTransport(stored_initialization(&b_store)).unwrap();
+    assert!(!a.receive_initialization(&files.hydrateTransaction(settled).unwrap(), |_, _| Ok(())).unwrap());
 }
