@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "toolpkg_id": "com.operit.html_cards",
+  "version": "0.1.0",
+  "api_version": "2.0.1",
+  "main": "dist/main.js",
+  "display_name": {"zh":"HTML 卡片","en":"HTML Cards","ru":"HTML-карточки"},
+  "description": {
+    "zh":"直接在聊天中显示 HTML 卡片、指标、徽章和进度条。",
+    "en":"Display inline HTML cards, metrics, badges and progress bars in chat.",
+    "ru":"Отображение HTML-карточек, показателей, значков и шкал прогресса в чате."
+  },
+  "enabled_by_default": true,
+  "installation_scope": "space",
+  "resources": [
+    {"key":"card","path":"resources/index.html","mime":"text/html"},
+    {"key":"symbols","path":"resources/material_symbols_rounded_static.woff2","mime":"font/woff2"},
+    {"key":"license","path":"resources/MATERIAL_SYMBOLS_LICENSE.txt","mime":"text/plain"}
+  ]
+}

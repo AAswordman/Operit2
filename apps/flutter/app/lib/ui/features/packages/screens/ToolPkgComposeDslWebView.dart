@@ -643,6 +643,9 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
   bool _scrollChaining = false;
   ScrollHoldController? _scrollHold;
   Drag? _outerDrag;
+  VelocityTracker? _velocity;
+  Duration? _lastMove;
+  double _fingerY = 0;
 
   @override
   void initState() {
@@ -1484,14 +1487,22 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
   void _handleScrollBoundary(Map<String, Object?> payload) {
     if (!mounted || !_scrollChaining) return;
     final phase = payload['phase'];
+    // Browser timestamps preserve input timing even when channel delivery batches events.
+    final ms = payload['timeMs'];
+    final time = ms is num && ms.isFinite
+        ? Duration(microseconds: (ms * 1000).round())
+        : null;
     if (phase == 'end' || phase == 'cancel') {
-      _finishOuterScroll(cancel: phase == 'cancel');
+      _finishOuterScroll(cancel: phase == 'cancel', end: time);
       return;
     }
     final scrollable = Scrollable.maybeOf(context, axis: Axis.vertical);
     if (scrollable == null) return;
     if (phase == 'start') {
       _finishOuterScroll(cancel: true);
+      _fingerY = 0;
+      _velocity = VelocityTracker.withKind(PointerDeviceKind.touch);
+      if (time != null) _velocity!.addPosition(time, Offset.zero);
       _scrollHold = scrollable.position.hold(() => _scrollHold = null);
       return;
     }
@@ -1510,6 +1521,9 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
     final delta = rawDelta.toDouble() * box.size.height / rawHeight;
     if (delta == 0 || !delta.isFinite) return;
     if (phase == 'move') {
+      _fingerY -= delta;
+      _lastMove = time;
+      if (time != null) _velocity?.addPosition(time, Offset(0, _fingerY));
       _outerDrag ??= scrollable.position.drag(
         DragStartDetails(),
         () => _outerDrag = null,
@@ -1528,14 +1542,42 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
   }
 
   /// Releases page-owned scroll activities at gesture completion and disposal.
-  void _finishOuterScroll({required bool cancel}) {
+  void _finishOuterScroll({required bool cancel, Duration? end}) {
     final drag = _outerDrag;
     _outerDrag = null;
     if (cancel) {
       drag?.cancel();
-    } else {
-      drag?.end(DragEndDetails(primaryVelocity: 0));
+    } else if (drag != null) {
+      final last = _lastMove;
+      final physics = Scrollable.of(
+        context,
+        axis: Axis.vertical,
+      ).position.physics;
+      final estimate =
+          end != null &&
+              last != null &&
+              end >= last &&
+              end - last <= const Duration(milliseconds: 40)
+          ? _velocity?.getVelocityEstimate()
+          : null;
+      final speed = estimate?.pixelsPerSecond.dy ?? 0.0;
+      final dy =
+          estimate != null &&
+              estimate.offset.dy.abs() >= physics.minFlingDistance &&
+              speed.abs() >= physics.minFlingVelocity
+          ? speed
+                .clamp(-physics.maxFlingVelocity, physics.maxFlingVelocity)
+                .toDouble()
+          : 0.0;
+      drag.end(
+        DragEndDetails(
+          velocity: Velocity(pixelsPerSecond: Offset(0, dy)),
+          primaryVelocity: dy,
+        ),
+      );
     }
+    _velocity = null;
+    _lastMove = null;
     _scrollHold?.cancel();
     _scrollHold = null;
   }

@@ -134,18 +134,20 @@ void main() {
             platform.controller.channels[composeDslWebViewBridgeChannelName]!;
 
         /// Delivers the browser's one-way input message without issuing an action RPC.
-        void send(String phase, double delta) => bridge.onMessageReceived(
-          JavaScriptMessage(
-            message: jsonEncode({
-              'type': 'scrollBoundary',
-              'payload': {
-                'phase': phase,
-                'delta': delta,
-                'viewportHeight': 200,
-              },
-            }),
-          ),
-        );
+        void send(String phase, double delta, [int? timeMs]) =>
+            bridge.onMessageReceived(
+              JavaScriptMessage(
+                message: jsonEncode({
+                  'type': 'scrollBoundary',
+                  'payload': {
+                    'phase': phase,
+                    'timeMs': timeMs,
+                    'delta': delta,
+                    'viewportHeight': 200,
+                  },
+                }),
+              ),
+            );
         final direction = reverse ? -1 : 1;
         send('wheel', 70);
         await tester.pump();
@@ -159,6 +161,21 @@ void main() {
         send('end', 0);
         await tester.pumpAndSettle();
         expect(controller.offset, 300 + 60 * direction);
+        for (final finish in ['cancel', 'pause', 'fling']) {
+          send('start', 0, 0);
+          send('move', 18, 16);
+          send('move', 18, 32);
+          send('move', 18, 48);
+          final release = controller.offset;
+          send(
+            finish == 'cancel' ? 'cancel' : 'end',
+            0,
+            finish == 'pause' ? 180 : 50,
+          );
+          await tester.pumpAndSettle();
+          final travel = (controller.offset - release) * direction;
+          expect(travel, finish == 'fling' ? greaterThan(10) : equals(0));
+        }
         expect(platform.controllerCreations, 1);
         expect(platform.controller.htmlLoads, 1);
         await tester.pumpWidget(const SizedBox());

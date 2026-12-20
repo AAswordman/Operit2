@@ -89,6 +89,9 @@ test('touch, partial wheel overflow and batched input preserve exact unused delt
       ['wheel', 30], ['wheel', 45], ['start', 0], ['move', 30], ['end', 0],
     ]);
     assert.ok(messages.every(message => message.payload.viewportHeight === 300));
+    const times = messages.slice(2).map(message => message.payload.timeMs);
+    assert.ok(times.every(Number.isFinite));
+    assert.deepEqual(times, [...times].sort((a, b) => a - b));
     await page.close();
   } finally {
     await browser.close();

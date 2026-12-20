@@ -1,0 +1,91 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+@font-face{font-family:Symbols;src:url(symbols.woff2) format("woff2")}
+*{box-sizing:border-box}
+body{margin:0;font:13px/1.4 system-ui,sans-serif;overflow-wrap:anywhere}
+#card{display:flow-root;--accent:#007aff}
+#card:is(.status-card,.info-card,.warning-card,.success-card){
+  padding:10px 12px;border-radius:12px;border:1px solid var(--accent);
+  border-color:color-mix(in srgb,var(--accent) 22%,transparent);
+  background:linear-gradient(135deg,color-mix(in srgb,var(--accent) 10%,transparent),color-mix(in srgb,var(--accent) 3%,transparent));
+  box-shadow:inset 0 1px 3px #00000006
+}
+#card.info-card{--accent:#787880}
+#card.warning-card,badge[type=warning]{--accent:#ff9f0a}
+#card.success-card,badge[type=success]{--accent:#34c759}
+badge[type=error],badge[type=danger]{--accent:#ff453a}
+.metric-grid,#card.metric-grid{display:flex;flex-wrap:wrap;gap:5px}
+.material-symbols-rounded{font:20px/1 Symbols;vertical-align:middle;white-space:nowrap;font-feature-settings:"liga"}
+metric,badge{display:inline-flex;align-items:center;gap:4px;vertical-align:middle;margin:2px 2px 2px 0;
+  background:color-mix(in srgb,var(--accent) 8%,transparent);border:1px solid color-mix(in srgb,var(--accent) 18%,transparent)}
+metric{--accent:#007aff;border-radius:8px;padding:4px 8px;min-width:60px;margin:0 4px 4px 0}
+metric small{display:block;font-size:8px;text-transform:uppercase;letter-spacing:.2px;opacity:.65}
+metric b{display:block;font-size:11px;line-height:1.1;font-weight:600}
+metric .material-symbols-rounded{font-size:14px}
+badge .material-symbols-rounded{font-size:11px}
+badge{--accent:#787880}
+badge{border-radius:5px;padding:2px 6px;font-size:11px}
+badge,.material-symbols-rounded{color:var(--accent)}
+h1,h2,h3,h4,h5,h6,p{margin:2px 0 3px}
+h1{font-size:15px}h2{font-size:14px}h3,h4{font-size:13px}
+img,svg,video{max-width:100%}
+.card-progress{display:block;margin:5px 0;font-size:12px}
+.card-progress i{display:block;height:4px;border-radius:2px;background:linear-gradient(to right,var(--bar) var(--value),#8882 var(--value))}
+</style>
+<script>
+"use strict";
+// Parse messages in an inert document. Only the plugin script runs in this page.
+const sizeObserver = new ResizeObserver(([entry]) => window.CardSize.resize(entry.target.getBoundingClientRect().height));
+window.renderCard = function(xml, color) {
+  const card = document.getElementById("card");
+  const source = xml.replace(/<(metric|progress)\b((?:"[^"]*"|'[^']*'|[^'">])*)\/\s*>/gi, "<$1$2></$1>");
+  const doc = new DOMParser().parseFromString(source, "text/html");
+  doc.querySelectorAll("script,base,meta,link,iframe,object,embed,form,input,portal,frame").forEach(el => el.remove());
+  for (const el of doc.querySelectorAll("*")) {
+    for (const attr of [...el.attributes]) {
+      if (/^(on|href$|xlink:href$|is$|srcdoc$)/i.test(attr.name)) el.removeAttribute(attr.name);
+    }
+  }
+  const root = doc.documentElement;
+  card.className = root.className;
+  card.style.color = color || "inherit";
+  function accent(target, value) {
+    target.style.removeProperty("--accent");
+    if (value && /^#[0-9a-f]{3,8}$/i.test(value)) target.style.setProperty("--accent",value);
+  }
+  accent(card, root.getAttribute("color"));
+  for (const el of doc.querySelectorAll("metric,badge")) {
+    accent(el, el.getAttribute("color"));
+    if (el.localName === "metric") {
+      const stack = document.createElement("span");
+      const label = document.createElement("small");
+      label.textContent = el.getAttribute("label");
+      const value = document.createElement("b");
+      value.textContent = el.getAttribute("value");
+      stack.append(label, value);
+      el.replaceChildren(stack);
+    }
+    if (el.hasAttribute("icon") || el.localName === "metric") {
+      const icon = document.createElement("span");
+      icon.className = "material-symbols-rounded";
+      icon.textContent = el.getAttribute("icon") || "analytics";
+      el.prepend(icon);
+    }
+  }
+  for (const el of doc.querySelectorAll("progress:not([max])")) {
+    const n = Math.max(0,Math.min(100,parseFloat(el.getAttribute("value")) || 0));
+    const row = document.createElement("span");
+    row.className = "card-progress";
+    row.style.setProperty("--value", n+"%");
+    row.style.setProperty("--bar", n>=80?"#34c759":n>=50?"#007aff":n>=30?"#ff9f0a":"#ff453a");
+    row.append((el.getAttribute("label") || "")+" "+n+"%", document.createElement("i"));
+    el.replaceWith(row);
+  }
+  card.replaceChildren(...doc.head.querySelectorAll("style"), ...doc.body.childNodes);
+  sizeObserver.observe(card);
+};
+</script>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
+<body><div id="card"></div></body>

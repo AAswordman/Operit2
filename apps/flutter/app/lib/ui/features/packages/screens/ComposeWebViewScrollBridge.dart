@@ -9,9 +9,9 @@ const composeWebViewScrollBridgeScript = r'''
   var frame = null;
   var touch = null;
   // Send input without creating RPC promises or triggering a Compose render.
-  function send(phase, delta) {
+  function send(phase, delta, event) {
     window.__ComposeDslWebViewHostBridgeChannel__.postMessage(JSON.stringify({type: 'scrollBoundary', payload: {
-      phase: phase, delta: delta, viewportHeight: window.innerHeight
+      phase: phase, timeMs: event && event.timeStamp, delta: delta, viewportHeight: window.innerHeight
     }}));
   }
   // Flush accumulated wheel input at most once per display frame.
@@ -57,7 +57,7 @@ const composeWebViewScrollBridgeScript = r'''
     if (event.touches.length !== 1) { touch = null; send('cancel', 0); return; }
     var point = event.touches[0];
     touch = {id: point.identifier, x: point.screenX, y: point.screenY};
-    send('start', 0);
+    send('start', 0, event);
   }, {passive: true});
   window.addEventListener('touchmove', function(event) {
     if (!touch || event.touches.length !== 1) return;
@@ -71,13 +71,13 @@ const composeWebViewScrollBridgeScript = r'''
     var unused = remainder(event, delta);
     if (!unused) return;
     if (unused === delta && event.cancelable) event.preventDefault();
-    send('move', unused);
+    send('move', unused, event);
   }, {passive: false});
   // Release the outer scroll activity when the page gesture finishes.
   function finish(event) {
     if (!touch) return;
     touch = null;
-    send(event.type === 'touchcancel' ? 'cancel' : 'end', 0);
+    send(event.type === 'touchcancel' ? 'cancel' : 'end', 0, event);
   }
   window.addEventListener('touchend', finish, {passive: true});
   window.addEventListener('touchcancel', finish, {passive: true});
