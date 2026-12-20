@@ -502,9 +502,8 @@ impl SqlChatSyncStore {
             };
             if sequence > floor && !clock.containsSequence(&origin, sequence) { ids.insert(row.get(0)?); }
         }
-        if let Some((id,origin,sequence)) = crate::Transaction::compaction::initialization_identity(&self.store)? {
-            if !clock.containsSequence(&origin,sequence)
-                && crate::Transaction::compaction::initialization_transfer_required(&self.store,clock)? { ids.insert(id); }
+        if let Some((id,_,_)) = crate::Transaction::compaction::initialization_for_peer(&self.store, clock, None)? {
+            ids.insert(id);
         }
         Ok(ids)
     }
@@ -606,33 +605,12 @@ impl SqlChatSyncStore {
                 }),
             }
         }).collect::<Vec<_>>();
-        if limit > 0 {
-            if let Some((_,origin,sequence)) = crate::Transaction::compaction::initialization_identity(&self.store)? {
-                // Every seal rotates the checkpoint identity; peers that already
-                // cover the sealed history rebuild it from ordinary records.
-                if !clock.containsSequence(&origin,sequence) {
-                    match crate::Transaction::compaction::initialization_transfer_reason(&self.store,clock)
-                        .map_err(SqlChatSyncStoreError::Store)?
-                    {
-                        Some(reason) => {
-                            if let Some(initialization) = self.dataset().initialization().map_err(SqlChatSyncStoreError::Message)? {
-                                let bytes = self.store.queryOne("SELECT length(CAST(original AS BLOB)) FROM _operit_transaction_initialization WHERE id=1", vec![])
-                                    .map_err(SqlChatSyncStoreError::Store)?.and_then(|row| row.get::<_,i64>(0).ok()).unwrap_or_default();
-                                operit_util::AppLogger::AppLogger::i("CoreSyncTrace", &format!(
-                                    "sync_checkpoint.export path={} origin={} sequence={sequence} bytes={bytes} reason={}",
-                                    operit_util::RuntimeStorageLayout::SQLITE_DATABASE_PATH,
-                                    origin.trim_start_matches("~init:").get(..12).unwrap_or(origin.trim_start_matches("~init:")),
-                                    reason.as_str()));
-                                planned.insert(0,crate::SyncOperationStore::PlannedSyncOperation::ready(initialization));
-                                planned.truncate(limit);
-                            }
-                        },
-                        None => { operit_util::AppLogger::AppLogger::trace("CoreSyncTrace", &format!(
-                            "sync_checkpoint.covered path={} origin={}",
-                            operit_util::RuntimeStorageLayout::SQLITE_DATABASE_PATH,
-                            origin.trim_start_matches("~init:"))); },
-                    }
-                }
+        if limit > 0 && crate::Transaction::compaction::initialization_for_peer(
+            &self.store, clock, Some(operit_util::RuntimeStorageLayout::SQLITE_DATABASE_PATH),
+        )?.is_some() {
+            if let Some(initialization) = self.dataset().initialization().map_err(SqlChatSyncStoreError::Message)? {
+                planned.insert(0,crate::SyncOperationStore::PlannedSyncOperation::ready(initialization));
+                planned.truncate(limit);
             }
         }
         Ok(planned)

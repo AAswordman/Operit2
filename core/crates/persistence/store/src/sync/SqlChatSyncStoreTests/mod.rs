@@ -1776,6 +1776,11 @@ fn correction_replaces_chat_payloads_with_an_exportable_initializer_and_replays_
     let initializers = a.operationsSince(&SyncClock::empty(),&[],100).unwrap();
     assert_eq!(initializers.len(),1);
     assert_eq!(initializers,b.operationsSince(&SyncClock::empty(),&[],100).unwrap());
+    let mut covered = crate::SyncOperationStore::SyncReceipt::default();
+    covered.observe("remote-sql",1);
+    covered.observe("remote-sql",2);
+    assert!(a.operationIdsSince(&covered,&[]).unwrap().is_empty());
+    assert!(a.operationsSince(&covered,&[],100).unwrap().is_empty());
     offline.applyOperation(&initializers[0]).unwrap();
     assert_eq!(offline_db.messagePartDao().getPartsForMessage("chat-remote",2000,0).unwrap()[0].content,"AB");
     assert_eq!(offline_db.messagePartDao().getPartsForMessage("chat-remote",3000,0).unwrap()[0].content,"offline");
