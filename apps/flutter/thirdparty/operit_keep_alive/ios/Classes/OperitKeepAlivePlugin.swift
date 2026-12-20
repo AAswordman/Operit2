@@ -5,6 +5,7 @@ import UserNotifications
 /// Exposes iOS's finite execution budget and surfaces its expiration instead of claiming residency.
 public final class OperitKeepAlivePlugin: NSObject, FlutterPlugin {
     private let channel: FlutterMethodChannel
+    private var previousIdleTimer: Bool?
     private var leases = Set<String>()
     private var task = UIBackgroundTaskIdentifier.invalid
     private var expired = false
@@ -40,6 +41,7 @@ public final class OperitKeepAlivePlugin: NSObject, FlutterPlugin {
 
     /// Ends only the application's own budget assertion when its engine is released.
     deinit {
+        if let previous = previousIdleTimer { UIApplication.shared.isIdleTimerDisabled = previous }
         NotificationCenter.default.removeObserver(self)
         if task != .invalid { UIApplication.shared.endBackgroundTask(task) }
     }
@@ -189,6 +191,19 @@ public final class OperitKeepAlivePlugin: NSObject, FlutterPlugin {
                 }
                 return
             case "workActionsReady": actionsReady = true; flushWorkActions(); result(nil); return
+            case "setKeepScreenOn":
+                guard let enabled = arguments["enabled"] as? Bool else {
+                    throw NSError(domain: "operit_keep_alive", code: 24)
+                }
+                if enabled, previousIdleTimer == nil {
+                    previousIdleTimer = UIApplication.shared.isIdleTimerDisabled
+                    UIApplication.shared.isIdleTimerDisabled = true
+                } else if !enabled, let previous = previousIdleTimer {
+                    UIApplication.shared.isIdleTimerDisabled = previous
+                    previousIdleTimer = nil
+                }
+                result(nil)
+                return
             case "publishWork":
                 workQueue.append(WorkPublication(arguments: arguments, result: result))
                 drainWorkPublications()

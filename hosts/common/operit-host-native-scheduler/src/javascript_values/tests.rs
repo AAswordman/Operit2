@@ -72,6 +72,10 @@ fn owned_snapshot_is_immutable_and_rejects_non_plain_data() {
             {value:undefined}, {value:NaN}, {value:new Date()}, {value:Symbol('invalid')}, {value:1n}
         ]) {try{__operitHostSnapshotJsonObject(value);}catch(_){rejected++;}}
         if(getterCalls!==0||rejected!==9)throw Error('Strict snapshot contract changed');
+        let detail = "";
+        try { __operitHostSnapshotJsonObject({packageName:undefined}); }
+        catch (error) { detail = error.message; }
+        if (!detail.includes('"packageName" (undefined)')) throw Error(detail);
         function readCaptured(){return captured;}
     "#).unwrap();
     assert_eq!(

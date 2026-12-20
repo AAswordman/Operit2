@@ -44,12 +44,12 @@ target_link_libraries(${PLUGIN_NAME} PRIVATE flutter)
 target_link_libraries(${PLUGIN_NAME} PRIVATE PkgConfig::GTK)
 # flutter in snap: linker will try to resolve symbols and dependencies in libmdk.so.0, dependencies found in host OS but not snap are compatible with snap glibc
 target_link_libraries(${PLUGIN_NAME} INTERFACE -Wl,--unresolved-symbols=ignore-in-shared-libs)
-target_link_options(${PLUGIN_NAME} PRIVATE -Wl,--enable-new-dtags -Wl,-z,origin)
-# add runpath, shared libs of a release bundle is in lib dir, plugin must add $ORIGIN to runpath to find libmdk
+target_link_options(${PLUGIN_NAME} PRIVATE -Wl,--disable-new-dtags -Wl,-z,origin)
+# DT_RPATH lets the bundled codec libraries resolve their own dependencies in fvp-codecs.
 set_target_properties(${PLUGIN_NAME} PROPERTIES
   BUILD_RPATH_USE_ORIGIN ON
-  BUILD_RPATH "$ORIGIN"
-  INSTALL_RPATH "$ORIGIN"
+  BUILD_RPATH "$ORIGIN;$ORIGIN/fvp-codecs"
+  INSTALL_RPATH "$ORIGIN;$ORIGIN/fvp-codecs"
 )
 target_compile_options(${PLUGIN_NAME} PRIVATE -fno-rtti -fno-exceptions -ffunction-sections -fdata-sections)
 target_compile_options(${PLUGIN_NAME} PRIVATE -Wno-unused-function) # https://github.com/wang-bin/fvp/issues/49

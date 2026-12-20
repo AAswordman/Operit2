@@ -540,7 +540,10 @@ class _ClassicChatInputSectionState extends State<ClassicChatInputSection>
                       ChatVoiceInputSwitcher(
                         session: widget.voiceInput,
                         textStyle: voiceTextStyle,
-                        textOrigin: themeClassicComposerTextOrigin,
+                        textOrigin: themeClassicComposerTextOrigin.translate(
+                          snapshot.chatSettingsButtonRightMargin - 8,
+                          0,
+                        ),
                         surfaceBottomInset: themeComposerBottomInset(
                           insets: themeClassicComposerInsets(
                             floating: snapshot.chatInputFloating,
@@ -700,6 +703,9 @@ class _ClassicInputBody extends StatelessWidget {
                   ThemeSurfaceRegion.input,
                 ) !=
                 ThemeSurfaceStyle.normal,
+            settingsRightMargin: OperitTheme.of(
+              context,
+            ).themePreferenceSnapshot.chatSettingsButtonRightMargin,
             settings: KeyedSubtree(
               key: settingsKey,
               child: AnimatedContainer(

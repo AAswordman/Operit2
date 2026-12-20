@@ -27,6 +27,15 @@ public final class OperitKeepAlivePlugin implements FlutterPlugin, MethodChannel
     private MethodChannel channel;
     private Class<? extends Service> serviceType;
     private ActivityPluginBinding activityBinding;
+    private boolean keepScreenOn;
+
+    /** Applies the request to the current activity, including after configuration changes. */
+    private void updateScreen(boolean enabled) {
+        if (activityBinding == null) return;
+        android.view.Window window = activityBinding.getActivity().getWindow();
+        if (enabled) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
     private final ArrayDeque<Map<String, Object>> pendingActions = new ArrayDeque<>();
     private boolean actionsReady;
     private boolean notificationPermissionRequested;
@@ -35,6 +44,7 @@ public final class OperitKeepAlivePlugin implements FlutterPlugin, MethodChannel
     @Override
     public void onAttachedToActivity(ActivityPluginBinding binding) {
         activityBinding = binding;
+        if (keepScreenOn) updateScreen(true);
         binding.addOnNewIntentListener(this);
         binding.addRequestPermissionsResultListener(this);
         requestNotificationPermission();
@@ -53,6 +63,7 @@ public final class OperitKeepAlivePlugin implements FlutterPlugin, MethodChannel
     @Override
     public void onDetachedFromActivity() {
         if (activityBinding != null) {
+            if (keepScreenOn) updateScreen(false);
             activityBinding.removeOnNewIntentListener(this);
             activityBinding.removeRequestPermissionsResultListener(this);
         }
@@ -135,6 +146,8 @@ public final class OperitKeepAlivePlugin implements FlutterPlugin, MethodChannel
         ownedLeases.clear();
         actionsReady = false;
         onDetachedFromActivity();
+        if (keepScreenOn && serviceType != null) KeepAliveServiceHost.setKeepScreenOn(false);
+        keepScreenOn = false;
         channel.setMethodCallHandler(null);
         channel = null;
         context = null;
@@ -168,6 +181,12 @@ public final class OperitKeepAlivePlugin implements FlutterPlugin, MethodChannel
                 case "workActionsReady":
                     actionsReady = true;
                     flushActions();
+                    result.success(null);
+                    return;
+                case "setKeepScreenOn":
+                    keepScreenOn = call.<Boolean>argument("enabled");
+                    updateScreen(keepScreenOn);
+                    if (serviceType != null) KeepAliveServiceHost.setKeepScreenOn(keepScreenOn);
                     result.success(null);
                     return;
                 case "publishWork":

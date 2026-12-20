@@ -789,6 +789,36 @@ fn legacy_root_workspaces_import_as_unbound_chats() {
     }
 }
 
+/// Imports a chat bound to the legacy workspace collection and reads its persisted VFS folder.
+#[test]
+fn workspace_collection_imports_as_a_vfs_folder() {
+    let root = std::env::temp_dir().join(format!("operit1-collection-{}", Uuid::new_v4()));
+    let (manager, host) = snapshotImportManager(&root);
+    let source = "/data/user/0/com.ai.assistance.operit/files/workspace";
+    let fixture = workspaceSnapshotFixture(21, "payload/files/workspace/demo/USER.md", source);
+    let result = manager.importSnapshotSource(fixture, vec!["files".into(), "chats".into()]).unwrap();
+    assert_eq!((result.importedChats, result.importedMessages), (1, 1), "{:?}", result.issues);
+    let history = ChatHistoryManager::getInstanceWithStorage(host.clone(), host, RuntimeStorePaths::default()).unwrap();
+    let workspace = history.getWorkspaceForChat("source-chat").unwrap().unwrap();
+    assert_eq!(workspace.primaryFolder().path, VFS_WORKSPACE_ROOT);
+}
+
+/// Keeps private and public collection roots distinct and matches workspace names by segment.
+#[test]
+fn workspace_roots_and_sibling_directories_use_vfs_addresses() {
+    let plan = SnapshotFileImportPlan::new();
+    for (source, expected) in [
+        ("file:///storage/emulated/0/Android/data/com.ai.assistance.operit/files/workspace/", VFS_WORKSPACE_ROOT),
+        ("/sdcard/Download/Operit/workspace", "/virtual/android/sdcard/Download/Operit/workspace"),
+    ] {
+        assert_eq!(rewriteOperit1ChatWorkspacePath(Some(source), &plan).unwrap().as_deref(), Some(expected));
+        assert_eq!(plan.rewriteWorkspacePath(source).unwrap(), expected);
+    }
+    let sibling = "/data/data/com.ai.assistance.operit/files/workspace-old";
+    assert_eq!(rewriteOperit1ChatWorkspacePath(Some(sibling), &plan).unwrap().as_deref(),
+        Some("/operitapp/data/imported/operit1/files/workspace-old"));
+}
+
 /// Reads the persisted workspace through the imported chat and verifies the file in the same identity.
 #[test]
 fn external_app_workspace_uses_the_chat_storage_root() {

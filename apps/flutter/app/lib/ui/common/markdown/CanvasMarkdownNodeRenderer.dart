@@ -350,11 +350,9 @@ class _MarkdownLine extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final style = Theme.of(context).textTheme.bodyMedium?.copyWith(
-      color: color,
-      height: markdownLineHeight,
-      letterSpacing: markdownLetterSpacing,
-    );
+    final style = Theme.of(context).textTheme.bodyMedium
+        ?.copyWith(color: color)
+        .merge(MarkdownTypography.of(context));
     var indent = 0.0;
     for (final char in sourcePrefix.codeUnits) {
       if (char == 0x20) {
@@ -440,12 +438,9 @@ class _MarkdownHeading extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final effectiveLevel = headerLevel ?? 1;
-    final style = _markdownHeaderStyle(theme, effectiveLevel)?.copyWith(
-      color: color,
-      fontWeight: OperitFontWeight.bold,
-      height: markdownLineHeight,
-      letterSpacing: markdownLetterSpacing,
-    );
+    final style = _markdownHeaderStyle(theme, effectiveLevel)
+        ?.copyWith(color: color, fontWeight: OperitFontWeight.bold)
+        .merge(MarkdownTypography.of(context));
     final topPadding = _markdownHeaderTopPadding(effectiveLevel);
     final bottomPadding = isLastNode
         ? 0.0
@@ -531,11 +526,9 @@ class _MarkdownParagraph extends StatelessWidget {
         animation: reveal.animation,
         children: children,
         onLinkClick: onLinkClick,
-        style: theme.textTheme.bodyMedium?.copyWith(
-          color: color,
-          height: markdownLineHeight,
-          letterSpacing: markdownLetterSpacing,
-        ),
+        style: theme.textTheme.bodyMedium
+            ?.copyWith(color: color)
+            .merge(MarkdownTypography.of(context)),
         splitParagraphs: true,
       ),
     );

@@ -27,7 +27,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.json.JSONObject;
 
-/** Device-only regression for primary capture, input and power restoration while the panel stays dark. */
+/** Device-only regression for primary capture, input and visible display wake-up. */
 public final class ShellDisplayPowerSmoke {
     private static final ExecutorService worker = Executors.newSingleThreadExecutor();
     private static final JSONObject evidence = new JSONObject();
@@ -40,7 +40,6 @@ public final class ShellDisplayPowerSmoke {
     private static DisplayOutput virtualOutput;
     private static PowerManager.WakeLock virtualAwake;
     private static boolean finishing;
-    private static boolean panelOff;
     private static java.io.File evidenceDirectory;
     private static ImageReader videoFrames;
     private static ShellDisplayMirror videoMirror;
@@ -56,7 +55,6 @@ public final class ShellDisplayPowerSmoke {
         power = context.getSystemService(PowerManager.class);
         boolean startAwake = args.length > 0 && args[0].equals("awake");
         if (power.isInteractive() != startAwake) throw new IllegalStateException("Unexpected initial display state");
-        panelOff = !startAwake;
         evidenceDirectory = new java.io.File(args[1]);
         if (!evidenceDirectory.isDirectory()) throw new IllegalStateException("Missing evidence directory");
         evidence.put("startedAwake", startAwake);
@@ -128,10 +126,10 @@ public final class ShellDisplayPowerSmoke {
     private static int capture(int display, String name) throws Exception {
         Process compositor = new ProcessBuilder("dumpsys", "SurfaceFlinger").start();
         String dump = new String(compositor.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
-        String expected = panelOff ? "powerMode=Off" : "powerMode=On";
+        String expected = "powerMode=On";
         if (compositor.waitFor() != 0 || dump.lines().noneMatch(line -> line.trim().equals(expected)))
             throw new IllegalStateException("Unexpected physical panel power during capture: " + expected);
-        evidence.put(panelOff ? "physicalPanelOff" : "brightStartKeptPanelOn", true);
+        evidence.put("physicalPanelOn", true);
         JSONObject frame = automation.execute(new JSONObject().put("operation", "capture_screenshot")
                 .put("parameters", new JSONObject().put("display_id", display)));
         byte[] bytes = Base64.decode(frame.getString("pngBase64"), Base64.NO_WRAP);
@@ -216,7 +214,6 @@ public final class ShellDisplayPowerSmoke {
         try {
             if (!power.isInteractive()) throw new IllegalStateException("Closing video interrupted manual control");
             evidence.put("manualSurvivedVideoClose", true);
-            panelOff = true;
             PowerManager.class.getMethod("goToSleep", long.class, int.class, int.class)
                     .invoke(power, SystemClock.uptimeMillis(), 0, 0);
             main.postDelayed(() -> session.run("manual", () -> worker.execute(() -> {
@@ -229,7 +226,7 @@ public final class ShellDisplayPowerSmoke {
         } catch (Exception error) { finish(error); }
     }
 
-    /** Always restores the original sleep state before reporting or propagating a device failure. */
+    /** Releases all session resources before reporting or propagating a device failure. */
     private static void finish(Exception error) {
         if (finishing) return;
         finishing = true;
@@ -238,18 +235,14 @@ public final class ShellDisplayPowerSmoke {
         if (virtualAwake != null) virtualAwake.release();
         if (virtual != null) virtual.release();
         if (virtualOutput != null) virtualOutput.close();
-        session.close(() -> report(error, SystemClock.uptimeMillis() + 3000));
+        session.close(() -> main.postDelayed(() -> report(error), 500));
     }
 
-    /** Allows asynchronous display-group removal to complete before checking global sleep state. */
-    private static void report(Exception error, long deadline) {
-        if (power.isInteractive() && SystemClock.uptimeMillis() < deadline) {
-            main.postDelayed(() -> report(error, deadline), 32);
-            return;
-        }
+    /** Verify that closing the last session does not put the device to sleep. */
+    private static void report(Exception error) {
         try {
-            evidence.put("returnedToSleep", !power.isInteractive());
-            evidence.put("passed", error == null && !power.isInteractive());
+            evidence.put("interactiveAfterClose", power.isInteractive());
+            evidence.put("passed", error == null && power.isInteractive());
             if (error != null) evidence.put("error", error.toString());
             System.out.println("DISPLAY_POWER_SMOKE: " + evidence);
         } catch (Exception encoding) { encoding.printStackTrace(); }

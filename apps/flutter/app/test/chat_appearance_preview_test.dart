@@ -24,9 +24,69 @@ import 'package:operit2/ui/features/chat/components/style/input/classic/ClassicC
 import 'package:operit2/ui/features/chat/viewmodel/ChatViewModel.dart';
 import 'package:operit2/ui/features/settings/appearance/ChatAppearancePreview.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
+import 'package:operit_ui/operit_ui.dart'
+    show ThemeAgentComposerBody, ThemeClassicComposerTextEditor;
 
 void main() {
   setUp(ClientLogger.initialize);
+  for (final style in ['bubble', 'cursor']) {
+    testWidgets(
+      'live typography and settings spacing update in $style preview',
+      (tester) async {
+        final agent = style == 'bubble';
+        await _pumpPreview(
+          tester,
+          _snapshot({
+            'aiChatStyle': style,
+            'inputStyle': agent ? 'agent' : 'classic',
+          }),
+          showInput: true,
+        );
+        await tester.pumpAndSettle();
+        final preview = find.byType(ChatAppearancePreview);
+        final controller = OperitTheme.of(tester.element(preview));
+        controller.previewThemeSettings(
+          chatSettingsButtonRightMargin: 18,
+          aiMarkdownLineHeight: 2.2,
+          aiMarkdownLetterSpacing: 1.2,
+        );
+        await tester.pumpAndSettle();
+        final renderer = find.byType(StreamingStructuredMessageRenderer);
+        final text = tester.widgetList<RichText>(
+          find.descendant(of: renderer, matching: find.byType(RichText)),
+        );
+        expect(
+          text.any(
+            (widget) =>
+                widget.text.style?.height == 2.2 &&
+                widget.text.style?.letterSpacing == 1.2,
+          ),
+          isTrue,
+        );
+        if (agent) {
+          expect(
+            tester
+                .widget<ThemeAgentComposerBody>(
+                  find.byType(ThemeAgentComposerBody),
+                )
+                .settingsRightMargin,
+            18,
+          );
+        } else {
+          expect(
+            tester
+                .widget<ThemeClassicComposerTextEditor>(
+                  find.byType(ThemeClassicComposerTextEditor),
+                )
+                .settingsRightMargin,
+            18,
+          );
+        }
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
   for (final inset in [0.0, 32.0]) {
     testWidgets('preview follows transcript side padding $inset', (
       tester,

@@ -78,6 +78,9 @@ class UserPreferencesManager {
     null,
   );
 
+  /// Reflects the committed screen preference in all settings views.
+  static final keepScreenOnDuringWork = ValueNotifier<bool>(true);
+
   /// Keeps message navigation on the right until the user enables the left side.
   static final ValueNotifier<bool> chatScrollNavigatorOnLeft =
       ValueNotifier<bool>(false);
@@ -217,6 +220,9 @@ class UserPreferencesManager {
     'bubbleAiContentPaddingLeft': 'bubble_ai_content_padding_left',
     'bubbleAiContentPaddingRight': 'bubble_ai_content_padding_right',
     'chatContentHorizontalPadding': 'chat_content_horizontal_padding',
+    'chatSettingsButtonRightMargin': 'chat_settings_button_right_margin',
+    'aiMarkdownLineHeight': 'ai_markdown_line_height',
+    'aiMarkdownLetterSpacing': 'ai_markdown_letter_spacing',
     'customUserAvatarUri': 'custom_user_avatar_uri',
     'avatarShape': 'avatar_shape',
     'avatarCornerRadius': 'avatar_corner_radius',
@@ -286,6 +292,20 @@ class UserPreferencesManager {
   Future<void> saveEnterSendsMessage(bool enabled) async {
     await _setValues(<String, Object?>{_KEY_ENTER_SENDS_MESSAGE: enabled});
     enterSendsMessage.value = enabled;
+  }
+
+  static const _keepScreenOnKey = 'keep_screen_on_during_work';
+
+  /// Enables screen protection by default for both new and existing profiles.
+  Stream<bool> keepScreenOnDuringWorkFlow() => preferencesFlow().map((values) {
+    final value = values[_keepScreenOnKey];
+    return value == null ? true : _decodeBool(value);
+  }).distinct();
+
+  /// Commits the preference before updating the visible switch.
+  Future<void> saveKeepScreenOnDuringWork(bool enabled) async {
+    await _setValues({_keepScreenOnKey: enabled});
+    keepScreenOnDuringWork.value = enabled;
   }
 
   /// Observes the shared message navigator placement preference.
@@ -600,6 +620,9 @@ class UserPreferencesManager {
     double? bubbleAiContentPaddingLeft,
     double? bubbleAiContentPaddingRight,
     double? chatContentHorizontalPadding,
+    double? chatSettingsButtonRightMargin,
+    double? aiMarkdownLineHeight,
+    double? aiMarkdownLetterSpacing,
     bool? showThinkingProcess,
     bool? showModelProvider,
     bool? showModelName,
@@ -728,6 +751,12 @@ class UserPreferencesManager {
         'bubbleAiContentPaddingRight': bubbleAiContentPaddingRight,
       if (chatContentHorizontalPadding != null)
         'chatContentHorizontalPadding': chatContentHorizontalPadding,
+      if (chatSettingsButtonRightMargin != null)
+        'chatSettingsButtonRightMargin': chatSettingsButtonRightMargin,
+      if (aiMarkdownLineHeight != null)
+        'aiMarkdownLineHeight': aiMarkdownLineHeight,
+      if (aiMarkdownLetterSpacing != null)
+        'aiMarkdownLetterSpacing': aiMarkdownLetterSpacing,
       if (showThinkingProcess != null)
         'showThinkingProcess': showThinkingProcess,
       if (showModelProvider != null) 'showModelProvider': showModelProvider,

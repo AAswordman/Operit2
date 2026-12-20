@@ -9,6 +9,7 @@ public final class OperitKeepAlivePlugin: NSObject, FlutterPlugin, NSWindowDeleg
     private let channel: FlutterMethodChannel
     private var statusItem: NSStatusItem?
     private var activity: NSObjectProtocol?
+    private var displayActivity: NSObjectProtocol?
     private var leases = Set<String>()
     private var workRevision: Int64 = -1
     private var initialized = false
@@ -30,6 +31,7 @@ public final class OperitKeepAlivePlugin: NSObject, FlutterPlugin, NSWindowDeleg
 
     /// Restores delegate ownership and releases native activity resources with the engine.
     deinit {
+        if let token = displayActivity { ProcessInfo.processInfo.endActivity(token) }
         if let activity = activity { ProcessInfo.processInfo.endActivity(activity) }
         if let item = statusItem { NSStatusBar.system.removeStatusItem(item) }
         if let window = ownerWindow, window.delegate === self { window.delegate = previousDelegate }
@@ -247,6 +249,19 @@ public final class OperitKeepAlivePlugin: NSObject, FlutterPlugin, NSWindowDeleg
                 result(["updatesOwner": "client", "surface": "tray", "liveUpdates": false]); return
             case "workActionsReady": result(nil); return
             case "updateMenuLabels": try updateMenuLabels(arguments); result(nil); return
+            case "setKeepScreenOn":
+                guard let enabled = arguments["enabled"] as? Bool else {
+                    throw NSError(domain: "operit_keep_alive", code: 24)
+                }
+                if enabled, displayActivity == nil {
+                    displayActivity = ProcessInfo.processInfo.beginActivity(
+                        options: [.idleDisplaySleepDisabled, .idleSystemSleepDisabled], reason: "AI task running")
+                } else if !enabled, let token = displayActivity {
+                    ProcessInfo.processInfo.endActivity(token)
+                    displayActivity = nil
+                }
+                result(nil)
+                return
             case "publishWork": try publishWork(arguments); result(nil); return
             case "quit":
                 // Dart stops the gateway before calling this; terminate last.

@@ -110,6 +110,10 @@ class _AiMessageComposableState extends State<AiMessageComposable> {
         rendererId: 'cursor-ai-$renderIdentity',
         showThinkingProcess: themePreferenceSnapshot.showThinkingProcess,
         splitMarkdownContent: widget.splitMarkdownContent,
+        markdownTypography: TextStyle(
+          height: themePreferenceSnapshot.aiMarkdownLineHeight,
+          letterSpacing: themePreferenceSnapshot.aiMarkdownLetterSpacing,
+        ),
       ),
     );
 

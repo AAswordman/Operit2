@@ -108,13 +108,9 @@ user-enabled companion. Existing accessibility services remain active. Password
 text stays masked. Display-wide native input and snapshots do not open that
 semantic connection. Android framework/security restrictions still apply.
 
-The shell endpoint shares display-power ownership between automation, native
-windows, remote video and manual control. On a sleeping primary display it wakes
-Android's logical UI and powers off only the physical panel through SurfaceControl.
-Still capture, video and native input therefore use an interactive display while
-the phone remains dark. Read-only surface requests hold a transient lease; closing
-one long-lived session preserves other owners. The last owner returns a dark device
-to sleep before restoring normal panel power management. Display transitions use
+Automation, native windows, remote video and manual control share a wake lock
+when the primary display needs waking. The display wakes visibly. The last owner
+releases the lock and Android manages the screen timeout. Display transitions use
 Looper callbacks rather than blocking the window thread. Power checks inspect the
 primary display itself because an awake virtual display group can make the global
 PowerManager report interactive while the primary group is asleep. An insecure

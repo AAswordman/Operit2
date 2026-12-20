@@ -21,7 +21,7 @@ impl JsonIntrinsics {
         }
         let mut nodes = 0;
         let mut depth = 0;
-        let value = self.read_plain(scope, value, &mut Vec::new(), &mut nodes, 0, &mut depth)?;
+        let value = self.read_plain(scope, value, &mut Vec::new(), &mut nodes, "$", &mut depth)?;
         if !value.is_object() {
             return Err(type_error(scope, "Tool parameters must be a JSON object"));
         }
@@ -100,9 +100,10 @@ impl JsonIntrinsics {
         value: v8::Local<'s, v8::Value>,
         ancestors: &mut Vec<v8::Local<'s, v8::Value>>,
         nodes: &mut usize,
-        depth: usize,
+        field: &str,
         max_depth: &mut usize,
     ) -> HostResult<JsonValue> {
+        let depth = ancestors.len();
         check_budget(scope, nodes, depth)?;
         *max_depth = (*max_depth).max(depth);
         if value.is_null() {
@@ -115,10 +116,11 @@ impl JsonIntrinsics {
             return Ok(JsonValue::String(value.to_rust_string_lossy(scope)));
         }
         if value.is_number() {
-            return number(scope, value, true);
+            return number(scope, value, Some(field));
         }
-        if !value.is_object() {
-            return Err(type_error(scope, "Tool request contains a non-JSON value"));
+        if !value.is_object() || value.is_function() {
+            let kind = value.type_of(scope).to_rust_string_lossy(scope);
+            return Err(invalid_json_value(scope, field, &kind));
         }
         if let Some((owned, owned_depth)) = self.take_owned(scope, value, nodes, depth)? {
             *max_depth = (*max_depth).max(owned_depth);
@@ -130,7 +132,7 @@ impl JsonIntrinsics {
             let prototype = object.get_prototype(scope).ok_or_else(engine_error)?;
             let plain = v8::Local::new(scope, &self.plain_prototype);
             if !prototype.is_null() && !prototype.strict_equals(plain) {
-                return Err(type_error(scope, "Tool request contains a non-JSON value"));
+                return Err(invalid_json_value(scope, field, "non-plain object"));
             }
         }
         if ancestors
@@ -209,7 +211,7 @@ impl JsonIntrinsics {
             let value = descriptor
                 .get(scope, value_key.into())
                 .ok_or_else(engine_error)?;
-            let value = self.read_plain(scope, value, ancestors, nodes, depth + 1, max_depth)?;
+            let value = self.read_plain(scope, value, ancestors, nodes, &name, max_depth)?;
             if array {
                 let index = name
                     .parse::<usize>()

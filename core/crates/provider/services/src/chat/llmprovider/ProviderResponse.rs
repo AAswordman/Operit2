@@ -86,12 +86,8 @@ pub fn validate_history(
 }
 
 /// Keeps scoped calls and their results within the 64-character limit without discarding distinguishing suffixes.
-fn compact_tool_call_id(part: &mut MessagePart) {
-    if let Some(id) = part
-        .toolCallId
-        .as_mut()
-        .filter(|id| id.chars().count() > 64)
-    {
+pub(super) fn compact_tool_call_id(id: &mut String) {
+    if id.chars().count() > 64 {
         *id = format!("{:x}", Sha256::digest(id.as_bytes()));
     }
 }
@@ -117,7 +113,9 @@ pub fn prepare_history(history: &mut [operit_model::PromptTurn::PromptTurn]) {
         }
         for partIndex in 0..history[turnIndex].parts.len() {
             let part = &mut history[turnIndex].parts[partIndex];
-            compact_tool_call_id(part);
+            if let Some(id) = &mut part.toolCallId {
+                compact_tool_call_id(id);
+            }
             let index = (turnIndex, partIndex);
             match part.kind {
                 MessagePartKind::ToolCall => {
@@ -195,9 +193,10 @@ pub fn scope_response(mut source: Box<dyn AiResponseStream>) -> Box<dyn AiRespon
                                 && part.providerData.providerCallId.is_none()
                             {
                                 if let Some(id) = part.toolCallId.take() {
-                                    part.toolCallId = Some(format!("{prefix}_{id}"));
+                                    let mut scoped = format!("{prefix}_{id}");
+                                    compact_tool_call_id(&mut scoped);
+                                    part.toolCallId = Some(scoped);
                                     part.providerData.providerCallId = Some(id);
-                                    compact_tool_call_id(part);
                                 }
                             }
                         }

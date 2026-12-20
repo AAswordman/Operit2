@@ -49,6 +49,7 @@ internal class AndroidTerminalProcess(private val ownerUid: Int) : Binder() {
         val descriptor: ParcelFileDescriptor?,
         val streams: List<Closeable>,
         var exitCode: Int? = null,
+        var workspace: DocumentTerminalBridge? = null,
     )
 
     /** Dispatches only the owning app's requests for this exact process. */
@@ -75,8 +76,16 @@ internal class AndroidTerminalProcess(private val ownerUid: Int) : Binder() {
             val operation = request.getString("operation")
             response = when (operation) {
                 "start", "exec" -> {
-                    val (result, pipes) =
+                    val bridge = request.optJSONObject("workspace")?.let {
+                        WorkspaceTerminalBinder.listen(checkNotNull(data.readStrongBinder()), it)
+                    }
+                    val (result, pipes) = try {
                         if (operation == "start") startSession(request) else startExecSession(request)
+                    } catch (error: Throwable) {
+                        bridge?.close()
+                        throw error
+                    }
+                    sessions.getValue(result.getInt("pid")).workspace = bridge
                     descriptors = pipes
                     startedPid = result.getInt("pid")
                     result
@@ -88,7 +97,11 @@ internal class AndroidTerminalProcess(private val ownerUid: Int) : Binder() {
                         "poll" -> {
                             if (session.exitCode == null) {
                                 val result = nativeOperation(request)
-                                if (!result.isNull("exitCode")) session.exitCode = result.getInt("exitCode")
+                                if (!result.isNull("exitCode")) {
+                                    session.exitCode = result.getInt("exitCode")
+                                    session.workspace?.close()
+                                    session.workspace = null
+                                }
                             }
                             JSONObject().put("exitCode", session.exitCode ?: JSONObject.NULL)
                         }
@@ -186,7 +199,7 @@ internal class AndroidTerminalProcess(private val ownerUid: Int) : Binder() {
         try {
             if (session.exitCode == null) nativeOperation(JSONObject().put("operation", "close").put("pid", pid))
         } finally {
-            (session.streams + listOfNotNull(session.descriptor)).forEach { runCatching { it.close() } }
+            (session.streams + listOfNotNull(session.descriptor, session.workspace)).forEach { runCatching { it.close() } }
         }
     }
 

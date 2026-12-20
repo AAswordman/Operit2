@@ -188,7 +188,7 @@ impl HttpHost for HttpFixture {
 
 #[derive(Clone, Copy, Debug)]
 enum Protocol {
-    OpenAi,
+    OpenAi(&'static str),
     Claude,
     Gemini,
     Deepseek,
@@ -200,11 +200,11 @@ impl Protocol {
     fn provider(self) -> Box<dyn AIService> {
         let endpoint = "http://127.0.0.1:8787/v1/chat/completions".to_string();
         match self {
-            Self::OpenAi => Box::new(OpenAIProvider::new(
+            Self::OpenAi(provider_type) => Box::new(OpenAIProvider::new(
                 endpoint,
                 "".into(),
                 "test".into(),
-                "OPENAI_GENERIC".into(),
+                provider_type.into(),
                 vec![],
                 true,
             )),
@@ -240,9 +240,9 @@ impl Protocol {
     fn output(self, kind: usize) -> &'static str {
         match (self, kind) {
             (Self::Deepseek, 3) => "data: {\"choices\":[{\"delta\":{\"content\":\"<｜｜DSML｜｜calls><｜｜DSML｜｜invoke name=\\\"echo\\\"><｜｜DSML｜｜parameter name=\\\"text\\\" string=\\\"true\\\">partial\"}}]}\n\n",
-            (Self::OpenAi | Self::Deepseek, 0) => "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n",
-            (Self::OpenAi | Self::Deepseek, 1) => "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking\"}}]}\n\n",
-            (Self::OpenAi | Self::Deepseek, _) => "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"echo\",\"arguments\":\"{}\"}}]}}]}\n\n",
+            (Self::OpenAi(_) | Self::Deepseek, 0) => "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n",
+            (Self::OpenAi(_) | Self::Deepseek, 1) => "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking\"}}]}\n\n",
+            (Self::OpenAi(_) | Self::Deepseek, _) => "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"echo\",\"arguments\":\"{}\"}}]}}]}\n\n",
             (Self::Responses, 0) => "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n",
             (Self::Responses, 1) => "data: {\"type\":\"response.reasoning_text.delta\",\"delta\":\"thinking\"}\n\n",
             (Self::Responses, _) => "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"call_id\":\"call_fixture\",\"name\":\"echo\",\"arguments\":\"{}\"}}\n\n",
@@ -258,7 +258,7 @@ impl Protocol {
     /// Supplies valid protocol metadata that must not release the first-output deadline.
     fn metadata(self) -> &'static str {
         match self {
-            Self::OpenAi | Self::Deepseek => concat!(
+            Self::OpenAi(_) | Self::Deepseek => concat!(
                 "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n",
                 "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":70000,\"completion_tokens\":0}}\n\n"
             ),
@@ -274,7 +274,7 @@ impl Protocol {
     /// Returns a complete buffered response when streaming is disabled.
     fn json(self) -> &'static str {
         match self {
-            Self::OpenAi | Self::Deepseek => "{\"choices\":[{\"message\":{\"content\":\"ok\"}}]}",
+            Self::OpenAi(_) | Self::Deepseek => "{\"choices\":[{\"message\":{\"content\":\"ok\"}}]}",
             Self::Claude => "{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}",
             Self::Gemini => "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]}}]}",
             Self::Responses => "{\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}]}",
@@ -284,7 +284,7 @@ impl Protocol {
     /// Completes the model protocol without depending on a remote EOF.
     fn completion(self) -> &'static str {
         match self {
-            Self::OpenAi | Self::Deepseek => "data: [DONE]\n\n",
+            Self::OpenAi(_) | Self::Deepseek => "data: [DONE]\n\n",
             Self::Claude => "data: {\"type\":\"message_stop\"}\n\n",
             Self::Gemini => "data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n",
             Self::Responses => "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n",
@@ -542,12 +542,54 @@ async fn retries_after_stream_idle(harness: &mut Harness, protocol: Protocol) {
     assert_eq!(text.unwrap().trim(), "ok", "{protocol:?}");
 }
 
+/// Slow Chat Completions calls stay open until output or explicit cancellation.
+async fn waits_for_openai(harness: &mut Harness, protocol: Protocol, stream: bool, cancel: bool) {
+    let mut provider = protocol.provider();
+    let errors = Arc::new(Mutex::new(Vec::new()));
+    let output = provider.send_message(request(stream, true, errors.clone())).await.unwrap();
+    let drive = async {
+        let opened = harness.requests.recv().await.unwrap();
+        assert!(harness.timers.try_recv().is_err());
+        if cancel {
+            provider.cancel_streaming();
+            return Some(opened);
+        }
+        opened.headers(stream);
+        if stream {
+            opened.bytes(protocol.metadata());
+            opened.bytes(&format!("{}{}", protocol.output(0), protocol.completion()));
+        } else {
+            opened.bytes(protocol.json());
+        }
+        (opened.closed)(Ok(()));
+        None
+    };
+    let (text, _pending) = futures_util::future::join(collect_response_text(output), drive).await;
+    if cancel {
+        assert!(matches!(text, Err(AiServiceError::RequestFailed(message)) if message == AiServiceError::RequestCancelled.to_string()));
+    } else {
+        assert_eq!(text.unwrap().trim(), "ok");
+    }
+    assert!(errors.lock().unwrap().is_empty());
+    assert!(harness.requests.try_recv().is_err());
+    while let Ok(timer) = harness.timers.try_recv() {
+        assert_eq!(timer.delay_ms, 90_000);
+    }
+}
+
 /// Runs serially because each case intentionally owns the process-wide Host contracts.
 #[tokio::test]
 async fn model_first_output_deadline_covers_missing_headers_and_retries() {
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
         let mut harness = fixture();
-        for protocol in [Protocol::OpenAi, Protocol::Claude, Protocol::Gemini] {
+        for name in ["OPENAI", "OPENAI_GENERIC"] {
+            for stream in [false, true] {
+                for cancel in [false, true] {
+                    waits_for_openai(&mut harness, Protocol::OpenAi(name), stream, cancel).await;
+                }
+            }
+        }
+        for protocol in [Protocol::OpenAi("XAI"), Protocol::Claude, Protocol::Gemini] {
             for stream in [false, true] {
                 for with_headers in [false, true] {
                     retries_after_first_output_timeout(

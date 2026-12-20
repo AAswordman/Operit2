@@ -105,11 +105,12 @@ test('hosted output survives preview destruction without CPU pixel transport or 
   assert.doesNotMatch(destroy, /display\.release|output\.close/);
 });
 
-test('screen-off sessions share asynchronous power ownership and preserve secure keyguard policy', () => {
+test('sessions wake without blanking the panel or forcing sleep and preserve secure keyguard policy', () => {
   const power = source(payload + 'src/main/java/app/operit/uiserver/ShellDisplayPower.java');
   const main = source(payload + 'src/main/java/app/operit/uiserver/UiServerMain.java');
   assert.match(power, /primary\.getState\(\) == Display\.STATE_OFF/);
-  assert.match(power, /dark && keyguard\.isKeyguardLocked\(\) && !keyguard\.isKeyguardSecure\(\)/);
+  assert.doesNotMatch(power, /setDisplayPowerMode|getPhysicalDisplayToken|goToSleep/);
+  assert.match(power, /awake != null && keyguard\.isKeyguardLocked\(\) && !keyguard\.isKeyguardSecure\(\)/);
   assert.match(power, /main\.postDelayed\(poll, 32\)/);
   assert.doesNotMatch(power, /Thread\.sleep|\.await\(|synchronized/);
   assert.match(main, /case "prepare_surface_video": case "check_surface_video": lease = "video"/);

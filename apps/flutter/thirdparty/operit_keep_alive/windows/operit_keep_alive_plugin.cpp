@@ -103,6 +103,7 @@ class KeepAlivePlugin final : public flutter::Plugin {
 
   /// Releases native resources during plugin registrar destruction.
   ~KeepAlivePlugin() override {
+    if (screen_on_) SetThreadExecutionState(ES_CONTINUOUS);
     initialized_ = false;
     trayRecoveryActive_ = false;
     CancelTrayRetry();
@@ -468,6 +469,15 @@ class KeepAlivePlugin final : public flutter::Plugin {
         result->Success();
         return;
       }
+      if (method == "setKeepScreenOn") {
+        const bool enabled = std::get<bool>(arguments->at(Value("enabled")));
+        const EXECUTION_STATE flags = enabled
+            ? ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED : ES_CONTINUOUS;
+        if (!SetThreadExecutionState(flags)) throw std::runtime_error("Cannot update display idle policy");
+        screen_on_ = enabled;
+        result->Success();
+        return;
+      }
       if (method == "publishWork") {
         if (!initialized_) throw std::logic_error("Keep-alive is not initialized");
         PublishWork(*arguments);
@@ -501,6 +511,7 @@ class KeepAlivePlugin final : public flutter::Plugin {
   HWND window_ = nullptr;
   UINT taskbar_created_ = 0;
   NOTIFYICONDATAW tray_{};
+  bool screen_on_ = false;
   bool tray_added_ = false;
   bool initialized_ = false;
   bool closing_ = false;

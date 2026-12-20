@@ -256,30 +256,43 @@ class _BubbleSliceLayout {
   final int bottomCapHeight;
 }
 
-class _BubbleDstSliceLayout {
-  const _BubbleDstSliceLayout({
-    required this.leftDstWidth,
-    required this.rightDstWidth,
-    required this.topDstHeight,
-    required this.bottomDstHeight,
-    required this.centerDstStartX,
-    required this.centerDstEndX,
-    required this.centerDstStartY,
-    required this.centerDstEndY,
-    required this.scaleX,
-    required this.scaleY,
-  });
+/// One axis of a nine-slice image. Only the middle span takes free space.
+class _BubbleAxis {
+  _BubbleAxis(
+    int origin,
+    int leading,
+    int middle,
+    int trailing,
+    int extent,
+    double scale,
+    bool tiled,
+  ) {
+    int scaled(int pixels) =>
+        pixels == 0 ? 0 : math.max(1, (pixels * scale).round());
+    final first = scaled(leading);
+    final last = scaled(trailing);
+    // If the decorations meet, clip their inner edges at a shared boundary.
+    // Keep the outer edges anchored and the artwork at its chosen zoom.
+    final split = first + last > extent
+        ? (extent * first / (first + last)).round()
+        : null;
+    final start = split ?? first;
+    final end = split ?? extent - last;
+    source = [
+      origin,
+      origin + leading,
+      origin + leading + middle,
+      origin + leading + middle + trailing,
+    ];
+    destination = [0, start, end, extent];
+    offsets = [0, start, extent - last];
+    steps = [first, tiled ? scaled(middle) : end - start, last];
+  }
 
-  final int leftDstWidth;
-  final int rightDstWidth;
-  final int topDstHeight;
-  final int bottomDstHeight;
-  final int centerDstStartX;
-  final int centerDstEndX;
-  final int centerDstStartY;
-  final int centerDstEndY;
-  final double scaleX;
-  final double scaleY;
+  late final List<int> source;
+  late final List<int> destination;
+  late final List<int> offsets;
+  late final List<int> steps;
 }
 
 class _BubbleImagePainter extends CustomPainter {
@@ -288,14 +301,82 @@ class _BubbleImagePainter extends CustomPainter {
   final ui.Image image;
   final BubbleImageStyle style;
 
+  (_BubbleAxis, _BubbleAxis) _axes(Size size) {
+    final layout = _buildSliceLayout(image, style);
+    // Normalize imported assets to one line (16 logical pixels + 12 on each
+    // side). The preview and every message use the same source pixel density.
+    const lineHeightWithPadding = 40.0;
+    final scale =
+        math.min(1.0, lineHeightWithPadding / layout.srcHeight) *
+        style.imageScale.clamp(0.2, 3.0);
+    final tiled =
+        style.renderMode !=
+        ThemePreferenceDefaults.BUBBLE_IMAGE_RENDER_MODE_NINE_PATCH;
+    return (
+      _BubbleAxis(
+        layout.srcX,
+        layout.leftCapWidth,
+        layout.centerWidth,
+        layout.rightCapWidth,
+        size.width.round(),
+        scale,
+        tiled,
+      ),
+      _BubbleAxis(
+        layout.srcY,
+        layout.topCapHeight,
+        layout.centerHeight,
+        layout.bottomCapHeight,
+        size.height.round(),
+        scale,
+        tiled,
+      ),
+    );
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
-    final layout = _buildSliceLayout(image, style);
-    if (style.renderMode ==
-        ThemePreferenceDefaults.BUBBLE_IMAGE_RENDER_MODE_NINE_PATCH) {
-      _drawStretchedNinePatchBubble(canvas, size, layout);
-    } else {
-      _drawRepeatedCenterBubble(canvas, size, layout);
+    final (x, y) = _axes(size);
+    final paint = Paint()
+      ..isAntiAlias = false
+      ..filterQuality = FilterQuality.none;
+    for (var row = 0; row < 3; row++) {
+      for (var col = 0; col < 3; col++) {
+        final cell = Rect.fromLTRB(
+          x.destination[col].toDouble(),
+          y.destination[row].toDouble(),
+          x.destination[col + 1].toDouble(),
+          y.destination[row + 1].toDouble(),
+        );
+        if (cell.isEmpty) continue;
+        final source = Rect.fromLTRB(
+          x.source[col].toDouble(),
+          y.source[row].toDouble(),
+          x.source[col + 1].toDouble(),
+          y.source[row + 1].toDouble(),
+        );
+        final width = x.steps[col];
+        final height = y.steps[row];
+        // Clip the final partial tile instead of rescaling it to fill the gap.
+        canvas.save();
+        canvas.clipRect(cell, doAntiAlias: false);
+        for (var top = y.offsets[row]; top < cell.bottom; top += height) {
+          for (var left = x.offsets[col]; left < cell.right; left += width) {
+            canvas.drawImageRect(
+              image,
+              source,
+              Rect.fromLTWH(
+                left.toDouble(),
+                top.toDouble(),
+                width.toDouble(),
+                height.toDouble(),
+              ),
+              paint,
+            );
+          }
+        }
+        canvas.restore();
+      }
     }
   }
 
@@ -369,547 +450,14 @@ class _BubbleImagePainter extends CustomPainter {
     );
   }
 
-  /// Fits the unscaled caps once so the user's zoom remains visible on large assets.
-  _BubbleDstSliceLayout _computeDstSliceLayout(
-    _BubbleSliceLayout layout,
-    int dstWidth,
-    int dstHeight,
-    double imageScale,
-  ) {
-    final uniformScale = imageScale.clamp(0.2, 3.0);
-    final capScale = math.min(
-      1.0,
-      math.min(
-        dstWidth / math.max(1, layout.srcWidth),
-        dstHeight / math.max(1, layout.srcHeight),
-      ),
-    );
-    final capFraction =
-        capScale *
-        math.max(
-          (layout.leftCapWidth + layout.rightCapWidth) / dstWidth,
-          (layout.topCapHeight + layout.bottomCapHeight) / dstHeight,
-        );
-    // Reserve the center continuously so further zoom keeps moving the caps.
-    final effectiveScale =
-        capScale *
-        uniformScale /
-        (1 + capFraction * math.max(0.0, uniformScale - 1));
-    final leftDstWidth = math.max(
-      0,
-      (layout.leftCapWidth * effectiveScale).round(),
-    );
-    final rightDstWidth = math.max(
-      0,
-      (layout.rightCapWidth * effectiveScale).round(),
-    );
-    final topDstHeight = math.max(
-      0,
-      (layout.topCapHeight * effectiveScale).round(),
-    );
-    final bottomDstHeight = math.max(
-      0,
-      (layout.bottomCapHeight * effectiveScale).round(),
-    );
-
-    final centerDstStartX = leftDstWidth;
-    final centerDstEndX = math.max(centerDstStartX, dstWidth - rightDstWidth);
-    final centerDstStartY = topDstHeight;
-    final centerDstEndY = math.max(
-      centerDstStartY,
-      dstHeight - bottomDstHeight,
-    );
-
-    return _BubbleDstSliceLayout(
-      leftDstWidth: leftDstWidth,
-      rightDstWidth: rightDstWidth,
-      topDstHeight: topDstHeight,
-      bottomDstHeight: bottomDstHeight,
-      centerDstStartX: centerDstStartX,
-      centerDstEndX: centerDstEndX,
-      centerDstStartY: centerDstStartY,
-      centerDstEndY: centerDstEndY,
-      scaleX: effectiveScale,
-      scaleY: effectiveScale,
-    );
-  }
-
-  void _drawRepeatedCenterBubble(
-    Canvas canvas,
-    Size size,
-    _BubbleSliceLayout layout,
-  ) {
-    final dstWidth = math.max(1, size.width.round());
-    final dstHeight = math.max(1, size.height.round());
-    if (layout.centerWidth <= 0 ||
-        layout.centerHeight <= 0 ||
-        layout.srcWidth <= 0 ||
-        layout.srcHeight <= 0) {
-      _drawSlice(
-        canvas,
-        layout.srcX,
-        layout.srcY,
-        layout.srcWidth,
-        layout.srcHeight,
-        0,
-        0,
-        dstWidth,
-        dstHeight,
-      );
-      return;
-    }
-
-    final dstLayout = _computeDstSliceLayout(
-      layout,
-      dstWidth,
-      dstHeight,
-      style.imageScale,
-    );
-    final srcLeftX = layout.srcX;
-    final srcCenterX = layout.srcX + layout.leftCapWidth;
-    final srcRightX = layout.srcX + layout.srcWidth - layout.rightCapWidth;
-    final srcTopY = layout.srcY;
-    final srcCenterY = layout.srcY + layout.topCapHeight;
-    final srcBottomY = layout.srcY + layout.srcHeight - layout.bottomCapHeight;
-
-    _drawCorners(
-      canvas,
-      layout,
-      dstLayout,
-      dstWidth,
-      dstHeight,
-      srcLeftX,
-      srcRightX,
-      srcTopY,
-      srcBottomY,
-    );
-    _drawTiledHorizontally(
-      canvas,
-      srcCenterX,
-      srcTopY,
-      layout.centerWidth,
-      layout.topCapHeight,
-      dstLayout.centerDstStartX,
-      0,
-      dstLayout.centerDstEndX - dstLayout.centerDstStartX,
-      dstLayout.topDstHeight,
-      dstLayout.scaleX,
-    );
-    _drawTiledHorizontally(
-      canvas,
-      srcCenterX,
-      srcBottomY,
-      layout.centerWidth,
-      layout.bottomCapHeight,
-      dstLayout.centerDstStartX,
-      dstHeight - dstLayout.bottomDstHeight,
-      dstLayout.centerDstEndX - dstLayout.centerDstStartX,
-      dstLayout.bottomDstHeight,
-      dstLayout.scaleX,
-    );
-    _drawTiledVertically(
-      canvas,
-      srcLeftX,
-      srcCenterY,
-      layout.leftCapWidth,
-      layout.centerHeight,
-      0,
-      dstLayout.centerDstStartY,
-      dstLayout.leftDstWidth,
-      dstLayout.centerDstEndY - dstLayout.centerDstStartY,
-      dstLayout.scaleY,
-    );
-    _drawTiledVertically(
-      canvas,
-      srcRightX,
-      srcCenterY,
-      layout.rightCapWidth,
-      layout.centerHeight,
-      dstWidth - dstLayout.rightDstWidth,
-      dstLayout.centerDstStartY,
-      dstLayout.rightDstWidth,
-      dstLayout.centerDstEndY - dstLayout.centerDstStartY,
-      dstLayout.scaleY,
-    );
-    _drawTiled2D(
-      canvas,
-      srcCenterX,
-      srcCenterY,
-      layout.centerWidth,
-      layout.centerHeight,
-      dstLayout.centerDstStartX,
-      dstLayout.centerDstStartY,
-      dstLayout.centerDstEndX - dstLayout.centerDstStartX,
-      dstLayout.centerDstEndY - dstLayout.centerDstStartY,
-      dstLayout.scaleX,
-      dstLayout.scaleY,
-    );
-  }
-
-  void _drawStretchedNinePatchBubble(
-    Canvas canvas,
-    Size size,
-    _BubbleSliceLayout layout,
-  ) {
-    final dstWidth = math.max(1, size.width.round());
-    final dstHeight = math.max(1, size.height.round());
-    final dstLayout = _computeDstSliceLayout(
-      layout,
-      dstWidth,
-      dstHeight,
-      style.imageScale,
-    );
-    final srcLeftX = layout.srcX;
-    final srcCenterX = layout.srcX + layout.leftCapWidth;
-    final srcRightX = layout.srcX + layout.srcWidth - layout.rightCapWidth;
-    final srcTopY = layout.srcY;
-    final srcCenterY = layout.srcY + layout.topCapHeight;
-    final srcBottomY = layout.srcY + layout.srcHeight - layout.bottomCapHeight;
-
-    _drawCorners(
-      canvas,
-      layout,
-      dstLayout,
-      dstWidth,
-      dstHeight,
-      srcLeftX,
-      srcRightX,
-      srcTopY,
-      srcBottomY,
-    );
-    _drawSlice(
-      canvas,
-      srcCenterX,
-      srcTopY,
-      layout.centerWidth,
-      layout.topCapHeight,
-      dstLayout.centerDstStartX,
-      0,
-      dstLayout.centerDstEndX - dstLayout.centerDstStartX,
-      dstLayout.topDstHeight,
-    );
-    _drawSlice(
-      canvas,
-      srcCenterX,
-      srcBottomY,
-      layout.centerWidth,
-      layout.bottomCapHeight,
-      dstLayout.centerDstStartX,
-      dstHeight - dstLayout.bottomDstHeight,
-      dstLayout.centerDstEndX - dstLayout.centerDstStartX,
-      dstLayout.bottomDstHeight,
-    );
-    _drawSlice(
-      canvas,
-      srcLeftX,
-      srcCenterY,
-      layout.leftCapWidth,
-      layout.centerHeight,
-      0,
-      dstLayout.centerDstStartY,
-      dstLayout.leftDstWidth,
-      dstLayout.centerDstEndY - dstLayout.centerDstStartY,
-    );
-    _drawSlice(
-      canvas,
-      srcRightX,
-      srcCenterY,
-      layout.rightCapWidth,
-      layout.centerHeight,
-      dstWidth - dstLayout.rightDstWidth,
-      dstLayout.centerDstStartY,
-      dstLayout.rightDstWidth,
-      dstLayout.centerDstEndY - dstLayout.centerDstStartY,
-    );
-    _drawSlice(
-      canvas,
-      srcCenterX,
-      srcCenterY,
-      layout.centerWidth,
-      layout.centerHeight,
-      dstLayout.centerDstStartX,
-      dstLayout.centerDstStartY,
-      dstLayout.centerDstEndX - dstLayout.centerDstStartX,
-      dstLayout.centerDstEndY - dstLayout.centerDstStartY,
-    );
-  }
-
-  void _drawCorners(
-    Canvas canvas,
-    _BubbleSliceLayout layout,
-    _BubbleDstSliceLayout dstLayout,
-    int dstWidth,
-    int dstHeight,
-    int srcLeftX,
-    int srcRightX,
-    int srcTopY,
-    int srcBottomY,
-  ) {
-    _drawSlice(
-      canvas,
-      srcLeftX,
-      srcTopY,
-      layout.leftCapWidth,
-      layout.topCapHeight,
-      0,
-      0,
-      dstLayout.leftDstWidth,
-      dstLayout.topDstHeight,
-    );
-    _drawSlice(
-      canvas,
-      srcRightX,
-      srcTopY,
-      layout.rightCapWidth,
-      layout.topCapHeight,
-      dstWidth - dstLayout.rightDstWidth,
-      0,
-      dstLayout.rightDstWidth,
-      dstLayout.topDstHeight,
-    );
-    _drawSlice(
-      canvas,
-      srcLeftX,
-      srcBottomY,
-      layout.leftCapWidth,
-      layout.bottomCapHeight,
-      0,
-      dstHeight - dstLayout.bottomDstHeight,
-      dstLayout.leftDstWidth,
-      dstLayout.bottomDstHeight,
-    );
-    _drawSlice(
-      canvas,
-      srcRightX,
-      srcBottomY,
-      layout.rightCapWidth,
-      layout.bottomCapHeight,
-      dstWidth - dstLayout.rightDstWidth,
-      dstHeight - dstLayout.bottomDstHeight,
-      dstLayout.rightDstWidth,
-      dstLayout.bottomDstHeight,
-    );
-  }
-
-  void _drawSlice(
-    Canvas canvas,
-    int srcX,
-    int srcY,
-    int srcW,
-    int srcH,
-    int dstX,
-    int dstY,
-    int dstW,
-    int dstH,
-  ) {
-    if (srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0) {
-      return;
-    }
-    final safeSrcX = srcX.clamp(0, image.width - 1);
-    final safeSrcY = srcY.clamp(0, image.height - 1);
-    final safeSrcW = math.min(srcW, image.width - safeSrcX);
-    final safeSrcH = math.min(srcH, image.height - safeSrcY);
-    if (safeSrcW <= 0 || safeSrcH <= 0) {
-      return;
-    }
-    final safeDstW = safeSrcW == srcW
-        ? dstW
-        : math.max(1, (dstW * (safeSrcW / srcW)).round());
-    final safeDstH = safeSrcH == srcH
-        ? dstH
-        : math.max(1, (dstH * (safeSrcH / srcH)).round());
-    canvas.drawImageRect(
-      image,
-      Rect.fromLTWH(
-        safeSrcX.toDouble(),
-        safeSrcY.toDouble(),
-        safeSrcW.toDouble(),
-        safeSrcH.toDouble(),
-      ),
-      Rect.fromLTWH(
-        dstX.toDouble(),
-        dstY.toDouble(),
-        safeDstW.toDouble(),
-        safeDstH.toDouble(),
-      ),
-      Paint()
-        ..isAntiAlias = false
-        ..filterQuality = FilterQuality.none,
-    );
-  }
-
-  void _drawNinePatchSliceGuides(
-    Canvas canvas,
-    Size size,
-    _BubbleSliceLayout layout,
-  ) {
-    final dstWidth = math.max(1, size.width.round());
-    final dstHeight = math.max(1, size.height.round());
-    final dstLayout = _computeDstSliceLayout(
-      layout,
-      dstWidth,
-      dstHeight,
-      style.imageScale,
-    );
-
-    final leftX = dstLayout.centerDstStartX
-        .toDouble()
-        .clamp(0, size.width)
-        .toDouble();
-    final rightX = dstLayout.centerDstEndX
-        .toDouble()
-        .clamp(0, size.width)
-        .toDouble();
-    final topY = dstLayout.centerDstStartY
-        .toDouble()
-        .clamp(0, size.height)
-        .toDouble();
-    final bottomY = dstLayout.centerDstEndY
-        .toDouble()
-        .clamp(0, size.height)
-        .toDouble();
-
-    _drawSliceGuideLine(canvas, Offset(leftX, 0), Offset(leftX, size.height));
-    _drawSliceGuideLine(canvas, Offset(rightX, 0), Offset(rightX, size.height));
-    _drawSliceGuideLine(canvas, Offset(0, topY), Offset(size.width, topY));
-    _drawSliceGuideLine(
-      canvas,
-      Offset(0, bottomY),
-      Offset(size.width, bottomY),
-    );
-  }
-
   /// Paints only the red destination cell boundaries.
   void paintSliceGuides(Canvas canvas, Size size) {
-    _drawNinePatchSliceGuides(canvas, size, _buildSliceLayout(image, style));
-  }
-
-  void _drawTiledHorizontally(
-    Canvas canvas,
-    int srcX,
-    int srcY,
-    int srcW,
-    int srcH,
-    int dstX,
-    int dstY,
-    int dstW,
-    int dstH,
-    double scaleX,
-  ) {
-    if (srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0) {
-      return;
-    }
-    final baseTileDstWidth = math.max(1, (srcW * scaleX).round());
-    var currentX = dstX;
-    final dstEnd = dstX + dstW;
-    while (currentX < dstEnd) {
-      final remaining = dstEnd - currentX;
-      final tileDstWidth = math.min(baseTileDstWidth, remaining);
-      final tileSrcWidth = tileDstWidth == baseTileDstWidth
-          ? srcW
-          : math.max(1, (srcW * (tileDstWidth / baseTileDstWidth)).round());
-      _drawSlice(
-        canvas,
-        srcX,
-        srcY,
-        tileSrcWidth,
-        srcH,
-        currentX,
-        dstY,
-        tileDstWidth,
-        dstH,
-      );
-      currentX += tileDstWidth;
-    }
-  }
-
-  void _drawTiledVertically(
-    Canvas canvas,
-    int srcX,
-    int srcY,
-    int srcW,
-    int srcH,
-    int dstX,
-    int dstY,
-    int dstW,
-    int dstH,
-    double scaleY,
-  ) {
-    if (srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0) {
-      return;
-    }
-    final baseTileDstHeight = math.max(1, (srcH * scaleY).round());
-    var currentY = dstY;
-    final dstEnd = dstY + dstH;
-    while (currentY < dstEnd) {
-      final remaining = dstEnd - currentY;
-      final tileDstHeight = math.min(baseTileDstHeight, remaining);
-      final tileSrcHeight = tileDstHeight == baseTileDstHeight
-          ? srcH
-          : math.max(1, (srcH * (tileDstHeight / baseTileDstHeight)).round());
-      _drawSlice(
-        canvas,
-        srcX,
-        srcY,
-        srcW,
-        tileSrcHeight,
-        dstX,
-        currentY,
-        dstW,
-        tileDstHeight,
-      );
-      currentY += tileDstHeight;
-    }
-  }
-
-  void _drawTiled2D(
-    Canvas canvas,
-    int srcX,
-    int srcY,
-    int srcW,
-    int srcH,
-    int dstX,
-    int dstY,
-    int dstW,
-    int dstH,
-    double scaleX,
-    double scaleY,
-  ) {
-    if (srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0) {
-      return;
-    }
-    final baseTileDstWidth = math.max(1, (srcW * scaleX).round());
-    final baseTileDstHeight = math.max(1, (srcH * scaleY).round());
-    var currentY = dstY;
-    final dstEndY = dstY + dstH;
-    while (currentY < dstEndY) {
-      final remainingY = dstEndY - currentY;
-      final tileDstHeight = math.min(baseTileDstHeight, remainingY);
-      final tileSrcHeight = tileDstHeight == baseTileDstHeight
-          ? srcH
-          : math.max(1, (srcH * (tileDstHeight / baseTileDstHeight)).round());
-      var currentX = dstX;
-      final dstEndX = dstX + dstW;
-      while (currentX < dstEndX) {
-        final remainingX = dstEndX - currentX;
-        final tileDstWidth = math.min(baseTileDstWidth, remainingX);
-        final tileSrcWidth = tileDstWidth == baseTileDstWidth
-            ? srcW
-            : math.max(1, (srcW * (tileDstWidth / baseTileDstWidth)).round());
-        _drawSlice(
-          canvas,
-          srcX,
-          srcY,
-          tileSrcWidth,
-          tileSrcHeight,
-          currentX,
-          currentY,
-          tileDstWidth,
-          tileDstHeight,
-        );
-        currentX += tileDstWidth;
-      }
-      currentY += tileDstHeight;
+    final (x, y) = _axes(size);
+    for (final i in [1, 2]) {
+      final dx = x.destination[i].toDouble();
+      final dy = y.destination[i].toDouble();
+      _drawSliceGuideLine(canvas, Offset(dx, 0), Offset(dx, size.height));
+      _drawSliceGuideLine(canvas, Offset(0, dy), Offset(size.width, dy));
     }
   }
 }

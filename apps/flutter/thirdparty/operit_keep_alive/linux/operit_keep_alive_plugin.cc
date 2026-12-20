@@ -19,6 +19,7 @@ class Residency {
 
   /// Disconnects callbacks before releasing window, application and tray resources.
   ~Residency() {
+    if (screen_cookie_) gtk_application_uninhibit(application_, screen_cookie_);
     if (view_ != nullptr) g_object_remove_weak_pointer(G_OBJECT(view_), reinterpret_cast<gpointer*>(&view_));
     if (window_ != nullptr) {
       g_signal_handlers_disconnect_by_data(window_, this);
@@ -342,6 +343,24 @@ class Residency {
         fl_method_call_respond_success(call, nullptr, nullptr);
         return;
       }
+      if (method == "setKeepScreenOn") {
+        FlValue* enabled = fl_value_lookup_string(args, "enabled");
+        if (!enabled || fl_value_get_type(enabled) != FL_VALUE_TYPE_BOOL)
+          throw std::invalid_argument("Expected boolean enabled");
+        if (!self->application_) throw std::logic_error("Keep-alive is not initialized");
+        if (fl_value_get_bool(enabled)) {
+          if (!self->screen_cookie_) {
+            self->screen_cookie_ = gtk_application_inhibit(self->application_, self->window_,
+                GTK_APPLICATION_INHIBIT_IDLE, "AI task running");
+            if (!self->screen_cookie_) throw std::runtime_error("Display idle inhibition denied");
+          }
+        } else if (self->screen_cookie_) {
+          gtk_application_uninhibit(self->application_, self->screen_cookie_);
+          self->screen_cookie_ = 0;
+        }
+        fl_method_call_respond_success(call, nullptr, nullptr);
+        return;
+      }
       if (method == "publishWork") {
         self->PublishWork(args);
         fl_method_call_respond_success(call, nullptr, nullptr);
@@ -370,6 +389,7 @@ class Residency {
  private:
   FlView* view_;
   GtkWindow* window_ = nullptr;
+  guint screen_cookie_ = 0;
   GtkApplication* application_ = nullptr;
   GtkWidget* menu_ = nullptr;
   GtkWidget* open_item_ = nullptr;

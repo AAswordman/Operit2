@@ -90,6 +90,9 @@ class ThemePreferenceSnapshot {
     required this.bubbleAiContentPaddingLeft,
     required this.bubbleAiContentPaddingRight,
     this.chatContentHorizontalPadding = 16,
+    this.chatSettingsButtonRightMargin = 8,
+    this.aiMarkdownLineHeight = 1.6,
+    this.aiMarkdownLetterSpacing = 0.35,
     required this.customUserAvatarUri,
     required this.avatarShape,
     required this.avatarCornerRadius,
@@ -222,6 +225,9 @@ class ThemePreferenceSnapshot {
 
   /// 聊天正文两侧留白；0 让正文贴边，气泡内留白不受影响。
   final double chatContentHorizontalPadding;
+  final double chatSettingsButtonRightMargin;
+  final double aiMarkdownLineHeight;
+  final double aiMarkdownLetterSpacing;
   final String? customUserAvatarUri;
   final String avatarShape;
   final double avatarCornerRadius;
@@ -346,6 +352,9 @@ class ThemePreferenceSnapshot {
       'bubbleAiContentPaddingLeft': bubbleAiContentPaddingLeft,
       'bubbleAiContentPaddingRight': bubbleAiContentPaddingRight,
       'chatContentHorizontalPadding': chatContentHorizontalPadding,
+      'chatSettingsButtonRightMargin': chatSettingsButtonRightMargin,
+      'aiMarkdownLineHeight': aiMarkdownLineHeight,
+      'aiMarkdownLetterSpacing': aiMarkdownLetterSpacing,
       'customUserAvatarUri': customUserAvatarUri,
       'avatarShape': avatarShape,
       'avatarCornerRadius': avatarCornerRadius,
@@ -515,6 +524,12 @@ class ThemePreferenceSnapshot {
       ),
       chatContentHorizontalPadding:
           (json['chatContentHorizontalPadding'] as num?)?.toDouble() ?? 16,
+      chatSettingsButtonRightMargin:
+          (json['chatSettingsButtonRightMargin'] as num?)?.toDouble() ?? 8,
+      aiMarkdownLineHeight:
+          (json['aiMarkdownLineHeight'] as num?)?.toDouble() ?? 1.6,
+      aiMarkdownLetterSpacing:
+          (json['aiMarkdownLetterSpacing'] as num?)?.toDouble() ?? 0.35,
       customUserAvatarUri: optionalString('customUserAvatarUri'),
       avatarShape: requiredString('avatarShape'),
       avatarCornerRadius: requiredDouble('avatarCornerRadius'),

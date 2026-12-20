@@ -77,6 +77,7 @@ class ThemeClassicComposerTextEditor extends StatelessWidget {
     required this.hasDraftText,
     required this.transparentSurface,
     required this.settings,
+    this.settingsRightMargin = 8,
     this.onSubmitted,
     required this.onToggleExpansion,
     required this.expandTooltip,
@@ -92,6 +93,7 @@ class ThemeClassicComposerTextEditor extends StatelessWidget {
   final bool hasDraftText;
   final bool transparentSurface;
   final Widget settings;
+  final double settingsRightMargin;
   // IME submission can mean candidate confirmation; chat composers send
   // through hardware shortcuts or the send button instead of this callback.
   final ValueChanged<String>? onSubmitted;
@@ -142,7 +144,8 @@ class ThemeClassicComposerTextEditor extends StatelessWidget {
             contentPadding: EdgeInsets.fromLTRB(
               themeClassicComposerTextOrigin.dx -
                   _classicOutlineWidth -
-                  _classicSettingsExtent,
+                  _classicSettingsExtent +
+                  (inputExpanded ? 0 : settingsRightMargin - 8),
               themeClassicComposerTextOrigin.dy - _classicOutlineWidth,
               44,
               9,
@@ -581,11 +584,13 @@ class ThemeAgentComposerBody extends StatelessWidget {
     required this.settings,
     required this.attachment,
     required this.action,
+    this.settingsRightMargin = 8,
     this.attachments = const <Widget>[],
   });
   final Widget editor;
   final Widget modelSelector;
   final Widget settings;
+  final double settingsRightMargin;
   final Widget attachment;
   final Widget action;
   final List<Widget> attachments;
@@ -603,7 +608,7 @@ class ThemeAgentComposerBody extends StatelessWidget {
           ),
           const SizedBox(width: 6),
           settings,
-          const SizedBox(width: 8),
+          SizedBox(width: settingsRightMargin),
           attachment,
           const SizedBox(width: 6),
           action,

@@ -70,7 +70,9 @@ class AndroidDocumentFileSystem(
                 try { terminalStat(source, data) } catch (error: Exception) { descriptor.close(); throw error }
             }
             3 -> {
-                val children = source.children()
+                val children = source.children().filter { child ->
+                    child.file == null || !OsConstants.S_ISLNK(Os.lstat(child.file.path).st_mode)
+                }
                 data.writeInt(children.size)
                 for (child in children) {
                     terminalStat(child, data)
@@ -111,7 +113,7 @@ class AndroidDocumentFileSystem(
         data.writeLong(stat.getLong("size"))
         val modified = stat.getString("lastModified")
         data.writeLong(if (modified.isEmpty()) 0 else modified.toLong())
-        val writable = stat.getString("permissions").contains('w') && documents.hasWriteGrant(source.tree!!)
+        val writable = stat.getString("permissions").contains('w') && (source.file != null || documents.hasWriteGrant(source.tree!!))
         data.writeLong(((if (directory) OsConstants.S_IFDIR or 365 else OsConstants.S_IFREG or 292) or
             (if (writable) 128 else 0)).toLong())
         data.writeLong(source.locator().hashCode().toLong() and 0xffffffffL)
@@ -312,7 +314,6 @@ class AndroidDocumentFileSystem(
     private inner class Node(val tree: String?, val relative: String, val file: File?, val knownId: String? = null) {
         /** Opens an actual provider descriptor; no file data passes through a staging directory. */
         fun terminalOpen(flags: Int): ParcelFileDescriptor = synchronized(if (flags and TERMINAL_CREATE != 0) documentCreationLock else this) {
-            require(file == null) { "Terminal document bridge requires a resource" }
             val exists = existence().getBoolean("exists")
             if (exists && flags and (TERMINAL_CREATE or TERMINAL_EXCLUSIVE) == (TERMINAL_CREATE or TERMINAL_EXCLUSIVE))
                 throw ErrnoException("open", OsConstants.EEXIST)
@@ -335,7 +336,12 @@ class AndroidDocumentFileSystem(
                 flags and TERMINAL_TRUNCATE != 0 -> "rwt"
                 else -> "rw"
             }
-            val descriptor = documents.descriptor(tree!!, documentId(), mode)
+            val descriptor = if (file != null) {
+                val access = flags and OsConstants.O_ACCMODE
+                val truncate = if (flags and TERMINAL_TRUNCATE != 0) OsConstants.O_TRUNC else 0
+                val fd = Os.open(file.path, access or truncate or OsConstants.O_NOFOLLOW or OsConstants.O_CLOEXEC, 0)
+                try { ParcelFileDescriptor.dup(fd) } finally { Os.close(fd) }
+            } else documents.descriptor(tree!!, documentId(), mode)
             try {
                 val current = Os.fcntlInt(descriptor.fileDescriptor, OsConstants.F_GETFL, 0)
                 val status = current or (if (flags and TERMINAL_APPEND != 0) OsConstants.O_APPEND else 0) or
@@ -349,6 +355,10 @@ class AndroidDocumentFileSystem(
         fun terminalRename(destination: Node) {
             writable()
             destination.writable()
+            if (file != null && destination.file != null) {
+                Os.rename(file.path, destination.file.path)
+                return
+            }
             require(relative.isNotEmpty() && destination.relative.isNotEmpty()) { "Cannot rename a document mount root" }
             if (tree != destination.tree || parent().relative != destination.parent().relative)
                 throw ErrnoException("rename", OsConstants.EXDEV)

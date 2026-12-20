@@ -88,7 +88,7 @@ impl JsonIntrinsics {
             return Ok(Some(JsonValue::Bool(value.boolean_value(scope))));
         }
         if value.is_number() {
-            return Ok(Some(number(scope, value, false)?));
+            return Ok(Some(number(scope, value, None)?));
         }
         if value.is_string() {
             return Ok(Some(JsonValue::String(value.to_rust_string_lossy(scope))));
@@ -252,16 +252,21 @@ fn check_budget(
     Ok(())
 }
 
+/// Identify the offending field without coercing or logging its value.
+fn invalid_json_value(scope: &mut v8::PinScope<'_, '_>, field: &str, kind: &str) -> HostError {
+    type_error(scope, &format!("Tool request contains a non-JSON value at {field:?} ({kind})"))
+}
+
 /// Preserves integral JSON numbers and JavaScript's decimal spelling for large integers.
 fn number(
     scope: &mut v8::PinScope<'_, '_>,
     value: v8::Local<'_, v8::Value>,
-    strict: bool,
+    field: Option<&str>,
 ) -> HostResult<JsonValue> {
     let number = value.number_value(scope).ok_or_else(engine_error)?;
     if !number.is_finite() {
-        return if strict {
-            Err(type_error(scope, "Tool request contains a non-JSON value"))
+        return if let Some(field) = field {
+            Err(invalid_json_value(scope, field, "non-finite number"))
         } else {
             Ok(JsonValue::Null)
         };

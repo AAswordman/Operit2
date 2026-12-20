@@ -32,6 +32,14 @@ public final class KeepAliveServiceHost {
     private static PowerManager.WakeLock cpuLock;
     private static WorkNotificationPresenter workPresenter;
     private static WorkKeepAliveOverlay workOverlay;
+    private static boolean keepScreenOn;
+
+    /** Shares the execution request with the existing service window when authorized. */
+    static void setKeepScreenOn(boolean enabled) {
+        requireMainThread();
+        keepScreenOn = enabled;
+        if (workOverlay != null) workOverlay.setKeepScreenOn(enabled);
+    }
     private static String workSnapshot;
     public static final String STOP_WORK_ACTION = WorkNotificationPresenter.STOP_ACTION;
     public static final String DISMISS_WORK_ACTION = WorkNotificationPresenter.DISMISS_ACTION;
@@ -140,6 +148,7 @@ public final class KeepAliveServiceHost {
             cpuLock = acquired;
             service = owner;
             workOverlay = new WorkKeepAliveOverlay(owner);
+            workOverlay.setKeepScreenOn(keepScreenOn);
             workPresenter = new WorkNotificationPresenter(owner, channelId, notificationId, icon, idle);
             if (workSnapshot != null) {
                 try {

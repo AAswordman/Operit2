@@ -2,6 +2,7 @@
 (function() {
     var root = globalThis;
     // Capture the ownership primitives before plugin code can replace them.
+    var quote = JSON.stringify;
     var ownKeys = Reflect.ownKeys;
     var getPrototypeOf = Object.getPrototypeOf;
     var setPrototypeOf = Object.setPrototypeOf;
@@ -23,12 +24,15 @@
         if (value === null || typeof value !== 'object' || isArray(value)) throw new TypeError('Tool parameters must be a JSON object');
         var ancestors = [], nodes = 0;
         /** Builds into a private null-prototype target so assignments cannot invoke inherited setters. */
-        function copy(entry, depth) {
+        function copy(entry, depth, field) {
             if (++nodes > 1000000 || depth > 128) throw new TypeError('Tool request exceeds structured depth/node limit');
             if (entry === null || typeof entry === 'string' || typeof entry === 'boolean') return entry;
             if (typeof entry === 'number' && isFiniteNumber(entry)) return entry;
             var array = isArray(entry);
-            if (typeof entry !== 'object' || (!array && getPrototypeOf(entry) !== objectPrototype && getPrototypeOf(entry) !== null)) throw new TypeError('Tool request contains a non-JSON value');
+            if (typeof entry !== 'object' || (!array && getPrototypeOf(entry) !== objectPrototype && getPrototypeOf(entry) !== null)) {
+                var kind = typeof entry === 'number' ? 'non-finite number' : typeof entry === 'object' ? 'non-plain object' : typeof entry;
+                throw new TypeError('Tool request contains a non-JSON value at ' + quote(field) + ' (' + kind + ')');
+            }
             for (var ancestor = 0; ancestor < ancestors.length; ancestor++) {
                 if (ancestors[ancestor] === entry) throw new TypeError('Tool request contains a cyclic value');
             }
@@ -45,13 +49,13 @@
                 var descriptor = getDescriptor(entry, key);
                 if (!descriptor || !descriptor.enumerable || !hasOwn(descriptor, 'value')) throw new TypeError('Tool request contains a non-JSON property');
                 if (array && ((key >>> 0) >= length || '' + (key >>> 0) !== key)) throw new TypeError('Tool request contains a non-JSON array hole or property');
-                result[key] = copy(descriptor.value, depth + 1);
+                result[key] = copy(descriptor.value, depth + 1, key);
             }
             ancestors.length--;
             return setPrototypeOf(result, array ? arrayPrototype : objectPrototype);
         }
         setPrototypeOf(ancestors, null);
-        return copy(value, 0);
+        return copy(value, 0, '$');
     }
 
     /** Captures the request once in its final host-owned representation. */

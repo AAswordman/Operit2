@@ -422,6 +422,14 @@ impl OpenAIProvider {
         state.reportedUsage = Some(reported);
     }
 
+    /// Slow Chat Completions requests can still be computing when the usual deadline expires.
+    fn first_output_deadline(&self) -> FirstOutputDeadline {
+        match self.provider_type.as_str() {
+            "OPENAI" | "OPENAI_GENERIC" => FirstOutputDeadline::unbounded(),
+            _ => FirstOutputDeadline::default(),
+        }
+    }
+
     /// Preserves the previous attempt's measurements before the provider retry loop continues.
     fn begin_usage_attempt(&self, retry: bool) {
         let mut state = self.state.lock().expect("OpenAIProvider state mutex poisoned");
@@ -2151,7 +2159,7 @@ impl OpenAIProvider {
                                 ),
                                 operit_util::AppLogger::VERBOSE_LEVEL_3,
                             );
-                            let first_output = FirstOutputDeadline::default();
+                            let first_output = provider.first_output_deadline();
                             let result = first_output
                                 .run(async {
                                     let response = provider
@@ -2264,7 +2272,7 @@ impl OpenAIProvider {
             let mut retryCount = 0;
             loop {
                 self.begin_usage_attempt(retryCount > 0);
-                let first_output = FirstOutputDeadline::default();
+                let first_output = self.first_output_deadline();
                 let result = first_output
                     .run(async {
                         let response = self

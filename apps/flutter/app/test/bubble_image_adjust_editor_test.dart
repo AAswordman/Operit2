@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -103,68 +104,117 @@ void main() {
     ThemePreferenceDefaults.BUBBLE_IMAGE_RENDER_MODE_TILED_NINE_SLICE,
     ThemePreferenceDefaults.BUBBLE_IMAGE_RENDER_MODE_NINE_PATCH,
   ]) {
-    testWidgets('large image zoom changes painted caps in $renderMode', (
-      tester,
-    ) async {
-      final recorder = ui.PictureRecorder();
-      final canvas = Canvas(recorder);
-      canvas.drawColor(Colors.white, BlendMode.src);
-      canvas.drawRect(
-        const Rect.fromLTWH(0, 0, 300, 1000),
-        Paint()..color = const Color(0xFFFF0000),
-      );
-      final picture = recorder.endRecording();
-      final image = picture.toImageSync(1000, 1000);
-      picture.dispose();
-      addTearDown(image.dispose);
-      final resolver = _ImageResolver(image);
-      const captureKey = ValueKey('zoom-capture');
-      for (final scale in [1.0, 1.8, 3.0]) {
-        await tester.pumpWidget(
-          MaterialApp(
-            home: ThemeAssetScope(
-              resolver: resolver,
-              child: Center(
-                child: RepaintBoundary(
-                  key: captureKey,
-                  child: SizedBox(
-                    width: 200,
-                    height: 100,
-                    child: BubbleSurface(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.zero,
-                      imageStyle: BubbleImageStyle(
-                        imagePath: 'large.png',
-                        imageScale: scale,
-                        renderMode: renderMode,
+    testWidgets(
+      'only image zoom changes painted caps across message sizes in $renderMode',
+      (tester) async {
+        final recorder = ui.PictureRecorder();
+        final canvas = Canvas(recorder);
+        canvas.drawColor(Colors.white, BlendMode.src);
+        // Distinct corner colors and a small dot in each repeated tile.
+        for (var i = 0; i < 4; i++) {
+          canvas.drawRect(
+            Rect.fromLTWH(i.isOdd ? 650 : 0, i >= 2 ? 650 : 0, 350, 350),
+            Paint()..color = Color.fromARGB(255, i * 50, 0, 0),
+          );
+        }
+        canvas.drawRect(
+          const Rect.fromLTWH(350, 350, 100, 100),
+          Paint()..color = Colors.black,
+        );
+        final picture = recorder.endRecording();
+        final image = picture.toImageSync(1000, 1000);
+        picture.dispose();
+        addTearDown(image.dispose);
+        final resolver = _ImageResolver(image);
+        const captureKey = ValueKey('zoom-capture');
+        for (final scale in [1.0, 1.8, 3.0]) {
+          for (final (width, height) in [
+            (88, 44),
+            (320, 44),
+            (320, 68),
+            (320, 200),
+          ]) {
+            await tester.pumpWidget(
+              MaterialApp(
+                home: ThemeAssetScope(
+                  resolver: resolver,
+                  child: Center(
+                    child: RepaintBoundary(
+                      key: captureKey,
+                      child: SizedBox(
+                        width: width.toDouble(),
+                        height: height.toDouble(),
+                        child: BubbleSurface(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.zero,
+                          imageStyle: BubbleImageStyle(
+                            imagePath: 'large.png',
+                            imageScale: scale,
+                            renderMode: renderMode,
+                          ),
+                          child: const SizedBox.expand(),
+                        ),
                       ),
-                      child: const SizedBox.expand(),
                     ),
                   ),
                 ),
               ),
-            ),
-          ),
-        );
-        await tester.pumpAndSettle();
-        final boundary = tester.renderObject<RenderRepaintBoundary>(
-          find.byKey(captureKey),
-        );
-        final pixels = (await tester.runAsync(() async {
-          final capture = await boundary.toImage(pixelRatio: 1);
-          final bytes = await capture.toByteData(
-            format: ui.ImageByteFormat.rawRgba,
-          );
-          capture.dispose();
-          return bytes;
-        }))!;
-        // Increasing zoom must keep moving the cap boundary even above 1.8x.
-        expect(pixels.getUint8((10 * 200 + 32) * 4 + 1), scale == 1 ? 255 : 0);
-        expect(pixels.getUint8((10 * 200 + 36) * 4 + 1), scale == 3 ? 0 : 255);
-      }
-      expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox.shrink());
-    });
+            );
+            await tester.pumpAndSettle();
+            final boundary = tester.renderObject<RenderRepaintBoundary>(
+              find.byKey(captureKey),
+            );
+            final pixels = (await tester.runAsync(() async {
+              final capture = await boundary.toImage(pixelRatio: 1);
+              final bytes = await capture.toByteData(
+                format: ui.ImageByteFormat.rawRgba,
+              );
+              capture.dispose();
+              return bytes;
+            }))!;
+            int red(int x, int y) => pixels.getUint8((y * width + x) * 4);
+            final cap = (14 * scale).round();
+            for (var i = 0; i < 4; i++) {
+              final x = i.isOdd ? width - 1 : 0;
+              final y = i >= 2 ? height - 1 : 0;
+              final reason = 'corner $i in $width x $height at $scale';
+              expect(red(x, y), i * 50, reason: reason);
+              expect(
+                Iterable.generate(
+                  width,
+                  (j) => red(j, y),
+                ).where((r) => r == i * 50).length,
+                math.min(cap, width ~/ 2),
+                reason: reason,
+              );
+              expect(
+                Iterable.generate(
+                  height,
+                  (j) => red(x, j),
+                ).where((r) => r == i * 50).length,
+                math.min(cap, height ~/ 2),
+                reason: reason,
+              );
+            }
+            if (renderMode ==
+                    ThemePreferenceDefaults
+                        .BUBBLE_IMAGE_RENDER_MODE_TILED_NINE_SLICE &&
+                height > 2 * cap &&
+                width > 2 * cap) {
+              final period = (12 * scale).round();
+              for (var dx = 0; dx < width - 2 * cap; dx++) {
+                expect(red(cap + dx, cap), dx % period < period ~/ 3 ? 0 : 255);
+              }
+              for (var dy = 0; dy < height - 2 * cap; dy++) {
+                expect(red(cap, cap + dy), dy % period < period ~/ 3 ? 0 : 255);
+              }
+            }
+          }
+        }
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
   }
 
   testWidgets('phone shows the live draft beside the original across tabs', (

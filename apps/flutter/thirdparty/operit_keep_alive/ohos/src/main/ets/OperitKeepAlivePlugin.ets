@@ -2,6 +2,7 @@ import {
   AbilityAware, AbilityPluginBinding, FlutterPlugin, FlutterPluginBinding,
   MethodChannel, MethodCallHandler, MethodCall, MethodResult
 } from '@ohos/flutter_ohos';
+import window from '@ohos.window';
 import common from '@ohos.app.ability.common';
 import deviceInfo from '@ohos.deviceInfo';
 import backgroundTaskManager from '@ohos.resourceschedule.backgroundTaskManager';
@@ -27,6 +28,7 @@ interface WorkActivation { workId: string; activation: Record<string, string>; a
 /** Owns computing-task residency on supported OHOS devices through the common protocol. */
 export default class OperitKeepAlivePlugin implements FlutterPlugin, AbilityAware, MethodCallHandler {
   private channel: MethodChannel | null = null;
+  private screenWindow: window.Window | null = null;
   private context: common.UIAbilityContext | null = null;
   private protectionContext: common.UIAbilityContext | null = null;
   private leases: Set<string> = new Set<string>();
@@ -136,6 +138,10 @@ export default class OperitKeepAlivePlugin implements FlutterPlugin, AbilityAwar
   async onDetachedFromEngine(binding: FlutterPluginBinding): Promise<void> {
     this.channel?.setMethodCallHandler(null);
     await this.operations;
+    if (this.screenWindow !== null) {
+      await this.screenWindow.setWindowKeepScreenOn(false);
+      this.screenWindow = null;
+    }
     if (this.subscribed) {
       backgroundTaskManager.off('continuousTaskCancel', this.cancelled);
       this.subscribed = false;
@@ -204,6 +210,21 @@ export default class OperitKeepAlivePlugin implements FlutterPlugin, AbilityAwar
             this.flushWorkActions();
             result.success(null);
             return;
+          case 'setKeepScreenOn': {
+            const enabled: boolean | null = call.argument('enabled');
+            if (enabled === null) throw new Error('Missing screen preference');
+            if (enabled) {
+              if (this.context === null) throw new Error('Screen window is unavailable');
+              const owner = await window.getLastWindow(this.context);
+              await owner.setWindowKeepScreenOn(true);
+              this.screenWindow = owner;
+            } else if (this.screenWindow !== null) {
+              await this.screenWindow.setWindowKeepScreenOn(false);
+              this.screenWindow = null;
+            }
+            result.success(null);
+            return;
+          }
           case 'publishWork':
             await this.publishWork(call);
             result.success(null);

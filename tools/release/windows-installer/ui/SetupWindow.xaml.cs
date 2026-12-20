@@ -69,6 +69,18 @@ namespace Operit.Installer
             InstallHint.Text += "\n开始后会自动退出此安装位置的 Operit2。";
         }
 
+        /// <summary>Launches from the user's desktop so Operit2 and its terminals do not inherit MSI RedirectionGuard.</summary>
+        private void OpenInstalledApplication()
+        {
+            const int SWC_DESKTOP = 8, SWFO_NEEDDISPATCH = 1;
+            object location = 0, root = null;
+            dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application", true));
+            dynamic desktop = shell.Windows().FindWindowSW(ref location, ref root, SWC_DESKTOP, out int hwnd, SWFO_NEEDDISPATCH);
+            if (desktop == null)
+                throw new InvalidOperationException("找不到当前用户的 Windows 桌面。");
+            desktop.Document.Application.ShellExecute(Path.Combine(InstallFolder, "operit2.exe"), "", InstallFolder, "open", 1);
+        }
+
         /// <summary>Starts an MSI operation or opens the successfully installed application.</summary>
         private void PrimaryAction(object sender, RoutedEventArgs e)
         {
@@ -80,7 +92,16 @@ namespace Operit.Installer
                     return;
                 }
                 if (succeeded && Operation != SetupOperation.Remove)
-                    Process.Start(new ProcessStartInfo(Path.Combine(InstallFolder, "operit2.exe")) { UseShellExecute = true });
+                {
+                    try { OpenInstalledApplication(); }
+                    catch (Exception error)
+                    {
+                        diagnostics.Write("Launch", error.ToString());
+                        MessageBox.Show(this, "安装已完成，但无法打开 Operit2。\n" + error.Message,
+                            "无法打开 Operit2", MessageBoxButton.OK, MessageBoxImage.Warning);
+                        return;
+                    }
+                }
                 Close();
                 return;
             }

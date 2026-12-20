@@ -197,6 +197,10 @@ class _BubbleAiMessageComposableState extends State<BubbleAiMessageComposable> {
             allowExpandedThinkingFullHeight:
                 widget.allowExpandedThinkingFullHeight,
             splitMarkdownContent: widget.splitMarkdownContent,
+            markdownTypography: TextStyle(
+              height: snapshot.aiMarkdownLineHeight,
+              letterSpacing: snapshot.aiMarkdownLetterSpacing,
+            ),
           ),
         ),
       ),

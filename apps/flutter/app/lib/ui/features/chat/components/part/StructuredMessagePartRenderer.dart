@@ -9,6 +9,7 @@ import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
 import '../../../../common/markdown/MarkdownNodeGrouper.dart';
+import '../../../../common/markdown/MarkdownInlineSpannable.dart';
 import '../../../../common/markdown/StreamMarkdownRenderer.dart';
 import '../../../../common/markdown/StreamMarkdownRendererState.dart';
 import '../../../../common/markdown/MarkdownSelectionArea.dart';
@@ -39,6 +40,7 @@ class StreamingStructuredMessageRenderer extends StatefulWidget {
     this.initialThinkingExpanded = false,
     this.allowExpandedThinkingFullHeight = false,
     this.splitMarkdownContent,
+    this.markdownTypography = defaultMarkdownTypography,
   });
 
   final List<core_proxy.MessagePart> parts;
@@ -55,6 +57,7 @@ class StreamingStructuredMessageRenderer extends StatefulWidget {
   final bool initialThinkingExpanded;
   final bool allowExpandedThinkingFullHeight;
   final MarkdownContentSplitter? splitMarkdownContent;
+  final TextStyle markdownTypography;
 
   /// Creates state that keeps one physical stream attached to one renderer.
   @override
@@ -642,10 +645,13 @@ class _StreamingStructuredMessageRendererState
         ),
       );
     }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: grouped,
+    return MarkdownTypography(
+      style: widget.markdownTypography,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: grouped,
+      ),
     );
   }
 }

@@ -10,12 +10,18 @@ use super::AIService::AiServiceError;
 /// Bounds one model attempt until its first decoded content, reasoning or tool output.
 #[derive(Default)]
 pub(super) struct FirstOutputDeadline {
+    unbounded: bool,
     output: Notify,
     received_output: AtomicBool,
 }
 
 impl FirstOutputDeadline {
     const TIMEOUT_MS: u64 = 120_000;
+
+    /// Tracks first output for stream idle detection without timing out slow model starts.
+    pub(super) fn unbounded() -> Self {
+        Self { unbounded: true, ..Self::default() }
+    }
 
     /// Releases the deadline only after a provider decodes actual model output.
     pub(super) fn mark_output(&self) {
@@ -34,6 +40,9 @@ impl FirstOutputDeadline {
         &self,
         operation: impl Future<Output = Result<T, AiServiceError>>,
     ) -> Result<T, AiServiceError> {
+        if self.unbounded {
+            return operation.await;
+        }
         self.run_with_delay(
             operation,
             defaultHostRuntimeTaskSchedulerHost().waitForHostRuntimeDelay(Self::TIMEOUT_MS),

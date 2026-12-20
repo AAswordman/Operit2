@@ -1008,6 +1008,9 @@ class _InputBody extends StatelessWidget {
           leadingDistribution: TextLeadingDistribution.even,
         );
     final inputContent = ThemeAgentComposerBody(
+      settingsRightMargin: OperitTheme.of(
+        context,
+      ).themePreferenceSnapshot.chatSettingsButtonRightMargin,
       attachments: <Widget>[
         if (attachments.isNotEmpty)
           _AttachmentStrip(

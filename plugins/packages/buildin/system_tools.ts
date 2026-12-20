@@ -233,7 +233,7 @@ async function get_notifications(params: { limit?: number; include_ongoing?: boo
 /** Gets application foreground usage time. */
 async function get_app_usage_time(params: UsageParams): Promise<ToolResponse> {
     const result = await Tools.System.getAppUsageTime({
-        packageName: params.package_name,
+        ...(params.package_name === undefined ? {} : { packageName: params.package_name }),
         sinceHours: params.since_hours ?? 24,
         limit: params.limit ?? 10,
         includeSystemApps: params.include_system_apps ?? false,
@@ -399,7 +399,17 @@ async function completeTool<P>(func: (params: P) => Promise<ToolResponse>, param
         complete(await func(params));
     } catch (error: any) {
         console.error(`Tool ${func.name} failed unexpectedly`, error);
-        complete({ success: false, message: `工具执行时发生意外错误: ${error.message}` });
+        const message = String(error?.message ?? error);
+        const invalid = /^Tool request contains a non-JSON value at (.+) \(([^()]+)\)$/.exec(message);
+        if (!invalid) {
+            complete({ success: false, message });
+            return;
+        }
+        const [, field, kind] = invalid;
+        const reason = kind === "undefined" ? "值为 undefined，请省略未填写的可选参数"
+            : kind === "non-finite number" ? "必须是有限数字"
+            : `无法使用 JSON 传递 ${kind} 类型的值`;
+        complete({ success: false, message: `参数 ${field} ${reason}。` });
     }
 }
 

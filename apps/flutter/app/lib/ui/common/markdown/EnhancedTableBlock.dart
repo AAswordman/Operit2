@@ -122,10 +122,14 @@ class _EnhancedTableBlockState extends State<EnhancedTableBlock> {
     final bodyColor = transparentSurface || isDark
         ? Colors.transparent
         : theme.colorScheme.surface;
-    final bodyTextStyle = theme.textTheme.bodySmall?.copyWith(
-      color: widget.textColor,
-      height: tableLineHeight,
-    );
+    final bodyTextStyle = theme.textTheme.bodySmall
+        ?.copyWith(color: widget.textColor)
+        .merge(
+          MarkdownTypography.of(
+            context,
+            defaultStyle: const TextStyle(height: tableLineHeight),
+          ),
+        );
     final headerTextStyle = bodyTextStyle?.copyWith(
       fontWeight: OperitFontWeight.bold,
     );

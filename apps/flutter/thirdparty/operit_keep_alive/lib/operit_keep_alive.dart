@@ -174,6 +174,10 @@ class OperitKeepAlive {
   Future<void> enableWorkActions() =>
       _channel.invokeMethod<void>('workActionsReady', <String, Object>{});
 
+  /// Controls display idle prevention independently of process residency.
+  Future<void> setKeepScreenOn(bool enabled) =>
+      _channel.invokeMethod<void>('setKeepScreenOn', {'enabled': enabled});
+
   /// Quits the frontend through the native residency owner. Callers stop the
   /// gateway first when the exit must end the Core as well.
   Future<void> quit() =>

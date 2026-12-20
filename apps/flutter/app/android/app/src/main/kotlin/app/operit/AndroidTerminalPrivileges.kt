@@ -174,6 +174,9 @@ class AndroidTerminalPrivileges private constructor(private val context: Context
             data.writeInterfaceToken(AndroidTerminalProcess.DESCRIPTOR)
             data.writeString(request.toString())
             data.writeStrongBinder(owner)
+            request.optJSONObject("workspace")?.let {
+                data.writeStrongBinder(WorkspaceTerminalBinder(context, it.getString("path")))
+            }
             check(binder.transact(1, data, reply, 0)) { "Shizuku terminal transaction rejected" }
             reply.readException()
             val response = JSONObject(checkNotNull(reply.readString()))

@@ -110,47 +110,61 @@ class WorkActivityPresentationService with WidgetsBindingObserver {
   final ValueNotifier<String?> error = ValueNotifier(null);
   final ValueNotifier<WorkPresentationCapabilities?> capabilities =
       ValueNotifier(null);
+  final _screen = WorkScreenAwake(OperitKeepAlive.instance.setKeepScreenOn);
+  StreamSubscription<bool>? _screenPreferences;
   Future<void>? _initialization;
   StreamSubscription<void>? _updates;
   StreamSubscription<void>? _actions;
   StreamSubscription<String>? _presentationErrors;
 
   /// Installs one process subscription and acknowledges native action readiness once.
-  Future<void> initialize() => _initialization ??= _initialize();
+  Future<void> initialize({bool ownsRuntime = true}) =>
+      _initialization ??= _initialize(ownsRuntime);
 
   /// Connects common Core state to the presentation owner declared by the host.
-  Future<void> _initialize() async {
-    WidgetsBinding.instance.addObserver(this);
-    UserPreferencesManager.appLanguage.addListener(_refreshLanguage);
-    _refreshLanguage();
-    capabilities.value = await OperitKeepAlive.instance
-        .workPresentationCapabilities();
-    _refreshTrayLabels();
-    _presentationErrors = OperitKeepAlive.instance.workErrors.listen((message) {
-      _reportError(StateError(message), StackTrace.current);
-    });
-    _actions = OperitKeepAlive.instance.workActions
-        .asyncMap(_handleAction)
-        .listen((_) {}, onError: _reportError);
+  Future<void> _initialize(bool ownsRuntime) async {
+    if (ownsRuntime) {
+      WidgetsBinding.instance.addObserver(this);
+      UserPreferencesManager.appLanguage.addListener(_refreshLanguage);
+      _refreshLanguage();
+      capabilities.value = await OperitKeepAlive.instance
+          .workPresentationCapabilities();
+      _refreshTrayLabels();
+      _presentationErrors = OperitKeepAlive.instance.workErrors.listen((
+        message,
+      ) {
+        _reportError(StateError(message), StackTrace.current);
+      });
+      _actions = OperitKeepAlive.instance.workActions
+          .asyncMap(_handleAction)
+          .listen((_) {}, onError: _reportError);
+    }
+    _screenPreferences = const UserPreferencesManager()
+        .keepScreenOnDuringWorkFlow()
+        .listen((enabled) {
+          UserPreferencesManager.keepScreenOnDuringWork.value = enabled;
+          unawaited(_screen.configure(enabled).catchError(_reportError));
+        }, onError: _reportError);
     _updates = _clients.servicesWorkActivityService
         .workUpdatesFlow()
+        .map(WorkActivitySnapshot.fromJson)
+        .handleError((Object error, StackTrace stack) {
+          _clearScreen();
+          _reportError(error, stack);
+        })
         .asyncMap(_receive)
-        .listen((_) {}, onError: _reportError);
-    await OperitKeepAlive.instance.enableWorkActions();
+        .listen((_) {}, onError: _reportError, onDone: _clearScreen);
+    if (ownsRuntime) await OperitKeepAlive.instance.enableWorkActions();
   }
 
   /// Applies complete revisions in order and lets the declared owner render system information.
-  Future<void> _receive(String encoded) async {
-    final next = WorkActivitySnapshot.fromJson(encoded);
+  Future<void> _receive(WorkActivitySnapshot next) async {
     final previous = snapshot.value;
     if (previous != null && next.revision <= previous.revision) return;
     snapshot.value = next;
+    unawaited(_screen.update(next).catchError(_reportError));
     final host = capabilities.value;
-    if (host == null) {
-      throw StateError(
-        'Work presentation capabilities have not been initialized',
-      );
-    }
+    if (host == null) return;
     if (host.updatesOwner == WorkUpdatesOwner.client &&
         host.surface != WorkSystemSurface.none) {
       await OperitKeepAlive.instance.publishWork(next, labels);
@@ -200,11 +214,20 @@ class WorkActivityPresentationService with WidgetsBindingObserver {
     );
   }
 
+  /// Ends protection when the work stream no longer reports live state.
+  void _clearScreen() {
+    snapshot.value = null;
+    unawaited(_screen.update(null).catchError(_reportError));
+  }
+
   /// Releases main-engine subscriptions when the process coordinator is explicitly disposed.
   Future<void> dispose() async {
     WidgetsBinding.instance.removeObserver(this);
     UserPreferencesManager.appLanguage.removeListener(_refreshLanguage);
     await _updates?.cancel();
+    await _screenPreferences?.cancel();
+    _screenPreferences = null;
+    await _screen.reset().catchError(_reportError);
     await _actions?.cancel();
     await _presentationErrors?.cancel();
     _updates = null;
@@ -213,11 +236,53 @@ class WorkActivityPresentationService with WidgetsBindingObserver {
   }
 
   /// Resubscribes identity-scoped work updates after an identity switch.
-  Future<void> rebindIdentity() async {
+  Future<void> rebindIdentity({required bool ownsRuntime}) async {
     await dispose();
     snapshot.value = null;
     error.value = null;
     _initialization = null;
-    await initialize();
+    await initialize(ownsRuntime: ownsRuntime);
+  }
+}
+
+/// Serializes screen changes independently of notification publishing.
+class WorkScreenAwake {
+  /// Uses the process host to apply each change in order.
+  WorkScreenAwake(this._apply);
+
+  final Future<void> Function(bool) _apply;
+  bool _enabled = false;
+  bool _running = false;
+  bool _requested = false;
+  Future<void> _pending = Future.value();
+
+  /// Applies the committed setting even during an existing execution.
+  Future<void> configure(bool enabled) {
+    _enabled = enabled;
+    return _sync();
+  }
+
+  /// Waiting for human input and retained results do not require a lit display.
+  Future<void> update(WorkActivitySnapshot? snapshot) {
+    _running =
+        snapshot != null &&
+        snapshot.works.any((work) => work.status == WorkStatus.running);
+    return _sync();
+  }
+
+  /// Releases protection before switching identities.
+  Future<void> reset() {
+    _enabled = false;
+    return update(null);
+  }
+
+  /// Coalesces identical revisions and preserves ordering across asynchronous hosts.
+  Future<void> _sync() {
+    final next = _enabled && _running;
+    if (next == _requested) return _pending;
+    _requested = next;
+    final change = _pending.then((_) => _apply(next));
+    _pending = change.catchError((Object _) {});
+    return change;
   }
 }

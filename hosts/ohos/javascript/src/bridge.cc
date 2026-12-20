@@ -108,7 +108,12 @@ void measure(const Value& value, size_t& nodes, size_t& depth, size_t current = 
 // Converts one value under a shared cycle, depth and node budget.
 bool read(Engine* e, v8::Local<v8::Value> input, Value& out,
           std::vector<v8::Local<v8::Value>>& parents, size_t& nodes,
-          size_t depth = 0, bool plain = false, bool transfer = false) {
+          size_t depth = 0, bool plain = false, bool transfer = false,
+          v8::Local<v8::Value> field = {}) {
+  auto invalid_value = [&](const char* kind) {
+    std::string name = field.IsEmpty() ? "$" : string(e, field);
+    return type_error(e, ("Tool request contains a non-JSON value at \"" + name + "\" (" + kind + ")").c_str());
+  };
   if (++nodes > 1000000 || depth > 128)
     return range_error(e, "Tool request exceeds structured depth/node limit");
   auto context = e->isolate->GetCurrentContext();
@@ -117,7 +122,7 @@ bool read(Engine* e, v8::Local<v8::Value> input, Value& out,
   if (input->IsNumber()) {
     out.number = input.As<v8::Number>()->Value();
     if (!std::isfinite(out.number)) {
-      if (plain) return type_error(e, "Tool request contains a non-finite number");
+      if (plain) return invalid_value("non-finite number");
       return true;
     }
     out.kind = 2;
@@ -125,9 +130,10 @@ bool read(Engine* e, v8::Local<v8::Value> input, Value& out,
     return true;
   }
   if (input->IsString()) { out.kind = 3; out.text = string(e, input); return true; }
+  if (input->IsBigInt() && plain) return invalid_value("bigint");
   if (input->IsBigInt()) return type_error(e, "BigInt is not supported in Host data");
   if (input->IsUndefined() || input->IsSymbol() || input->IsFunction()) {
-    if (plain) return type_error(e, "Tool request contains a non-JSON value");
+    if (plain) return invalid_value(input->IsUndefined() ? "undefined" : input->IsSymbol() ? "symbol" : "function");
     out.kind = 7; return true;
   }
   if (!input->IsObject()) return type_error(e, "Host data must be JSON-compatible");
@@ -166,7 +172,7 @@ bool read(Engine* e, v8::Local<v8::Value> input, Value& out,
     auto prototype = object->GetPrototypeV2();
     if (!array && !prototype->IsNull() &&
         !prototype->StrictEquals(e->plain_prototype.Get(e->isolate)))
-      return type_error(e, "Tool request contains a non-JSON value");
+      return invalid_value("non-plain object");
   }
   parents.push_back(input);
   out.kind = array ? 4 : 5;
@@ -199,7 +205,7 @@ bool read(Engine* e, v8::Local<v8::Value> input, Value& out,
       if (!properties->Get(context, text(e, "value")).ToLocal(&item)) return false;
     } else if (!object->Get(context, key).ToLocal(&item)) return false;
     Value converted;
-    if (!read(e, item, converted, parents, nodes, depth + 1, plain)) return false;
+    if (!read(e, item, converted, parents, nodes, depth + 1, plain, false, key)) return false;
     if (converted.kind == 7) { if (!array) continue; converted.kind = 0; }
     out.items.push_back(std::move(converted));
     if (!array) out.keys.push_back(string(e, key));

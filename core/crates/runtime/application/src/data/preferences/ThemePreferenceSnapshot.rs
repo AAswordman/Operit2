@@ -503,6 +503,21 @@ pub(crate) const EXTENDED_SNAPSHOT_FIELDS: &[SnapshotField] = &[
         kind: FieldKind::Number { min: 0.0, max: 32.0 },
     },
     SnapshotField {
+        json_key: "chatSettingsButtonRightMargin",
+        preference_key: "chat_settings_button_right_margin",
+        kind: FieldKind::Number { min: 0.0, max: 24.0 },
+    },
+    SnapshotField {
+        json_key: "aiMarkdownLineHeight",
+        preference_key: "ai_markdown_line_height",
+        kind: FieldKind::Number { min: 1.0, max: 2.5 },
+    },
+    SnapshotField {
+        json_key: "aiMarkdownLetterSpacing",
+        preference_key: "ai_markdown_letter_spacing",
+        kind: FieldKind::Number { min: -0.5, max: 2.0 },
+    },
+    SnapshotField {
         json_key: "codeFontType",
         preference_key: "code_font_type",
         kind: FieldKind::Enum(&["system", "file", "device"]),
@@ -797,6 +812,9 @@ pub(crate) fn migrationThemeDefaults() -> Result<BTreeMap<String, Value>, Prefer
   "bubbleAiContentPaddingLeft": 12,
   "bubbleAiContentPaddingRight": 12,
   "chatContentHorizontalPadding": 16,
+  "chatSettingsButtonRightMargin": 8,
+  "aiMarkdownLineHeight": 1.6,
+  "aiMarkdownLetterSpacing": 0.35,
   "customUserAvatarUri": null,
   "avatarShape": "circle",
   "avatarCornerRadius": 8,

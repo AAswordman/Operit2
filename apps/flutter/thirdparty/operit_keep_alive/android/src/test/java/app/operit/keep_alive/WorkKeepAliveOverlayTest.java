@@ -81,6 +81,19 @@ public class WorkKeepAliveOverlayTest {
         assertTrue(params.alpha > 0 && params.alpha < 0.1f);
     }
 
+    /** Changes idle prevention on an existing overlay without replacing the service window. */
+    @Test
+    public void screenPreferenceTracksTheCurrentOverlay() throws Exception {
+        overlay.setKeepScreenOn(true);
+        overlay.update(snapshot(1, "[{\"endedAtMillis\":null}]"));
+        ArgumentCaptor<View> view = ArgumentCaptor.forClass(View.class);
+        verify(manager).addView(view.capture(), any(WindowManager.LayoutParams.class));
+        assertTrue(view.getValue().getKeepScreenOn());
+        overlay.setKeepScreenOn(false);
+        assertFalse(view.getValue().getKeepScreenOn());
+        verify(manager, never()).removeViewImmediate(any());
+    }
+
     /** Keeps protection for parallel work and permission confirmation until the final execution ends. */
     @Test
     public void lastUnfinishedWorkControlsRemoval() throws Exception {

@@ -21,6 +21,13 @@ final class WorkKeepAliveOverlay {
     private boolean active;
     private boolean permissionMissingLogged;
     private View view;
+    private boolean keepScreenOn;
+
+    /** Updates the existing window without changing its lifetime or input handling. */
+    void setKeepScreenOn(boolean enabled) {
+        keepScreenOn = enabled;
+        if (view != null) view.setKeepScreenOn(enabled);
+    }
 
     /** Uses the service context so destroying a Flutter activity cannot remove the window. */
     WorkKeepAliveOverlay(Service service) {
@@ -57,6 +64,7 @@ final class WorkKeepAliveOverlay {
         permissionMissingLogged = false;
         if (view != null) return;
         View next = new View(service);
+        next.setKeepScreenOn(keepScreenOn);
         next.setBackgroundColor(Color.BLACK);
         next.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O

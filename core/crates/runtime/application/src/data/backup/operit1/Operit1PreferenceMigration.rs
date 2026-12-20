@@ -130,12 +130,16 @@ impl SnapshotFileImportPlan {
     fn rewriteFileReference(&self, value: &str, workspaceOnly: bool) -> Result<String, String> {
         let normalized = value.trim().replace('\\', "/");
         let path = normalized.strip_prefix("file://").unwrap_or(&normalized);
+        let workspaceRoot = OPERIT1_WORKSPACE_PREFIX.trim_end_matches('/');
         for (prefixes, prefix, root) in [
             (&OPERIT1_INTERNAL_FILES_PREFIXES, ENTRY_FILES_PREFIX, RUNTIME_IMPORTED_OPERIT1_FILES_DIR_PATH),
             (&OPERIT1_EXTERNAL_FILES_PREFIXES, ENTRY_EXTERNAL_FILES_PREFIX, RUNTIME_IMPORTED_OPERIT1_EXTERNAL_FILES_DIR_PATH),
         ] {
             if let Some(relative) = prefixes.iter().find_map(|prefix| path.strip_prefix(prefix)) {
                 validateRelativePath(relative)?;
+                if relative == workspaceRoot {
+                    return Ok(VFS_WORKSPACE_ROOT.to_string());
+                }
                 if let Some(workspace) = relative.strip_prefix(OPERIT1_WORKSPACE_PREFIX) {
                     let destination = self.workspaceDestination(prefix, workspace)?;
                     return Ok(joinVirtualPath(VFS_WORKSPACE_ROOT, &destination));
@@ -146,7 +150,7 @@ impl SnapshotFileImportPlan {
         }
         if let Some(relative) = OPERIT1_DOWNLOAD_PREFIXES.iter().find_map(|prefix| path.strip_prefix(prefix)) {
             validateRelativePath(relative)?;
-            if relative.starts_with(OPERIT1_WORKSPACE_PREFIX) {
+            if relative == workspaceRoot || relative.starts_with(OPERIT1_WORKSPACE_PREFIX) {
                 return Ok(format!("/virtual/android/sdcard/Download/Operit/{relative}"));
             }
             if workspaceOnly { return Err(format!("Operit1 工作区路径不是 workspace 子目录：{relative}")); }

@@ -126,6 +126,17 @@ foreach(bundled_library ${PLUGIN_BUNDLED_LIBRARIES})
     COMPONENT Runtime)
 endforeach(bundled_library)
 
+install(CODE "
+  execute_process(COMMAND \"${CMAKE_CURRENT_SOURCE_DIR}/../../../../.venv/bin/python\"
+    \"${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/build_scripts/linux_ui_runtime.py\"
+    --video-codec-plugin \"${INSTALL_BUNDLE_LIB_DIR}/$<TARGET_FILE_NAME:fvp_plugin>\"
+    --destination \"${INSTALL_BUNDLE_LIB_DIR}/fvp-codecs\"
+    RESULT_VARIABLE video_codec_result)
+  if(NOT video_codec_result EQUAL 0)
+    message(FATAL_ERROR \"Linux video codec runtime packaging failed\")
+  endif()
+" COMPONENT Runtime)
+
 # Copy the native assets provided by the build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/linux/")
 install(DIRECTORY "${NATIVE_ASSETS_DIR}"

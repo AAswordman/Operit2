@@ -32,7 +32,7 @@ def main():
     output = ROOT / "core/target/document-bridge-kotlin"
     output.mkdir(parents=True, exist_ok=True)
     source = ROOT / "apps/flutter/app/android/app/src/main/kotlin/app/operit"
-    sources = [source / name for name in ["AndroidDocumentFileSystem.kt", "DocumentTreeAccess.kt", "DocumentTerminalBridge.kt",
+    sources = [source / name for name in ["AndroidDocumentFileSystem.kt", "DocumentTreeAccess.kt", "DocumentTerminalBridge.kt", "WorkspaceTerminalBinder.kt",
                "DocumentFileStore.kt", "OperitDocumentsProvider.kt", "AndroidFileOpener.kt", "OperitOpenFileProvider.kt", "TermuxTerminalLauncher.kt"]]
     sources.append(ROOT / "tools/tests/fixtures/android_document_bridge/DocumentBridgeSmoke.kt")
     classes = output / "smoke.jar"

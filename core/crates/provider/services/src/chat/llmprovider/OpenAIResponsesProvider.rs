@@ -316,10 +316,11 @@ impl OpenAIResponsesProvider {
         object.insert("prompt_cache_key".to_string(), json!(promptCacheKey));
     }
 
+    /// Enables automatic cache routing for official and compatible Responses providers.
     fn should_attach_prompt_cache_key(&self) -> bool {
         matches!(
             self.responsesProviderType.as_str(),
-            "OPENAI_RESPONSES" | "OPENAI_CODEX"
+            "OPENAI_RESPONSES" | "OPENAI_RESPONSES_GENERIC" | "OPENAI_CODEX"
         )
     }
 
@@ -568,6 +569,14 @@ impl OpenAIResponsesPayloadAdapter {
                         &messages, append_assistant,
                     )),
                 );
+            }
+            // Replayed provider items and prebuilt input can bypass semantic history preparation.
+            if let Some(Value::Array(input)) = object.get_mut("input") {
+                for item in input {
+                    if let Some(Value::String(id)) = item.get_mut("call_id") {
+                        super::ProviderResponse::compact_tool_call_id(id);
+                    }
+                }
             }
         }
         converted

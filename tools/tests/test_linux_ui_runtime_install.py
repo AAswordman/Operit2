@@ -13,6 +13,42 @@ sys.path.insert(0, str(ROOT / "tools/build_scripts"))
 import linux_ui_runtime as runtime
 
 
+class LinuxVideoCodecPackagingTests(unittest.TestCase):
+    """Keep the linked codec SONAMEs and their dependencies private to the FVP plugin."""
+
+    def test_bundles_linked_codec_versions_and_transitive_dependencies(self):
+        """Copy real library files under their loader names and leave unrelated app libraries alone."""
+        with tempfile.TemporaryDirectory(prefix="operit-fvp-runtime-") as temporary:
+            root = Path(temporary)
+            source = root / "system"
+            source.mkdir()
+            destination = root / "bundle/lib/fvp-codecs"
+            plugin = root / "bundle/lib/libfvp.so"
+            plugin.parent.mkdir(parents=True)
+            plugin.touch()
+            names = ["libavcodec.so.60", "libavutil.so.58", "libva.so.2", "libcodec-helper.so.1", "libgtk-3.so.0"]
+            libs = {name: source / name for name in names}
+            for name, path in libs.items():
+                path.write_text(name, encoding="utf-8")
+            linked = [(name, libs[name]) for name in names[:3] + names[4:]]
+            resolved = [(name, destination / name) for name in names[:3]]
+            with patch.object(runtime, "dependencies", side_effect=[
+                linked, [(names[1], libs[names[1]]), (names[3], libs[names[3]])], [], [], resolved,
+            ]), patch.object(runtime, "collect_notices") as notices:
+                runtime.bundle_video_codec_runtime(plugin, destination)
+            for name in names[:4]:
+                self.assertEqual((destination / name).read_text(encoding="utf-8"), name)
+            self.assertFalse((destination / names[4]).exists())
+            notices.assert_called_once()
+            self.assertEqual(set(notices.call_args.args[0]), {path.resolve() for name, path in libs.items() if name != names[4]})
+
+    def test_rejects_missing_codec_libraries(self):
+        """Fail packaging if the linked plugin does not provide every required codec dependency."""
+        with patch.object(runtime, "dependencies", return_value=[("libavcodec.so.60", Path("/usr/lib/libavcodec.so.60"))]):
+            with self.assertRaisesRegex(RuntimeError, "Incomplete video codec dependencies"):
+                runtime.bundle_video_codec_runtime(Path("libfvp.so"), Path("fvp-codecs"))
+
+
 @unittest.skipUnless(sys.platform == "linux", "requires Unix file-descriptor and shell semantics")
 class LinuxRuntimeInstallTests(unittest.TestCase):
     """Ensure shipping the native runtime preserves mapped libraries and rejects links."""

@@ -15,6 +15,35 @@ import 'MarkdownNodeGrouper.dart';
 const double markdownLineHeight = 1.6;
 const double markdownLetterSpacing = 0.35;
 
+const defaultMarkdownTypography = TextStyle(
+  height: markdownLineHeight,
+  letterSpacing: markdownLetterSpacing,
+);
+
+/// Carries assistant Markdown typography through nested blocks and inline spans.
+class MarkdownTypography extends InheritedWidget {
+  const MarkdownTypography({
+    super.key,
+    required this.style,
+    required super.child,
+  });
+
+  final TextStyle style;
+
+  /// Uses the standard Markdown style outside an assistant response.
+  static TextStyle of(
+    BuildContext context, {
+    TextStyle defaultStyle = defaultMarkdownTypography,
+  }) =>
+      context.dependOnInheritedWidgetOfExactType<MarkdownTypography>()?.style ??
+      defaultStyle;
+
+  /// Invalidates already rendered nodes when typography changes.
+  @override
+  bool updateShouldNotify(MarkdownTypography oldWidget) =>
+      style != oldWidget.style;
+}
+
 /// Paints Core's semantic inline tree. This layer never reads Markdown syntax.
 TextSpan buildMarkdownInlineSpannableFromMarkdownNodes({
   required BuildContext context,
@@ -26,11 +55,8 @@ TextSpan buildMarkdownInlineSpannableFromMarkdownNodes({
   PlaceholderAlignment inlineMathAlignment = PlaceholderAlignment.baseline,
 }) {
   final style = (Theme.of(context).textTheme.bodyMedium ?? const TextStyle())
-      .copyWith(
-        color: textColor,
-        height: markdownLineHeight,
-        letterSpacing: markdownLetterSpacing,
-      )
+      .copyWith(color: textColor)
+      .merge(MarkdownTypography.of(context))
       .merge(baseStyle);
   return TextSpan(
     style: style,

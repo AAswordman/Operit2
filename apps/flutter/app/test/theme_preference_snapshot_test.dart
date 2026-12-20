@@ -50,6 +50,29 @@ void main() {
       }
     },
   );
+  test('assistant typography and settings spacing survive saved themes', () {
+    final json = UserPreferencesManager.defaultThemePreferenceSnapshot.toJson()
+      ..remove('chatSettingsButtonRightMargin')
+      ..remove('aiMarkdownLineHeight')
+      ..remove('aiMarkdownLetterSpacing');
+    final defaults = ThemePreferenceSnapshot.fromJson(json);
+    expect(defaults.chatSettingsButtonRightMargin, 8);
+    expect(defaults.aiMarkdownLineHeight, 1.6);
+    expect(defaults.aiMarkdownLetterSpacing, 0.35);
+    json.addAll({
+      'chatSettingsButtonRightMargin': 17,
+      'aiMarkdownLineHeight': 2.2,
+      'aiMarkdownLetterSpacing': -0.2,
+    });
+    final custom = ThemePreferenceSnapshot.fromJson(json);
+    expect(custom.chatSettingsButtonRightMargin, 17);
+    expect(custom.aiMarkdownLineHeight, 2.2);
+    expect(custom.aiMarkdownLetterSpacing, -0.2);
+    expect(
+      ThemePreferenceSnapshot.fromJson(custom.toJson()).toJson(),
+      custom.toJson(),
+    );
+  });
   test(
     'older themes use the original transcript padding without rewriting JSON',
     () {

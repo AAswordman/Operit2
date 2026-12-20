@@ -933,10 +933,61 @@ class _AppearanceThemeEditorState extends State<_AppearanceThemeEditor>
     final msgColorPreset = _editingMessageColors
         ? _MessageColorPreset.custom
         : _messageColorPresetFromSnapshot(snapshot);
-    final chatPadding = snapshot.chatContentHorizontalPadding.clamp(0.0, 32.0);
-    final chatPaddingText = chatPadding <= 0
-        ? l10n.settingsAppearanceChatHorizontalPaddingEdge
-        : '${chatPadding.round()} px';
+    const defaults = ThemePreferenceDefaults.snapshot;
+
+    /// Builds one live, independently resettable layout adjustment.
+    Widget layoutSlider({
+      required IconData icon,
+      required String label,
+      required String detail,
+      required double value,
+      required double defaultValue,
+      required double min,
+      required double max,
+      required double step,
+      required String Function(double) format,
+      required ValueChanged<double> preview,
+      required Future<void> Function(double) save,
+    }) {
+      final current = value.clamp(min, max);
+      double snap(double next) =>
+          ((next / step).round() * step).clamp(min, max);
+      return SizedBox(
+        height: 38,
+        child: Row(
+          children: [
+            Expanded(
+              child: Tooltip(
+                message: detail,
+                child: SatinScrubCapsule(
+                  icon: icon,
+                  label: label,
+                  valueText: format(current),
+                  value: current,
+                  min: min,
+                  max: max,
+                  tickCount: 8,
+                  isActiveValue: (current - defaultValue).abs() > 0.001,
+                  onChanged: (next) => preview(snap(next)),
+                  onChangeEnd: (next) => unawaited(save(snap(next))),
+                ),
+              ),
+            ),
+            IconButton(
+              tooltip: l10n.settingsAppearanceResetLayoutValue,
+              icon: const Icon(Icons.restart_alt, size: 15),
+              visualDensity: VisualDensity.compact,
+              onPressed: (current - defaultValue).abs() <= 0.001
+                  ? null
+                  : () {
+                      preview(defaultValue);
+                      unawaited(save(defaultValue));
+                    },
+            ),
+          ],
+        ),
+      );
+    }
 
     return <Widget>[
       SatinSectionCard(
@@ -1059,34 +1110,79 @@ class _AppearanceThemeEditorState extends State<_AppearanceThemeEditor>
                     ),
                   ),
                   Container(height: 0.8, color: satin.trackBorder),
-                  Tooltip(
-                    message: l10n.settingsAppearanceChatHorizontalPaddingDetail,
-                    child: SizedBox(
-                      height: 38,
-                      child: SatinScrubCapsule(
-                        icon: Icons.space_bar_outlined,
-                        label: l10n.settingsAppearanceChatHorizontalPadding,
-                        valueText: chatPaddingText,
-                        value: chatPadding,
-                        min: 0,
-                        max: 32,
-                        tickCount: 8,
-                        isActiveValue: chatPadding > 0.5,
-                        onChanged: (value) {
-                          final snapped = (value / 2).round() * 2.0;
-                          themeController.previewThemeSettings(
-                            chatContentHorizontalPadding: snapped,
-                          );
-                        },
-                        onChangeEnd: (value) {
-                          final snapped = (value / 2).round() * 2.0;
-                          unawaited(
-                            themeController.saveThemeSettings(
-                              chatContentHorizontalPadding: snapped,
-                            ),
-                          );
-                        },
-                      ),
+                  layoutSlider(
+                    icon: Icons.space_bar_outlined,
+                    label: l10n.settingsAppearanceChatHorizontalPadding,
+                    detail: l10n.settingsAppearanceChatHorizontalPaddingDetail,
+                    value: snapshot.chatContentHorizontalPadding,
+                    defaultValue: defaults.chatContentHorizontalPadding,
+                    min: 0,
+                    max: 32,
+                    step: 1,
+                    format: (value) => value == 0
+                        ? l10n.settingsAppearanceChatHorizontalPaddingEdge
+                        : '${value.round()} dp',
+                    preview: (value) => themeController.previewThemeSettings(
+                      chatContentHorizontalPadding: value,
+                    ),
+                    save: (value) => themeController.saveThemeSettings(
+                      chatContentHorizontalPadding: value,
+                    ),
+                  ),
+                  Container(height: 0.8, color: satin.trackBorder),
+                  layoutSlider(
+                    icon: Icons.format_line_spacing,
+                    label: l10n.settingsAppearanceAiMarkdownLineHeight,
+                    detail: l10n.settingsAppearanceAiMarkdownLineHeightDetail,
+                    value: snapshot.aiMarkdownLineHeight,
+                    defaultValue: defaults.aiMarkdownLineHeight,
+                    min: 1,
+                    max: 2.5,
+                    step: 0.1,
+                    format: (value) => '${value.toStringAsFixed(1)}×',
+                    preview: (value) => themeController.previewThemeSettings(
+                      aiMarkdownLineHeight: value,
+                    ),
+                    save: (value) => themeController.saveThemeSettings(
+                      aiMarkdownLineHeight: value,
+                    ),
+                  ),
+                  Container(height: 0.8, color: satin.trackBorder),
+                  layoutSlider(
+                    icon: Icons.format_size,
+                    label: l10n.settingsAppearanceAiMarkdownLetterSpacing,
+                    detail:
+                        l10n.settingsAppearanceAiMarkdownLetterSpacingDetail,
+                    value: snapshot.aiMarkdownLetterSpacing,
+                    defaultValue: defaults.aiMarkdownLetterSpacing,
+                    min: -0.5,
+                    max: 2,
+                    step: 0.05,
+                    format: (value) => '${value.toStringAsFixed(2)} sp',
+                    preview: (value) => themeController.previewThemeSettings(
+                      aiMarkdownLetterSpacing: value,
+                    ),
+                    save: (value) => themeController.saveThemeSettings(
+                      aiMarkdownLetterSpacing: value,
+                    ),
+                  ),
+                  Container(height: 0.8, color: satin.trackBorder),
+                  layoutSlider(
+                    icon: Icons.tune_outlined,
+                    label: l10n.settingsAppearanceChatSettingsRightMargin,
+                    detail:
+                        l10n.settingsAppearanceChatSettingsRightMarginDetail,
+                    value: snapshot.chatSettingsButtonRightMargin,
+                    defaultValue: defaults.chatSettingsButtonRightMargin,
+                    min: 0,
+                    max: 24,
+                    step: 1,
+                    format: (value) => '${value.round()} dp',
+                    preview: (value) => themeController.previewThemeSettings(
+                      chatSettingsButtonRightMargin: value,
+                    ),
+                    save: (value) => themeController.saveThemeSettings(
+                      chatSettingsButtonRightMargin: value,
                     ),
                   ),
                 ],
@@ -3973,21 +4069,28 @@ Future<void> _showBubbleImageAdjustDialog(
             onContentPaddingChanged: (value) => contentPadding = value,
             previewBuilder: (context, style, padding) => BubbleSurface(
               color: previewColor,
-              borderRadius: BorderRadius.circular(
-                (isUser
-                        ? snapshot.bubbleUserRoundedCornersEnabled
-                        : snapshot.bubbleAiRoundedCornersEnabled)
-                    ? 12
-                    : 4,
-              ),
+              borderRadius:
+                  (isUser
+                      ? snapshot.bubbleUserRoundedCornersEnabled
+                      : snapshot.bubbleAiRoundedCornersEnabled)
+                  ? BorderRadius.circular(16)
+                  : BorderRadius.zero,
               imageStyle: style,
               child: Padding(
                 padding: padding,
                 child: Text(
                   l10n.settingsAppearanceBubbleImagePreviewText,
-                  style: Theme.of(
-                    context,
-                  ).textTheme.bodyMedium?.copyWith(color: previewTextColor),
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: previewTextColor,
+                    fontFamily: operitMessageFontFamily(
+                      snapshot,
+                      isUser: isUser,
+                    ),
+                    fontFamilyFallback: operitMessageFontFamilyFallback(
+                      snapshot,
+                      isUser: isUser,
+                    ),
+                  ),
                 ),
               ),
             ),
