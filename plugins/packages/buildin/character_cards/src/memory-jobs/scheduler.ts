@@ -307,6 +307,12 @@ export class MemoryJobRunner {
       try { await this.runOwner(ownerKey, producerNodeId, report); }
       catch (error) { failures.push({ ownerKey, error }); }
     }
+    // Pays journal catch-up off the send path so bounded before-send recall only ever applies the latest slice.
+    try {
+      await this.owner.run(async repository => {
+        for (const ownerKey of keys) await repository.warmMemoryIndex(ownerKey);
+      });
+    } catch (error) { console.error("Memory index warm-up skipped: " + String(error)); }
     if (failures.length !== 0) throw new MemoryJobPassError(failures, report);
     return report;
   }

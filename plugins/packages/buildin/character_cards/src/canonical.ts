@@ -145,6 +145,8 @@ export interface CharacterRepository {
   searchMemoryPage(options: MemorySearchOptions): Promise<import("./api").DomainOutput<"memory.searchWithOptions">>;
   /** Searches full records using the plugin's explicit scoring algorithm. */
   searchMemories(options: MemorySearchOptions): Promise<Memory[]>;
+  /** Applies pending journal changes to the retained owner search index without blocking retrieval. */
+  warmMemoryIndex(ownerKey: string): Promise<void>;
   /** Creates an intentional new memory with complete identity and metadata. */
   createMemory(ownerKey: string, values: MemoryValues): Promise<Memory>;
   /** Stores every field of a memory, allocating identity only for an explicit new draft. */
