@@ -82,6 +82,7 @@ pub(crate) fn startup_device_info(
         model: operit_host_ios_native::IosSystemOperationHost::readDeviceInfo()
             .map_err(|error| error.to_string())?
             .model,
+    customName: None,
     pairingIncarnation: None,
 })
 }

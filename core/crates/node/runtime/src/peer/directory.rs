@@ -181,7 +181,7 @@ impl HostRuntimePeerService {
         Ok(Some(Announcement {
             version: 1,
             nodeId: self.state.nodeId.clone(),
-            displayName: self.state.info.displayName(),
+            displayName: self.state.store.announcedDeviceInfo(&self.state.info).displayName(),
             endpoints,
             ttlMs: LEASE_MS,
         }))

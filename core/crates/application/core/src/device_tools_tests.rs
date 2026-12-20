@@ -240,6 +240,7 @@ async fn device_tools_direct_calls_skip_ai_policy_and_preserve_transport_semanti
         operit_link::protocol::LinkDeviceInfo {
             platform: "test".into(),
             model: "device tools".into(),
+            customName: None,
             pairingIncarnation: None,
         },
         false,

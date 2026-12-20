@@ -1549,6 +1549,8 @@
   "settingsRuntimeConnectionDescription": "Статус подключения для этого устройства и его пространство устройства.",
   "settingsRuntimeCurrentSpace": "Текущее пространство устройства",
   "settingsRuntimeOverviewDescription": "Устройства в одном пространстве могут соединять и обмениваться данными и маршрутами.",
+  "settingsRuntimeRenameDevice": "Переименовать это устройство",
+  "settingsRuntimeDeviceName": "Имя устройства",
   "settingsRuntimeRenameSpace": "Переименовать пространство устройства",
   "settingsRuntimeResetTransactions": "Сбросить базу транзакций",
   "settingsRuntimeReplaceNodeIdentity": "Изменить идентификатор узла",

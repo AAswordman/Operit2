@@ -176,6 +176,7 @@ fn runFirmware() -> operit_host_api::HostResult<()> {
             LinkDeviceInfo {
                 platform: "esp32".into(),
                 model: "ESP32-2432S028".into(),
+            customName: None,
             pairingIncarnation: None,
         },
             false,

@@ -708,7 +708,7 @@ impl CoreSpaceStore {
                 model,
                 coreVersion: Some(coreVersion),
                 pairingIncarnation,
-                updatedAt: currentTimeMillis(),
+                updatedAt: currentTimeMillis().max(profile.updatedAt.saturating_add(1)),
             },
             None => CoreSpaceDeviceProfile {
                 protocolVersion: None,

@@ -181,6 +181,7 @@ fn initialize(
     let deviceInfo = LinkDeviceInfo {
         platform: "esp32".into(),
         model: "ESP32-2432S028-SIM".into(),
+        customName: None,
         pairingIncarnation: None,
     };
     let edgeRouter = EdgePeerRouter::new(nodeId.clone());

@@ -1556,6 +1556,8 @@
   "settingsRuntimeConnectionDescription": "Connection status for this device and its device space.",
   "settingsRuntimeCurrentSpace": "Current device space",
   "settingsRuntimeOverviewDescription": "Devices in the same space can connect and share data and routes.",
+  "settingsRuntimeRenameDevice": "Rename this device",
+  "settingsRuntimeDeviceName": "Device name",
   "settingsRuntimeRenameSpace": "Rename device space",
   "settingsRuntimeResetTransactions": "Reset transaction baseline",
   "settingsRuntimeReplaceNodeIdentity": "Change node ID identity",

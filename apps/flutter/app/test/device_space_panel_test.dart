@@ -158,6 +158,10 @@ class DeviceSpacePanelBridge extends OperitRuntimeBridge {
                 : <String>['self', 'tablet', 'relay'],
           },
         });
+      case 'renameCurrentDevice':
+        final name = (request.args as Map)['name'] as String;
+        ((topology['devices'] as List).first as Map)['deviceName'] = name;
+        return encodeCoreLink({'Ok': name});
       case 'syncResetTransactions':
         return encodeCoreLink({
           'Ok': <String, Object?>{'owners': 3, 'files': 1},
@@ -477,6 +481,36 @@ void main() {
       );
     }
   }
+
+  testWidgets('rename this device leaves the Space name alone', (tester) async {
+    final bridge = DeviceSpacePanelBridge(
+      topology: _topology(),
+      control: _control(),
+    );
+    await mountPanel(tester, bridge);
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(RuntimeSettingsPanel)),
+    )!;
+    await tester.tap(find.byIcon(Icons.more_horiz_rounded).first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text(l10n.settingsRuntimeRenameSpace), findsOneWidget);
+    await tester.tap(find.text(l10n.settingsRuntimeRenameDevice));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    final input = find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.byType(TextField),
+    );
+    expect(tester.widget<TextField>(input).controller!.text, 'this-linux');
+    await tester.enterText(input, '  工作手机  ');
+    await tester.tap(find.text(l10n.save));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(bridge.calls, isNot(contains('renameDeviceSpace')));
+    expect((bridge.topology['devices'] as List).first['deviceName'], '工作手机');
+    await unmount(tester, bridge);
+  });
 
   testWidgets(
     'reset transactions appears above leave and rebuilds without leaving',

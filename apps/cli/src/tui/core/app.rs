@@ -21,7 +21,6 @@ use ratatui::layout::Rect;
 use ratatui::Terminal;
 use serde::Deserialize;
 
-use operit_link::protocol::LinkDeviceInfo;
 use operit_model::AttachmentInfo::AttachmentInfo;
 use operit_model::ChatHistory::ChatHistory;
 use operit_model::ChatMessage::ChatMessage;
@@ -3218,9 +3217,9 @@ impl OperitTui {
             Some("identities") if args.len() == 1 => {
                 self.open_control_panel(ControlPanelTab::Identities).await;
             }
-            Some("name") if args.len() == 2 => {
-                self.rename_local_device(&args[1]).await?;
-                self.status_message = format!("device renamed: {}", args[1]);
+            Some("name") if args.len() >= 2 => {
+                let name = self.networkControl.renameCurrentDevice(args[1..].join(" ")).await?;
+                self.status_message = format!("device renamed: {name}");
             }
             Some("listen") if args.len() == 1 => {
                 self.open_listener_settings(false).await;
@@ -4927,34 +4926,6 @@ impl OperitTui {
             menu_device_id: None,
             menu_index: 0,
         });
-    }
-
-    /// Persists a human-friendly device model so headless servers appear as a
-    /// recognizable name in Space instead of the CLI transport label.
-    async fn rename_local_device(&self, name: &str) -> Result<(), String> {
-        let name = name.trim();
-        if name.is_empty() {
-            return Err("device name must not be empty".to_string());
-        }
-        let platform = self
-            .networkControl
-            .deviceSpaceTopology().await
-            .ok()
-            .and_then(|topology| {
-                topology
-                    .devices
-                    .iter()
-                    .find(|device| device.deviceId == topology.currentDeviceId)
-                    .map(|device| device.platform.clone())
-            })
-            .filter(|platform| !platform.trim().is_empty())
-            .unwrap_or_else(|| std::env::consts::OS.to_string());
-        self.networkControl.updateDeviceInfo(LinkDeviceInfo {
-            platform,
-            model: name.to_string(),
-            pairingIncarnation: None,
-        }).await?;
-        Ok(())
     }
 
     /// Reports whether one device is already a member of the local Space.
@@ -8633,6 +8604,7 @@ mod tests {
                 deviceInfo: operit_link::protocol::LinkDeviceInfo {
                     platform: String::new(),
                     model: "phone".to_string(),
+                    customName: None,
                     pairingIncarnation: None,
                 },
                 inbound: true,
@@ -8842,6 +8814,7 @@ mod tests {
             deviceInfo: operit_link::protocol::LinkDeviceInfo {
                 platform: String::new(),
                 model: "phone".to_string(),
+                customName: None,
                 pairingIncarnation: None,
             },
             inbound: true,
@@ -8899,6 +8872,7 @@ mod tests {
                     deviceInfo: operit_link::protocol::LinkDeviceInfo {
                         platform: String::new(),
                         model: model.to_string(),
+                        customName: None,
                         pairingIncarnation: None,
                     },
                     inbound: true,

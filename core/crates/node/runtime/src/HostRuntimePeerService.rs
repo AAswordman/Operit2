@@ -567,7 +567,7 @@ impl HostRuntimePeerService {
         let scheduler = self.state.host.hostRuntimeTaskSchedulerHost.clone().ok_or_else(|| error("Host scheduler is not installed"))?;
         let source = PeerEndpoint { nodeId: self.state.nodeId.clone(), address: String::new() };
         let listener = self.timeout(std::time::Duration::from_secs(15),
-            operit_peer_link::relay::listen(self.state.host.clone(), source, config.clone(), self.state.limits.maxMessageBytes, self.state.info.displayName()))
+            operit_peer_link::relay::listen(self.state.host.clone(), source, config.clone(), self.state.limits.maxMessageBytes, self.state.store.announcedDeviceInfo(&self.state.info).displayName()))
             .await.map_err(|_| error("Relay registration timed out"))?.map_err(error)?;
         let accepting = listener.clone();
         let service = self.clone();
@@ -1495,7 +1495,7 @@ impl RuntimePeerService for HostRuntimePeerService {
             {
                 let host = self.state.host.serviceDiscoveryHost.as_ref().ok_or_else(|| error("Discovery enabled but Host not installed"))?;
                 let socket: std::net::SocketAddr = config.bindAddress.parse().map_err(|_| error("Discovery requires a concrete network bindAddress"))?;
-                let properties = [("nodeId".into(), self.state.nodeId.clone()), ("displayName".into(), self.state.info.displayName()),
+                let properties = [("nodeId".into(), self.state.nodeId.clone()), ("displayName".into(), self.state.store.announcedDeviceInfo(&self.state.info).displayName()),
                     ("transports".into(), requested.iter().filter(|t| isNetworkTransport(**t)).map(|t| transportName(*t)).collect::<Vec<_>>().join(","))].into();
                 if !opened.is_empty() || self.state.advertisements.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_empty() {
                     match host.advertise(operit_host_api::ServiceDiscovery::ServiceAdvertisement {
@@ -1966,7 +1966,7 @@ mod single_channel_tests {
             link: Arc::new(HostPeerLink::default()),
             store: PeerStateStore::new(storage),
             nodeId: "self".into(),
-            info: LinkDeviceInfo { platform: "test".into(), model: "test".into(), pairingIncarnation: None },
+            info: LinkDeviceInfo { platform: "test".into(), model: "test".into(), customName: None, pairingIncarnation: None },
             router: Arc::downgrade(&router),
             listeners: AsyncMutex::default(), connections: Mutex::default(), channels: Mutex::default(),
             advertisements: Mutex::default(), slots: Arc::new(tokio::sync::Semaphore::new(2)),
@@ -2240,7 +2240,7 @@ mod single_channel_tests {
                 });
                 let hello = Hello { protocol, version: PAIRING_SERVICE_VERSION, nodeId: "peer".into(),
                     maxFrameBytes: operit_peer_link::DEFAULT_MAX_PEER_MESSAGE_BYTES,
-                    expectedNodeId: "self".into(), info: LinkDeviceInfo { platform: "edge".into(), model: "sensor".into(), pairingIncarnation: None },
+                    expectedNodeId: "self".into(), info: LinkDeviceInfo { platform: "edge".into(), model: "sensor".into(), customName: None, pairingIncarnation: None },
                     public: vec![0;32], purpose: purpose.into(), sessionId: "test".into(), duplex: true,
                     invitationId: None, pairingProtocol: Some(PAIRING_PROTOCOL_VERSION) };
                 incoming.send(PeerMessage::Request(CoreLinkRequest::Call(CoreCallRequest::new(

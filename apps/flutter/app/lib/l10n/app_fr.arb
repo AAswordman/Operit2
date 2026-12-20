@@ -1542,6 +1542,8 @@
   "settingsRuntimeConnectionDescription": "État de connexion de cet appareil et de son Space d'appareils.",
   "settingsRuntimeCurrentSpace": "Space d'appareils actuel",
   "settingsRuntimeOverviewDescription": "Les appareils d'un même Space peuvent se connecter et partager données et routes.",
+  "settingsRuntimeRenameDevice": "Renommer cet appareil",
+  "settingsRuntimeDeviceName": "Nom de l’appareil",
   "settingsRuntimeRenameSpace": "Renommer le Space d'appareils",
   "settingsRuntimeResetTransactions": "Réinitialiser la base des transactions",
   "settingsRuntimeReplaceNodeIdentity": "Changer l’identité du nœud",

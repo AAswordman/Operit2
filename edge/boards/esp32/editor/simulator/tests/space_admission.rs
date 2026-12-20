@@ -237,6 +237,7 @@ fn node_from_storage(
         operit_link::protocol::LinkDeviceInfo {
             platform: "test".into(),
             model: "test".into(),
+            customName: None,
             pairingIncarnation: None,
         },
         operit_edge_sdk::runtime::HostRuntimePeerService::PeerRuntimeLimits::default(),
@@ -1061,6 +1062,7 @@ mod core_edge {
         let info = operit_link::protocol::LinkDeviceInfo {
             platform: "windows".into(),
             model: "Windows desktop".into(),
+            customName: None,
             pairingIncarnation: None,
         };
         let peers =
@@ -1105,6 +1107,7 @@ mod core_edge {
             operit_link::protocol::LinkDeviceInfo {
                 platform: "esp32".into(),
                 model: "ESP32-2432S028".into(),
+                customName: None,
                 pairingIncarnation: None,
             },
             limits,

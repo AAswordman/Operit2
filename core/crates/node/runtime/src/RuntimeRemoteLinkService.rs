@@ -342,6 +342,20 @@ impl RuntimeRemoteLinkService {
         Ok(info)
     }
 
+    /// Renames only this device, retaining hardware metadata and pairing identity.
+    pub fn renameCurrentDevice(&self, name: String) -> Result<String, String> {
+        let profile = self.spaceStore.deviceProfile(&self.nodeRouter.localNodeId())?
+            .ok_or("Current device profile is not initialized")?;
+        let info = self.updateDeviceInfo(LinkDeviceInfo {
+            platform: profile.platform,
+            model: profile.model,
+            customName: Some(name.trim().to_owned()),
+            pairingIncarnation: profile.pairingIncarnation,
+        })?;
+        Ok(info.displayName())
+    }
+
+    /// Publishes the host metadata and effective device name to the Space.
     fn writeDeviceProfile(&self, info: &LinkDeviceInfo) -> Result<(), String> {
         self.spaceStore.writeLocalDeviceProfile(info.displayName(), info.platform.clone(),
             info.model.clone(), operit_runtime::CORE_VERSION.to_string(),
@@ -972,6 +986,7 @@ impl RuntimeRemoteLinkService {
                         deviceInfo: LinkDeviceInfo {
                             platform: String::new(),
                             model: peer.displayName.clone(),
+                            customName: None,
                             pairingIncarnation: peer.pairingIncarnation.clone(),
                         },
                         inbound: peer.inbound,

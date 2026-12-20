@@ -27,6 +27,11 @@ pub(super) async fn run(
             output.push_stdout_line(format!("Device space renamed to {}", space.spaceName));
             json!(space)
         }
+        [command, name] if command == "device-name" => {
+            let name = service.renameCurrentDevice(name.clone())?;
+            output.push_stdout_line(format!("Device renamed to {name}"));
+            json!({"deviceName": name})
+        }
         [command, name] if command == "user-name" => {
             output.writeJson(json!(service.updateCurrentDeviceUserName(name.clone())?));
             return Ok(());

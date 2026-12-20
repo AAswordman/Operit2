@@ -116,6 +116,12 @@ pub(crate) struct StoredOutbound {
 pub struct PeerStateStore {
     storage: Arc<dyn RuntimeStorageHost>,
 }
+#[derive(Deserialize)]
+struct AnnouncementMetadata {
+    pairingIncarnation: Option<String>,
+    customName: Option<String>,
+}
+
 impl PeerStateStore {
     const OUTBOUND_PREFERENCES_VERSION: u32 = 2;
     const HOST_CONFIG_PREFERENCES_VERSION: u32 = 4;
@@ -520,6 +526,12 @@ impl PeerStateStore {
         if supplied.platform.trim().is_empty() || supplied.model.trim().is_empty() {
             return Err("Host device platform and model must not be empty".to_string());
         }
+        if let Some(name) = supplied.customName.as_deref() {
+            if name.is_empty() || name.trim() != name || name.chars().count() > 64
+                || name.chars().any(char::is_control) {
+                return Err("Device name must contain 1–64 printable characters".into());
+            }
+        }
         let identity = CoreNodeIdentityStore::new(self.storage.clone()).initialize()?;
         self.store(RUNTIME_LINK_ACCESS_IDENTITY_PATH)
             .try_edit_result(|preferences| {
@@ -540,14 +552,13 @@ impl PeerStateStore {
                     .map(serde_json::from_value::<LinkDeviceInfo>)
                     .transpose()?;
                 let mut current = supplied.clone();
-                if !replace {
-                    if let Some(info) = persisted {
-                        // A user rename survives restarts, while the legacy
-                        // architecture-derived CLI label is replaced by the
-                        // supplied host-name label.
-                        if !LinkDeviceInfo::isLegacyCliAutoModel(&info.model) {
-                            current.model = info.model;
-                        }
+                if let Some(info) = persisted {
+                    if !replace || current.customName.is_none() {
+                        current.customName = info.customName;
+                    }
+                    // Preserve older configured labels stored in the model field.
+                    if !replace && !LinkDeviceInfo::isLegacyCliAutoModel(&info.model) {
+                        current.model = info.model;
                     }
                 }
                 let info = record
@@ -562,6 +573,9 @@ impl PeerStateStore {
                 })?;
                 object.insert("platform".into(), current.platform.clone().into());
                 object.insert("model".into(), current.model.clone().into());
+                if let Some(name) = &current.customName {
+                    object.insert("customName".into(), name.clone().into());
+                }
                 // The pairing generation is minted once and changes only when the
                 // device resets its pairing world (leaving a Space).
                 let generation = object
@@ -586,8 +600,13 @@ impl PeerStateStore {
     #[allow(non_snake_case)]
     pub fn announcedDeviceInfo(&self, supplied: &LinkDeviceInfo) -> LinkDeviceInfo {
         let mut info = supplied.clone();
-        match self.pairingIncarnation() {
-            Ok(Some(generation)) => info.pairingIncarnation = Some(generation),
+        match self.announcementMetadata() {
+            Ok(Some(metadata)) => {
+                info.customName = metadata.customName;
+                if let Some(generation) = metadata.pairingIncarnation {
+                    info.pairingIncarnation = Some(generation);
+                }
+            }
             Ok(None) => {}
             Err(error) => {
                 operit_util::AppLogger::AppLogger::w(
@@ -601,20 +620,20 @@ impl PeerStateStore {
 
     /// Returns the persisted local pairing generation, if one was minted.
     pub fn pairingIncarnation(&self) -> Result<Option<String>, String> {
-        #[derive(Deserialize)]
-        struct DeviceInfo {
-            #[serde(default)]
-            pairingIncarnation: Option<String>,
-        }
+        Ok(self.announcementMetadata()?.and_then(|info| info.pairingIncarnation))
+    }
+
+    /// Reads mutable announcement fields together for live pairing and discovery.
+    fn announcementMetadata(&self) -> Result<Option<AnnouncementMetadata>, String> {
         #[derive(Deserialize)]
         struct Identity {
-            deviceInfo: Option<DeviceInfo>,
+            deviceInfo: Option<AnnouncementMetadata>,
         }
         let record: Identity = self.store(RUNTIME_LINK_ACCESS_IDENTITY_PATH)
             .typedEntry("record")
             .map_err(|error| error.to_string())?
             .ok_or_else(|| "Node identity is missing".to_string())?;
-        Ok(record.deviceInfo.and_then(|info| info.pairingIncarnation))
+        Ok(record.deviceInfo)
     }
 
     /// Returns the local pairing generation, minting and persisting one on
@@ -1343,6 +1362,26 @@ mod tests {
         assert_eq!(before, *storage.0.lock().unwrap());
     }
 
+    /// Verifies that a live rename survives startup and leaves pairing metadata intact.
+    #[test]
+    fn renamed_device_keeps_model_and_generation_across_restart() {
+        let storage = Arc::new(Storage::default());
+        let store = PeerStateStore::new(storage.clone());
+        let original = store.deviceInfo(LinkDeviceInfo::native(), false).unwrap();
+        let mut renamed = original.clone();
+        renamed.customName = Some("工作手机".into());
+        store.deviceInfo(renamed.clone(), true).unwrap();
+        assert_eq!(store.announcedDeviceInfo(&original), renamed);
+        let reopened = PeerStateStore::new(storage);
+        assert_eq!(reopened.deviceInfo(original, false).unwrap(), renamed);
+        for invalid in ["".to_string(), "a\nb".into(), "x".repeat(65)] {
+            let mut change = renamed.clone();
+            change.customName = Some(invalid);
+            assert!(reopened.deviceInfo(change, true).is_err());
+        }
+        assert_eq!(reopened.announcedDeviceInfo(&renamed).displayName(), "工作手机");
+    }
+
     /// Updates host-owned platform metadata without replacing the configured name or unknown fields.
     #[test]
     fn original_identity_and_unknown_fields_survive_device_info_updates() {
@@ -1359,6 +1398,7 @@ mod tests {
         let supplied = LinkDeviceInfo {
             platform: "new".into(),
             model: "new-name".into(),
+            customName: None,
             pairingIncarnation: None,
         };
         let initialized = store.deviceInfo(supplied.clone(), false).unwrap();
@@ -1388,6 +1428,7 @@ mod tests {
                 LinkDeviceInfo {
                     platform: "new".into(),
                     model: "name".into(),
+                    customName: None,
                     pairingIncarnation: None
                 },
                 true
@@ -1418,6 +1459,7 @@ mod tests {
         let supplied = LinkDeviceInfo {
             platform: "web".into(),
             model: "Chrome 154".into(),
+            customName: None,
             pairingIncarnation: None,
         };
         let current = store.deviceInfo(supplied.clone(), false).unwrap();
@@ -1461,6 +1503,7 @@ mod tests {
         let supplied = LinkDeviceInfo {
             platform: "linux".into(),
             model: "server(cli)-build-01".into(),
+            customName: None,
             pairingIncarnation: None,
         };
         let current = store.deviceInfo(supplied, false).unwrap();
@@ -1493,6 +1536,7 @@ mod tests {
                 LinkDeviceInfo {
                     platform: "test".into(),
                     model: "test".into(),
+                    customName: None,
                     pairingIncarnation: None,
                 },
                 false,
@@ -1520,11 +1564,13 @@ mod tests {
             LinkDeviceInfo {
                 platform: "".into(),
                 model: "wasm32".into(),
+                customName: None,
                 pairingIncarnation: None,
             },
             LinkDeviceInfo {
                 platform: "web".into(),
                 model: " ".into(),
+                customName: None,
                 pairingIncarnation: None,
             },
         ];
