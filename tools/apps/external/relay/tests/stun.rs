@@ -61,6 +61,14 @@ async fn udp_binding_exchange_reports_the_real_source_port() {
     let server = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let address = server.local_addr().unwrap();
     let task = tokio::spawn(operit_relay::stun::serve(server));
+    // Drop the sender before the responder runs. Windows reports the closed
+    // port as WSAECONNRESET on a subsequent receive.
+    let abandoned = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    abandoned.send_to(&request(), address).unwrap();
+    drop(abandoned);
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(!task.is_finished(), "closed client port stopped STUN");
+
     let client = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     client.send_to(&request(), address).await.unwrap();
     let mut bytes = [0; 64];
