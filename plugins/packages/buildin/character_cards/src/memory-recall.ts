@@ -62,6 +62,21 @@ function memoryBlock(result: MemoryQueryResult): string | null {
   return `${MEMORY_RECALL_MARKER} filename="相关记忆" type="text/plain" size="${content.length}">${escapeXml(content)}</attachment>`;
 }
 
+/** Bounds one recall lookup well under the host's before-send hook deadline. */
+const RECALL_DEADLINE_MS = 2500;
+
+/** Races the lookup against a soft deadline; a timed-out lookup keeps running but its result is dropped. */
+async function boundedRecall(promise: Promise<MemoryQueryResult>): Promise<MemoryQueryResult | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), RECALL_DEADLINE_MS); });
+  try {
+    return await Promise.race([promise, deadline]);
+  } finally {
+    clearTimeout(timer);
+    promise.catch(() => {});
+  }
+}
+
 /** Adds participant-scoped memories before the host commits the user message to history. */
 export async function onMemoryRecallPromptInput(event: ToolPkg.PromptInputHookEvent): Promise<string | null> {
   const stage = String(event.eventPayload.stage ?? event.eventName ?? "");
@@ -75,7 +90,11 @@ export async function onMemoryRecallPromptInput(event: ToolPkg.PromptInputHookEv
   try {
     const settings = await dispatch({ action: "readMemoryRecallSettings" });
     if (!settings.enabled) return null;
-    const result = await memoryRecallQuery(participant.participantId, query, settings.limit, settings.allowRepeated ? null : participant.chatId);
+    const result = await boundedRecall(memoryRecallQuery(participant.participantId, query, settings.limit, settings.allowRepeated ? null : participant.chatId));
+    if (result === null) {
+      console.error("Memory recall lookup exceeded " + RECALL_DEADLINE_MS + "ms; skipped injection for this message");
+      return null;
+    }
     const block = memoryBlock(result);
     if (block === null) return null;
     return `${processedInput.replace(/\s+$/, "")}\n\n${block}`;
