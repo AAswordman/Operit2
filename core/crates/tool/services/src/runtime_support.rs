@@ -357,6 +357,11 @@ pub trait CoreNodeToolRuntime: Send + Sync {
 
 /// Provides runtime-owned services that the tools crate must not own.
 pub trait ToolRuntimeSupport: Send + Sync {
+    /// Returns the owner-backed resolver only on runtimes supporting interactive MCP calls.
+    fn mcpInputHandler(&self) -> Option<&dyn crate::tools::mcp_runtime::plugins::MCPBridge::McpInputHandler> {
+        None
+    }
+
     /// Installs the command layer's network handler during Core composition.
     fn bindCoreLinkCommandHandler(&self, _handler: CoreLinkCommandHandler) -> Result<(), String> {
         Err("Core network commands are unavailable in this runtime".into())

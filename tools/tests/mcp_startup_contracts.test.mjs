@@ -51,7 +51,7 @@ test('imported MCP processes prepare their working directory through the host', 
 test('MCP bridge client sends each tool invocation once', () => {
   const client = source(`${base}plugins/MCPBridgeClient.rs`);
   const call = section(client, 'pub async fn callTool(', 'pub async fn callToolWithArguments(');
-  assert.equal((call.match(/\.callTool\(/g) ?? []).length, 1);
+  assert.equal((call.match(/\.callToolWithInputs\(&self\.serviceName,/g) ?? []).length, 1);
   assert.doesNotMatch(call, /retryParams|errorMessage|\.contains\(/);
 });
 
@@ -72,7 +72,14 @@ test('MCP handshake phases share one deadline', () => {
   assert.match(remote, /deadline: &StartupDeadline/);
   assert.match(local, /readJsonResponse\(active, initializeId, deadline\.remainingMs\(\)\?\)/);
   assert.match(local, /readJsonResponse\(active, listId, deadline\.remainingMs\(\)\?\)/);
-  assert.ok((remote.match(/deadline\.remainingMs\(\)\?/g) ?? []).length >= 4);
+  const probe = section(bridge, 'fn discoverProtocol(', 'fn listTools(');
+  const listing = section(bridge, 'async fn listTools(', 'fn decodeToolPage(');
+  assert.match(remote, /discoverProtocol\(active, deadline\)/);
+  assert.match(local, /discoverProtocol\(active, deadline\)/);
+  assert.match(probe, /let remaining = deadline\.remainingMs\(\)\?/);
+  assert.match(remote, /listTools\(active, deadline\)/);
+  assert.ok((remote.match(/deadline\.remainingMs\(\)\?/g) ?? []).length >= 3);
+  assert.ok((listing.match(/deadline\.remainingMs\(\)\?/g) ?? []).length >= 3);
 });
 
 /** Requires process-liveness checks after an empty stdout read. */

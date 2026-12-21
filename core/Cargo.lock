@@ -3242,6 +3242,7 @@ dependencies = [
  "operit-edge-contract",
  "operit-host-api",
  "operit-host-native-filesystem",
+ "operit-host-native-http",
  "operit-host-native-scheduler",
  "operit-host-native-storage",
  "operit-host-native-terminal",
@@ -3307,6 +3308,7 @@ dependencies = [
  "operit-host-native-terminal",
  "serde",
  "serde_json",
+ "url",
  "uuid",
 ]
 

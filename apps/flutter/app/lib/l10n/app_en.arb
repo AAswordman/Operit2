@@ -1,4 +1,11 @@
 {
+  "mcpFormWarning": "Only share non-sensitive information. Never enter passwords or access tokens.",
+  "mcpShareRoots": "Share these workspace folders?",
+  "mcpAllowSampling": "Allow this model request? It may incur charges.",
+  "mcpShareResult": "Share this model response?",
+  "mcpAllow": "Allow",
+  "mcpDecline": "Decline",
+  "mcpInvalidValue": "Check this value.",
   "packageAlreadyExistsMessage": "This extension already exists. You can find it in extension management; there is no need to add it again.",
   "terminalProfileSelect": "Choose terminal profile",
   "terminalProfilesUnavailable": "No terminals are available on this device.",

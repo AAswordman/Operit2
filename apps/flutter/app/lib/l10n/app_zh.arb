@@ -1,4 +1,11 @@
 {
+  "mcpFormWarning": "只分享非敏感信息。请勿填写密码或访问令牌。",
+  "mcpShareRoots": "允许分享以下工作区目录吗？",
+  "mcpAllowSampling": "允许调用模型吗？这可能产生费用。",
+  "mcpShareResult": "允许分享这次模型回复吗？",
+  "mcpAllow": "允许",
+  "mcpDecline": "拒绝",
+  "mcpInvalidValue": "请检查输入值。",
   "packageAlreadyExistsMessage": "该扩展已存在，无需重复添加。请到扩展管理中查看。",
   "terminalProfileSelect": "选择终端配置",
   "terminalProfilesUnavailable": "当前设备没有可用的终端。",

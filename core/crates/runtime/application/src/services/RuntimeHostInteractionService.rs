@@ -804,6 +804,7 @@ struct RuntimeHostInteractionState {
 }
 
 pub(crate) struct RuntimeHostInteractionBroker {
+    systemCollectors: std::sync::atomic::AtomicUsize,
     state: Mutex<RuntimeHostInteractionState>,
     asyncChanged: Notify,
 }
@@ -826,6 +827,7 @@ impl Drop for PendingAsyncInteraction<'_> {
 impl Default for RuntimeHostInteractionBroker {
     fn default() -> Self {
         Self {
+            systemCollectors: Default::default(),
             state: Mutex::new(RuntimeHostInteractionState::default()),
             asyncChanged: Notify::new(),
         }
@@ -1283,6 +1285,21 @@ pub struct RuntimeHostInteractionEventStream {
     kinds: Vec<RuntimeHostInteractionKind>,
 }
 
+/// Tracks live owner subscriptions, including cancellation of the stream.
+struct SystemCollector<'a>(&'a std::sync::atomic::AtomicUsize);
+
+impl Drop for SystemCollector<'_> {
+    /// Releases this collector's capability when the owner disconnects.
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Tests whether the scoped owner can currently present interactive operations.
+pub(crate) fn hasSystemCollector(scope: &str) -> bool {
+    scopedBroker(scope).systemCollectors.load(std::sync::atomic::Ordering::Relaxed) != 0
+}
+
 impl Stream for RuntimeHostInteractionEventStream {
     type Item = RuntimeHostInteractionRequest;
 
@@ -1290,6 +1307,10 @@ impl Stream for RuntimeHostInteractionEventStream {
     fn collect<'a>(&'a mut self, collector: &'a mut dyn FnMut(Self::Item)) -> CollectFuture<'a> {
         Box::pin(async move {
             let broker = self.broker.clone();
+            let _subscription = self.kinds.contains(&RuntimeHostInteractionKind::SystemOperation).then(|| {
+                broker.systemCollectors.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                SystemCollector(&broker.systemCollectors)
+            });
             let mut delivered = BTreeSet::<String>::new();
             loop {
                 // Register before scanning: notify_waiters does not retain a

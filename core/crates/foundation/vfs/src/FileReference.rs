@@ -176,6 +176,14 @@ pub struct FileReference {
 }
 
 impl FileReference {
+    /// Produces a file URI for explicit directory sharing only on native-backed mounts.
+    pub fn directoryUri(&self) -> Option<String> {
+        let info = self.filesystem.fileExists(self.path.as_str()).ok()?;
+        if !info.exists || !info.isDirectory { return None; }
+        let path = FileSource::nativePath(self).ok()?;
+        url::Url::from_directory_path(path).ok().map(Into::into)
+    }
+
     /// Captures a validated virtual file without resolving it to an operating-system path.
     pub(crate) fn new(filesystem: VisualFileSystem, path: &str) -> Result<Self, String> {
         Ok(Self {

@@ -1,4 +1,11 @@
 {
+  "mcpFormWarning": "Ne communiquez jamais de mots de passe, de jetons ou de données sensibles.",
+  "mcpShareRoots": "Partager ces dossiers de travail ?",
+  "mcpAllowSampling": "Autoriser cet appel au modèle ? Des frais peuvent s’appliquer.",
+  "mcpShareResult": "Partager cette réponse du modèle ?",
+  "mcpAllow": "Autoriser",
+  "mcpDecline": "Refuser",
+  "mcpInvalidValue": "Vérifiez cette valeur.",
   "packageAlreadyExistsMessage": "Cette extension existe déjà. Retrouvez-la dans la gestion des extensions ; inutile de l’ajouter à nouveau.",
   "terminalProfileSelect": "Choisir un profil de terminal",
   "terminalProfilesUnavailable": "Aucun terminal n'est disponible sur cet appareil.",

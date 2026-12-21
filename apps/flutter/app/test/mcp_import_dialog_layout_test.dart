@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/ui/features/packages/dialogs/MCPImportDialog.dart';
@@ -52,7 +53,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text(field), findsOneWidget);
         expect(find.text(action).hitTestable(), findsOneWidget);
-        expect(tester.takeException(), isNull);
+        expect(tester.takeException(), isNull, reason: 'Switching to $label');
       }
     });
   }
@@ -85,16 +86,22 @@ Future<void> _openDialog(
   required double width,
   double scale = 1,
 }) async {
+  // The selector follows the system locale while form fields read MaterialApp.
+  tester.platformDispatcher.localesTestValue = const [Locale('zh')];
+  addTearDown(tester.platformDispatcher.clearLocalesTestValue);
   await tester.binding.setSurfaceSize(Size(width, 850));
   addTearDown(() => tester.binding.setSurfaceSize(null));
   await tester.pumpWidget(
     MaterialApp(
+      locale: const Locale('zh'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
       theme: buildOperitThemeData(
         ColorScheme.fromSeed(seedColor: const Color(0xff455f91)),
         ThemePreferenceDefaults.snapshot,
         fontFamily: 'Ahem',
         fontFamilyFallback: const [],
-      ),
+      ).copyWith(splashFactory: NoSplash.splashFactory),
       builder: (context, child) => MediaQuery(
         data: MediaQuery.of(
           context,

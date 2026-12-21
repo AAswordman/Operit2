@@ -60,6 +60,7 @@ name = "native_filesystem_boundary"
 path = "build_support/native_filesystem.rs"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+operit-host-native-http = { path = "../../../../hosts/common/operit-host-native-http" }
 operit-host-native-terminal = { path = "../../../../hosts/common/operit-host-native-terminal" }
 operit-host-native-storage = { path = "../../../../hosts/common/operit-host-native-storage" }
 operit-host-native-scheduler = { path = "../../../../hosts/common/operit-host-native-scheduler" }
