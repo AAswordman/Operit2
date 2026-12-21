@@ -4,7 +4,6 @@ from app_build_options import add_app_build_options, apply_app_build_options, fl
 import argparse
 import copy
 import hashlib
-import io
 import json
 import os
 import re
@@ -719,10 +718,9 @@ def copy_ohos_flutter_hars(target: OhosTargetPlatform, mode: str) -> None:
             engine_root / f"{platform.value}{directory_suffix}" / platform.native_har(mode),
             OHOS_HAR_DIR / platform.native_har(mode),
         )
-    patch_ohos_flutter_embedding_har(OHOS_HAR_DIR / embedding)
 
 
-# Clears the unpacked Flutter embedding package so ohpm expands the patched HAR.
+# Clears the unpacked Flutter embedding package so ohpm expands the current SDK HAR.
 def clear_ohos_flutter_embedding_package_cache(mode: str) -> None:
     package_cache = OHOS_PROJECT_DIR / "oh_modules" / ".ohpm" / f"@ohos+flutter_ohos@file+har+flutter_embedding_{mode}.har"
     package_link = OHOS_PROJECT_DIR / "oh_modules" / "@ohos" / "flutter_ohos"
@@ -736,82 +734,6 @@ def clear_ohos_flutter_embedding_package_cache(mode: str) -> None:
             package_link.unlink()
     if package_cache.exists():
         shutil.rmtree(package_cache)
-
-
-# Patches the Flutter OHOS embedding HAR to compile against the local OpenHarmony SDK API surface.
-def patch_ohos_flutter_embedding_har(har_path: Path) -> None:
-    replacements = ohos_flutter_embedding_replacements()
-    patched_members: set[str] = set()
-    source_members: list[tuple[tarfile.TarInfo, bytes]] = []
-    with tarfile.open(har_path, "r:gz") as source_har:
-        for member in source_har.getmembers():
-            file_object = source_har.extractfile(member) if member.isfile() else None
-            data = file_object.read() if file_object is not None else b""
-            if member.name in replacements:
-                text = data.decode("utf-8")
-                for old, new in replacements[member.name]:
-                    text = replace_required(text, old, new, member.name)
-                data = text.encode("utf-8")
-                member.size = len(data)
-                patched_members.add(member.name)
-            source_members.append((member, data))
-    missing_members = set(replacements) - patched_members
-    if missing_members:
-        raise RuntimeError(f"Flutter OHOS embedding HAR layout changed, missing members: {sorted(missing_members)}")
-    rebuilt_har = har_path.with_suffix(har_path.suffix + ".tmp")
-    with tarfile.open(rebuilt_har, "w:gz") as target_har:
-        for member, data in source_members:
-            if member.isfile():
-                target_har.addfile(member, io.BytesIO(data))
-            else:
-                target_har.addfile(member)
-    rebuilt_har.replace(har_path)
-
-
-# Returns SDK compatibility and MethodChannel response fixes for the Flutter OHOS embedding.
-def ohos_flutter_embedding_replacements() -> dict[str, list[tuple[str, str]]]:
-    return {
-        "package/src/main/ets/embedding/engine/systemchannels/PlatformChannel.ets": [
-            (
-                "            this.platform.platformMessageHandler.showSystemUiMode(mode);\n",
-                "            this.platform.platformMessageHandler.showSystemUiMode(mode);\n"
-                "            result.success(null);\n",
-            ),
-        ],
-        "package/src/main/ets/embedding/ohos/KeyEventHandler.ets": [
-            (
-                "      // Use event.isCapsLockOn to check CapsLock state\n"
-                "      const isCapsLockOn = event.isCapsLockOn !== undefined ? event.isCapsLockOn : false;",
-                "      // Reads lock state through the public ArkUI modifier API.\n"
-                "      const isCapsLockOn = this.getModifierKeyStateSafe(event, ['CapsLock']);",
-            ),
-            (
-                "          // Use event.isNumLockOn to check NumLock state\n"
-                "          const isNumLockOn = event.isNumLockOn !== undefined ? event.isNumLockOn : true; // Default to true if not available",
-                "          // Reads lock state through the public ArkUI modifier API.\n"
-                "          const isNumLockOn = this.getModifierKeyStateSafe(event, ['NumLock']);",
-            ),
-        ],
-        "package/src/main/ets/embedding/ohos/PiPVisibilityBridge.ets": [
-            (
-                "      const mode = await window.getGlobalWindowMode();\n"
-                "      return (mode & window.GlobalWindowMode.PIP) !== 0;",
-                "      const windowModule = window as ESObject;\n"
-                "      const mode = await windowModule.getGlobalWindowMode();\n"
-                "      const globalWindowMode = windowModule.GlobalWindowMode as ESObject;\n"
-                "      return (mode & (globalWindowMode.PIP as number)) !== 0;",
-            ),
-        ],
-    }
-
-
-# Replaces an expected source fragment and reports the member when the fragment is absent.
-def replace_required(text: str, old: str, new: str, member_name: str) -> str:
-    if new in text:
-        return text
-    if old not in text:
-        raise RuntimeError(f"Flutter OHOS embedding source changed, patch fragment missing in {member_name}")
-    return text.replace(old, new)
 
 
 # Stages complete plugin packages so native modules retain sibling source paths.
