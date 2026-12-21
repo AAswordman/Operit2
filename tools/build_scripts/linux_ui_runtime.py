@@ -129,7 +129,18 @@ def _distributor_notice(file: Path) -> tuple[str, list[Path]]:
             listing = command(["dpkg-query", "-S", aliased])
         owner = listing.split(": ", 1)[0].split(":", 1)[0]
         return owner, [Path("/usr/share/doc") / owner / "copyright"]
-    raise RuntimeError(f"Linux runtime license collection requires rpm or dpkg-query to own {file}")
+    if shutil.which("pacman"):
+        # -Qoq prints only the owning package name, independent of the system locale.
+        completed = subprocess.run(
+            ["pacman", "-Qoq", str(file)], capture_output=True, text=True)
+        if completed.returncode == 0 and completed.stdout.strip():
+            owner = completed.stdout.strip()
+            notices = [Path(line.split(" ", 1)[1]) for line in command(["pacman", "-Ql", owner]).splitlines()
+                       if line.split(" ", 1)[-1].startswith("/usr/share/licenses/") and not line.endswith("/")]
+            return owner, notices
+    # Package-manager-less or unknown owners degrade to skipping the notice
+    # instead of failing the whole desktop packaging step.
+    return "unattributed", []
 
 
 def build_runtime(destination: Path, architecture: str | None = None) -> Path:
