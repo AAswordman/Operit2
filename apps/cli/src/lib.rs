@@ -16,6 +16,7 @@ mod cli;
 mod client_paths;
 mod command_output;
 mod core_proxy;
+pub mod device_catalog;
 mod error;
 mod gateway;
 mod gateway_acceptor;
