@@ -555,73 +555,43 @@ pub(crate) fn initialization_identity(
         Ok((row.get(0)?,row.get(1)?,row.get(2)?))).transpose()
 }
 
-/// Why a sealed checkpoint still has to ship to one peer in full.
+/// Inventory and payload planning must agree even when a new seal rotates only the identity.
 #[cfg(feature = "full")]
-pub(crate) enum CheckpointTransferReason {
-    /// Coverage proves nothing; the receiver's state is unknowable from here.
-    EmptyCoverage,
-    /// The receiver misses a covered original that sealed away locally.
-    MissingCovered(String),
-}
-
-#[cfg(feature = "full")]
-impl CheckpointTransferReason {
-    pub(crate) fn as_str(&self) -> &'static str {
-        match self {
-            Self::EmptyCoverage => "empty-coverage",
-            Self::MissingCovered(_) => "missing-covered",
-        }
-    }
-}
-
-/// Reports whether a peer still needs this sealed checkpoint shipped in full.
-///
-/// The initialization identity is the digest of its complete payload, so every
-/// local seal rotates it. Exporting on identity alone turns each routine seal
-/// of a large synchronized database into a complete database transfer on every
-/// peer, even when ordinary record exchange already delivered the same
-/// history. The checkpoint only carries irreplaceable state while the receiver
-/// is missing a covered original: sealed originals are no longer exported as
-/// records, so without the checkpoint the receiver could never rebuild them.
-/// Chained checkpoint identities are ignored because every seal's coverage
-/// transitively retains its ancestor's covered originals, so an adopted
-/// checkpoint contributes no state beyond those same originals. An empty
-/// coverage table cannot prove the receiver's state either way and stays
-/// conservative. The returned reason identifies the triggering gap for logs.
-#[cfg(feature = "full")]
-pub(crate) fn initialization_transfer_reason<K: crate::SyncOperationStore::SyncOperationKnowledge>(
-    store: &crate::SqliteStore::SqliteStore,
-    clock: &K,
-) -> Result<Option<CheckpointTransferReason>, crate::SqliteStore::SqliteStoreError> {
+pub(crate) fn initialization_for_peer<K: crate::SyncOperationStore::SyncOperationKnowledge>(
+    store: &crate::SqliteStore::SqliteStore, clock: &K, export_path: Option<&str>,
+) -> Result<Option<(String, String, i64)>, crate::SqliteStore::SqliteStoreError> {
     use crate::SqliteStore::SqliteRowGet;
-    let mut covered = 0usize;
-    let mut missing = None;
-    store.visitRows("SELECT id FROM _operit_initialization_coverage", vec![], &mut |row| {
-        let id = row.valueAt(0)?.asString()?;
-        if id.starts_with("~init:") { return Ok(()); }
-        covered += 1;
-        let known = match id.rsplit_once(':') {
-            Some((origin, sequence)) => sequence.parse::<i64>().is_ok_and(|sequence| clock.containsSequence(origin, sequence)),
-            None => false,
-        };
-        if !known && missing.is_none() { missing = Some(id); }
+    use operit_util::AppLogger::AppLogger;
+    let Some((id, origin, sequence)) = initialization_identity(store)? else { return Ok(None); };
+    if clock.containsSequence(&origin, sequence) { return Ok(None); }
+
+    // Checkpoint ids rotate. Only missing originals require a transfer, unless coverage is empty.
+    let mut empty = true;
+    let mut missing = false;
+    store.visitRows(SEALED_ORIGINALS, vec![], &mut |row| {
+        empty = false;
+        let key = row.valueAt(0)?.asString()?;
+        missing |= !key.rsplit_once(':').is_some_and(|(device, n)|
+            n.parse().is_ok_and(|n| clock.containsSequence(device, n)));
         Ok(())
     })?;
-    Ok(match missing {
-        Some(id) => Some(CheckpointTransferReason::MissingCovered(id)),
-        None if covered == 0 => Some(CheckpointTransferReason::EmptyCoverage),
-        None => None,
-    })
+    let required = empty || missing;
+    let Some(path) = export_path else { return Ok(required.then_some((id, origin, sequence))); };
+    let short = origin.trim_start_matches("~init:");
+    if !required {
+        AppLogger::trace("CoreSyncTrace", &format!("sync_checkpoint.covered path={path} origin={short:.12}"));
+        return Ok(None);
+    }
+    let reason = if empty { "empty-coverage" } else { "missing-covered" };
+    let bytes: i64 = store.queryOne("SELECT length(CAST(original AS BLOB)) FROM _operit_transaction_initialization WHERE id=1", vec![])?
+        .ok_or_else(||crate::SqliteStore::SqliteStoreError::Message("Missing initialization".into()))?.get(0)?;
+    AppLogger::i("CoreSyncTrace", &format!(
+        "sync_checkpoint.export path={path} origin={short:.12} sequence={sequence} bytes={bytes} reason={reason}"));
+    Ok(Some((id, origin, sequence)))
 }
 
-/// Boolean convenience over [`initialization_transfer_reason`].
 #[cfg(feature = "full")]
-pub(crate) fn initialization_transfer_required<K: crate::SyncOperationStore::SyncOperationKnowledge>(
-    store: &crate::SqliteStore::SqliteStore,
-    clock: &K,
-) -> Result<bool, crate::SqliteStore::SqliteStoreError> {
-    Ok(initialization_transfer_reason(store, clock)?.is_some())
-}
+pub(crate) const SEALED_ORIGINALS: &str = "SELECT id FROM _operit_initialization_coverage WHERE id NOT GLOB '~init:*'";
 
 #[cfg(all(test, feature = "full"))]
 #[path = "CompactionTests.rs"]

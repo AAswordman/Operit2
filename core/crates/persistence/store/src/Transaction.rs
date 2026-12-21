@@ -1884,7 +1884,6 @@ impl SqlDataset<'_> {
         replay:impl FnOnce(&mut crate::SqliteStore::SqliteTransaction<'_>,&Snapshot)->std::result::Result<(),crate::SqliteStore::SqliteStoreError>)->Result<bool> {
         self.migrate_data(&mut initialization.data)?;
         if initialization.data.owner != self.owner || operation.domain != self.domain() { return Err("Initialization owner differs".into()); }
-        if self.coverage()?.contains(&operation.opId) { return Ok(false); }
         let source = Snapshot { damage: None, node: self.node.clone(), generation: 0,
             data: initialization.data, covered: initialization.covered };
         self.commit_snapshot("", std::borrow::Cow::Owned(source), initialization.definition, Some(operation), replay)
@@ -1904,16 +1903,25 @@ impl SqlDataset<'_> {
         let repaired = self.store.transaction(|tx| {
             let mut current = self.metadata_in(tx)?;
             if let Some(operation) = original {
-                // The initializer is immutable, but local edits continue during download and decoding.
-                // Select it under the same lock used to install it and replay uncovered local originals.
-                if current.covered.contains(&operation.opId)
-                    || source.data.restoration < current.data.restoration { return Ok(false); }
-                if let Some(previous) = if current.damage.is_none() { compaction::initialization(tx)? } else { None } {
-                    if source.data.restoration == current.data.restoration
-                        && !source.covered.contains(&previous.opId)
-                        && (current.data.revision.as_ref(), &previous.opId) >= (source.data.revision.as_ref(), &operation.opId) {
-                        return Ok(false);
+                if current.covered.contains(&operation.opId) { return Ok(false); }
+                let mut reject = source.data.restoration < current.data.restoration;
+                if source.data.restoration == current.data.restoration && current.damage.is_none() {
+                    // Only live records can be replayed after replacement. Incomparable sealed
+                    // histories must reach the consistency check with both baselines intact.
+                    tx.visitRows(compaction::SEALED_ORIGINALS, vec![], &mut |row| {
+                        reject |= !source.covered.contains(&row.valueAt(0)?.asString()?);
+                        Ok(())
+                    })?;
+                    if let Some(row) = tx.queryOne("SELECT operation_id FROM _operit_transaction_initialization WHERE id=1", vec![])? {
+                        let previous: String = row.get(0)?;
+                        reject |= !source.covered.contains(&previous)
+                            && (&current.data.revision, &previous) >= (&source.data.revision, &operation.opId);
                     }
+                }
+                if reject {
+                    // Acknowledge this envelope only. Its missing originals remain deliverable.
+                    compaction::seal(tx.raw(), operation)?;
+                    return Ok(false);
                 }
             } else if expected.is_empty() {
                 // Provisioning requires an empty database with no initialization or history.

@@ -259,6 +259,13 @@ impl PeerRuntimeLimits {
     pub fn constrained() -> Self { Self { incomingSessions: 2, pendingPairings: 2, concurrentProbes: 1, maxMessageBytes: 8 * 1024, maxFrameBytes: 8 * 1024, maxConnections: 2, automaticConnections: 1 } }
 }
 
+/// One locally observed protocol rejection while automatic dialing is paused.
+struct ProtocolFailure {
+    failure: CoreLinkError,
+    retryAt: u64,
+    consecutive: u32,
+}
+
 struct State {
     limits: PeerRuntimeLimits,
     #[cfg(feature = "peer-directory")]
@@ -283,7 +290,7 @@ struct State {
     lifecycle: AsyncMutex<()>,
     connectLocks: Mutex<BTreeMap<String, Weak<AsyncMutex<()>>>>,
     /// Local protocol rejections pause dialing without persisting a Space policy change.
-    protocolFailures: Mutex<BTreeMap<String, CoreLinkError>>,
+    protocolFailures: Mutex<BTreeMap<String, ProtocolFailure>>,
     /// Cross-session budgets for unauthenticated pairing work.
     pairingThrottle: Mutex<PairingThrottle>,
     invitation: Mutex<Option<PairingInvitation>>,
@@ -1567,8 +1574,9 @@ impl RuntimePeerService for HostRuntimePeerService {
         self.state.protocolFailures.lock().unwrap_or_else(|p| p.into_inner()).clear();
         self.state.active.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clear(); self.changed(); Ok(())
     }
-    /// Establishes the same authenticated carrier used by routed calls through the Host scheduler.
+    /// Explicit retries override a cached protocol pause and start fresh negotiation.
     async fn connectPeer(&self, peerNodeId: &str) -> Result<(), CoreLinkError> {
+        self.clearPeerProtocolFailure(peerNodeId);
         self.acquireChannel(peerNodeId).await?;
         Ok(())
     }
@@ -1628,7 +1636,7 @@ impl RuntimePeerService for HostRuntimePeerService {
     fn activePeerNodeIds(&self) -> Result<BTreeSet<String>, CoreLinkError> { Ok(self.state.active.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()) }
     /// Returns the same negotiation failures used to pause automatic dialing.
     fn peerProtocolFailures(&self) -> BTreeMap<String, CoreLinkError> {
-        self.state.protocolFailures.lock().unwrap_or_else(|p| p.into_inner()).clone()
+        self.activePeerProtocolFailures()
     }
     fn subscribePeerChanges(&self) -> broadcast::Receiver<()> { self.state.changes.subscribe() }
     fn pairingPrompts(&self) -> Result<Vec<PairingPrompt>, CoreLinkError> {
@@ -1861,11 +1869,16 @@ mod single_channel_tests {
     use std::sync::Mutex as StdMutex;
 
     /// 只入队、不执行：被调度的任务永不运行，通道保持"可用"，测试线程上也不需要
-    /// 任何 Tokio 运行时。
-    #[derive(Default)]
-    struct QueuedScheduler { tasks: StdMutex<Vec<HostRuntimeAsyncTask>> }
+    /// 任何 Tokio 运行时。时钟允许测试推进以覆盖协议退避窗口。
+    struct QueuedScheduler { tasks: StdMutex<Vec<HostRuntimeAsyncTask>>, now: StdMutex<u64> }
+    impl Default for QueuedScheduler {
+        fn default() -> Self { Self { tasks: StdMutex::default(), now: StdMutex::new(100) } }
+    }
+    impl QueuedScheduler {
+        fn advanceTime(&self, delta: u64) { *self.now.lock().unwrap() += delta; }
+    }
     impl operit_host_api::HostRuntimeTaskSchedulerHost for QueuedScheduler {
-        fn monotonicTimeMillis(&self) -> HostResult<u64> { Ok(100) }
+        fn monotonicTimeMillis(&self) -> HostResult<u64> { Ok(*self.now.lock().unwrap()) }
         fn scheduleHostRuntimeAsyncTask(&self, _: &str, task: HostRuntimeAsyncTask) -> HostResult<()> {
             self.tasks.lock().unwrap().push(task); Ok(())
         }
@@ -1999,6 +2012,43 @@ mod single_channel_tests {
             service.clearPeerProtocolFailure("peer");
             assert!(service.requirePeerProtocolAllowed("peer").is_ok());
         }
+    }
+
+    /// A protocol pause expires with bounded exponential backoff instead of waiting for an operator.
+    #[tokio::test]
+    async fn protocol_rejection_pause_expires_with_growing_backoff() {
+        let scheduler = Arc::new(QueuedScheduler::default());
+        let service = serviceWithScheduler(scheduler.clone());
+        let failure = crate::PeerProtocol::PeerProtocol::requireAdvertised(
+            Some(&crate::PeerProtocol::PeerProtocol { version: crate::PeerProtocol::VERSION - 1 }),
+            "received hello reply").unwrap_err();
+        service.recordPeerProtocolFailure("peer", &failure);
+        assert_eq!(service.peerProtocolFailures()["peer"], failure);
+        assert_eq!(service.requirePeerProtocolAllowed("peer").unwrap_err(), failure);
+        scheduler.advanceTime(29_999);
+        assert_eq!(service.requirePeerProtocolAllowed("peer").unwrap_err(), failure);
+        scheduler.advanceTime(1);
+        assert!(service.requirePeerProtocolAllowed("peer").is_ok());
+        assert!(service.peerProtocolFailures().is_empty());
+        service.recordPeerProtocolFailure("peer", &failure);
+        scheduler.advanceTime(59_999);
+        assert_eq!(service.requirePeerProtocolAllowed("peer").unwrap_err(), failure);
+        scheduler.advanceTime(1);
+        assert!(service.requirePeerProtocolAllowed("peer").is_ok());
+    }
+
+    /// An explicit reconnect clears the cached pause and schedules a fresh handshake.
+    #[tokio::test]
+    async fn explicit_reconnect_clears_protocol_pause_and_schedules_a_dial() {
+        let scheduler = Arc::new(QueuedScheduler::default());
+        let service = serviceWithScheduler(scheduler.clone());
+        let failure = crate::PeerProtocol::PeerProtocol::requireAdvertised(None, "received hello reply").unwrap_err();
+        service.recordPeerProtocolFailure("peer", &failure);
+        let mut attempt = Box::pin(RuntimePeerService::connectPeer(&service, "peer"));
+        assert!(futures_util::poll!(&mut attempt).is_pending());
+        assert!(service.peerProtocolFailures().is_empty());
+        assert_eq!(scheduler.tasks.lock().unwrap().len(), 1);
+        drop(attempt);
     }
 
     /// An authenticated replacement clears rejection while transient network faults never latch it.

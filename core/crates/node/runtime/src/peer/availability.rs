@@ -10,6 +10,10 @@ const MAX_CONNECTING_PEERS: usize = 4;
 /// Policy rejections (`PEER_CONNECTION_REVOKED`) are deterministic until an admin
 /// admits the peer again, so probing them at the discovery interval is pure waste.
 const POLICY_REVOKED_BACKOFF_MS: u64 = 60_000;
+/// Protocol rejections pause automatic dialing with a bounded backoff so an
+/// upgraded peer can be renegotiated without requiring an operator restart.
+const PROTOCOL_RETRY_BASE_MS: u64 = 30_000;
+const PROTOCOL_RETRY_MAX_MS: u64 = 300_000;
 
 pub(super) struct AvailabilityWorker {
     stop: oneshot::Sender<()>,
@@ -17,20 +21,44 @@ pub(super) struct AvailabilityWorker {
 }
 
 impl HostRuntimePeerService {
-    /// Reuses a known protocol rejection without opening another transport connection.
-    pub(super) fn requirePeerProtocolAllowed(&self, node: &str) -> Result<(), CoreLinkError> {
-        match self.state.protocolFailures.lock().unwrap_or_else(|p| p.into_inner()).get(node) {
-            Some(failure) => Err(failure.clone()),
-            None => Ok(()),
-        }
+    /// Uses one monotonic clock for every protocol retry window.
+    fn protocolNowMillis(&self) -> u64 {
+        self.state.host.hostRuntimeTaskSchedulerHost.as_ref()
+            .and_then(|scheduler| scheduler.monotonicTimeMillis().ok())
+            .unwrap_or(0)
     }
 
-    /// Retains only outbound negotiation failures; live authenticated channels remain authoritative.
+    /// Reuses a known protocol rejection until its bounded retry window elapses.
+    pub(super) fn requirePeerProtocolAllowed(&self, node: &str) -> Result<(), CoreLinkError> {
+        let now = self.protocolNowMillis();
+        let expired = {
+            let mut failures = self.state.protocolFailures.lock().unwrap_or_else(|p| p.into_inner());
+            match failures.get_mut(node) {
+                Some(entry) if entry.retryAt > now => return Err(entry.failure.clone()),
+                Some(entry) if entry.retryAt != 0 => { entry.retryAt = 0; true },
+                _ => false,
+            }
+        };
+        if expired { self.changed(); }
+        Ok(())
+    }
+
+    /// Retains outbound negotiation failures and grows their retry delay; live channels stay authoritative.
     pub(super) fn recordPeerProtocolFailure(&self, node: &str, failure: &CoreLinkError) {
         if !crate::PeerProtocol::PeerProtocol::rejectsConnection(failure) { return; }
+        let now = self.protocolNowMillis();
         let mut failures = self.state.protocolFailures.lock().unwrap_or_else(|p| p.into_inner());
         if self.hasLiveChannel(node) { return; }
-        failures.insert(node.to_owned(), failure.clone());
+        let consecutive = failures.get(node)
+            .map(|entry| entry.consecutive.saturating_add(1)).unwrap_or(1);
+        let retryDelay = PROTOCOL_RETRY_BASE_MS
+            .saturating_mul(1_u64 << consecutive.saturating_sub(1).min(5))
+            .min(PROTOCOL_RETRY_MAX_MS);
+        failures.insert(node.to_owned(), super::ProtocolFailure {
+            failure: failure.clone(),
+            retryAt: now.saturating_add(retryDelay),
+            consecutive,
+        });
         drop(failures);
         self.changed();
     }
@@ -39,6 +67,15 @@ impl HostRuntimePeerService {
     pub(super) fn clearPeerProtocolFailure(&self, node: &str) {
         let removed = self.state.protocolFailures.lock().unwrap_or_else(|p| p.into_inner()).remove(node);
         if removed.is_some() { self.changed(); }
+    }
+
+    /// Exposes only rejections whose retry window is still pending.
+    pub(super) fn activePeerProtocolFailures(&self) -> BTreeMap<String, CoreLinkError> {
+        let now = self.protocolNowMillis();
+        self.state.protocolFailures.lock().unwrap_or_else(|p| p.into_inner()).iter()
+            .filter(|(_, entry)| entry.retryAt > now)
+            .map(|(node, entry)| (node.clone(), entry.failure.clone()))
+            .collect()
     }
 
     /// Rejects transport use forbidden by the current shared Space policy.

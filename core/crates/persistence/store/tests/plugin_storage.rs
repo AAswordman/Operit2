@@ -2370,55 +2370,69 @@ fn opening_a_legacy_plugin_log_backfills_the_index_and_physically_compacts_old_p
     f.dispose();
 }
 
-/// A re-sealed checkpoint only ships when the receiver cannot rebuild it from records.
+/// Inventory and export agree across re-seals, gaps and incompatible SQL baselines.
 #[test]
 fn initialization_export_waits_for_history_the_peer_cannot_rebuild() {
     use operit_store::SyncOperationStore::SyncReceipt;
     let source = Fixture::new("init-source");
     let handle = source.open("objects");
-    source.call(json!({"op":"commit","handle":handle,"mutations":[put("a",json!(1))]})).unwrap();
-    source.call(json!({"op":"commit","handle":handle,"mutations":[put("b",json!(2))]})).unwrap();
+    for key in ["a","b"] {
+        source.call(json!({"op":"commit","handle":handle,"mutations":[put(key,json!(1))]})).unwrap();
+    }
     let records = source.export();
     assert_eq!(records.len(),2);
-
-    // Sealing replaces the record history with a checkpoint whose identity is
-    // the digest of its complete payload, so every future seal rotates it.
-    let seal = |fixture:&Fixture| {
-        let snapshot = PluginStorage::syncSnapshot(fixture.host.clone(), &fixture.path, fixture.device).unwrap();
-        let definition = PluginStorage::snapshotDefinition(fixture.host.clone(), &fixture.path).unwrap();
-        let token = snapshot.token().unwrap();
-        assert!(PluginStorage::repairSyncedSnapshot(fixture.host.clone(), &token, &snapshot, fixture.device, &definition).unwrap());
+    let seal = |f:&Fixture| {
+        let snapshot = PluginStorage::syncSnapshot(f.host.clone(), &f.path, f.device).unwrap();
+        assert!(f.repair(f, &snapshot.token().unwrap(), &snapshot).unwrap());
     };
-    seal(&source);
-    let checkpoint = |export:&[SyncOperation]| export.iter().find(|op|op.originDeviceId.starts_with("~init:"))
-        .expect("missing checkpoint").clone();
+    let export = |f:&Fixture, clock:&SyncReceipt| {
+        let ops = PluginStorage::operationsSince(f.host.clone(),clock,&[],100).unwrap();
+        let (ids,errors) = PluginStorage::operationIdsSince(f.host.clone(),clock).unwrap();
+        assert!(errors.is_empty());
+        assert_eq!(ids,ops.iter().map(|op|op.opId.clone()).collect());
+        ops
+    };
+    let peer = Fixture::new("init-peer");
+    peer.replay(&records);
+    let receipt = |f:&Fixture| PluginStorage::receipt(f.host.clone()).unwrap().0;
+    for _ in 0..2 {
+        seal(&source);
+        assert!(export(&source,&receipt(&peer)).is_empty());
+    }
+    let mut gap = SyncReceipt::default();
+    gap.observe(&records[0].originDeviceId,records[0].sequence);
+    let first = export(&source,&gap);
+    assert_eq!(first[0].operation,"initialize");
+    assert_eq!(first,export(&source,&SyncReceipt::default()));
 
-    // A peer that already covered the whole sealed history rebuilds every seal
-    // from records; re-shipping the checkpoint would repeat the full database.
-    let covering = Fixture::new("init-covering");
-    covering.replay(&records);
-    let clock = PluginStorage::receipt(covering.host.clone()).unwrap().0;
-    let (operations,errors) = PluginStorage::exportWithBudget(source.host.clone(), &clock, &[], 100, 1_000_000).unwrap();
-    assert!(errors.is_empty(), "{errors:?}");
-    assert!(operations.is_empty(), "re-exported to a covering peer: {}", operations.len());
-
-    // Rotating the checkpoint identity without new history stays suppressed.
-    seal(&source);
-    let (operations,errors) = PluginStorage::exportWithBudget(source.host.clone(), &clock, &[], 100, 1_000_000).unwrap();
-    assert!(errors.is_empty(), "{errors:?}");
-    assert!(operations.is_empty(), "identity rotation re-shipped the checkpoint");
-
-    // A receiver missing a sealed original cannot rebuild it and needs the checkpoint.
-    let mut gapped = SyncReceipt::default();
-    gapped.observe(&records[0].originDeviceId, records[0].sequence);
-    let (operations,errors) = PluginStorage::exportWithBudget(source.host.clone(), &gapped, &[], 100, 1_000_000).unwrap();
-    assert!(errors.is_empty(), "{errors:?}");
-    checkpoint(&operations);
-
-    // Bootstrap receivers still receive the checkpoint.
-    let (operations,errors) = PluginStorage::exportWithBudget(source.host.clone(), &SyncReceipt::default(), &[], 100, 1_000_000).unwrap();
-    assert!(errors.is_empty(), "{errors:?}");
-    checkpoint(&operations);
-    source.dispose();
-    covering.dispose();
+    // Only the checkpoint holds a and b. A newer independent baseline cannot replay them.
+    let receiver = Fixture::new("init-receiver");
+    receiver.replay(&first);
+    let target = receiver.open("objects");
+    let other = Fixture::new("init-other");
+    let h = other.open("objects");
+    other.call(json!({"op":"commit","handle":h,"mutations":[put("c",json!(3))]})).unwrap();
+    let late = other.export();
+    seal(&other);
+    let second = export(&other,&receipt(&receiver));
+    receiver.replay(&second);
+    assert_eq!(receiver.get(&target,"a")["value"],json!(1));
+    assert!(export(&other,&receipt(&receiver)).is_empty());
+    assert!(export(&source,&receipt(&receiver)).is_empty());
+    receiver.replay(&late);
+    assert_eq!(receiver.get(&target,"c")["value"],json!(3));
+    // Explicit correction publishes a shared baseline. Later seals need no more transfers.
+    let snapshot = |f:&Fixture| PluginStorage::syncSnapshot(f.host.clone(), &f.path, f.device).unwrap();
+    let correction = operit_store::Transaction::compare(&snapshot(&receiver),&snapshot(&other)).unwrap().unwrap();
+    assert!(receiver.repair(&receiver,&correction.local_token,&correction.source).unwrap());
+    assert!(other.repair(&receiver,&correction.remote_token,&correction.source).unwrap());
+    assert_eq!(other.get(&h,"a")["value"],json!(1));
+    assert_eq!(other.get(&h,"c")["value"],json!(3));
+    source.replay(&export(&receiver,&receipt(&source)));
+    assert_eq!(source.get(&handle,"c")["value"],json!(3));
+    seal(&other);
+    assert!(export(&other,&receipt(&receiver)).is_empty());
+    assert!(export(&receiver,&receipt(&other)).is_empty());
+    drop(correction);
+    for f in [source,peer,receiver,other] { f.dispose(); }
 }
