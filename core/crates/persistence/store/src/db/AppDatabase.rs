@@ -1540,22 +1540,80 @@ fn MIGRATION_32_33(database: &AppDatabase) -> Result<(), SqliteStoreError> {
     })
 }
 
+/// Compact before copying bodies so retired history never needs format conversion.
+fn rebuildChatDatabase(stage: &SqliteStore) -> Result<bool, SqliteStoreError> {
+    use crate::sync::SqlChatSyncStore::{compactHistoricalDeletions, prepareChatSchema};
+    createAllTables(stage)?;
+    prepareChatSchema(stage)?;
+    // Preserve unknown tables, columns, custom indexes and triggers via in-place migration.
+    if stage.queryOne("SELECT type,name FROM previous.sqlite_master
+        EXCEPT SELECT type,name FROM main.sqlite_master LIMIT 1", vec![])?.is_some() {
+        return Ok(false);
+    }
+    // Start from empty v33 tables so both paths use exactly the same format step.
+    for table in ["message_parts", "sync_sql_message_part_rows"] {
+        for column in ["argumentsJson", "providerDataJson", "incomplete"] {
+            stage.execute(&format!("ALTER TABLE {table} DROP COLUMN {column}"), vec![])?;
+        }
+    }
+    stage.transaction(|tx| {
+        let mut copies = Vec::new();
+        let mut history = Vec::new();
+        // Only interpolate names from the locally created schema. Older installs
+        // may have the same columns in a different physical order.
+        for row in tx.queryRows("SELECT name FROM main.sqlite_master WHERE type='table' ORDER BY rowid", vec![])? {
+            let table: String = row.get(0)?;
+            let columns = |rows: Vec<crate::SqliteStore::SqliteRow>| rows.iter()
+                .map(|row| row.get::<_, String>("name")).collect::<Result<std::collections::BTreeSet<_>, _>>();
+            let target = columns(tx.queryRows(&format!("PRAGMA main.table_info({table})"), vec![])?)?;
+            if target != columns(tx.queryRows(&format!("PRAGMA previous.table_xinfo({table})"), vec![])?)? {
+                return Ok(false);
+            }
+            if table == "sqlite_sequence" { continue; }
+            let fields = target.iter().map(|name| format!("\"{name}\"")).collect::<Vec<_>>().join(",");
+            let insert = format!("INSERT INTO main.{table} ({fields})");
+            if matches!(table.as_str(), "sync_sql_message_part_rows" | "sync_sql_message_rows" | "sync_sql_message_variant_rows") {
+                // Drive the indexed lookup from surviving headers, never scan discarded bodies.
+                let values = target.iter().map(|name| format!("p.\"{name}\"")).collect::<Vec<_>>().join(",");
+                history.push(format!("{insert} SELECT {values} FROM main.sync_sql_operations o
+                    CROSS JOIN previous.{table} p ON p.opId=o.opId"));
+            } else {
+                copies.push(format!("{insert} SELECT {fields} FROM previous.{table}"));
+            }
+        }
+        for sql in copies { tx.execute(&sql, vec![])?; }
+        tx.execute("DELETE FROM main.sqlite_sequence", vec![])?;
+        tx.execute("INSERT INTO main.sqlite_sequence SELECT * FROM previous.sqlite_sequence", vec![])?;
+        compactHistoricalDeletions(tx)?;
+        for sql in history { tx.execute(&sql, vec![])?; }
+        upgradeStructuredParts(tx)?;
+        Ok(true)
+    })
+}
+
 /// Adds typed arguments, opaque protocol metadata and part lifecycle to local and sync rows.
 #[allow(non_snake_case)]
 fn MIGRATION_33_34(database: &AppDatabase) -> Result<(), SqliteStoreError> {
-    database.store.transaction(|transaction| {
-        migrateMessagePartTables(transaction, &[("message_parts", "''"), ("sync_sql_message_part_rows", "opId")])?;
-        transaction.execute("UPDATE sync_sql_operations SET schemaVersion=9 WHERE domain='chat' AND schemaVersion IN (7,8)", sqliteParams![])?;
-        transaction.execute("PRAGMA user_version = 34", sqliteParams![])?;
-        Ok(())
+    if database.store.rebuild(rebuildChatDatabase)? { return Ok(()); }
+    // Hosts without atomic replacement and databases with extra schema migrate in place.
+    database.store.transaction(|tx| {
+        crate::sync::SqlChatSyncStore::compactHistoricalDeletions(tx)?;
+        upgradeStructuredParts(tx)
     })
+}
+
+fn upgradeStructuredParts(tx: &mut crate::SqliteStore::SqliteTransaction<'_>) -> Result<(), SqliteStoreError> {
+    migrateMessagePartTables(tx, &[("message_parts", "''"), ("sync_sql_message_part_rows", "opId")])?;
+    tx.execute("UPDATE sync_sql_operations SET schemaVersion=9 WHERE domain='chat' AND schemaVersion IN (7,8)", vec![])?;
+    tx.execute("PRAGMA user_version = 34", vec![])?;
+    Ok(())
 }
 
 /// Applies the same semantic conversion to stored rows and validated historical SQL initializers.
 pub(crate) fn migrateMessagePartTables(transaction: &mut crate::SqliteStore::SqliteTransaction<'_>, tables: &[(&str, &str)]) -> Result<(), SqliteStoreError> {
     use operit_model::MessagePartData::{MessageProviderData, ToolArgumentValue, ToolCallArguments};
     use serde_json::Value;
-    use std::collections::{BTreeMap, HashMap, VecDeque};
+    use std::collections::{BTreeMap, VecDeque};
 
     /// Tracks actual old identities without inventing results or pairing ambiguous records.
     struct LegacyCall {
@@ -1570,12 +1628,36 @@ pub(crate) fn migrateMessagePartTables(transaction: &mut crate::SqliteStore::Sql
         transaction.execute(&format!("ALTER TABLE {table} ADD COLUMN argumentsJson TEXT"), sqliteParams![])?;
         transaction.execute(&format!("ALTER TABLE {table} ADD COLUMN providerDataJson TEXT NOT NULL DEFAULT '{{}}'"), sqliteParams![])?;
         transaction.execute(&format!("ALTER TABLE {table} ADD COLUMN incomplete INTEGER NOT NULL DEFAULT 0"), sqliteParams![])?;
-        let rows = transaction.queryRows(&format!("SELECT rowid AS rowKey, *, {op} AS operationId FROM {table} ORDER BY operationId, chatId, messageTimestamp, variantIndex, sequence"), sqliteParams![])?;
-        let mut pending = HashMap::<String, VecDeque<LegacyCall>>::new();
-        for row in rows {
+        let write = format!("UPDATE {table} SET kind=?2, content=?3, toolCallId=?4, attributesJson=?5, argumentsJson=?6, providerDataJson=?7, incomplete=?8 WHERE rowid=?1");
+        // Historical initializers lack indexes. Sort row IDs once, never the full bodies.
+        let order = if *op == "''" { "" } else { "opId," };
+        transaction.execute("CREATE TEMP TABLE part_order (position INTEGER PRIMARY KEY, part_row INTEGER NOT NULL)", vec![])?;
+        transaction.execute(&format!("INSERT INTO part_order(part_row) SELECT rowid FROM {table}
+            ORDER BY {order} chatId, messageTimestamp, variantIndex, sequence, rowid"), vec![])?;
+        let page = format!("SELECT o.position, p.rowid AS rowKey, p.*, {op} AS operationId
+            FROM part_order o CROSS JOIN {table} p ON p.rowid=o.part_row
+            WHERE o.position > ?1 ORDER BY o.position LIMIT 64");
+        let mut position = 0_i64;
+        let mut rows = Vec::new().into_iter();
+        let mut pending = VecDeque::<LegacyCall>::new();
+        let mut previous = None;
+        let markIncomplete = format!("UPDATE {table} SET incomplete=1 WHERE rowid=?1");
+        loop {
+            let Some(row) = rows.next() else {
+                rows = transaction.queryRows(&page, sqliteParams![position])?.into_iter();
+                if rows.len() == 0 { break; }
+                continue;
+            };
+            position = row.get("position")?;
             let rowKey = row.get::<_, i64>("rowKey")?;
-            let group = serde_json::to_string(&(row.get::<_, String>("operationId")?, row.get::<_, String>("chatId")?, row.get::<_, i64>("messageTimestamp")?, row.get::<_, i32>("variantIndex")?))
-                .map_err(|error| SqliteStoreError::Message(error.to_string()))?;
+            let group = (row.get::<_, String>("operationId")?, row.get::<_, String>("chatId")?,
+                row.get::<_, i64>("messageTimestamp")?, row.get::<_, i32>("variantIndex")?);
+            if previous.as_ref() != Some(&group) {
+                for call in pending.drain(..) {
+                    transaction.execute(&markIncomplete, sqliteParams![call.row])?;
+                }
+                previous = Some(group);
+            }
             let mut kind: String = row.get("kind")?;
             let mut content: String = row.get("content")?;
             let name: Option<String> = row.get("toolName")?;
@@ -1613,21 +1695,20 @@ pub(crate) fn migrateMessagePartTables(transaction: &mut crate::SqliteStore::Sql
                 let identity = serde_json::to_string(&(row.get::<_, String>("chatId")?, row.get::<_, i64>("messageTimestamp")?, row.get::<_, i32>("variantIndex")?, row.get::<_, String>("partId")?))
                     .map_err(|error| SqliteStoreError::Message(error.to_string()))?;
                 let next = format!("legacy:{identity}");
-                pending.entry(group).or_default().push_back(LegacyCall { row: rowKey, oldId: id.clone(), name: executable, id: next.clone(), incomplete });
+                pending.push_back(LegacyCall { row: rowKey, oldId: id.clone(), name: executable, id: next.clone(), incomplete });
                 id = Some(next);
                 arguments = Some(values);
                 attributes.clear();
             } else if kind == "tool_result" {
-                let queue = pending.entry(group).or_default();
-                let candidates: Vec<_> = queue.iter().enumerate().filter(|(_, call)| match &id {
+                let candidates: Vec<_> = pending.iter().enumerate().filter(|(_, call)| match &id {
                     Some(id) => call.oldId.as_ref() == Some(id),
                     None => name.is_some() && call.name == name,
                 }).map(|(index, _)| index).collect();
                 if candidates.len() == 1 {
-                    let call = queue.remove(candidates[0]).expect("matched legacy call exists");
+                    let call = pending.remove(candidates[0]).expect("matched legacy call exists");
                     id = Some(call.id);
                     incomplete = call.incomplete || invalidAttributes;
-                    if incomplete { transaction.execute(&format!("UPDATE {table} SET incomplete=1 WHERE rowid=?1"), sqliteParams![call.row])?; }
+                    if incomplete { transaction.execute(&markIncomplete, sqliteParams![call.row])?; }
                 } else {
                     incomplete = true;
                 }
@@ -1636,15 +1717,16 @@ pub(crate) fn migrateMessagePartTables(transaction: &mut crate::SqliteStore::Sql
             } else if !matches!(kind.as_str(), "thinking" | "status") {
                 kind = "markdown".into();
             }
-            transaction.execute(&format!("UPDATE {table} SET kind=?2, content=?3, toolCallId=?4, attributesJson=?5, argumentsJson=?6, providerDataJson=?7, incomplete=?8 WHERE rowid=?1"), sqliteParams![
+            transaction.execute(&write, sqliteParams![
                 rowKey, kind, content, id,
                 serde_json::to_string(&attributes).map_err(|error| SqliteStoreError::Message(error.to_string()))?,
                 arguments.as_ref().map(serde_json::to_string).transpose().map_err(|error| SqliteStoreError::Message(error.to_string()))?, serde_json::to_string(&data).map_err(|error| SqliteStoreError::Message(error.to_string()))?, incomplete,
             ])?;
         }
-        for call in pending.values().flatten() {
-            transaction.execute(&format!("UPDATE {table} SET incomplete=1 WHERE rowid=?1"), sqliteParams![call.row])?;
+        for call in pending {
+            transaction.execute(&markIncomplete, sqliteParams![call.row])?;
         }
+        transaction.execute("DROP TABLE temp.part_order", vec![])?;
     }
     Ok(())
 }

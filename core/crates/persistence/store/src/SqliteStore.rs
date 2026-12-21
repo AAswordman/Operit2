@@ -98,7 +98,11 @@ impl SqliteStore {
 
     /// Opens an explicitly validated host path without platform-specific filesystem access.
     pub fn openWithHost(host: Arc<dyn operit_host_api::RuntimeSqliteHost>, storagePath: &str) -> Result<Self, SqliteStoreError> {
-        let mut connection = host.openSqliteDatabase(storagePath)?;
+        let connection = host.openSqliteDatabase(storagePath)?;
+        Self::fromConnection(host, storagePath, connection)
+    }
+
+    fn fromConnection(host: Arc<dyn operit_host_api::RuntimeSqliteHost>, storagePath: &str, mut connection: Box<dyn RuntimeSqliteConnection>) -> Result<Self, SqliteStoreError> {
         connection.execute("PRAGMA foreign_keys = ON", Vec::new())?;
         connection.execute("PRAGMA recursive_triggers = ON", Vec::new())?;
         Ok(Self {
@@ -112,6 +116,24 @@ impl SqliteStore {
                 crate::ChatExecutionLease::ChatExecutionLeaseState::default(),
             )),
         })
+    }
+
+    /// Build a replacement beside the original, publishing only after both handles close.
+    pub(crate) fn rebuild(&self, build: impl FnOnce(&Self) -> Result<bool, SqliteStoreError>) -> Result<bool, SqliteStoreError> {
+        let Some(storage) = &self.storage else { return Ok(false); };
+        let Some(mut session) = storage.openWriteSession(&self.storagePath)? else { return Ok(false); };
+        let Some(connection) = session.openStagedSqlite()? else { return Ok(false); };
+        let mut guard = self.lockedConnection()?;
+        let Some(main) = guard.query("PRAGMA database_list", vec![])?.into_iter().next() else { return Ok(false); };
+        let source: String = main.get("file")?;
+        if source.is_empty() { return Ok(false); }
+        let stage = Self::fromConnection(self.sqliteHost.clone(), &self.storagePath, connection)?;
+        stage.executeBatch("PRAGMA auto_vacuum=INCREMENTAL; PRAGMA main.cache_size=-32768;")?;
+        stage.execute("ATTACH DATABASE ?1 AS previous", vec![SqliteValue::Text(source)])?;
+        if !build(&stage)? { return Ok(false); }
+        drop(stage);
+        self.reopenAfter(&mut guard.0, || Ok(session.commit()?))?;
+        Ok(true)
     }
 
     /// Returns the logical database path used to open this store.

@@ -59,6 +59,10 @@ impl Drop for NativeRuntimeStorageWriteSession {
 }
 
 impl RuntimeStorageWriteSession for NativeRuntimeStorageWriteSession {
+    fn openStagedSqlite(&mut self) -> HostResult<Option<Box<dyn RuntimeSqliteConnection>>> {
+        openNativeDatabase(&self.temporaryPath).map(Some)
+    }
+
     /// Appends one chunk to the private staging file.
     fn writeChunk(&mut self, chunk: &[u8]) -> HostResult<()> {
         let file = self
@@ -1102,12 +1106,16 @@ impl RuntimeSqliteHost for NativeRuntimeStorageHost {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let connection =
-            rusqlite::Connection::open(path).map_err(|error| HostError::new(error.to_string()))?;
-        // A synchronized record touches more statements than SQLite's default sixteen-entry cache.
-        connection.set_prepared_statement_cache_capacity(128);
-        Ok(Box::new(RusqliteRuntimeConnection { connection }))
+        openNativeDatabase(&path)
     }
+}
+
+fn openNativeDatabase(path: &Path) -> HostResult<Box<dyn RuntimeSqliteConnection>> {
+    let connection =
+        rusqlite::Connection::open(path).map_err(|error| HostError::new(error.to_string()))?;
+    // A synchronized record touches more statements than SQLite's default sixteen-entry cache.
+    connection.set_prepared_statement_cache_capacity(128);
+    Ok(Box::new(RusqliteRuntimeConnection { connection }))
 }
 
 struct RusqliteRuntimeConnection {

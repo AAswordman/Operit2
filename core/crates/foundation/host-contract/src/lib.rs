@@ -2363,6 +2363,11 @@ macro_rules! delegate_runtime_storage {
 
 /// Owns one sequential write into a runtime storage file.
 pub trait RuntimeStorageWriteSession: Send {
+    /// Opens the empty private file as a database. Close it before publishing the session.
+    fn openStagedSqlite(&mut self) -> HostResult<Option<Box<dyn RuntimeSqliteConnection>>> {
+        Ok(None)
+    }
+
     /// Appends one bounded byte chunk to the pending storage file.
     fn writeChunk(&mut self, chunk: &[u8]) -> HostResult<()>;
 

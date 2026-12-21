@@ -639,3 +639,79 @@ fn legacy_message_parts_preserve_content_tag_literals_and_revision_identity() {
         assert_eq!(part.variantIndex, variant);
     }
 }
+
+/// Matching spans page boundaries, but never crosses operations or message variants.
+#[test]
+fn structured_parts_pair_across_pages_and_flush_unmatched_calls() {
+    let _guard = DATABASE_MUTEX.lock().unwrap();
+    let (_, db, _) = openTestStore("structured-part-pages");
+    db.store.transaction(|tx| {
+        tx.execute("CREATE TABLE legacy_parts(opId, chatId, messageTimestamp, variantIndex,
+            partId, sequence, kind, content, toolCallId, toolName, attributesJson)", vec![])?;
+        // Insert in reverse order. The call at position 64 ends the first page.
+        tx.execute("WITH RECURSIVE parts(n) AS (VALUES(68) UNION ALL SELECT n-1 FROM parts WHERE n>1)
+            INSERT INTO legacy_parts SELECT CASE WHEN n>=67 THEN 'b' ELSE 'a' END,
+            'chat', 1, 0, CAST(n AS TEXT), n,
+            CASE WHEN n IN (64,66,68) THEN 'tool_call' WHEN n IN (65,67) THEN 'tool_result'
+                 ELSE 'markdown' END, '', 'same', 'read_file', '{}' FROM parts", vec![])?;
+        migrateMessagePartTables(tx, &[("legacy_parts", "opId")])?;
+        let rows = tx.queryRows("SELECT toolCallId, incomplete FROM legacy_parts
+            WHERE sequence>=64 ORDER BY sequence", vec![])?;
+        assert_eq!(rows.len(), 5);
+        let call: String = rows[0].get(0)?;
+        assert!(call.starts_with("legacy:"));
+        assert_eq!(rows[1].get::<_, String>(0)?, call);
+        assert_eq!(rows[3].get::<_, String>(0)?, "same");
+        for (row, expected) in rows.iter().zip([0, 0, 1, 1, 1]) {
+            assert_eq!(row.get::<_, i32>(1)?, expected);
+        }
+        Ok(())
+    }).unwrap();
+}
+
+/// Even a three-row journal is compacted before opening sync, with atomic publication.
+#[test]
+fn version33_compacts_small_journals_before_sync_and_preserves_source_on_failure() {
+    let _guard = DATABASE_MUTEX.lock().unwrap();
+    let (paths, database, _) = openTestStore("early-compaction");
+    let store = database.store();
+    for table in ["message_parts", "sync_sql_message_part_rows"] {
+        for column in ["argumentsJson", "providerDataJson", "incomplete"] {
+            store.execute(&format!("ALTER TABLE {table} DROP COLUMN {column}"), vec![]).unwrap();
+        }
+    }
+    store.executeBatch(r#"
+        PRAGMA user_version=33;
+        DELETE FROM _operit_compaction_progress WHERE version=2;
+        INSERT INTO sync_sql_operations VALUES
+            ('old','a',1,'chat','message','x','upsert','entity_state',1,8),
+            ('keep','a',2,'chat','message','y','upsert','entity_state',2,8),
+            ('del','a',3,'chat','message','x','delete','transaction',3,8);
+        INSERT INTO sync_sql_message_part_rows VALUES
+            ('old','c',1,0,'p',0,'markdown','gone',NULL,NULL,'{}'),
+            ('keep','c',2,0,'p',0,'tool_call','','id','read_file','{"path":"x"}'),
+            ('keep','c',2,0,'r',1,'tool_result','ok','id','read_file','{}');
+        INSERT INTO sync_sql_deletions VALUES ('del',0,'messages','c',1,NULL);
+        INSERT INTO sync_sql_versions VALUES ('messages','c',1,-1,1,'a',1);
+        INSERT INTO _operit_compacted VALUES ('old','a',1,1,'old-hash',0),('keep','a',2,2,'keep-hash',0);
+        INSERT INTO _operit_compaction_scopes VALUES ('["parts","c",1,0]','old'),('["parts","c",2,0]','keep');
+    "#).unwrap();
+    let original = tableRows(store);
+    let mut early = BTreeMap::new();
+    let result = store.rebuild(|stage| {
+        assert!(rebuildChatDatabase(stage)?);
+        early = tableRows(stage);
+        Err(SqliteStoreError::Message("abort before publication".into()))
+    });
+    assert!(result.is_err());
+    assert_eq!(store.getUserVersion().unwrap(), 33);
+    assert_eq!(tableRows(store), original);
+    assert_eq!(early["sync_sql_message_part_rows"].len(), 2);
+    assert_eq!(early["sync_sql_deletions"].len(), 1);
+    database.openWithMigrations().unwrap();
+    assert_eq!(store.getUserVersion().unwrap(), 34);
+    assert_eq!(tableRows(store), early);
+    crate::sync::SqlChatSyncStore::SqlChatSyncStore::newWithStorage(
+        crate::RuntimeStorageHost::defaultRuntimeStorageHost(), paths, &database).unwrap();
+    assert_eq!(tableRows(store), early);
+}
