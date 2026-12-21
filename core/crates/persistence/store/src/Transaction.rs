@@ -733,6 +733,12 @@ fn nested_value<'a>(mut value: Option<&'a Value>, path: &[Path]) -> Option<&'a V
 /// Declarative conveniences operate on the complete migration context.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Rule {
+    /// Rewrite existing optional boolean fields in array items, preserving missing and deleted paths.
+    SetArrayItemFields {
+        prefix: String,
+        array: String,
+        fields: Value,
+    },
     RenameKey {
         from: String,
         to: String,
@@ -785,9 +791,49 @@ fn record_values(value: &Value, identity: &str) -> Result<BTreeMap<String, Value
     Ok(records)
 }
 
+/// Project the same fields onto a complete record or a write to one of its descendants.
+fn set_array_item_fields(value: &mut Value, path: &[Path], array: &str, fields: &Value) {
+    // Missing paths must stay absent: a delete or a partial record rebuild must
+    // commute with migration. A stored null, unlike absence, is a value.
+    fn overlay(target: &mut Value, patch: &Value) {
+        if let Some(fields) = patch.as_object() {
+            for (name, nested) in fields {
+                if let Some(child) = target.get_mut(name) {
+                    overlay(child, nested);
+                }
+            }
+        } else if patch.is_boolean() && (target.is_boolean() || target.is_null()) {
+            *target = patch.clone();
+        }
+    }
+    let items = match path {
+        [] => value.get_mut(array).and_then(Value::as_array_mut),
+        [Path::Field(name)] if name == array => value.as_array_mut(),
+        [Path::Field(name), _, rest @ ..] if name == array => {
+            if let Some(patch) = nested_value(Some(fields), rest) {
+                overlay(value, patch);
+            }
+            return;
+        }
+        _ => None,
+    };
+    if let Some(items) = items {
+        for item in items {
+            overlay(item, fields);
+        }
+    }
+}
+
 impl Rule {
     fn data(&self, data: &mut Data) -> Result<()> {
         match self {
+            Self::SetArrayItemFields { prefix, array, fields } => {
+                for (key, value) in &mut data.values {
+                    if key.starts_with(prefix) {
+                        set_array_item_fields(value, &[], array, fields);
+                    }
+                }
+            }
             Self::RenameKey { from, to } => {
                 if data.values.contains_key(from) && data.values.contains_key(to) {
                     return Err("Key destination exists".into());
@@ -985,6 +1031,21 @@ impl Rule {
                 self.transaction(&mut expanded)?;
                 result.extend(expanded.edits);
                 continue;
+            }
+            if let Self::SetArrayItemFields { prefix, array, fields } = self {
+                match &mut source {
+                    Edit::Set { key, path, value } if key.starts_with(prefix) => {
+                        set_array_item_fields(value, path, array, fields);
+                    }
+                    Edit::ReplaceRecords { prefix: root, records } => {
+                        for (id, value) in records {
+                            if format!("{root}{id}").starts_with(prefix) {
+                                set_array_item_fields(value, &[], array, fields);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
             }
             if let Self::RenameField { key, from, to } = self {
                 if let Edit::Set {

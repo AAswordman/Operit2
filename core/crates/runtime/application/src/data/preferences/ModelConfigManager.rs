@@ -166,15 +166,35 @@ impl ModelConfigManager {
         path: impl Into<String>,
     ) -> PreferencesDataStore {
         PreferencesDataStore::newWithStorage(storage, path)
-            .withMigration(Self::PREFERENCES_VERSION, |from,context| {
-                if from == 3 {
-                    operit_store::Transaction::Rule::DropKey {key:"provider_list".into()}.apply(context).map_err(PreferencesDataStoreError::Message)?;
-                }
-                context.map_preferences(from,&Self::migratePreferences)
-            })
+            .withMigration(Self::PREFERENCES_VERSION, Self::migrateModelStore)
     }
 
-    const PREFERENCES_VERSION: u32 = 10;
+    const PREFERENCES_VERSION: u32 = 11;
+
+    fn migrateModelStore(
+        from: u32,
+        context: &mut operit_store::Transaction::migration::Context,
+    ) -> Result<(), PreferencesDataStoreError> {
+        use operit_store::Transaction::Rule;
+        if from == 3 {
+            Rule::DropKey { key: "provider_list".into() }
+                .apply(context).map_err(PreferencesDataStoreError::Message)?;
+        }
+        if from == 10 {
+            // Operit1 imports lost the enabled default. Keep the original revision
+            // when upgrading both saved profiles and offline peers' old edits.
+            return Rule::SetArrayItemFields {
+                prefix: "provider_".into(),
+                array: "models".into(),
+                fields: serde_json::json!({
+                    "capabilitiesOverride": {"toolCall": true},
+                    "requestOverride": {"supportsStructuredTools": true}
+                }),
+            }.apply(context).map_err(PreferencesDataStoreError::Message);
+        }
+        context.map_preferences(from, &Self::migratePreferences)
+    }
+
     pub const DEFAULT_PROVIDER_ID: &'static str = ModelConfigDefaults::DEFAULT_PROVIDER_ID;
     pub const DEFAULT_MODEL_ID: &'static str = ModelConfigDefaults::DEFAULT_MODEL_ID;
 
@@ -2517,7 +2537,7 @@ mod tests {
     #[test]
     fn schema_three_migration_does_not_execute_initialization() {
         use operit_model::ModelConfigData::ProviderProfile;
-        use operit_store::PreferencesDataStore::{stringPreferencesKey, CoreNodeStateStore};
+        use operit_store::PreferencesDataStore::{stringPreferencesKey, PreferencesDataStore};
         let root = unique_test_root("schema_three_native_json");
         let host: Arc<dyn RuntimeStorageHost> =
             Arc::new(TestRuntimeStorageHost { root: root.clone() });
@@ -2543,7 +2563,7 @@ mod tests {
         host.writeBytes(path, &serde_json::to_vec(&legacy).unwrap())
             .unwrap();
         let expectedMigrationStep = std::sync::atomic::AtomicU32::new(3);
-        let store = CoreNodeStateStore::newWithStorage(host, path).withSchema(
+        let store = PreferencesDataStore::newWithStorage(host, path).withMigration(
             ModelConfigManager::PREFERENCES_VERSION,
             move |version, preferences| {
                 assert_eq!(
@@ -2552,7 +2572,7 @@ mod tests {
                     "an existing file must run its migrations in order"
                 );
                 expectedMigrationStep.store(version + 1, std::sync::atomic::Ordering::SeqCst);
-                ModelConfigManager::migratePreferences(version, preferences)
+                ModelConfigManager::migrateModelStore(version, preferences)
             },
         );
         let migrated = store.data().unwrap();
@@ -2578,7 +2598,7 @@ mod tests {
     #[test]
     fn iflow_provider_migrates_to_other_provider_type() {
         use operit_model::ModelConfigData::ProviderProfile;
-        use operit_store::PreferencesDataStore::{stringPreferencesKey, CoreNodeStateStore};
+        use operit_store::PreferencesDataStore::{stringPreferencesKey, PreferencesDataStore};
         let root = unique_test_root("schema_four_iflow");
         let host: Arc<dyn RuntimeStorageHost> =
             Arc::new(TestRuntimeStorageHost { root: root.clone() });
@@ -2606,7 +2626,7 @@ mod tests {
         host.writeBytes(path, &serde_json::to_vec(&legacy).unwrap())
             .unwrap();
         let expectedMigrationStep = std::sync::atomic::AtomicU32::new(4);
-        let store = CoreNodeStateStore::newWithStorage(host, path).withSchema(
+        let store = PreferencesDataStore::newWithStorage(host, path).withMigration(
             ModelConfigManager::PREFERENCES_VERSION,
             move |version, preferences| {
                 assert_eq!(
@@ -2615,7 +2635,7 @@ mod tests {
                     "an existing version-four file starts at its own arm"
                 );
                 expectedMigrationStep.store(version + 1, std::sync::atomic::Ordering::SeqCst);
-                ModelConfigManager::migratePreferences(version, preferences)
+                ModelConfigManager::migrateModelStore(version, preferences)
             },
         );
         let migrated = store.data().unwrap();
@@ -2644,7 +2664,7 @@ mod tests {
     #[test]
     fn iflow_provider_migrates_from_schema_three() {
         use operit_model::ModelConfigData::ProviderProfile;
-        use operit_store::PreferencesDataStore::{stringPreferencesKey, CoreNodeStateStore};
+        use operit_store::PreferencesDataStore::{stringPreferencesKey, PreferencesDataStore};
         let root = unique_test_root("schema_three_iflow");
         let host: Arc<dyn RuntimeStorageHost> =
             Arc::new(TestRuntimeStorageHost { root: root.clone() });
@@ -2666,7 +2686,7 @@ mod tests {
         host.writeBytes(path, &serde_json::to_vec(&legacy).unwrap())
             .unwrap();
         let expectedMigrationStep = std::sync::atomic::AtomicU32::new(3);
-        let store = CoreNodeStateStore::newWithStorage(host, path).withSchema(
+        let store = PreferencesDataStore::newWithStorage(host, path).withMigration(
             ModelConfigManager::PREFERENCES_VERSION,
             move |version, preferences| {
                 assert_eq!(
@@ -2675,7 +2695,7 @@ mod tests {
                     "an older file must run its migrations in order"
                 );
                 expectedMigrationStep.store(version + 1, std::sync::atomic::Ordering::SeqCst);
-                ModelConfigManager::migratePreferences(version, preferences)
+                ModelConfigManager::migrateModelStore(version, preferences)
             },
         );
         let migrated = store.data().unwrap();

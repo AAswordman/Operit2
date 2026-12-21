@@ -410,7 +410,8 @@ struct Operit1ModelConfig {
     enableDirectAudioProcessing: bool,
     #[serde(default)]
     enableDirectVideoProcessing: bool,
-    #[serde(default)]
+    // Operit1 omits the default enabled value when serializing model settings.
+    #[serde(default = "defaultTrue")]
     enableToolCall: bool,
     #[serde(default)]
     enableClaude1hPromptCache: bool,

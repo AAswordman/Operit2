@@ -571,6 +571,45 @@ mod tests {
         }
     }
 
+    /// An offline upgrade must not publish a newer edit over a peer's post-upgrade choice.
+    #[test]
+    fn model_tool_defaults_migrate_once_across_peers() {
+        use operit_store::PreferenceMerge::applyOperations;
+        use operit_store::SyncOperationStore::SyncOperationStore;
+
+        let first = Fixture::new();
+        let second = Fixture::new();
+        let path = RuntimeStorageLayout::MODEL_CONFIGS_PREFERENCES_PATH;
+        let provider = operit_model::ModelConfigData::default_deepseek_provider();
+        let key = stringPreferencesKey(&format!("provider_{}", provider.id));
+        let mut old = json!(provider);
+        old["models"][0]["capabilitiesOverride"]["toolCall"] = json!(false);
+        old["models"][0]["requestOverride"]["supportsStructuredTools"] = json!(false);
+        let journal = SyncOperationStore::new(first.host.clone(), RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH);
+        PreferencesDataStore::newWithStorage(first.host.clone(), path)
+            .withSchema(10, |_, _| Ok(()))
+            .edit(|prefs| prefs.set(&key, old.clone())).unwrap();
+        let history = journal.preferenceHistory().unwrap();
+        assert!(!history.is_empty());
+        let store = ModelConfigManager::preferenceStore(first.host.clone(), path);
+        let mut enabled = old.clone();
+        enabled["models"][0]["capabilitiesOverride"]["toolCall"] = json!(true);
+        enabled["models"][0]["requestOverride"]["supportsStructuredTools"] = json!(true);
+        assert_eq!(store.data().unwrap().get(&key), Some(&enabled));
+        assert_eq!(journal.preferenceHistory().unwrap().len(), history.len());
+
+        let sync = |ops: &[SyncOperation]| {
+            applyOperations(second.host.clone(), &schema(), &[], ops, |_, _| true).unwrap();
+        };
+        let read = || ModelConfigManager::preferenceStore(second.host.clone(), path).data().unwrap();
+        sync(&history);
+        assert_eq!(read().get(&key), Some(&enabled));
+        store.edit(|prefs| prefs.set(&key, old.clone())).unwrap();
+        sync(&journal.preferenceHistory().unwrap());
+        sync(&history);
+        assert_eq!(read().get(&key), Some(&old));
+    }
+
     /// Migrates released catalog files on the sender before replaying their current-version operations.
     #[test]
     fn owners_prepare_migrated_catalogs_before_peer_replay() {

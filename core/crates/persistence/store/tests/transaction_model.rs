@@ -307,3 +307,65 @@ fn restored_noncanonical_scopes_keep_versions_and_additive_effects() {
     assert_eq!(restored.values["中文"]["count"], 7);
     assert_eq!(restored.values["中文"]["new"], true);
 }
+
+/// Check the complete state at each prefix, including deletion and partial reconstruction.
+#[test]
+fn model_fields_commute_with_replay() {
+    let old = owner(Backend::DataStore, 10, "models");
+    let new = owner(Backend::DataStore, 11, "models");
+    let rule = Rule::SetArrayItemFields {
+        prefix: "provider_".into(), array: "models".into(),
+        fields: json!({"capabilitiesOverride":{"toolCall":true},
+                       "requestOverride":{"supportsStructuredTools":true}}),
+    };
+    let mut m = migration(&old, &new);
+    m.formats.insert((new.path.clone(), old.format), vec![rule]);
+    let key = "provider_p";
+    let model = json!({"id":"a","capabilitiesOverride":{"toolCall":false,"directImage":false},
+                       "requestOverride":{"supportsStructuredTools":null}});
+    let provider = json!({"models":[model]});
+    let mut source = Data::empty(old.clone());
+    let mut replay = source.clone();
+    m.migrate(&mut replay).unwrap();
+    let field = vec!["models".into(), Path::Item("a".into()), "capabilitiesOverride".into(), "toolCall".into()];
+    for t in [
+        tx(&old, "init", 10, vec![set(key, provider.clone())]),
+        tx(&old, "delete", 30, vec![Edit::Delete { key:key.into(), path:field.clone() }]),
+        tx(&old, "late", 20, vec![set(key, provider.clone())]),
+        tx(&old, "restore", 40, vec![Edit::Set { key:key.into(), path:field, value:json!(false) }]),
+        tx(&old, "remove", 50, vec![Edit::Delete { key:key.into(), path:vec![] }]),
+        tx(&old, "partial", 60, vec![Edit::Set { key:key.into(),
+            path:vec!["models".into(), Path::Item("a".into()), "name".into()], value:json!("new") }]),
+        tx(&old, "replace", 70, vec![Edit::ReplaceRecords { prefix:"provider_".into(),
+            records:BTreeMap::from([("p".into(), provider)]) }]),
+    ] {
+        source.apply(&t).unwrap();
+        let mut projected = source.clone();
+        m.migrate(&mut projected).unwrap();
+        let mut effect = t.clone();
+        m.migrate(&mut effect).unwrap();
+        assert_eq!((&effect.id, &effect.revision), (&t.id, &t.revision));
+        replay.apply(&effect).unwrap();
+        assert_eq!(projected, replay, "after {}", t.id);
+    }
+
+    // An unseen older transaction is distinct from duplicate delivery.
+    let leaf = vec!["models".into(), Path::Item("a".into()), "capabilitiesOverride".into(), "toolCall".into()];
+    let write = |owner, id, time| tx(owner, id, time, vec![Edit::Set {
+        key:key.into(), path:leaf.clone(), value:json!(false),
+    }]);
+    replay.apply(&write(&new, "manual", 90)).unwrap();
+    for (time, expected) in [(80, false), (100, true)] {
+        let mut incoming = write(&old, "offline", time);
+        let mut checkpoint = source.clone();
+        checkpoint.apply(&incoming).unwrap();
+        m.migrate(&mut checkpoint).unwrap();
+        let mut joined = replay.clone();
+        joined.merge(&checkpoint).unwrap();
+        m.migrate(&mut incoming).unwrap();
+        let mut applied = replay.clone();
+        applied.apply(&incoming).unwrap();
+        assert_eq!(applied.values[key]["models"][0]["capabilitiesOverride"]["toolCall"], expected);
+        assert_eq!(joined, applied);
+    }
+}

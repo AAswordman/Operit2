@@ -1695,3 +1695,17 @@ fn invalid_speech_does_not_block_files_or_chats() {
     assert!(manager.importSnapshotSource(completeSnapshotFixture(21), vec![]).is_err());
     assert!(manager.importSnapshotSource(completeSnapshotFixture(21), vec!["unknown".into()]).is_err());
 }
+
+#[test]
+fn operit1_tool_call_defaults_preserve_explicit_choices() {
+    for (setting, expected) in [(None, true), (Some(false), false), (Some(true), true)] {
+        let mut source = serde_json::json!({"id":"legacy","name":"Legacy","modelName":"model"});
+        if let Some(enabled) = setting {
+            source["enableToolCall"] = serde_json::json!(enabled);
+        }
+        let config: Operit1ModelConfig = serde_json::from_value(source).unwrap();
+        let model = buildModelProfile("model", &config).unwrap();
+        assert_eq!(model.capabilitiesOverride.toolCall, Some(expected));
+        assert_eq!(model.requestOverride.supportsStructuredTools, Some(expected));
+    }
+}
