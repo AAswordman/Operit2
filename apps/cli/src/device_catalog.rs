@@ -97,8 +97,9 @@ pub(crate) fn load_device_registry_at(
         }
     };
 
-    let changedByCli = merge_cli_legacy_identities(&mut registry, cliLegacyPath);
+    // Roots must be absorbed before the merge slims the legacy CLI file.
     let changedByRoots = fill_blank_roots_from_cli(&mut registry, cliLegacyPath);
+    let changedByCli = merge_cli_legacy_identities(&mut registry, cliLegacyPath);
     let runtimeRoot = registry_runtime_root(&registry, defaultRuntimeRoot);
     let discovered = discovered_identity_ids(&runtimeRoot);
     let changedByDiscovery = append_discovered(&mut registry, &runtimeRoot, &discovered);
@@ -231,6 +232,16 @@ fn merge_cli_legacy_identities(registry: &mut serde_json::Value, cliLegacyPath: 
         }
         existing.push(entry.clone());
         changed = true;
+    }
+    if changed {
+        // Slim the CLI file down to its pointer once the records were
+        // absorbed: a stale full-format copy would resurrect identities the
+        // user deleted through another frontend.
+        if let Some(pointerId) = value.get("activeIdentityId").and_then(serde_json::Value::as_str) {
+            if let Err(error) = write_cli_pointer_at(cliLegacyPath, pointerId) {
+                eprintln!("slimming the legacy cli registry failed: {error}");
+            }
+        }
     }
     changed
 }
@@ -517,6 +528,20 @@ mod tests {
         assert_eq!(registry["startupThemeMode"], "dark");
         assert_eq!(registry["runtimeRoot"], "<RT>", "existing registry roots win");
         assert_eq!(registry["activeIdentityId"], "identity-gui", "flutter pointer is flutter-owned");
+
+        let slimmed: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(scratch.cli_legacy_path()).expect("slimmed pointer must be readable"),
+        )
+        .expect("slimmed cli file must be valid json");
+        assert_eq!(
+            slimmed.get("activeIdentityId").and_then(serde_json::Value::as_str),
+            Some("identity-cli-one"),
+            "the pointer survives the slim-down"
+        );
+        assert!(
+            slimmed.get("identities").is_none(),
+            "absorbed records must not stay in the cli file or they resurrect deletions"
+        );
     }
 
     #[test]
