@@ -412,6 +412,17 @@ class RuntimeBootstrapManager extends ChangeNotifier {
     );
   }
 
+  /// Persists the accepted onboarding agreement version as device-level UI
+  /// state so identity switches never re-prompt the same human.
+  Future<void> saveAgreementAcceptedVersion(String version) {
+    return _updateBootstrapConfig(
+      () => _config.copyWith(
+        agreementAcceptedVersion: version,
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+      ),
+    );
+  }
+
   /// Persists the theme mode needed before Core preferences become available.
   Future<void> saveStartupThemeMode(ThemeMode themeMode) {
     return _serializeBootstrapWrite(() async {
