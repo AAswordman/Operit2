@@ -1186,11 +1186,9 @@ impl MessageCoordinationDelegate {
         let chat = self.chatHistoryDelegate.chatHistoryManager
             .loadChatHistory(request.chatId.clone()).map_err(|error| error.to_string())?
             .ok_or_else(|| format!("Chat does not exist: {}", request.chatId))?;
-        let summaryOptions = operit_providers::chat::EnhancedAIService::SummaryConversationOptions {
-            workspacePath: self.chatHistoryDelegate.primaryWorkspacePathForChat(&chat),
-            workspaceFolders: self.chatHistoryDelegate.workspaceFolderPathsForChat(&chat),
-            promptFunctionType: request.promptFunctionType.clone(),
-        };
+        let summaryOptions = self.chatHistoryDelegate.summaryOptionsForChat(
+            &chat, request.promptFunctionType.clone(),
+        )?;
         let summaryInput = messages.clone();
         let summary =
             AIMessageManager::summarizeMemory(

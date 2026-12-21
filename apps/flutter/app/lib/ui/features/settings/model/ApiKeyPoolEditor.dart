@@ -239,40 +239,6 @@ class _ApiKeyPoolEditorState extends State<ApiKeyPoolEditor> {
     }
   }
 
-  InputDecoration _keyDialogFieldDecoration(
-    BuildContext context, {
-    required String label,
-    required SettingsSatinPalette satin,
-    String? hint,
-  }) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final radius = BorderRadius.circular(11);
-    return InputDecoration(
-      labelText: label,
-      hintText: hint,
-      isDense: true,
-      filled: true,
-      fillColor: satin.trackFill,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      border: OutlineInputBorder(
-        borderRadius: radius,
-        borderSide: BorderSide(color: satin.trackBorder, width: 0.85),
-      ),
-      enabledBorder: OutlineInputBorder(
-        borderRadius: radius,
-        borderSide: BorderSide(color: satin.trackBorder, width: 0.85),
-      ),
-      focusedBorder: OutlineInputBorder(
-        borderRadius: radius,
-        borderSide: BorderSide(
-          color: scheme.primary.withValues(alpha: 0.72),
-          width: 1.15,
-        ),
-      ),
-    );
-  }
-
   Future<void> _test() async {
     final pending = widget.entries
         .where(
@@ -685,7 +651,7 @@ class _ApiKeyPoolEditorState extends State<ApiKeyPoolEditor> {
             TextField(
               controller: _inlineNameController,
               style: theme.textTheme.bodyMedium?.copyWith(fontSize: 13),
-              decoration: _keyDialogFieldDecoration(
+              decoration: satinFieldDecoration(
                 context,
                 label: l10n.settingsModelPoolOptionalName,
                 satin: satin,
@@ -706,7 +672,7 @@ class _ApiKeyPoolEditorState extends State<ApiKeyPoolEditor> {
                 fontSize: 13,
                 fontFamily: 'monospace',
               ),
-              decoration: _keyDialogFieldDecoration(
+              decoration: satinFieldDecoration(
                 context,
                 label: l10n.settingsModelApiKey,
                 hint: 'sk-...',
@@ -725,7 +691,7 @@ class _ApiKeyPoolEditorState extends State<ApiKeyPoolEditor> {
                 fontSize: 12.5,
                 fontFamily: 'monospace',
               ),
-              decoration: _keyDialogFieldDecoration(
+              decoration: satinFieldDecoration(
                 context,
                 label: l10n.settingsModelPoolBulkPaste,
                 hint: l10n.settingsModelPoolBulkHint,
@@ -1061,40 +1027,6 @@ class _EditApiKeyDialogState extends State<_EditApiKeyDialog> {
     super.dispose();
   }
 
-  InputDecoration _fieldDecoration(
-    BuildContext context, {
-    required String label,
-    required SettingsSatinPalette satin,
-    String? hint,
-  }) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final radius = BorderRadius.circular(11);
-    return InputDecoration(
-      labelText: label,
-      hintText: hint,
-      isDense: true,
-      filled: true,
-      fillColor: satin.trackFill,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      border: OutlineInputBorder(
-        borderRadius: radius,
-        borderSide: BorderSide(color: satin.trackBorder, width: 0.85),
-      ),
-      enabledBorder: OutlineInputBorder(
-        borderRadius: radius,
-        borderSide: BorderSide(color: satin.trackBorder, width: 0.85),
-      ),
-      focusedBorder: OutlineInputBorder(
-        borderRadius: radius,
-        borderSide: BorderSide(
-          color: scheme.primary.withValues(alpha: 0.72),
-          width: 1.15,
-        ),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
@@ -1166,7 +1098,7 @@ class _EditApiKeyDialogState extends State<_EditApiKeyDialog> {
                   children: <Widget>[
                     TextField(
                       controller: _nameController,
-                      decoration: _fieldDecoration(
+                      decoration: satinFieldDecoration(
                         context,
                         label: l10n.settingsModelApiKeyName,
                         satin: satin,

@@ -56,6 +56,7 @@ fn generated_summary_follows_source_chat_and_rejects_edited_history() {
                 core.chatHistoryDelegate.clone_for_core(), core.messageProcessingDelegate.clone_for_core());
             let manager = coordinator.chatHistoryDelegate.chatHistoryManager.clone();
             drop(holder);
+            let preferences = crate::data::preferences::UserPreferencesManager::UserPreferencesManager::withStorage(storage.clone());
             let database = operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(storage, RuntimeStorePaths::default()).unwrap();
             let profile = serde_json::json!({"id":"model:chat", "name":"Fixture", "avatarUri":null,
                 "introPrompt":"", "userPreferencesText":"", "openingStatement":"", "ttsConfigId":"voice",
@@ -94,6 +95,13 @@ fn generated_summary_follows_source_chat_and_rejects_edited_history() {
                     autoContinue: scenario == "empty-auto", trigger: None,
                 };
                 if matches!(scenario, "empty" | "empty-auto" | "limit") {
+                    // A new draft on each trigger catches stale runtime snapshots as well as missing overrides.
+                    let mut draft = preferences.getSummaryPromptSettings().unwrap().defaults;
+                    draft.sections[0].title = format!("Progress for {scenario}");
+                    draft.sections[1].enabled = false;
+                    draft.globalRules = format!("Preserve the {scenario} example.");
+                    let preview = preferences.previewSummaryPrompt(draft.clone()).unwrap();
+                    preferences.saveSummaryPrompt(draft).unwrap();
                     let limit = scenario == "limit";
                     http.2.store(limit, std::sync::atomic::Ordering::SeqCst);
                     let pending = async {
@@ -107,7 +115,11 @@ fn generated_summary_follows_source_chat_and_rejects_edited_history() {
                     };
                     let response = async {
                         http.1.notified().await;
-                        let (chunk, closed) = http.0.lock().unwrap().take().unwrap();
+                        let (chunk, closed, body) = http.0.lock().unwrap().take().unwrap();
+                        let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                        let directive = payload["messages"].as_array().unwrap().last().unwrap();
+                        assert_eq!(directive["role"], "user");
+                        assert!(directive["content"].to_string().contains(&serde_json::to_string(&preview).unwrap()));
                         if limit {
                             chunk(br#"{"error":{"message":"This model's maximum context length is 1048576 tokens. However, you requested 1049578 tokens.","code":"invalid_request_error"}}"#.to_vec());
                         } else {
@@ -133,7 +145,7 @@ fn generated_summary_follows_source_chat_and_rejects_edited_history() {
                     result = &mut generated => panic!("summary finished before its provider response: {result:?}"),
                     _ = http.1.notified() => {},
                 }
-                let (chunk, closed) = http.0.lock().unwrap().take().expect("real provider request must reach the host");
+                let (chunk, closed, _) = http.0.lock().unwrap().take().expect("real provider request must reach the host");
                 match scenario {
                     "navigation" => selection.set_value(Some(other.clone())),
                     "edit" => { manager.updateMessage(source.clone(), ChatMessage::new_with_markdown_timestamp("ai".into(), "edited".into(), 20)).unwrap(); },

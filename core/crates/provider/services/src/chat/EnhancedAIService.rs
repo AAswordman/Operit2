@@ -377,6 +377,7 @@ pub struct ResumeRequest {
 /// Supplies ordinary chat preparation inputs for a conversation summary.
 #[derive(Clone, Debug)]
 pub struct SummaryConversationOptions {
+    pub summaryPrompt: crate::chat::config::SummaryPrompt::SummaryPromptConfig,
     pub workspacePath: Option<String>,
     pub workspaceFolders: Vec<String>,
     pub promptFunctionType: PromptFunctionType,
@@ -1122,7 +1123,7 @@ impl EnhancedAIService {
         )?;
         let mut manager = self.multi_service_manager.clone();
         ToolExecutionManager::scopeToolRuntimeContext(context,
-            self.conversation_service.generateSummaryWithProgress(prepared, previousSummary, &mut manager, progress, trigger, onNonFatalError),
+            self.conversation_service.generateSummaryWithProgress(prepared, previousSummary, options.summaryPrompt, &mut manager, progress, trigger, onNonFatalError),
         ).await
     }
 

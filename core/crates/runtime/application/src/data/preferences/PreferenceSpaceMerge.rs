@@ -295,6 +295,43 @@ mod tests {
         }
     }
 
+    /// Checks sparse storage, production rendering, invalid drafts and reset on a real host.
+    #[test]
+    fn summary_prompt_round_trip_preserves_only_custom_fields() {
+        use super::super::UserPreferencesManager::UserPreferencesManager;
+        let fixture = Fixture::new();
+        let open = || UserPreferencesManager::withStorage(fixture.host.clone());
+        let settings = open().getSummaryPromptSettings().unwrap();
+        assert_eq!(settings.defaults, settings.current);
+        let mut draft = settings.current;
+        draft.globalRules = "保留用户原话".into();
+        draft.sections[0].title = "任务进度".into();
+        draft.sections[1].enabled = false;
+        draft.sections[3].instruction = "记录关键细节".into();
+        let preview = open().previewSummaryPrompt(draft.clone()).unwrap();
+        assert_eq!(open().summaryPrompt().unwrap(), settings.defaults);
+        open().saveSummaryPrompt(draft.clone()).unwrap();
+        let saved = open().summaryPrompt().unwrap();
+        assert_eq!(saved, draft);
+        assert_eq!(saved.instruction(false), preview);
+        let store = UserPreferencesManager::store(fixture.host.clone());
+        let key = stringPreferencesKey("conversation_summary_prompt");
+        let data = store.data().unwrap();
+        let sections = &data.get(&key).unwrap()["sections"];
+        assert!(sections.get("progress").is_none());
+        assert!(sections["core_task"].get("instruction").is_none());
+        assert!(sections["key_info"].get("title").is_none());
+        for section in &mut draft.sections {
+            section.enabled = false;
+        }
+        assert!(open().previewSummaryPrompt(draft.clone()).is_err());
+        assert!(open().saveSummaryPrompt(draft).is_err());
+        assert_eq!(open().summaryPrompt().unwrap(), saved);
+        open().saveSummaryPrompt(settings.defaults.clone()).unwrap();
+        assert!(store.data().unwrap().get(&key).is_none());
+        assert_eq!(open().summaryPrompt().unwrap(), settings.defaults);
+    }
+
     /// Keeps language persistent per device while accepting historical shared language writes.
     #[test]
     fn app_language_stays_local_across_space_replay() {

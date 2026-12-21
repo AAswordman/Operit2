@@ -1980,6 +1980,22 @@ impl ChatHistoryDelegate {
         Ok(workspace)
     }
 
+    /// Resolves the same workspace and summary preferences for every trigger.
+    pub(crate) fn summaryOptionsForChat(
+        &self,
+        chat: &ChatHistory,
+        promptFunctionType: PromptFunctionType,
+    ) -> Result<operit_providers::chat::EnhancedAIService::SummaryConversationOptions, String> {
+        use crate::data::preferences::UserPreferencesManager::UserPreferencesManager;
+        let preferences = UserPreferencesManager::withStorage(self.chatHistoryManager.storageHost());
+        Ok(operit_providers::chat::EnhancedAIService::SummaryConversationOptions {
+            workspacePath: self.primaryWorkspacePathForChat(chat),
+            workspaceFolders: self.workspaceFolderPathsForChat(chat),
+            promptFunctionType,
+            summaryPrompt: preferences.summaryPrompt().map_err(|error| error.to_string())?,
+        })
+    }
+
     /// Returns the primary folder path for a chat history row.
     pub fn primaryWorkspacePathForChat(&self, chat: &ChatHistory) -> Option<String> {
         let workspaceId = chat.workspaceId.as_ref()?;

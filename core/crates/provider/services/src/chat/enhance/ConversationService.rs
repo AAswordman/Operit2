@@ -199,6 +199,7 @@ impl ConversationService {
         &self,
         context: ConversationContext,
         previousSummary: Option<String>,
+        promptConfig: crate::chat::config::SummaryPrompt::SummaryPromptConfig,
         multiServiceManager: &mut MultiServiceManager,
         progress: Option<SummaryProgressCallback>,
         trigger: Option<SummaryTriggerContext>,
@@ -220,7 +221,7 @@ impl ConversationService {
             let service = summaryService.lock().await;
             service.provider_model()
         };
-        let mut summaryPrompt = FunctionalPrompts::summaryContinuationInstruction(useEnglish);
+        let mut summaryPrompt = promptConfig.instruction(useEnglish);
         let executionContext = ToolExecutionManager::currentToolRuntimeContext();
         let summaryChatId = executionContext.as_ref().and_then(|context| context.callerChatId.clone());
         let mut baseSummaryMetadata = std::collections::HashMap::from([
@@ -922,7 +923,7 @@ mod summary_tests {
             assert_eq!(&prepared[..history.len()], history.as_slice());
             assert_eq!(prepared.iter().filter(|turn| turn.content == previous).count(), 1);
             assert_eq!(prepared.last().unwrap().kind, PromptTurnKind::USER);
-            assert!(prepared.last().unwrap().content.contains(FunctionalPrompts::summaryPrompt(use_english)));
+            assert!(prepared.last().unwrap().content.contains(&FunctionalPrompts::summaryPrompt(use_english)));
         }
     }
 
