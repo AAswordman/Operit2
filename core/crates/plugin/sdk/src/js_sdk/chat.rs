@@ -215,7 +215,8 @@ pub struct ChatTurnInput {
     pub replyToMessageTimestamp: JsNullable<i64>,
 }
 
-/// Selects user-only persistence or execution; hideUserMessage shows an automatic-trigger marker while preserving context.
+/// Selects user-only persistence or execution. hideUserMessage marks automatic triggers.
+/// workParentChatId presents work in the direct parent while keeping execution in the child.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[allow(non_snake_case)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -223,7 +224,7 @@ pub enum ChatInitialTurn {
     #[serde(rename = "record_only")]
     RecordOnly,
     #[serde(rename = "execute")]
-    Execute { participantId: Option<String>, hideUserMessage: Option<bool> },
+    Execute { participantId: Option<String>, hideUserMessage: Option<bool>, workParentChatId: Option<String> },
 }
 
 /// Controls summary scheduling for an explicitly continued user turn.
@@ -648,11 +649,13 @@ mod chat_extension_contract_tests {
     /// Accepts hidden automatic execution while keeping ordinary submissions visible by default.
     #[test]
     fn execution_accepts_optional_hidden_user_message() {
-        for turn in [json!({"kind":"execute"}), json!({"kind":"execute","hideUserMessage":false}), json!({"kind":"execute","hideUserMessage":true})] {
+        for turn in [json!({"kind":"execute"}), json!({"kind":"execute","hideUserMessage":false}), json!({"kind":"execute","hideUserMessage":true,"workParentChatId":"parent"})] {
             let request: ChatSendRequest = serde_json::from_value(json!({"kind":"submit","chatId":"chat","runtime":"main",
                 "input":{"text":"Continue","attachments":[],"replyToMessageTimestamp":null},"turn":turn,"notifyReply":false})).unwrap();
             request.validate().unwrap();
-            assert_eq!(serde_json::to_value(request).unwrap()["turn"]["hideUserMessage"], turn["hideUserMessage"]);
+            let serialized = serde_json::to_value(request).unwrap();
+            assert_eq!(serialized["turn"]["hideUserMessage"], turn["hideUserMessage"]);
+            assert_eq!(serialized["turn"]["workParentChatId"], turn["workParentChatId"]);
         }
     }
 

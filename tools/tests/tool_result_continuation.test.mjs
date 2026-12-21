@@ -103,7 +103,7 @@ test('cancelled and rerouted tool batches end the iterative continuation', () =>
   const enhanced = source(providers + 'EnhancedAIService.rs');
   const driver = serviceMethod(enhanced, 'processStreamCompletion');
   const dispatch = serviceMethod(enhanced, 'handleToolInvocation');
-  assert.match(driver, /let Some\(continuation\) = self[\s\S]*?\.handleToolInvocation\([\s\S]*?\.await\?\s+else \{\s+return Ok\(\(\)\);/u);
+  assert.match(driver, /let Some\(continuation\) =\s+self[\s\S]*?\.handleToolInvocation\([\s\S]*?\.await\?\s+else \{\s+return Ok\(\(\)\);/u);
   assert.match(dispatch, /if !self\.isExecutionContextActive\(context\) \{\s+return Ok\(None\);/u);
   const routePause = dispatch.indexOf('if let Some(targetNodeId) = routeChangeTargetNodeId');
   const continuation = dispatch.indexOf('Ok(Some(ToolResultContinuation');
@@ -111,7 +111,7 @@ test('cancelled and rerouted tool batches end the iterative continuation', () =>
   assert.match(dispatch.slice(routePause, continuation), /return Ok\(None\);/u);
   assert.match(dispatch, /pendingRouteChange = Some\(routeChangeIntent\)/u);
   const request = serviceMethod(enhanced, 'processToolResults');
-  assert.match(request, /self\.invalidateExecutionContext\(\s+context,\s+"processToolResults\.tokenLimit"/u);
+  assert.match(request, /self\.invalidateExecutionContext\(\s*context,\s*"processToolResults\.tokenLimit"/u);
 });
 
 /** Both asynchronous OpenAI request paths must preserve the failure before channel closure. */
@@ -132,13 +132,19 @@ test('streaming and non-streaming request failures reach the existing terminal e
 /** Failed responses must not persist successful usage or execute model-generated tools. */
 test('both response rounds check producer completion before normal completion processing', () => {
   const enhanced = source(providers + 'EnhancedAIService.rs');
-  const initial = enhanced.indexOf('ensure_response_completed(provider_stream.as_ref())');
-  const usage = enhanced.indexOf('lifecycle.push(SendMessageLifecycleStage::PersistTokenUsage)');
-  const continuation = enhanced.indexOf('ensure_response_completed(response.as_ref())?');
-  const completed = enhanced.indexOf('chat.model_response.after_tool_result_complete');
-  assert.ok(initial >= 0 && initial < usage);
-  assert.ok(continuation >= 0 && continuation < completed);
+  for (const [method, stream, next] of [
+    ['executeSendMessageWithRuntime', 'provider_stream', '.processStreamCompletion('],
+    ['processToolResults', 'response', 'chat.model_response.after_tool_result_complete'],
+  ]) {
+    const round = serviceMethod(enhanced, method);
+    const failure = round.indexOf(`${stream}.terminal_failure().is_some()`);
+    const failed = round.indexOf('tokenRequest.markStatus(UsageRequestStatus::FAILED)', failure);
+    const finish = round.indexOf('turnUsage.finishRequest(', failed);
+    const check = round.indexOf(`ensure_response_completed(${stream}.as_ref())`);
+    assert.ok(failure >= 0 && failed > failure && finish > failed, method);
+    assert.ok(check > finish && round.indexOf(next) > check, method);
+  }
   const service = source(providers + 'llmprovider/AIService.rs');
   assert.match(service, /match stream\.terminal_failure\(\)/u);
-  assert.match(service, /Some\(error\) => Err\(AiServiceError::RequestFailed\(error\)\)/u);
+  assert.match(service, /Some\(error\) => Err\(AiServiceError::streamFailure\(error\)\)/u);
 });

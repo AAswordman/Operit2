@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
@@ -9,7 +8,7 @@ use crate::chat::llmprovider::AIService::{AIService, AiServiceError};
 use crate::chat::llmprovider::ApiKeyProvider::KeyGetter;
 use crate::chat::llmprovider::AIServiceFactory::{
     AIServiceFactory, ApiKeyProviderSpec, ProviderCreateParams, ProviderCreateRequest,
-    ProviderServiceKind, ProviderServiceSpec,
+    ProviderServiceSpec,
 };
 use crate::chat::llmprovider::ClaudeProvider::ClaudeProvider;
 use crate::chat::llmprovider::DeepseekProvider::DeepseekProvider;
@@ -89,11 +88,10 @@ impl MultiServiceManager {
         Ok(Self::new(runtime_context))
     }
 
-    /// Returns a cached or newly created service for a functional model binding.
-    pub fn getServiceForFunction(
+    fn resolve_function_service(
         &mut self,
         functionType: FunctionType,
-    ) -> Result<SharedAIServiceHandle, AiServiceError> {
+    ) -> Result<(ResolvedModelConfig, SharedAIServiceHandle), AiServiceError> {
         let mut inner = self
             .inner
             .lock()
@@ -122,7 +120,7 @@ impl MultiServiceManager {
                 FunctionServiceInstance {
                     providerId: binding.providerId.clone(),
                     modelId: binding.modelId.clone(),
-                    config,
+                    config: config.clone(),
                     runtimeFingerprint,
                     service: Arc::new(AsyncMutex::new(service)),
                 },
@@ -137,15 +135,22 @@ impl MultiServiceManager {
             .expect("service must exist after creation")
             .service
             .clone();
-        Ok(service)
+        Ok((config, service))
     }
 
-    /// Returns a cached or newly created service for a concrete provider and model.
-    pub fn getServiceForModel(
+    /// Returns a cached or newly created service for a functional model binding.
+    pub fn getServiceForFunction(
+        &mut self,
+        functionType: FunctionType,
+    ) -> Result<SharedAIServiceHandle, AiServiceError> {
+        self.resolve_function_service(functionType).map(|(_, service)| service)
+    }
+
+    fn resolve_model_service(
         &mut self,
         providerId: String,
         modelId: String,
-    ) -> Result<SharedAIServiceHandle, AiServiceError> {
+    ) -> Result<(ResolvedModelConfig, SharedAIServiceHandle), AiServiceError> {
         let mut inner = self
             .inner
             .lock()
@@ -166,7 +171,7 @@ impl MultiServiceManager {
             inner.modelServiceInstances.insert(
                 serviceKey.clone(),
                 ModelServiceInstance {
-                    config,
+                    config: config.clone(),
                     runtimeFingerprint,
                     service: Arc::new(AsyncMutex::new(service)),
                 },
@@ -178,7 +183,16 @@ impl MultiServiceManager {
             .expect("model service must exist after creation")
             .service
             .clone();
-        Ok(service)
+        Ok((config, service))
+    }
+
+    /// Returns a cached or newly created service for a concrete provider and model.
+    pub fn getServiceForModel(
+        &mut self,
+        providerId: String,
+        modelId: String,
+    ) -> Result<SharedAIServiceHandle, AiServiceError> {
+        self.resolve_model_service(providerId, modelId).map(|(_, service)| service)
     }
 
     /// Returns the chat function service.
@@ -198,51 +212,9 @@ impl MultiServiceManager {
         ),
         AiServiceError,
     > {
-        let mut inner = self
-            .inner
-            .lock()
-            .expect("MultiServiceManager mutex poisoned");
-        let binding = inner
-            .runtime_context
-            .support()
-            .modelBindingForFunction(functionType.clone())
-            .map_err(AiServiceError::RequestFailed)?;
-        let config = inner
-            .runtime_context
-            .support()
-            .resolvedModelConfig(&binding.providerId, &binding.modelId)
-            .map_err(AiServiceError::RequestFailed)?;
-        let modelParameters = config.parameters.clone();
-        let runtimeFingerprint = Self::toolPkgRuntimeFingerprint(&inner, &config);
-        if !Self::functionServiceMatchesBinding(
-            inner.serviceInstances.get(&functionType),
-            &binding.providerId,
-            &binding.modelId,
-            &config,
-            &runtimeFingerprint,
-        ) {
-            let service = Self::createServiceFromResolvedConfigLocked(&inner, config.clone())?;
-            inner.serviceInstances.insert(
-                functionType.clone(),
-                FunctionServiceInstance {
-                    providerId: binding.providerId.clone(),
-                    modelId: binding.modelId.clone(),
-                    config: config.clone(),
-                    runtimeFingerprint,
-                    service: Arc::new(AsyncMutex::new(service)),
-                },
-            );
-            if functionType == FunctionType::CHAT {
-                inner.defaultServiceKey = Some(FunctionType::CHAT);
-            }
-        }
-        let service = inner
-            .serviceInstances
-            .get(&functionType)
-            .expect("service must exist after creation")
-            .service
-            .clone();
-        Ok((config, modelParameters, service))
+        let (config, service) = self.resolve_function_service(functionType)?;
+        let parameters = config.parameters.clone();
+        Ok((config, parameters, service))
     }
 
     /// Returns the resolved config, parameters, and service for a concrete model.
@@ -258,40 +230,9 @@ impl MultiServiceManager {
         ),
         AiServiceError,
     > {
-        let mut inner = self
-            .inner
-            .lock()
-            .expect("MultiServiceManager mutex poisoned");
-        let serviceKey = Self::modelServiceKey(&providerId, &modelId);
-        let config = inner
-            .runtime_context
-            .support()
-            .resolvedModelConfig(&providerId, &modelId)
-            .map_err(AiServiceError::RequestFailed)?;
-        let modelParameters = config.parameters.clone();
-        let runtimeFingerprint = Self::toolPkgRuntimeFingerprint(&inner, &config);
-        if !Self::modelServiceMatchesConfig(
-            inner.modelServiceInstances.get(&serviceKey),
-            &config,
-            &runtimeFingerprint,
-        ) {
-            let service = Self::createServiceFromResolvedConfigLocked(&inner, config.clone())?;
-            inner.modelServiceInstances.insert(
-                serviceKey.clone(),
-                ModelServiceInstance {
-                    config: config.clone(),
-                    runtimeFingerprint,
-                    service: Arc::new(AsyncMutex::new(service)),
-                },
-            );
-        }
-        let service = inner
-            .modelServiceInstances
-            .get(&serviceKey)
-            .expect("model service must exist after creation")
-            .service
-            .clone();
-        Ok((config, modelParameters, service))
+        let (config, service) = self.resolve_model_service(providerId, modelId)?;
+        let parameters = config.parameters.clone();
+        Ok((config, parameters, service))
     }
 
     /// Creates a non-cached service bundle for a concrete model.
@@ -307,7 +248,7 @@ impl MultiServiceManager {
         ),
         AiServiceError,
     > {
-        let mut inner = self
+        let inner = self
             .inner
             .lock()
             .expect("MultiServiceManager mutex poisoned");
@@ -1073,7 +1014,7 @@ impl MultiServiceManager {
         &mut self,
         functionType: FunctionType,
     ) -> Result<ResolvedModelConfig, AiServiceError> {
-        let mut inner = self
+        let inner = self
             .inner
             .lock()
             .expect("MultiServiceManager mutex poisoned");
@@ -1095,7 +1036,7 @@ impl MultiServiceManager {
         providerId: String,
         modelId: String,
     ) -> Result<ResolvedModelConfig, AiServiceError> {
-        let mut inner = self
+        let inner = self
             .inner
             .lock()
             .expect("MultiServiceManager mutex poisoned");

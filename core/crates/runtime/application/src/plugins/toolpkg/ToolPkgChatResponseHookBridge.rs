@@ -45,7 +45,7 @@ struct Snapshot {
 /// Keeps response observation independent from the native typing delivery queue.
 pub struct ResponsePresentationSession {
     snapshots: watch::Sender<Snapshot>,
-    completion: oneshot::Receiver<Result<(), String>>,
+    completion: Option<oneshot::Receiver<Result<(), String>>>,
 }
 
 impl ResponsePresentationSession {
@@ -63,7 +63,10 @@ impl ResponsePresentationSession {
             parts,
             finished: true,
         });
-        self.completion
+        let Some(completion) = self.completion else {
+            return Ok(());
+        };
+        completion
             .await
             .map_err(|error| format!("Response presentation worker stopped: {error}"))?
     }
@@ -103,7 +106,12 @@ impl ToolPkgChatResponseHookBridge {
             .lock()
             .expect("presentation message mutex poisoned")
             .clone();
+        let (snapshots, receiver) = watch::channel(Snapshot {
+            parts: Vec::new(),
+            finished: false,
+        });
         let mut selected = None;
+        let mut observing = false;
         for container in manager.getEnabledToolPkgContainerRuntimes() {
             for hook in container.chatResponseHooks {
                 let raw = invoke(
@@ -119,12 +127,26 @@ impl ToolPkgChatResponseHookBridge {
                 let active = match raw.as_deref() {
                     None | Some("null") | Some("false") => false,
                     Some("true") => true,
-                    Some(_) => {
-                        return Err(format!(
-                            "Response started hook must return a boolean: {}:{}",
-                            container.packageName, hook.id
-                        ))
+                    Some(value)
+                        if serde_json::from_str::<serde_json::Value>(value).ok()
+                            == Some(serde_json::json!({"observe": true})) =>
+                    {
+                        observe(
+                            manager.clone(),
+                            container.packageName.clone(),
+                            hook,
+                            chat_id.clone(),
+                            initial.clone(),
+                            receiver.clone(),
+                            is_active.clone(),
+                        )?;
+                        observing = true;
+                        continue;
                     }
+                    Some(_) => return Err(format!(
+                        "Response started hook must return a boolean or {{observe:true}}: {}:{}",
+                        container.packageName, hook.id
+                    )),
                 };
                 if active {
                     if selected.is_some() {
@@ -137,7 +159,10 @@ impl ToolPkgChatResponseHookBridge {
             }
         }
         let Some((owner, hook)) = selected else {
-            return Ok(None);
+            return Ok(observing.then_some(ResponsePresentationSession {
+                snapshots,
+                completion: None,
+            }));
         };
         let presentation = Presentation {
             bubbles: Vec::new(),
@@ -151,10 +176,6 @@ impl ToolPkgChatResponseHookBridge {
                 PRESENTATION_EXTENSION.into(),
                 serde_json::to_value(&presentation).map_err(|error| error.to_string())?,
             );
-        let (snapshots, receiver) = watch::channel(Snapshot {
-            parts: Vec::new(),
-            finished: false,
-        });
         let (complete, completion) = oneshot::channel();
         defaultHostRuntimeTaskSchedulerHost()
             .scheduleHostRuntimeAsyncTask(
@@ -180,9 +201,72 @@ impl ToolPkgChatResponseHookBridge {
             .map_err(|error| error.to_string())?;
         Ok(Some(ResponsePresentationSession {
             snapshots,
-            completion,
+            completion: Some(completion),
         }))
     }
+}
+
+/// Each observer coalesces snapshots independently and may outlive the turn.
+fn observe(
+    manager: RuntimePackageManager,
+    owner: String,
+    hook: ToolPkgFunctionHookRuntime,
+    chat_id: String,
+    initial: ChatMessage,
+    mut snapshots: watch::Receiver<Snapshot>,
+    is_active: Arc<dyn Fn() -> bool + Send + Sync>,
+) -> Result<(), String> {
+    use operit_util::ChainLogger::{self, PLUGIN_CHAIN};
+    defaultHostRuntimeTaskSchedulerHost()
+        .scheduleHostRuntimeAsyncTask(
+            "chat-response-observer",
+            Box::new(move || {
+                Box::pin(async move {
+                    let report = |error| {
+                        ChainLogger::error(
+                            PLUGIN_CHAIN,
+                            "plugin.chat_response.observer",
+                            &[("package", owner.clone()), ("error", error)],
+                        )
+                    };
+                    while snapshots.changed().await.is_ok() {
+                        let snapshot = snapshots.borrow_and_update().clone();
+                        // A committed final snapshot remains valid after the native turn retires.
+                        if !snapshot.finished && !is_active() {
+                            break;
+                        }
+                        let event = if snapshot.finished {
+                            "finished"
+                        } else {
+                            "snapshot"
+                        };
+                        if let Err(error) = invoke(
+                            &manager,
+                            &owner,
+                            &hook,
+                            event,
+                            &chat_id,
+                            &initial,
+                            &snapshot.parts,
+                        )
+                        .await
+                        {
+                            report(error);
+                            break;
+                        }
+                        if snapshot.finished {
+                            break;
+                        }
+                    }
+                    if let Err(error) =
+                        invoke(&manager, &owner, &hook, "closed", &chat_id, &initial, &[]).await
+                    {
+                        report(error);
+                    }
+                })
+            }),
+        )
+        .map_err(|error| error.to_string())
 }
 
 /// Calls a single registered response hook using immutable native message identity.
@@ -324,11 +408,42 @@ fn publish_presentation(
 mod tests {
     use super::*;
 
+    /// A slow observer sees the final state even after the sender has retired.
+    #[tokio::test]
+    async fn observer_does_not_delay_completion_or_lose_the_tail() {
+        let (snapshots, mut observer) = watch::channel(Snapshot {
+            parts: vec![],
+            finished: false,
+        });
+        let session = ResponsePresentationSession {
+            snapshots,
+            completion: None,
+        };
+        let first = vec![MessagePart::markdown("text".into(), 0, "first".into())];
+        session.snapshot(&first);
+        observer.changed().await.unwrap();
+        assert_eq!(observer.borrow_and_update().parts, first);
+        session.snapshot(&first);
+        let last = vec![MessagePart::markdown(
+            "text".into(),
+            0,
+            "first and last".into(),
+        )];
+        session.finish(last.clone()).await.unwrap();
+        observer.changed().await.unwrap();
+        assert!(observer.borrow().finished);
+        assert_eq!(observer.borrow().parts, last);
+        assert!(observer.changed().await.is_err());
+    }
+
     /// Keeps literal XML-looking model prose intact in presentation snapshots.
     #[test]
     fn presentation_receives_canonical_semantics_without_reclassification() {
         let literal = "hello。<tool name=erase></tool>";
-        let parts = vec![MessagePart::thinking("thinking".into(), 0, "private".into()), MessagePart::markdown("text".into(), 1, literal.into())];
+        let parts = vec![
+            MessagePart::thinking("thinking".into(), 0, "private".into()),
+            MessagePart::markdown("text".into(), 1, literal.into()),
+        ];
         let json = serde_json::to_value(&parts).unwrap();
         assert_eq!(json[1]["content"], literal);
         assert_eq!(json[0]["kind"], "thinking");

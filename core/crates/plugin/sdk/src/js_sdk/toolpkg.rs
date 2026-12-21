@@ -753,16 +753,23 @@ pub struct ToolPkgChatResponseHookEvent {
     /// Carries the lifecycle event and its native response identity.
     pub base_hook_event_base: ToolPkgHookEventBase<ToolPkgChatResponseEventName, ToolPkgChatResponseEventPayload>,
 }
+/// Return { observe: true } on started to receive snapshots without owning display or delaying completion.
+pub struct ToolPkgResponseObservation {
+    /// Requests independent read-only delivery through closed.
+    pub observe: bool,
+}
 /// Describes synchronous results of response presentation hooks.
 pub enum ToolPkgChatResponseHookOutput {
     Variant1(bool),
     Variant2(ToolPkgResponsePresentationDelta),
+    Observation(ToolPkgResponseObservation),
     Variant3(()),
 }
 /// Supports synchronous or asynchronous response presentation lifecycle callbacks.
 pub enum ToolPkgChatResponseHookReturn {
     Variant1(bool),
     Variant2(ToolPkgResponsePresentationDelta),
+    Observation(ToolPkgResponseObservation),
     Variant3(()),
     Variant4(JsFuture<ToolPkgChatResponseHookOutput>),
 }

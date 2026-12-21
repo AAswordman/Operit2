@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "toolpkg_id": "com.operit.streaming_tts",
+  "version": "1.0.0",
+  "api_version": "2.0.1",
+  "main": "dist/main.js",
+  "display_name": { "zh": "流式朗读", "en": "Streaming read aloud", "ru": "Озвучивание ответов" },
+  "description": {
+    "zh": "在聊天输入菜单中开启，使用当前语音配置边生成边朗读回复。",
+    "en": "Enable in the chat input menu to hear replies as they arrive using the selected voice.",
+    "ru": "Включите в меню ввода чата, чтобы слушать ответы по мере генерации выбранным голосом."
+  },
+  "enabled_by_default": false,
+  "subpackages": [],
+  "resources": [],
+  "workflow_templates": [],
+  "workspace_templates": []
+}

@@ -1,6 +1,8 @@
 /** User-facing strings per locale. Chinese is authoritative; unknown locales fall back to English. */
 const zh = {
   title: "AI 分段对话",
+  queuedInput: "消息已排队，上一轮结束后发送。",
+  unpublished: "AI 未发布消息，可在分段对话设置中查看原始记录。",
   toggleDescription: "仅展示 AI 主动发布的消息，内部记录保留在子对话中。使用前请关闭本聊天的 Waifu。",
   loadingSettings: "正在加载对话配置…",
   untitledConversation: "未命名对话",
@@ -45,6 +47,8 @@ type Messages = { [K in keyof typeof zh]: string };
 
 const en: Messages = {
   title: "AI Segmented Chat",
+  queuedInput: "Message queued until the current reply finishes.",
+  unpublished: "No messages published. View the original chat in Segmented Chat settings.",
   toggleDescription: "Only show messages explicitly published by AI; keep internal records in a child chat. Disable Waifu for this chat.",
   loadingSettings: "Loading conversation settings…",
   untitledConversation: "Untitled conversation",
@@ -87,6 +91,8 @@ const en: Messages = {
 
 const ru: Messages = {
   title: "Ответы по репликам",
+  queuedInput: "Сообщение в очереди до завершения текущего ответа.",
+  unpublished: "ИИ не опубликовал сообщения. Откройте исходный чат в настройках плагина.",
   toggleDescription: "Показывать только сообщения, опубликованные ИИ. Служебная история останется в дочернем чате. Отключите Waifu для этого чата.",
   loadingSettings: "Загрузка настроек чата…",
   untitledConversation: "Чат без названия",

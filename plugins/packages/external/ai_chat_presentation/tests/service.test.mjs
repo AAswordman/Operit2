@@ -51,13 +51,19 @@ function host(seed) {
       async agentStatus() { return { isProcessing: false }; },
       async createNew(options) {
         calls.push(['create', clone(options)]);
-        const chatId = 'raw-' + chats.length; chats.push({ id: chatId, title: '新对话' }); messages.set(chatId, []);
+        const chatId = 'raw-' + chats.length; chats.push({ id: chatId, title: '新对话', parentChatId: options.parentChatId }); messages.set(chatId, []);
         return { chatId, createdAt: now };
       },
       async updateTitle(chatId, title) { chats.find(chat => chat.id === chatId).title = title; },
       async switchTo(chatId) { calls.push(['switch', chatId]); },
       async getMessagesRange(chatId, { start, end }) { return { messages: clone(messages.get(chatId).slice(start, end + 1)) }; },
       async getMessages(chatId, { order, limit }) { return { messages: clone((order === 'desc' ? [...messages.get(chatId)].reverse() : messages.get(chatId)).slice(0, limit)) }; },
+      /** Projects native parent IDs separately from plugin-written markers. */
+      async *watchExtensions() {
+        yield chats.filter(chat => extensions.has(chat.id)).map(chat => ({
+          chatId: chat.id, parentChatId: chat.parentChatId ?? null, value: clone(extensions.get(chat.id)),
+        }));
+      },
       async readExtension({ chatId }) { return { extension: extensions.get(chatId) ?? null }; },
       async writeExtension({ chatId }, value) { extensions.set(chatId, clone(value)); },
       async sendMessage(request) {
@@ -146,8 +152,25 @@ test('native child keeps original generation; parent shows only AI-selected mess
 
 test('AI can choose silence without leaking its normal final response into the parent', async () => {
   const h = host(), raw = await h.enable(); await h.submit(); await h.idle();
+  assert.ok(h.calls.some(([kind, message]) => kind === 'toast' && message.includes('未发布')));
   assert.equal(h.messages.get('chat-1').length, 1); assert.equal(h.messages.get(raw).length, 2);
   assert.equal(h.state().tasks[0].status, 'completed');
+});
+
+test('two windows keep separate transcripts and work destinations, even after a stale binding', async () => {
+  const h = host(), a = await h.enable(), b = await h.enable('chat-2');
+  await h.submit({text:'A'}); await h.idle();
+  await h.submit({chatId:'chat-2', text:'B'}); await h.idle();
+  assert.deepEqual(h.calls.filter(([kind]) => kind === 'generate').map(([,r]) =>
+    [r.chatId, r.turn.workParentChatId, r.notifyReply]), [[a,'chat-1',false],[b,'chat-2',false]]);
+  h.chats.find(chat => chat.id === a).parentChatId = 'chat-2';
+  assert.equal((await h.submit()).action, 'Block');
+  h.chats.find(chat => chat.id === a).parentChatId = 'chat-1';
+  h.extensions.get(a).displayChatId = 'chat-2';
+  assert.equal((await h.submit()).action, 'Block');
+  assert.equal(h.state().tasks.length, 2);
+  await assert.rejects(h.api.openOriginal('chat-1'), /关联不一致/);
+  await assert.rejects(h.api.saveRule(h.state().rules[0]), /关联不一致/);
 });
 
 test('both route directions are persisted and a deleted execution chat can be rebuilt', async () => {
@@ -193,7 +216,7 @@ test('publication is bound to the actual internal tool conversation', async () =
 test('lost local rule storage recovers a verified route from the real conversation extensions', async () => {
   const first = host(), original = await first.enable();
   const second = host();
-  second.chats.push({id:original,title:'原始对话'});second.messages.set(original,[]);
+  second.chats.push({id:original,parentChatId:'chat-1',title:'原始对话'});second.messages.set(original,[]);
   for (const [key,value] of first.extensions) second.extensions.set(key,structuredClone(value));
   await second.submit(); await second.idle();
   assert.equal(second.state().rules[0].originalChatId,original);
@@ -241,7 +264,7 @@ test('initial child copies existing history and is excluded from the display con
 test('per-chat queue preserves multiple inputs and can handle a later turn after a model error', async () => {
   const h = host(); await h.enable(); let count = 0;
   h.generate(async ({ show }) => { if (count++ === 0) throw Error('model offline'); await show([{ text: '收到第二条' }]); });
-  await h.submit({ text: '第一条' }); await h.submit({ text: '第二条' }); await h.idle();
+  await h.submit({ text: '第一条' }); assert.match((await h.submit({ text: '第二条' })).message, /已排队/); await h.idle();
   assert.deepEqual(h.state().tasks.map(task => task.status), ['failed', 'completed']);
   assert.deepEqual(h.messages.get('chat-1').map(item => item.content), ['第一条', '第二条', '收到第二条']);
 });

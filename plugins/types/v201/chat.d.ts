@@ -214,9 +214,10 @@ export namespace Chat {
   }
 
   /**
-   * Selects user-only persistence or execution; hideUserMessage shows an automatic-trigger marker while preserving context.
+   * Selects user-only persistence or execution. hideUserMessage marks automatic triggers.
+   * workParentChatId presents work in the direct parent while keeping execution in the child.
    */
-  export type InitialTurn = { kind: "record_only"; } | { kind: "execute"; participantId?: string; hideUserMessage?: boolean; };
+  export type InitialTurn = { kind: "record_only"; } | { kind: "execute"; participantId?: string; hideUserMessage?: boolean; workParentChatId?: string; };
 
   /**
    * Controls summary scheduling for an explicitly continued user turn.

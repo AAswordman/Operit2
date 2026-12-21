@@ -839,14 +839,24 @@ export namespace ToolPkg {
   }
 
   /**
+   * Return { observe: true } on started to receive snapshots without owning display or delaying completion.
+   */
+  export interface ResponseObservation {
+    /**
+     * Requests independent read-only delivery through closed.
+     */
+    observe: boolean;
+  }
+
+  /**
    * Describes synchronous results of response presentation hooks.
    */
-  export type ChatResponseHookOutput = boolean | ResponsePresentationDelta | void;
+  export type ChatResponseHookOutput = boolean | ResponsePresentationDelta | ResponseObservation | void;
 
   /**
    * Supports synchronous or asynchronous response presentation lifecycle callbacks.
    */
-  export type ChatResponseHookReturn = boolean | ResponsePresentationDelta | void | Promise<ChatResponseHookOutput>;
+  export type ChatResponseHookReturn = boolean | ResponsePresentationDelta | ResponseObservation | void | Promise<ChatResponseHookOutput>;
 
   /**
    * Registers a generic presenter independent from message persistence notifications.

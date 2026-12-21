@@ -228,6 +228,7 @@ impl WorkActivityService {
 pub(crate) fn beginWork(
     workId: String,
     chatId: String,
+    activationChatId: String,
     title: String,
     turnId: u64,
     startedAtMillis: i64,
@@ -251,7 +252,7 @@ pub(crate) fn beginWork(
             WorkActivity {
                 activation: BTreeMap::from([
                     ("type".to_string(), "open_chat".to_string()),
-                    ("chatId".to_string(), chatId.clone()),
+                    ("chatId".to_string(), activationChatId),
                 ]),
                 workId,
                 chatId,

@@ -1,13 +1,12 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use regex::Regex;
 use serde_json::{json, Value};
 
 use crate::chat::config::FunctionalPrompts::FunctionalPrompts;
 use crate::chat::enhance::MultiServiceManager::MultiServiceManager;
 use crate::chat::enhance::ConversationContext::ConversationContext;
-use crate::chat::hooks::SummaryHookRegistry::{SummaryHookContext, SummaryHookRegistry};
+use crate::chat::hooks::SummaryHookRegistry::SummaryHookContext;
 use crate::chat::llmprovider::ThinkingDialect::RequestThinking;
 use crate::chat::llmprovider::AIService::{
     collect_response_text_observed, AiServiceError, SendMessageRequest, TokenCounts,
@@ -15,18 +14,16 @@ use crate::chat::llmprovider::AIService::{
 use crate::runtime_support::ProviderRuntimeContext;
 use operit_host_api::TimeUtils::currentTimeMillis;
 use operit_model::FunctionType::FunctionType;
-use operit_model::ModelParameter::ModelParameter;
+use super::PromptHookPayload::serialize_model_parameters;
 use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
 use operit_model::ProviderQuota::{
     UsageRequestStatus,
 };
 use operit_store::repository::UsageStatisticsStore::{
-    UsageRequestCapture, UsageRequestSource, UsageStatisticsStore,
+    UsageRequestCapture, UsageRequestSource,
 };
-use operit_util::ChatMarkupRegex::{attr_value, ChatMarkupRegex};
-use operit_vfs::VfsPath;
+use operit_util::ChatMarkupRegex::ChatMarkupRegex;
 use operit_tools::ToolExecutionManager::ToolExecutionManager;
-use crate::chat::llmprovider::MediaLinkParser::unescape_xml_attribute;
 
 const FILE_MUTATION_TOOL_NAMES: &[&str] = &["apply_file", "write_file", "edit_file", "create_file"];
 pub type SummaryProgressCallback = Arc<dyn Fn(&'static str) + Send + Sync>;
@@ -188,57 +185,6 @@ impl ConversationService {
         Ok(after_context.prepared_history)
     }
 
-    /// Converts stored locators only in the provider-facing copy of conversation history.
-    pub(crate) fn use_relative_attachment_paths(history: &mut [PromptTurn], base: &str) {
-        static ATTRIBUTES: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-        let attributes = ATTRIBUTES.get_or_init(|| Regex::new(
-            r#"(?i)(\b(?:id|path)\s*=\s*)(?:"([^"]*)"|'([^']*)')"#,
-        ).expect("attachment attribute regex must compile"));
-        for turn in history {
-            if turn.kind != PromptTurnKind::USER { continue; }
-            for source in std::iter::once(&mut turn.content).chain(turn.parts.iter_mut()
-                .filter(|part| part.kind == operit_model::MessagePart::MessagePartKind::Markdown).map(|part| &mut part.content)) {
-            let mut content = source.clone();
-            for (start, end) in ChatMarkupRegex::attachment_ranges(source).into_iter().rev() {
-                let Some(openEnd) = content[start..end].find('>') else { continue; };
-                let end = start + openEnd;
-                let opening = &content[start..end];
-                let source = attr_value(opening, "node_id").zip(attr_value(opening, "path"))
-                    .map(|(node, path)| (unescape_xml_attribute(&node), unescape_xml_attribute(&path)))
-                    .filter(|(node, path)| !node.trim().is_empty()
-                        && ["/app/", "/operitapp/", "/mnt/", "/virtual/"].iter().any(|root| path.starts_with(root)))
-                    .map(|(node, path)| operit_vfs::VfsPath::nodePath(&node, &path));
-                let mut rewritten = attributes.replace_all(opening, |capture: &regex::Captures<'_>| {
-                    let path = unescape_xml_attribute(capture.get(2).or_else(|| capture.get(3)).unwrap().as_str());
-                    if !["/app/", "/operitapp/", "/mnt/", "/virtual/"].iter().any(|root| path.starts_with(root)) {
-                        return capture[0].to_string();
-                    }
-                    match VfsPath::relativeFileToolPath(base, &path) {
-                        Ok(relative) => format!("{}\"{}\"", &capture[1], relative.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;").replace('\'', "&#39;")),
-                        Err(_) => capture[0].to_string(),
-                    }
-                }).into_owned();
-                if let Some(source) = source {
-                    let source = source.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;").replace('\'', "&#39;");
-                    let at = rewritten.len() - usize::from(rewritten.ends_with('/'));
-                    rewritten.insert_str(at, &format!(" source_path=\"{source}\""));
-                }
-                content.replace_range(start..end, &rewritten);
-            }
-            for (start, end) in ChatMarkupRegex::workspace_attachment_ranges(&content).into_iter().rev() {
-                let Some(openEnd) = content[start..end].find('>') else { continue; };
-                let bodyStart = start + openEnd + 1;
-                let Some(closeStart) = content[bodyStart..end].rfind('<') else { continue; };
-                let bodyEnd = bodyStart + closeStart;
-                if let Ok(relative) = VfsPath::relativeFileToolPath(base, &content[bodyStart..bodyEnd]) {
-                    content.replace_range(bodyStart..bodyEnd, &relative);
-                }
-            }
-            *source = content;
-            }
-        }
-    }
-
     /// Builds the explicit user preference prompt text.
     pub fn build_preferences_text(&self, profile_items: &[(String, String)]) -> String {
         profile_items
@@ -268,7 +214,7 @@ impl ConversationService {
         let mut summaryHistory = summarySourceHistory(context.history, sameModel);
         let mut systemPrompt = summaryHistory.iter().find(|turn| turn.kind == PromptTurnKind::SYSTEM)
             .map(|turn| turn.content.clone()).unwrap_or_default();
-        let serializedModelParameters = serializeSummaryHookModelParameters(&modelParameters);
+        let serializedModelParameters = serialize_model_parameters(&modelParameters);
         let summaryService = multiServiceManager.getServiceForFunction(FunctionType::SUMMARY)?;
         let providerModel = {
             let service = summaryService.lock().await;
@@ -361,7 +307,7 @@ impl ConversationService {
         if let Some(callback) = &progress { callback("summary_preparing"); }
         let startedAtMs = currentTimeMillis();
         let mut firstOutputAtMs = None::<i64>;
-        let mut summaryStream = {
+        let summaryStream = {
             let mut service = summaryService.lock().await;
             service.reset_token_counts();
             service
@@ -765,40 +711,6 @@ fn validateSummaryContent(summary: &str, provider: &str) -> Result<(), AiService
 }
 
 #[allow(non_snake_case)]
-fn serializeSummaryHookModelParameters(
-    modelParameters: &[ModelParameter<Value>],
-) -> Vec<std::collections::HashMap<String, Value>> {
-    modelParameters
-        .iter()
-        .map(|parameter| {
-            std::collections::HashMap::from([
-                ("id".to_string(), json!(parameter.id.clone())),
-                ("name".to_string(), json!(parameter.name.clone())),
-                ("apiName".to_string(), json!(parameter.apiName.clone())),
-                (
-                    "description".to_string(),
-                    json!(parameter.description.clone()),
-                ),
-                ("defaultValue".to_string(), parameter.defaultValue.clone()),
-                ("currentValue".to_string(), parameter.currentValue.clone()),
-                ("isEnabled".to_string(), json!(parameter.isEnabled)),
-                (
-                    "valueType".to_string(),
-                    json!(format!("{:?}", parameter.valueType)),
-                ),
-                ("minValue".to_string(), json!(parameter.minValue.clone())),
-                ("maxValue".to_string(), json!(parameter.maxValue.clone())),
-                (
-                    "category".to_string(),
-                    json!(format!("{:?}", parameter.category)),
-                ),
-                ("isCustom".to_string(), json!(parameter.isCustom)),
-            ])
-        })
-        .collect()
-}
-
-#[allow(non_snake_case)]
 fn removeThinkingContent(input: &str) -> String {
     let mut remaining = input.to_string();
     loop {
@@ -1116,85 +1028,5 @@ mod summary_tests {
         let prefix = original["input"].as_array().unwrap();
         assert_eq!(&compact["input"].as_array().unwrap()[..prefix.len()], prefix.as_slice());
         assert_eq!(original["tools"], compact["tools"]);
-    }
-}
-
-
-#[cfg(test)]
-mod relative_attachment_tests {
-    use super::*;
-
-    fn prepared(content: &str, base: &str) -> String {
-        let stored = PromptTurn::new(PromptTurnKind::USER, content);
-        let mut history = vec![stored.clone()];
-        ConversationService::use_relative_attachment_paths(&mut history, base);
-        assert_eq!(stored.content, content);
-        history.remove(0).content
-    }
-
-    #[test]
-    fn workspace_and_output_attachments_expose_the_same_relative_path() {
-        for base in ["/operitapp/workspaces/project", "/operitapp/outputs/family"] {
-            let source = format!(r#"<attachment id="{base}/.operit/attachments/id/report.pdf" path="{base}/.operit/attachments/id/report.pdf" node_id="source">body</attachment>"#);
-            let visible = prepared(&source, base);
-            assert!(visible.contains(r#"id=".operit/attachments/id/report.pdf""#));
-            assert!(visible.contains(r#"path=".operit/attachments/id/report.pdf""#));
-            assert!(visible.contains(r#"node_id="source""#));
-            assert!(visible.contains(&format!(r#"source_path="source://{}/.operit/attachments/id/report.pdf""#, base.trim_start_matches('/'))));
-            assert!(visible.ends_with(">body</attachment>"));
-        }
-    }
-
-    #[test]
-    fn history_is_rebased_from_stable_locators_after_a_workspace_change() {
-        let content = r#"<attachment id="/operitapp/outputs/family/.operit/attachments/id/file.pdf" path="/operitapp/outputs/family/.operit/attachments/id/file.pdf"/>"#;
-        assert!(prepared(content, "/operitapp/outputs/family").contains(r#"path=".operit/attachments/id/file.pdf""#));
-        let visible = prepared(content, "/operitapp/workspaces/project");
-        let path = unescape_xml_attribute(&attr_value(&visible, "path").unwrap());
-        assert_eq!(VfsPath::resolveFileToolPath(Some("/operitapp/workspaces/project"), &path).unwrap(),
-            "/operitapp/outputs/family/.operit/attachments/id/file.pdf");
-    }
-
-    /// A source address stays absolute when the execution directory belongs to another conversation.
-    #[test]
-    fn remote_attachment_source_survives_rebasing_and_xml_escaping() {
-        let path = "/operitapp/outputs/phone/.operit/attachments/id/图 & \"quote\".png";
-        let content = r#"<attachment path="/operitapp/outputs/phone/.operit/attachments/id/图 &amp; &quot;quote&quot;.png" node_id="android-source"/>"#;
-        let visible = prepared(content, "/operitapp/outputs/desktop");
-        assert!(visible.ends_with("/>"));
-        let source = unescape_xml_attribute(&attr_value(&visible, "source_path").unwrap());
-        assert_eq!(source, format!("android-source:/{path}"));
-        assert_eq!(prepared(&visible, "/operitapp/outputs/desktop"), visible);
-        let local = unescape_xml_attribute(&attr_value(&visible, "path").unwrap());
-        assert_eq!(VfsPath::resolveFileToolPath(Some("/operitapp/outputs/desktop"), &local).unwrap(), path);
-        let legacy = prepared(r#"<attachment path="/operitapp/outputs/phone/file.png"/>"#, "/operitapp/outputs/desktop");
-        assert!(!legacy.contains("source_path="));
-    }
-
-    #[test]
-    fn attributes_keep_escaping_and_attachment_bodies_are_not_rewritten() {
-        let base = "/app/workspaces/a&b";
-        let content = r#"prefix <attachment path = '/operitapp/workspaces/a&amp;b/中文 &quot;file&#39;.pdf' id="/operitapp/workspaces/a&amp;b/中文 &quot;file&#39;.pdf" content="/operitapp/workspaces/unchanged">/operitapp/body</attachment> suffix"#;
-        let visible = prepared(content, base);
-        assert_eq!(unescape_xml_attribute(&attr_value(&visible, "path").unwrap()), "中文 \"file'.pdf");
-        assert!(visible.contains(r#"content="/operitapp/workspaces/unchanged""#));
-        assert!(visible.ends_with(">/operitapp/body</attachment> suffix"));
-    }
-
-    #[test]
-    fn multimodal_and_inline_identifiers_are_preserved_while_reference_paths_are_relative() {
-        let content = r#"<image_link id="pool-id"/><attachment id="pasted_text_1" content="inline"/><attachment id="/operitapp/outputs/family/.operit/attachments/id/big.zip.operit-ref.json" path="/operitapp/outputs/family/.operit/attachments/id/big.zip.operit-ref.json"/>"#;
-        let visible = prepared(content, "/operitapp/outputs/family");
-        assert!(visible.starts_with(r#"<image_link id="pool-id"/><attachment id="pasted_text_1" content="inline"/>"#));
-        assert!(visible.contains(r#"path=".operit/attachments/id/big.zip.operit-ref.json""#));
-    }
-
-    #[test]
-    fn workspace_notices_use_dot_without_modifying_other_message_roles() {
-        let content = "<workspace_attachment>/operitapp/workspaces/project</workspace_attachment>";
-        assert_eq!(prepared(content, "/app/workspaces/project"), "<workspace_attachment>.</workspace_attachment>");
-        let mut history = vec![PromptTurn::new(PromptTurnKind::ASSISTANT, content)];
-        ConversationService::use_relative_attachment_paths(&mut history, "/app/workspaces/project");
-        assert_eq!(history[0].content, content);
     }
 }

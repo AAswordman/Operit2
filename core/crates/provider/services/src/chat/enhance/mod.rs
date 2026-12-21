@@ -1,3 +1,6 @@
+pub(super) mod PromptHookPayload;
+pub(super) mod AttachmentPaths;
+pub(super) mod RequestWindow;
 #[path = "ConversationRoundManager.rs"]
 pub mod ConversationRoundManager;
 #[path = "ConversationService.rs"]

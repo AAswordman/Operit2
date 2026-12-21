@@ -4,6 +4,8 @@
 
 在聊天输入菜单打开当前会话的“AI 分段对话”开关，或在工具箱的“AI 分段对话”中选择对话并启用。用户继续在主对话发送消息；AI 在其“原始对话”子对话中正常运行，自主决定展示哪些内容、如何分段以及每段前等待多久。主对话只显示用户输入和 AI 明确发布的消息。插件无需 QQ Bot。本模式与 Waifu 的自动回复加工不同：只有 AI 显式发布的内容才对用户展示。当前会话开启 Waifu、其版本不兼容或状态无法核实时，本插件阻止发送并提示检查冲突，不会自动让普通回复显示出来。
 
+版本 0.3.2 需要支持 `workParentChatId` 的宿主。任务通知打开主对话，停止操作仍针对原始子对话。模型未发布任何分段时会显示提示。
+
 ## 关联恢复
 
 保留独立内部执行记录和显式发布工具；AI 不调用发布工具时，展示对话不出现 AI 消息。内部最终回复不会自动分句或发布。
@@ -70,7 +72,7 @@ node --test plugins/packages/external/ai_chat_presentation/tests/*.test.mjs
 实际宿主验证（隔离身份、loopback 模型，无外部模型请求）：
 
 ```powershell
-.venv/Scripts/python.exe tools/tests/ai_chat_presentation_cli_smoke.py --binary apps/cli/target/debug/operit2.exe --package .ci-artifacts/ai-chat-presentation-0.3.1/ai_chat_presentation-0.3.1.toolpkg
+.venv/Scripts/python.exe tools/tests/ai_chat_presentation_cli_smoke.py --binary apps/cli/target/debug/operit2.exe --package plugins/.out/debug/external/ai_chat_presentation/ai_chat_presentation.toolpkg
 ```
 
 验证真实归档导入、菜单启用、持久化父子关系、内部静默回复不出现在展示对话、真实发布工具只投递选定两段、内部最终回复保留而不泄漏。

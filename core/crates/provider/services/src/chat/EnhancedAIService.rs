@@ -1,73 +1,68 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::sync::Mutex;
 
+use crate::chat::enhance::AttachmentPaths::use_relative_attachment_paths;
+use crate::chat::enhance::PromptHookPayload::{
+    deserialize_model_parameters, deserialize_tools, serialize_model_parameters, serialize_tools,
+};
+pub use crate::chat::enhance::RequestWindow::calculate_context_window_breakdown;
+use crate::chat::enhance::RequestWindow::PreparedRequestWindow;
 use operit_store::PreferencesDataStore::mutableStateFlow;
 use operit_store::PreferencesDataStore::MutableStateFlow;
-use regex::Regex;
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+pub use super::TurnTokenUsage::TurnTokenSnapshot;
+use super::TurnTokenUsage::{RequestTokenUsage, TurnTokenUsage};
+use crate::chat::config::SystemPromptConfig::WorkspacePathMapping;
 use crate::chat::config::SystemPromptConfig::{
     PackageInfo, SystemPromptConfig, SystemPromptOptions, SystemPromptWithCustomOptions,
 };
 use crate::chat::config::SystemToolPrompts::SystemToolPrompts;
+use crate::chat::enhance::ConversationContext::{ConversationContext, ConversationContextCache};
 use crate::chat::enhance::ConversationService::{
-    ConversationService, HistoryHookContext, PrepareConversationHistoryRequest,
-    PromptHistoryHookDispatcher, SystemPromptComposer,
+    ConversationService, HistoryHookContext, PrepareConversationHistoryRequest, PromptHistoryHookDispatcher,
+    SystemPromptComposer,
 };
 use crate::chat::enhance::MultiServiceManager::{MultiServiceManager, SharedAIServiceHandle};
-use crate::chat::enhance::ConversationContext::{ConversationContext, ConversationContextCache};
 use crate::chat::hooks::PromptHookRegistry::{PromptHookContext, PromptHookRegistry};
-use crate::chat::llmprovider::StructuredToolCallBridge::StructuredToolCallBridge;
-use crate::chat::llmprovider::ThinkingDialect::RequestThinking;
 use crate::chat::llmprovider::AIService::{
-    ensure_response_completed, response_stream_from_chunks, AiServiceError, SendMessageRequest, SharedAiResponseStream,
-    TokenCounts,
+    ensure_response_completed, AiServiceError, SendMessageRequest, SharedAiResponseStream, TokenCounts,
 };
+use crate::chat::llmprovider::ThinkingDialect::RequestThinking;
 use crate::runtime_support::{
-    ChatConfigurationPurpose, ChatConfigurationRequest, ChatConfigurationResult, ProviderFunctionModelBinding,
-    ProviderRuntimeContext, ProviderRuntimeSupport,
+    ChatConfigurationPurpose, ChatConfigurationRequest, ChatConfigurationResult,
+    ProviderFunctionModelBinding, ProviderRuntimeContext,
 };
 use operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost;
 use operit_host_api::TimeUtils::currentTimeMillis;
-use operit_link::CoreValue;
+use operit_model::AiResponseStream::{AiResponseEvent, AiResponseState};
 use operit_model::ContextWindowBreakdown::ContextWindowBreakdown;
 use operit_model::FunctionType::FunctionType;
 use operit_model::InputProcessingState::InputProcessingState;
+use operit_model::MessagePart::{MessagePart, MessagePartKind};
+use operit_model::MessagePartCodec::MessagePartCodec;
 use operit_model::ModelConfigData::ResolvedModelConfig;
-use operit_model::ModelParameter::{
-    ModelParameter, ParameterCategory, ParameterValueType,
-};
+use operit_model::ModelParameter::ModelParameter;
 use operit_model::PromptFunctionType::PromptFunctionType;
 use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
-use operit_model::ToolPrompt::{ToolParameterSchema, ToolPrompt};
 use operit_model::ProviderQuota::{mask_api_key_fingerprint, UsageRequestStatus};
+use operit_model::ToolPrompt::{ToolParameterSchema, ToolPrompt};
 use operit_store::repository::UsageStatisticsStore::UsageRequestSource;
-pub use super::TurnTokenUsage::TurnTokenSnapshot;
-use super::TurnTokenUsage::{RequestTokenUsage, TurnTokenUsage};
-use operit_vfs::VisualFileSystem::VisualFileSystem;
-use crate::chat::config::SystemPromptConfig::WorkspacePathMapping;
-use operit_tools::runtime_support::{CoreRouteResumeContext, ToolRuntimeSupport};
+use operit_tools::runtime_support::CoreRouteResumeContext;
 use operit_tools::tools::AIToolHandler::AIToolHandler;
 use operit_tools::tools::ToolPermissionSystem::AiPermissionMode;
 use operit_tools::ConversationMarkupManager::{
-    ConversationMarkupManager, ToolResult, ENHANCED_EMPTY_RESPONSE_WARNING,
-    ENHANCED_PURE_THINKING_ONLY_WARNING,
+    ToolResult, ENHANCED_EMPTY_RESPONSE_WARNING, ENHANCED_PURE_THINKING_ONLY_WARNING,
 };
 use operit_tools::ToolExecutionManager::{
-    AITool as RuntimeAITool, RouteChangeIntent, ToolExecutionBatch, ToolExecutionManager,
-    ToolInvocation, ToolRuntimeContext,
+    AITool as RuntimeAITool, RouteChangeIntent, ToolExecutionBatch, ToolExecutionManager, ToolInvocation,
+    ToolRuntimeContext,
 };
-use operit_model::AiResponseStream::{AiResponseEvent, AiResponseState};
-use operit_model::MessagePart::{MessagePart, MessagePartKind};
-use operit_model::MessagePartCodec::MessagePartCodec;
 use operit_util::stream::Stream::Stream;
 use operit_util::AppLogger::AppLogger;
-use operit_util::ChatMarkupRegex::ChatMarkupRegex;
-use operit_util::ChatUtils::ChatUtils;
-use operit_util::MarkdownRenderStream::MarkdownStreamEvent;
+use operit_vfs::VisualFileSystem::VisualFileSystem;
 
 const TAG: &str = "EnhancedAIService";
 
@@ -84,17 +79,13 @@ enum ResponseRoundAction {
     Continue(ToolResultContinuation),
 }
 
+#[derive(Clone)]
 pub struct EnhancedAIService {
     pub multi_service_manager: MultiServiceManager,
-    pub init_scope: InitScopeMirror,
-    pub init_mutex: InitMutexMirror,
     pub conversation_service: ConversationService,
     pub tool_handler: AIToolHandler,
     pub input_processing_state: MutableStateFlow<InputProcessingState>,
     pub request_window_estimate_flow: MutableStateFlow<Option<(i64, Option<ContextWindowBreakdown>)>>,
-    pub api_preferences: ApiPreferencesMirror,
-    pub tool_processing_scope: ToolProcessingScopeMirror,
-    pub package_manager: PackageManagerMirror,
     pub provider_runtime_context: ProviderRuntimeContext,
     pub shared_state: Arc<Mutex<EnhancedAISharedState>>,
 }
@@ -110,9 +101,6 @@ pub struct EnhancedAISharedState {
     pub next_execution_context_id: i32,
     /// Invalidates sends that are still waiting to register their response task.
     pub execution_generation: u64,
-    pub tool_execution_jobs: BTreeMap<String, ToolExecutionJobMirror>,
-    pub current_response_callback_registered: bool,
-    pub current_complete_callback_registered: bool,
     pub last_reply_content: Option<String>,
     pub last_provider_model: Option<String>,
     pub last_turn_model_identity: Option<TurnModelIdentity>,
@@ -148,16 +136,7 @@ impl EnhancedAISharedState {
             .next_execution_context_id
             .checked_add(1)
             .expect("execution context id must not overflow");
-        let mut context = MessageExecutionContext::new(
-            self.next_execution_context_id,
-            options.chatHistory.clone(),
-            options.workspacePath.clone(),
-            options.workspaceFolders.clone(),
-            options.proxySenderName.clone(),
-            MutableSharedStreamMirror::new(usize::MAX),
-        );
-        context.cancellationToken = options.cancellationToken.clone();
-        context.guidanceInbox = options.guidanceInbox.clone();
+        let context = MessageExecutionContext::new(self.next_execution_context_id, options);
         self.active_execution_contexts
             .insert(context.executionId, context.clone());
         Ok(context)
@@ -404,6 +383,29 @@ pub struct SummaryConversationOptions {
 }
 
 impl SendMessageOptions {
+    fn provider_request(
+        &self,
+        runtime: &SendMessageRuntime,
+        history: &[PromptTurn],
+        tools: &[ToolPrompt],
+    ) -> SendMessageRequest {
+        SendMessageRequest {
+            chat_history: history.to_vec(),
+            model_parameters: runtime.modelParameters.clone(),
+            thinking: RequestThinking::for_model(
+                &runtime.modelConfig.thinking,
+                runtime.modelConfig.thinkingLevel,
+                self.enableThinking,
+            ),
+            stream: self.stream,
+            available_tools: tools.to_vec(),
+            preserve_think_in_history: false,
+            enable_retry: true,
+            on_non_fatal_error: provider_error_callback(self.onNonFatalError, self.callbacks.clone()),
+            on_tool_invocation: self.onToolInvocation.clone(),
+        }
+    }
+
     /// Creates explicit send controls before the configuration owner supplies an execution profile.
     pub fn new() -> Self {
         Self {
@@ -443,43 +445,31 @@ pub struct MessageExecutionContext {
     pub cancellationToken: Option<MessageCancellationToken>,
     executionCancellation: MessageCancellationToken,
     pub guidanceInbox: Option<ChatGuidanceInbox>,
-    pub roundManager: ConversationRoundManagerMirror,
+    pub roundManager: ResponseRound,
     pub isConversationActive: bool,
     pub conversationHistory: Vec<PromptTurn>,
     pub workspacePath: Option<String>,
     pub workspaceFolders: Vec<String>,
-    pub proxySenderName: Option<String>,
-    pub eventChannel: MutableSharedStreamMirror<TextStreamEventMirror>,
     preparedRequest: Option<PreparedRequestWindow>,
 }
 
 impl MessageExecutionContext {
     /// Creates the generic request context for one provider execution.
-    pub fn new(
-        executionId: i32,
-        conversationHistory: Vec<PromptTurn>,
-        workspacePath: Option<String>,
-        workspaceFolders: Vec<String>,
-        proxySenderName: Option<String>,
-        eventChannel: MutableSharedStreamMirror<TextStreamEventMirror>,
-    ) -> Self {
+    fn new(executionId: i32, options: &SendMessageOptions) -> Self {
         Self {
             executionId,
-            cancellationToken: None,
+            cancellationToken: options.cancellationToken.clone(),
             executionCancellation: MessageCancellationToken::default(),
-            guidanceInbox: None,
-            roundManager: ConversationRoundManagerMirror::new(),
+            guidanceInbox: options.guidanceInbox.clone(),
+            roundManager: ResponseRound::new(),
             isConversationActive: true,
-            conversationHistory,
-            workspacePath,
-            workspaceFolders,
-            proxySenderName,
-            eventChannel,
+            conversationHistory: options.chatHistory.clone(),
+            workspacePath: options.workspacePath.clone(),
+            workspaceFolders: options.workspaceFolders.clone(),
             preparedRequest: None,
         }
     }
 
-    /// Captures cancellation gates without retaining the context or copying its history.
     fn cancelled(&self) -> impl std::future::Future<Output = ()> + 'static {
         let executionCancellation = self.executionCancellation.clone();
         let cancellationToken = self.cancellationToken.clone();
@@ -508,93 +498,11 @@ impl MessageExecutionContext {
     }
 }
 
-/// Retains the exact tools of the latest actual request. History already lives
-/// in the execution context, so completing the estimate needs no copied prefix.
-#[derive(Clone, Debug, Default)]
-struct PreparedRequestWindow {
-    historyLength: usize,
-    availableTools: Vec<ToolPrompt>,
-    historyCounts: ContextWindowBreakdown,
-    schemaTokens: i64,
-}
-
-impl PreparedRequestWindow {
-    /// Each execution owns one append-only history after the final prompt hooks.
-    fn advance(&mut self, history: &[PromptTurn], tools: Vec<ToolPrompt>) {
-        if self.availableTools.is_empty() != tools.is_empty() {
-            self.historyLength = 0;
-            self.historyCounts = ContextWindowBreakdown::default();
-        }
-        if self.availableTools != tools {
-            self.schemaTokens = schema_tokens(&tools);
-            self.availableTools = tools;
-        }
-        self.appendHistory(history);
-    }
-
-    /// Counts only turns appended since the previous provider request.
-    fn appendHistory(&mut self, history: &[PromptTurn]) {
-        count_history(&mut self.historyCounts, &history[self.historyLength..], !self.availableTools.is_empty());
-        self.historyLength = history.len();
-    }
-
-    /// Includes the current tool declarations exactly once.
-    fn breakdown(&self, size: i64) -> Option<ContextWindowBreakdown> {
-        let mut counts = self.historyCounts;
-        counts.toolTokens += self.schemaTokens;
-        (size > 0 && counts != ContextWindowBreakdown::default()).then_some(counts)
-    }
-
-    /// Appends the final pending response only when it has not been committed.
-    fn completeHistory(&self, history: &mut Vec<PromptTurn>, pendingResponse: impl FnOnce() -> Vec<MessagePart>) {
-        // Normal completion has appended this round already. Empty/pure-thinking
-        // completion can return earlier; include that response at most once.
-        if history.len() == self.historyLength {
-            let response = pendingResponse();
-            if response.is_empty() {
-                return;
-            }
-            history.push(PromptTurn::from_parts(PromptTurnKind::ASSISTANT, response));
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SendMessageLifecycleStage {
-    SetProcessingState,
-    PrepareConversationHistory,
-    SyncPreparedHistoryToExecutionContext,
-    SetConnectingState,
-    GetModelParametersForFunction,
-    GetAIServiceForFunction,
-    GetAvailableToolsForFunction,
-    BeforeFinalizePromptHook,
-    BeforeSendToModelHook,
-    ApplyPromptHookModelParameters,
-    StripGeminiThoughtSignatureMeta,
-    ApplyFinalizedCurrentUserTurn,
-    SyncRequestHistoryToExecutionContext,
-    EstimatePreparedRequestWindow,
-    SendMessageRequest,
-    StartAssistantResponseRound,
-    CollectResponseStream,
-    ExtractToolInvocations,
-    ExecuteToolInvocations,
-    ProcessToolResults,
-    PersistTokenUsage,
-    ProcessStreamCompletion,
-    UnregisterExecutionContext,
-}
-
-#[derive(Clone, Debug)]
-pub struct SendMessageExecution {
-    pub processedInput: String,
-    pub requestHistory: Vec<PromptTurn>,
-    pub responseChunks: Vec<String>,
-    pub tokenSnapshot: TurnTokenSnapshot,
-    pub requestWindowSize: i64,
-    pub providerModel: String,
-    pub lifecycle: Vec<SendMessageLifecycleStage>,
+/// Request-specific values applied once history hooks have finalized the current input.
+#[derive(Default)]
+pub struct HistoryFinalization {
+    pinnedSystem: Option<String>,
+    fileDirectory: Option<String>,
 }
 
 pub struct SendMessageRuntime {
@@ -621,59 +529,39 @@ pub struct SendMessageRuntime {
 }
 
 #[derive(Clone, Debug)]
-pub struct InitScopeMirror;
-
-#[derive(Clone, Debug)]
-pub struct InitMutexMirror;
-
-#[derive(Clone, Debug)]
-pub struct ApiPreferencesMirror;
-
-#[derive(Clone, Debug)]
-pub struct PackageManagerMirror;
-
-#[derive(Clone, Debug)]
-pub struct ToolProcessingScopeMirror;
-
-#[derive(Clone, Debug)]
-pub struct ToolExecutionJobMirror;
-
-#[derive(Clone, Debug)]
-pub struct MutableSharedStreamMirror<T> {
-    pub replay: usize,
-    pub events: Vec<T>,
-}
-
-impl<T> MutableSharedStreamMirror<T> {
-    pub fn new(replay: usize) -> Self {
-        Self {
-            replay,
-            events: Vec::new(),
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct TextStreamEventMirror;
-
-#[derive(Clone, Debug)]
-pub struct ConversationRoundManagerMirror {
+pub struct ResponseRound {
     pub state: AiResponseState,
     pub roundIndex: i32,
 }
 
-impl ConversationRoundManagerMirror {
+impl ResponseRound {
     /// Creates the single semantic accumulator for a provider round.
-    pub fn new() -> Self { Self { state: AiResponseState::default(), roundIndex: 0 } }
+    pub fn new() -> Self {
+        Self { state: AiResponseState::default(), roundIndex: 0 }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.state
+            .parts()
+            .iter()
+            .all(|part| part.content.trim().is_empty() && part.kind != MessagePartKind::ToolCall)
+    }
 
     /// Starts a new round without retaining a duplicate text buffer.
-    pub fn startNewRound(&mut self) { self.roundIndex += 1; self.state = AiResponseState::default(); }
+    pub fn startNewRound(&mut self) {
+        self.roundIndex += 1;
+        self.state = AiResponseState::default();
+    }
 
     /// Projects a completed round only for text-based consumers of the service.
-    pub fn getDisplayContent(&self) -> String { MessagePartCodec::assistantMarkup(self.state.parts()) }
+    pub fn getDisplayContent(&self) -> String {
+        MessagePartCodec::assistantMarkup(self.state.parts())
+    }
 
     /// Returns the current structured history without serialization.
-    pub fn parts(&self) -> Vec<MessagePart> { self.state.parts().to_vec() }
+    pub fn parts(&self) -> Vec<MessagePart> {
+        self.state.parts().to_vec()
+    }
 }
 
 /// Selects explicit send or estimate hooks without invoking the other family's handlers.
@@ -886,15 +774,10 @@ impl EnhancedAIService {
                 provider_runtime_context.clone(),
             )
             .expect("provider runtime support must provide a data directory"),
-            init_scope: InitScopeMirror,
-            init_mutex: InitMutexMirror,
             conversation_service,
             tool_handler,
             input_processing_state: mutableStateFlow(InputProcessingState::Idle),
             request_window_estimate_flow: mutableStateFlow(None),
-            api_preferences: ApiPreferencesMirror,
-            tool_processing_scope: ToolProcessingScopeMirror,
-            package_manager: PackageManagerMirror,
             provider_runtime_context,
             shared_state: Arc::new(Mutex::new(EnhancedAISharedState::default())),
         }
@@ -906,17 +789,6 @@ impl EnhancedAIService {
             .expect("EnhancedAIService shared_state mutex poisoned")
     }
 
-    /// Returns the model service configured for a functional prompt role.
-    pub fn getAIServiceForFunction(
-        &mut self,
-        _functionType: FunctionType,
-        _chatProviderIdOverride: Option<String>,
-        _chatModelIdOverride: Option<String>,
-        runtime: &SendMessageRuntime,
-    ) -> SharedAIServiceHandle {
-        runtime.aiService.clone()
-    }
-
     pub fn getProviderAndModelForFunction(&self, providerModel: &str) -> (String, String) {
         let colonIndex = providerModel
             .find(':')
@@ -925,16 +797,6 @@ impl EnhancedAIService {
             providerModel[..colonIndex].to_string(),
             providerModel[colonIndex + 1..].to_string(),
         )
-    }
-
-    pub fn getModelConfigForFunction(
-        &mut self,
-        _functionType: FunctionType,
-        _chatProviderIdOverride: Option<String>,
-        _chatModelIdOverride: Option<String>,
-        runtime: &SendMessageRuntime,
-    ) -> ResolvedModelConfig {
-        runtime.modelConfig.clone()
     }
 
     pub async fn refreshServiceForFunction(&mut self, functionType: FunctionType) {
@@ -949,16 +811,6 @@ impl EnhancedAIService {
             .refreshAllServices()
             .await
             .expect("refreshAllServices must succeed");
-    }
-
-    pub fn getModelParametersForFunction(
-        &mut self,
-        _functionType: FunctionType,
-        _chatProviderIdOverride: Option<String>,
-        _chatModelIdOverride: Option<String>,
-        runtime: &SendMessageRuntime,
-    ) -> Vec<ModelParameter<Value>> {
-        runtime.modelParameters.clone()
     }
 
     pub fn publishRequestWindowEstimate(&mut self, windowSize: i64) {
@@ -1064,20 +916,27 @@ impl EnhancedAIService {
     /// Applies the committed prefix after hooks, then places a new switch before the current input.
     fn finalizeHistory(
         mut preparedHistory: Vec<PromptTurn>,
-        pinnedSystem: Option<String>,
+        context: HistoryFinalization,
         callbacks: Option<&(dyn SendMessageCallbacks + Send + Sync)>,
         originalCurrentMessage: &str,
         finalizedCurrentMessage: &str,
     ) -> Result<Vec<PromptTurn>, AiServiceError> {
+        let HistoryFinalization { pinnedSystem, fileDirectory } = context;
         let mut switch = None;
         if pinnedSystem.is_some() || callbacks.is_some() {
-            let system = preparedHistory.iter_mut().find(|turn| turn.kind == PromptTurnKind::SYSTEM)
+            let system = preparedHistory
+                .iter_mut()
+                .find(|turn| turn.kind == PromptTurnKind::SYSTEM)
                 .ok_or_else(|| AiServiceError::RequestFailed("Finalized chat has no system prompt".into()))?;
             switch = match callbacks {
-                Some(callbacks) => callbacks.onSystemPrompt(&mut system.content).map_err(AiServiceError::RequestFailed)?,
+                Some(callbacks) => {
+                    callbacks.onSystemPrompt(&mut system.content).map_err(AiServiceError::RequestFailed)?
+                }
                 None => None,
             };
-            if let Some(prefix) = pinnedSystem { system.content = prefix; }
+            if let Some(prefix) = pinnedSystem {
+                system.content = prefix;
+            }
         }
         let mut history = apply_finalized_current_user_turn(
             preparedHistory,
@@ -1085,12 +944,13 @@ impl EnhancedAIService {
             finalizedCurrentMessage,
         );
         if let Some(switch) = switch {
-            let position = if !finalizedCurrentMessage.is_empty() {
-                history.len() - 1
-            } else {
-                history.len()
-            };
+            let position =
+                if !finalizedCurrentMessage.is_empty() { history.len() - 1 } else { history.len() };
             history.insert(position, switch);
+        }
+        // Signed thinking binds the preceding text, including paths in image attachment tags.
+        if let Some(base) = fileDirectory {
+            use_relative_attachment_paths(&mut history, &base);
         }
         Ok(history)
     }
@@ -1107,21 +967,13 @@ impl EnhancedAIService {
         participantId: Option<String>,
         proxySenderName: Option<String>,
         isSubTask: bool,
-        functionType: FunctionType,
-        chatProviderIdOverride: Option<String>,
-        chatModelIdOverride: Option<String>,
         purpose: PromptPreparationPurpose,
         runtime: &SendMessageRuntime,
-    ) -> Result<(Vec<PromptTurn>, Option<String>), AiServiceError> {
+    ) -> Result<(Vec<PromptTurn>, HistoryFinalization), AiServiceError> {
         let pinnedSystem = chatHistory.first().is_some_and(|turn| {
             turn.kind == PromptTurnKind::SYSTEM && turn.metadata.contains_key("host.chat.switch")
         }).then(|| chatHistory.remove(0).content);
-        let config = self.getModelConfigForFunction(
-            functionType,
-            chatProviderIdOverride,
-            chatModelIdOverride,
-            runtime,
-        );
+        let config = &runtime.modelConfig;
         let useToolCallApi = config.capabilities.toolCall;
         let chatModelHasDirectImage = config.capabilities.directImage;
         let chatModelHasDirectAudio = config.capabilities.directAudio;
@@ -1154,7 +1006,7 @@ impl EnhancedAIService {
             Some(storage) => toolContext.fileDirectory(storage).map_err(AiServiceError::RequestFailed)?,
             None => workspacePath.clone(),
         };
-        let mut history = ToolExecutionManager::scopeToolRuntimeContext(toolContext, self.conversation_service
+        let history = ToolExecutionManager::scopeToolRuntimeContext(toolContext, self.conversation_service
             .prepare_conversation_history(
                 PrepareConversationHistoryRequest {
                     chat_history: chatHistory,
@@ -1183,10 +1035,7 @@ impl EnhancedAIService {
                 &system_prompt_composer,
                 runtime.useEnglish,
             )).await.map_err(AiServiceError::RequestFailed)?;
-        if let Some(base) = fileDirectory {
-            ConversationService::use_relative_attachment_paths(&mut history, &base);
-        }
-        Ok((history, pinnedSystem))
+        Ok((history, HistoryFinalization { pinnedSystem, fileDirectory }))
     }
 
     /// Prepares a text-only assistant reply through the real conversation prompt and accounting pipeline.
@@ -1295,11 +1144,10 @@ impl EnhancedAIService {
         };
         let mut runtime = self.createSendMessageRuntime(&sendOptions, configuration.clone())?;
         runtime.promptMetadata.insert("promptPreparationId".into(), uuid::Uuid::new_v4().to_string());
-        let (history, pinnedSystem) = self.prepareConversationHistory(
+        let (history, finalization) = self.prepareConversationHistory(
             messages, String::new(), sendOptions.chatId.clone(), options.workspacePath.clone(),
             options.workspaceFolders.clone(), options.promptFunctionType.clone(),
-            sendOptions.executionParticipantId.clone(), None, false, FunctionType::CHAT,
-            None, None, PromptPreparationPurpose::Send, &runtime,
+            sendOptions.executionParticipantId.clone(), None, false, PromptPreparationPurpose::Send, &runtime,
         ).await?;
         let tools = self.composeAvailableTools(
             FunctionType::CHAT, sendOptions.chatId.clone(), options.promptFunctionType.clone(),
@@ -1318,8 +1166,8 @@ impl EnhancedAIService {
             prompt_function_type: Some(prompt_function_type_name(&options.promptFunctionType).into()),
             raw_input: Some(String::new()), processed_input: Some(String::new()),
             prepared_history: history,
-            model_parameters: serializePromptHookModelParameters(&runtime.modelParameters),
-            available_tools: serializePromptHookToolPrompts(&tools), metadata,
+            model_parameters: serialize_model_parameters(&runtime.modelParameters),
+            available_tools: serialize_tools(&tools), metadata,
             ..PromptHookContext::default()
         }, &prompt_hooks).await.map_err(AiServiceError::RequestFailed)?;
         let finalized = self.applyPromptFinalizeHooks(PromptHookContext {
@@ -1328,7 +1176,7 @@ impl EnhancedAIService {
         let processed = finalized.processed_input.ok_or_else(||
             AiServiceError::RequestFailed("Summary preparation removed processed input".into()))?;
         Ok(Self::conversationContext(
-            &runtime, Self::finalizeHistory(finalized.prepared_history, pinnedSystem, None, "", &processed)?,
+            &runtime, Self::finalizeHistory(finalized.prepared_history, finalization, None, "", &processed)?,
             tools, true,
         ))
     }
@@ -1508,12 +1356,12 @@ impl EnhancedAIService {
         promptFunctionType: PromptFunctionType,
         participantId: Option<String>,
         proxySenderName: Option<String>,
-        chatProviderIdOverride: Option<String>,
-        chatModelIdOverride: Option<String>,
+        _chatProviderIdOverride: Option<String>,
+        _chatModelIdOverride: Option<String>,
         publishEstimate: bool,
-        mut runtime: SendMessageRuntime,
+        runtime: SendMessageRuntime,
     ) -> Result<(i64, Option<ContextWindowBreakdown>), AiServiceError> {
-        let (preparedHistory, pinnedSystem) = self
+        let (preparedHistory, finalization) = self
             .prepareConversationHistory(
                 chatHistory,
                 message.clone(),
@@ -1524,9 +1372,6 @@ impl EnhancedAIService {
                 participantId.clone(),
                 proxySenderName,
                 false,
-                FunctionType::CHAT,
-                chatProviderIdOverride.clone(),
-                chatModelIdOverride.clone(),
                 PromptPreparationPurpose::Estimate,
                 &runtime,
             )
@@ -1535,18 +1380,6 @@ impl EnhancedAIService {
             FunctionType::CHAT, chatId.clone(), promptFunctionType.clone(),
             workspacePath.clone(), workspaceFolders, &runtime,
         ).await?;
-        let modelParameters = self.getModelParametersForFunction(
-            FunctionType::CHAT,
-            chatProviderIdOverride.clone(),
-            chatModelIdOverride.clone(),
-            &runtime,
-        );
-        let serviceForFunction = self.getAIServiceForFunction(
-            FunctionType::CHAT,
-            chatProviderIdOverride,
-            chatModelIdOverride,
-            &mut runtime,
-        );
         let mut metadata = btree_to_value_map(&runtime.promptMetadata);
         metadata.extend(self.buildPromptFinalizeMetadata(
             chatId.clone(),
@@ -1565,8 +1398,8 @@ impl EnhancedAIService {
             raw_input: Some(message.clone()),
             processed_input: Some(message.clone()),
             prepared_history: preparedHistory,
-            model_parameters: serializePromptHookModelParameters(&modelParameters),
-            available_tools: serializePromptHookToolPrompts(&availableTools),
+            model_parameters: serialize_model_parameters(&runtime.modelParameters),
+            available_tools: serialize_tools(&availableTools),
             metadata,
             ..PromptHookContext::default()
         };
@@ -1578,10 +1411,10 @@ impl EnhancedAIService {
         let processedInput = finalized.processed_input
             .ok_or_else(|| AiServiceError::RequestFailed("Estimate hooks removed processed input".into()))?;
         let preparedHistory = Self::finalizeHistory(
-            finalized.prepared_history, pinnedSystem, None, &message, &processedInput,
+            finalized.prepared_history, finalization, None, &message, &processedInput,
         )?;
         self.estimatePreparedRequestWindowWithBreakdown(
-            serviceForFunction,
+            runtime.aiService,
             &preparedHistory,
             &availableTools,
             publishEstimate,
@@ -1951,6 +1784,156 @@ impl EnhancedAIService {
         Ok(responseStream)
     }
 
+    async fn prepareSendRequest(
+        &mut self,
+        options: &SendMessageOptions,
+        runtime: &mut SendMessageRuntime,
+        context: &mut MessageExecutionContext,
+    ) -> Result<Option<PreparedRequestWindow>, AiServiceError> {
+        // System composition and finalization belong to one preparation. Estimates
+        // use their own runtime and intentionally do not inherit this identity.
+        runtime.promptMetadata.insert("promptPreparationId".to_string(), uuid::Uuid::new_v4().to_string());
+        AppLogger::v_with_level(
+            TAG,
+            &format!(
+                "sendMessage调用开始: 功能类型={}, 提示词类型={}",
+                function_type_name(&options.functionType),
+                prompt_function_type_name(&options.promptFunctionType)
+            ),
+            operit_util::AppLogger::VERBOSE_LEVEL_2,
+        );
+
+        self.shared_state().pendingRouteChange = None;
+        if !options.isSubTask {
+            self.shared_state().responseRound = 0;
+            self.setInputProcessingState(InputProcessingState::Processing {
+                message: "enhanced_processing_message".to_string(),
+            });
+        }
+
+        let runtimeSupport = self.provider_runtime_context.shared_support();
+        let startTime = runtimeSupport.messageTimingNow();
+        let (preparedHistory, finalization) = self
+            .prepareConversationHistory(
+                std::mem::take(&mut context.conversationHistory),
+                options.message.clone(),
+                options.chatId.clone(),
+                options.workspacePath.clone(),
+                options.workspaceFolders.clone(),
+                options.promptFunctionType.clone(),
+                Some(runtime.chatConfiguration.profile.id.clone()),
+                options.proxySenderName.clone(),
+                options.isSubTask,
+                PromptPreparationPurpose::Send,
+                runtime,
+            )
+            .await?;
+        let tAfterPrepareHistory = runtimeSupport.messageTimingNow();
+        AppLogger::v_with_level(
+            TAG,
+            &format!(
+                "sendMessage本地耗时: prepareConversationHistory={}ms",
+                tAfterPrepareHistory.startedAtMs.saturating_sub(startTime.startedAtMs)
+            ),
+            operit_util::AppLogger::VERBOSE_LEVEL_2,
+        );
+
+        if !self.isExecutionContextActive(context) {
+            return Ok(None);
+        }
+
+        if !options.isSubTask {
+            self.setInputProcessingState(InputProcessingState::Connecting {
+                message: "enhanced_connecting_service".to_string(),
+            });
+        }
+
+        let availableTools = self
+            .composeAvailableTools(
+                options.functionType.clone(),
+                options.chatId.clone(),
+                options.promptFunctionType.clone(),
+                options.workspacePath.clone(),
+                options.workspaceFolders.clone(),
+                runtime,
+            )
+            .await?;
+        let tAfterGetTools = runtimeSupport.messageTimingNow();
+        AppLogger::v_with_level(
+            TAG,
+            &format!(
+                "sendMessage本地耗时: getAvailableToolsForFunction={}ms",
+                tAfterGetTools.startedAtMs.saturating_sub(tAfterPrepareHistory.startedAtMs)
+            ),
+            operit_util::AppLogger::VERBOSE_LEVEL_2,
+        );
+        let mut finalizeMetadata = btree_to_value_map(&runtime.promptMetadata);
+        finalizeMetadata.extend(self.buildPromptFinalizeMetadata(
+            options.chatId.clone(),
+            Some(runtime.chatConfiguration.profile.id.clone()),
+            options.workspacePath.clone(),
+            &runtime.permissionMode,
+            options.enableThinking,
+            options.stream,
+            options.isSubTask,
+        )?);
+        let mut prompt = PromptHookContext {
+            chat_id: options.chatId.clone(),
+            function_type: Some(function_type_name(&options.functionType).into()),
+            prompt_function_type: Some(prompt_function_type_name(&options.promptFunctionType).into()),
+            raw_input: Some(options.message.clone()),
+            processed_input: Some(options.message.clone()),
+            prepared_history: preparedHistory,
+            model_parameters: serialize_model_parameters(&runtime.modelParameters),
+            available_tools: serialize_tools(&availableTools),
+            metadata: finalizeMetadata,
+            ..PromptHookContext::default()
+        };
+        let hooks = self.provider_runtime_context.prompt_hooks();
+        for stage in ["before_finalize_prompt", "before_send_to_model"] {
+            prompt.stage = stage.into();
+            let previousInput = prompt.processed_input.clone();
+            prompt =
+                hooks.dispatchPromptFinalizeHooks(prompt).await.map_err(AiServiceError::RequestFailed)?;
+            prompt.processed_input = prompt.processed_input.or(previousInput);
+        }
+
+        // Later tool rounds must see the same parameter overrides as the first request.
+        runtime.modelParameters =
+            deserialize_model_parameters(&prompt.model_parameters).map_err(AiServiceError::RequestFailed)?;
+
+        if !self.isExecutionContextActive(context) {
+            return Ok(None);
+        }
+        context.conversationHistory = Self::finalizeHistory(
+            prompt.prepared_history,
+            finalization,
+            options.callbacks.as_deref(),
+            &options.message,
+            prompt.processed_input.as_deref().unwrap_or(&options.message),
+        )?;
+        let requestHistory = &context.conversationHistory;
+        let requestWindowSize =
+            runtime.aiService.lock().await.calculate_input_tokens(requestHistory, &availableTools).await?;
+        let mut window = PreparedRequestWindow::default();
+        window.advance(requestHistory, availableTools);
+        self.publishRequestWindowEstimateWithBreakdown(
+            requestWindowSize,
+            window.breakdown(requestWindowSize),
+        );
+        let tBeforeRequest = runtimeSupport.messageTimingNow();
+        AppLogger::v_with_level(
+            TAG,
+            &format!(
+                "sendMessage请求前准备耗时: {}ms, 流式输出: {}",
+                tBeforeRequest.startedAtMs.saturating_sub(startTime.startedAtMs),
+                options.stream
+            ),
+            operit_util::AppLogger::VERBOSE_LEVEL_2,
+        );
+        Ok(self.isExecutionContextActive(context).then_some(window))
+    }
+
     async fn executeSendMessageWithRuntime(
         &mut self,
         options: SendMessageOptions,
@@ -1964,319 +1947,49 @@ impl EnhancedAIService {
             self.unregisterExecutionContext(&execContext);
             return Ok(());
         }
-        // System composition and finalization belong to one preparation. Estimates
-        // use their own runtime and intentionally do not inherit this identity.
-        runtime.promptMetadata.insert(
-            "promptPreparationId".to_string(),
-            uuid::Uuid::new_v4().to_string(),
-        );
-        let message = options.message.clone();
-        let chatId = options.chatId.clone();
-        let logChatId = chatId
-            .clone()
-            .unwrap_or_else(|| "__DEFAULT_CHAT__".to_string());
-        let workspacePath = options.workspacePath.clone();
-        let functionType = options.functionType.clone();
-        let promptFunctionType = options.promptFunctionType.clone();
-        let enableThinking = options.enableThinking;
-        let maxTokens = options.maxTokens;
-        let tokenUsageThreshold = options.tokenUsageThreshold;
-        let isSubTask = options.isSubTask;
-        let participantName = options.participantName.clone();
-        let participantId = Some(runtime.chatConfiguration.profile.id.clone());
-        let proxySenderName = options.proxySenderName.clone();
-        let callbacks = options.callbacks;
-        let chatProviderIdOverride = options.chatProviderIdOverride.clone();
-        let chatModelIdOverride = options.chatModelIdOverride.clone();
-        let stream = options.stream;
-        let disableWarning = options.disableWarning;
-        let onNonFatalError = options.onNonFatalError;
-        let onTokenLimitExceeded = options.onTokenLimitExceeded;
-        let onToolInvocation = options.onToolInvocation;
-        AppLogger::v_with_level(
-            TAG,
-            &format!(
-                "sendMessage调用开始: 功能类型={}, 提示词类型={}",
-                function_type_name(&functionType),
-                prompt_function_type_name(&promptFunctionType)
-            ),
-            operit_util::AppLogger::VERBOSE_LEVEL_2,
-        );
-
-        {
-            let mut shared = self.shared_state();
-            shared.pendingRouteChange = None;
-        }
-
-        let mut lifecycle = Vec::new();
-        if !isSubTask {
-            self.shared_state().responseRound = 0;
-            lifecycle.push(SendMessageLifecycleStage::SetProcessingState);
-            self.setInputProcessingState(InputProcessingState::Processing {
-                message: "enhanced_processing_message".to_string(),
-            });
-        }
-
+        let Some(window) = self.prepareSendRequest(&options, &mut runtime, &mut execContext).await? else {
+            self.unregisterExecutionContext(&execContext);
+            return Ok(());
+        };
         let runtimeSupport = self.provider_runtime_context.shared_support();
-        let startTime = runtimeSupport.messageTimingNow();
-        lifecycle.push(SendMessageLifecycleStage::PrepareConversationHistory);
-        let (preparedHistory, pinnedSystem) = self
-            .prepareConversationHistory(
-                execContext.conversationHistory.clone(),
-                message.clone(),
-                chatId.clone(),
-                workspacePath.clone(),
-                options.workspaceFolders.clone(),
-                promptFunctionType.clone(),
-                participantId.clone(),
-                proxySenderName.clone(),
-                isSubTask,
-                functionType.clone(),
-                chatProviderIdOverride.clone(),
-                chatModelIdOverride.clone(),
-                PromptPreparationPurpose::Send,
-                &runtime,
-            )
-            .await?;
-        let tAfterPrepareHistory = runtimeSupport.messageTimingNow();
-        AppLogger::v_with_level(
-            TAG,
-            &format!(
-                "sendMessage本地耗时: prepareConversationHistory={}ms",
-                tAfterPrepareHistory
-                    .startedAtMs
-                    .saturating_sub(startTime.startedAtMs)
-            ),
-            operit_util::AppLogger::VERBOSE_LEVEL_2,
-        );
-        lifecycle.push(SendMessageLifecycleStage::SyncPreparedHistoryToExecutionContext);
-        execContext.conversationHistory.clear();
-        execContext
-            .conversationHistory
-            .extend(preparedHistory.clone());
-
-        if !self.isExecutionContextActive(&execContext) {
-            self.unregisterExecutionContext(&execContext);
-            return Ok(());
-        }
-
-        if !isSubTask {
-            lifecycle.push(SendMessageLifecycleStage::SetConnectingState);
-            self.setInputProcessingState(InputProcessingState::Connecting {
-                message: "enhanced_connecting_service".to_string(),
-            });
-        }
-
-        lifecycle.push(SendMessageLifecycleStage::GetModelParametersForFunction);
-        let modelParameters = self.getModelParametersForFunction(
-            functionType.clone(),
-            chatProviderIdOverride.clone(),
-            chatModelIdOverride.clone(),
-            &runtime,
-        );
-        let tAfterModelParams = runtimeSupport.messageTimingNow();
-        AppLogger::v_with_level(
-            TAG,
-            &format!(
-                "sendMessage本地耗时: getModelParametersForFunction={}ms",
-                tAfterModelParams
-                    .startedAtMs
-                    .saturating_sub(tAfterPrepareHistory.startedAtMs)
-            ),
-            operit_util::AppLogger::VERBOSE_LEVEL_2,
-        );
-        lifecycle.push(SendMessageLifecycleStage::GetAvailableToolsForFunction);
-        let availableTools = self.composeAvailableTools(
-            functionType.clone(), chatId.clone(), promptFunctionType.clone(),
-            workspacePath.clone(), options.workspaceFolders.clone(), &runtime,
-        ).await?;
-        let tAfterGetTools = runtimeSupport.messageTimingNow();
-        AppLogger::v_with_level(
-            TAG,
-            &format!(
-                "sendMessage本地耗时: getAvailableToolsForFunction={}ms",
-                tAfterGetTools
-                    .startedAtMs
-                    .saturating_sub(tAfterModelParams.startedAtMs)
-            ),
-            operit_util::AppLogger::VERBOSE_LEVEL_2,
-        );
-        lifecycle.push(SendMessageLifecycleStage::GetAIServiceForFunction);
-        let serviceForFunction = self.getAIServiceForFunction(
-            functionType.clone(),
-            chatProviderIdOverride.clone(),
-            chatModelIdOverride.clone(),
-            &mut runtime,
-        );
-        let tAfterGetService = runtimeSupport.messageTimingNow();
-        AppLogger::v_with_level(
-            TAG,
-            &format!(
-                "sendMessage本地耗时: getAIServiceForFunction={}ms",
-                tAfterGetService
-                    .startedAtMs
-                    .saturating_sub(tAfterGetTools.startedAtMs)
-            ),
-            operit_util::AppLogger::VERBOSE_LEVEL_2,
-        );
-        let mut finalProcessedInput = message.clone();
-        let mut finalPreparedHistory = preparedHistory;
-        let mut finalizeMetadata = btree_to_value_map(&runtime.promptMetadata);
-        finalizeMetadata.extend(self.buildPromptFinalizeMetadata(
-            chatId.clone(),
-            participantId.clone(),
-            workspacePath.clone(),
-            &runtime.permissionMode,
-            enableThinking,
-            stream,
-            isSubTask,
-        )?);
-        let prompt_hooks = self.provider_runtime_context.prompt_hooks();
-        let beforeFinalizeContext = self
-            .applyPromptFinalizeHooks(
-                PromptHookContext {
-                    stage: "before_finalize_prompt".to_string(),
-                    chat_id: chatId.clone(),
-                    function_type: Some(function_type_name(&functionType).to_string()),
-                    prompt_function_type: Some(
-                        prompt_function_type_name(&promptFunctionType).to_string(),
-                    ),
-                    raw_input: Some(message.clone()),
-                    processed_input: Some(finalProcessedInput.clone()),
-                    prepared_history: finalPreparedHistory.clone(),
-                    model_parameters: serializePromptHookModelParameters(&modelParameters),
-                    available_tools: serializePromptHookToolPrompts(&availableTools),
-                    metadata: finalizeMetadata,
-                    ..PromptHookContext::default()
-                },
-                &prompt_hooks,
-            )
-            .await
-            .map_err(AiServiceError::RequestFailed)?;
-        lifecycle.push(SendMessageLifecycleStage::BeforeFinalizePromptHook);
-        if let Some(processedInput) = beforeFinalizeContext.processed_input.clone() {
-            finalProcessedInput = processedInput;
-        }
-        finalPreparedHistory = beforeFinalizeContext.prepared_history.clone();
-
-        let beforeSendContext = self
-            .applyPromptFinalizeHooks(
-                PromptHookContext {
-                    stage: "before_send_to_model".to_string(),
-                    processed_input: Some(finalProcessedInput.clone()),
-                    prepared_history: finalPreparedHistory.clone(),
-                    ..beforeFinalizeContext
-                },
-                &prompt_hooks,
-            )
-            .await
-            .map_err(AiServiceError::RequestFailed)?;
-        lifecycle.push(SendMessageLifecycleStage::BeforeSendToModelHook);
-        if let Some(processedInput) = beforeSendContext.processed_input.clone() {
-            finalProcessedInput = processedInput;
-        }
-        finalPreparedHistory = beforeSendContext.prepared_history.clone();
-
-        // Finalize hooks own the request parameter override: the base list is
-        // serialized into their payload, mutations replace it as a whole, and
-        // the rebuilt list is written back so later tool rounds reuse it.
-        lifecycle.push(SendMessageLifecycleStage::ApplyPromptHookModelParameters);
-        let modelParameters = deserialize_prompt_hook_model_parameters(
-            &beforeSendContext.model_parameters,
-        )
-        .map_err(AiServiceError::RequestFailed)?;
-        runtime.modelParameters = modelParameters.clone();
-
-        lifecycle.push(SendMessageLifecycleStage::StripGeminiThoughtSignatureMeta);
-
-        lifecycle.push(SendMessageLifecycleStage::ApplyFinalizedCurrentUserTurn);
-        if !self.isExecutionContextActive(&execContext) { return Ok(()); }
-        let requestHistory = Self::finalizeHistory(
-            finalPreparedHistory,
-            pinnedSystem,
-            callbacks.as_deref(),
-            &message,
-            &finalProcessedInput,
-        )?;
-        lifecycle.push(SendMessageLifecycleStage::SyncRequestHistoryToExecutionContext);
-        execContext.conversationHistory.clear();
-        execContext
-            .conversationHistory
-            .extend(requestHistory.clone());
-        lifecycle.push(SendMessageLifecycleStage::EstimatePreparedRequestWindow);
-        let requestWindowSize = serviceForFunction.lock().await
-            .calculate_input_tokens(&requestHistory, &availableTools).await?;
-        let mut window = PreparedRequestWindow::default();
-        window.advance(&requestHistory, availableTools);
-        self.publishRequestWindowEstimateWithBreakdown(requestWindowSize, window.breakdown(requestWindowSize));
-        let availableTools = &window.availableTools;
-        if !self.isExecutionContextActive(&execContext) {
-            self.unregisterExecutionContext(&execContext);
-            return Ok(());
-        }
-        let tBeforeRequest = runtimeSupport.messageTimingNow();
-        AppLogger::v_with_level(
-            TAG,
-            &format!(
-                "sendMessage请求前准备耗时: {}ms, 流式输出: {}",
-                tBeforeRequest
-                    .startedAtMs
-                    .saturating_sub(startTime.startedAtMs),
-                stream
-            ),
-            operit_util::AppLogger::VERBOSE_LEVEL_2,
-        );
+        let logChatId = options.chatId.as_deref().unwrap_or("__DEFAULT_CHAT__");
         let requestStartTime = runtimeSupport.messageTimingNow();
-        let _ = requestWindowSize;
-
-        lifecycle.push(SendMessageLifecycleStage::SendMessageRequest);
         let providerModel = {
-            let service = serviceForFunction.lock().await;
+            let service = runtime.aiService.lock().await;
             service.provider_model()
         };
         AppLogger::v_with_level(
             TAG,
-            &format!(
-                "provider send_message begin chatId={} providerModel={}",
-                logChatId, providerModel
-            ),
+            &format!("provider send_message begin chatId={} providerModel={}", logChatId, providerModel),
             operit_util::AppLogger::VERBOSE_LEVEL_3,
         );
-        let providerOnNonFatalError = provider_error_callback(onNonFatalError, callbacks.clone());
         let (turnUsage, tokenRequest);
         let providerResult = {
-            let mut service = serviceForFunction.lock().await;
+            let mut service = runtime.aiService.lock().await;
             if !self.isExecutionContextActive(&execContext) {
                 self.unregisterExecutionContext(&execContext);
                 return Ok(());
             }
             service.reset_token_counts();
             (turnUsage, tokenRequest) = self.beginRequestTokenUsage(
-                &execContext, serviceForFunction.clone(), functionType.clone(),
-                UsageRequestSource::CHAT_RESPONSE, chatId.clone(),
+                &execContext,
+                runtime.aiService.clone(),
+                options.functionType.clone(),
+                UsageRequestSource::CHAT_RESPONSE,
+                options.chatId.clone(),
             )?;
             tokenRequest.setAttribution(
-                stream,
+                options.stream,
                 runtime.modelConfig.providerId.clone(),
                 String::new(),
                 mask_api_key_fingerprint(&runtime.modelConfig.apiKey),
             );
             service
-                .send_message(SendMessageRequest {
-                    chat_history: requestHistory.clone(),
-                    model_parameters: modelParameters.clone(),
-                    thinking: RequestThinking::for_model(
-                        &runtime.modelConfig.thinking,
-                        runtime.modelConfig.thinkingLevel,
-                        enableThinking,
-                    ),
-                    stream,
-                    available_tools: availableTools.clone(),
-                    preserve_think_in_history: false,
-                    enable_retry: true,
-                    on_non_fatal_error: providerOnNonFatalError,
-                    on_tool_invocation: onToolInvocation.clone(),
-                })
+                .send_message(options.provider_request(
+                    &runtime,
+                    &execContext.conversationHistory,
+                    &window.availableTools,
+                ))
                 .await
         };
         let mut provider_stream = match providerResult {
@@ -2288,40 +2001,58 @@ impl EnhancedAIService {
                     UsageRequestStatus::FAILED
                 });
                 turnUsage.finishRequest(&tokenRequest, runtimeSupport.as_ref()).await;
-                self.invalidateExecutionContext(
-                    &mut execContext,
-                    "sendMessage.provider.error".to_string(),
-                );
+                self.invalidateExecutionContext(&mut execContext, "sendMessage.provider.error".to_string());
                 AppLogger::e(TAG, &format!("发送消息时发生错误: {}", error));
                 self.unregisterExecutionContext(&execContext);
                 return Err(error);
             }
         };
         execContext.preparedRequest = Some(window);
-        lifecycle.push(SendMessageLifecycleStage::StartAssistantResponseRound);
         self.startAssistantResponseRound(&mut execContext);
-        if !isSubTask { self.shared_state().responseRound = execContext.roundManager.roundIndex; }
+        if !options.isSubTask {
+            self.shared_state().responseRound = execContext.roundManager.roundIndex;
+        }
 
-        lifecycle.push(SendMessageLifecycleStage::CollectResponseStream);
-        let mut totalChars = 0;
+        let mut totalChars = 0usize;
         let mut isFirstChunk = true;
         let mut chunkCount = 0;
-        let mut lastLogTime = runtimeSupport.messageTimingNow().startedAtMs;
         let activeExecutionState = self.shared_state.clone();
         let mut collectionError = None;
-        provider_stream.collect(&mut |event| {
-            if !Self::isExecutionContextActiveInSharedState(&activeExecutionState, &execContext) || collectionError.is_some() { return; }
-            if isFirstChunk && event.has_model_output() {
-                if !isSubTask { self.setInputProcessingState(InputProcessingState::Receiving { message: "enhanced_receiving_response".into() }); }
-                isFirstChunk = false;
-                runtimeSupport.logMessageTiming("enhanced.sendMessage.firstResponseChunk", requestStartTime.clone(), Some(format!("functionType={}, stream={}", function_type_name(&functionType), stream)));
-            }
-            if event.has_model_output() { tokenRequest.markFirstOutput(); }
-            chunkCount += 1;
-            totalChars += event.payload_bytes() as i32;
-            collectionError = Self::forwardResponseEvent(&mut execContext, &responseStream, event).err();
-        }).await;
-        if let Some(error) = collectionError { return Err(AiServiceError::RequestFailed(error)); }
+        provider_stream
+            .collect(&mut |event| {
+                if !Self::isExecutionContextActiveInSharedState(&activeExecutionState, &execContext)
+                    || collectionError.is_some()
+                {
+                    return;
+                }
+                if isFirstChunk && event.has_model_output() {
+                    if !options.isSubTask {
+                        self.setInputProcessingState(InputProcessingState::Receiving {
+                            message: "enhanced_receiving_response".into(),
+                        });
+                    }
+                    isFirstChunk = false;
+                    runtimeSupport.logMessageTiming(
+                        "enhanced.sendMessage.firstResponseChunk",
+                        requestStartTime.clone(),
+                        Some(format!(
+                            "functionType={}, stream={}",
+                            function_type_name(&options.functionType),
+                            options.stream
+                        )),
+                    );
+                }
+                if event.has_model_output() {
+                    tokenRequest.markFirstOutput();
+                }
+                chunkCount += 1;
+                totalChars += event.payload_bytes();
+                collectionError = Self::forwardResponseEvent(&mut execContext, &responseStream, event).err();
+            })
+            .await;
+        if let Some(error) = collectionError {
+            return Err(AiServiceError::RequestFailed(error));
+        }
 
         if !self.isExecutionContextActive(&execContext) {
             tokenRequest.markStatus(UsageRequestStatus::CANCELLED);
@@ -2340,7 +2071,6 @@ impl EnhancedAIService {
             return Err(error);
         }
 
-        lifecycle.push(SendMessageLifecycleStage::PersistTokenUsage);
         let (inputTokens, cachedInputTokens, outputTokens) =
             (tokens.input, tokens.cached_input, tokens.output);
         AppLogger::i(
@@ -2363,7 +2093,7 @@ impl EnhancedAIService {
             TAG,
             &format!(
                 "Token count updated for {}. Input: {}, Output: {}, CachedInput: {}. Turn Accumulated: {}, {}, {}",
-                function_type_name(&functionType),
+                function_type_name(&options.functionType),
                 inputTokens,
                 outputTokens,
                 cachedInputTokens,
@@ -2378,47 +2108,32 @@ impl EnhancedAIService {
             requestStartTime.clone(),
             Some(format!(
                 "functionType={}, totalChars={}, stream={}",
-                function_type_name(&functionType),
+                function_type_name(&options.functionType),
                 totalChars,
-                stream
+                options.stream
             )),
         );
-        let _ = totalChars;
 
-        lifecycle.push(SendMessageLifecycleStage::ProcessStreamCompletion);
-        if let Err(error) = self
-            .processStreamCompletion(
-                &responseStream,
-                &mut execContext,
-                functionType,
-                promptFunctionType,
-                enableThinking,
-                onNonFatalError,
-                onTokenLimitExceeded,
-                maxTokens,
-                tokenUsageThreshold,
-                isSubTask,
-                participantName,
-                participantId,
-                chatId.clone(),
-                onToolInvocation,
-                chatProviderIdOverride.clone(),
-                chatModelIdOverride,
-                stream,
-                disableWarning,
-                callbacks,
-                &mut runtime,
-            )
-            .await
+        if let Err(error) =
+            self.processStreamCompletion(&responseStream, &mut execContext, &options, &mut runtime).await
         {
-            self.invalidateExecutionContext(
-                &mut execContext,
-                "processStreamCompletion.error".to_string(),
-            );
+            self.invalidateExecutionContext(&mut execContext, "processStreamCompletion.error".to_string());
             AppLogger::e(TAG, &format!("处理流完成时发生错误: {}", error));
             self.unregisterExecutionContext(&execContext);
             return Err(error);
         }
+        self.finishSendRequest(&options, &runtime, execContext, responseStream).await
+    }
+
+    async fn finishSendRequest(
+        &mut self,
+        options: &SendMessageOptions,
+        runtime: &SendMessageRuntime,
+        mut execContext: MessageExecutionContext,
+        responseStream: SharedAiResponseStream,
+    ) -> Result<(), AiServiceError> {
+        let runtimeSupport = self.provider_runtime_context.shared_support();
+        let logChatId = options.chatId.as_deref().unwrap_or("__DEFAULT_CHAT__");
         AppLogger::v_with_level(
             TAG,
             &format!(
@@ -2441,17 +2156,21 @@ impl EnhancedAIService {
             return Ok(());
         }
 
-        let mut preparedRequest = execContext.preparedRequest.take()
+        let mut preparedRequest = execContext
+            .preparedRequest
+            .take()
             .expect("completed execution must retain its last prepared request");
-        preparedRequest.completeHistory(
-            &mut execContext.conversationHistory,
-            || execContext.roundManager.parts(),
-        );
+        preparedRequest
+            .completeHistory(&mut execContext.conversationHistory, || execContext.roundManager.parts());
         let contextWindowStart = runtimeSupport.messageTimingNow();
         preparedRequest.appendHistory(&execContext.conversationHistory);
-        let completedContextWindow = match runtime.aiService.lock().await.calculate_input_tokens(
-            &execContext.conversationHistory, &preparedRequest.availableTools,
-        ).await {
+        let completedContextWindow = match runtime
+            .aiService
+            .lock()
+            .await
+            .calculate_input_tokens(&execContext.conversationHistory, &preparedRequest.availableTools)
+            .await
+        {
             Ok(windowSize) => Some((windowSize, preparedRequest.breakdown(windowSize))),
             Err(error) => {
                 AppLogger::w(TAG, &format!("Completed request window estimate failed: {error}"));
@@ -2467,13 +2186,18 @@ impl EnhancedAIService {
         if let Some((windowSize, breakdown)) = completedContextWindow {
             self.publishRequestWindowEstimateWithBreakdown(windowSize, breakdown);
         }
-        if !isSubTask && !runtime.textOnly {
+        if !options.isSubTask && !runtime.textOnly {
             self.recordConversationContext(
-                chatId.as_deref(), &runtime, &execContext.conversationHistory,
-                &preparedRequest.availableTools, enableThinking,
+                options.chatId.as_deref(),
+                runtime,
+                &execContext.conversationHistory,
+                &preparedRequest.availableTools,
+                options.enableThinking,
             );
         }
-        AppLogger::v_with_level(TAG, &format!(
+        AppLogger::v_with_level(
+            TAG,
+            &format!(
             "completed request window from prepared state chatId={} executionId={} elapsedMs={} success={}",
             logChatId, execContext.executionId,
             runtimeSupport.messageTimingNow().startedAtMs.saturating_sub(contextWindowStart.startedAtMs),
@@ -2490,60 +2214,33 @@ impl EnhancedAIService {
             operit_util::AppLogger::VERBOSE_LEVEL_2,
         );
 
-        lifecycle.push(SendMessageLifecycleStage::UnregisterExecutionContext);
         self.unregisterExecutionContext(&execContext);
 
         {
             let mut shared = self.shared_state();
             shared.last_reply_content = Some(execContext.roundManager.getDisplayContent());
-            shared.last_turn_context_window =
-                completedContextWindow.map(|(windowSize, _)| windowSize);
+            shared.last_turn_context_window = completedContextWindow.map(|(windowSize, _)| windowSize);
         }
-        let _ = finalProcessedInput;
-        let _ = requestHistory;
-        let _ = requestWindowSize;
-        let _ = lifecycle;
         responseStream.close();
         AppLogger::v_with_level(
             TAG,
-            &format!(
-                "response stream closed chatId={} executionId={}",
-                logChatId, execContext.executionId
-            ),
+            &format!("response stream closed chatId={} executionId={}", logChatId, execContext.executionId),
             operit_util::AppLogger::VERBOSE_LEVEL_2,
         );
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     /// Applies finalized results and collects exactly one model response round.
     async fn processToolResults(
         &mut self,
         collector: &SharedAiResponseStream,
-        results: Vec<operit_tools::ConversationMarkupManager::ToolResult>,
+        continuation: ToolResultContinuation,
         context: &mut MessageExecutionContext,
-        functionType: FunctionType,
-        promptFunctionType: PromptFunctionType,
-        enableThinking: bool,
-        onNonFatalError: Option<fn(String)>,
-        onTokenLimitExceeded: Option<fn()>,
-        maxTokens: i32,
-        tokenUsageThreshold: f64,
-        isSubTask: bool,
-        chatId: Option<String>,
-        onToolInvocation: Option<Arc<dyn Fn(String) + Send + Sync>>,
-        chatProviderIdOverride: Option<String>,
-        chatModelIdOverride: Option<String>,
-        stream: bool,
-        toolResultParts: Vec<MessagePart>,
-        callbacks: Option<Arc<dyn SendMessageCallbacks + Send + Sync>>,
+        options: &SendMessageOptions,
         runtime: &mut SendMessageRuntime,
     ) -> Result<bool, AiServiceError> {
-        let toolNames = results
-            .iter()
-            .map(|result| result.toolName.clone())
-            .collect::<Vec<_>>()
-            .join(", ");
+        let ToolResultContinuation { results, parts: toolResultParts } = continuation;
+        let toolNames = results.iter().map(|result| result.toolName.clone()).collect::<Vec<_>>().join(", ");
         let toolResultMessageLen = toolResultParts.iter().map(|part| part.content.len()).sum::<usize>();
         if toolResultParts.is_empty() {
             return Err(AiServiceError::RequestFailed(
@@ -2551,11 +2248,8 @@ impl EnhancedAIService {
             ));
         }
 
-        let displayToolNames = if toolNames.trim().is_empty() {
-            "warning".to_string()
-        } else {
-            toolNames.clone()
-        };
+        let displayToolNames =
+            if toolNames.trim().is_empty() { "warning".to_string() } else { toolNames.clone() };
         let successCount = results.iter().filter(|result| result.success).count();
         AppLogger::v_with_level(
             TAG,
@@ -2576,7 +2270,7 @@ impl EnhancedAIService {
             return Ok(false);
         }
 
-        if !isSubTask {
+        if !options.isSubTask {
             self.setInputProcessingState(InputProcessingState::ProcessingToolResult {
                 toolName: displayToolNames.clone(),
             });
@@ -2587,7 +2281,8 @@ impl EnhancedAIService {
         }
 
         context.conversationHistory.push(PromptTurn::from_parts(
-            if results.is_empty() { PromptTurnKind::USER } else { PromptTurnKind::TOOL_RESULT }, toolResultParts,
+            if results.is_empty() { PromptTurnKind::USER } else { PromptTurnKind::TOOL_RESULT },
+            toolResultParts,
         ));
 
         AppLogger::v_with_level(
@@ -2601,11 +2296,7 @@ impl EnhancedAIService {
             ),
             operit_util::AppLogger::VERBOSE_LEVEL_2,
         );
-        if context
-            .guidanceInbox
-            .as_ref()
-            .is_some_and(ChatGuidanceInbox::hasPending)
-        {
+        if context.guidanceInbox.as_ref().is_some_and(ChatGuidanceInbox::hasPending) {
             AppLogger::i(
                 TAG,
                 &format!(
@@ -2616,7 +2307,9 @@ impl EnhancedAIService {
             return Ok(false);
         }
         self.startAssistantResponseRound(context);
-        if !isSubTask { self.shared_state().responseRound = context.roundManager.roundIndex; }
+        if !options.isSubTask {
+            self.shared_state().responseRound = context.roundManager.roundIndex;
+        }
         AppLogger::v_with_level(
             TAG,
             &format!(
@@ -2628,33 +2321,37 @@ impl EnhancedAIService {
 
         self.refreshRequestModel(
             &SendMessageOptions {
-                chatId: chatId.clone(),
-                functionType: functionType.clone(),
-                promptFunctionType: promptFunctionType.clone(),
+                chatId: options.chatId.clone(),
+                functionType: options.functionType.clone(),
+                promptFunctionType: options.promptFunctionType.clone(),
                 executionParticipantId: Some(runtime.chatConfiguration.profile.id.clone()),
-                chatProviderIdOverride: chatProviderIdOverride.clone(),
-                chatModelIdOverride: chatModelIdOverride.clone(),
+                chatProviderIdOverride: options.chatProviderIdOverride.clone(),
+                chatModelIdOverride: options.chatModelIdOverride.clone(),
                 textOnly: runtime.textOnly,
                 ..SendMessageOptions::new()
             },
             runtime,
-        ).await?;
+        )
+        .await?;
 
-        let modelParameters = self.getModelParametersForFunction(
-            functionType.clone(),
-            chatProviderIdOverride.clone(),
-            chatModelIdOverride.clone(),
-            runtime,
-        );
-
-        let availableTools = self.composeAvailableTools(
-            functionType.clone(), chatId.clone(), promptFunctionType.clone(),
-            context.workspacePath.clone(), context.workspaceFolders.clone(), runtime,
-        ).await?;
+        let availableTools = self
+            .composeAvailableTools(
+                options.functionType.clone(),
+                options.chatId.clone(),
+                options.promptFunctionType.clone(),
+                context.workspacePath.clone(),
+                context.workspaceFolders.clone(),
+                runtime,
+            )
+            .await?;
 
         let currentChatHistory = &context.conversationHistory;
-        let currentTokens = runtime.aiService.lock().await
-            .calculate_input_tokens(currentChatHistory, &availableTools).await?;
+        let currentTokens = runtime
+            .aiService
+            .lock()
+            .await
+            .calculate_input_tokens(currentChatHistory, &availableTools)
+            .await?;
         if !self.isExecutionContextActive(context) {
             return Ok(false);
         }
@@ -2663,12 +2360,16 @@ impl EnhancedAIService {
         self.publishRequestWindowEstimateWithBreakdown(currentTokens, window.breakdown(currentTokens));
         let availableTools = &context.preparedRequest.as_ref().expect("prepared tool round").availableTools;
 
-        if maxTokens > 0 {
-            let usageRatio = currentTokens as f64 / maxTokens as f64;
-            if usageRatio >= tokenUsageThreshold {
-                if !isSubTask && !runtime.textOnly {
+        if options.maxTokens > 0 {
+            let usageRatio = currentTokens as f64 / options.maxTokens as f64;
+            if usageRatio >= options.tokenUsageThreshold {
+                if !options.isSubTask && !runtime.textOnly {
                     self.recordConversationContext(
-                        chatId.as_deref(), runtime, currentChatHistory, availableTools, enableThinking,
+                        options.chatId.as_deref(),
+                        runtime,
+                        currentChatHistory,
+                        availableTools,
+                        options.enableThinking,
                     );
                 }
                 AppLogger::w(
@@ -2678,9 +2379,9 @@ impl EnhancedAIService {
                         context.executionId,
                         context.roundManager.roundIndex,
                         currentTokens,
-                        maxTokens,
+                        options.maxTokens,
                         usageRatio,
-                        tokenUsageThreshold
+                        options.tokenUsageThreshold
                     ),
                 );
                 // Compaction retains this request window while request accounting stays on the turn.
@@ -2689,16 +2390,13 @@ impl EnhancedAIService {
                     shared.last_turn_context_window = Some(currentTokens);
                     shared.last_reply_content = Some(context.roundManager.getDisplayContent());
                 }
-                if let Some(callback) = onTokenLimitExceeded {
+                if let Some(callback) = options.onTokenLimitExceeded {
                     callback();
                 }
-                if let Some(callbacks) = callbacks.as_ref() {
+                if let Some(callbacks) = options.callbacks.as_ref() {
                     callbacks.onTokenLimitExceeded();
                 }
-                self.invalidateExecutionContext(
-                    context,
-                    "processToolResults.tokenLimit".to_string(),
-                );
+                self.invalidateExecutionContext(context, "processToolResults.tokenLimit".to_string());
                 return Ok(false);
             }
         }
@@ -2712,13 +2410,12 @@ impl EnhancedAIService {
                 displayToolNames,
                 currentChatHistory.len(),
                 availableTools.len(),
-                stream
+                options.stream
             ),
             operit_util::AppLogger::VERBOSE_LEVEL_2,
         );
         let (turnUsage, tokenRequest);
         let responseResult = {
-            let providerOnNonFatalError = provider_error_callback(onNonFatalError, callbacks.clone());
             let mut service = runtime.aiService.lock().await;
             if !self.isExecutionContextActive(context) {
                 return Ok(false);
@@ -2726,32 +2423,19 @@ impl EnhancedAIService {
             self.shared_state().setRequestModel(&runtime.modelConfig, service.provider_model());
             service.reset_token_counts();
             (turnUsage, tokenRequest) = self.beginRequestTokenUsage(
-                context, runtime.aiService.clone(), functionType.clone(),
-                UsageRequestSource::TOOL_RESULT_RESPONSE, chatId.clone(),
+                context,
+                runtime.aiService.clone(),
+                options.functionType.clone(),
+                UsageRequestSource::TOOL_RESULT_RESPONSE,
+                options.chatId.clone(),
             )?;
             tokenRequest.setAttribution(
-                stream,
+                options.stream,
                 runtime.modelConfig.providerId.clone(),
                 String::new(),
                 mask_api_key_fingerprint(&runtime.modelConfig.apiKey),
             );
-            service
-                .send_message(SendMessageRequest {
-                    chat_history: currentChatHistory.clone(),
-                    model_parameters: modelParameters,
-                    thinking: RequestThinking::for_model(
-                        &runtime.modelConfig.thinking,
-                        runtime.modelConfig.thinkingLevel,
-                        enableThinking,
-                    ),
-                    stream,
-                    available_tools: availableTools.clone(),
-                    preserve_think_in_history: false,
-                    enable_retry: true,
-                    on_non_fatal_error: providerOnNonFatalError,
-                    on_tool_invocation: onToolInvocation.clone(),
-                })
-                .await
+            service.send_message(options.provider_request(runtime, currentChatHistory, availableTools)).await
         };
         let mut response = match responseResult {
             Ok(response) => response,
@@ -2772,7 +2456,7 @@ impl EnhancedAIService {
             return Ok(false);
         }
 
-        if !isSubTask {
+        if !options.isSubTask {
             self.setInputProcessingState(InputProcessingState::Receiving {
                 message: "enhanced_receiving_tool_result".to_string(),
             });
@@ -2788,14 +2472,24 @@ impl EnhancedAIService {
         let mut chunkCount = 0usize;
         let mut totalChars = 0usize;
         let mut collectionError = None;
-        response.collect(&mut |event| {
-            if !Self::isExecutionContextActiveInSharedState(&activeExecutionState, context) || collectionError.is_some() { return; }
-            if event.has_model_output() { tokenRequest.markFirstOutput(); }
-            chunkCount += 1;
-            totalChars += event.payload_bytes();
-            collectionError = Self::forwardResponseEvent(context, collector, event).err();
-        }).await;
-        if let Some(error) = collectionError { return Err(AiServiceError::RequestFailed(error)); }
+        response
+            .collect(&mut |event| {
+                if !Self::isExecutionContextActiveInSharedState(&activeExecutionState, context)
+                    || collectionError.is_some()
+                {
+                    return;
+                }
+                if event.has_model_output() {
+                    tokenRequest.markFirstOutput();
+                }
+                chunkCount += 1;
+                totalChars += event.payload_bytes();
+                collectionError = Self::forwardResponseEvent(context, collector, event).err();
+            })
+            .await;
+        if let Some(error) = collectionError {
+            return Err(AiServiceError::RequestFailed(error));
+        }
 
         if !self.isExecutionContextActive(context) {
             tokenRequest.markStatus(UsageRequestStatus::CANCELLED);
@@ -2829,7 +2523,7 @@ impl EnhancedAIService {
             TAG,
             &format!(
                 "Token count updated after tool result for {}. Input: {}, Output: {}, CachedInput: {}. Turn Accumulated: {}, {}, {}. executionId={}, round={}, tools=[{}]",
-                function_type_name(&functionType),
+                function_type_name(&options.functionType),
                 inputTokens,
                 outputTokens,
                 cachedInputTokens,
@@ -2846,29 +2540,12 @@ impl EnhancedAIService {
         Ok(true)
     }
 
-    #[allow(clippy::too_many_arguments)]
     /// Drives model and tool rounds iteratively so completed rounds release their futures.
-    pub async fn processStreamCompletion(
+    async fn processStreamCompletion(
         &mut self,
         collector: &SharedAiResponseStream,
         context: &mut MessageExecutionContext,
-        functionType: FunctionType,
-        promptFunctionType: PromptFunctionType,
-        enableThinking: bool,
-        onNonFatalError: Option<fn(String)>,
-        onTokenLimitExceeded: Option<fn()>,
-        maxTokens: i32,
-        tokenUsageThreshold: f64,
-        isSubTask: bool,
-        participantName: Option<String>,
-        participantId: Option<String>,
-        chatId: Option<String>,
-        onToolInvocation: Option<Arc<dyn Fn(String) + Send + Sync>>,
-        chatProviderIdOverride: Option<String>,
-        chatModelIdOverride: Option<String>,
-        stream: bool,
-        disableWarning: bool,
-        callbacks: Option<Arc<dyn SendMessageCallbacks + Send + Sync>>,
+        options: &SendMessageOptions,
         runtime: &mut SendMessageRuntime,
     ) -> Result<(), AiServiceError> {
         let mut consecutiveEmptyResponses = 0;
@@ -2877,7 +2554,7 @@ impl EnhancedAIService {
                 return Ok(());
             }
 
-            if !context.roundManager.state.parts().iter().any(|part| !part.content.trim().is_empty() || part.kind == MessagePartKind::ToolCall) {
+            if context.roundManager.is_empty() {
                 consecutiveEmptyResponses += 1;
                 if consecutiveEmptyResponses >= 3 {
                     return Err(AiServiceError::RequestFailed(
@@ -2888,24 +2565,17 @@ impl EnhancedAIService {
                 consecutiveEmptyResponses = 0;
             }
 
-            let continuation = match self.completeResponseRound(collector, context, disableWarning)? {
+            let continuation = match self.completeResponseRound(collector, context, options.disableWarning)? {
                 ResponseRoundAction::Complete => return Ok(()),
                 ResponseRoundAction::Continue(continuation) => continuation,
                 ResponseRoundAction::ExecuteTools(invocations) => {
-                    if runtime.textOnly { return Err(AiServiceError::RequestFailed("Text-only replies cannot execute tools".into())); }
-                    let Some(continuation) = self
-                        .handleToolInvocation(
-                            collector,
-                            invocations,
-                            context,
-                            isSubTask,
-                            participantName.clone(),
-                            participantId.clone(),
-                            chatId.clone(),
-                            onToolInvocation.clone(),
-                            runtime,
-                        )
-                        .await?
+                    if runtime.textOnly {
+                        return Err(AiServiceError::RequestFailed(
+                            "Text-only replies cannot execute tools".into(),
+                        ));
+                    }
+                    let Some(continuation) =
+                        self.handleToolInvocation(collector, invocations, context, options, runtime).await?
                     else {
                         return Ok(());
                     };
@@ -2913,58 +2583,68 @@ impl EnhancedAIService {
                 }
             };
 
-            // Finish this request before inspecting and dispatching the next response round.
-            let shouldContinue = self.processToolResults(
-                collector,
-                continuation.results,
-                context,
-                functionType.clone(),
-                promptFunctionType.clone(),
-                enableThinking,
-                onNonFatalError,
-                onTokenLimitExceeded,
-                maxTokens,
-                tokenUsageThreshold,
-                isSubTask,
-                chatId.clone(),
-                onToolInvocation.clone(),
-                chatProviderIdOverride.clone(),
-                chatModelIdOverride.clone(),
-                stream,
-                continuation.parts,
-                callbacks.clone(),
-                runtime,
-            )
-            .await?;
-            if !shouldContinue {
+            if !self.processToolResults(collector, continuation, context, options, runtime).await? {
                 return Ok(());
             }
         }
     }
 
     /// Applies the canonical event once for tool coordination and forwards that same event downstream.
-    fn forwardResponseEvent(context: &mut MessageExecutionContext, collector: &SharedAiResponseStream, event: AiResponseEvent) -> Result<(), String> {
+    fn forwardResponseEvent(
+        context: &mut MessageExecutionContext,
+        collector: &SharedAiResponseStream,
+        event: AiResponseEvent,
+    ) -> Result<(), String> {
         context.roundManager.state.apply(&event)?;
         collector.emit(event);
         Ok(())
     }
 
     /// Commits a valid round before selecting tools; text payloads never participate in dispatch.
-    fn completeResponseRound(&mut self, collector: &SharedAiResponseStream, context: &mut MessageExecutionContext, disableWarning: bool) -> Result<ResponseRoundAction, AiServiceError> {
-        if !self.isExecutionContextActive(context) { return Ok(ResponseRoundAction::Complete); }
-        context.roundManager.state.apply(&AiResponseEvent::RoundCommitted).map_err(AiServiceError::RequestFailed)?;
-        collector.emit(AiResponseEvent::RoundCommitted);
+    fn completeResponseRound(
+        &mut self,
+        collector: &SharedAiResponseStream,
+        context: &mut MessageExecutionContext,
+        disableWarning: bool,
+    ) -> Result<ResponseRoundAction, AiServiceError> {
+        if !self.isExecutionContextActive(context) {
+            return Ok(ResponseRoundAction::Complete);
+        }
+        Self::forwardResponseEvent(context, collector, AiResponseEvent::RoundCommitted)
+            .map_err(AiServiceError::RequestFailed)?;
         let parts = context.roundManager.parts();
-        let invocations = ToolExecutionManager::invocationsFromParts(&parts).map_err(AiServiceError::RequestFailed)?;
-        let hasBody = parts.iter().any(|part| matches!(part.kind, MessagePartKind::Markdown | MessagePartKind::Status) && !part.content.trim().is_empty());
-        let hasThinking = parts.iter().any(|part| part.kind == MessagePartKind::Thinking && !part.content.trim().is_empty());
-        if !parts.is_empty() { context.conversationHistory.push(PromptTurn::from_parts(PromptTurnKind::ASSISTANT, parts)); }
-        if !invocations.is_empty() { return Ok(ResponseRoundAction::ExecuteTools(invocations)); }
+        let invocations =
+            ToolExecutionManager::invocationsFromParts(&parts).map_err(AiServiceError::RequestFailed)?;
+        let hasBody = parts.iter().any(|part| {
+            matches!(part.kind, MessagePartKind::Markdown | MessagePartKind::Status)
+                && !part.content.trim().is_empty()
+        });
+        let hasThinking = parts
+            .iter()
+            .any(|part| part.kind == MessagePartKind::Thinking && !part.content.trim().is_empty());
+        if !parts.is_empty() {
+            context.conversationHistory.push(PromptTurn::from_parts(PromptTurnKind::ASSISTANT, parts));
+        }
+        if !invocations.is_empty() {
+            return Ok(ResponseRoundAction::ExecuteTools(invocations));
+        }
         if !hasBody && !disableWarning {
-            let warning = if hasThinking { ENHANCED_PURE_THINKING_ONLY_WARNING } else { ENHANCED_EMPTY_RESPONSE_WARNING };
-            let part = MessagePart::status(format!("warning-{}", uuid::Uuid::new_v4().simple()), 0, warning.into(), BTreeMap::from([("type".into(), "warning".into())]));
+            let warning = if hasThinking {
+                ENHANCED_PURE_THINKING_ONLY_WARNING
+            } else {
+                ENHANCED_EMPTY_RESPONSE_WARNING
+            };
+            let part = MessagePart::status(
+                format!("warning-{}", uuid::Uuid::new_v4().simple()),
+                0,
+                warning.into(),
+                BTreeMap::from([("type".into(), "warning".into())]),
+            );
             collector.emit(AiResponseEvent::Part(part.clone()));
-            return Ok(ResponseRoundAction::Continue(ToolResultContinuation { results: Vec::new(), parts: vec![part] }));
+            return Ok(ResponseRoundAction::Continue(ToolResultContinuation {
+                results: Vec::new(),
+                parts: vec![part],
+            }));
         }
         self.finalizeAssistantResponse(&context.roundManager.getDisplayContent());
         Ok(ResponseRoundAction::Complete)
@@ -2975,11 +2655,7 @@ impl EnhancedAIService {
         collector: &SharedAiResponseStream,
         mut toolInvocations: Vec<operit_tools::ToolExecutionManager::ToolInvocation>,
         context: &mut MessageExecutionContext,
-        isSubTask: bool,
-        participantName: Option<String>,
-        participantId: Option<String>,
-        chatId: Option<String>,
-        onToolInvocation: Option<Arc<dyn Fn(String) + Send + Sync>>,
+        options: &SendMessageOptions,
         runtime: &mut SendMessageRuntime,
     ) -> Result<Option<ToolResultContinuation>, AiServiceError> {
         if !self.isExecutionContextActive(context) {
@@ -2996,7 +2672,10 @@ impl EnhancedAIService {
             || (runtime.hasAudioRecognition && !runtime.chatModelHasDirectAudio)
             || (runtime.hasVideoRecognition && !runtime.chatModelHasDirectVideo)
         {
-            context.conversationHistory.iter().rev()
+            context
+                .conversationHistory
+                .iter()
+                .rev()
                 .find(|turn| turn.kind == PromptTurnKind::USER)
                 .map(|turn| turn.content.as_str())
         } else {
@@ -3031,45 +2710,38 @@ impl EnhancedAIService {
         );
 
         for invocation in &toolInvocations {
-            if let Some(callback) = onToolInvocation.as_ref() {
+            if let Some(callback) = options.onToolInvocation.as_ref() {
                 callback(resolveToolDisplayName(&invocation.tool));
             }
         }
 
-        if !isSubTask && !toolInvocations.is_empty() {
-            self.setInputProcessingState(InputProcessingState::ExecutingTool {
-                toolName: toolNames.clone(),
-            });
+        if !options.isSubTask && !toolInvocations.is_empty() {
+            self.setInputProcessingState(InputProcessingState::ExecutingTool { toolName: toolNames.clone() });
         }
 
         if !self.isExecutionContextActive(context) {
             return Ok(None);
         }
 
-        let toolBatch = context.awaitExecution(
-            ToolExecutionManager::executeInvocations(
+        let toolBatch = context
+            .awaitExecution(ToolExecutionManager::executeInvocations(
                 &toolInvocations,
                 &self.tool_handler,
-                participantName.clone(),
-                chatId.clone(),
-                participantId.clone(),
+                options.participantName.clone(),
+                options.chatId.clone(),
+                Some(runtime.chatConfiguration.profile.id.clone()),
                 context.workspacePath.clone(),
                 context.workspaceFolders.clone(),
                 runtime.chatConfiguration.extensionOwner.clone(),
                 runtime.chatConfiguration.executionData.clone(),
-            ),
-        ).await;
+            ))
+            .await;
         let Some(toolBatch) = toolBatch else {
             return Ok(None);
         };
-        let ToolExecutionBatch {
-            results: allToolResults,
-            parts: toolResultParts,
-            routeChangeIntent,
-        } = toolBatch.map_err(AiServiceError::RequestFailed)?;
-        let routeChangeTargetNodeId = routeChangeIntent
-            .as_ref()
-            .map(|intent| intent.targetNodeId.clone());
+        let ToolExecutionBatch { results: allToolResults, parts: toolResultParts, routeChangeIntent } =
+            toolBatch.map_err(AiServiceError::RequestFailed)?;
+        let routeChangeTargetNodeId = routeChangeIntent.as_ref().map(|intent| intent.targetNodeId.clone());
         if let Some(routeChangeIntent) = routeChangeIntent {
             self.shared_state().pendingRouteChange = Some(routeChangeIntent);
         }
@@ -3090,7 +2762,9 @@ impl EnhancedAIService {
             return Ok(None);
         }
 
-        for part in &toolResultParts { collector.emit(AiResponseEvent::Part(part.clone())); }
+        for part in &toolResultParts {
+            collector.emit(AiResponseEvent::Part(part.clone()));
+        }
 
         if let Some(targetNodeId) = routeChangeTargetNodeId {
             AppLogger::i(
@@ -3103,10 +2777,7 @@ impl EnhancedAIService {
             return Ok(None);
         }
 
-        Ok(Some(ToolResultContinuation {
-            results: allToolResults,
-            parts: toolResultParts,
-        }))
+        Ok(Some(ToolResultContinuation { results: allToolResults, parts: toolResultParts }))
     }
 
     fn finalizeAssistantResponse(&mut self, content: &str) {
@@ -3123,18 +2794,9 @@ impl EnhancedAIService {
         self.input_processing_state
             .set_value(InputProcessingState::Idle);
         AppLogger::v_with_level(TAG, "Conversation canceled", operit_util::AppLogger::VERBOSE_LEVEL_2);
-        {
-            let mut shared = self.shared_state();
-            shared.last_turn_context_window = None;
-            shared.current_response_callback_registered = false;
-            shared.current_complete_callback_registered = false;
-        }
+        self.shared_state().last_turn_context_window = None;
         AppLogger::v_with_level(TAG, "Conversation cancellation complete", operit_util::AppLogger::VERBOSE_LEVEL_2);
         Ok(())
-    }
-
-    pub fn cancelAllToolExecutions(&mut self) {
-        self.shared_state().tool_execution_jobs.clear();
     }
 
     #[allow(non_snake_case)]
@@ -3231,25 +2893,6 @@ impl EnhancedAIService {
     #[allow(non_snake_case)]
     pub fn resetTokenCounters(&mut self) {
         self.turnTokenUsage().reset();
-    }
-}
-
-impl Clone for EnhancedAIService {
-    fn clone(&self) -> Self {
-        Self {
-            multi_service_manager: self.multi_service_manager.clone(),
-            init_scope: self.init_scope.clone(),
-            init_mutex: self.init_mutex.clone(),
-            conversation_service: self.conversation_service.clone(),
-            tool_handler: self.tool_handler.clone(),
-            input_processing_state: self.input_processing_state.clone(),
-            request_window_estimate_flow: self.request_window_estimate_flow.clone(),
-            api_preferences: self.api_preferences.clone(),
-            tool_processing_scope: self.tool_processing_scope.clone(),
-            package_manager: self.package_manager.clone(),
-            provider_runtime_context: self.provider_runtime_context.clone(),
-            shared_state: self.shared_state.clone(),
-        }
     }
 }
 
@@ -3417,245 +3060,6 @@ impl From<TokenCounts> for TurnTokenSnapshot {
     }
 }
 
-fn serializePromptHookModelParameters(
-    modelParameters: &[ModelParameter<Value>],
-) -> Vec<HashMap<String, Value>> {
-    modelParameters
-        .iter()
-        .map(|parameter| {
-            HashMap::from([
-                ("id".to_string(), json!(parameter.id.clone())),
-                ("name".to_string(), json!(parameter.name.clone())),
-                ("apiName".to_string(), json!(parameter.apiName.clone())),
-                (
-                    "description".to_string(),
-                    json!(parameter.description.clone()),
-                ),
-                ("defaultValue".to_string(), parameter.defaultValue.clone()),
-                ("currentValue".to_string(), parameter.currentValue.clone()),
-                ("isEnabled".to_string(), json!(parameter.isEnabled)),
-                (
-                    "valueType".to_string(),
-                    json!(format!("{:?}", parameter.valueType)),
-                ),
-                ("minValue".to_string(), json!(parameter.minValue.clone())),
-                ("maxValue".to_string(), json!(parameter.maxValue.clone())),
-                (
-                    "category".to_string(),
-                    json!(format!("{:?}", parameter.category)),
-                ),
-                ("isCustom".to_string(), json!(parameter.isCustom)),
-            ])
-        })
-        .collect()
-}
-
-/// Rebuilds request parameters from a finalize-stage prompt hook result.
-///
-/// Hooks receive every parameter through `serializePromptHookModelParameters`
-/// and return the complete edited list, so this strict round trip replaces
-/// `runtime.modelParameters` for the request and every later tool round.
-fn deserialize_prompt_hook_model_parameters(
-    modelParameters: &[HashMap<String, Value>],
-) -> Result<Vec<ModelParameter<Value>>, String> {
-    fn field<'a>(
-        parameter: &'a HashMap<String, Value>,
-        name: &str,
-    ) -> Result<&'a Value, String> {
-        parameter
-            .get(name)
-            .ok_or_else(|| format!("Prompt-hook model parameter field {name} is missing"))
-    }
-    let text = |parameter: &HashMap<String, Value>, name: &str| -> Result<String, String> {
-        serde_json::from_value(field(parameter, name)?.clone())
-            .map_err(|error| format!("Prompt-hook model parameter field {name}: {error}"))
-    };
-    let value = |parameter: &HashMap<String, Value>, name: &str| -> Result<Value, String> {
-        Ok(field(parameter, name)?.clone())
-    };
-    let flag = |parameter: &HashMap<String, Value>, name: &str| -> Result<bool, String> {
-        serde_json::from_value(field(parameter, name)?.clone())
-            .map_err(|error| format!("Prompt-hook model parameter field {name}: {error}"))
-    };
-    let optional_value =
-        |parameter: &HashMap<String, Value>, name: &str| -> Result<Option<Value>, String> {
-            Ok(match field(parameter, name)? {
-                Value::Null => None,
-                value => Some(value.clone()),
-            })
-        };
-    let mut parsed = Vec::with_capacity(modelParameters.len());
-    for parameter in modelParameters {
-        parsed.push(ModelParameter {
-            id: text(parameter, "id")?,
-            name: text(parameter, "name")?,
-            apiName: text(parameter, "apiName")?,
-            description: text(parameter, "description")?,
-            defaultValue: value(parameter, "defaultValue")?,
-            currentValue: value(parameter, "currentValue")?,
-            isEnabled: flag(parameter, "isEnabled")?,
-            valueType: parse_prompt_hook_parameter_value_type(&text(parameter, "valueType")?)?,
-            minValue: optional_value(parameter, "minValue")?,
-            maxValue: optional_value(parameter, "maxValue")?,
-            category: parse_prompt_hook_parameter_category(&text(parameter, "category")?)?,
-            isCustom: flag(parameter, "isCustom")?,
-        });
-    }
-    Ok(parsed)
-}
-
-/// Maps one serialized parameter value type back to its enum form without accepting unknown names.
-fn parse_prompt_hook_parameter_value_type(value: &str) -> Result<ParameterValueType, String> {
-    match value {
-        "INT" => Ok(ParameterValueType::INT),
-        "FLOAT" => Ok(ParameterValueType::FLOAT),
-        "STRING" => Ok(ParameterValueType::STRING),
-        "BOOLEAN" => Ok(ParameterValueType::BOOLEAN),
-        "OBJECT" => Ok(ParameterValueType::OBJECT),
-        _ => Err(format!(
-            "Prompt-hook model parameter value type is unknown: {value}"
-        )),
-    }
-}
-
-/// Maps one serialized parameter category back to its enum form without accepting unknown names.
-fn parse_prompt_hook_parameter_category(value: &str) -> Result<ParameterCategory, String> {
-    match value {
-        "GENERATION" => Ok(ParameterCategory::GENERATION),
-        "CREATIVITY" => Ok(ParameterCategory::CREATIVITY),
-        "REPETITION" => Ok(ParameterCategory::REPETITION),
-        "OTHER" => Ok(ParameterCategory::OTHER),
-        _ => Err(format!(
-            "Prompt-hook model parameter category is unknown: {value}"
-        )),
-    }
-}
-
-#[cfg(test)]
-mod prompt_hook_model_parameter_tests {
-    use super::{deserialize_prompt_hook_model_parameters, serializePromptHookModelParameters};
-    use operit_model::ModelParameter::{
-        ModelParameter, ParameterCategory, ParameterValueType,
-    };
-    use serde_json::{json, Value};
-
-    fn sample() -> ModelParameter<Value> {
-        ModelParameter {
-            id: "temperature".into(),
-            name: "Temperature".into(),
-            apiName: "temperature".into(),
-            description: "Sampling temperature".into(),
-            defaultValue: Value::from(1.0),
-            currentValue: Value::from(0.7),
-            isEnabled: true,
-            valueType: ParameterValueType::FLOAT,
-            minValue: Some(Value::from(0.0)),
-            maxValue: Some(Value::from(2.0)),
-            category: ParameterCategory::CREATIVITY,
-            isCustom: false,
-        }
-    }
-
-    /// Round-trips every serialized field so hook edits survive the rebuild.
-    #[test]
-    fn model_parameters_round_trip_through_hook_payload() {
-        let temperature = sample();
-        let serialized = serializePromptHookModelParameters(&[temperature.clone()]);
-        let rebuilt = deserialize_prompt_hook_model_parameters(&serialized).unwrap();
-        assert_eq!(rebuilt.len(), 1);
-        assert_eq!(rebuilt[0], temperature);
-    }
-
-    /// Rejects unknown enum names and missing fields instead of silently dropping parameters.
-    #[test]
-    fn model_parameter_rebuild_rejects_unknown_enums_and_missing_fields() {
-        let serialized = serializePromptHookModelParameters(&[sample()]);
-        let mut corrupted = serialized.clone();
-        corrupted[0].insert("valueType".into(), json!("DECIMAL"));
-        assert!(deserialize_prompt_hook_model_parameters(&corrupted).is_err());
-
-        let mut incomplete = serialized;
-        incomplete[0].remove("currentValue");
-        assert!(deserialize_prompt_hook_model_parameters(&incomplete).is_err());
-
-        let mut unbounded = serializePromptHookModelParameters(&[sample()]);
-        unbounded[0].insert("minValue".into(), Value::Null);
-        unbounded[0].insert("maxValue".into(), Value::Null);
-        let rebuilt = deserialize_prompt_hook_model_parameters(&unbounded).unwrap();
-        assert_eq!(rebuilt[0].minValue, None);
-        assert_eq!(rebuilt[0].maxValue, None);
-    }
-}
-
-fn serializePromptHookToolPrompts(toolPrompts: &[ToolPrompt]) -> Vec<HashMap<String, Value>> {
-    toolPrompts
-        .iter()
-        .map(|tool| {
-            HashMap::from([
-                ("categoryName".to_string(), json!("")),
-                ("name".to_string(), json!(tool.name.clone())),
-                ("description".to_string(), json!(tool.description.clone())),
-                ("parameters".to_string(), json!(tool.parameters.clone())),
-                ("details".to_string(), json!(tool.details.clone())),
-                ("notes".to_string(), json!(tool.notes.clone())),
-                (
-                    "parametersStructured".to_string(),
-                    json!(serializePromptHookToolParameters(
-                        tool.parametersStructured.as_ref()
-                    )),
-                ),
-            ])
-        })
-        .collect()
-}
-
-fn serializePromptHookToolParameters(
-    parametersStructured: Option<&Vec<ToolParameterSchema>>,
-) -> Vec<HashMap<String, Value>> {
-    match parametersStructured {
-        Some(parametersStructured) => parametersStructured
-            .iter()
-            .map(|parameter| {
-                HashMap::from([
-                    ("name".to_string(), json!(parameter.name.clone())),
-                    ("type".to_string(), json!(parameter.r#type.clone())),
-                    (
-                        "description".to_string(),
-                        json!(parameter.description.clone()),
-                    ),
-                    ("required".to_string(), json!(parameter.required)),
-                    ("default".to_string(), json!(parameter.default.clone())),
-                ])
-            })
-            .collect(),
-        None => Vec::new(),
-    }
-}
-
-/// Rejects malformed hook descriptors instead of dropping tools or fabricating schemas.
-fn deserializePromptHookToolPrompts(
-    toolItems: Vec<HashMap<String, Value>>,
-) -> Result<Vec<ToolPrompt>, AiServiceError> {
-    let mut names = BTreeSet::new();
-    toolItems
-        .into_iter()
-        .map(|item| {
-            let value = serde_json::to_value(item)
-                .map_err(|error| AiServiceError::RequestFailed(error.to_string()))?;
-            let tool: ToolPrompt = serde_json::from_value(value).map_err(|error| {
-                AiServiceError::RequestFailed(format!("Invalid prompt hook tool: {error}"))
-            })?;
-            if tool.name.trim().is_empty() || !names.insert(tool.name.clone()) {
-                return Err(AiServiceError::RequestFailed(format!(
-                    "Invalid or duplicate prompt tool: {}",
-                    tool.name
-                )));
-            }
-            Ok(tool)
-        })
-        .collect()
-}
-
 /// Filters actual model tools through existing hooks with the same resolved execution descriptor.
 async fn applyToolPromptComposeHooksToAvailableTools(
     prompt_hooks: &PromptHookRegistry,
@@ -3681,7 +3085,7 @@ async fn applyToolPromptComposeHooksToAvailableTools(
             .map(prompt_function_type_name)
             .map(ToOwned::to_owned),
         use_english: Some(useEnglish),
-        available_tools: serializePromptHookToolPrompts(&availableTools),
+        available_tools: serialize_tools(&availableTools),
         metadata: HashMap::from([(
             "executionContext".to_string(),
             json!({
@@ -3691,7 +3095,7 @@ async fn applyToolPromptComposeHooksToAvailableTools(
         )]),
         ..PromptHookContext::default()
     })).await.map_err(AiServiceError::RequestFailed)?;
-    deserializePromptHookToolPrompts(hookContext.available_tools)
+    deserialize_tools(hookContext.available_tools)
 }
 
 /// Supplies model-only media policy from this turn without changing direct plugin SDK calls.
@@ -3883,6 +3287,57 @@ mod provider_error_callback_tests {
 
     /// Places a switch before the current input once, including when hooks already appended that input.
     #[test]
+    fn image_attachment_prefix_matches_when_replaying_signed_thinking() {
+        use crate::chat::llmprovider::{
+            ClaudeProvider::ClaudeProvider,
+            ProviderMediaTestSupport::{send_request, TestImage},
+        };
+        use operit_model::{MessagePartData::AnthropicThinking, ModelConfigData::AnthropicPromptCachePolicy};
+
+        let image = TestImage::new();
+        let input = format!(
+            r#"look {} <attachment path="/operitapp/workspaces/demo/photo.png">image</attachment>"#,
+            image.link()
+        );
+        let provider = ClaudeProvider::new(
+            "http://localhost".into(),
+            String::new().into(),
+            "test".into(),
+            "CLAUDE".into(),
+            vec![],
+            true,
+        )
+        .with_anthropic_prompt_cache_policy(AnthropicPromptCachePolicy::Disabled);
+        let request = |history, current: &str| {
+            let context = HistoryFinalization {
+                fileDirectory: Some("/operitapp/workspaces/demo".into()),
+                ..Default::default()
+            };
+            let turns = EnhancedAIService::finalizeHistory(history, context, None, current, current).unwrap();
+            provider.create_request_body(&send_request(turns)).unwrap()
+        };
+        let first = request(vec![], &input);
+        let mut thinking = MessagePart::thinking("t".into(), 0, "reason".into());
+        thinking.providerData.anthropicThinking =
+            Some(AnthropicThinking { thinking: "reason".into(), signature: Some("sig".into()) });
+        let next = request(
+            vec![
+                PromptTurn::new(PromptTurnKind::USER, &input),
+                PromptTurn::from_parts(
+                    PromptTurnKind::ASSISTANT,
+                    vec![thinking, MessagePart::markdown("a".into(), 1, "answer".into())],
+                ),
+            ],
+            "continue",
+        );
+        assert_eq!(first["messages"][0], next["messages"][0]);
+        let blocks = &first["messages"][0]["content"];
+        assert_eq!(blocks[0]["type"], "image");
+        assert!(blocks[1]["text"].as_str().unwrap().contains(r#"path="photo.png""#));
+        assert_eq!(next["messages"][1]["content"][0]["signature"], "sig");
+    }
+
+    #[test]
     fn environment_switch_finalizes_prefix_and_current_input_once() {
         for hasCurrentInput in [false, true] {
             let mut prepared = vec![
@@ -3891,7 +3346,7 @@ mod provider_error_callback_tests {
             ];
             if hasCurrentInput { prepared.push(PromptTurn::new(PromptTurnKind::USER, "question")); }
             let finalized = EnhancedAIService::finalizeHistory(
-                prepared, Some("first device".into()), Some(&SwitchCallback), "question", "processed question",
+                prepared, HistoryFinalization { pinnedSystem: Some("first device".into()), ..Default::default() }, Some(&SwitchCallback), "question", "processed question",
             ).unwrap();
             assert_eq!(finalized, [
                 PromptTurn::new(PromptTurnKind::SYSTEM, "first device"),
@@ -3904,13 +3359,13 @@ mod provider_error_callback_tests {
             vec![
                 PromptTurn::new(PromptTurnKind::SYSTEM, "target after hooks"),
                 PromptTurn::new(PromptTurnKind::USER, "already submitted"),
-            ], None, Some(&SwitchCallback), "", "",
+            ], Default::default(), Some(&SwitchCallback), "", "",
         ).unwrap();
         assert_eq!(resumed[0].content, "previous device");
         assert_eq!(resumed[1].content, "already submitted");
         assert_eq!(resumed.last().unwrap().kind, PromptTurnKind::SWITCH);
         let estimate = EnhancedAIService::finalizeHistory(
-            vec![PromptTurn::new(PromptTurnKind::SYSTEM, "fresh estimate")], Some("first device".into()), None, "", "",
+            vec![PromptTurn::new(PromptTurnKind::SYSTEM, "fresh estimate")], HistoryFinalization { pinnedSystem: Some("first device".into()), ..Default::default() }, None, "", "",
         ).unwrap();
         assert_eq!(estimate, [PromptTurn::new(PromptTurnKind::SYSTEM, "first device")]);
     }
@@ -3955,66 +3410,6 @@ mod provider_error_callback_tests {
         callback("HTTP 400: context length exceeded".to_string());
         assert_eq!(*LEGACY_ERRORS.lock().unwrap(), ["HTTP 400: context length exceeded"]);
         assert_eq!(*events.errors.lock().unwrap(), ["HTTP 400: context length exceeded"]);
-    }
-}
-
-#[cfg(test)]
-mod completed_request_window_tests {
-    use super::PreparedRequestWindow;
-    use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
-    use std::collections::HashMap;
-
-    fn turn(kind: PromptTurnKind, content: &str) -> PromptTurn {
-        PromptTurn { parts: Vec::new(), kind, content: content.into(), tool_name: None, metadata: HashMap::new() }
-    }
-
-    #[test]
-    fn completed_reply_reuses_the_prepared_prefix_without_copying_or_duplicating_response() {
-        let mut history = vec![
-            turn(PromptTurnKind::SYSTEM, "plugin-modified system prompt"),
-            turn(PromptTurnKind::USER, "plugin-modified current input"),
-            turn(PromptTurnKind::ASSISTANT, "completed reply"),
-        ];
-        let prefix = history.as_ptr();
-        let request = PreparedRequestWindow { historyLength: 2, ..Default::default() };
-        request.completeHistory(&mut history, || panic!("already recorded response must not be copied"));
-        assert_eq!(history.as_ptr(), prefix);
-        assert_eq!(history.len(), 3);
-        assert_eq!(history[1].content, "plugin-modified current input");
-        assert_eq!(history[2].content, "completed reply");
-    }
-
-    #[test]
-    fn pure_thinking_completion_is_included_once_when_normal_history_append_was_skipped() {
-        let mut history = vec![turn(PromptTurnKind::USER, "question")];
-        let request = PreparedRequestWindow { historyLength: 1, ..Default::default() };
-        request.completeHistory(&mut history, || vec![operit_model::MessagePart::MessagePart::thinking("thinking".into(), 0, "thinking only".into())]);
-        request.completeHistory(&mut history, || panic!("response must be included only once"));
-        assert_eq!(history.len(), 2);
-        assert_eq!(history[1].kind, PromptTurnKind::ASSISTANT);
-    }
-
-    #[test]
-    fn empty_completion_does_not_create_a_synthetic_assistant_turn() {
-        let mut history = vec![turn(PromptTurnKind::USER, "question")];
-        let request = PreparedRequestWindow { historyLength: 1, ..Default::default() };
-        request.completeHistory(&mut history, Vec::new);
-        assert_eq!(history.len(), 1);
-    }
-
-    #[test]
-    fn tool_continuation_keeps_all_prior_rounds_and_the_latest_response_once() {
-        let mut history = vec![
-            turn(PromptTurnKind::USER, "question"),
-            turn(PromptTurnKind::ASSISTANT, "tool invocation"),
-            turn(PromptTurnKind::TOOL_RESULT, "tool result"),
-        ];
-        let request = PreparedRequestWindow { historyLength: 3, ..Default::default() };
-        request.completeHistory(&mut history, || vec![operit_model::MessagePart::MessagePart::markdown("reply".into(), 0, "reply after tool result".into())]);
-        request.completeHistory(&mut history, || panic!("last round must not be duplicated"));
-        assert_eq!(history.len(), 4);
-        assert_eq!(history[2].kind, PromptTurnKind::TOOL_RESULT);
-        assert_eq!(history[3].parts[0].content, "reply after tool result");
     }
 }
 
@@ -4136,7 +3531,6 @@ mod workspace_path_tests {
     #[tokio::test(flavor = "current_thread")]
     async fn qualified_local_folders_share_the_primary_prompt_namespace() {
         use crate::chat::config::SystemPromptConfig::{SystemPromptConfig, SystemPromptOptions};
-        use operit_host_api::FileSource;
         let root = std::env::temp_dir().join("Operit qualified workspace paths");
         let files = VisualFileSystem::builtinOnly(
             std::sync::Arc::new(operit_host_native_filesystem::PosixFileSystemHost::new()),
@@ -4588,236 +3982,5 @@ mod package_proxy_json_tests {
         assert_eq!(parameter.r#type, "object");
         assert!(parameter.description.contains("JSON"));
         assert!(!parameter.description.contains("YAML"));
-    }
-}
-
-/// Computes category token breakdown across system prompt, tools, files, tool results, and conversation.
-pub fn calculate_context_window_breakdown(
-    prepared_history: &[PromptTurn],
-    available_tools: &[ToolPrompt],
-    total_window_size: i64,
-) -> Option<ContextWindowBreakdown> {
-    if total_window_size <= 0 {
-        return None;
-    }
-    let mut counts = ContextWindowBreakdown::default();
-    counts.toolTokens = schema_tokens(available_tools);
-    count_history(&mut counts, prepared_history, !available_tools.is_empty());
-    (counts != ContextWindowBreakdown::default()).then_some(counts)
-}
-
-/// Estimates the declarations shared by all turns in a request.
-fn schema_tokens(tools: &[ToolPrompt]) -> i64 {
-    StructuredToolCallBridge::buildToolsJson(Some(tools)).as_deref().map_or(0, ChatUtils::estimate_token_count)
-}
-
-/// Accumulates semantic payloads without rebuilding a provider request.
-fn count_history(counts: &mut ContextWindowBreakdown, prepared_history: &[PromptTurn], native: bool) {
-    for turn in prepared_history {
-        let mut text = std::borrow::Cow::Borrowed(&turn.content);
-        for part in &turn.parts {
-            match part.kind {
-                MessagePartKind::ToolCall if !part.isValidatedToolCall() => continue,
-                MessagePartKind::ToolCall => {
-                    let call = if native {
-                        StructuredToolCallBridge::toolCall(part).to_string()
-                    } else {
-                        MessagePartCodec::assistantMarkup(std::slice::from_ref(part))
-                    };
-                    counts.toolTokens += ChatUtils::estimate_token_count(&call);
-                }
-                MessagePartKind::ToolResult => {
-                    if part.incomplete || part.toolCallId.as_deref().is_none_or(str::is_empty) { continue; }
-                    let payload = part.attributes.get("model_content").unwrap_or(&part.content);
-                    counts.toolResultTokens += ChatUtils::estimate_token_count(payload);
-                }
-                MessagePartKind::Markdown | MessagePartKind::Status => text.to_mut().push_str(&part.content),
-                MessagePartKind::Thinking => continue,
-            }
-        }
-        if text.is_empty() { continue; }
-        match turn.kind {
-            PromptTurnKind::SYSTEM => {
-                counts.systemPromptTokens += ChatUtils::estimate_token_count(&text);
-            }
-            PromptTurnKind::TOOL_CALL => {
-                counts.toolTokens += ChatUtils::estimate_token_count(&text);
-            }
-            PromptTurnKind::TOOL_RESULT => {
-                counts.toolResultTokens += ChatUtils::estimate_token_count(&text);
-            }
-            PromptTurnKind::ASSISTANT | PromptTurnKind::SUMMARY | PromptTurnKind::SWITCH => {
-                counts.conversationTokens += ChatUtils::estimate_token_count(&text);
-            }
-            PromptTurnKind::USER => {
-                let (file_tokens, text_tokens) =
-                    estimate_user_turn_file_and_text_tokens(&text);
-                counts.fileTokens += file_tokens;
-                counts.conversationTokens += text_tokens;
-            }
-        }
-    }
-
-}
-
-/// Separates attachment markup from authored user text.
-fn estimate_user_turn_file_and_text_tokens(content: &str) -> (i64, i64) {
-    let mut ranges = ChatMarkupRegex::attachment_ranges(content);
-    ranges.extend(ChatMarkupRegex::workspace_attachment_ranges(content));
-    if ranges.is_empty() {
-        return (0, ChatUtils::estimate_token_count(content));
-    }
-    ranges.sort_unstable();
-    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
-    for (start, end) in ranges {
-        if start >= end {
-            continue;
-        }
-        if let Some(last) = merged.last_mut() {
-            if start <= last.1 {
-                last.1 = last.1.max(end);
-                continue;
-            }
-        }
-        merged.push((start, end));
-    }
-    if merged.is_empty() {
-        return (0, ChatUtils::estimate_token_count(content));
-    }
-    let mut file_tokens = 0i64;
-    let mut remainder = String::with_capacity(content.len());
-    let mut cursor = 0usize;
-    for (start, end) in merged {
-        if cursor < start {
-            remainder.push_str(&content[cursor..start]);
-        }
-        file_tokens += ChatUtils::estimate_token_count(&content[start..end]);
-        cursor = end;
-    }
-    if cursor < content.len() {
-        remainder.push_str(&content[cursor..]);
-    }
-    let trimmed_remainder = remainder.trim();
-    let text_tokens = if trimmed_remainder.is_empty() {
-        0
-    } else {
-        ChatUtils::estimate_token_count(trimmed_remainder)
-    };
-    (file_tokens, text_tokens)
-}
-
-#[cfg(test)]
-mod context_window_breakdown_tests {
-    use super::{calculate_context_window_breakdown, ChatUtils, MessagePart, PreparedRequestWindow};
-    use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
-    use operit_model::ToolPrompt::ToolPrompt;
-
-    /// Provider overhead must not change any category estimate.
-    #[test]
-    fn splits_all_five_categories_independently_of_window_size() {
-        let history = vec![
-            PromptTurn::new(
-                PromptTurnKind::SYSTEM,
-                "You are an autonomous systems engineer working carefully.",
-            ),
-            PromptTurn::new(
-                PromptTurnKind::USER,
-                "Please review this config <attachment id=\"a\" filename=\"cfg.json\" type=\"application/json\">{\"port\":8080,\"tls\":true}</attachment> <workspace_attachment>/workspace/app</workspace_attachment>",
-            ),
-            PromptTurn::new(
-                PromptTurnKind::TOOL_CALL,
-                "<tool name=\"read_file\"><param name=\"path\">cfg.json</param></tool>",
-            ),
-            PromptTurn::new(
-                PromptTurnKind::TOOL_RESULT,
-                "<tool_result name=\"read_file\" status=\"success\">{\"port\":8080}</tool_result>",
-            ),
-            PromptTurn::new(
-                PromptTurnKind::ASSISTANT,
-                "Configuration verified cleanly.",
-            ),
-        ];
-        let tools = vec![ToolPrompt::new(
-            "read_file".to_string(),
-            "Reads a UTF-8 file from the workspace.".to_string(),
-        )];
-        let breakdown = calculate_context_window_breakdown(&history, &tools, 1200)
-            .expect("breakdown should be computed when turns or tools exist");
-        assert!(breakdown.systemPromptTokens > 0);
-        assert!(breakdown.toolTokens > 0);
-        assert!(breakdown.fileTokens > 0);
-        assert!(breakdown.toolResultTokens > 0);
-        assert!(breakdown.conversationTokens > 0);
-        assert_eq!(breakdown.systemPromptTokens, ChatUtils::estimate_token_count(&history[0].content));
-        assert_eq!(Some(breakdown), calculate_context_window_breakdown(&history, &tools, 80_000));
-    }
-
-    /// Large semantic history must not inflate the original system instructions.
-    #[test]
-    fn structured_history_counts_visible_payloads_once() {
-        let mut result = MessagePart::toolResult("result".into(), 2, Some("id".into()),
-            "read_file".into(), "success".into(), "display only".into());
-        result.attributes.insert("model_content".into(), "data".repeat(30_000));
-        let history = [
-            PromptTurn::new(PromptTurnKind::SYSTEM, "rule"),
-            PromptTurn::from_parts(PromptTurnKind::USER, vec![MessagePart::markdown(
-                "user".into(), 0, "test <attachment id=\"a\" filename=\"cfg.json\" type=\"application/json\">{}</attachment>".into())]),
-            PromptTurn::from_parts(PromptTurnKind::ASSISTANT, vec![
-                MessagePart::markdown("reply".into(), 0, "text".repeat(40_000)),
-                MessagePart::toolCall("call".into(), 1, "id".into(), "read_file".into(),
-                    std::collections::BTreeMap::from([("path".into(), "path".repeat(500))])),
-                result,
-            ]),
-        ];
-        for tools in [vec![], vec![ToolPrompt::new("read_file".into(), "Read".into())]] {
-            let counts = calculate_context_window_breakdown(&history, &tools, 80_000).unwrap();
-            assert_eq!(counts.systemPromptTokens, 1);
-            assert_eq!(counts.conversationTokens, 40_001);
-            assert_eq!(counts.toolResultTokens, 30_000);
-            assert!(counts.toolTokens >= 500);
-            assert!(counts.fileTokens > 0);
-        }
-    }
-
-    /// Appended history and changing tool schemas must match independent full estimates.
-    #[test]
-    fn incremental_counts_match_full_history_across_tool_rounds() {
-        let history = [
-            PromptTurn::new(PromptTurnKind::SYSTEM, "instructions"),
-            PromptTurn::from_parts(PromptTurnKind::ASSISTANT, vec![MessagePart::toolCall(
-                "call".into(), 0, "id".into(), "read_file".into(), Default::default(),
-            )]),
-            PromptTurn::from_parts(PromptTurnKind::TOOL_RESULT, vec![MessagePart::toolResult(
-                "result".into(), 0, Some("id".into()), "read_file".into(), "success".into(), "data".repeat(1000),
-            )]),
-            PromptTurn::new(PromptTurnKind::ASSISTANT, "finished"),
-        ];
-        let tools = vec![ToolPrompt::new("read_file".into(), "Read".into())];
-        let changed = vec![ToolPrompt::new("read_file".into(), "Read a long file".into())];
-        let mut window = PreparedRequestWindow::default();
-        for (length, declarations) in [(1, tools.clone()), (3, tools.clone()), (3, changed), (3, vec![]), (3, tools)] {
-            let prefix = &history[..length];
-            let expected = calculate_context_window_breakdown(prefix, &declarations, 5000);
-            window.advance(prefix, declarations);
-            assert_eq!(window.breakdown(5000), expected);
-        }
-        window.appendHistory(&history);
-        window.appendHistory(&history);
-        assert_eq!(window.breakdown(5000), calculate_context_window_breakdown(&history, &window.availableTools, 5000));
-    }
-
-    /// Empty input must not create synthetic category counts.
-    #[test]
-    fn zero_window_or_empty_categories_return_none_without_inventing_buckets() {
-        let history = vec![PromptTurn::new(PromptTurnKind::USER, "Hello world")];
-        assert!(calculate_context_window_breakdown(&history, &[], 0).is_none());
-        assert!(calculate_context_window_breakdown(&[], &[], 500).is_none());
-        let text_only = calculate_context_window_breakdown(&history, &[], 50)
-            .expect("single user turn should produce conversation breakdown");
-        assert_eq!(text_only.systemPromptTokens, 0);
-        assert_eq!(text_only.toolTokens, 0);
-        assert_eq!(text_only.fileTokens, 0);
-        assert_eq!(text_only.toolResultTokens, 0);
-        assert_eq!(text_only.conversationTokens, 3);
     }
 }

@@ -29,6 +29,9 @@ pub struct ChatTurnOptions {
     /// Contains a native-generated execution identity that cannot be supplied by serialized caller options.
     #[serde(skip)]
     pub nativeExecutionId: Option<String>,
+    /// Routes work presentation to the verified parent without changing execution ownership.
+    #[serde(skip)]
+    pub workParentChatId: Option<String>,
     /// Carries a native-only observer that cannot be provided through serialized request options.
     #[serde(skip)]
     pub outputObserver: Option<std::sync::Arc<dyn ChatOutputObserver>>,
@@ -55,6 +58,7 @@ impl Default for ChatTurnOptions {
             disableWarning: false,
             continuation: None,
             nativeExecutionId: None,
+            workParentChatId: None,
             outputObserver: None,
             deferSequenceCompletion: false,
             deferSummary: false,

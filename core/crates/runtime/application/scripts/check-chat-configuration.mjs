@@ -129,11 +129,11 @@ verify(/runtime\.executionLease\.take\(\)/.test(processor) && /protectRevision/.
 verify(/runtime\.chatConfiguration\.profile\.id/.test(enhanced) && /"executionContext"/.test(enhanced), "Prompt hooks must receive the resolved execution participant");
 const composeTools = section(enhanced, "async fn composeAvailableTools(", "/// Estimates the request window");
 verify(/applyToolPromptComposeHooksToAvailableTools\([\s\S]*\)\.await/.test(composeTools), "Shared tool composition must await the registered model-visible tool filters");
-for (const [start, end] of [["pub async fn estimateRequestWindowFromMemory(", "pub fn requestWindowEstimateFlow("], ["async fn executeSendMessageWithRuntime(", "async fn processToolResults("], ["async fn processToolResults(", "pub async fn processStreamCompletion("]]) {
-  verify(/let availableTools = self\.composeAvailableTools\([\s\S]*?\)\.await\?;/.test(section(enhanced, start, end)), "Initial sends, subsequent tool rounds and estimates must each use shared tool composition and propagate filter errors");
+for (const [start, end] of [["pub async fn estimateRequestWindowFromMemory(", "pub fn requestWindowEstimateFlow("], ["async fn prepareSendRequest(", "async fn executeSendMessageWithRuntime("], ["async fn processToolResults(", "async fn processStreamCompletion("]]) {
+  verify(/let availableTools = self\s*\.composeAvailableTools\([\s\S]*?\)\s*\.await\?;/.test(section(enhanced, start, end)), "Initial sends, subsequent tool rounds and estimates must each use shared tool composition and propagate filter errors");
 }
-const toolContinuation = section(enhanced, "async fn processToolResults(", "pub async fn processStreamCompletion(");
-verify(toolContinuation.indexOf("self.refreshRequestModel(") < toolContinuation.indexOf("self.composeAvailableTools(") && toolContinuation.indexOf("self.refreshRequestModel(") >= 0, "Tool continuations must select the latest model before composing and submitting the next request");
+const toolContinuation = section(enhanced, "async fn processToolResults(", "async fn processStreamCompletion(");
+verify(toolContinuation.indexOf("self.refreshRequestModel(") < toolContinuation.indexOf(".composeAvailableTools(") && toolContinuation.indexOf("self.refreshRequestModel(") >= 0, "Tool continuations must select the latest model before composing and submitting the next request");
 const refreshModel = section(enhanced, "async fn refreshRequestModel(", "/// Resumes model processing");
 verify(/resolveChatConfigurationForOptions/.test(refreshModel) && /createSendMessageRuntime/.test(refreshModel), "Switching must use canonical participant resolution and rebuild model capabilities, parameters and provider together");
 verify(!/request\.chat(?:Provider|Model)IdOverride\s*=/.test(processor), "Resolved models must not become explicit overrides that pin subsequent requests to an obsolete selection");

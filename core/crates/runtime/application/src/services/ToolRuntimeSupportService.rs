@@ -1325,7 +1325,7 @@ async fn runAdmittedChatTurn(
     };
     if admitted.cancelled.load(Ordering::Acquire) { return Ok(cancelledBeforeNativeTurn(admitted)); }
     let chatId = &admitted.handle.chatId;
-    let (participantId, message, attachments, replyTimestamp, continuation, hideUserMessage) = match &admitted.work {
+    let (participantId, message, attachments, replyTimestamp, continuation, hideUserMessage, workParentChatId) = match &admitted.work {
         AdmittedChatTurnWork::Submit { input, turn } => {
             let attachments = input.attachments.iter().map(|attachment| operit_model::AttachmentInfo::AttachmentInfo {
                 vfsPath: attachment.vfsPath.as_value().cloned(),
@@ -1375,11 +1375,11 @@ async fn runAdmittedChatTurn(
                     runtime.observeStats();
                     return result;
                 }
-                ChatInitialTurn::Execute { participantId, hideUserMessage } => (participantId.clone(), text, attachments, input.replyToMessageTimestamp.as_value().copied(), None, *hideUserMessage == Some(true)),
+                ChatInitialTurn::Execute { participantId, hideUserMessage, workParentChatId } => (participantId.clone(), text, attachments, input.replyToMessageTimestamp.as_value().copied(), None, *hideUserMessage == Some(true), workParentChatId.clone()),
             }
         }
         AdmittedChatTurnWork::Continue { userMessageTimestamp, participantId, .. } =>
-            (Some(participantId.clone()), String::new(), Vec::new(), None, Some(ChatTurnContinuation { userMessageTimestamp: *userMessageTimestamp }), false),
+            (Some(participantId.clone()), String::new(), Vec::new(), None, Some(ChatTurnContinuation { userMessageTimestamp: *userMessageTimestamp }), false, None),
     };
     let submission = {
         let mut runtime = holder.lock().await;
@@ -1391,7 +1391,7 @@ async fn runAdmittedChatTurn(
             continuation, nativeExecutionId: Some(admitted.handle.executionId.clone()), outputObserver: admitted.outputObserver.clone(), deferSequenceCompletion: true,
             deferSummary: matches!(admitted.work, AdmittedChatTurnWork::Continue { .. }),
             chatInputSubmitRequestedHandled: true, chatInputSubmittedHandled: true,
-            notifyReply: Some(false), hideUserMessage, ..ChatTurnOptions::default()
+            notifyReply: Some(false), hideUserMessage, workParentChatId, ..ChatTurnOptions::default()
         };
         core.startUserMessage(PromptFunctionType::CHAT, participantId, Some(chatId.clone()),
             message, None, None, None, attachments, reply, options, Some(admitted.lease.clone()))

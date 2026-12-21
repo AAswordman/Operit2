@@ -10,7 +10,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from subagents_goal_cli_smoke import CliSession, tool
+from subagents_goal_cli_smoke import CliSession
 
 
 def main():
@@ -21,7 +21,7 @@ def main():
     root = Path(tempfile.mkdtemp(prefix="operit-ai-publish-"))
     print("Diagnostics:", root, flush=True)
     requests, failures = [], queue.Queue()
-    phase = {"value": "silent", "tool_sent": False}
+    phase = {"value": "silent", "tool_sent": False, "activated": False}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_args):
@@ -31,31 +31,47 @@ def main():
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             requests.append(request)
             (root / "model-requests.json").write_text(json.dumps(requests, ensure_ascii=False, indent=2), encoding="utf-8")
+            message = {"role": "assistant"}
+            finish = "stop"
             try:
                 if phase["value"] == "tool" and not phase["tool_sent"]:
                     match = re.search(r"session_id 固定为 ([^；]+)", json.dumps(request, ensure_ascii=False))
                     assert match, "Internal execution prompt must provide an explicit publication session"
-                    text = tool("ai_chat_presentation:show_messages", session_id=match[1], message_id="native-batch",
-                                segments_json=json.dumps([{"text": "NATIVE_FIRST", "delayMs": 0}, {"text": "NATIVE_SECOND", "delayMs": 0}]))
-                    phase["tool_sent"] = True
+                    if not phase["activated"]:
+                        name = "use_package"
+                        args = {"package_name": "ai_chat_presentation"}
+                        phase["activated"] = True
+                    else:
+                        name = "package_proxy"
+                        args = {"tool_name": "ai_chat_presentation:show_messages", "params": {
+                            "session_id": match[1], "message_id": "native-batch",
+                            "segments_json": json.dumps([{"text": "NATIVE_FIRST", "delayMs": 0},
+                                                         {"text": "NATIVE_SECOND", "delayMs": 0}])}}
+                        phase["tool_sent"] = True
+                    assert name in [item["function"]["name"] for item in request["tools"]], name
+                    message["tool_calls"] = [{"id": "call_" + name, "type": "function",
+                        "function": {"name": name, "arguments": json.dumps(args)}}]
+                    if request.get("stream"):
+                        message["tool_calls"][0]["index"] = 0
+                    finish = "tool_calls"
                 elif phase["value"] == "tool":
-                    text = "INTERNAL_FINAL_MUST_NOT_LEAK"
+                    message["content"] = "INTERNAL_FINAL_MUST_NOT_LEAK"
                 else:
-                    text = "INTERNAL_SILENT_REASONING_MUST_NOT_LEAK"
+                    message["content"] = "INTERNAL_SILENT_REASONING_MUST_NOT_LEAK"
             except Exception as error:
                 failures.put(error)
                 self.send_error(500)
                 return
             if request.get("stream"):
                 chunks = [{"id": "test", "object": "chat.completion.chunk", "model": request["model"], "choices": [
-                    {"index": 0, "delta": {"role": "assistant", "content": text}, "finish_reason": None}]},
+                    {"index": 0, "delta": message, "finish_reason": None}]},
                     {"id": "test", "object": "chat.completion.chunk", "model": request["model"], "choices": [
-                        {"index": 0, "delta": {}, "finish_reason": "stop"}]}]
+                        {"index": 0, "delta": {}, "finish_reason": finish}]}]
                 body = ("".join("data: " + json.dumps(chunk) + "\n\n" for chunk in chunks) + "data: [DONE]\n\n").encode()
                 content_type = "text/event-stream"
             else:
                 body = json.dumps({"id": "test", "object": "chat.completion", "model": request["model"], "choices": [
-                    {"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
+                    {"index": 0, "message": message, "finish_reason": finish}],
                     "usage": {"prompt_tokens": 20, "completion_tokens": 10, "total_tokens": 30}}).encode()
                 content_type = "application/json"
             self.send_response(200)
@@ -72,7 +88,6 @@ def main():
         cli = CliSession(args.binary.resolve(), root, failures)
         cli.core("plugin", "import", str(args.package.resolve()))
         cli.core("plugin", "enable", "com.operit.ai_chat_presentation")
-        cli.core("package", "use", "ai_chat_presentation")
         cli.core("approval", "full")
         endpoint = f"http://127.0.0.1:{server.server_port}/v1/chat/completions"
         provider = cli.core("model", "provider-create", "Loopback segments", "OPENAI_GENERIC", endpoint)["providerId"]
@@ -105,15 +120,13 @@ def main():
         state_file = next((root / "runtime").rglob("ai-chat-presentation.preferences.json"))
         for label, expected in [("silent", []), ("tool", ["NATIVE_FIRST", "NATIVE_SECOND"])]:
             phase["value"] = label
-            # Exercise the same native Runtime input path as Flutter. CLI chat send is source=Tool,
-            # which deliberately bypasses the display input interceptor to avoid recursive routing.
-            cli.command("call", "chatRuntimeHolderMain", "sendUserMessage", json.dumps({
-                "promptFunctionType": "CHAT", "participantId": None, "chatIdOverride": chat_id,
-                "messageText": "CLI_PUBLISH_" + label, "proxySenderNameOverride": None,
-                "chatProviderIdOverride": None, "chatModelIdOverride": None, "attachments": [], "replyToMessage": None,
-                "turnOptions": {"persistTurn": True, "notifyReply": False, "hideUserMessage": False,
-                                "disableWarning": True, "continuation": None, "chatInputSubmitRequestedHandled": False},
+            # Flutter consumes the preflight decision before invoking ordinary sendUserMessage.
+            message = "CLI_PUBLISH_" + label
+            decision = cli.command("call", "chatRuntimeHolderMain", "dispatchChatInputSubmitRequested", json.dumps({
+                "chatIdOverride": chat_id, "messageText": message, "selectionStart": len(message),
+                "selectionEnd": len(message), "attachments": [], "replyToMessageTimestamp": None,
             }))
+            assert decision["action"] == "Consume" and decision["clearInput"], decision
             for _attempt in range(300):
                 state = json.loads(state_file.read_text(encoding="utf-8"))["state"]
                 tasks = state["tasks"]
@@ -127,6 +140,13 @@ def main():
             assert tasks[-1]["status"] == "completed", tasks[-1]
             history = cli.core("chat", "show", chat_id)
             internal = cli.core("chat", "show", original_id)
+            work = json.loads(cli.command("call", "services.workActivityService", "workSnapshot", "{}"))
+            generation = next(item for item in work["works"] if item["chatId"] == original_id)
+            assert generation["activation"] == {"type": "open_chat", "chatId": chat_id}, generation
+            assert "CLI_PUBLISH_" + label in generation["title"], generation
+            assert any(message["sender"] == "user" and any(
+                part.get("content") == "CLI_PUBLISH_" + label for part in message["parts"]
+            ) for message in history["messages"]), history
             (root / (label + "-display.json")).write_text(json.dumps(history, ensure_ascii=False, indent=2), encoding="utf-8")
             (root / (label + "-internal.json")).write_text(json.dumps(internal, ensure_ascii=False, indent=2), encoding="utf-8")
             actual = ["".join(part["content"] for part in message["parts"] if part["kind"] == "markdown")
