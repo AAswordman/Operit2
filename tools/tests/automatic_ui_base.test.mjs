@@ -606,7 +606,7 @@ test('a paused corrected action reports the revision without replaying the super
   assert.equal((await call({chatId:'c'})).id, null);
 });
 
-test('a terminal failure blocks only the failed chat until its current turn ends', async () => {
+test('a failed controller releases its window without blocking same-turn focus and input', async () => {
   const {plugin, feeds, actions} = fastFixture();
   const {context, load} = plugin;
   const results = [];
@@ -627,18 +627,17 @@ test('a terminal failure blocks only the failed chat until its current turn ends
   context.Tools.UI.getPageInfo = readPage;
   assert.equal(results.at(-1).success,false);
   assert.doesNotMatch(results.at(-1).message, /语音更新/);
-  await tools.complete_ui_operation({});
   assert.deepEqual(actions,[]);
   await tools.focus_window({window_id:'w'});
-  assert.equal(results.at(-1).success,false);
+  assert.equal(results.at(-1).success,true);
   await tools.tap({x:10,y:20});
-  assert.equal(results.at(-1).success,false);
+  assert.equal(results.at(-1).success,true);
   chatId = 'b';
   await tools.tap({x:30,y:40});
   await plugin.finish('a');
   chatId = 'a';
   await tools.tap({x:50,y:60});
-  assert.deepEqual(actions,[[30,40],[50,60]]);
+  assert.deepEqual(actions,[[10,20],[30,40],[50,60]]);
 });
 
 test('registered voice API targets only the current chat and executing tool, including serial inference', async () => {
@@ -2626,7 +2625,7 @@ test('a trailing prediction never dispatches, never blocks an input and only fol
 });
 
 
-test('an exhausted preview startup cannot fall through to blind taps before attachment',async ()=>{
+test('a preview failure allows a new explicit request and basic input in the same turn',async ()=>{
   const {plugin,ui,actions}=fastFixture();
   const results=[];
   Object.assign(plugin.context,{getChatId:()=> 'a',sendIntermediateResult(){},complete:r=>results.push(r)});
@@ -2643,13 +2642,13 @@ test('an exhausted preview startup cannot fall through to blind taps before atta
   assert.equal(attempts,1);
   await tools.complete_ui_operation({});
   await tools.operate_ui({task:"retry",window_id:"w"});
-  await tools.tap({x:10,y:20});
-  assert.equal(attempts,1);
-  assert.match(results.at(-1).message,/本轮 UI 自动化已停止/);
+  assert.equal(attempts,2);
+  assert.match(results.at(-1).message,/Native preview startup failed/);
   assert.deepEqual(actions,[]);
-  await plugin.finish('a');
   await tools.tap({x:10,y:20});
+  assert.equal(results.at(-1).success,true);
   assert.deepEqual(actions,[[10,20]]);
+  await plugin.finish('a');
 });
 
 test('a missing branch can be read again before dispatch without assuming a matching prefix',async ()=>{
@@ -2789,7 +2788,7 @@ test('an explicit pre-dispatch refusal allows a different action without replayi
   if (!feeds[1].closed) feeds[1].emit();
   await settleFast();
   feeds.at(-1).emit('ask "verify selection"\n');
-  assert.match(await pending, /complete_ui_operation.*禁止重试/);
+  assert.match(await pending, /任务暂停。.*verify selection.*1 次输入回执。$/);
   assert.equal(refused, 1);
   assert.deepEqual(actions, ['RIGHT']);
   assert.equal(active.metrics.actions, 1);
@@ -3020,7 +3019,7 @@ test('rejected alternatives cannot reset the count of unchanged acknowledged cli
   assert.deepEqual(actions,['Start','Start']);
 });
 
-test('normal controller pause cannot be restarted via package completion in the same turn',async()=>{
+test('a paused controller can run again after completion in the same turn',async()=>{
   const {plugin, feeds, actions}=fastFixture();
   const results=[];
   Object.assign(plugin.context,{getChatId:()=> 'a',sendIntermediateResult(){},complete:r=>results.push(r)});
@@ -3034,13 +3033,16 @@ test('normal controller pause cannot be restarted via package completion in the 
   await run;
   assert.equal(results.at(-1).data.status,'paused');
   await tools.complete_ui_operation({});
-  await tools.operate_ui({task:'inspect again',window_id:'w'});
-  assert.equal(feeds.length,1);
-  assert.match(results.at(-1).message,/本轮 UI 自动化已停止/);
+  const resumed=tools.operate_ui({task:'inspect again',window_id:'w'});
+  await settleFast();
+  assert.equal(feeds.length,2);
+  feeds[1].emit('done "verified"\n');
+  await resumed;
+  assert.equal(results.at(-1).data.status,'completed');
   assert.deepEqual(actions,[]);
-  await plugin.finish('a');
   await tools.tap({x:10,y:20});
   assert.deepEqual(actions,[[10,20]]);
+  await plugin.finish('a');
 });
 
 test('whole frame invalidation starts above 20 percent and always catches resizing', () => {
@@ -3073,7 +3075,7 @@ test('a visual interruption keeps the same window for operate_ui but does not lo
     await run;
     const result=results.at(-1);
     assert.equal(result.data.retryable,retry===0);
-    assert.match(result.message,retry===0?/再次调用 operate_ui/:/禁止重试/);
+    assert.match(result.message,retry===0?/再次调用 operate_ui/:/任务暂停。.*0 次输入回执。$/);
   }
   assert.deepEqual(actions,[]);
   await plugin.finish('a');

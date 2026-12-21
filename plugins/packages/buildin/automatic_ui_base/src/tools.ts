@@ -705,14 +705,12 @@ const UIAutomationTools = (() => {
                     "ui_automation.attach", receiver, { targetRuntime: "main" });
             }));
             if (session.status !== "completed" && !session.retryable) {
-                await ToolPkg.ipc.call("ui_automation.complete", {chatId, closeWindows:true, failed:true}, {targetRuntime:"main"});
+                await ToolPkg.ipc.call("ui_automation.complete", { chatId, closeWindows: true }, { targetRuntime: "main" });
             }
             return { success: true, message, data: { status: session.status, retryable: session.retryable, windowId: target, mode: mode.mode, model: mode.model, coordinateSpace: session.coordinateSpace, metrics: session.metrics, timing: session.timing, pipeline: session.pipeline, result: message } };
         } catch (error: unknown) {
             const reason = error instanceof Error ? error.message : String(error);
-            // The main chat may receive this through package_wait. Seal the
-            // turn before publishing the failure, even if selection failed.
-            await ToolPkg.ipc.call("ui_automation.complete", { chatId, closeWindows: true, failed: true }, { targetRuntime: "main" });
+            await ToolPkg.ipc.call("ui_automation.complete", { chatId, closeWindows: true }, { targetRuntime: "main" });
             return { success: false, data: { mode: mode.mode, metrics: session.metrics, timing: session.timing, pipeline: session.pipeline }, message: session.reportToChat("操作未完成。" + reason + "。已确认 " + session.metrics.actions + " 次输入回执。请核对当前窗口并保留已完成的进度。") };
         } finally {
             stop();
@@ -735,13 +733,13 @@ const UIAutomationTools = (() => {
     }
 
     /** Adapts a typed handler to the package completion boundary without alternate actions. */
-    function asTool<P>(handler: (params: P) => Promise<ToolResponse>, start: "input" | "select" | "none" = "input"): (params: P) => Promise<void> {
+    function asTool<P>(handler: (params: P) => Promise<ToolResponse>, start: "input" | "none" = "input"): (params: P) => Promise<void> {
         /** Reports the actual operation result or failure to the package caller. */
         return async function (params: P): Promise<void> {
             try {
                 const chatId = getChatId();
-                if (start !== "none" && chatId) {
-                    await ToolPkg.ipc.call("ui_automation.begin", start === "select" ? { chatId, checkOnly: true } : { chatId }, { targetRuntime: "main" });
+                if (start === "input" && chatId) {
+                    await ToolPkg.ipc.call("ui_automation.begin", { chatId }, { targetRuntime: "main" });
                 }
                 complete(await handler(params));
             } catch (error: unknown) {
@@ -770,13 +768,13 @@ const UIAutomationTools = (() => {
     }
 
     return {
-        operate_ui: asTool(operate_ui, "select"),
+        operate_ui: asTool(operate_ui, "none"),
         complete_ui_operation: asTool(complete_ui_operation, "none"),
         list_installed_apps: asTool(list_installed_apps, "none"),
         list_windows: asTool(list_windows, "none"),
-        focus_window: asTool(focus_window, "select"),
-        get_page_info: asTool(get_page_info, "select"),
-        app_launch: asTool(app_launch, "select"),
+        focus_window: asTool(focus_window, "none"),
+        get_page_info: asTool(get_page_info, "none"),
+        app_launch: asTool(app_launch, "none"),
         get_page_screenshot_image: asTool(get_page_screenshot_image),
         tap: asTool(tap),
         double_tap: asTool(double_tap),
