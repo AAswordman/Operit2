@@ -159,7 +159,7 @@ fn print_core_usage(
         "operit2 approval <status|read-only|workspace-write|full>",
         "operit2 plugin commands  Show registered plugin command usage and descriptions.",
         "operit2 plugin exec <registered-command> [args...]  Explicitly invoke a registered plugin command.",
-        "operit2 model <codex-login|provider-type-list|provider-list|provider-show|provider-create|provider-set-key|provider-set-endpoint|provider-model-available-list|provider-model-add|provider-model-create|list|show|use|params|parameters|context-show|context-set|summary-show|summary-set|thinking|function-list|function-show|function-set|function-reset|function-follow-chat|spec-reset|profile-save|provider-save|provider-delete|delete|providers-export|providers-import|test|provider-test-key|codex-status|codex-logout>",
+        "operit2 model <codex-login|provider-type-list|provider-list|provider-show|provider-preset|provider-custom|provider-create|provider-set-key|provider-set-endpoint|provider-model-available-list|provider-model-add|provider-model-create|list|show|use|params|parameters|context-show|context-set|summary-show|summary-set|thinking|function-list|function-show|function-set|function-reset|function-follow-chat|spec-reset|profile-save|provider-save|provider-delete|delete|providers-export|providers-import|test|provider-test-key|codex-status|codex-logout>",
         "operit2 chat <new|list|show|current|switch|delete|delete-message|clear|rollback|branch|branches|lock|pin|stats|send>",
         "operit2 workspace <create|show|list|mount|unmount|primary|bind|unbind|delete|summary|delete-unbound|chats|commands|run|exec|resolve-path|open-path>",
         "operit2 storage <paths|migrate>",

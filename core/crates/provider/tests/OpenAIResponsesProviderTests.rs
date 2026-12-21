@@ -5,6 +5,31 @@ use super::{
 };
 use serde_json::json;
 
+#[test]
+fn responses_cache_key_is_protocol_scoped_and_respects_explicit_overrides() {
+    use crate::chat::llmprovider::ProviderMediaTestSupport::test_runtime_context;
+    let mut keys = Vec::new();
+    for route in ["OPENAI_RESPONSES", "OPENAI_RESPONSES_GENERIC"] {
+        let provider = super::OpenAIResponsesProvider::new(
+            "https://fixture.invalid/responses".into(), String::new().into(), "test".into(),
+            route.into(), Vec::new(), false, false, false, Vec::new(), true, test_runtime_context(),
+        );
+        let mut input = vec![json!({"role":"user","content":"anchor"})];
+        let mut body = json!({});
+        provider.customize_final_request_object(&mut body, &input, None);
+        let key = body["prompt_cache_key"].as_str().unwrap().to_owned();
+        input.push(json!({"role":"user","content":"follow up"}));
+        let mut next = json!({});
+        provider.customize_final_request_object(&mut next, &input, None);
+        assert_eq!(next["prompt_cache_key"], key);
+        keys.push(key);
+        let mut explicit = json!({"prompt_cache_key":"caller"});
+        provider.customize_final_request_object(&mut explicit, &input, None);
+        assert_eq!(explicit["prompt_cache_key"], "caller");
+    }
+    assert_eq!(keys[0], keys[1]);
+}
+
 /// Exposes the active parent usage before the wrapper's stream collection has finished.
 #[test]
 fn paused_responses_reads_active_parent_usage() {
