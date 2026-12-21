@@ -12,8 +12,8 @@ const part = (start, end) => {
 const implementation = stripTypeScriptTypes(`class OperitRuntimeChannel {
   static nativeRuntimeRoots = null;
   ${part('  /// Handles one Dart runtime MethodChannel call.', '  /// Returns and consumes the oldest activation')}
-  ${part('  /// Releases the native runtime bridge handle.', '  /// Returns default OpenHarmony runtime storage paths.')}
-  ${part('  /// Returns default OpenHarmony runtime storage paths.', '  /// Stores OpenHarmony runtime storage roots.')}
+  ${part('  /// Releases the native runtime bridge handle.', '  /// Returns default OpenHarmony runtime and workspace storage paths.')}
+  ${part('  /// Returns default OpenHarmony runtime and workspace storage paths.', '  /// Stores OpenHarmony runtime storage roots.')}
   ${part('  /// Stores OpenHarmony runtime storage roots.', '  /// Stages runtime assets only')}
   ${part('  /// Installs OpenHarmony common-event', '  /// Maps one documented OpenHarmony common event')}
   ${part("  /// Installs OpenHarmony's default-network", '  /// Publishes the active network DNS')}
@@ -83,6 +83,7 @@ function fixture({ fail = '', failRelease = '', granted = true, holdNative = fal
   const resources = {};
   Object.assign(instance, {
     runtimeHandle: 0n, runtimeCreation: null, destroyed: false,
+    audioSources: new Map(),
     runtimeRoot: '/selected/runtime', workspaceRoot: '/selected/workspace',
     persistedRuntimeRoots: { runtimeRoot: '/selected/runtime', workspaceRoot: '/selected/workspace' },
     waitingRuntime: null, resolveRootsWaiter: null, rejectRootsWaiter: null,

@@ -341,6 +341,7 @@ export class OperitRuntimeChannel {
   private ttsPlayer: media.AVPlayer | null = null;
   private ttsState: string = 'stopped';
   private ttsPath: string = '';
+  private audioSources: Map<media.AVPlayer, fs.File | null> = new Map();
   private bluetoothSessionSeq: number = 1;
   private classicBluetoothSessions: Map<string, ClassicBluetoothSession> = new Map();
   private bleBluetoothSessions: Map<string, BleBluetoothSession> = new Map();
@@ -640,6 +641,9 @@ export class OperitRuntimeChannel {
     this.rejectRootsWaiter = null;
     this.cancelClipboardPaste?.();
     this.releaseHostEventMonitoring();
+    for (const player of this.audioSources.keys()) {
+      this.releaseAudioPlayer(player).catch((error: Error): void => { console.error(error.message); });
+    }
     if (this.runtimeHandle !== BigInt(0)) {
       nativeBridge.destroy(this.runtimeHandle);
       this.runtimeHandle = BigInt(0);
@@ -1778,12 +1782,14 @@ export class OperitRuntimeChannel {
     };
   }
 
-  /// Waits for AVPlayer initialization before preparing a URL source.
+  /// Prepares a local file descriptor or a network URL and retains the file until release.
   private prepareAudioPlayer(
     player: media.AVPlayer,
     source: string,
+    local: boolean,
     onState: (state: media.AVPlayerState) => void
   ): Promise<void> {
+    this.audioSources.set(player, null);
     return new Promise<void>((resolve, reject): void => {
       let preparing = true;
       const fail = (error: Error): void => {
@@ -1801,11 +1807,33 @@ export class OperitRuntimeChannel {
           preparing = false;
           clearTimeout(timer);
           resolve();
+        } else if (state === 'released') {
+          fail(new Error('Audio player released during preparation'));
         }
       });
       player.on('error', (error: Error): void => fail(error));
-      try { player.url = source; } catch (error) { fail(new Error(`${error}`)); }
+      try {
+        if (local) {
+          const file = fs.openSync(source, fs.OpenMode.READ_ONLY);
+          this.audioSources.set(player, file);
+          player.fdSrc = { fd: file.fd, offset: 0, length: fs.statSync(file.fd).size };
+        } else {
+          player.url = source;
+        }
+      } catch (error) { fail(new Error(`${error}`)); }
     });
+  }
+
+  /// Releases each owned player once, closing its descriptor after native playback ends.
+  private async releaseAudioPlayer(player: media.AVPlayer): Promise<void> {
+    if (!this.audioSources.has(player)) return;
+    const file = this.audioSources.get(player);
+    this.audioSources.delete(player);
+    try {
+      await player.release();
+    } finally {
+      if (file) fs.closeSync(file);
+    }
   }
 
   /// Plays one local audio file with OpenHarmony AVPlayer.
@@ -1814,14 +1842,14 @@ export class OperitRuntimeChannel {
     this.requireAccessibleFile(path);
     const player = await media.createAVPlayer();
     try {
-      await this.prepareAudioPlayer(player, fileUri.getUriFromPath(path), (state: media.AVPlayerState): void => {
+      await this.prepareAudioPlayer(player, path, true, (state: media.AVPlayerState): void => {
         if (state === 'completed' || state === 'stopped' || state === 'error') {
-          player.release().catch((error: Error): void => { console.error(error.message); });
+          this.releaseAudioPlayer(player).catch((error: Error): void => { console.error(error.message); });
         }
       });
       await player.play();
     } catch (error) {
-      await player.release();
+      await this.releaseAudioPlayer(player);
       throw new Error(`${error}`);
     }
     return {
@@ -1860,12 +1888,12 @@ export class OperitRuntimeChannel {
     this.ttsPath = path;
     this.ttsState = 'preparing';
     try {
-      await this.prepareAudioPlayer(player, fileUri.getUriFromPath(path), (state: media.AVPlayerState): void => {
+      await this.prepareAudioPlayer(player, path, true, (state: media.AVPlayerState): void => {
         if (this.ttsPlayer !== player) return;
         this.ttsState = state;
         if (state === 'completed' || state === 'stopped' || state === 'error') {
           this.ttsPlayer = null;
-          player.release().catch((error: Error): void => { console.error(error.message); });
+          this.releaseAudioPlayer(player).catch((error: Error): void => { console.error(error.message); });
         }
       });
       await player.play();
@@ -1874,7 +1902,7 @@ export class OperitRuntimeChannel {
     } catch (error) {
       if (this.ttsPlayer === player) {
         this.ttsPlayer = null;
-        await player.release();
+        await this.releaseAudioPlayer(player);
       }
       this.ttsState = 'error';
       throw new Error(`${error}`);
@@ -1930,7 +1958,7 @@ export class OperitRuntimeChannel {
     const player = this.ttsPlayer;
     this.ttsPlayer = null;
     if (player !== null) {
-      await player.release();
+      await this.releaseAudioPlayer(player);
     }
   }
 
@@ -1961,44 +1989,47 @@ export class OperitRuntimeChannel {
   private async musicPlay(call: MethodCall): Promise<MusicPlaybackResponse> {
     const source = this.mapString(call, 'source');
     const sourceType = this.mapString(call, 'sourceType');
-    const player = await media.createAVPlayer();
     const volume = this.normalizedVolume(this.mapNumber(call, 'volume'));
     const loopPlayback = this.mapBool(call, 'loopPlayback');
-    let url: string;
+    let local: boolean;
     switch (sourceType) {
       case 'path':
         this.requireAccessibleFile(source);
-        url = fileUri.getUriFromPath(source);
+        local = true;
         break;
-      case 'uri': case 'url': url = source; break;
+      case 'uri': case 'url': local = source.startsWith('file://'); break;
       default:
-        await player.release();
         throw new Error(`unsupported music sourceType: ${sourceType}`);
     }
+    const player = await media.createAVPlayer();
     try {
-      await this.prepareAudioPlayer(player, url, (state: media.AVPlayerState): void => {
+      await this.prepareAudioPlayer(player, source, local, (state: media.AVPlayerState): void => {
         if (this.musicPlayer === player) this.musicState = state;
       });
       player.loop = loopPlayback;
       player.setVolume(volume);
+      const startPositionMs = this.mapNumber(call, 'positionMs');
+      if (startPositionMs > 0) {
+        player.seek(startPositionMs);
+      }
+      await this.releaseMusicPlayer();
+      this.musicPlayer = player;
+      this.musicState = 'playing';
+      this.musicSource = source;
+      this.musicSourceType = sourceType;
+      this.musicTitle = this.mapOptionalString(call, 'title');
+      this.musicArtist = this.mapOptionalString(call, 'artist');
+      this.musicVolume = volume;
+      this.musicLoopPlayback = loopPlayback;
+      await player.play();
     } catch (error) {
-      await player.release();
+      if (this.musicPlayer === player) {
+        this.musicPlayer = null;
+        this.musicState = 'error';
+      }
+      await this.releaseAudioPlayer(player);
       throw new Error(`${error}`);
     }
-    const startPositionMs = this.mapNumber(call, 'positionMs');
-    if (startPositionMs > 0) {
-      player.seek(startPositionMs);
-    }
-    await this.releaseMusicPlayer();
-    this.musicPlayer = player;
-    this.musicState = 'playing';
-    this.musicSource = source;
-    this.musicSourceType = sourceType;
-    this.musicTitle = this.mapOptionalString(call, 'title');
-    this.musicArtist = this.mapOptionalString(call, 'artist');
-    this.musicVolume = volume;
-    this.musicLoopPlayback = loopPlayback;
-    await player.play();
     return this.musicStatus('ohos music playback started');
   }
 
@@ -2072,7 +2103,7 @@ export class OperitRuntimeChannel {
     const player = this.musicPlayer;
     this.musicPlayer = null;
     if (player !== null) {
-      await player.release();
+      await this.releaseAudioPlayer(player);
     }
   }
 
