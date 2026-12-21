@@ -68,8 +68,8 @@ class _MCPImportDialogState extends State<MCPImportDialog> {
       title: Text(context.l10n.uiMCPImportDialogTitle),
       content: SizedBox(
         width: 520,
-        child: SingleChildScrollView(
-          child: Column(
+        child: _scrollableContent(
+          Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
@@ -87,6 +87,8 @@ class _MCPImportDialogState extends State<MCPImportDialog> {
               const SizedBox(height: 12),
               AnimatedSwitcher(
                 duration: const Duration(milliseconds: 160),
+                // Fade in the selected pane without retaining offscreen form controls.
+                layoutBuilder: (current, _) => current!,
                 child: _mode == _MCPImportMode.config
                     ? _JsonMergePane(
                         key: const ValueKey<_MCPImportMode>(
@@ -192,6 +194,11 @@ class _MCPImportDialogState extends State<MCPImportDialog> {
     );
   }
 
+  /// Keeps the content layer stable when keyboard insets change scroll overflow.
+  Widget _scrollableContent(Widget content) {
+    return SingleChildScrollView(child: RepaintBoundary(child: content));
+  }
+
   Future<void> _pickZip() async {
     final file = await openFile(
       acceptedTypeGroups: const <XTypeGroup>[
@@ -214,8 +221,9 @@ class _MCPImportDialogState extends State<MCPImportDialog> {
       throw FormatException(context.l10n.uiMCPImportDialogChooseConfigScope);
     }
     final servers = document['mcpServers'] as Map<String, dynamic>;
-    if (servers.isEmpty)
+    if (servers.isEmpty) {
       throw FormatException(context.l10n.uiMCPImportDialogChooseConfigScope2);
+    }
     for (final definition in servers.values) {
       if (definition is! Map<String, dynamic>) {
         throw FormatException(context.l10n.uiMCPImportDialogChooseConfigScope3);

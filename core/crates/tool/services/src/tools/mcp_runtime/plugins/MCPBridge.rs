@@ -15,10 +15,16 @@ use crate::tools::mcp_runtime::MCPLocalServer::RemoteTransport;
 #[path = "MCPStreamableHttp.rs"]
 mod streamable_http;
 
+#[path = "MCPInputs.rs"]
+mod inputs;
+pub use inputs::McpInputHandler;
+
 const REQUEST_TIMEOUT_MS: u64 = 180_000;
 const SPAWN_TIMEOUT_MS: u64 = 180_000;
 const REMOTE_RESULT_TIMEOUT_MS: u64 = 60_000;
 const REMOTE_CONNECT_TIMEOUT_SECONDS: u64 = 15;
+const STATELESS_VERSION: &str = "2026-07-28";
+const STDIO_DISCOVERY_TIMEOUT_MS: u64 = 3_000;
 const LATEST_REMOTE_PROTOCOL_VERSION: &str = "2025-11-25";
 const SUPPORTED_REMOTE_PROTOCOL_VERSIONS: &[&str] = &[
     LATEST_REMOTE_PROTOCOL_VERSION,
@@ -112,6 +118,7 @@ struct RegisteredService {
 }
 
 struct ActiveService {
+    stateless: bool,
     scheduler: Arc<dyn HostRuntimeTaskSchedulerHost>,
     process: Option<Box<dyn ManagedRuntimeProcess>>,
     remote: Option<RemoteMcpSession>,
@@ -129,6 +136,7 @@ struct RemoteMcpSession {
     headers: BTreeMap<String, String>,
     sessionId: Option<String>,
     protocolVersion: Option<String>,
+    toolHeaders: BTreeMap<String, streamable_http::ToolHeaders>,
     sseEndpoint: Option<String>,
     sseReader: Option<RemoteSseReader>,
     pendingServerEvents: Option<Result<streamable_http::ResponseStream, String>>,
@@ -727,6 +735,13 @@ impl MCPBridge {
     /// Calls one tool on an active local or remote MCP service.
     #[allow(non_snake_case)]
     pub async fn callTool(&self, serviceName: &str, method: &str, params: Value) -> Value {
+        self.callToolWithInputs(serviceName, method, params, None).await
+    }
+
+    /// Keeps the input handler local to this invocation, never on a shared server session.
+    pub async fn callToolWithInputs(
+        &self, serviceName: &str, method: &str, params: Value, handler: Option<&dyn McpInputHandler>,
+    ) -> Value {
         let handle = {
             self.state
                 .lock()
@@ -754,8 +769,8 @@ impl MCPBridge {
             biased;
             _ = cancelled.changed() => Err("MCP service stopped".into()),
             result = async {
-                if active.remote.is_some() { callRemoteMcpTool(&mut active, method, params, REMOTE_RESULT_TIMEOUT_MS).await }
-                else { callMcpTool(&mut active, method, params, REQUEST_TIMEOUT_MS).await }
+                let timeout = if active.remote.is_some() { REMOTE_RESULT_TIMEOUT_MS } else { REQUEST_TIMEOUT_MS };
+                inputs::call(&mut active, serviceName, method, params, timeout, handler).await
             } => result,
         };
         handle.publish(&active);
@@ -816,6 +831,7 @@ fn startLocalServiceProcess(
         }, directory.as_ref().map(|file| file as &dyn operit_host_api::FileSource), executable.as_ref().map(|file| file as &dyn operit_host_api::FileSource))
         .map_err(|error| error.to_string())?;
     Ok(ActiveService {
+        stateless: false,
         scheduler,
         process: Some(process),
         remote: None,
@@ -888,6 +904,7 @@ fn createRemoteServiceSession(
         headers.insert(name.to_ascii_lowercase(), value.clone());
     }
     Ok(ActiveService {
+        stateless: false,
         scheduler: deadline.scheduler.clone(),
         process: None,
         remote: Some(RemoteMcpSession {
@@ -898,6 +915,7 @@ fn createRemoteServiceSession(
             headers,
             sessionId: None,
             protocolVersion: None,
+            toolHeaders: BTreeMap::new(),
             sseEndpoint: None,
             sseReader: None,
             pendingServerEvents: None,
@@ -959,12 +977,11 @@ async fn initializeRemoteService(
     active: &mut ActiveService,
     deadline: &StartupDeadline,
 ) -> Result<(), String> {
-    if active
-        .remote
-        .as_ref()
-        .is_some_and(|session| session.transport == RemoteTransport::Sse)
-    {
-        connectRemoteSse(active.remote.as_mut().unwrap(), deadline.remainingMs()?).await?;
+    let session = active.remote.as_mut().ok_or("Remote MCP session is not attached")?;
+    if session.transport == RemoteTransport::Sse {
+        connectRemoteSse(session, deadline.remainingMs()?).await?;
+    } else if discoverProtocol(active, deadline).await? {
+        return listTools(active, deadline).await;
     }
     let initializeId = nextRequestId(active);
     let initializeResponse = sendRemoteJsonRpc(
@@ -1014,25 +1031,7 @@ async fn initializeRemoteService(
     )
     .await.map_err(|error| format!("MCP notifications/initialized: {error}"))?;
 
-    let mut cursor = None;
-    let mut seen_cursors = BTreeSet::new();
-    active.tools.clear();
-    loop {
-        let list_id = nextRequestId(active);
-        let params = match &cursor { Some(cursor) => json!({"cursor": cursor}), None => json!({}) };
-        let response = sendRemoteJsonRpc(active.remote.as_mut().unwrap(),
-            json!({"jsonrpc": "2.0", "id": list_id, "method": "tools/list", "params": params}),
-            Some(list_id), deadline.remainingMs()?).await.map_err(|error| format!("MCP tools/list: {error}"))?
-            .ok_or("Remote MCP tools/list returned an empty response")?;
-        let (tools, next) = decodeToolPage(&response)?;
-        active.tools.extend(tools);
-        let Some(next) = next else { break; };
-        if !seen_cursors.insert(next.clone()) { return Err("MCP tools/list repeated a pagination cursor".to_string()); }
-        cursor = Some(next);
-    }
-    deadline.remainingMs()?;
-    active.ready = true;
-    Ok(())
+    listTools(active, deadline).await
 }
 
 /// Initializes a local server without resetting the startup budget.
@@ -1042,6 +1041,9 @@ async fn initializeService(
     deadline: &StartupDeadline,
 ) -> Result<(), String> {
     deadline.remainingMs()?;
+    if discoverProtocol(active, deadline).await? {
+        return listTools(active, deadline).await;
+    }
     let initializeId = nextRequestId(active);
     let process = active
         .process
@@ -1091,21 +1093,107 @@ async fn initializeService(
     process
         .writeLines(&postInitializeMessages)
         .map_err(|error| error.to_string())?;
-    let mut response = readJsonResponse(active, listId, deadline.remainingMs()?).await?;
-    let mut seen_cursors = BTreeSet::new();
-    active.tools.clear();
+    let first = readJsonResponse(active, listId, deadline.remainingMs()?).await?;
+    loadToolPages(active, first, deadline).await
+}
+
+/// Identifies errors reserved for stateless protocol revisions.
+fn modernError(code: i64) -> bool {
+    matches!(code, -32022..=-32020)
+}
+
+/// Probes once at startup. No operational request participates in version negotiation.
+async fn discoverProtocol(active: &mut ActiveService, deadline: &StartupDeadline) -> Result<bool, String> {
+    let id = nextRequestId(active);
+    let payload = rpcPayload(id, "server/discover", json!({}), true, &json!({}));
+    let remaining = deadline.remainingMs()?;
+    let response = if let Some(session) = &mut active.remote {
+        session.protocolVersion = Some(STATELESS_VERSION.into());
+        let reply = sendRemoteJsonRpc(session, payload, Some(id), remaining).await?;
+        // A legacy HTTP rejection can have no JSON-RPC body at all.
+        match reply {
+            Some(response) if !matches!(response["error"]["code"].as_i64(), Some(-32601 | -32602 | -32600)) => response,
+            _ => {
+                session.protocolVersion = None;
+                return Ok(false);
+            }
+        }
+    } else {
+        active.process.as_ref().ok_or("Local MCP process is not attached")?
+            .writeLine(&payload.to_string()).map_err(|error| error.to_string())?;
+        // Pre-initialize methods can be silently ignored. Reserve time for the handshake.
+        let probe = deadline.scheduler.waitForHostRuntimeDelay(STDIO_DISCOVERY_TIMEOUT_MS.min(remaining / 2));
+        let response = tokio::select! {
+            biased;
+            result = readJsonResponse(active, id, remaining) => result?,
+            elapsed = probe => {
+                elapsed.map_err(|error| error.to_string())?;
+                return Ok(false);
+            }
+        };
+        if response["error"]["code"].as_i64().is_some_and(|code| !modernError(code)) {
+            return Ok(false);
+        }
+        response
+    };
+    if let Some(error) = response.get("error") {
+        return Err(format!("MCP server/discover failed: {error}"));
+    }
+    if response["result"]["resultType"] != "complete" {
+        return Err("Invalid MCP server/discover result".into());
+    }
+    let result = &response["result"];
+    if !result["supportedVersions"]
+        .as_array()
+        .is_some_and(|versions| versions.iter().any(|v| v == STATELESS_VERSION))
+    {
+        return Err(format!("MCP server does not advertise {STATELESS_VERSION}"));
+    }
+    if !result["capabilities"]["tools"].is_object() {
+        return Err("MCP server does not advertise tools".into());
+    }
+    active.stateless = true;
+    Ok(true)
+}
+
+/// Starts paginated discovery with the protocol chosen for this service.
+async fn listTools(active: &mut ActiveService, deadline: &StartupDeadline) -> Result<(), String> {
+    let first = requestMcp(active, "tools/list", json!({}), deadline.remainingMs()?).await?;
+    loadToolPages(active, first, deadline).await
+}
+
+/// Collects the complete tool catalog and its HTTP bindings within one startup budget.
+async fn loadToolPages(
+    active: &mut ActiveService,
+    mut response: Value,
+    deadline: &StartupDeadline,
+) -> Result<(), String> {
+    let mut seen = BTreeSet::new();
+    let mut catalog = Vec::new();
     loop {
         let (tools, next) = decodeToolPage(&response)?;
-        active.tools.extend(tools);
-        let Some(cursor) = next else { break; };
-        if !seen_cursors.insert(cursor.clone()) { return Err("MCP tools/list repeated a pagination cursor".to_string()); }
-        let id = nextRequestId(active);
-        active.process.as_ref().ok_or("Local MCP process is not attached")?
-            .writeLine(&json!({"jsonrpc":"2.0", "id":id, "method":"tools/list", "params":{"cursor":cursor}}).to_string())
-            .map_err(|error| error.to_string())?;
-        response = readJsonResponse(active, id, deadline.remainingMs()?).await?;
+        catalog.extend(tools);
+        let Some(cursor) = next else {
+            break;
+        };
+        if !seen.insert(cursor.clone()) {
+            return Err("MCP tools/list repeated a pagination cursor".into());
+        }
+        response = requestMcp(
+            active,
+            "tools/list",
+            json!({"cursor":cursor}),
+            deadline.remainingMs()?,
+        )
+        .await?;
+    }
+    if active.stateless {
+        if let Some(session) = &mut active.remote {
+            session.toolHeaders = streamable_http::bindToolHeaders(&mut catalog);
+        }
     }
     deadline.remainingMs()?;
+    active.tools = catalog;
     active.ready = true;
     Ok(())
 }
@@ -1125,90 +1213,69 @@ fn decodeToolPage(response: &Value) -> Result<(Vec<Value>, Option<String>), Stri
     Ok((tools, cursor))
 }
 
-#[allow(non_snake_case)]
-async fn callMcpTool(
-    active: &mut ActiveService,
-    method: &str,
-    params: Value,
-    timeoutMs: u64,
-) -> Result<Value, String> {
-    let id = nextRequestId(active);
-    let process = active
-        .process
-        .as_ref()
-        .ok_or_else(|| "Local MCP process is not attached".to_string())?;
-    process
-        .writeLine(
-            &json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "method": "tools/call",
-                "params": {
-                    "name": method,
-                    "arguments": params
-                }
-            })
-            .to_string(),
-        )
-        .map_err(|error| error.to_string())?;
-    let response = readJsonResponse(active, id, timeoutMs).await?;
-    if let Some(error) = response.get("error") {
-        return Err(format!("{error}"));
-    }
-    let result = response.get("result").cloned().unwrap_or_else(|| json!({}));
-    if result
-        .get("isError")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        return Err(format!("{result}"));
-    }
-    Ok(result)
+/// Exercises the same invocation path for clients without interactive capabilities.
+#[cfg(test)]
+async fn callMcpTool(active: &mut ActiveService, method: &str, params: Value, timeoutMs: u64) -> Result<Value, String> {
+    inputs::call(active, "fixture", method, params, timeoutMs, None).await
 }
 
-#[allow(non_snake_case)]
-async fn callRemoteMcpTool(
+/// Attaches the client identity to every stateless RPC, including the initial probe.
+fn rpcPayload(id: u64, method: &str, mut params: Value, stateless: bool, capabilities: &Value) -> Value {
+    if stateless {
+        params["_meta"] = json!({
+            "io.modelcontextprotocol/protocolVersion": STATELESS_VERSION,
+            "io.modelcontextprotocol/clientInfo": {"name": "operit2", "version": env!("CARGO_PKG_VERSION")},
+            "io.modelcontextprotocol/clientCapabilities": capabilities
+        });
+    }
+    json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+}
+
+/// Builds the same request body for stdio and HTTP, including every paginated request.
+async fn requestMcp(
     active: &mut ActiveService,
     method: &str,
     params: Value,
     timeoutMs: u64,
 ) -> Result<Value, String> {
+    let response = exchange(active, method, params, timeoutMs, &json!({})).await?;
+    if active.stateless && response["result"]["resultType"] != "complete" {
+        return Err(format!("MCP {method} unsupported resultType: {}", response["result"]["resultType"]));
+    }
+    Ok(response)
+}
+
+/// Performs exactly one wire exchange, always allocating a fresh ID.
+async fn exchange(
+    active: &mut ActiveService, method: &str, params: Value, timeoutMs: u64, capabilities: &Value,
+) -> Result<Value, String> {
     let id = nextRequestId(active);
-    let response = sendRemoteJsonRpc(
-        active
-            .remote
-            .as_mut()
-            .ok_or_else(|| "Remote MCP session is not attached".to_string())?,
-        json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": "tools/call",
-            "params": {
-                "name": method,
-                "arguments": params
+    let payload = rpcPayload(id, method, params, active.stateless, capabilities);
+    let response = if let Some(session) = &mut active.remote {
+        match sendRemoteJsonRpc(session, payload, Some(id), timeoutMs).await {
+            Ok(Some(response)) => response,
+            Ok(None) => return Err(format!("Remote MCP {method} returned an empty response")),
+            Err(error) => {
+                // Stateless requests have no remote session to invalidate.
+                if !active.stateless {
+                    active.ready = false;
+                }
+                return Err(format!("MCP {method}: {error}"));
             }
-        }),
-        Some(id),
-        timeoutMs,
-    )
-    .await;
-    let response = match response {
-        Ok(response) => response,
-        Err(error) => { active.ready = false; return Err(error); }
-    }
-    .ok_or_else(|| format!("Remote MCP tools/call returned an empty response for {method}"))?;
+        }
+    } else {
+        active
+            .process
+            .as_ref()
+            .ok_or("Local MCP process is not attached")?
+            .writeLine(&payload.to_string())
+            .map_err(|error| error.to_string())?;
+        readJsonResponse(active, id, timeoutMs).await?
+    };
     if let Some(error) = response.get("error") {
-        return Err(format!("{error}"));
+        return Err(error.to_string());
     }
-    let result = response.get("result").cloned().unwrap_or_else(|| json!({}));
-    if result
-        .get("isError")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        return Err(format!("{result}"));
-    }
-    Ok(result)
+    Ok(response)
 }
 
 /// Sends JSON-RPC over the configured remote transport.
@@ -1303,6 +1370,13 @@ fn buildRemoteHeaders(
     for (name, value) in &session.headers {
         if name.trim().is_empty() {
             return Err("Invalid MCP remote header: empty name".to_string());
+        }
+        if session.protocolVersion.as_deref() == Some(STATELESS_VERSION)
+            && (matches!(name.as_str(), "accept" | "content-type" | "mcp-protocol-version"
+                | "mcp-method" | "mcp-name" | "mcp-session-id" | "last-event-id")
+                || name.starts_with("mcp-param-"))
+        {
+            continue;
         }
         headers.insert(name.clone(), value.clone());
     }
@@ -1547,6 +1621,7 @@ mod startup_tests {
     /// Wraps a scripted process with isolated MCP protocol state.
     fn activeProcess(process: ScriptedProcess) -> ActiveService {
         ActiveService {
+            stateless: false,
             scheduler: testScheduler(),
             process: Some(Box::new(process)),
             remote: None,
@@ -1555,6 +1630,87 @@ mod startup_tests {
             ready: false,
             logs: String::new(),
         }
+    }
+
+    struct DecliningClient;
+
+    #[async_trait::async_trait]
+    impl McpInputHandler for DecliningClient {
+        /// Offers only form elicitation to exercise capability checks.
+        fn capabilities(&self) -> Value {
+            json!({"elicitation":{"form":{}}})
+        }
+
+        /// Rejects requests without supplying any form contents.
+        async fn respond(&self, server: &str, method: &str, _: &Value) -> Result<Value, String> {
+            assert_eq!(server, "fixture");
+            assert_eq!(method, "elicitation/create");
+            Ok(json!({"action":"decline"}))
+        }
+    }
+
+    /// Installs a modern transport with sequential responses and an inspectable wire log.
+    fn inputFixture(results: Vec<Value>) -> (ActiveService, Arc<Mutex<Vec<String>>>) {
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let mut service = activeProcess(ScriptedProcess {
+            responses: Mutex::new(results.into_iter().enumerate().map(|(i, result)| {
+                Some(json!({"jsonrpc":"2.0","id":i+1,"result":result}).to_string())
+            }).collect()),
+            writes: writes.clone(),
+            running: true,
+        });
+        service.stateless = true;
+        (service, writes)
+    }
+
+    /// Only the immediately preceding round can contribute state or answers.
+    #[tokio::test]
+    async fn inputStateIsScopedToOneRetry() {
+        let state = " opaque\n / + = ";
+        let done = json!({"resultType":"complete","content":[]});
+        let (mut service, writes) = inputFixture(vec![
+            json!({"resultType":"input_required","requestState":state}),
+            json!({"resultType":"input_required","inputRequests":{"q":{"method":"elicitation/create","params":{}}}}),
+            done.clone(), done,
+        ]);
+        for _ in 0..2 {
+            inputs::call(&mut service, "fixture", "echo", json!({"v":42}), 1000, Some(&DecliningClient)).await.unwrap();
+        }
+        let calls: Vec<Value> = writes.lock().unwrap().iter().map(|s| serde_json::from_str(s).unwrap()).collect();
+        assert_eq!(calls.len(), 4);
+        for (i, call) in calls.iter().enumerate() {
+            let params = &call["params"];
+            assert_eq!(call["id"], i+1);
+            assert_eq!(params["arguments"], json!({"v":42}));
+            assert_eq!(params["name"], "echo");
+            assert_eq!(params.get("requestState"), (i == 1).then_some(&json!(state)));
+            assert_eq!(params.get("inputResponses"), (i == 2).then_some(&json!({"q":{"action":"decline"}})));
+        }
+    }
+
+    /// A transport must never replay a call after invalid, unadvertised or failed results.
+    #[tokio::test]
+    async fn invalidInputsStopBeforeRetry() {
+        for result in [
+            json!({"resultType":"input_required","inputRequests":{"x":{"method":"roots/list"}}}),
+            json!({"resultType":"input_required","inputRequests":{"x":{"method":"elicitation/create","params":{"mode":"url"}}}}),
+            json!({"resultType":"input_required","requestState":{}}),
+            json!({"resultType":"input_required","inputRequests":{}}),
+            json!({"resultType":"complete","isError":true}),
+        ] {
+            let (mut service, writes) = inputFixture(vec![result]);
+            assert!(inputs::call(&mut service, "fixture", "echo", json!({}), 1000, Some(&DecliningClient)).await.is_err());
+            assert_eq!(writes.lock().unwrap().len(), 1);
+        }
+    }
+
+    /// Limits state-only continuations even when each response arrives immediately.
+    #[tokio::test]
+    async fn endlessContinuationsAreBounded() {
+        let (mut service, writes) = inputFixture(vec![json!({"resultType":"input_required","requestState":"s"}); 10]);
+        let error = callMcpTool(&mut service, "echo", json!({}), 1000).await.unwrap_err();
+        assert!(error.contains("round limit"));
+        assert_eq!(writes.lock().unwrap().len(), 9);
     }
 
     struct ScriptedClock {
@@ -1739,6 +1895,132 @@ mod startup_tests {
         let mut logs = "y".repeat(MAX_SERVICE_LOG_BYTES + 1);
         trim_service_log(&mut logs);
         assert!(logs.is_empty());
+    }
+
+    /// Verifies discovery, pagination and call identity on one stateless stdio process.
+    #[tokio::test]
+    async fn statelessStdioRequestsAreSelfContained() {
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let replies = [
+            json!({"supportedVersions":[STATELESS_VERSION], "capabilities":{"tools":{}}}),
+            json!({"tools":[], "nextCursor":"next"}),
+            json!({"tools":[{"name":"echo"}]}),
+            json!({"content":[{"type":"text","text":"hello"}]}),
+            json!({"resultType":"input_required"}),
+        ];
+        let mut active = activeProcess(ScriptedProcess {
+            responses: Mutex::new(
+                replies
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, mut result)| {
+                        if result.get("resultType").is_none() {
+                            result["resultType"] = json!("complete");
+                        }
+                        Some(json!({"jsonrpc":"2.0","id":index + 1,"result":result}).to_string())
+                    })
+                    .collect(),
+            ),
+            writes: writes.clone(),
+            running: true,
+        });
+        initializeService(&mut active, &StartupDeadline::new(testScheduler(), 1000).unwrap())
+            .await
+            .unwrap();
+        assert!(active.ready);
+        assert_eq!(active.tools[0]["name"], "echo");
+        let args = json!({"_meta":"user argument","text":"hello"});
+        let result = callMcpTool(&mut active, "echo", args.clone(), 1000)
+            .await
+            .unwrap();
+        assert_eq!(result["content"][0]["text"], "hello");
+        assert!(callMcpTool(&mut active, "echo", json!({}), 1000)
+            .await
+            .unwrap_err()
+            .contains("input_required"));
+        let requests: Vec<Value> = writes
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
+        assert_eq!(requests.len(), 5);
+        for (request, method) in requests.iter().zip([
+            "server/discover",
+            "tools/list",
+            "tools/list",
+            "tools/call",
+            "tools/call",
+        ]) {
+            assert_eq!(request["method"], method);
+            let meta = &request["params"]["_meta"];
+            assert_eq!(meta["io.modelcontextprotocol/protocolVersion"], "2026-07-28");
+            assert_eq!(meta["io.modelcontextprotocol/clientInfo"]["name"], "operit2");
+            assert_eq!(meta["io.modelcontextprotocol/clientCapabilities"], json!({}));
+        }
+        assert_eq!(requests[2]["params"]["cursor"], "next");
+        assert_eq!(requests[3]["params"]["arguments"], args);
+    }
+
+    /// Stops before listing tools when discovery advertises no compatible revision.
+    #[tokio::test]
+    async fn statelessDiscoveryRequiresSupportedVersion() {
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let response = json!({"id":1,"result":{
+            "resultType":"complete","supportedVersions":["2030-01-01"],"capabilities":{"tools":{}}
+        }});
+        let mut active = activeProcess(ScriptedProcess {
+            responses: Mutex::new(VecDeque::from([Some(response.to_string())])),
+            writes: writes.clone(),
+            running: true,
+        });
+        let deadline = StartupDeadline::new(testScheduler(), 1000).unwrap();
+        let error = initializeService(&mut active, &deadline).await.unwrap_err();
+        assert!(error.contains(STATELESS_VERSION));
+        assert!(!active.ready);
+        assert_eq!(writes.lock().unwrap().len(), 1);
+    }
+
+    /// Old stdio servers may reject uninitialized requests with different error codes.
+    #[tokio::test]
+    async fn legacyStdioNegotiatesOnceBeforeListingTools() {
+        for code in [-32601, -32602, -32002] {
+            let writes = Arc::new(Mutex::new(Vec::new()));
+            let mut active = activeProcess(ScriptedProcess {
+                responses: Mutex::new(VecDeque::from([
+                    Some(json!({"id":1,"error":{"code":code,"message":"not initialized"}}).to_string()),
+                    Some(json!({"id":2,"result":{"protocolVersion":"2024-11-05"}}).to_string()),
+                    Some(json!({"id":3,"result":{"tools":[]}}).to_string()),
+                ])),
+                writes: writes.clone(),
+                running: true,
+            });
+            initializeService(&mut active, &StartupDeadline::new(testScheduler(), 1000).unwrap()).await.unwrap();
+            assert!(active.ready && !active.stateless);
+            let requests: Vec<Value> = writes.lock().unwrap().iter()
+                .map(|line| serde_json::from_str(line).unwrap()).collect();
+            assert_eq!(requests.len(), 4);
+            assert_eq!(requests[0]["method"], "server/discover");
+            assert_eq!(requests[1]["method"], "initialize");
+            assert_eq!(requests[2]["method"], "notifications/initialized");
+            assert_eq!(requests[3]["method"], "tools/list");
+            assert_eq!(requests[3]["params"], json!({}));
+        }
+    }
+
+    /// A silent legacy process gets a bounded probe and keeps its startup budget.
+    #[tokio::test]
+    async fn silentStdioProbeLeavesTimeForInitialization() {
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let mut active = activeProcess(ScriptedProcess {
+            responses: Mutex::new(VecDeque::from(vec![None; 128])),
+            writes: writes.clone(),
+            running: true,
+        });
+        let deadline = StartupDeadline::new(testScheduler(), 1000).unwrap();
+        assert!(!discoverProtocol(&mut active, &deadline).await.unwrap());
+        assert!(deadline.remainingMs().is_ok());
+        assert_eq!(writes.lock().unwrap().len(), 1);
     }
 
     /// Prevents a timeout-shaped server error from executing a side-effecting tool twice.
