@@ -71,7 +71,7 @@ export function createCharacterCardsService(
       case "readGlobalMemoryPreferences":
         return owner.readGlobalMemoryPreferences();
       case "readMemoryRecallSettings":
-        return owner.readMemoryRecallSettings();
+        return owner.readMemoryRecallSettings(request.characterId);
       case "readMemorySettings":
         return owner.readMemorySettings(request.ownerKey);
       case "readMemorySearchConfig":

@@ -22,6 +22,8 @@ export interface Card {
   memoryBindingMode: string;
   sharedMemoryId: string | null;
   sharedMemoryMounts: SharedMemoryMount[];
+  /** Per-character master switch for the built-in recall hook; missing persisted fields normalize to enabled. */
+  memoryRecallEnabled: boolean;
   toolAccessConfig: ToolAccessConfig;
   /** Explicit manual display position; lower values render first. Persisted so role order survives storage key sorting. */
   sortOrder: number;
@@ -258,7 +260,7 @@ export type Request =
   | { action: "retryFailedCandidates"; ownerKey: string }
   | { action: "clearFailedCandidates"; ownerKey: string }
   | { action: "writeGlobalMemoryPreference"; key: keyof GlobalMemoryPreferences; value: boolean }
-  | { action: "readMemoryRecallSettings" }
+  | { action: "readMemoryRecallSettings"; characterId?: string }
   | { action: "writeMemoryRecallSettings"; settings: MemoryRecallSettings }
   | { action: "searchMemoryDebug"; ownerKey: string; query: string; config: MemorySearchConfig; relevanceThreshold: number }
   | { action: "previewMemorySearch"; ownerKey: string; query: string; folderPath: string | null }

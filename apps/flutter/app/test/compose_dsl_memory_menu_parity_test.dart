@@ -171,6 +171,18 @@ Widget reference(bool expanded) => Builder(
                 switchRow(Icons.assignment_ind_outlined, '提供用户资料'),
                 switchRow(Icons.save, '自动更新记忆库'),
                 switchRow(Icons.auto_awesome, '自动检索注入记忆'),
+                switchRow(Icons.person, 'Operit 的记忆自动检索'),
+                SizedBox(
+                  width: double.infinity,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: Text(
+                      '全局与本角色都开启时才会注入记忆',
+                      style: text.labelSmall!
+                          .copyWith(color: colors.onSurfaceVariant),
+                    ),
+                  ),
+                ),
                 inputRow('记忆注入条数', '3', '1-50'),
                 switchRow(Icons.repeat, '允许重复命中', checked: false),
                 InkWell(
@@ -359,7 +371,7 @@ void main() {
             reference(expanded),
             brightness,
             GlobalKey(),
-            height: expanded ? 280 : 160,
+            height: expanded ? 340 : 160,
           );
           await tester.pumpWidget(const SizedBox.shrink());
           await tester.pumpAndSettle();
@@ -382,7 +394,7 @@ void main() {
             ),
             brightness,
             GlobalKey(),
-            height: expanded ? 280 : 160,
+            height: expanded ? 340 : 160,
           );
           expect(actual, orderedEquals(expected));
         },

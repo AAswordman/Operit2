@@ -581,7 +581,7 @@ export async function dispatch(
     case "writeGlobalMemoryPreference":
       return host.writeGlobalMemoryPreference(request.key, request.value);
     case "readMemoryRecallSettings":
-      return host.readMemoryRecallSettings();
+      return host.readMemoryRecallSettings(request.characterId);
     case "writeMemoryRecallSettings":
       return host.writeMemoryRecallSettings(request.settings);
     case "previewMemorySearch": {

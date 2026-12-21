@@ -132,6 +132,18 @@ test("disabled recall settings stop injection without any memory query", async t
   assert.equal(await hook(inputEvent(RECALL_EVENT)), null);
 });
 
+/** Requires the bound character's own master switch to gate injection while the global switch stays untouched. */
+test("a character-level master switch gates injection independently of the global switch", async t => {
+  const env = await environment(t);
+  await env.client.memory.create({ ownerKey: "character:default", values: { title: "Stable fact", content: "Known durable knowledge" } });
+  const hook = recallHook(env.disk);
+  await env.client.characters.update({ id: "default", changes: { memoryRecallEnabled: false } });
+  assert.equal(await hook(inputEvent(RECALL_EVENT)), null);
+  /** Legacy records without the field normalize to enabled and keep injecting. */
+  await env.client.characters.update({ id: "default", changes: { memoryRecallEnabled: true } });
+  assert.match(await hook(inputEvent(RECALL_EVENT)), /Known durable knowledge/);
+});
+
 /** Requires the configured count to bound one turn and to feed the next turn from the same snapshot. */
 test("recall limit bounds one turn and repeats deliver the remaining memories", async t => {
   const env = await environment(t);

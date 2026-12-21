@@ -33,7 +33,10 @@ export interface CharacterRepository {
     key: keyof import("./model").GlobalMemoryPreferences,
     value: boolean,
   ): Promise<import("./model").GlobalMemoryPreferences>;
-  readMemoryRecallSettings(): Promise<import("./model").MemoryRecallSettings>;
+  readMemoryRecallSettings(
+    /** Composes the per-character master switch when the caller supplies an execution participant. */
+    characterId?: string,
+  ): Promise<import("./model").MemoryRecallSettings>;
   writeMemoryRecallSettings(
     settings: import("./model").MemoryRecallSettings,
   ): Promise<import("./model").MemoryRecallSettings>;
