@@ -253,22 +253,62 @@ class RuntimeBootstrapManager extends ChangeNotifier {
     });
   }
 
-  /// Removes an inactive identity from the local registry while retaining its files.
+  /// Removes an inactive identity from the local registry and deletes its
+  /// isolated files.
+  ///
+  /// The registry entry persists first so a failed file cleanup can only
+  /// resurrect the identity through disk discovery on the next launch, never
+  /// lose data. The cleanup runs through the native maintenance ABI; when a
+  /// platform lacks the operation, deletion keeps the registry-only behavior.
   Future<void> deleteIdentity(String identityId) {
-    return _updateBootstrapConfig(() {
+    return _serializeBootstrapWrite(() async {
       _requireIdentity(identityId);
       if (identityId == activeIdentity.id || identityId == _nextIdentityId) {
         throw StateError(
           'cannot delete a running or selected runtime identity',
         );
       }
-      return _config.copyWith(
+      final next = _config.copyWith(
         identities: identities
             .where((identity) => identity.id != identityId)
             .toList(growable: false),
         updatedAt: DateTime.now().millisecondsSinceEpoch,
       );
+      await _writeBootstrapConfig(
+        next.copyWith(activeIdentityId: _nextIdentityId),
+      );
+      _config = next;
+      notifyListeners();
+      await _deleteIdentityStorage(identityId);
     });
+  }
+
+  /// Deletes the identity's isolated runtime and workspace files through the
+  /// native maintenance ABI after the registry entry is already gone.
+  Future<void> _deleteIdentityStorage(String identityId) async {
+    if (!_config.confirmed ||
+        _config.runtimeRoot.isEmpty ||
+        _config.workspaceRoot.isEmpty) {
+      return;
+    }
+    try {
+      await platformCoreProxy.dataRescue(<String, Object?>{
+        'operation': 'deleteIdentityStorage',
+        'runtimeRoot': _config.runtimeRoot,
+        'workspaceRoot': _config.workspaceRoot,
+        'identityId': identityId,
+      });
+    } catch (error, stackTrace) {
+      // Cleanup failures leave the files on disk; disk discovery restores the
+      // identity on the next launch instead of losing its data.
+      ClientLogger.e(
+        'identity storage cleanup failed for $identityId',
+        tag: _logTag,
+        error: error,
+        stackTrace: stackTrace,
+      );
+      rethrow;
+    }
   }
 
   /// Rejects operations targeting an identity outside the local registry.

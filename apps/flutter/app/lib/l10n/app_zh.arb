@@ -1396,7 +1396,7 @@
       }
     }
   },
-  "runtimeIdentityDeleteDescription": "该身份将从这台设备的身份列表中移除，本地文件会保留。",
+  "runtimeIdentityDeleteDescription": "该身份及其在本设备上的本地数据文件将被永久删除，且无法恢复。",
   "runtimeIdentityCurrent": "当前",
   "settingsUserProfileTitle": "身份管理",
   "settingsUserProfileSubtitle": "头像、名字、身份与 GitHub",

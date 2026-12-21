@@ -1502,7 +1502,7 @@
       }
     }
   },
-  "runtimeIdentityDeleteDescription": "Cette identité sera retirée de la liste des identités de cet appareil. Ses fichiers locaux seront conservés.",
+  "runtimeIdentityDeleteDescription": "Cette identité et ses fichiers de données locaux sur cet appareil seront définitivement supprimés. Cette action est irréversible.",
   "runtimeIdentityCurrent": "Actuelle",
   "settingsUserProfileTitle": "Gestion des identités",
   "settingsUserProfileSubtitle": "Avatar, nom, identités et GitHub",

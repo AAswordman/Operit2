@@ -23,8 +23,12 @@ void main() {
   final manager = RuntimeBootstrapManager.instance;
   late LocalRuntimeStorageConfig persisted;
   var rejectWrite = false;
+  var rejectRescue = false;
+  final rescueRequests = <Map<String, Object?>>[];
   setUp(() async {
     rejectWrite = false;
+    rejectRescue = false;
+    rescueRequests.clear();
     const channel = MethodChannel('operit/runtime');
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -55,6 +59,34 @@ void main() {
             jsonDecode(call.arguments as String) as Map<String, Object?>,
           );
           return jsonEncode({'ok': true});
+        case 'localRuntimeStoragePaths':
+          final args = call.arguments as Map<Object?, Object?>;
+          return <Object?, Object?>{
+            'runtimeRoot': args['runtimeRoot'],
+            'workspaceRoot': args['workspaceRoot'],
+            'sameDirectory': false,
+          };
+        case 'setLocalRuntimeStorage':
+          return null;
+        case 'switchRuntimeIdentity':
+          return jsonEncode({
+            'ok': true,
+            'identityId': (call.arguments as Map<Object?, Object?>)['runtimeRoot']
+                .toString()
+                .split('/')
+                .last,
+          });
+        case 'dataRescue':
+          if (rejectRescue) {
+            throw PlatformException(code: 'TEST_RESCUE_REJECTED');
+          }
+          rescueRequests.add(
+            jsonDecode(call.arguments as String) as Map<String, Object?>,
+          );
+          return jsonEncode({
+            'ok': true,
+            'value': {'removed': <String>[], 'skipped': <String>[]},
+          });
         case 'restartApplication':
           return null;
         default:
@@ -92,6 +124,48 @@ void main() {
         'identity-work',
       ]);
       expect(persisted.activeIdentityId, 'identity-work');
+      expect(manager.activeIdentity.id, 'identity-work',
+          reason: 'the in-process switch publishes the admitted identity');
+    },
+  );
+
+  test(
+    'deletion cleans identity files through the maintenance abi after persisting',
+    () async {
+      persisted = LocalRuntimeStorageConfig(
+        confirmed: true,
+        runtimeRoot: '/data/operit/runtime',
+        workspaceRoot: '/data/operit/workspaces',
+        identities: const <RuntimeIdentity>[
+          RuntimeIdentity(id: 'identity-personal', name: '个人空间', createdAt: 1),
+          RuntimeIdentity(id: 'identity-work', name: '工作空间', createdAt: 2),
+          RuntimeIdentity(id: 'identity-lab', name: '测试空间', createdAt: 3),
+        ],
+        activeIdentityId: 'identity-personal',
+        updatedAt: 2,
+      );
+      await manager.initialize();
+      await manager.deleteIdentity('identity-lab');
+      expect(rescueRequests.single, <String, Object?>{
+        'operation': 'deleteIdentityStorage',
+        'runtimeRoot': '/data/operit/runtime',
+        'workspaceRoot': '/data/operit/workspaces',
+        'identityId': 'identity-lab',
+      });
+      expect(persisted.identities.map((identity) => identity.id), [
+        'identity-personal',
+        'identity-work',
+      ]);
+      // A platform without the maintenance operation still forgets the
+      // identity; its files stay on disk until a capable frontend cleans up.
+      rejectRescue = true;
+      await expectLater(
+        manager.deleteIdentity('identity-work'),
+        throwsA(isA<PlatformException>()),
+      );
+      expect(persisted.identities.map((identity) => identity.id), [
+        'identity-personal',
+      ]);
       expect(manager.activeIdentity.id, 'identity-personal');
     },
   );

@@ -1509,7 +1509,7 @@
       }
     }
   },
-  "runtimeIdentityDeleteDescription": "Эта личность будет удалена из коммутатора на этом устройстве. Его локальные файлы будут сохранены.",
+  "runtimeIdentityDeleteDescription": "Эта личность и её локальные файлы данных на этом устройстве будут удалены безвозвратно. Это действие нельзя отменить.",
   "runtimeIdentityCurrent": "текущий",
   "settingsUserProfileTitle": "Управление идентификационными данными",
   "settingsUserProfileSubtitle": "Аватар, имя, личность и GitHub",
