@@ -43,18 +43,9 @@ public final class UiServerMain {
     private ShellUiAutomation automation;
     private final IBinder.DeathRecipient death = () -> main.post(this::shutdown);
 
-    /** Uses the existing Android Host's terminal identity implementation for Root launches. */
-    private static native void restartAsShell(String[] arguments);
-
-    /** Enters shell identity before starting Android framework and Binder services. */
+    /** Rejects a misconfigured launcher before starting framework and Binder services. */
     public static void main(String[] args) throws Exception {
-        if (args.length != 4) throw new IllegalArgumentException("Expected owner UID, package, nonce and native library");
-        if (Process.myUid() == 0) {
-            System.load(args[3]);
-            restartAsShell(new String[]{new File("/proc/self/exe").getCanonicalPath(), "/",
-                    "app.operit.uiserver.UiServerMain", args[0], args[1], args[2], args[3]});
-            throw new IllegalStateException("Shell process exec unexpectedly returned");
-        }
+        if (args.length != 3) throw new IllegalArgumentException("Expected owner UID, package and nonce");
         if (Process.myUid() != 2000 || Os.getgid() != 2000) throw new SecurityException("UI server requires uid/gid 2000");
         Process.class.getMethod("setArgV0", String.class).invoke(null, ShellContext.PROCESS_NAME);
         Looper.prepare();

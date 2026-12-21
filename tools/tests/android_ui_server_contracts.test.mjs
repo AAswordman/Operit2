@@ -65,16 +65,17 @@ test('Root and Shizuku use the existing Host shell identity boundary before the 
   assert.match(client, /rootExecutionSettings\(context\)/);
   assert.match(client, /chown 2000:2000/);
   const main = source(payload + 'src/main/java/app/operit/uiserver/UiServerMain.java');
-  assert.ok(main.indexOf('restartAsShell(new String[]') < main.indexOf('Looper.prepare();'));
+  assert.match(client, /target == AndroidPrivilegedCommandTarget\.Shizuku\) executable/);
+  assert.match(client, /liboperit_shizuku\.so.*--exec-shell \$executable/);
+  assert.match(client, /\$launcher \/ app\.operit\.uiserver\.UiServerMain/);
+  assert.doesNotMatch(main, /restartAsShell|System\.load\(/);
+  assert.match(main, /args\.length != 3/);
   assert.match(main, /Process\.myUid\(\) != 2000 \|\| Os\.getgid\(\) != 2000/);
-  const jni = source('apps/flutter/native/operit-flutter-bridge/src/AndroidJni.rs');
-  assert.match(jni, /Java_app_operit_uiserver_UiServerMain_restartAsShell/);
-  assert.match(jni, /operit_host_android_native::androidExecShellProcess\(&decoded\)/);
-  const terminal = source('hosts/android/src/terminal.rs');
-  const entry = terminal.slice(terminal.indexOf('pub fn androidExecShellProcess('), terminal.indexOf('fn forkPtyExecve('));
-  assert.match(entry, /dropRootToShellIdentity\(\)/);
-  assert.ok(entry.indexOf('dropRootToShellIdentity();') < entry.indexOf('libc::execv('));
-  assert.match(source('hosts/android/src/lib.rs'), /pub use terminal::\{androidExecShellProcess, androidPrivilegedPtyOperation\}/);
+  const starter = source('tools/apps/builtin/android-shizuku/src/main/cpp/starter.cpp');
+  assert.match(starter, /"--exec-shell"\)\) \{[\s\S]*?return 126;\s*\}\s*enter_shell\(\);\s*execv\(argv\[2\], argv \+ 2\);\s*fail\("exec shell process"\)/);
+  assert.match(starter, /setuid\(2000\)[\s\S]*write\(fd, context, sizeof\(context\)\) != sizeof\(context\)\) fail\(/);
+  assert.match(starter, /read\(fd, actual,[\s\S]*strcmp\(actual, context\)[^}]*_exit\(126\)/);
+  assert.doesNotMatch(source('apps/flutter/native/operit-flutter-bridge/src/AndroidJni.rs'), /UiServerMain_restartAsShell/);
 });
 
 test('the tmp process owns direct Surfaces and preserves full native event streams', () => {

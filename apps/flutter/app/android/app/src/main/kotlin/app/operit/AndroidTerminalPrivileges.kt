@@ -215,16 +215,11 @@ class AndroidTerminalPrivileges private constructor(private val context: Context
     fun executePiped(command: String, timeoutMillis: Long): AndroidPrivilegedCommandResult {
         val deadline = AndroidCommandDeadline(timeoutMillis)
         check(AndroidPrivilegeAuthorization.isShizukuAuthorized()) { "Shizuku authorization is not granted" }
-        val environment = (System.getenv() + mapOf("HOME" to "/sdcard", "TMPDIR" to "/data/local/tmp")).toMutableMap()
+        val environment = (System.getenv() + mapOf("HOME" to "/sdcard", "TMPDIR" to "/data/local/tmp"))
         val arguments = when (val uid = Shizuku.getUid()) {
             2000 -> arrayOf("/system/bin/sh", "-c", command)
-            0 -> {
-                val info = context.applicationInfo
-                environment["CLASSPATH"] = info.sourceDir
-                environment["LD_LIBRARY_PATH"] = info.nativeLibraryDir
-                arrayOf(if (android.os.Process.is64Bit()) "/system/bin/app_process64" else "/system/bin/app_process32",
-                    "/", "app.operit.AndroidShellCommand", "${info.nativeLibraryDir}/liboperit_flutter_bridge.so", command)
-            }
+            0 -> arrayOf("${context.applicationInfo.nativeLibraryDir}/liboperit_shizuku.so",
+                "--exec-shell", "/system/bin/sh", "-c", command)
             else -> throw SecurityException("Unsupported Shizuku identity: $uid")
         }
         val server = checkNotNull(Shizuku.getBinder()) { "Shizuku disconnected" }
@@ -248,19 +243,4 @@ class AndroidTerminalPrivileges private constructor(private val context: Context
             process.destroy()
         }
     }
-}
-
-/** Drops a Root-backed Shizuku command to the same shell identity as interactive terminals. */
-internal object AndroidShellCommand {
-    /** Executes the system shell only after the existing native identity boundary succeeds. */
-    @JvmStatic fun main(arguments: Array<String>) {
-        require(arguments.size == 2) { "Expected native library and shell command" }
-        check(android.os.Process.myUid() == 0) { "Shell identity transition requires a Root parent" }
-        System.load(arguments[0])
-        execAsShell(arrayOf("/system/bin/sh", "-c", arguments[1]))
-        error("Shell command exec unexpectedly returned")
-    }
-
-    /** Reuses the Host's UID, GID and supplementary-group transition before exec. */
-    @JvmStatic private external fun execAsShell(arguments: Array<String>)
 }

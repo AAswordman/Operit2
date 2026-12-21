@@ -116,7 +116,7 @@ test('one-shot commands and PTYs launch directly without UserService binding', (
   assert.match(client, /"stderrFd", second\.detachFd\(\)/);
   assert.match(client, /fun executePiped\(command: String, timeoutMillis: Long\): AndroidPrivilegedCommandResult/);
   assert.match(client, /AndroidCommandProcessRunner\.collect/);
-  const commands = client.slice(client.indexOf('fun executePiped('), client.indexOf('/** Drops a Root-backed'));
+  const commands = client.slice(client.indexOf('fun executePiped('));
   assert.doesNotMatch(commands, /Shizuku\.newProcess\(/);
   assert.match(commands, /checkNotNull\(Shizuku\.getBinder\(\)\)/);
   assert.match(commands, /IShizukuService\.Stub\.asInterface\(server\)\.newProcess\(/);
@@ -128,11 +128,8 @@ test('one-shot commands and PTYs launch directly without UserService binding', (
   assert.match(commands, /destroy = \{ process\.destroy\(\) \}/);
   assert.match(commands, /when \(val uid = Shizuku\.getUid\(\)\)/);
   assert.match(commands, /2000 -> arrayOf\("\/system\/bin\/sh"/);
-  assert.match(commands, /"app\.operit\.AndroidShellCommand"/);
-  assert.match(client, /execAsShell\(arrayOf\("\/system\/bin\/sh", "-c", arguments\[1\]\)\)/);
-  const jni = source('apps/flutter/native/operit-flutter-bridge/src/AndroidJni.rs');
-  assert.match(jni, /Java_app_operit_AndroidShellCommand_execAsShell[\s\S]*?Java_app_operit_uiserver_UiServerMain_restartAsShell\(env, class, arguments\)/);
-  assert.match(source('apps/flutter/app/android/app/proguard-rules.pro'), /-keep class app\.operit\.AndroidShellCommand/);
+  assert.match(commands, /0 -> arrayOf\(".*liboperit_shizuku\.so",\s*"--exec-shell", "\/system\/bin\/sh", "-c", command\)/);
+  assert.doesNotMatch(commands, /app_process|AndroidShellCommand/);
   const service = source(android + 'AndroidTerminalProcess.kt');
   assert.match(service, /"start", "exec" ->/);
   assert.match(service, /private fun startExecSession/);

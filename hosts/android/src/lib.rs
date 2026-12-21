@@ -43,7 +43,7 @@ mod terminal_command;
 mod terminal_privilege;
 mod terminal_storage;
 #[cfg(target_os = "android")]
-pub use terminal::{androidExecShellProcess, androidPrivilegedPtyOperation};
+pub use terminal::androidPrivilegedPtyOperation;
 mod tts_playback;
 mod tts_synthesis;
 mod web_visit;

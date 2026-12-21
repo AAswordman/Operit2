@@ -16,8 +16,9 @@
 
 /** Rejects a failed launch with a visible diagnostic and a nonzero exit status. */
 static void fail(const char *operation) {
-    __android_log_print(ANDROID_LOG_ERROR, "OperitShell", "%s: errno=%d", operation, errno);
-    dprintf(STDERR_FILENO, "%s: %s\n", operation, strerror(errno));
+    const int error = errno;
+    __android_log_print(ANDROID_LOG_ERROR, "OperitShell", "%s: errno=%d", operation, error);
+    dprintf(STDERR_FILENO, "%s: errno=%d (%s)\n", operation, error, strerror(error));
     _exit(126);
 }
 
@@ -53,7 +54,6 @@ static void detach_memory_cgroups() {
 /** Establishes shell identity once, before the supervisor, VM or child service exists. */
 static void enter_shell() {
     if (geteuid() == 0) {
-        detach_memory_cgroups();
         const gid_t groups[] = {2000, 1004, 1007, 1011, 1015, 1028, 3001, 3002, 3003, 3006, 3009, 3011};
         if (setgroups(sizeof(groups) / sizeof(groups[0]), groups) || setgid(2000) || setuid(2000))
             fail("enter shell identity");
@@ -62,13 +62,35 @@ static void enter_shell() {
         if (fd < 0) fail("open SELinux identity");
         if (write(fd, context, sizeof(context)) != sizeof(context)) fail("enter shell SELinux identity");
         close(fd);
+        fd = open("/proc/self/attr/current", O_RDONLY | O_CLOEXEC);
+        if (fd < 0) fail("open current SELinux identity");
+        char actual[256] = {};
+        ssize_t size = read(fd, actual, sizeof(actual) - 1);
+        if (size < 0) fail("read current SELinux identity");
+        close(fd);
+        if (strcmp(actual, context)) {
+            dprintf(STDERR_FILENO, "Expected %s, got %s\n", context, actual);
+            _exit(126);
+        }
     }
-    if (getuid() != 2000 || geteuid() != 2000 || getgid() != 2000)
-        fail("service requires shell uid/gid 2000");
+    if (getuid() != 2000 || geteuid() != 2000 || getgid() != 2000 || getegid() != 2000) {
+        dprintf(STDERR_FILENO, "Expected shell uid/gid 2000, got %u/%u (effective %u/%u)\n",
+                getuid(), getgid(), geteuid(), getegid());
+        _exit(126);
+    }
 }
 
-/** Detaches the activation connection and waits for explicit service termination or crashes. */
+/** Executes a one-shot command or supervises the embedded service under the same shell identity. */
 int main(int argc, char **argv) {
+    if (argc >= 3 && !strcmp(argv[1], "--exec-shell")) {
+        if (geteuid() != 0) {
+            dprintf(STDERR_FILENO, "Expected Root launcher, got uid %u\n", geteuid());
+            return 126;
+        }
+        enter_shell();
+        execv(argv[2], argv + 2);
+        fail("exec shell process");
+    }
     if (argc != 3) return 64;
     const char *apk = argv[1], *manager = argv[2];
     if (strcmp(manager, "app.operit") && strcmp(manager, "app.operit.debug") &&
@@ -76,6 +98,7 @@ int main(int argc, char **argv) {
         dprintf(STDERR_FILENO, "Unsupported embedded service owner: %s\n", manager);
         return 64;
     }
+    if (geteuid() == 0) detach_memory_cgroups();
     enter_shell();
     signal(SIGHUP, SIG_IGN);
     signal(SIGPIPE, SIG_IGN);

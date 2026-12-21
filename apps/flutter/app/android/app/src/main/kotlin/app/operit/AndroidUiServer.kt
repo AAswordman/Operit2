@@ -175,12 +175,12 @@ internal class AndroidUiServer(private val context: Context) {
             if (target != AndroidPrivilegedCommandTarget.Shizuku) {
                 command(target, "chown 2000:2000 ${quote(directory)} ${quote("$directory/server.jar")}")
             }
-            val libraryDirectory = context.applicationInfo.nativeLibraryDir
-            val nativeLibrary = "$libraryDirectory/liboperit_flutter_bridge.so"
             val executable = if (Process.is64Bit()) "/system/bin/app_process64" else "/system/bin/app_process32"
-            command(target, "CLASSPATH=${quote("$directory/server.jar")} LD_LIBRARY_PATH=${quote(libraryDirectory)} " +
-                "$executable / app.operit.uiserver.UiServerMain ${Process.myUid()} ${quote(context.packageName)} " +
-                "${quote(nonce)} ${quote(nativeLibrary)} > ${quote("$directory/server.log")} 2>&1 < /dev/null &")
+            val launcher = if (target == AndroidPrivilegedCommandTarget.Shizuku) executable
+                else "${quote("${context.applicationInfo.nativeLibraryDir}/liboperit_shizuku.so")} --exec-shell $executable"
+            command(target, "CLASSPATH=${quote("$directory/server.jar")} " +
+                "$launcher / app.operit.uiserver.UiServerMain ${Process.myUid()} ${quote(context.packageName)} " +
+                "${quote(nonce)} > ${quote("$directory/server.log")} 2>&1 < /dev/null &")
             launched = true
             val endpoint = ready.get(12, TimeUnit.SECONDS)
             check(endpoint.protocolVersion == 4) { "Unsupported Android UI server protocol" }

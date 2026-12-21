@@ -16,11 +16,6 @@
     *;
 }
 
-# Root-backed Shizuku launches this class directly through app_process without a UserService.
--keep class app.operit.AndroidShellCommand {
-    *;
-}
-
 # Root launches the managed rootfs entry point by its exact JVM name.
 -keep class app.operit.AndroidTerminalStorage {
     *;
