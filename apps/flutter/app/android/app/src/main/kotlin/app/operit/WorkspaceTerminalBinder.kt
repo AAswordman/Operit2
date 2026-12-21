@@ -22,9 +22,13 @@ internal class WorkspaceTerminalBinder(
     private val root = directory.canonicalFile
 
     init {
-        val base = File(checkNotNull(Os.getenv("OPERIT_ANDROID_WORKSPACE_ROOT"))).canonicalFile
-        require(root.isDirectory && root.path.startsWith(base.path + "/")) {
-            "Terminal mount requires a directory inside the configured workspace root"
+        val workspace = File(checkNotNull(Os.getenv("OPERIT_ANDROID_WORKSPACE_ROOT"))).canonicalFile
+        val runtime = File(checkNotNull(Os.getenv("OPERIT_ANDROID_RUNTIME_ROOT"))).canonicalFile
+        // Keep the output suffix literal so a symlink cannot redefine the allowed subtree.
+        val outputs = File(runtime, "data/chat_outputs")
+        require(root.isDirectory && (root.path.startsWith(workspace.path + "/") ||
+            root.path.startsWith(outputs.path + "/"))) {
+            "Terminal mount requires a workspace subdirectory or a conversation output directory"
         }
     }
 
