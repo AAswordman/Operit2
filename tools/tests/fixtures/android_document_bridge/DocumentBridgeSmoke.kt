@@ -169,21 +169,28 @@ object DocumentBridgeSmoke {
                 Os.setenv("OPERIT_ANDROID_WORKSPACE_ROOT", workspace.path, true)
                 Os.setenv("OPERIT_ANDROID_RUNTIME_ROOT", runtime.path, true)
                 val chat = File(outputs, "session")
-                for (project in listOf(File(workspace, "private project"), chat, File(chat, "nested folder"))) {
-                    check(project.mkdir())
+                val child = File(workspace, "private project")
+                for (project in listOf(workspace, child, chat, File(chat, "nested folder"))) {
+                    if (project != workspace) check(project.mkdir())
                     File(project, "input").writeText("workspace-data")
                     val link = File(project, "outside")
                     Os.symlink(temporary.path, link.path)
                     try {
                         val owner = WorkspaceTerminalBinder(filesystem, project)
-                        val config = JSONObject().put("path", project.path).put("endpoint", "operit-workspace-${UUID.randomUUID()}")
+                        val root = if (project.startsWith(workspace)) workspace else chat
+                        check(owner.mountPath == root.path)
+                        val config = JSONObject().put("mountPath", owner.mountPath).put("endpoint", "operit-workspace-${UUID.randomUUID()}")
                         WorkspaceTerminalBinder.listen(owner, config).use { bridge ->
                             check(call(bridge.endpoint, 1, "${project.path}/outside").status == -OsConstants.EACCES)
-                            check(call(bridge.endpoint, 5, project.path, 1).status == -OsConstants.EACCES)
+                            check(call(bridge.endpoint, 5, root.path, 1).status == -OsConstants.EACCES)
+                            val parentCheck = if (project == root) "" else
+                                "ls .. >/dev/null && cd .. && test \"\$PWD\" = '${root.path}' && " +
+                                "mkdir sibling && cat input > sibling/copy && cd '${project.path}' && " +
+                                "test \"\$(cat ../sibling/copy)\" = workspace-data && "
                             val shell = ProcessBuilder(arguments[0], "--operit-document-fs=${bridge.endpoint}",
                                 "-r", "/", "-w", project.path, "/system/bin/sh", "-c",
                                 "test \"\$PWD\" = '${project.path}' && cd '${project.path}' && " +
-                                "cat input > tmp && mv tmp result && id -u")
+                                parentCheck + "cat input > tmp && mv tmp result && ls / >/dev/null && ls /sdcard >/dev/null && id -u")
                                 .redirectErrorStream(true).apply {
                                     environment()["PROOT_LOADER"] = arguments[1]
                                     environment()["PROOT_TMP_DIR"] = temporary.path
@@ -198,7 +205,7 @@ object DocumentBridgeSmoke {
                 val escape = File(chat, "escape")
                 Os.symlink(sibling.path, escape.path)
                 try {
-                    for (denied in listOf(workspace, runtime, outputs, sibling, escape, File(chat, "input"))) {
+                    for (denied in listOf(runtime, outputs, sibling, escape, File(chat, "input"))) {
                         check(runCatching { WorkspaceTerminalBinder(filesystem, denied) }.exceptionOrNull() is IllegalArgumentException)
                     }
                 } finally { check(escape.delete()) }

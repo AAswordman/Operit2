@@ -19,16 +19,21 @@ internal class WorkspaceTerminalBinder(
 ) : Binder() {
     constructor(context: Context, path: String) : this(AndroidDocumentFileSystem(context), File(path))
 
-    private val root = directory.canonicalFile
+    // The shell starts in cwd, but relative and absolute paths share the same mount.
+    private val root: File
+    val mountPath: String get() = root.path
 
     init {
+        val cwd = directory.canonicalFile
+        require(cwd.isDirectory) { "Terminal working directory does not exist" }
         val workspace = File(checkNotNull(Os.getenv("OPERIT_ANDROID_WORKSPACE_ROOT"))).canonicalFile
         val runtime = File(checkNotNull(Os.getenv("OPERIT_ANDROID_RUNTIME_ROOT"))).canonicalFile
-        // Keep the output suffix literal so a symlink cannot redefine the allowed subtree.
         val outputs = File(runtime, "data/chat_outputs")
-        require(root.isDirectory && (root.path.startsWith(workspace.path + "/") ||
-            root.path.startsWith(outputs.path + "/"))) {
-            "Terminal mount requires a workspace subdirectory or a conversation output directory"
+        root = when {
+            cwd.startsWith(workspace) -> workspace
+            cwd != outputs && cwd.startsWith(outputs) ->
+                File(outputs, cwd.relativeTo(outputs).path.substringBefore(File.separatorChar))
+            else -> throw IllegalArgumentException("Terminal directory is outside the workspace and conversation outputs")
         }
     }
 
@@ -102,6 +107,6 @@ internal class WorkspaceTerminalBinder(
                     reply.recycle()
                     data.recycle()
                 }
-            }, workspace = mount.getString("path"), endpointName = mount.getString("endpoint"))
+            }, workspace = mount.getString("mountPath"), endpointName = mount.getString("endpoint"))
     }
 }
