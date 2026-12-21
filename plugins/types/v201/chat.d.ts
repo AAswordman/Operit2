@@ -28,6 +28,11 @@ export namespace Chat {
    */
   export type ExtensionTarget = { kind: "chat"; chatId: string; } | { kind: "message"; chatId: string; messageTimestamp: number; variantIndex: number; };
 
+  export interface ModelBindingSelection {
+    providerId: string;
+    modelId: string;
+  }
+
   /**
    * Configures workspace conversation creation without exposing plugin associations.
    */
@@ -48,6 +53,7 @@ export namespace Chat {
      * Supplies opaque creation input interpreted solely by registered plugins.
      */
     input?: JsonObject | null;
+    modelBinding?: ModelBindingSelection | null;
   }
 
   /**

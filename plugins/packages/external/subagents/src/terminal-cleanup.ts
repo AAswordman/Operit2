@@ -1,4 +1,4 @@
-import type { Chat } from "../../../../types/v200/chat.js";
+import type { Chat } from "../../../../types/v201/chat.js";
 
 export interface OwnedTerminal { sessionId: string; sessionName: string }
 

@@ -11,10 +11,12 @@
   "tools": [
     {
       "name": "spawn_agent",
-      "description": "创建并启动独立子代理，立即返回 agent ID，不等待完成。独立任务可同时运行；先用 get_capacity 查看当前空间的并发上限和可用名额。达到上限时等待已有代理完成再创建。task 应自包含。",
+      "description": "创建并启动独立子代理，立即返回 agent ID，不等待完成。独立任务可同时运行；先用 get_capacity 查看当前空间的并发上限和可用名额。达到上限时等待已有代理完成再创建。task 应自包含。可用 provider_id + model_id 指定子代理使用的模型。",
       "parameters": [
         { "name": "name", "type": "string", "required": true, "description": "显示在输入框上方的简短任务名称" },
-        { "name": "task", "type": "string", "required": true, "description": "自包含的任务指令和必要背景" }
+        { "name": "task", "type": "string", "required": true, "description": "自包含的任务指令和必要背景" },
+        { "name": "provider_id", "type": "string", "required": false, "description": "子代理使用的模型提供商 ID，须与 model_id 同时提供；省略则继承当前会话模型" },
+        { "name": "model_id", "type": "string", "required": false, "description": "子代理使用的模型 ID，须与 provider_id 同时提供；指定后子代理使用该模型的纯模型会话" }
       ]
     },
     {
@@ -61,10 +63,13 @@ function parentChat(): string {
 }
 
 /** Starts a self-contained task with the actual host-selected participant identity. */
-export async function spawn_agent(params: { name: string; task: string }): Promise<AgentSummary> {
+export async function spawn_agent(params: { name: string; task: string; provider_id?: string; model_id?: string }): Promise<AgentSummary> {
   const parentChatId = parentChat();
   const participant = getCallerParticipantId();
-  return Agents.spawn(parentChatId, params.name, params.task, participant === undefined ? null : requireText(participant, "authenticated participantId"));
+  const providerId = params.provider_id === undefined ? null : requireText(params.provider_id, "provider_id");
+  const modelId = params.model_id === undefined ? null : requireText(params.model_id, "model_id");
+  if ((providerId === null) !== (modelId === null)) throw new Error("provider_id and model_id must be provided together");
+  return Agents.spawn(parentChatId, params.name, params.task, participant === undefined ? null : requireText(participant, "authenticated participantId"), providerId, modelId);
 }
 
 /** Exposes the same shared admission counters used by the manager. */

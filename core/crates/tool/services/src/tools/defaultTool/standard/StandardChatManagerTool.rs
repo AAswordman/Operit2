@@ -34,7 +34,7 @@ use serde_json::{json, Value};
 
 use super::ToolArguments::{decodeArguments, requireExactIdentifier, RequestArguments};
 use operit_plugin_sdk::js_sdk::chat::{
-    ChatCallOptions, ChatExtensionTarget, ChatSendAttachment, ChatSendEvent, ChatSendRequest,
+    ChatCallOptions, ChatExtensionTarget, ChatModelBindingSelection, ChatSendAttachment, ChatSendEvent, ChatSendRequest,
 };
 use operit_plugin_sdk::js_sdk::core::JsonObject;
 
@@ -115,7 +115,7 @@ impl StandardChatManagerTool {
     #[allow(non_snake_case)]
     pub async fn createNewChat(&self, tool: &AITool) -> ToolResult {
         if let Err(error) =
-            validateChatParameterNames(tool, &["set_as_current_chat", "source_chat_id", "parent_chat_id", "input"])
+            validateChatParameterNames(tool, &["set_as_current_chat", "source_chat_id", "parent_chat_id", "input", "model_binding"])
         {
             return toolError(tool, error);
         }
@@ -141,6 +141,20 @@ impl StandardChatManagerTool {
                 Err(error) => return toolError(tool, error.to_string()),
             },
         };
+        let modelBinding = match optionalParameterValue(tool, "model_binding") {
+            None => None,
+            Some(value) => match serde_json::from_str::<Value>(&value) {
+                Ok(Value::Null) => None,
+                Ok(value) => match serde_json::from_value::<ChatModelBindingSelection>(value) {
+                    Ok(binding) if binding.providerId.trim().is_empty() || binding.modelId.trim().is_empty() => {
+                        return toolError(tool, "model_binding requires providerId and modelId".to_string())
+                    }
+                    Ok(binding) => Some(binding),
+                    Err(error) => return toolError(tool, error.to_string()),
+                },
+                Err(error) => return toolError(tool, error.to_string()),
+            },
+        };
         let setAsCurrentChat = match parseOptionalBoolean(tool, "set_as_current_chat") {
             Ok(Some(value)) => value,
             Ok(None) => true,
@@ -148,7 +162,7 @@ impl StandardChatManagerTool {
         };
         match self
             .runtimeSupport
-            .createChatRuntime(setAsCurrentChat, sourceChatId, parentChatId, input)
+            .createChatRuntime(setAsCurrentChat, sourceChatId, parentChatId, input, modelBinding)
             .await
         {
             Ok(chatId) => successData(

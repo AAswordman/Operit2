@@ -82,9 +82,9 @@ export class TestChat {
   automaticCancellation = false;
   createGate = null;
   /** Creates a distinct real identity while preserving the requested source chat. */
-  async create(parentChatId) {
+  async create(parentChatId, modelBinding = null) {
     const chatId = "child-" + (this.created.length + 1);
-    this.created.push({ chatId, parentChatId });
+    this.created.push(modelBinding === null ? { chatId, parentChatId } : { chatId, parentChatId, modelBinding });
     if (this.createGate !== null) await this.createGate;
     return chatId;
   }

@@ -2424,6 +2424,7 @@ mod tests {
         sourceChatId: Option<String>,
         parentChatId: Option<String>,
         input: Option<serde_json::Value>,
+        modelBinding: Option<operit_plugin_sdk::js_sdk::chat::ChatModelBindingSelection>,
     ) -> ToolRuntimeSupportFuture<'a, Result<String, String>> { panic!("Unexpected runtime service: createChatRuntime") }
         /// Rejects unexpected application service access in execution pipeline tests.
     fn listScheduledChatMessages<'a>(&'a self, owner: &'a str)

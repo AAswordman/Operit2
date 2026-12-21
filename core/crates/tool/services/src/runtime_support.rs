@@ -573,6 +573,7 @@ pub trait ToolRuntimeSupport: Send + Sync {
         sourceChatId: Option<String>,
         parentChatId: Option<String>,
         input: Option<serde_json::Value>,
+        modelBinding: Option<operit_plugin_sdk::js_sdk::chat::ChatModelBindingSelection>,
     ) -> ToolRuntimeSupportFuture<'a, Result<String, String>>;
 
     /// Lists only the authenticated plugin's durable scheduled message receipts.
