@@ -21,7 +21,7 @@ internal class WorkspaceTerminalBinder(
 
     // The shell starts in cwd, but relative and absolute paths share the same mount.
     private val root: File
-    val mountPath: String get() = root.path
+    val mountPath: String
 
     init {
         val cwd = directory.canonicalFile
@@ -35,6 +35,18 @@ internal class WorkspaceTerminalBinder(
                 File(outputs, cwd.relativeTo(outputs).path.substringBefore(File.separatorChar))
             else -> throw IllegalArgumentException("Terminal directory is outside the workspace and conversation outputs")
         }
+        // PRoot compares guest path components before Android can resolve aliases.
+        // Preserve the spelling passed to the shell, but grant only the verified real root.
+        val guest = directory.absoluteFile.normalize()
+        val relative = cwd.relativeTo(root)
+        var guestRoot = guest
+        for (part in relative.path.split(File.separatorChar)) {
+            if (part.isNotEmpty()) guestRoot = requireNotNull(guestRoot.parentFile)
+        }
+        require(guestRoot.canonicalFile == root && guestRoot.resolve(relative).normalize() == guest) {
+            "Terminal working directory does not match its mount"
+        }
+        mountPath = guestRoot.path
     }
 
     /** Revalidate the relative path in the owning process before each filesystem operation. */

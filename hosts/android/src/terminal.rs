@@ -1769,8 +1769,17 @@ fn buildAndroidSystemShellProcess(
         };
         environment.extend([format!("PROOT_LOADER={}", loader.to_string_lossy()),
             format!("PROOT_TMP_DIR={}", if transport == ShellTransport::Shizuku { "/data/local/tmp".into() } else { tmpDir.to_string_lossy() })]);
+        // Enter the private cwd through the live document syscalls. PRoot's initial
+        // native chdir can silently fall back to /, where no user command may run.
         let mut args = vec![proot.to_string_lossy().into_owned(), format!("--operit-document-fs={endpoint}"),
-            "-r".into(), "/".into(), "-w".into(), workDir.clone(), "/system/bin/sh".into()];
+            "-r".into(), "/".into(), "-w".into()];
+        if workspace.is_some() {
+            args.extend(["/".into(), "/system/bin/sh".into(), "-c".into(),
+                r#"cd "$1" || exit 1; shift; exec "$@""#.into(), "operit-workspace".into(), workDir.clone()]);
+        } else {
+            args.push(workDir.clone());
+        }
+        args.push("/system/bin/sh".into());
         match command { Some(script) => args.extend(["-c".into(), script.into()]), None => args.push("-i".into()) }
         commandText = format!("exec {}", args.iter().map(|arg| quoteAndroidShellArgument(arg)).collect::<Vec<_>>().join(" "));
         startDirectory = if transport == ShellTransport::Shizuku { "/".into() } else { internalRoot.to_string_lossy().into_owned() };
@@ -2753,7 +2762,7 @@ mod tests {
             let script = command.argv[2].to_str().unwrap().replace('\\', "/");
             let endpoint = command.workspace.as_ref().unwrap();
             assert!(script.contains(&format!("exec '/private/lib/liboperit_proot.so' '--operit-document-fs={endpoint}'")));
-            assert!(script.contains(&format!("'-w' '{directory}' '/system/bin/sh' '-i'")));
+            assert!(script.contains(&format!(r#"'-w' '/' '/system/bin/sh' '-c' 'cd "$1" || exit 1; shift; exec "$@"' 'operit-workspace' '{directory}' '/system/bin/sh' '-i'"#)));
             assert!(script.contains("PROOT_LOADER=/private/lib/liboperit_loader.so"));
         }
         for directory in ["/sdcard/custom", "/private/app-other/workspaces/project"] {
