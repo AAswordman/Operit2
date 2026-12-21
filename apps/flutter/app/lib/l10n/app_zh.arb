@@ -2423,6 +2423,12 @@
     }
   },
   "chatMessageInfoDialogTitle": "消息信息",
+  "chatDeviceSwitch": "切换设备",
+  "chatDeviceSwitchFrom": "来源设备",
+  "chatDeviceSwitchTo": "目标设备",
+  "chatDeviceSwitchInstruction": "切换说明",
+  "chatDeviceSwitchPrompts": "历史系统提示词",
+  "chatDeviceSwitchDeleteConfirm": "确定删除这条设备切换记录？",
   "chatMessageDeleteConfirmTitle": "确认删除",
   "chatMessageDeleteConfirmMessage": "确定删除这条消息？",
   "chatMessageSender": "发送者: {sender}",

@@ -1103,7 +1103,7 @@ impl EnhancedAIService {
         chatId: String,
         configuration: &ChatConfigurationResult,
         options: SummaryConversationOptions,
-        progress: Option<crate::chat::enhance::ConversationService::SummaryProgressCallback>,
+        progress: Option<SharedAiResponseStream>,
         trigger: Option<crate::chat::enhance::ConversationService::SummaryTriggerContext>,
         onNonFatalError: Arc<dyn Fn(String) + Send + Sync>,
     ) -> Result<(String, TokenCounts), AiServiceError> {

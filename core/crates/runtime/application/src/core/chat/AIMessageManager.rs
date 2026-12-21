@@ -567,7 +567,7 @@ impl AIMessageManager {
         chatId: String,
         configuration: &ChatConfigurationResult,
         options: SummaryConversationOptions,
-        progress: Option<operit_providers::chat::enhance::ConversationService::SummaryProgressCallback>,
+        progress: Option<SharedAiResponseStream>,
         trigger: Option<operit_providers::chat::enhance::ConversationService::SummaryTriggerContext>,
         onNonFatalError: Arc<dyn Fn(String) + Send + Sync>,
     ) -> Result<Option<ChatMessage>, operit_providers::chat::llmprovider::AIService::AiServiceError>
@@ -1545,6 +1545,38 @@ mod tests {
         assert_eq!(first[0].content, original);
         assert_eq!(first[2], delta);
         assert_eq!(first[3].content, "[From user]\nnext");
+        assert_eq!(ChatEnvironment::switchInstruction(&switched[1]).unwrap(), delta.content);
+        let mut edited = switched[1].clone();
+        assert!(ChatEnvironment::editSwitch(&mut edited, r#"{"from":" ","to":"B","instruction":"bad"}"#).is_err());
+        assert_eq!(edited, switched[1]);
+        ChatEnvironment::editSwitch(&mut edited, r#"{"from":"PC → A","to":"Phone","instruction":"custom handoff"}"#).unwrap();
+        phone.chatHistoryManager.updateMessage("chat".into(), edited).unwrap();
+        let saved = phone.getRuntimeChatHistory("chat".into());
+        assert_eq!(saved[1].displayText(), "PC → A → Phone");
+        assert_eq!(saved[1].pluginExtensions, switched[1].pluginExtensions);
+        assert_eq!(ChatEnvironment::switchInstruction(&saved[1]).unwrap(), "custom handoff");
+        assert!(submit(&phone, &saved, "Android").prepare(&mut target.to_owned()).unwrap().is_none());
+        let replay = AIMessageManager::getMemoryFromMessages(saved, &configuration).unwrap();
+        assert_eq!(replay[0], first[0]);
+        assert_eq!(replay[2], PromptTurn::new(PromptTurnKind::SWITCH, "custom handoff"));
+        let mut cached = phone.getRuntimeChatHistory("chat".into())[1].clone();
+        ChatEnvironment::editSwitch(&mut cached, r#"{"sourcePrompt":"old desktop","targetPrompt":"new phone"}"#).unwrap();
+        phone.chatHistoryManager.updateMessage("chat".into(), cached).unwrap();
+        let saved = phone.getRuntimeChatHistory("chat".into());
+        let replay = AIMessageManager::getMemoryFromMessages(saved.clone(), &configuration).unwrap();
+        assert_eq!(replay[0].content, "old desktop");
+        assert_eq!(replay[2].content, "custom handoff");
+        assert_eq!(saved[1].pluginExtensions["host.chat.environment"]["prompt"], "new phone");
+        let mut automatic = switched[1].clone();
+        let rename = serde_json::json!({"from":"PC","to":"Phone","instruction":delta.content});
+        ChatEnvironment::editSwitch(&mut automatic, &rename.to_string()).unwrap();
+        ChatEnvironment::editSwitch(&mut automatic, r#"{"sourcePrompt":"old desktop","targetPrompt":"new phone"}"#).unwrap();
+        assert!(ChatEnvironment::switchInstruction(&automatic).unwrap().ends_with("new phone"));
+        phone.chatHistoryManager.deleteMessage("chat".into(), switched[1].timestamp).unwrap();
+        let deleted = phone.getRuntimeChatHistory("chat".into());
+        assert_eq!(deleted.len(), 2);
+        assert!(AIMessageManager::getMemoryFromMessages(deleted, &configuration).unwrap()
+            .iter().all(|turn| turn.kind != PromptTurnKind::SWITCH));
         let base = AIMessageManager::getMemoryFromMessages(switched.iter()
             .filter(|message| message.sender != "switch").cloned().collect(), &configuration).unwrap();
         let digest = operit_providers::chat::enhance::ConversationContext::sourceFingerprint(&base);

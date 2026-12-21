@@ -2536,6 +2536,12 @@
     }
   },
   "chatMessageInfoDialogTitle": "Подробности сообщения",
+  "chatDeviceSwitch": "Смена устройства",
+  "chatDeviceSwitchFrom": "Исходное устройство",
+  "chatDeviceSwitchTo": "Целевое устройство",
+  "chatDeviceSwitchInstruction": "Инструкция при смене",
+  "chatDeviceSwitchPrompts": "История системных промптов",
+  "chatDeviceSwitchDeleteConfirm": "Удалить эту запись о смене устройства?",
   "chatMessageDeleteConfirmTitle": "Подтвердить удаление",
   "chatMessageDeleteConfirmMessage": "Удалить это сообщение?",
   "chatMessageSender": "Отправитель: {sender}",

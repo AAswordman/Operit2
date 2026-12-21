@@ -23,7 +23,8 @@ use operit_providers::runtime_support::{
 };
 use operit_store::PreferencesDataStore::{MutableStateFlow, StateFlow, mutableStateFlow};
 use operit_store::SyncOperationStore::SyncClock;
-use operit_store::repository::ChatHistoryManager::ChatHistoryManager;
+use operit_store::repository::ChatHistoryManager::{anchoredMessageTimestamp, ChatHistoryManager};
+use operit_model::AiResponseStream::SharedAiResponseStream;
 use operit_vfs::VfsPath;
 use operit_util::AppLogger::AppLogger;
 use operit_util::ChainLogger::{self, MESSAGE_STORE_CHAIN};
@@ -137,6 +138,52 @@ fn preserveLiveMessageStreams(
     }
 }
 
+/// A display-only insertion. Never feed partial summaries back into the model or storage.
+#[derive(Clone, PartialEq)]
+struct SummaryPreview {
+    before: Option<i64>,
+    after: Option<i64>,
+    message: ChatMessage,
+}
+
+impl SummaryPreview {
+    /// Insert only while the source anchors are visible and the slot is still available.
+    fn project(&self, messages: &mut Vec<ChatMessage>) {
+        let index = match (self.before, self.after) {
+            (Some(left), _) => messages.iter().position(|m| m.timestamp == left).map(|i| i + 1),
+            (None, Some(right)) => messages.iter().position(|m| m.timestamp == right),
+            _ => None,
+        };
+        let Some(index) = index else { return; };
+        let left = index.checked_sub(1).and_then(|i| messages.get(i));
+        let right = messages.get(index);
+        if self.after.is_some() && right.map(|m| m.timestamp) != self.after { return; }
+        if left.into_iter().chain(right).any(|m| m.sender == "summary") { return; }
+        if let Some(timestamp) = anchoredMessageTimestamp(left.map(|m| m.timestamp), right.map(|m| m.timestamp)) {
+            messages.insert(index, ChatMessage { timestamp, ..self.message.clone() });
+        }
+    }
+}
+
+/// Owns the preview until the persistence attempt completes, including cancellation.
+pub(crate) struct SummaryPreviewGuard {
+    pub stream: SharedAiResponseStream,
+    chatId: String,
+    owner: i64,
+    previews: MutableStateFlow<HashMap<String, SummaryPreview>>,
+}
+
+impl Drop for SummaryPreviewGuard {
+    fn drop(&mut self) {
+        self.stream.close();
+        self.previews.update(|active| {
+            if active.get(&self.chatId).is_some_and(|p| p.message.timestamp == self.owner) {
+                active.remove(&self.chatId);
+            }
+        });
+    }
+}
+
 /// Coordinates chat history persistence, current-chat state, and display-window updates.
 pub struct ChatHistoryDelegate {
     pub chatHistoryManager: ChatHistoryManager,
@@ -154,6 +201,7 @@ pub struct ChatHistoryDelegate {
     pub chatHistoryListItemsFlow: StateFlow<Vec<ChatHistoryListItem>>,
     pub currentChatIdFlow: MutableStateFlow<Option<String>>,
     pub chatConfigurationsFlow: MutableStateFlow<HashMap<String, ChatConfigurationDisplayResult>>,
+    summaryPreviews: MutableStateFlow<HashMap<String, SummaryPreview>>,
     pub isInitialized: bool,
     pub allowAddMessage: bool,
     pub beforeDestructiveHistoryMutation: Option<Arc<dyn Fn(String) + Send + Sync>>,
@@ -215,6 +263,7 @@ impl ChatHistoryDelegate {
             chatHistoryListItemsFlow,
             currentChatIdFlow,
             chatConfigurationsFlow: mutableStateFlow(HashMap::new()),
+            summaryPreviews: mutableStateFlow(HashMap::new()),
             isInitialized: false,
             allowAddMessage: true,
             beforeDestructiveHistoryMutation: None,
@@ -244,6 +293,7 @@ impl ChatHistoryDelegate {
             chatHistoryListItemsFlow: self.chatHistoryListItemsFlow.clone(),
             currentChatIdFlow: self.currentChatIdFlow.clone(),
             chatConfigurationsFlow: self.chatConfigurationsFlow.clone(),
+            summaryPreviews: self.summaryPreviews.clone(),
             isInitialized: self.isInitialized,
             allowAddMessage: self.allowAddMessage,
             beforeDestructiveHistoryMutation: self.beforeDestructiveHistoryMutation.clone(),
@@ -296,6 +346,27 @@ impl ChatHistoryDelegate {
     /// Returns the independently addressable message-window flow for one chat id.
     pub fn chatMessageFlowForChat(&self, chatId: String) -> StateFlow<Vec<ChatMessage>> {
         self.mutableChatMessageFlowForChat(chatId).asStateFlow()
+    }
+
+    /// Only the display stream sees previews. Chunks travel through the row's own stream.
+    pub(crate) fn withSummaryPreview(&self, chatId: String, source: StateFlow<Vec<ChatMessage>>) -> StateFlow<Vec<ChatMessage>> {
+        operit_store::PreferencesDataStore::combine2(&source, &self.summaryPreviews.asStateFlow(), move |mut messages, previews| {
+            if let Some(preview) = previews.get(&chatId) { preview.project(&mut messages); }
+            messages
+        })
+    }
+
+    /// Shares the same live response transport as normal chat Markdown.
+    pub(crate) fn beginSummaryPreview(&self, chatId: String, before: Option<i64>, after: Option<i64>) -> SummaryPreviewGuard {
+        let mut message = ChatMessage::new("summary".into());
+        let owner = message.timestamp;
+        let stream = SharedAiResponseStream::new();
+        let key = format!("chat-summary-stream:{chatId}:{owner}");
+        let source = super::MessageProcessingDelegate::coreResponseStreamSource(stream.clone(), key.clone(), None);
+        message.contentStream = Some(operit_link::CoreStream::fromSourceWithId(key, source));
+        let preview = SummaryPreview { before, after, message };
+        self.summaryPreviews.update(|active| { active.insert(chatId.clone(), preview.clone()); });
+        SummaryPreviewGuard { stream, chatId, owner, previews: self.summaryPreviews.clone() }
     }
 
     /// Returns the current chat message snapshot from its shared in-memory flow.

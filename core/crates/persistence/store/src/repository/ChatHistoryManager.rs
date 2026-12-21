@@ -316,6 +316,19 @@ struct ImportCounters {
     skippedCount: i32,
 }
 
+/// Gives a live preview and its persisted boundary the same ordered identity.
+pub fn anchoredMessageTimestamp(before: Option<i64>, after: Option<i64>) -> Option<i64> {
+    match (before, after) {
+        (Some(left), Some(right)) if left < right => {
+            let middle = left.midpoint(right);
+            (left < middle && middle < right).then_some(middle)
+        }
+        (Some(left), None) => left.checked_add(1),
+        (None, Some(right)) => right.checked_sub(1),
+        _ => None,
+    }
+}
+
 impl ChatHistoryManager {
     /// Returns (or creates) the shared manager bound to one explicit host pair.
     ///
@@ -1002,6 +1015,22 @@ impl ChatHistoryManager {
                 let orderIndex = existing.as_ref().map_or(0, |message| message.orderIndex);
                 let entity = MessageEntity::fromChatMessage(chatId.to_string(), messageToPersist.clone(), orderIndex, 0);
                 transaction.execute(insertMessageSql(false), insertMessageParams(&entity, false)?)?;
+                // Ordinary upserts preserve plugin-owned data. Merge only the two editable
+                // prompt strings into the current switch row in this same sync transaction.
+                if let Some(mut live) = existing.as_ref().filter(|m| m.sender == "switch" && messageToPersist.sender == "switch")
+                    .map(|m| m.pluginExtensions.clone())
+                {
+                    use operit_model::ChatMessage::{SWITCH_EXTENSION, ENVIRONMENT_EXTENSION};
+                    for key in [SWITCH_EXTENSION, ENVIRONMENT_EXTENSION] {
+                        if let (Some(saved), Some(prompt)) = (live.get_mut(key), entity.pluginExtensions.get(key).and_then(|v| v.get("prompt")).and_then(|v| v.as_str())) {
+                            if let Some(field) = saved.get_mut("prompt") { *field = prompt.into(); }
+                        }
+                    }
+                    if existing.as_ref().is_some_and(|m| m.pluginExtensions != live) {
+                        transaction.execute("UPDATE messages SET pluginExtensions = ?3 WHERE chatId = ?1 AND timestamp = ?2",
+                            sqliteParams![chatId, timestamp, crate::PluginExtensions::encodePluginExtensions(&live)?])?;
+                    }
+                }
             }
             MessagePartDao::replacePartsInTransaction(
                 transaction, chatId, timestamp, variantIndex,
@@ -1075,35 +1104,8 @@ impl ChatHistoryManager {
         let actualBeforeTimestamp = beforeMessage.as_ref().map(|message| message.timestamp);
         let actualAfterTimestamp = afterMessage.as_ref().map(|message| message.timestamp);
 
-        if let (Some(actualBeforeTimestamp), Some(actualAfterTimestamp)) =
-            (actualBeforeTimestamp, actualAfterTimestamp)
-        {
-            if actualBeforeTimestamp >= actualAfterTimestamp {
-                return Ok(None);
-            }
-            if actualAfterTimestamp - actualBeforeTimestamp <= 1 {
-                return Ok(None);
-            }
-            return Ok(Some(ChatMessage {
-                timestamp: actualBeforeTimestamp
-                    + (actualAfterTimestamp - actualBeforeTimestamp) / 2,
-                ..message
-            }));
-        }
-
-        if let Some(actualBeforeTimestamp) = actualBeforeTimestamp {
-            return Ok(Some(ChatMessage {
-                timestamp: actualBeforeTimestamp + 1,
-                ..message
-            }));
-        }
-        if let Some(actualAfterTimestamp) = actualAfterTimestamp {
-            return Ok(Some(ChatMessage {
-                timestamp: actualAfterTimestamp - 1,
-                ..message
-            }));
-        }
-        Ok(Some(message))
+        Ok(anchoredMessageTimestamp(actualBeforeTimestamp, actualAfterTimestamp)
+            .map(|timestamp| ChatMessage { timestamp, ..message }))
     }
 
     /// Inserts a summary between slice anchors, validating any source snapshot in the write transaction.

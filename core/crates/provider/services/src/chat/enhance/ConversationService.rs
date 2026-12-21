@@ -26,7 +26,6 @@ use operit_util::ChatMarkupRegex::ChatMarkupRegex;
 use operit_tools::ToolExecutionManager::ToolExecutionManager;
 
 const FILE_MUTATION_TOOL_NAMES: &[&str] = &["apply_file", "write_file", "edit_file", "create_file"];
-pub type SummaryProgressCallback = Arc<dyn Fn(&'static str) + Send + Sync>;
 
 /// Identifies the automatic threshold check that requested compaction.
 #[derive(Clone, Copy, Debug, serde::Serialize)]
@@ -201,7 +200,7 @@ impl ConversationService {
         previousSummary: Option<String>,
         promptConfig: crate::chat::config::SummaryPrompt::SummaryPromptConfig,
         multiServiceManager: &mut MultiServiceManager,
-        progress: Option<SummaryProgressCallback>,
+        progress: Option<operit_model::AiResponseStream::SharedAiResponseStream>,
         trigger: Option<SummaryTriggerContext>,
         onNonFatalError: Arc<dyn Fn(String) + Send + Sync>,
     ) -> Result<(String, TokenCounts), AiServiceError> {
@@ -305,7 +304,6 @@ impl ConversationService {
         summaryPrompt = beforeSendContext
             .summary_prompt
             .expect("SummaryHookContext.summary_prompt must be present after before_send_to_model");
-        if let Some(callback) = &progress { callback("summary_preparing"); }
         let startedAtMs = currentTimeMillis();
         let mut firstOutputAtMs = None::<i64>;
         let summaryStream = {
@@ -325,7 +323,7 @@ impl ConversationService {
                 })
                 .await?
         };
-        let content = collect_response_text_observed(summaryStream, || {
+        let content = collect_response_text_observed(summaryStream, progress.as_ref(), || {
             if firstOutputAtMs.is_none() {
                 firstOutputAtMs = Some(currentTimeMillis());
             }
@@ -489,7 +487,7 @@ impl ConversationService {
                 })
                 .await?
         };
-        let title_content = collect_response_text_observed(title_stream, || {
+        let title_content = collect_response_text_observed(title_stream, None, || {
             if firstOutputAtMs.is_none() {
                 firstOutputAtMs = Some(currentTimeMillis());
             }

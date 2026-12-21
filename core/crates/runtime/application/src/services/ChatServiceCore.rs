@@ -1,6 +1,7 @@
 use crate::plugins::toolpkg::ToolPkgMessageTransformBridge::ToolPkgMessageTransformBridge;
 use operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager;
 use crate::core::chat::AIMessageManager::AIMessageManager;
+use crate::core::chat::ChatEnvironment;
 use crate::data::preferences::ApiPreferences::ApiPreferences;
 use crate::data::preferences::FunctionalConfigManager::{FunctionModelBinding, FunctionalConfigManager};
 use crate::data::preferences::ModelConfigManager::ModelConfigManager;
@@ -1526,6 +1527,11 @@ impl ChatServiceCore {
             .deleteMessagesInChatByTimestamps(chatId, messageTimestamps)
     }
 
+    /// Projects the displayed marker locally without requesting the remote history again.
+    pub fn chatSwitchInstruction(&self, message: ChatMessage) -> Result<String, String> {
+        ChatEnvironment::switchInstruction(&message)
+    }
+
     /// Replaces the content of one message and refreshes the stable context window.
     #[allow(non_snake_case)]
     #[operit_route_macros::operit_core_route(binding = chatId)]
@@ -1538,15 +1544,15 @@ impl ChatServiceCore {
         let currentMessages = self
             .chatHistoryDelegate
             .chatMessagesSnapshotForChat(chatId.clone());
-        let Some(message) = currentMessages
+        let Some(mut editedMessage) = currentMessages
             .into_iter()
             .find(|message| message.timestamp == messageTimestamp)
         else {
             return false;
         };
-        let editedParts = match message.sender.as_str() {
+        match editedMessage.sender.as_str() {
             "ai" => match MessagePartCodec::parseAssistantMarkup(&editedContent) {
-                Ok(parts) => parts,
+                Ok(parts) => editedMessage.parts = parts,
                 Err(error) => {
                     AppLogger::e(
                         "ChatServiceCore",
@@ -1555,11 +1561,13 @@ impl ChatServiceCore {
                     return false;
                 }
             },
-            "user" | "summary" => vec![MessagePart::markdown(
-                "part-0".to_string(),
-                0,
-                editedContent,
-            )],
+            "user" | "summary" => editedMessage.replace_with_markdown(editedContent),
+            "switch" => {
+                if let Err(error) = ChatEnvironment::editSwitch(&mut editedMessage, &editedContent) {
+                    AppLogger::e("ChatServiceCore", &format!("cannot update switch: {error}"));
+                    return false;
+                }
+            }
             sender => {
                 AppLogger::e(
                     "ChatServiceCore",
@@ -1567,10 +1575,6 @@ impl ChatServiceCore {
                 );
                 return false;
             }
-        };
-        let editedMessage = ChatMessage {
-            parts: editedParts,
-            ..message
         };
         let depth = self.chatHistoryDelegate.chatHistoryManager
             .loadChatMessageDepths(&chatId, &[messageTimestamp])
@@ -1722,6 +1726,7 @@ impl ChatServiceCore {
             Err(error) => return self.summaryInsertionFailed(Some(currentChatId), error),
         };
         let summaryToast = self.messageProcessingDelegate.toastEventFlow.clone();
+        let preview = self.chatHistoryDelegate.beginSummaryPreview(currentChatId.clone(), beforeTimestamp, afterTimestamp);
         let summaryMessage = match AIMessageManager::summarizeMemory(
             &mut enhancedAiService,
             messagesToSummarize,
@@ -1729,7 +1734,7 @@ impl ChatServiceCore {
             currentChatId.clone(),
             &configuration,
             summaryOptions,
-            None,
+            Some(preview.stream.clone()),
             None,
             std::sync::Arc::new(move |error| {
                 AppLogger::w("ChatSummary", &format!("Summary retry: {error}"));
@@ -1758,6 +1763,7 @@ impl ChatServiceCore {
             Ok(None) => return self.summaryInsertionFailed(Some(currentChatId), "chat.summary.position".to_string()),
             Err(error) => return self.summaryInsertionFailed(Some(currentChatId), error),
         }
+        drop(preview);
         if let Some(delegate) = self.messageCoordinationDelegate.as_mut() {
             delegate.chatHistoryDelegate = self.chatHistoryDelegate.clone_for_core();
             delegate.messageProcessingDelegate = self.messageProcessingDelegate.clone_for_core();
@@ -2973,7 +2979,8 @@ impl ChatServiceCore {
     #[allow(non_snake_case)]
     #[operit_route_macros::operit_core_route(binding = chatId)]
     pub async fn chatMessagesFlow(&self, chatId: String) -> StateFlow<Vec<ChatMessage>> {
-        self.localChatMessagesFlow(chatId)
+        let source = self.localChatMessagesFlow(chatId.clone());
+        self.chatHistoryDelegate.withSummaryPreview(chatId, source)
     }
 
     /// Watches one bounded display window, addressed by an optional history cursor.

@@ -2529,6 +2529,12 @@
     }
   },
   "chatMessageInfoDialogTitle": "Détails du message",
+  "chatDeviceSwitch": "Changement d’appareil",
+  "chatDeviceSwitchFrom": "Appareil source",
+  "chatDeviceSwitchTo": "Appareil cible",
+  "chatDeviceSwitchInstruction": "Consigne de transition",
+  "chatDeviceSwitchPrompts": "Invites système enregistrées",
+  "chatDeviceSwitchDeleteConfirm": "Supprimer ce changement d’appareil de la conversation ?",
   "chatMessageDeleteConfirmTitle": "Confirmer la suppression",
   "chatMessageDeleteConfirmMessage": "Supprimer ce message ?",
   "chatMessageSender": "Expéditeur : {sender}",

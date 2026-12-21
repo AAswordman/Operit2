@@ -11,6 +11,7 @@ use operit_util::MarkdownRenderStream::MarkdownStreamEvent;
 
 /// Host-owned device baseline finalized after the assistant placeholder has been stored.
 pub const ENVIRONMENT_EXTENSION: &str = "host.chat.environment";
+pub const SWITCH_EXTENSION: &str = "host.chat.switch";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChatMessage {

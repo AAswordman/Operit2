@@ -2543,6 +2543,12 @@
     }
   },
   "chatMessageInfoDialogTitle": "Message Details",
+  "chatDeviceSwitch": "Device switch",
+  "chatDeviceSwitchFrom": "Source device",
+  "chatDeviceSwitchTo": "Target device",
+  "chatDeviceSwitchInstruction": "Switch instruction",
+  "chatDeviceSwitchPrompts": "Past system prompts",
+  "chatDeviceSwitchDeleteConfirm": "Delete this device switch record?",
   "chatMessageDeleteConfirmTitle": "Confirm delete",
   "chatMessageDeleteConfirmMessage": "Delete this message?",
   "chatMessageSender": "Sender: {sender}",

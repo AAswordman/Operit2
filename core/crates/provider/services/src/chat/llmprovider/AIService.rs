@@ -141,12 +141,13 @@ pub fn empty_response_stream() -> Box<dyn AiResponseStream> {
 
 /// Projects accepted assistant text for text-only consumers such as titles and summaries.
 pub async fn collect_response_text(stream: Box<dyn AiResponseStream>) -> Result<String, AiServiceError> {
-    collect_response_text_observed(stream, || {}).await
+    collect_response_text_observed(stream, None, || {}).await
 }
 
-/// Collects semantic output and reports the first model content without interpreting text as markup.
+/// Mirrors accepted Markdown and retry boundaries without exposing reasoning to text-only consumers.
 pub async fn collect_response_text_observed(
     mut stream: Box<dyn AiResponseStream>,
+    preview: Option<&SharedAiResponseStream>,
     mut on_first_text: impl FnMut(),
 ) -> Result<String, AiServiceError> {
     let mut state = AiResponseState::default();
@@ -157,7 +158,18 @@ pub async fn collect_response_text_observed(
             reported = true;
             on_first_text();
         }
-        if failure.is_none() { failure = state.apply(&event).err(); }
+        if failure.is_some() { return; }
+        failure = state.apply(&event).err();
+        if let (Some(preview), None) = (preview, &failure) {
+            match &event {
+                AiResponseEvent::Text { kind: MessagePartKind::Markdown, .. }
+                | AiResponseEvent::TextDelta { kind: MessagePartKind::Markdown, .. }
+                | AiResponseEvent::Checkpoint(_) | AiResponseEvent::Restore(_)
+                | AiResponseEvent::RoundCommitted => preview.emit(event),
+                AiResponseEvent::Part(part) if part.kind == MessagePartKind::Markdown => preview.emit(event),
+                _ => {}
+            }
+        }
     }).await;
     if let Some(error) = stream.terminal_failure().or(failure) { return Err(AiServiceError::streamFailure(error)); }
     if state.parts().iter().any(|part| part.kind == MessagePartKind::ToolCall) {
