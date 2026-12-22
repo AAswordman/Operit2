@@ -191,11 +191,18 @@ impl Path {
             .hostRuntimeTaskSchedulerHost
             .as_ref()
             .ok_or("Missing scheduler")?;
-        // Finish the reverse round on the live relay, then try each strategy in both roles.
+        use Gathering::{Background, SharedPort};
+        // The first round reverses the initial dual-stack check. Then let each endpoint
+        // try its gateway mapping against all interfaces on the other side, and finally both.
+        let modes = if offerer {
+            [Background, Background, SharedPort, SharedPort]
+        } else {
+            [Background, SharedPort, Background, SharedPort]
+        };
         let mut delay = 0;
-        let reverse_role = offerer;
-        let mut mode = Gathering::Background;
+        let mut round = 0;
         loop {
+            let mode = modes[round];
             let (local, answer) = if offerer {
                 scheduler
                     .waitForHostRuntimeDelay(delay)
@@ -248,13 +255,7 @@ impl Path {
                 channel.close().await;
             }
             offerer = !offerer;
-            if offerer != reverse_role {
-                mode = if mode == Gathering::SharedPort {
-                    Gathering::Background
-                } else {
-                    Gathering::SharedPort
-                };
-            }
+            round = (round + 1) % modes.len();
             delay = (delay * 3).clamp(5000, 180000);
         }
     }

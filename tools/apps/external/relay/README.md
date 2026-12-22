@@ -186,9 +186,11 @@ Both pairing methods negotiate the same paths on desktop, Android, iOS, OpenHarm
 When both peers advertise live ICE upgrades, a relayed Link retries direct connectivity
 in the background. The receiver starts the reverse round immediately. Subsequent
 rounds alternate initiators, waiting 5 seconds and then tripling the delay up to 3 minutes. Only the deployment's STUN addresses are used.
-Native peers alternate two shared-port IPv4 rounds with two ordinary dual-stack rounds.
+Native peers start with dual-stack ICE, then try each side's shared IPv4 port
+against the other side's dual-stack candidates, then shared ports on both sides.
 The shared-port strategy compares mappings from up to four distinct UDP STUN targets
-using the same socket that carries ICE. Configure independent STUN addresses in
+in parallel. Targets are grouped by OS-selected source address. Only mappings
+from the chosen ICE socket are advertised. Configure independent STUN addresses in
 `OPERIT_RELAY_STUN_URLS` to compare mappings; one address alone cannot show whether
 the mapping changes by destination. On a private IPv4 route the native client also
 requests a temporary UDP lease through PCP, NAT-PMP or UPnP if the gateway supports
