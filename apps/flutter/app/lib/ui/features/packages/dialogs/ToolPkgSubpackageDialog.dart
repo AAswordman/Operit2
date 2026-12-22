@@ -71,7 +71,7 @@ class _ToolPkgSubpackageDialogState extends State<ToolPkgSubpackageDialog> {
               ),
               if (description.isNotEmpty) ...[
                 const SizedBox(height: 12),
-                SelectableText(description, style: theme.textTheme.bodyMedium),
+                Text(description, style: theme.textTheme.bodyMedium),
               ],
               FutureBuilder<core_proxy.ToolPackage?>(
                 future: _package,

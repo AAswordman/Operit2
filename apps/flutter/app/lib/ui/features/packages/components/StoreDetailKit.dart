@@ -401,10 +401,11 @@ class _StoreExpandableTextState extends State<StoreExpandableText> {
           duration: motion.emphasized,
           curve: ExtensionMotion.enter,
           alignment: Alignment.topCenter,
-          child: SelectableText(
+          child: Text(
             widget.text,
             style: style,
             maxLines: _expanded || !overflows ? null : widget.maxLines,
+            overflow: TextOverflow.clip,
           ),
         );
         if (!overflows) {
