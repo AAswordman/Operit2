@@ -182,7 +182,24 @@ Both pairing methods negotiate the same paths on desktop, Android, iOS, OpenHarm
 - With ICE on both ends, the service forwards bounded offers and answers. Devices test local IPv4/IPv6 and STUN candidates concurrently. A reliable ordered SCTP/DTLS DataChannel carries the encrypted Link directly; the relay only handles rendezvous.
 - Without ICE or when direct setup fails (including blocked UDP or restrictive NAT), v3 peers use the WebSocket relay without extra pairing steps. Keep TCP reachable. The service does not install router mappings or predict symmetric NAT ports. Actual direct connection rates depend on the network.
 
-`PeerConnection::usesRelay()` and `PeerPath` logs identify the active carrier; the saved rendezvous transport stays `relay`. Healthy connections keep their path. After a failure, LAN and relay discovery match the paired node ID and Core renegotiates the connection, saving new coordinates only after authentication. Space membership stays unchanged. Remote discovery runs every 15 seconds and disconnected peers are checked every 3 seconds. Detection and setup take time; active streams are not migrated or calls replayed.
+`PeerConnection::usesRelay()` and `PeerPath` logs identify the active carrier; the saved rendezvous transport stays `relay`.
+When both peers advertise live ICE upgrades, a relayed Link retries direct connectivity
+in the background. The peers alternate who initiates, starting after 5 seconds and
+tripling the delay up to 3 minutes. Only the deployment's STUN addresses are used.
+Native peers alternate two shared-port IPv4 rounds with two ordinary dual-stack rounds.
+The shared-port strategy compares mappings from up to four distinct UDP STUN targets
+using the same socket that carries ICE. Configure independent STUN addresses in
+`OPERIT_RELAY_STUN_URLS` to compare mappings; one address alone cannot show whether
+the mapping changes by destination. On a private IPv4 route the native client also
+requests a temporary UDP lease through PCP, NAT-PMP or UPnP if the gateway supports
+it. This exposes only the dedicated ICE socket. The client requests removal on drop;
+if removal fails, the lease can remain until it expires. The relay needs no update.
+The relay keeps carrying Link traffic during checks. Before switching, both peers
+verify the direct channel and drain ordered relay frames through a barrier. No call
+is replayed. Older peers keep their initial path. The relay dashboard records the
+initial decision; a later upgrade closes the data sockets, not the listener.
+
+After a connection failure, LAN and relay discovery match the paired node ID and Core renegotiates the connection, saving new coordinates only after authentication. Space membership stays unchanged. Remote discovery runs every 15 seconds and disconnected peers are checked every 3 seconds.
 
 ## Operational boundaries
 
@@ -210,9 +227,9 @@ Both pairing methods negotiate the same paths on desktop, Android, iOS, OpenHarm
   reconnect and register automatically. QR invitation state remains on the receiving
   device, including its expiry and single-use rules. Existing
   saved device credentials stay on devices.
-- SDP is bounded to 64 KiB per signal, candidate gathering has a 1.5 second Host
-  window, and direct connectivity has a 4 second Core deadline after answer
-  exchange. Data channels use reliable ordered 16 KiB chunks with bounded queues
+- SDP is bounded to 64 KiB per signal. Initial gathering has a 1.5 second Host
+  window and the offerer has 4 seconds after answer exchange. Background retries
+  allow 5.1 seconds for native gathering and 12 seconds for direct checks. Data channels use reliable ordered 16 KiB chunks with bounded queues
   and output backpressure. The STUN responder retains no client state and caps
   valid responses at 1,000 per second for the process.
 - Closing a one-shot direct pairing channel waits up to two seconds for queued

@@ -1,4 +1,6 @@
-//! A single agreed carrier is selected before any Link authentication or business bytes.
+//! Agree on the initial carrier and negotiate optional live ICE upgrades.
+#[path = "relay_upgrade.rs"]
+mod upgrade;
 use super::super::IceBytes;
 use super::{wire, ByteConnection, Socket};
 use operit_host_api::{HostManager::HostManager, IceSession};
@@ -61,22 +63,39 @@ async fn receive(host: &HostManager, socket: &Socket, millis: u64) -> Result<Pat
     bounded(host, millis, socket.control(wire::MAX_SIGNAL_BYTES)).await
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Gathering {
+    Interactive,
+    Background,
+    SharedPort,
+}
+
 /// Creates a candidate session and gathers addresses within the interactive pairing budget.
 async fn candidate(
     host: &HostManager,
     urls: Vec<String>,
     offer: Option<String>,
+    mode: Gathering,
 ) -> Option<(Arc<dyn IceSession>, String)> {
     let provider = host.iceHost.as_ref()?;
-    let candidate = bounded(host, 3000, async {
-        let session = provider
-            .createSession(urls, offer)
-            .await
-            .map_err(|e| e.to_string())?;
-        let description = session
-            .localDescription()
-            .await
-            .map_err(|e| e.to_string())?;
+    let budget = match mode {
+        Gathering::Interactive => 3000,
+        Gathering::Background => 7000,
+        Gathering::SharedPort => 10000,
+    };
+    let candidate = bounded(host, budget, async {
+        let session = if mode == Gathering::SharedPort {
+            provider.createMappedSession(urls, offer).await
+        } else {
+            provider.createSession(urls, offer).await
+        }
+        .map_err(|e| e.to_string())?;
+        let description = if mode != Gathering::Interactive {
+            session.gatheredDescription().await
+        } else {
+            session.localDescription().await
+        }
+        .map_err(|e| e.to_string())?;
         if description.len() > wire::MAX_SIGNAL_BYTES - 1024 {
             session.close().await;
             return Err("ICE description exceeds limit".into());
@@ -128,15 +147,13 @@ pub(super) async fn choose(
         }
         _ => return Err("Unexpected relay connection response".into()),
     };
-    let (mut selected, reverse) = attempt(host, &socket, urls.clone(), caller, false).await?;
-    if reverse {
-        // Native ICE binds an independent ephemeral socket per STUN entry.
-        // A second mapping also tolerates a lost binding request without
-        // disclosing the endpoint to any third-party STUN service.
-        if urls.len() == 1 {
-            urls.push(urls[0].clone());
-        }
-        selected = attempt(host, &socket, urls, !caller, true).await?.0;
+    // Independent bindings tolerate a lost STUN request without adding third-party servers.
+    if urls.len() == 1 {
+        urls.push(urls[0].clone());
+    }
+    let (mut selected, capability) = attempt(host, &socket, urls.clone(), caller, false).await?;
+    if selected.is_none() && capability != Capability::Legacy {
+        selected = attempt(host, &socket, urls.clone(), !caller, true).await?.0;
     }
     if let Some(session) = selected {
         // Confirm selection on the direct pipe before closing rendezvous. Otherwise
@@ -161,33 +178,49 @@ pub(super) async fn choose(
         Ok(Arc::new(IceBytes(session)))
     } else {
         operit_host_api::tryLogHostConsole(4, "PeerPath", "Selected relay data channel");
+        if capability == Capability::Upgrade {
+            return upgrade::start(host, socket, urls, caller);
+        }
         Ok(socket)
     }
 }
 
 const CAP: &str = "a=x-operit-reverse-ice:1\r\n";
 
-/// Exchange a standard optional SDP attribute only in the first round.
-fn advertise(local: &Option<(Arc<dyn IceSession>, String)>, enabled: bool) -> Option<String> {
-    local.as_ref().map(|(_, s)| {
-        if enabled {
-            format!("{}\r\n{CAP}", s.trim_end())
-        } else {
-            s.clone()
-        }
+// Keep CAP last: older clients recognize only that exact suffix.
+const UPGRADE: &str = "a=x-operit-upgrade-ice:1\r\n";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Capability {
+    Legacy,
+    Reverse,
+    Upgrade,
+}
+
+/// Advertise only capabilities both parties can use in the first round.
+fn advertise(
+    local: &Option<(Arc<dyn IceSession>, String)>,
+    capability: Capability,
+) -> Option<String> {
+    local.as_ref().map(|(_, s)| match capability {
+        Capability::Legacy => s.clone(),
+        Capability::Reverse => format!("{}\r\n{CAP}", s.trim_end()),
+        Capability::Upgrade => format!("{}\r\n{UPGRADE}{CAP}", s.trim_end()),
     })
 }
 
-/// Strip the capability before handing SDP to the host.
-fn unpack(description: &mut Option<String>) -> bool {
-    let Some(value) = description else {
-        return false;
+/// Strip the optional signaling attributes before handing SDP to the Host.
+fn unpack(description: &mut Option<String>) -> Capability {
+    let Some(raw) = description.as_deref().and_then(|s| s.strip_suffix(CAP)) else {
+        return Capability::Legacy;
     };
-    if let Some(raw) = value.strip_suffix(CAP) {
-        *value = raw.to_owned();
-        return true;
+    if let Some(sdp) = raw.strip_suffix(UPGRADE) {
+        *description = Some(sdp.to_owned());
+        Capability::Upgrade
+    } else {
+        *description = Some(raw.to_owned());
+        Capability::Reverse
     }
-    false
 }
 
 /// Distinguish invalid signaling, channel errors and elapsed checks.
@@ -224,21 +257,33 @@ async fn attempt(
     urls: Vec<String>,
     initiator: bool,
     second: bool,
-) -> Result<(Option<Arc<dyn IceSession>>, bool), String> {
-    let (local, modern, result) = if initiator {
-        let local = candidate(host, urls, None).await;
+) -> Result<(Option<Arc<dyn IceSession>>, Capability), String> {
+    let (local, capability, result) = if initiator {
+        let local = candidate(host, urls, None, Gathering::Interactive).await;
         send(
             host,
             socket,
             PathMessage::Offer {
-                description: advertise(&local, !second),
+                description: advertise(
+                    &local,
+                    if second {
+                        Capability::Legacy
+                    } else {
+                        Capability::Upgrade
+                    },
+                ),
             },
         )
         .await?;
         let PathMessage::Answer { mut description } = receive(host, socket, 5000).await? else {
             return Err("Expected ICE answer".into());
         };
-        let modern = second || (local.is_some() && unpack(&mut description));
+        let capability = if second || local.is_none() {
+            Capability::Legacy
+        } else {
+            unpack(&mut description)
+        };
+        let modern = second || capability != Capability::Legacy;
         let outcome = match (&local, description) {
             (None, _) => Outcome::OfferUnavailable,
             (_, None) => Outcome::AnswerUnavailable,
@@ -279,22 +324,31 @@ async fn attempt(
             }
             _ => return Err("Invalid ICE path acknowledgement".into()),
         };
-        (local, modern, result)
+        (local, capability, result)
     } else {
         let PathMessage::Offer { mut description } = receive(host, socket, 5000).await? else {
             return Err("Expected ICE offer".into());
         };
-        let supported = second || unpack(&mut description);
+        let capability = if second {
+            Capability::Legacy
+        } else {
+            unpack(&mut description)
+        };
         let local = match description {
-            Some(sdp) => candidate(host, urls, Some(sdp)).await,
+            Some(sdp) => candidate(host, urls, Some(sdp), Gathering::Interactive).await,
             None => None,
         };
-        let modern = second || (supported && local.is_some());
+        let capability = if local.is_some() {
+            capability
+        } else {
+            Capability::Legacy
+        };
+        let modern = second || capability != Capability::Legacy;
         send(
             host,
             socket,
             PathMessage::Answer {
-                description: advertise(&local, modern && !second),
+                description: advertise(&local, capability),
             },
         )
         .await?;
@@ -326,7 +380,7 @@ async fn attempt(
             },
         )
         .await?;
-        (local, modern, result)
+        (local, capability, result)
     };
     operit_host_api::tryLogHostConsole(
         3,
@@ -335,9 +389,9 @@ async fn attempt(
     );
     if let Some((session, _)) = local {
         if result == Outcome::Direct {
-            return Ok((Some(session), false));
+            return Ok((Some(session), capability));
         }
         session.close().await;
     }
-    Ok((None, modern && !second))
+    Ok((None, capability))
 }
