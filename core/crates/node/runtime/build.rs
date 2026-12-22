@@ -117,6 +117,7 @@ fn collect_routes(
             }
             let targetType =
                 generated_target_type(runtime_root, source_path, &item_impl.self_ty);
+            let chat_core = targetType == "operit_runtime::services::ChatServiceCore::ChatServiceCore";
             signatures.insert(format!("{targetType}:{}", quote::quote!(#signature)));
             let reverseItem = function.sig.inputs.iter().find_map(|argument| {
                 let syn::FnArg::Typed(argument) = argument else { return None };
@@ -148,7 +149,7 @@ fn collect_routes(
                 reverseItem,
                 owned_output.is_some(),
                 route_is_node(&function.attrs),
-                if route_is_node(&function.attrs) {
+                if route_is_node(&function.attrs) && !chat_core {
                     factory.clone().expect("Node-addressed services must declare getInstance")
                 } else { "core".to_string() },
             ));

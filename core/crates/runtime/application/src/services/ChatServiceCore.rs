@@ -2840,11 +2840,28 @@ impl ChatServiceCore {
         self.messageProcessingDelegate.activeStreamingChatIdsFlow()
     }
 
-    /// Observes only this target's live turns, never activity reported by other nodes.
+    /// Reports this node's drawer activity without exposing error text or tool arguments.
     #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute")]
-    pub fn nodeActiveStreamingChatIdsFlow(&self, targetNodeId: Option<String>) -> StateFlow<std::collections::HashSet<String>> {
+    pub fn nodeChatActivityFlow(&self, targetNodeId: Option<String>) -> StateFlow<HashMap<String, String>> {
         let _ = targetNodeId;
-        self.activeStreamingChatIdsFlow()
+        let approvals = crate::services::RuntimeHostInteractionService::pendingApprovalChatIdsFlow(
+            &self.runtimeToolHandler().getContext().ownerInteractionScope,
+        );
+        combine2(&self.messageProcessingDelegate.executionStateByChatIdFlow(), &approvals, |states, pending| {
+            let mut activity = HashMap::new();
+            for (id, state) in states {
+                if id == "__DEFAULT_CHAT__" { continue; }
+                if state.isLoading {
+                    activity.insert(id, "running".to_string());
+                } else if matches!(state.inputProcessingState, InputProcessingState::Error { .. }) {
+                    activity.insert(id, "failed".to_string());
+                }
+            }
+            for id in pending {
+                activity.insert(id, "approval".to_string());
+            }
+            activity
+        })
     }
 
     /// Returns the state flow of processing states keyed by chat id.

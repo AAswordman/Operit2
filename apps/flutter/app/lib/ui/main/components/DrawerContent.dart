@@ -28,6 +28,7 @@ import '../../theme/OperitTheme.dart';
 import '../../window/DetachedChatWindowLauncher.dart';
 import '../../window/OperitWindowPlatform.dart';
 import 'CollapsedDrawerContent.dart';
+import 'DrawerConversationState.dart';
 import 'ChatHistoryTree.dart';
 import '../../common/components/M3LoadingIndicator.dart';
 import 'DrawerContentDialogs.dart';
@@ -51,6 +52,7 @@ class DrawerContent extends StatefulWidget {
     required this.appearance,
     required this.histories,
     required this.activeStreamingChatIds,
+    this.attention = const {},
     required this.currentChatId,
     required this.errorMessage,
     required this.loading,
@@ -68,6 +70,7 @@ class DrawerContent extends StatefulWidget {
   final NavigationDrawerAppearance appearance;
   final List<core_proxy.ChatHistoryListItem> histories;
   final Set<String> activeStreamingChatIds;
+  final Map<String, DrawerAttention> attention;
   final String? currentChatId;
   final String? errorMessage;
   final bool loading;
@@ -916,7 +919,9 @@ class _DrawerContentState extends State<DrawerContent> {
     history: history,
     title: history.title,
     selected: _isChatRouteSelected && widget.currentChatId == history.id,
-    isRunning: widget.activeStreamingChatIds.contains(history.id),
+    isRunning: widget.activeStreamingChatIds.contains(history.id) &&
+        !widget.attention.containsKey(history.id),
+    attention: widget.attention[history.id],
     unread: _unreadChatIds.contains(history.id),
     appearance: widget.appearance,
     nested: false,

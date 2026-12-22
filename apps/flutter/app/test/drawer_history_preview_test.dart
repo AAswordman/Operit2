@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:operit2/ui/features/chat/viewmodel/ChatMessageLookupRequests.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:operit_ui/operit_ui.dart' show ThemeGlassSurface;
+import 'package:operit_ui/operit_ui.dart' show ThemeGlassSurface, ThemeConversationStatusHandle;
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
 import 'package:operit2/core/host/AppToastController.dart';
 import 'package:operit2/core/logging/ClientLogger.dart';
@@ -17,6 +17,7 @@ import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/main/components/CollapsedDrawerContent.dart';
 import 'package:operit2/ui/features/chat/viewmodel/ChatSelectionTransition.dart';
 import 'package:operit2/ui/main/components/DrawerContent.dart';
+import 'package:operit2/ui/main/components/DrawerConversationState.dart';
 import 'package:operit2/ui/main/components/ChatHistoryTree.dart';
 import 'package:operit2/ui/main/components/NavigationDrawerAppearance.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
@@ -208,6 +209,31 @@ void main() {
     expect(headers('workspace-header:'), lessThan(10));
     expect(headers('workspace-group:'), lessThan(30));
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('failure and approval replace unread and running dots', (tester) async {
+    final bridge = _DrawerBridge();
+    bridge._preferencesFor('chat_replies.preferences.json')['reply:A-0'] = '100:1';
+    final histories = _histories('A', 2);
+    await _pumpDrawer(tester, bridge, histories, streamingIds: {'A-1'}, attention: {
+      'A-0': DrawerAttention.failed,
+      'A-1': DrawerAttention.approval,
+    });
+
+    /// Locates the status in a single workspace row.
+    Finder handle(int index) => find.descendant(
+      of: find.byKey(ValueKey('workspace-chat:A-$index')),
+      matching: find.byType(ThemeConversationStatusHandle),
+    );
+    final failed = tester.widget<ThemeConversationStatusHandle>(handle(0));
+    final approval = tester.widget<ThemeConversationStatusHandle>(handle(1));
+    expect(failed.attentionColor, Theme.of(tester.element(handle(0))).colorScheme.error);
+    expect(failed.unread, isFalse);
+    expect(approval.attentionColor, Colors.orange.shade700);
+    expect(approval.isRunning, isFalse);
+    await _pumpDrawer(tester, bridge, histories, streamingIds: {'A-1'});
+    expect(tester.widget<ThemeConversationStatusHandle>(handle(1)).isRunning, isTrue);
+    expect(tester.widget<ThemeConversationStatusHandle>(handle(0)).unread, isTrue);
   });
 
   testWidgets('a completed reply stays visible until its revision is read', (tester) async {
@@ -1830,6 +1856,7 @@ Future<void> _pumpDrawer(
   String? currentChatId,
   bool conversationsOnly = false,
   Set<String> streamingIds = const <String>{},
+  Map<String, DrawerAttention> attention = const {},
   Size? viewportSize,
 }) async {
   bridge.updateHistories(histories);
@@ -1867,6 +1894,7 @@ Future<void> _pumpDrawer(
           ),
           histories: histories,
           activeStreamingChatIds: streamingIds,
+          attention: attention,
 
           currentChatId: currentChatId,
           errorMessage: null,
