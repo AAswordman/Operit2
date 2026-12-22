@@ -123,7 +123,7 @@ const characterFields: Fields = {
   otherContentChat: optional(text), otherContentVoice: optional(text), avatarUri: optional(nullable(text)), attachedTagIds: optional(identifiers),
   advancedCustomPrompt: optional(text), marks: optional(text), chatModelBindingMode: optional(enumeration("FOLLOW_GLOBAL", "FIXED_MODEL")),
   chatModelId: optional(nullable(text)), chatProviderId: optional(nullable(text)), ttsConfigId: optional(nullable(text)), themeConfigId: optional(nullable(text)), memoryBindingMode: optional(enumeration("CHARACTER", "SHARED")),
-  sharedMemoryId: optional(nullable(text)), sharedMemoryMounts: optional(array(mount)), toolAccessConfig: optional(toolAccess),
+  sharedMemoryId: optional(nullable(text)), sharedMemoryMounts: optional(array(mount)), memoryRecallEnabled: optional(boolean), toolAccessConfig: optional(toolAccess),
   sortOrder: optional(nonnegativeInteger), createdAt: optional(integer), updatedAt: optional(integer),
 };
 const groupFields: Fields = { name: optional(nonblank), description: optional(text), avatarUri: optional(nullable(text)), themeConfigId: optional(nullable(text)), members: optional(array(member)), createdAt: optional(integer), updatedAt: optional(integer) };

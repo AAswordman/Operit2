@@ -633,6 +633,137 @@
           {
             "type": "Row",
             "props": {
+              "key": "memory-characterRecall",
+              "fillMaxWidth": true,
+              "paddingHorizontal": 12,
+              "verticalAlignment": "center",
+              "modifier": {
+                "__modifierOps": [
+                  {
+                    "name": "heightIn",
+                    "args": [
+                      {
+                        "minHeight": 32
+                      }
+                    ]
+                  }
+                ]
+              },
+              "onClick": {
+                "__actionId": "@fixture:10"
+              }
+            },
+            "children": [
+              {
+                "type": "Icon",
+                "props": {
+                  "name": "Person",
+                  "size": 16,
+                  "tint": {
+                    "__colorToken": "primary",
+                    "alpha": {
+                      "__composeUndefined": true
+                    }
+                  }
+                },
+                "children": [],
+                "slots": {}
+              },
+              {
+                "type": "Spacer",
+                "props": {
+                  "width": 12
+                },
+                "children": [],
+                "slots": {}
+              },
+              {
+                "type": "Text",
+                "props": {
+                  "text": "Operit 的记忆自动检索",
+                  "style": "bodySmall",
+                  "color": {
+                    "__colorToken": "onSurface",
+                    "alpha": {
+                      "__composeUndefined": true
+                    }
+                  },
+                  "maxLines": 1,
+                  "overflow": "ellipsis",
+                  "weight": 1
+                },
+                "children": [],
+                "slots": {}
+              },
+              {
+                "type": "Text",
+                "props": {
+                  "text": "开",
+                  "style": "bodySmall",
+                  "color": {
+                    "__colorToken": "primary",
+                    "alpha": {
+                      "__composeUndefined": true
+                    }
+                  },
+                  "fontWeight": "600"
+                },
+                "children": [],
+                "slots": {}
+              },
+              {
+                "type": "Spacer",
+                "props": {
+                  "width": 8
+                },
+                "children": [],
+                "slots": {}
+              },
+              {
+                "type": "Switch",
+                "props": {
+                  "checked": true,
+                  "width": 40,
+                  "height": 28,
+                  "onCheckedChange": {
+                    "__actionId": "@fixture:11"
+                  }
+                },
+                "children": [],
+                "slots": {}
+              }
+            ],
+            "slots": {}
+          },
+          {
+            "type": "Row",
+            "props": {
+              "key": "memory-recall-hint",
+              "fillMaxWidth": true,
+              "paddingHorizontal": 12
+            },
+            "children": [
+              {
+                "type": "Text",
+                "props": {
+                  "text": "全局与本角色都开启时才会注入记忆",
+                  "style": "labelSmall",
+                  "color": {
+                    "__colorToken": "onSurfaceVariant",
+                    "alpha": {
+                      "__composeUndefined": true
+                    }
+                  }
+                },
+                "children": [],
+                "slots": {}
+              }
+            ],
+            "slots": {}
+          },
+          {
+            "type": "Row",
+            "props": {
               "key": "memory-recallLimit",
               "fillMaxWidth": true,
               "paddingHorizontal": 12,
@@ -708,7 +839,7 @@
                   "singleLine": true,
                   "placeholder": "1-50",
                   "onValueChange": {
-                    "__actionId": "@fixture:10"
+                    "__actionId": "@fixture:12"
                   },
                   "style": {
                     "fontSize": 13
@@ -756,7 +887,7 @@
                 ]
               },
               "onClick": {
-                "__actionId": "@fixture:11"
+                "__actionId": "@fixture:13"
               }
             },
             "children": [
@@ -832,7 +963,7 @@
                   "width": 40,
                   "height": 28,
                   "onCheckedChange": {
-                    "__actionId": "@fixture:12"
+                    "__actionId": "@fixture:14"
                   }
                 },
                 "children": [],
@@ -861,7 +992,7 @@
                 ]
               },
               "onClick": {
-                "__actionId": "@fixture:13"
+                "__actionId": "@fixture:15"
               }
             },
             "children": [

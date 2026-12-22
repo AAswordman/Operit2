@@ -73,7 +73,7 @@ export async function onMemoryRecallPromptInput(event: ToolPkg.PromptInputHookEv
   const query = searchQuery(processedInput);
   if (query === "") return null;
   try {
-    const settings = await dispatch({ action: "readMemoryRecallSettings" });
+    const settings = await dispatch({ action: "readMemoryRecallSettings", characterId: participant.participantId });
     if (!settings.enabled) return null;
     const result = await memoryRecallQuery(participant.participantId, query, settings.limit, settings.allowRepeated ? null : participant.chatId);
     const block = memoryBlock(result);

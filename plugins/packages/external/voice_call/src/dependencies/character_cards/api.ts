@@ -143,7 +143,9 @@ export interface CharacterRecord {
   advancedCustomPrompt: string; marks: string; chatModelBindingMode: string; chatModelId: string | null; chatProviderId: string | null;
   ttsConfigId: string | null; themeConfigId: string | null; memoryBindingMode: string; sharedMemoryId: string | null;
   sharedMemoryMounts: { sharedMemoryId: string; readable: boolean; writable: boolean }[];
+  memoryRecallEnabled: boolean;
   toolAccessConfig: { enabled: boolean; allowedBuiltinTools: string[]; allowedPackages: string[]; allowedSkills: string[]; allowedMcpServers: string[] };
+  sortOrder: number;
   createdAt: number; updatedAt: number;
 }
 /** Defines the complete stored group record. */
@@ -273,9 +275,11 @@ export interface DomainOperations {
   "chat.configuration.binding.find": { input: { chatId: string }; output: ChatBindingRecord | null };
   "chat.configuration.binding.read": { input: { chatId: string }; output: ChatBindingRecord };
   "chat.configuration.binding.write": { input: ChatBindingRecord; output: ChatBindingRecord };
+  "chat.configuration.binding.applyActive": { input: { chatId: string }; output: ChatBindingRecord };
   "chat.configuration.binding.delete": { input: { chatId: string }; output: { chatId: string; deleted: boolean } };
   snapshot: { input: EmptyParams; output: SnapshotRecord };
   "character.list": { input: EmptyParams; output: CharacterRecord[] };
+  "character.reorder": { input: { ids: string[] }; output: CharacterRecord[] };
   "character.get": { input: IdParams; output: CharacterRecord };
   "character.create": { input: { values: CharacterCreate }; output: CharacterRecord };
   "character.update": { input: { id: string; changes: CharacterChanges }; output: CharacterRecord };
@@ -283,7 +287,7 @@ export interface DomainOperations {
   "character.setActive": { input: IdParams; output: ActivationResult };
   "character.combine": { input: { id: string; promptFunctionType?: "CHAT" | "VOICE"; additionalTagIds?: string[] }; output: { id: string; promptFunctionType: "CHAT" | "VOICE"; additionalTagIds: string[]; prompt: string } };
   "character.export": { input: { id: string; format: CharacterFormat }; output: { id: string; format: CharacterFormat; content: string } };
-  "character.import": { input: { format: CharacterFormat; content: string }; output: CharacterRecord };
+  "character.import": { input: { format: CharacterFormat; content: string; avatarBase64?: string }; output: CharacterRecord };
   "character.exportBackup": { input: EmptyParams; output: { content: string } };
   "character.importBackup": { input: { content: string }; output: BackupImportResult };
   "group.list": { input: EmptyParams; output: GroupRecord[] };
@@ -382,6 +386,8 @@ export const characterCards = {
   characters: {
     /** Lists complete characters. */
     list: (): Promise<CharacterRecord[]> => call("character.list", {}),
+    /** Persists a new manual display order for all characters. */
+    reorder: (payload: DomainInput<"character.reorder">): Promise<CharacterRecord[]> => call("character.reorder", payload),
     /** Reads a character. */
     get: (payload: IdParams): Promise<CharacterRecord> => call("character.get", payload),
     /** Creates a character. */

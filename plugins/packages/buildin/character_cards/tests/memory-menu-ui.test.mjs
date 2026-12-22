@@ -36,12 +36,12 @@ test("plugin memory section retains main's exact collapsed and expanded controls
   assert.equal(header.props.paddingHorizontal, 12);
   assert.deepEqual(plain(header.props.modifier.__modifierOps), [{ name: "heightIn", args: [{ minHeight: 36 }] }]);
   await ui.dispatch(header.props.onClick); tree = ui.render().tree;
-  assert.deepEqual(texts(tree), ["记忆", "用户资料 · 记忆库更新", "提供用户资料", "开", "自动更新记忆库", "开", "自动检索注入记忆", "开", "记忆注入条数", "允许重复命中", "关", "手动更新记忆"]);
+  assert.deepEqual(texts(tree), ["记忆", "用户资料 · 记忆库更新", "提供用户资料", "开", "自动更新记忆库", "开", "自动检索注入记忆", "开", "Operit 的记忆自动检索", "开", "全局与本角色都开启时才会注入记忆", "记忆注入条数", "允许重复命中", "关", "手动更新记忆"]);
   assert.deepEqual(plain(keyedNode(tree, "memory-section-children").props.modifier.__modifierOps), [{ name: "padding", args: [12, 0, 8, 4] }]);
   for (const control of composeNodes(tree, node => node.type === "Switch")) {
     assert.equal(control.props.width, 40); assert.equal(control.props.height, 28);
   }
-  for (const key of ["memory-userDescriptionEnabled", "memory-autoUpdateEnabled", "memory-memoryRecall"]) assert.equal(rowSwitch(tree, key).props.checked, true);
+  for (const key of ["memory-userDescriptionEnabled", "memory-autoUpdateEnabled", "memory-memoryRecall", "memory-characterRecall"]) assert.equal(rowSwitch(tree, key).props.checked, true);
   assert.equal(rowSwitch(tree, "memory-memoryRecallRepeat").props.checked, false);
   assert.equal(keyedNode(tree, "memory-recall-limit-input").props.value, "3");
   await ui.dispatch(keyedNode(tree, "memory-recall-limit-input").props.onValueChange, "5"); tree = ui.render().tree;
@@ -56,6 +56,17 @@ test("plugin memory section retains main's exact collapsed and expanded controls
   await ui.dispatch(keyedNode(tree, "memory-memoryRecallRepeat").props.onClick); tree = ui.render().tree;
   await ui.dispatch(keyedNode(tree, "memory-recall-limit-input").props.onValueChange, "3"); tree = ui.render().tree;
   assert.deepEqual(plain(await runtime.web({ action: "readMemoryRecallSettings" })), { enabled: true, limit: 3, allowRepeated: false });
+  /** The character switch writes the real card record and flips the collapsed summary to the blocking scope. */
+  await ui.dispatch(keyedNode(tree, "memory-characterRecall").props.onClick); tree = ui.render().tree;
+  assert.equal(rowSwitch(tree, "memory-characterRecall").props.checked, false);
+  assert.equal(texts(tree)[1], "角色已停用");
+  assert.equal(plain((await runtime.web({ action: "getCharacter", id: "default" })).memoryRecallEnabled), false);
+  await ui.dispatch(keyedNode(tree, "memory-memoryRecall").props.onClick); tree = ui.render().tree;
+  assert.equal(texts(tree)[1], "全局已停用");
+  await ui.dispatch(keyedNode(tree, "memory-memoryRecall").props.onClick); tree = ui.render().tree;
+  await ui.dispatch(keyedNode(tree, "memory-characterRecall").props.onClick); tree = ui.render().tree;
+  assert.equal(rowSwitch(tree, "memory-characterRecall").props.checked, true);
+  assert.equal(plain((await runtime.web({ action: "getCharacter", id: "default" })).memoryRecallEnabled), true);
   if (process.env.OPERIT_EXPORT_MEMORY_MENU_FIXTURE === "1") {
     await writeFile(new URL("../../../../../apps/flutter/app/test/fixtures/native_memory_menu.json", import.meta.url), JSON.stringify({ collapsed, expanded: plain(tree) }, null, 2) + "\n");
   }

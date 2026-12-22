@@ -1,6 +1,6 @@
 import { callMainDomain } from "./ui-contributions";
 import type { ComposeDslContext, ComposeNode } from "../../../../types/v201/compose-dsl";
-import type { GlobalMemoryPreferences, MemoryAutoSaveStatus, MemoryRecallSettings, Request, RequestOutput } from "./model";
+import type { Card, GlobalMemoryPreferences, MemoryAutoSaveStatus, MemoryRecallSettings, Request, RequestOutput } from "./model";
 import { MEMORY_RECALL_LIMIT_RANGE } from "./storage/state";
 import { chatIdentity } from "./ui-contributions";
 import { definition } from "./definition";
@@ -12,8 +12,10 @@ function request<R extends Request>(input: R): Promise<RequestOutput<R>> {
   return ToolPkg.ipc.call<R, RequestOutput<R>>("character-memory.request", input, { targetRuntime: "main" });
 }
 
-/** Preserves the main branch's four exact summaries. */
-export function memorySummary(preferences: GlobalMemoryPreferences): string {
+/** Preserves the main branch's four exact summaries, overridden by the scope that currently blocks recall. */
+export function memorySummary(preferences: GlobalMemoryPreferences, blocked: "" | "global" | "character" = ""): string {
+  if (blocked === "global") return text("memoryDisabledByGlobal");
+  if (blocked === "character") return text("memoryDisabledByCharacter");
   if (preferences.userDescriptionEnabled) return preferences.autoUpdateEnabled ? (text("userProfileMemoryUpdates")) : (text("userProfile"));
   return preferences.autoUpdateEnabled ? (text("memoryUpdates")) : (text("off"));
 }
@@ -33,6 +35,7 @@ export function renderMemoryMenu(ctx: ComposeDslContext): ComposeNode {
   const [available, setAvailable] = ctx.useState<boolean | null>("memory-menu-available", null);
   const [preferences, setPreferences] = ctx.useState<GlobalMemoryPreferences | null>("memory-menu-preferences", null);
   const [recall, setRecall] = ctx.useState<MemoryRecallSettings | null>("memory-menu-recall", null);
+  const [character, setCharacter] = ctx.useState<Card | null>("memory-menu-character", null);
   const [limitInput, setLimitInput] = ctx.useState("memory-recall-limit-input", "3");
   const [queue, setQueue] = ctx.useState<MemoryAutoSaveStatus | null>("memory-menu-queue", null);
   const [expanded, setExpanded] = ctx.useState("memory-menu-expanded", false);
@@ -53,14 +56,18 @@ export function renderMemoryMenu(ctx: ComposeDslContext): ComposeNode {
     const value = await request({ action: "readChatMemoryAutoSaveStatus", chatId });
     assertOwner(); setQueue(value);
   }
-  /** Loads memory controls only for conversations with an explicitly selected character. */
+  /** Loads memory controls only for conversations whose bound character record still exists. */
   async function load(): Promise<void> {
     assertOwner(); if (started.current) return; started.current = true;
     if (chatId !== null) {
       const binding = await callMainDomain("chat.configuration.binding.find", { chatId }); assertOwner();
-      const hasCharacter = binding !== null && parseChatSelection(binding.selection).kind === "card";
-      setAvailable(hasCharacter);
-      if (!hasCharacter) return;
+      const selection = binding === null ? null : parseChatSelection(binding.selection);
+      if (selection === null || selection.kind !== "card") { setAvailable(false); return; }
+      /** A dangling binding keeps the whole section hidden instead of failing on every render. */
+      let card: Card;
+      try { card = await request({ action: "getCharacter", id: selection.id }); }
+      catch { setAvailable(false); return; }
+      assertOwner(); setCharacter(card); setAvailable(true);
     }
     const value = await request({ action: "readGlobalMemoryPreferences" }); assertOwner(); setPreferences(value);
     const recallValue = await request({ action: "readMemoryRecallSettings" }); assertOwner(); setRecall(recallValue); setLimitInput(String(recallValue.limit));
@@ -97,6 +104,15 @@ export function renderMemoryMenu(ctx: ComposeDslContext): ComposeNode {
     const [current] = ctx.useState<MemoryRecallSettings | null>("memory-menu-recall", null);
     if (current === null) throw new Error("Memory recall settings are not loaded");
     await writeRecall({ ...current, allowRepeated: !current.allowRepeated });
+  }
+  /** Commits this chat's character master switch through the same validated character update channel. */
+  async function toggleCharacterRecall(): Promise<void> {
+    assertOwner();
+    const [current] = ctx.useState<Card | null>("memory-menu-character", null);
+    if (current === null) throw new Error("The chat character is not loaded");
+    await callMainDomain("character.update", { id: current.id, changes: { memoryRecallEnabled: !current.memoryRecallEnabled } });
+    const card = await request({ action: "getCharacter", id: current.id });
+    assertOwner(); setCharacter(card);
   }
   /** Commits the per-turn injection count inside the shared validated range. */
   async function changeRecallLimit(limit: number): Promise<void> {
@@ -174,11 +190,13 @@ export function renderMemoryMenu(ctx: ComposeDslContext): ComposeNode {
   }
   if (available === false) return ctx.UI.Box({ key: "memory-menu-unavailable" });
   if (preferences === null) return ctx.UI.Box({ key: "memory-menu-loading", onLoad: load });
+  /** The collapsed summary reports the scope that currently blocks recall for this conversation. */
+  const blocked: "" | "global" | "character" = recall !== null && !recall.enabled ? "global" : character !== null && !character.memoryRecallEnabled ? "character" : "";
   const children: ComposeNode[] = [ctx.UI.Row({ key: "memory-section-header", fillMaxWidth: true, paddingHorizontal: 12, verticalAlignment: "center",
     modifier: ctx.Modifier.heightIn({ minHeight: 36 }), onClick: () => { assertOwner(); setExpanded(!expanded); } }, [
     icon("DataObjectOutlined", colors.onSurfaceVariant.copy({ alpha: 0.7 })), ctx.UI.Spacer({ width: 12 }),
     ctx.UI.Text({ text: text("memory"), style: "bodySmall" }), ctx.UI.Spacer({ width: 8 }),
-    ctx.UI.Text({ text: memorySummary(preferences), style: "bodySmall", color: colors.primary, fontWeight: "600", textAlign: "end", maxLines: 1, overflow: "ellipsis", weight: 1 }),
+    ctx.UI.Text({ text: memorySummary(preferences, blocked), style: "bodySmall", color: colors.primary, fontWeight: "600", textAlign: "end", maxLines: 1, overflow: "ellipsis", weight: 1 }),
     ctx.UI.IconButton({ key: "memory-info", tooltip: text("aboutMemoryStatus"), width: 24, height: 28, contentPadding: { horizontal: 0, vertical: 0 },
       onClick: showInfo,
       content: ctx.UI.Icon({ name: "InfoOutline", size: 16, tint: colors.onSurfaceVariant.copy({ alpha: 0.7 }) }) }),
@@ -189,6 +207,10 @@ export function renderMemoryMenu(ctx: ComposeDslContext): ComposeNode {
       switchRow("userDescriptionEnabled", "AssignmentIndOutlined", text("provideUserProfile"), preferences.userDescriptionEnabled, () => toggle("userDescriptionEnabled")),
       switchRow("autoUpdateEnabled", preferences.autoUpdateEnabled ? "Save" : "SaveOutlined", text("autoUpdateMemoryStore"), preferences.autoUpdateEnabled, () => toggle("autoUpdateEnabled")),
       switchRow("memoryRecall", "AutoAwesome", text("autoRecallAndInjectMemories"), recall !== null && recall.enabled, toggleRecall),
+      ...(character !== null ? [
+        switchRow("characterRecall", "Person", format("characterMemoryRecallRow", character.name), character.memoryRecallEnabled, toggleCharacterRecall),
+        ctx.UI.Row({ key: "memory-recall-hint", fillMaxWidth: true, paddingHorizontal: 12 }, [ctx.UI.Text({ text: text("memoryRecallEffectiveHint"), style: "labelSmall", color: colors.onSurfaceVariant })]),
+      ] : []),
       limitInputRow(text("memoriesInjected")),
       switchRow("memoryRecallRepeat", "Repeat", text("allowRepeatedHits"), recall !== null && recall.allowRepeated, toggleRecallRepeat),
       ctx.UI.Row({ key: "memory-manual", fillMaxWidth: true, paddingHorizontal: 12, verticalAlignment: "center",
