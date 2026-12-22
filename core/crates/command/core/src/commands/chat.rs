@@ -568,6 +568,10 @@ fn parse_chat_send_args(args: &[String]) -> Result<ChatSendArgs, String> {
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
+            "--" => {
+                messageParts.extend_from_slice(&args[index + 1..]);
+                break;
+            }
             "--strict" => strict = true,
             "--chat" => {
                 index += 1;
@@ -628,6 +632,17 @@ fn chat_send_completed(result: &serde_json::Value) -> bool {
 #[cfg(test)]
 mod strict_send_tests {
     use super::*;
+
+    /// Keeps remote message text from being interpreted as command flags.
+    #[test]
+    fn chat_send_separator_preserves_literal_message_text() {
+        let args = ["--chat", "conversation", "--", "--chat", "--strict"]
+            .map(str::to_string);
+        let parsed = parse_chat_send_args(&args).unwrap();
+        assert_eq!(parsed.chatId.as_deref(), Some("conversation"));
+        assert_eq!(parsed.message, "--chat --strict");
+        assert!(!parsed.strict);
+    }
 
     /// Distinguishes completed responses from cancelled, intercepted, and empty turns.
     #[test]
