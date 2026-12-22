@@ -274,6 +274,7 @@ test('expanded conversations recycle bounded windows without catalog IO and rest
   const targets = composeNodes(expanded.tree, node => node.type === 'DragTarget');
   const visibleChats = composeNodes(expanded.tree, node => /^sidebar-chat-c\d+$/.test(node.props.key ?? '')).length;
   assert.equal(visibleChats, 14);
+  assert.equal(composeNodes(expanded.tree, node => node.type === 'Text' && node.props.text === '展开更多 1986').length, 1);
   assert.equal(expanded.tree.type, 'LazyColumn');
   assert.equal(expanded.tree.props.viewport.itemCount, 14 + 3);
   assert.equal(expanded.tree.props.viewport.variableExtent, true);

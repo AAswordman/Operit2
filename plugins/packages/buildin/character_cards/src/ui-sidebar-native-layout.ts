@@ -163,7 +163,7 @@ function sidebarRowBuilders(ctx: ComposeDslContext, current: CurrentSidebar, sta
       height: 34, verticalAlignment: 'center', spacing: 8,
       onClick: () => actions.setPreviewExtra(id, expanded ? 0 : extra + m.previewStep),
     }, [ctx.UI.Icon({ name: expanded ? 'ExpandLess' : 'ExpandMore', size: 18, tint: colors.onSurfaceVariant.copy({ alpha: 0.72 }) }),
-      ctx.UI.Text({ text: expanded ? (text("showLess")) : (format("showMore", Math.min(hidden, m.previewStep))), style: 'labelMedium', fontWeight: '600', color: colors.onSurfaceVariant.copy({ alpha: 0.72 }) })]));
+      ctx.UI.Text({ text: expanded ? (text("showLess")) : (format("showMore", hidden)), style: 'labelMedium', fontWeight: '600', color: colors.onSurfaceVariant.copy({ alpha: 0.72 }) })]));
     return result;
   }
 

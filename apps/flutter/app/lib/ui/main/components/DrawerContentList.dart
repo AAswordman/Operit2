@@ -177,7 +177,6 @@ extension _LazyWorkspaceContent on _DrawerContentState {
           widget.activeStreamingChatIds.contains(chat.id),
     );
     const initialLimit = _DrawerContentState._previewLimit;
-    const pageSize = _DrawerContentState._previewStep;
     final extra = _previewExtras[directoryKey] ?? 0;
     var optional = 0;
     final rows = <_SidebarRow>[];
@@ -230,7 +229,7 @@ extension _LazyWorkspaceContent on _DrawerContentState {
               label: expanded
                   ? AppLocalizationContext.current.noticeCollapse
                   : AppLocalizationContext.current.uiDrawerContentListLabel(
-                      (optional - extra).clamp(0, pageSize).toString(),
+                      (optional - extra).toString(),
                     ),
               workspaceStyle: true,
               flat: widget.conversationsOnly,
@@ -266,7 +265,6 @@ extension _LazyWorkspaceContent on _DrawerContentState {
     yield _SidebarRow('recent:header', _desktopRecentHeader);
     if (!searching && _recentHistoryCollapsed) return;
     const initialLimit = _DrawerContentState._previewLimit;
-    const pageSize = _DrawerContentState._previewStep;
     final limit = initialLimit + (_previewExtras[null] ?? 0);
     for (final chat in searching ? histories : histories.take(limit)) {
       yield _SidebarRow(
@@ -284,7 +282,7 @@ extension _LazyWorkspaceContent on _DrawerContentState {
           label: expanded
               ? AppLocalizationContext.current.noticeCollapse
               : AppLocalizationContext.current.uiDrawerContentListLabel2(
-                  (histories.length - limit).clamp(0, pageSize).toString(),
+                  (histories.length - limit).toString(),
                 ),
           workspaceStyle: true,
           flat: true,

@@ -60,16 +60,19 @@ void main() {
           conversationsOnly: desktop,
           viewportSize: const Size(500, 2400),
         );
+        expect(find.text('展开更多 21'), findsNWidgets(desktop ? 2 : 1));
         for (final count in [14, 24, 25, 4]) {
           await tester.tap(_limitButton('A'));
           await _pumpSidebar(tester);
           expect(_workspaceIds(tester), hasLength(count));
+          if (count == 14) expect(find.text('展开更多 11'), findsOneWidget);
           if (desktop) expect(_recentIds(tester), hasLength(4));
         }
         if (desktop) {
           await tester.tap(find.byKey(const ValueKey('recent-history-limit')));
           await _pumpSidebar(tester);
           expect(_recentIds(tester), hasLength(14));
+          expect(find.text('展开更多 11'), findsOneWidget);
           expect(_workspaceIds(tester), hasLength(4));
         }
       },
