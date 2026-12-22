@@ -132,6 +132,14 @@ impl AndroidPtySession {
     fn shutdown(&mut self) -> HostResult<()> {
         self.output.close();
         self.commandOutput.fail(HostError::new("Terminal session was closed"));
+        // Snapshot and signal before closing the PTY can make the tracer exit.
+        let terminated = match &mut self.process {
+            AndroidPtyProcess::Local(pid, arguments) => {
+                let process = AndroidPtyProcess::Local(std::mem::replace(pid, 0), std::mem::take(arguments));
+                terminateAndroidPtyProcess(&process)
+            }
+            process => terminateAndroidPtyProcess(process),
+        };
         let fd = {
             let mut writer = self.writer.lock().unwrap_or_else(|error| error.into_inner());
             std::mem::replace(&mut *writer, -1)
@@ -140,7 +148,6 @@ impl AndroidPtySession {
             #[cfg(target_os = "android")]
             unsafe { libc::close(fd); }
         }
-        let terminated = terminateAndroidPtyProcess(&self.process);
         if let Some(close) = self.reader.take() { close(); }
         terminated
     }
@@ -2006,7 +2013,7 @@ fn parseTracerPid(status: &str) -> i32 {
 ///
 /// Returns (process groups to signal, individual pids to signal). The leader pid
 /// itself is always included so a leader that already left its group is covered.
-fn sessionKillTargets(leader: i32, records: &[ProcRecord]) -> (Vec<i32>, Vec<i32>) {
+fn sessionKillTargets(leader: i32, own_group: i32, records: &[ProcRecord]) -> (Vec<i32>, Vec<i32>) {
     let mut pids: Vec<i32> = vec![leader];
     for record in records {
         if record.pid != leader && record.tracer_pid == leader && !pids.contains(&record.pid) {
@@ -2020,7 +2027,6 @@ fn sessionKillTargets(leader: i32, records: &[ProcRecord]) -> (Vec<i32>, Vec<i32
     // group. Signalling that blindly kills unrelated sessions (observed on
     // device: the calling shell died with SIGKILL).
     let mut groups: Vec<i32> = Vec::new();
-    let own_group = unsafe { libc::getpgrp() };
     for record in records {
         if record.pgrp <= 0 || !pids.contains(&record.pid) {
             continue;
@@ -2039,32 +2045,82 @@ fn sessionKillTargets(leader: i32, records: &[ProcRecord]) -> (Vec<i32>, Vec<i32
     (groups, pids)
 }
 
-/// Signals the session's process groups and tracees before the leader is reaped.
-///
-/// Errors are deliberately swallowed per target: a task can exit between the
-/// /proc scan and the signal, and one ESRCH must not abort the rest of the cleanup.
+/// Orders tracees before process groups and the tracer to prevent detached guests.
+fn sessionKillSignals(leader: i32, groups: &[i32], pids: &[i32]) -> Vec<i32> {
+    pids.iter().copied().filter(|pid| *pid != leader)
+        .chain(groups.iter().map(|group| -*group))
+        .chain(std::iter::once(leader)).collect()
+}
+
+/// Signals every target, tolerating only processes that have already exited.
 #[cfg(target_os = "android")]
-unsafe fn signalAndroidSessionTree(leader: i32, rootArguments: &[String]) {
+unsafe fn signalAndroidSessionTree(leader: i32, rootArguments: &[String])
+    -> HostResult<Option<std::process::Child>> {
     let records = collectProcRecords();
-    let (groups, pids) = sessionKillTargets(leader, &records);
+    let (groups, pids) = sessionKillTargets(leader, libc::getpgrp(), &records);
+    let targets = sessionKillSignals(leader, &groups, &pids);
     if let Some((su, arguments)) = rootArguments.split_first() {
-        // Root path: one su invocation covering groups and individual pids.
-        let mut script = String::new();
-        for group in &groups {
-            script.push_str(&format!("/system/bin/kill -KILL -- -{group} 2>/dev/null;"));
+        let mut script = String::from("failed=0;");
+        for target in targets {
+            let path = if target < 0 { format!("/proc/{}", -target) }
+                else { format!("/proc/{target}") };
+            script.push_str(&format!(
+                "/system/bin/kill -KILL -- {target} 2>/dev/null || {{ [ ! -d {path} ] || failed=1; }};"
+            ));
         }
-        for pid in &pids {
-            script.push_str(&format!("/system/bin/kill -KILL {pid} 2>/dev/null;"));
+        script.push_str("exit $failed");
+        return std::process::Command::new(su).args(arguments).arg("-c").arg(script)
+            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()).spawn().map(Some).map_err(Into::into);
+    }
+    let mut failure = None;
+    for target in targets {
+        if libc::kill(target, libc::SIGKILL) < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() != Some(libc::ESRCH) && failure.is_none() {
+                failure = Some(error);
+            }
         }
-        let _ = std::process::Command::new(su).args(arguments).arg("-c").arg(script).output();
-        return;
     }
-    for group in groups {
-        libc::kill(-group, libc::SIGKILL);
-    }
-    for pid in pids {
-        libc::kill(pid, libc::SIGKILL);
-    }
+    match failure { Some(error) => Err(error.into()), None => Ok(None) }
+}
+
+/// Reaps signalled children through nonblocking polls on the shared Host scheduler.
+#[cfg(target_os = "android")]
+fn reapAndroidSession(leader: i32, mut root: Option<std::process::Child>) -> HostResult<()> {
+    use operit_host_api::HostRuntimeTaskSchedulerHost;
+    operit_host_native_common::NativeHostRuntimeTaskSchedulerHost::new()
+        .scheduleHostRuntimeAsyncTask("android-terminal-reap", Box::new(move || Box::pin(async move {
+            let result: HostResult<()> = async {
+                let scheduler = operit_host_native_common::NativeHostRuntimeTaskSchedulerHost::new();
+                while let Some(child) = root.as_mut() {
+                    match child.try_wait()? {
+                        Some(status) => {
+                            if !status.success() {
+                                return Err(HostError::new(format!("Root terminal close failed: {status}")));
+                            }
+                            root = None;
+                        }
+                        None => scheduler.waitForHostRuntimeDelay(10).await?,
+                    }
+                }
+                loop {
+                    let mut status = 0;
+                    let result = unsafe { libc::waitpid(leader, &mut status, libc::WNOHANG) };
+                    if result == leader { return Ok(()); }
+                    if result < 0 {
+                        let error = std::io::Error::last_os_error();
+                        match error.raw_os_error() {
+                            Some(libc::ECHILD) => return Ok(()),
+                            Some(libc::EINTR) => continue,
+                            _ => return Err(error.into()),
+                        }
+                    }
+                    scheduler.waitForHostRuntimeDelay(10).await?;
+                }
+            }.await;
+            if let Err(error) = result { androidLogError(&error.message); }
+        })))
 }
 
 /// Snapshots the process table once so the kill set is computed from one view.
@@ -2101,6 +2157,7 @@ fn terminateAndroidPtyProcess(process: &AndroidPtyProcess) -> HostResult<()> {
                 let mut status = 0;
                 // A reaped PID can already belong to an unrelated process.
                 let pid = *pid;
+                if pid <= 0 { return Ok(()); }
                 loop {
                     match libc::waitpid(pid, &mut status, libc::WNOHANG) {
                         0 => break,
@@ -2118,15 +2175,8 @@ fn terminateAndroidPtyProcess(process: &AndroidPtyProcess) -> HostResult<()> {
                 // its guests survive the tracer's death, get reparented to PID 1
                 // and keep running. Signalling only `pid` used to leave an orphaned
                 // `bash -c` burning a core after the close reported success.
-                signalAndroidSessionTree(pid, rootArguments);
-                while libc::waitpid(pid, &mut status, 0) < 0 {
-                    let error = std::io::Error::last_os_error();
-                    match error.raw_os_error() {
-                        Some(libc::EINTR) => continue,
-                        Some(libc::ECHILD) => break,
-                        _ => return Err(error.into()),
-                    }
-                }
+                let root = signalAndroidSessionTree(pid, rootArguments)?;
+                reapAndroidSession(pid, root)?;
             }
             #[cfg(not(target_os = "android"))]
             let _ = (pid, rootArguments);
@@ -2296,13 +2346,6 @@ fn forkPtyExecve(
         if pid == 0 {
             drop(reader);
             unsafe {
-                // forkpty already made this child a session leader; assert it so the
-                // group id used by session close is deterministic even if the libc
-                // implementation changes. Failure is non-fatal: the tracer scan in
-                // signalAndroidSessionTree still covers the guests.
-                if libc::getpgrp() != libc::getpid() {
-                    libc::setsid();
-                }
                 if command.dropRootToShell && libc::geteuid() == 0 {
                     dropRootToShellIdentity();
                 }
@@ -3057,7 +3100,7 @@ mod tests {
             ProcRecord { pid: 102, pgrp: 100, tracer_pid: 100 },
             ProcRecord { pid: 900, pgrp: 900, tracer_pid: 0 },
         ];
-        let (groups, pids) = sessionKillTargets(100, &records);
+        let (groups, pids) = sessionKillTargets(100, 9999, &records);
         // Group 100 is led by the session leader itself, so it is safe.
         assert_eq!(groups, vec![100]);
         assert_eq!(pids, vec![100, 101, 102]);
@@ -3074,7 +3117,7 @@ mod tests {
             ProcRecord { pid: 100, pgrp: 100, tracer_pid: 0 },
             ProcRecord { pid: 777, pgrp: 777, tracer_pid: 100 },
         ];
-        let (groups, pids) = sessionKillTargets(100, &records);
+        let (groups, pids) = sessionKillTargets(100, 9999, &records);
         assert_eq!(groups, vec![100, 777]);
         assert_eq!(pids, vec![100, 777]);
     }
@@ -3090,7 +3133,7 @@ mod tests {
             ProcRecord { pid: 4805, pgrp: 4805, tracer_pid: 0 },
             ProcRecord { pid: 4806, pgrp: 4805, tracer_pid: 4805 },
         ];
-        let (groups, pids) = sessionKillTargets(100, &records);
+        let (groups, pids) = sessionKillTargets(100, 9999, &records);
         assert_eq!(groups, vec![100]);
         assert_eq!(pids, vec![100, 101]);
         assert!(!groups.contains(&4805));
@@ -3102,7 +3145,7 @@ mod tests {
     #[test]
     fn session_kill_targets_without_leader_record_signal_only_the_leader() {
         let records = vec![ProcRecord { pid: 500, pgrp: 500, tracer_pid: 42 }];
-        let (groups, pids) = sessionKillTargets(100, &records);
+        let (groups, pids) = sessionKillTargets(100, 9999, &records);
         assert!(groups.is_empty());
         assert_eq!(pids, vec![100]);
     }
@@ -3124,6 +3167,20 @@ mod tests {
         assert_eq!(parseTracerPid(status), 100);
         assert_eq!(parseTracerPid("PPid:\t1\n"), 0);
         assert_eq!(parseTracerPid("TracerPid:\tnope\n"), 0);
+    }
+
+    /// The app's own group is protected even if a target has the same group ID.
+    #[test]
+    fn session_kill_targets_never_signal_the_callers_group() {
+        let records = vec![ProcRecord { pid: 100, pgrp: 100, tracer_pid: 0 }];
+        assert_eq!(sessionKillTargets(100, 100, &records), (vec![], vec![100]));
+    }
+
+    /// Tracees receive their signal before group signalling can kill the tracer.
+    #[test]
+    fn session_kill_signals_leave_the_tracer_until_last() {
+        assert_eq!(sessionKillSignals(100, &[100, 777], &[100, 101, 777]),
+            vec![101, 777, -100, -777, 100]);
     }
 
 }
