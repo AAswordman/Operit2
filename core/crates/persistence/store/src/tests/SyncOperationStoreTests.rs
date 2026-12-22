@@ -2430,6 +2430,47 @@ fn controlTestCommand(
     operation
 }
 
+/// An idle peer repeats its entire authority snapshot. Exact repeats must not
+/// wake the synchronization worker, even before the control cache is loaded.
+#[test]
+fn replayed_control_snapshots_only_notify_for_new_journal_rows() {
+    use crate::NetworkControlStore::{NetworkControlCommand, NetworkControlStore};
+    let source = NetworkControlStore::new(Arc::new(MemoryStorageHost::default())).unwrap();
+    source.bootstrapCurrentSpace().unwrap();
+    let first = source.admitMember("phone".into()).unwrap();
+    let next = controlTestCommand(&first, first.sequence + 1, first.createdAt + 1,
+        NetworkControlCommand::DisconnectNode { nodeId: "phone".into() });
+    let host = Arc::new(MemoryStorageHost::default());
+    let target = NetworkControlStore::new(host.clone()).unwrap();
+    let counter = Arc::new(AtomicUsize::new(0));
+    let events = counter.clone();
+    let owner = std::thread::current().id();
+    let _subscription = subscribeSyncMutations(move || {
+        if std::thread::current().id() == owner {
+            events.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+
+    target.applySyncedOperation(&first).unwrap();
+    assert_eq!(counter.load(Ordering::Relaxed), 1);
+    target.applySyncedOperation(&first).unwrap();
+    assert_eq!(counter.load(Ordering::Relaxed), 1);
+    let journal = SyncOperationStore::new(host, operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH);
+    journal.networkControlReadModel(false).unwrap();
+    // Exclude first-use projection initialization from the batch notification count.
+    counter.store(0, Ordering::Relaxed);
+    let batch = [first, next];
+    target.applySyncedOperations(&batch).unwrap();
+    assert_eq!(counter.load(Ordering::Relaxed), 1);
+    target.applySyncedOperations(&batch).unwrap();
+    assert_eq!(counter.load(Ordering::Relaxed), 1);
+
+    let mut conflicting = batch[1].clone();
+    conflicting.createdAt += 1;
+    assert!(target.applySyncedOperation(&conflicting).is_err());
+    assert_eq!(counter.load(Ordering::Relaxed), 1);
+}
+
 /// State follows deterministic command order, including commands delivered late,
 /// and is already maintained before the next query or duplicate delivery.
 #[test]

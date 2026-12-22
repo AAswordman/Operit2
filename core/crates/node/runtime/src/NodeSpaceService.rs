@@ -490,10 +490,14 @@ pub(crate) fn observePeerSpaceSnapshot(service: &dyn NodeSpaceContext, peerNodeI
         // Profiles and authorization must be available before any member reference is published.
         service.spaceStore().importDeviceProfiles(snapshot.deviceProfiles)?;
         service.spaceStore().importTopologyRecords(snapshot.topology)?;
-        // Release each accepted payload before reading/publishing the next
-        // durable record; validation above has already checked the full batch.
-        for operation in operations {
-            service.networkControlStore().applyBootstrapOperation(&operation)?;
+        // A full replica can commit the validated snapshot in one transaction.
+        // Endpoints still release each payload before opening the next record.
+        if service.isSpaceEndpoint() {
+            for operation in operations {
+                service.networkControlStore().applyBootstrapOperation(&operation)?;
+            }
+        } else {
+            service.networkControlStore().applySyncedOperations(&operations)?;
         }
         for json in encoded {
             let operation = serde_json::from_str(&json).map_err(|error| error.to_string())?;

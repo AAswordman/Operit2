@@ -79,19 +79,20 @@ impl Journal {
     }
 
     /// Validation and publication share a SQL transaction, including duplicate IDs in a batch.
+    /// Returns whether this delivery inserted or updated a journal row.
     pub(crate) fn put(tx: &mut dyn RuntimeSqliteTransaction, original: &SyncOperation, stored: &SyncOperation, pending: bool,
         mut canonical_stored: impl FnMut(&str, &str) -> Result<String, Error>,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         original.validateIdentity()?;
         let fingerprint = Self::verify_fingerprint(tx, original, &mut canonical_stored)?;
-        if super::compaction::retired(tx,original)? { return Ok(()); }
-        if !tx.query("SELECT 1 FROM _operit_initialization_coverage WHERE id=?1",vec![text(&original.opId)])?.is_empty() { return Ok(()); }
+        if super::compaction::retired(tx,original)? { return Ok(false); }
+        if !tx.query("SELECT 1 FROM _operit_initialization_coverage WHERE id=?1",vec![text(&original.opId)])?.is_empty() { return Ok(false); }
         #[cfg(feature = "full")]
         if original.domain == crate::RuntimeFileSyncStore::RUNTIME_FILE_SYNC_DOMAIN
             && !operit_util::FileUtils::FileUtils::isPortableFilePath(&original.entityId) {
             super::compaction::seal_identity(tx, &original.opId, &original.originDeviceId,
                 original.sequence, super::Revision::fromOperation(original).createdAt, &fingerprint)?;
-            return Ok(());
+            return Ok(false);
         }
         // A completed legacy receipt may have no retained payload. A matching redelivery restores it.
         let completed = !pending || !tx.query("SELECT 1 FROM legacy_receipts WHERE origin=?1 AND first<=?2 AND last>=?2", vec![text(&original.originDeviceId), SqliteValue::Integer(original.sequence)])?.is_empty();
@@ -107,7 +108,7 @@ impl Journal {
         ])?;
         #[cfg(feature = "full")]
         if _changed > 0 { Self::index_blob_references(tx, &original.opId)?; }
-        Ok(())
+        Ok(_changed > 0)
     }
 
     /// Admission and completion share verified, atomic upgrades of retained legacy identities.
