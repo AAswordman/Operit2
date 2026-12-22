@@ -653,17 +653,10 @@ impl ChatHistoryDelegate {
     #[allow(non_snake_case)]
     /// Builds the main chat surface event using the shared chat runtime identifier.
     fn buildChatViewHookParams(&self, chatId: &str) -> ChatViewHookParams {
-        let chat = self
-            .chatHistoryManager
-            .loadChatHistory(chatId.to_string())
-            .expect("ChatHistoryManager.loadChatHistory must succeed");
-        let (workspacePath, title) = match chat.as_ref() {
-            Some(chat) => (
-                self.primaryWorkspacePathForChat(chat),
-                Some(chat.title.clone()),
-            ),
-            None => (None, None),
-        };
+        let histories = self.chatHistoriesFlow.value();
+        let chat = histories.iter().find(|chat| chat.id == chatId);
+        let workspacePath = chat.and_then(|chat| self.primaryWorkspacePathForChat(chat));
+        let title = chat.map(|chat| chat.title.clone());
         ChatViewHookParams {
             viewId: format!("chat:{chatId}"),
             chatId: chatId.to_string(),
@@ -1302,10 +1295,10 @@ impl ChatHistoryDelegate {
         );
         self.currentChatIdFlow.set_value(Some(chatId.clone()));
         self.setCurrentChatMessagesInMemory(messages, Some(hasOlder), Some(false));
-        self.dispatchChatViewEvent(ChatViewEvent::ViewOpened, &chatId);
         self.emitDisplayWindowState();
         self.allowAddMessage = true;
         self.isInitialized = true;
+        self.dispatchChatViewEvent(ChatViewEvent::ViewOpened, &chatId);
         AppLogger::trace(
             "ChatFlowTrace",
             &format!("load_chat.done chatId={} hasOlder={}", chatId, hasOlder),

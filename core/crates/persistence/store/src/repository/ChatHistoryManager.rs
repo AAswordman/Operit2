@@ -1209,6 +1209,11 @@ impl ChatHistoryManager {
         Ok(())
     }
 
+    /// Reuses the SQL store initialized with this runtime's chat database.
+    pub fn into_sync_store(self) -> SqlChatSyncStore {
+        self.syncStore
+    }
+
     /// Returns the persistent synchronization clock observed by this chat store.
     #[allow(non_snake_case)]
     pub fn syncClock(&self) -> ChatHistoryManagerResult<crate::SyncOperationStore::SyncClock> {
@@ -1769,6 +1774,13 @@ impl ChatHistoryManager {
     /// Loads the title for a chat id.
     pub fn getChatTitle(&self, chatId: String) -> ChatHistoryManagerResult<Option<String>> {
         Ok(self.chatDao.getChatById(&chatId)?.map(|chat| chat.title))
+    }
+
+    /// Reads a validated tool page without loading inactive revisions or private part data.
+    pub fn loadChatTranscriptRange(
+        &self, chatId: &str, descending: bool, offset: i32, limit: i32,
+    ) -> ChatHistoryManagerResult<Vec<crate::dao::MessageDao::MessageTranscriptRow>> {
+        Ok(self.messageDao.transcriptRange(chatId, descending, offset, limit)?)
     }
 
     /// Loads hydrated messages inside an inclusive zero-based index range.

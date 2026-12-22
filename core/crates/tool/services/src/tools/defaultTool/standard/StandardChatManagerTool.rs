@@ -733,7 +733,7 @@ impl StandardChatManagerTool {
             Ok(None) => return toolError(tool, format!("Chat does not exist: {chatId}")),
             Err(error) => return toolError(tool, format!("Error loading chat: {error}")),
         }
-        match manager.loadChatMessagesRange(chatId.clone(), order.clone(), start, end) {
+        match manager.loadChatTranscriptRange(&chatId, order == "desc", start, limit) {
             Ok(messages) => successData(
                 tool,
                 ToolResultData::ChatMessagesResultData(ChatMessagesResultData {
@@ -744,13 +744,12 @@ impl StandardChatManagerTool {
                     end: Some(end),
                     messages: messages
                         .into_iter()
-                        .filter(|message| message.sender != "summary")
                         .map(|message| ChatMessageInfo {
                             parts: None,
-                            content: message.displayText(),
+                            content: message.content,
                             sender: message.sender,
                             timestamp: message.timestamp,
-                            variantIndex: message.selectedVariantIndex,
+                            variantIndex: message.variantIndex,
                             variantCount: message.variantCount,
                             provider: message.provider,
                             modelName: message.modelName,

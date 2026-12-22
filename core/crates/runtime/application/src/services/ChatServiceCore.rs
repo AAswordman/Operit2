@@ -2840,6 +2840,13 @@ impl ChatServiceCore {
         self.messageProcessingDelegate.activeStreamingChatIdsFlow()
     }
 
+    /// Observes only this target's live turns, never activity reported by other nodes.
+    #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute")]
+    pub fn nodeActiveStreamingChatIdsFlow(&self, targetNodeId: Option<String>) -> StateFlow<std::collections::HashSet<String>> {
+        let _ = targetNodeId;
+        self.activeStreamingChatIdsFlow()
+    }
+
     /// Returns the state flow of processing states keyed by chat id.
     pub fn inputProcessingStateByChatIdFlow(
         &self,
