@@ -658,6 +658,7 @@ fn pathSegments(path: &str) -> Vec<&str> {
 fn normalizeWorkspaceBindingVfsPath(path: &str, hostRoots: HostFileSystemRoots) -> Result<Option<String>, String> {
     let segments = pathSegments(path);
     match segments.as_slice() {
+        [ROOT_APP | ROOT_OPERITAPP, APP_DATA, "data", "local_workspaces", _, ..] => Ok(Some(path.to_owned())),
         [root @ (ROOT_APP | ROOT_OPERITAPP), APP_WORKSPACES, workspaceId, rest @ ..] => Ok(Some(joinNormalizedSegments(
             &[root, APP_WORKSPACES, workspaceId],
             rest,

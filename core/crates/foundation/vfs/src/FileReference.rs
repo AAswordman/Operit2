@@ -62,11 +62,11 @@ impl VfsPath {
     pub fn addressOnNode(address: &str, node: Option<&str>) -> Result<String, String> {
         Self::normalizeAddress(Self::localPath(address, node).unwrap_or(address))
     }
-    /// Normalizes shared workspace bindings at ingress, including legacy node prefixes.
+    /// Normalizes internal workspace bindings at ingress, including legacy node prefixes.
     pub fn workspaceBindingAddress(text: &str) -> Result<String, String> {
         let address = Self::normalizeAddress(text)?;
         let path = Self::splitNodePath(&address).map(|(_, p)| p).unwrap_or(&address);
-        if Self::relativePath(Self::workspaceCollectionPath(), path)?.is_some_and(|p| !p.is_empty()) {
+        if Self::workspaceFolderSharing(path).is_some() {
             Ok(path.to_owned())
         } else { Ok(address) }
     }

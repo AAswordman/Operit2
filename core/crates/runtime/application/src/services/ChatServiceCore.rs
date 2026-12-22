@@ -2024,10 +2024,6 @@ impl ChatServiceCore {
             return Err(format!("Workspace folder name is already mounted: {alias}"));
         }
         let path = self.workspaceDirectoryPath(&workspace.name, shared)?;
-        let localPath = if shared { path.clone() } else {
-            let node = operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(self.runtimeStorageHost()).initialize()?;
-            VfsPath::nodePath(&node.nodeId, &path)
-        };
         let existing = self.filesystem.fileExists(&path)?;
         if existing.exists && !existing.isDirectory {
             return Err(format!("Internal workspace path is not a directory: {path}"));
@@ -2035,10 +2031,10 @@ impl ChatServiceCore {
         if existing.exists {
             // Reattaching an explicitly requested existing internal area preserves its files.
             let claimed = self.chatHistoryDelegate.chatHistoryManager.listWorkspaces().map_err(|error| error.to_string())?
-                .iter().any(|other| other.id != workspace.id && other.folders.iter().any(|folder| folder.path == localPath));
+                .iter().any(|other| other.id != workspace.id && other.folders.iter().any(|folder| folder.path == path));
             if claimed { return Err("Internal folder belongs to another workspace".into()); }
         } else { self.createWorkspaceDirectory(&workspace.name, shared)?; }
-        self.chatHistoryDelegate.bindChatToNamedFolderPath(chatId, localPath, Some(alias)).map(|_| ())
+        self.chatHistoryDelegate.bindChatToNamedFolderPath(chatId, path, Some(alias)).map(|_| ())
     }
 
     /// Offers only the internal storage scopes absent from the registered workspace.
@@ -2079,9 +2075,8 @@ impl ChatServiceCore {
         if shared {
             return WorkspaceUtils::createAndGetDefaultWorkspace(storage, name.into(), Some("blank".into()));
         }
-        let node = operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(storage.clone()).initialize()?;
         self.filesystem.makeDirectory(&path, true)?;
-        Ok(VfsPath::nodePath(&node.nodeId, &path))
+        Ok(path)
     }
 
     /// Deletes a workspace's shared default area and bindings while preserving chats and mounted files.

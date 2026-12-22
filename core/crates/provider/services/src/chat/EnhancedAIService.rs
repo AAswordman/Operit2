@@ -3253,7 +3253,7 @@ fn resolve_workspace_path_mappings(
     workspace_folders: &[String],
 ) -> Vec<WorkspacePathMapping> {
     workspace_prompt_directories(workspace_path, workspace_folders).into_iter()
-        .filter_map(|path| filesystem.validatePath(path, "workspace").ok().and_then(|_| operit_vfs::VfsPath::canonicalizeVfsPath(path).ok()))
+        .filter_map(|path| filesystem.openWorkspacePath(path).ok())
         .map(|vfsPath| WorkspacePathMapping { vfsPath })
         .collect()
 }

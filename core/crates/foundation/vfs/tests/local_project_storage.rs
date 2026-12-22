@@ -23,5 +23,16 @@ fn local_projects_use_the_owning_hosts_backing_directory() {
     assert_eq!(VfsPath::workspaceFolderSharing("node://operitapp/data/data/local_workspaces/工程"), Some(false));
     assert_eq!(VfsPath::workspaceFolderSharing("/operitapp/workspaces/工程"), Some(true));
     assert!(filesystem.listFiles("/operitapp/data/data").unwrap().iter().any(|entry| entry.name == "local_workspaces"));
+    let project = VfsPath::workspaceBindingAddress("offline://operitapp/data/data/local_workspaces/new").unwrap();
+    assert_eq!(project, "/operitapp/data/data/local_workspaces/new");
+    assert_eq!(VfsPath::normalizeWorkspaceBindingPath(&project).unwrap(), project);
+    assert_eq!(VfsPath::workspaceBindingAddress("offline://virtual/local/folders/id").unwrap(), "offline://virtual/local/folders/id");
+    assert!(!filesystem.fileExists(&project).unwrap().exists);
+    assert!(filesystem.listFiles(&project).unwrap().is_empty());
+    assert!(filesystem.listFiles(&format!("{project}/missing")).is_err());
+    assert!(storage.localWorkspaceRootDir().unwrap().join("new").is_dir());
+    let existing = "/operitapp/data/data/local_workspaces/工程";
+    assert_eq!(filesystem.openWorkspacePath(existing).unwrap(), existing);
+    assert_eq!(filesystem.readFileBytes("/operitapp/data/data/local_workspaces/工程/main.sh").unwrap(), b"echo hello");
     std::fs::remove_dir_all(root).unwrap();
 }
