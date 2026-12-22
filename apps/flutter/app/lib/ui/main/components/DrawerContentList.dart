@@ -174,13 +174,10 @@ extension _LazyWorkspaceContent on _DrawerContentState {
           chat.id == widget.currentChatId ||
           widget.activeStreamingChatIds.contains(chat.id),
     );
-    final preview = [
-      for (var index = 0; index < tree.roots.length; index++)
-        if (index < _DrawerContentState._previewLimit ||
-            retained.contains(tree.roots[index].id))
-          tree.roots[index],
-    ];
-    final expanded = _expandedWorkspaces.contains(directoryKey);
+    const initialLimit = _DrawerContentState._previewLimit;
+    const pageSize = _DrawerContentState._previewStep;
+    final extra = _previewExtras[directoryKey] ?? 0;
+    var optional = 0;
     final rows = <_SidebarRow>[];
 
     /// Appends lightweight row factories for expanded descendants in tree order.
@@ -209,10 +206,15 @@ extension _LazyWorkspaceContent on _DrawerContentState {
       }
     }
 
-    for (final chat in searching || expanded ? tree.roots : preview) {
+    for (final (index, chat) in tree.roots.indexed) {
+      if (!searching && index >= initialLimit && !retained.contains(chat.id)) {
+        optional++;
+        if (optional > extra) continue;
+      }
       append(chat, 0);
     }
-    if (!searching && preview.length < tree.roots.length) {
+    if (optional > 0) {
+      final expanded = optional <= extra;
       rows.add(
         _SidebarRow(
           'limit:$directoryKey',
@@ -226,12 +228,12 @@ extension _LazyWorkspaceContent on _DrawerContentState {
               label: expanded
                   ? AppLocalizationContext.current.noticeCollapse
                   : AppLocalizationContext.current.uiDrawerContentListLabel(
-                      (tree.roots.length - preview.length).toString(),
+                      (optional - extra).clamp(0, pageSize).toString(),
                     ),
               workspaceStyle: true,
               flat: widget.conversationsOnly,
               appearance: widget.appearance,
-              onClick: () => _togglePreview(directoryKey),
+              onClick: () => _advancePreview(directoryKey, expanded),
             ),
           ),
         ),
@@ -261,17 +263,17 @@ extension _LazyWorkspaceContent on _DrawerContentState {
   ) sync* {
     yield _SidebarRow('recent:header', _desktopRecentHeader);
     if (!searching && _recentHistoryCollapsed) return;
-    final expanded = searching || _recentHistoryExpanded;
-    for (final chat
-        in expanded
-            ? histories
-            : histories.take(_DrawerContentState._previewLimit)) {
+    const initialLimit = _DrawerContentState._previewLimit;
+    const pageSize = _DrawerContentState._previewStep;
+    final limit = initialLimit + (_previewExtras[null] ?? 0);
+    for (final chat in searching ? histories : histories.take(limit)) {
       yield _SidebarRow(
         'recent:${chat.id}',
         () => _historyRow(chat, recent: true),
       );
     }
-    if (!searching && histories.length > _DrawerContentState._previewLimit) {
+    if (!searching && histories.length > initialLimit) {
+      final expanded = histories.length <= limit;
       yield _SidebarRow(
         'recent:limit',
         () => _HistoryLimitButton(
@@ -280,13 +282,12 @@ extension _LazyWorkspaceContent on _DrawerContentState {
           label: expanded
               ? AppLocalizationContext.current.noticeCollapse
               : AppLocalizationContext.current.uiDrawerContentListLabel2(
-                  (histories.length - _DrawerContentState._previewLimit)
-                      .toString(),
+                  (histories.length - limit).clamp(0, pageSize).toString(),
                 ),
           workspaceStyle: true,
           flat: true,
           appearance: widget.appearance,
-          onClick: _toggleRecentPreview,
+          onClick: () => _advancePreview(null, expanded),
         ),
       );
     }

@@ -86,19 +86,20 @@ class DrawerContent extends StatefulWidget {
 
 class _DrawerContentState extends State<DrawerContent> {
   static const int _previewLimit = 4;
+  static const int _previewStep = 10;
   static final Set<String> _rememberedCollapsedWorkspaces = <String>{};
   final ScrollController _historyScrollController = ScrollController();
   final TextEditingController _searchController = TextEditingController();
   final Set<String> _collapsedWorkspaces = Set<String>.of(
     _rememberedCollapsedWorkspaces,
   );
-  final Set<String> _expandedWorkspaces = <String>{};
+  // Null identifies the recent list, separate from every directory.
+  final _previewExtras = <String?, int>{};
   final Set<String> _expandedChatBranches = <String>{};
   final Set<String> _collapsedGroups = <String>{};
   Set<SidebarDirectory> _pinnedDirectories = const <SidebarDirectory>{};
   bool _searchExpanded = false;
   bool _recentHistoryCollapsed = false;
-  bool _recentHistoryExpanded = false;
   String? _errorMessage;
   bool _groupMutationPending = false;
   List<core_proxy.Workspace> _workspaces = const <core_proxy.Workspace>[];
@@ -542,7 +543,7 @@ class _DrawerContentState extends State<DrawerContent> {
       setState(() {
         _collapsedWorkspaces.remove(section.key);
         _rememberedCollapsedWorkspaces.remove(section.key);
-        _expandedWorkspaces.remove(section.key);
+        _previewExtras.remove(section.key);
       });
       await _loadWorkspaces();
     });
@@ -814,9 +815,13 @@ class _DrawerContentState extends State<DrawerContent> {
     }
   });
 
-  /// Expands the native preview independently of its workspace header collapse state.
-  void _togglePreview(String key) => setState(() {
-    if (!_expandedWorkspaces.remove(key)) _expandedWorkspaces.add(key);
+  /// Reveals one more page or resets the preview after the last page.
+  void _advancePreview(String? key, bool complete) => setState(() {
+    if (complete) {
+      _previewExtras.remove(key);
+    } else {
+      _previewExtras[key] = (_previewExtras[key] ?? 0) + _previewStep;
+    }
   });
 
   /// Stores group expansion outside the recycled row widgets.
@@ -826,10 +831,6 @@ class _DrawerContentState extends State<DrawerContent> {
 
   void _toggleRecentHistory() => setState(() {
     _recentHistoryCollapsed = !_recentHistoryCollapsed;
-  });
-
-  void _toggleRecentPreview() => setState(() {
-    _recentHistoryExpanded = !_recentHistoryExpanded;
   });
 
   /// Limits native reordering to conversations within the same workspace.

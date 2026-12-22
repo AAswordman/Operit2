@@ -50,7 +50,32 @@ void main() {
 
   for (final desktop in [false, true]) {
     testWidgets(
-      'expanded workspace and recent lists recycle 2000 chats / desktop:$desktop',
+      'workspace and recent previews advance independently / desktop:$desktop',
+      (tester) async {
+        await _pumpDrawer(
+          tester,
+          _DrawerBridge(),
+          _histories('A', 25),
+          conversationsOnly: desktop,
+          viewportSize: const Size(500, 2400),
+        );
+        for (final count in [14, 24, 25, 4]) {
+          await tester.tap(_limitButton('A'));
+          await _pumpSidebar(tester);
+          expect(_workspaceIds(tester), hasLength(count));
+          if (desktop) expect(_recentIds(tester), hasLength(4));
+        }
+        if (desktop) {
+          await tester.tap(find.byKey(const ValueKey('recent-history-limit')));
+          await _pumpSidebar(tester);
+          expect(_recentIds(tester), hasLength(14));
+          expect(_workspaceIds(tester), hasLength(4));
+        }
+      },
+    );
+
+    testWidgets(
+      'search results recycle 2000 chats / desktop:$desktop',
       (tester) async {
         final bridge = _DrawerBridge();
         await _pumpDrawer(
@@ -60,10 +85,13 @@ void main() {
           conversationsOnly: desktop,
           viewportSize: const Size(320, 800),
         );
-        final first = find.byKey(const ValueKey('workspace-chat:A-0'));
+        final first = find.byKey(
+          ValueKey(desktop ? 'recent-chat:A-0' : 'workspace-chat:A-0'),
+        );
         final original = tester.state(first);
-        await tester.ensureVisible(_limitButton('A'));
-        await tester.tap(_limitButton('A'));
+        await tester.tap(find.byTooltip('搜索对话'));
+        await _pumpSidebar(tester);
+        await tester.enterText(find.byType(TextField), 'A-');
         await _pumpSidebar(tester);
         expect(tester.state(first), same(original));
         expect(
@@ -95,8 +123,7 @@ void main() {
         expect(first, findsOneWidget);
         expect(tester.state(first), isNot(same(original)));
         if (desktop) {
-          await tester.tap(find.byKey(const ValueKey('recent-history-limit')));
-          await _pumpSidebar(tester);
+
           expect(_recentIds(tester).length, lessThan(40));
           controller.jumpTo(12000);
           await _pumpSidebar(tester);
