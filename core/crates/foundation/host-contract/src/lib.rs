@@ -2815,7 +2815,30 @@ pub trait HostJavaScriptRuntimeHost: Send + Sync {
     ) -> HostResult<()>;
 }
 
+/// Runs finite, owned computation without holding the caller's async worker.
+/// Work already started may complete after cancellation, so callers should
+/// publish results only after this future resolves.
+pub async fn runHostComputation<T: Send + 'static>(
+    scheduler: &dyn HostRuntimeTaskSchedulerHost,
+    name: &'static str,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> HostResult<T> {
+    let (send, receive) = futures_channel::oneshot::channel();
+    scheduler.scheduleHostComputation(name, Box::new(move || {
+        if !send.is_canceled() {
+            let _ = send.send(work());
+        }
+    }))?;
+    receive.await.map_err(|_| HostError::new(format!("{name} stopped without a result")))
+}
+
 pub trait HostRuntimeTaskSchedulerHost: Send + Sync {
+    /// Admits a CPU-intensive synchronous operation with no thread affinity.
+    /// Hosts without separate compute capacity use their existing task queue.
+    fn scheduleHostComputation(&self, name: &str, task: HostRuntimeTask) -> HostResult<()> {
+        self.scheduleHostRuntimeTask(name, task)
+    }
+
     /// Reads monotonic milliseconds from this Host's timer clock, independent of wall-clock changes.
     /// Readings must remain comparable across tasks using the same scheduler instance.
     fn monotonicTimeMillis(&self) -> HostResult<u64>;

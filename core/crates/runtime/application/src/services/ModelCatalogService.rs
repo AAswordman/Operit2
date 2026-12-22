@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use operit_host_api::HostManager::{defaultHostRuntimeTaskSchedulerHost, defaultHttpHost};
-use operit_host_api::HttpRequestData;
+use operit_host_api::{runHostComputation, HttpRequestData};
 use operit_host_api::TimeUtils::currentTimeMillis;
 use operit_model::ModelConfigData::ModelCatalogStatus;
 use operit_model::ModelsDevCatalog::ModelsDevCatalog;
@@ -82,17 +82,48 @@ fn catalogStorage() -> Arc<dyn operit_host_api::RuntimeStorageHost> {
     bound.expect("Model catalog storage owner must be bound before disk access")
 }
 
+/// Builds a complete candidate without holding the global catalog lock during I/O or indexing.
+fn loadCatalog(storageHost: Option<Arc<dyn operit_host_api::RuntimeStorageHost>>) -> CatalogState {
+    let mut candidate = CatalogState { storageHost, ..Default::default() };
+    if candidate.storageHost.is_some() {
+        loadStoredCatalog(&mut candidate);
+    }
+    candidate.catalog.get_or_insert_with(|| Arc::new(bundledCatalog()));
+    candidate.loaded = true;
+    candidate
+}
+
 /// Loads the bundled snapshot and any complete device download on first use, without HTTP.
 pub(crate) fn currentCatalog() -> Option<Arc<ModelsDevCatalog>> {
-    let mut state = state().lock().expect("model catalog state lock poisoned");
-    if !state.loaded {
-        if state.storageHost.is_some() { loadStoredCatalog(&mut state); }
-        state
-            .catalog
-            .get_or_insert_with(|| Arc::new(bundledCatalog()));
-        state.loaded = true;
+    // Keep simultaneous first readers from building duplicate multi-MiB indexes.
+    static INITIALIZE: Mutex<()> = Mutex::new(());
+    {
+        let current = state().lock().expect("model catalog state lock poisoned");
+        if current.loaded { return current.catalog.clone(); }
     }
-    state.catalog.clone()
+    let _initialize = INITIALIZE.lock().expect("catalog initialization lock poisoned");
+    loop {
+        let storage = {
+            let current = state().lock().expect("model catalog state lock poisoned");
+            if current.loaded { return current.catalog.clone(); }
+            current.storageHost.clone()
+        };
+        let candidate = loadCatalog(storage);
+        let mut current = state().lock().expect("model catalog state lock poisoned");
+        // A late storage binding invalidates a bundle-only load. Never overwrite
+        // a concurrent successful download or a completed first load.
+        if !current.loaded && current.storageHost.is_some() == candidate.storageHost.is_some() {
+            *current = candidate;
+        }
+        if current.loaded { return current.catalog.clone(); }
+    }
+}
+
+/// Cold startup can read and index several MiB even when no download is due.
+async fn warmCatalog() -> Result<(), String> {
+    if state().lock().expect("model catalog state lock poisoned").loaded { return Ok(()); }
+    runHostComputation(defaultHostRuntimeTaskSchedulerHost().as_ref(), "model-catalog-index", currentCatalog)
+        .await.map(|_| ()).map_err(|error| error.message)
 }
 
 /// Returns the active catalog immediately, even while a background download is in flight.
@@ -102,7 +133,7 @@ pub(crate) fn requireCatalog() -> Result<Arc<ModelsDevCatalog>, String> {
 
 /// Decodes the validated snapshot shipped with this runtime, never persisting it as a download.
 fn bundledCatalog() -> ModelsDevCatalog {
-    ModelsDevCatalog::parseBundle(flate2::read::GzDecoder::new(BUNDLED_CATALOG))
+    ModelsDevCatalog::parseBundle(std::io::BufReader::new(flate2::read::GzDecoder::new(BUNDLED_CATALOG)))
         .expect("index bundled models.dev catalog")
 }
 
@@ -127,6 +158,10 @@ pub(crate) async fn refreshCatalog() -> ModelCatalogStatus {
 
 /// Downloads the catalog when the copy on this device is missing or over a day old.
 pub(crate) async fn refreshCatalogIfStale() {
+    if let Err(error) = warmCatalog().await {
+        AppLogger::w(LOG_TAG, &format!("model catalog initialization failed: {error}"));
+        return;
+    }
     if !needsDownload() {
         return;
     }
@@ -192,7 +227,6 @@ fn needsDownload() -> bool {
 
 /// Downloads both catalogs, stores them and puts them in use; a failure keeps the copy in use.
 async fn downloadCatalog() {
-    currentCatalog();
     let downloaded = fetchCatalog().await.and_then(|(catalog, providerCatalog, labCatalog)| {
         let updatedAt = currentTimeMillis();
         storeCatalog(&providerCatalog, &labCatalog, updatedAt)?;
@@ -220,10 +254,13 @@ async fn downloadCatalog() {
 
 /// Downloads and indexes both catalogs, returning the index and the bytes to store.
 async fn fetchCatalog() -> Result<(ModelsDevCatalog, Vec<u8>, Vec<u8>), String> {
+    warmCatalog().await?;
     let providerCatalog = download(PROVIDER_CATALOG_URL).await?;
     let labCatalog = download(LAB_CATALOG_URL).await?;
-    let catalog = ModelsDevCatalog::parse(&providerCatalog, &labCatalog)?;
-    Ok((catalog, providerCatalog, labCatalog))
+    runHostComputation(defaultHostRuntimeTaskSchedulerHost().as_ref(), "model-catalog-parse", move || {
+        let catalog = ModelsDevCatalog::parse(&providerCatalog, &labCatalog)?;
+        Ok((catalog, providerCatalog, labCatalog))
+    }).await.map_err(|error| error.message)?
 }
 
 /// Loads one catalog file through the runtime HTTP host.

@@ -493,6 +493,7 @@ impl OperitApplication {
             })?;
         let hostManager = self.hostManager.clone();
         let taskReadiness = readiness.clone();
+        let startupScheduler = taskScheduler.clone();
         let startup = move || {
             Box::pin(async move {
                 let loadingGeneration = showPluginLoading();
@@ -514,9 +515,22 @@ impl OperitApplication {
                     .clone()
                     .expect("Plugin startup requires the runtime storage host");
                 let starter = MCPStarter::new(hostManager.clone());
-                let timeoutSeconds = ApiPreferences::withStorage(mcpStorage)
-                    .getMcpStartupTimeoutSeconds()
-                    .expect("api preferences must provide mcp startup timeout seconds");
+                // The first preference read may wait on storage migrations and
+                // concurrent plugin hooks. Keep the startup worker available.
+                let timeout = operit_host_api::runHostComputation(
+                    startupScheduler.as_ref(),
+                    "mcp-startup-preferences",
+                    move || ApiPreferences::withStorage(mcpStorage)
+                        .getMcpStartupTimeoutSeconds()
+                        .map_err(|error| error.to_string()),
+                ).await.map_err(|error| error.message).and_then(|value| value);
+                let timeoutSeconds = match timeout {
+                    Ok(seconds) => seconds,
+                    Err(error) => {
+                        AppLogger::e("PluginStartup", &format!("MCP startup preferences failed: {error}"));
+                        ApiPreferences::DEFAULT_MCP_STARTUP_TIMEOUT_SECONDS
+                    }
+                };
                 AppLogger::trace("PluginStartup", &format!(
                     "event=mcp_start generation={loadingGeneration} timeoutSeconds={timeoutSeconds}",
                 ));
@@ -1062,7 +1076,27 @@ impl OperitApplication {
 
     /// Advertises exact durable receipts and separately reports unapplied data.
     #[allow(non_snake_case)]
-    pub fn syncClock(&self) -> Result<serde_json::Value, String> {
+    pub fn syncClock(&self) -> impl std::future::Future<Output = Result<serde_json::Value, String>> + 'static {
+        self.syncScan("sync-clock", Self::collectSyncClock)
+    }
+
+    /// Capture the runtime before releasing the proxy lock. Full storage scans
+    /// can take seconds on embedded devices, even with no pending operations.
+    fn syncScan(
+        &self,
+        name: &'static str,
+        scan: fn(&Self) -> Result<serde_json::Value, String>,
+    ) -> impl std::future::Future<Output = Result<serde_json::Value, String>> + 'static {
+        let runtime = self.sharedCoreCommandRuntime();
+        async move {
+            let scheduler = runtime.hostManager.hostRuntimeTaskSchedulerHost.clone()
+                .ok_or("Runtime scheduler is not registered for persistent sync")?;
+            operit_host_api::runHostComputation(scheduler.as_ref(), name, move || scan(&runtime))
+                .await.map_err(|error| error.message)?
+        }
+    }
+
+    fn collectSyncClock(&self) -> Result<serde_json::Value, String> {
         let storage = self
             .hostManager
             .runtimeStorageHost
@@ -1142,8 +1176,8 @@ impl OperitApplication {
     }
 
     /// Compares the materialized datasets after their ordinary transaction exchange.
-    pub fn syncConsistency(&self) -> Result<serde_json::Value, String> {
-        self.consistencyManifest()
+    pub fn syncConsistency(&self) -> impl std::future::Future<Output = Result<serde_json::Value, String>> + 'static {
+        self.syncScan("sync-consistency", Self::consistencyManifest)
     }
 
     pub fn syncReadSnapshot(&self, owner: serde_json::Value, token: String) -> Result<serde_json::Value, String> {

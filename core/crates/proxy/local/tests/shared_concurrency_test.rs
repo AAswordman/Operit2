@@ -463,7 +463,7 @@ async fn skipped_file_states_recover_without_structured_initialization() {
         hosts.hostJavaScriptRuntimeHost = Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
         hosts.hostRuntimeTaskSchedulerHost = Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
         let app = OperitApplication::newWithContext(hosts);
-        let clock = app.syncClock().unwrap();
+        let clock = app.syncClock().await.unwrap();
         assert_eq!(clock["pending"], 2);
         assert_eq!(clock["pendingBlobs"].as_array().unwrap().len(), 1);
         assert_eq!(app.syncApplyOperations(json!([])).unwrap()["pending"], 2);
@@ -472,7 +472,7 @@ async fn skipped_file_states_recover_without_structured_initialization() {
         files.writeBytes(path, b"winner").unwrap();
         let winner = source_journal.operationsSince(&journal.receipt().unwrap(), &[], 100).unwrap().pop().unwrap();
         journal.receiveOperations(std::slice::from_ref(&winner)).unwrap();
-        assert_eq!(app.syncClock().unwrap()["pendingBlobs"].as_array().unwrap().len(), 1);
+        assert_eq!(app.syncClock().await.unwrap()["pendingBlobs"].as_array().unwrap().len(), 1);
         assert_eq!(journal.skippedOperations().unwrap().len(), 2, "preference preparation must not skip a healthy file operation");
         let reference = RuntimeFileSyncStore::requiredBlob(&winner).unwrap().unwrap();
         RuntimeFileSyncStore::new(target.clone(), "runtime/sync").writeBlob(&reference, &files.readBlob(&reference).unwrap()).unwrap();
@@ -481,8 +481,8 @@ async fn skipped_file_states_recover_without_structured_initialization() {
         assert_eq!(target.readBytes(path).unwrap(), b"winner");
         assert_eq!(source.modifiedAt(path).unwrap(), target.modifiedAt(path).unwrap());
         assert_eq!(app.syncApplyOperations(json!([])).unwrap()["applied"], 0);
-        assert_eq!(app.syncClock().unwrap()["pending"], 0);
-        assert!(app.syncConsistency().unwrap()["skipped"].as_object().unwrap().is_empty());
+        assert_eq!(app.syncClock().await.unwrap()["pending"], 0);
+        assert!(app.syncConsistency().await.unwrap()["skipped"].as_object().unwrap().is_empty());
     }).await;
 }
 
