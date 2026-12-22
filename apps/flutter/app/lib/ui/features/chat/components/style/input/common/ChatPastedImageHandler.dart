@@ -54,20 +54,22 @@ ContentInsertionConfiguration? chatPastedImageContentInsertionConfiguration({
   );
 }
 
-/// Wraps a chat text field with support for pasted images and Word comments.
+/// Wraps a chat text field with support for pasted files, images and Word comments.
 class ChatPastedImageHandler extends StatefulWidget {
-  /// Creates an input wrapper that attaches pasted image payloads.
+  /// Creates an input wrapper that attaches pasted files and image payloads.
   const ChatPastedImageHandler({
     super.key,
     required this.focusNode,
     required this.enabled,
     required this.onPasteImages,
+    this.onPasteFiles,
     required this.child,
   });
 
   final FocusNode focusNode;
   final bool enabled;
   final ValueChanged<List<PastedImageAttachmentPayload>>? onPasteImages;
+  final ValueChanged<List<String>>? onPasteFiles;
   final Widget child;
 
   /// Uses the same clipboard handling for the selection toolbar and shortcuts.
@@ -132,11 +134,16 @@ class _ChatPastedImageHandlerState extends State<ChatPastedImageHandler> {
         !editor.widget.selectionEnabled) {
       return;
     }
-    final value = editor.textEditingValue;
-    if (widget.onPasteImages != null &&
-        cause == SelectionChangedCause.keyboard) {
-      unawaited(_pasteImages());
+    if (cause == SelectionChangedCause.keyboard &&
+        (widget.onPasteFiles != null || widget.onPasteImages != null)) {
+      if (await _pasteFiles()) {
+        return;
+      }
+      if (widget.onPasteImages != null) {
+        unawaited(_pasteImages());
+      }
     }
+    final value = editor.textEditingValue;
     final text = await _readWordClipboardText();
     if (!mounted ||
         !editor.mounted ||
@@ -164,6 +171,27 @@ class _ChatPastedImageHandlerState extends State<ChatPastedImageHandler> {
     );
     if (cause == SelectionChangedCause.toolbar) {
       editor.hideToolbar();
+    }
+  }
+
+  /// Attaches copied clipboard files, returning whether any were attached.
+  Future<bool> _pasteFiles() async {
+    final handler = widget.onPasteFiles;
+    if (handler == null) {
+      return false;
+    }
+    try {
+      final files = await _readHostClipboardFiles();
+      if (files.isEmpty) {
+        return false;
+      }
+      if (mounted && widget.focusNode.hasFocus) {
+        handler(files);
+      }
+      return true;
+    } catch (error, stackTrace) {
+      debugPrint('Failed to read pasted files: $error\n$stackTrace');
+      return false;
     }
   }
 
@@ -246,6 +274,24 @@ String _clipboardHtmlText(html.Node node) {
     'p' || 'li' || 'tr' => '${text.trimRight()}\n',
     _ => text,
   };
+}
+
+/// Reads file paths supplied by the native host clipboard.
+Future<List<String>> _readHostClipboardFiles() async {
+  final raw = await _runtimeChannel.invokeMethod<Object?>('readClipboardFiles');
+  if (raw is! List<Object?>) {
+    throw const FormatException('readClipboardFiles must return a list');
+  }
+  final files = <String>[];
+  for (final item in raw) {
+    if (item is! String || item.isEmpty) {
+      throw const FormatException(
+        'clipboard file path must be a non-empty string',
+      );
+    }
+    files.add(item);
+  }
+  return files;
 }
 
 /// Reads image payloads supplied by the native host clipboard.

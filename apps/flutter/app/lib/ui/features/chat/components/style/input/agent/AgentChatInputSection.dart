@@ -1040,6 +1040,7 @@ class _InputBody extends StatelessWidget {
           focusNode: focusNode,
           enabled: true,
           onPasteImages: onPasteImages,
+          onPasteFiles: onAttachFiles,
           child: ThemeComposerTextEditor(
             contextMenuBuilder: ChatPastedImageHandler.buildContextMenu,
             controller: controller,

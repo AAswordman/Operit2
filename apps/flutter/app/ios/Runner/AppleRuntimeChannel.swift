@@ -145,6 +145,8 @@ final class AppleRuntimeChannel: NSObject, UIDocumentInteractionControllerDelega
       localRuntimeStoragePaths(call: call, result: result)
     case "setLocalRuntimeStorage":
       setLocalRuntimeStorage(call: call, result: result)
+    case "readClipboardFiles":
+      readClipboardFiles(result: result)
     case "readClipboardImages":
       readClipboardImages(result: result)
     case "notificationActivationInitial":
@@ -460,6 +462,14 @@ final class AppleRuntimeChannel: NSObject, UIDocumentInteractionControllerDelega
       "runtimeRoot": roots.runtime.path,
       "workspaceRoot": roots.workspace.path,
     ])
+  }
+
+  /// Reads file URLs copied to the iOS pasteboard.
+  private func readClipboardFiles(result: @escaping FlutterResult) {
+    DispatchQueue.main.async {
+      let urls = UIPasteboard.general.urls ?? []
+      result(urls.filter { $0.isFileURL }.map { $0.path })
+    }
   }
 
   /// Reads PNG byte payloads from the iOS pasteboard.

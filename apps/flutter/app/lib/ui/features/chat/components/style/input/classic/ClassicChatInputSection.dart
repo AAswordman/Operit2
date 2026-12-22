@@ -700,6 +700,7 @@ class _ClassicInputBody extends StatelessWidget {
           focusNode: focusNode,
           enabled: true,
           onPasteImages: onPasteImages,
+          onPasteFiles: onAttachFiles,
           child: ThemeClassicComposerTextEditor(
             contextMenuBuilder: ChatPastedImageHandler.buildContextMenu,
             controller: controller,

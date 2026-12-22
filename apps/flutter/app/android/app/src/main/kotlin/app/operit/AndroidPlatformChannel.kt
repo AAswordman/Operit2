@@ -13,6 +13,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.os.Process
+import android.provider.OpenableColumns
 import android.provider.Settings
 import app.operit.core.tools.system.AndroidRootExecutionMode
 import app.operit.core.tools.system.AndroidRootExecutionSettings
@@ -20,7 +21,9 @@ import app.operit.core.tools.system.AndroidRootShell
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.Locale
+import java.util.UUID
 
 class AndroidPlatformChannel(
     private val activity: MainActivity,
@@ -77,6 +80,7 @@ class AndroidPlatformChannel(
             "restartApplication",
             "terminateApplication" -> terminateApplication(result)
             "localRuntimeStartupStatus" -> localRuntimeStartupStatus(result)
+            "readClipboardFiles" -> readClipboardFiles(result)
             "readClipboardImages" -> readClipboardImages(result)
             "hostOnboardingPermissionSnapshot" -> hostOnboardingPermissionSnapshot(call, result)
             "hostOnboardingRequestPermission" -> hostOnboardingRequestPermission(call, result)
@@ -111,6 +115,58 @@ class AndroidPlatformChannel(
                 else -> error("Unknown local directory operation")
             }
         }
+    }
+
+    /** Copies non-image clipboard URIs into cache files and returns their paths. */
+    private fun readClipboardFiles(result: MethodChannel.Result) {
+        try {
+            val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clip = clipboard.primaryClip
+            val files = mutableListOf<String>()
+            if (clip != null) {
+                for (index in 0 until clip.itemCount) {
+                    val uri = clip.getItemAt(index).uri ?: continue
+                    val mimeType = activity.contentResolver.getType(uri)?.trim()?.lowercase(Locale.US)
+                    if (mimeType != null && mimeType.startsWith("image/")) {
+                        continue
+                    }
+                    files.add(copyClipboardFile(uri, index))
+                }
+            }
+            result.success(files)
+        } catch (error: Throwable) {
+            result.error("CLIPBOARD_FILE_READ_ERROR", error.message, null)
+        }
+    }
+
+    /** Copies one clipboard URI into a private cache file preserving its display name. */
+    private fun copyClipboardFile(uri: Uri, index: Int): String {
+        if (uri.scheme == "file") {
+            return requireNotNull(uri.path) { "Clipboard file URI has no path" }
+        }
+        val directory = File(activity.cacheDir, "clipboard-files/${UUID.randomUUID()}")
+        check(directory.mkdirs()) { "Unable to create clipboard file directory" }
+        val file = File(directory, clipboardDisplayName(uri, index))
+        val stream = activity.contentResolver.openInputStream(uri)
+            ?: throw IllegalStateException("Unable to open clipboard file: $uri")
+        stream.use { input -> file.outputStream().use { input.copyTo(it) } }
+        return file.absolutePath
+    }
+
+    /** Resolves the display name of one clipboard URI. */
+    private fun clipboardDisplayName(uri: Uri, index: Int): String {
+        activity.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (column >= 0 && !cursor.isNull(column)) {
+                    val name = File(cursor.getString(column)).name
+                    if (name.isNotEmpty()) {
+                        return name
+                    }
+                }
+            }
+        }
+        return "clipboard_$index"
     }
 
     /** Reads image byte payloads from the Android clipboard. */
