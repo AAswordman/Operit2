@@ -514,8 +514,10 @@ async fn complete_200_sample_is_accepted_without_waiting_for_the_full_package() 
     host.clock.0.fetch_add(9_000, Ordering::SeqCst);
     (callbacks.head)(head(1024 * 1024));
     let mut sample = MSI.to_vec();
-    sample.resize(65536, 0);
+    sample.resize(64 * 1024, 0);
     (callbacks.bytes)(sample);
+    assertPending(pending.as_mut());
+    (callbacks.bytes)(vec![0; (512 - 64) * 1024]);
     assert_eq!(pending.await.unwrap(), [url]);
     assert!(host.pending.lock().unwrap().is_empty());
     assert_eq!(

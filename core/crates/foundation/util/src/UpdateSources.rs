@@ -40,7 +40,8 @@ const MIRRORS: &[&str] = &[
     "https://github.boringhex.top/",
     "https://gitproxy.127731.xyz/",
 ];
-const SAMPLE_BYTES: usize = 64 * 1024;
+const SAMPLE_BYTES: usize = 512 * 1024;
+const ROOTFS_SAMPLE_BYTES: usize = 64 * 1024;
 const UPDATE_PROBE_TIMEOUT_MS: u64 = 10_000;
 const SAMPLE_COMPLETE: &str = "UPDATE_SOURCE_SAMPLE_COMPLETE";
 
@@ -97,7 +98,7 @@ impl AssetRequest {
         if let Self::RootfsRange(_) = self {
             request
                 .headers
-                .push(("Range".into(), format!("bytes=0-{}", SAMPLE_BYTES - 1)));
+                .push(("Range".into(), format!("bytes=0-{}", ROOTFS_SAMPLE_BYTES - 1)));
         }
         request
     }
@@ -130,9 +131,9 @@ impl AssetRequest {
                 }
             }
             Self::RootfsRange(total) => {
-                let range = format!("bytes 0-{}/{total}", SAMPLE_BYTES - 1);
+                let range = format!("bytes 0-{}/{total}", ROOTFS_SAMPLE_BYTES - 1);
                 if head.statusCode != 206
-                    || length != SAMPLE_BYTES as u64
+                    || length != ROOTFS_SAMPLE_BYTES as u64
                     || header("content-range") != Some(range.as_str())
                 {
                     return Err(
@@ -246,7 +247,7 @@ pub async fn fastestTermuxRootfsSource(
     let path = url
         .strip_prefix("https://github.com/termux/proot-distro/releases/download/")
         .ok_or("Rootfs URL must reference a Termux GitHub release asset")?;
-    if expectedBytes < SAMPLE_BYTES as u64
+    if expectedBytes < ROOTFS_SAMPLE_BYTES as u64
         || !path.ends_with(".tar.xz")
         || path.contains(['?', '#'])
     {
