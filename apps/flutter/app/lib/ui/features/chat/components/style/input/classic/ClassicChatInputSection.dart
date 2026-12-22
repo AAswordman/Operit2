@@ -566,6 +566,13 @@ class _ClassicChatInputSectionState extends State<ClassicChatInputSection>
                           processing: processing,
                           hasDraftText: hasDraftText,
                           canSendMessage: canSendMessage,
+                          onSendQueueHead: () {
+                            if (widget.pendingQueueMessages.isNotEmpty) {
+                              widget.onSendPendingQueueMessage?.call(
+                                widget.pendingQueueMessages.first.id,
+                              );
+                            }
+                          },
                           showCancelAction: showCancelAction,
                           showQueueAction: showQueueAction,
                           hostMissing: widget.hostMissing,
@@ -612,6 +619,7 @@ class _ClassicInputBody extends StatelessWidget {
     required this.processing,
     required this.hasDraftText,
     required this.canSendMessage,
+    required this.onSendQueueHead,
     required this.showCancelAction,
     required this.showQueueAction,
     required this.hostMissing,
@@ -643,6 +651,7 @@ class _ClassicInputBody extends StatelessWidget {
   final bool processing;
   final bool hasDraftText;
   final bool canSendMessage;
+  final VoidCallback onSendQueueHead;
   final bool showCancelAction;
   final bool showQueueAction;
   final bool hostMissing;
@@ -684,6 +693,7 @@ class _ClassicInputBody extends StatelessWidget {
         inputExpanded: inputExpanded,
         canSendMessage: canSendMessage,
         onSendMessage: onSendMessage,
+        onSendQueueHead: onSendQueueHead,
         onMentionEnter: onMentionEnter,
         onMentionKeyEvent: onMentionKeyEvent,
         child: ChatPastedImageHandler(
