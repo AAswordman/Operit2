@@ -2265,10 +2265,6 @@ export interface ComposeGeneratedSuggestionChipProps extends ComposeCommonProps 
  */
 export interface ComposeGeneratedTabProps extends ComposeCommonProps {
   /**
-   * Accessible name announced for this tab; hosts with native position labels may suppress them when supplied.
-   */
-  semanticsLabel?: string;
-  /**
    * Child nodes rendered inside the component.
    */
   content?: ComposeChildren;

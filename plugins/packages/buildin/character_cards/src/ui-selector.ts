@@ -161,7 +161,7 @@ export function selectorRow(ctx: ComposeDslContext, option: SelectorOption, stat
   const enabled = state.switchingKey === null && !state.finished, colors = ctx.MaterialTheme.colorScheme;
   const titleColor = active ? colors.primary : enabled ? colors.onSurface : colors.onSurfaceVariant.copy({ alpha: 0.65 });
   const descriptionColor = enabled ? colors.onSurfaceVariant : colors.onSurfaceVariant.copy({ alpha: 0.5 });
-  const props = { key: option.key, semantics: { selected: active }, fillMaxWidth: true, paddingStart: 10, paddingTop: 7, paddingEnd: 8, paddingBottom: 7, verticalAlignment: "center" as const, spacing: 8 };
+  const props = { key: option.key, fillMaxWidth: true, paddingStart: 10, paddingTop: 7, paddingEnd: 8, paddingBottom: 7, verticalAlignment: "center" as const, spacing: 8 };
   const contents = [
     selectorAvatar(ctx, option),
     ctx.UI.Column({ weight: 1, horizontalAlignment: "start" }, [
@@ -186,10 +186,10 @@ export function selectorView(ctx: ComposeDslContext, input: SelectorInput, state
   const header = ctx.UI.Row({ fillMaxWidth: true, paddingStart: 16, paddingTop: 8, paddingEnd: 8, paddingBottom: 4, verticalAlignment: "center" }, [
     ctx.UI.Text({ text: title, style: "titleSmall", fontWeight: "700", weight: 1 }),
     ...(state.data === null ? [] : [ctx.UI.Text({ text: format("items", state.data.options.length), style: "labelSmall", color: colors.onSurfaceVariant }), ctx.UI.Spacer({ width: 2 })]),
-    ctx.UI.IconButton({ key: "selector-close", semantics: { label: text("close"), mergeDescendants: true }, enabled: state.switchingKey === null && !state.finished, width: 32, height: 32,
+    ctx.UI.IconButton({ key: "selector-close", tooltip: text("close"), enabled: state.switchingKey === null && !state.finished, width: 32, height: 32,
       /** Emits the explicit cancellation discriminator, not a route pop that bypasses the plugin session. */
       onClick: () => selectorResultJson(controller.cancel()),
-    }, ctx.UI.Icon({ name: "Close", size: 18 })),
+    }, ctx.UI.Icon({ name: "Close", size: 18, contentDescription: text("close") })),
   ]);
   let body: ComposeNode;
   if (state.loading) body = ctx.UI.Box({ weight: 1, fillMaxWidth: true, contentAlignment: "center" }, ctx.UI.CircularProgressIndicator({ width: 20, height: 20, strokeWidth: 2 }));
