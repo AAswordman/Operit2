@@ -125,6 +125,36 @@ jobs:
         shell: pwsh
         run: fvm install --skip-pub-get
 
+      - name: Install Android CMake
+        shell: pwsh
+        run: |
+          $sdk = $env:ANDROID_HOME
+          if ([string]::IsNullOrWhiteSpace($sdk)) {
+            $sdk = $env:ANDROID_SDK_ROOT
+          }
+          if ([string]::IsNullOrWhiteSpace($sdk)) {
+            throw "ANDROID_HOME or ANDROID_SDK_ROOT must identify the Android SDK"
+          }
+          $sdkmanager = Join-Path $sdk "cmdline-tools/latest/bin/sdkmanager.bat"
+          if (-not (Test-Path -LiteralPath $sdkmanager)) {
+            $sdkmanager = Get-ChildItem -Path (Join-Path $sdk "cmdline-tools") -Filter sdkmanager.bat -Recurse -File -ErrorAction SilentlyContinue |
+              Select-Object -First 1 -ExpandProperty FullName
+          }
+          if (-not $sdkmanager -or -not (Test-Path -LiteralPath $sdkmanager)) {
+            throw "Android SDK command-line tools (sdkmanager.bat) were not found under $sdk"
+          }
+          & $sdkmanager "--sdk_root=$sdk" --install "cmake;3.22.1"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to install Android SDK CMake 3.22.1"
+          }
+          $cmakeBin = Join-Path $sdk "cmake/3.22.1/bin"
+          foreach ($tool in @("cmake.exe", "ninja.exe")) {
+            $path = Join-Path $cmakeBin $tool
+            if (-not (Test-Path -LiteralPath $path)) {
+              throw "Android SDK tool was not installed at $path"
+            }
+          }
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@master
         with:
