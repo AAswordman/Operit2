@@ -1,11 +1,15 @@
 #![allow(non_snake_case)]
 
 #[cfg(feature = "javascript")]
+#[cfg_attr(
+    all(target_os = "linux", target_arch = "arm", target_env = "gnu", target_abi = "eabihf"),
+    path = "quickjs_engine.rs"
+)]
 mod javascript_engine;
 mod javascript_interrupt;
 pub use javascript_interrupt::JavaScriptInterrupt;
 mod javascript_runtime;
-#[cfg(feature = "javascript")]
+#[cfg(all(feature = "javascript", not(all(target_os = "linux", target_arch = "arm", target_env = "gnu", target_abi = "eabihf"))))]
 mod javascript_values;
 mod runtime_event_scheduler;
 mod runtime_task_scheduler;
