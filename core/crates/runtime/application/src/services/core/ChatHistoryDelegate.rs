@@ -2545,8 +2545,8 @@ impl ChatHistoryDelegate {
                 expectedHistory,
             )
             .map_err(|error| error.to_string())?;
-        if persistedSummaryMessage.is_some() && self.currentChatIdFlow.value().as_ref() == Some(&chatId) {
-            self.reloadCurrentChatDisplayHistory(chatId);
+        if persistedSummaryMessage.is_some() {
+            self.refreshChatMessagesFromPersistence(chatId);
         }
         Ok(persistedSummaryMessage)
     }

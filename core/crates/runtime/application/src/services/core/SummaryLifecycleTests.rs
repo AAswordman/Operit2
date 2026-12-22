@@ -195,6 +195,8 @@ fn generated_summary_follows_source_chat_and_rejects_edited_history() {
                     assert_eq!(committed.last().unwrap().sender, "summary");
                 }
                 let expected = usize::from(matches!(scenario, "save" | "navigation" | "append"));
+                let displayed = display.value().iter().filter(|message| message.sender == "summary").count();
+                assert_eq!(displayed, expected, "{scenario}: committed summary must remain visible after preview removal");
                 if count != expected { failures.push(format!("{scenario}: saved={count}, expected={expected}")); }
                 assert!(manager.loadChatMessagesRange(other.clone(), "asc".into(), 0, 100).unwrap().is_empty());
                 if scenario == "navigation" { assert_eq!(selection.value(), Some(other)); }

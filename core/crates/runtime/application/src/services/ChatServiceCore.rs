@@ -954,7 +954,8 @@ impl ChatServiceCore {
                 "route resume MessageCoordinationDelegate is not initialized chatId={chatId}"
             ));
         };
-        self.chatHistoryDelegate.openChatHistory(chatId.clone(), false)?;
+        // Route continuation owns an explicit chat ID and must not change UI selection.
+        self.chatHistoryDelegate.requireChatExists(&chatId)?;
         delegate.chatHistoryDelegate = self.chatHistoryDelegate.clone_for_core();
         delegate.messageProcessingDelegate = self.messageProcessingDelegate.clone_for_core();
         let executionLease = ChatModelBindingService::beginExecution(
