@@ -11,7 +11,7 @@ import { text, format } from "./lang.js";
 /** Native local state, with no browser controller, resource, or DOM lifecycle. */
 interface SidebarState {
   data: SidebarCatalog | null; defaultAvatar: string | null; context: string; loading: boolean; busy: boolean; error: string;
-  query: string; search: boolean; collapsed: string[]; expandedGroups: string[];
+  query: string; search: boolean; collapsed: string[]; expandedGroups: string[]; previewExtras: Record<string, number>;
   dialog: { kind: "create" | "rename" | "delete" | "renameChat" | "deleteChat" | "chatActions" | "renameUngrouped" | "deleteUngrouped"; id: string; name: string; progress: SidebarDeletionProgress | null } | null;
 }
 
@@ -33,7 +33,7 @@ export function renderSidebarScreen(ctx: ComposeDslContext): ComposeNode {
     [parsed.input, parsed.chatSidebar.chats]), colors = ctx.MaterialTheme.colorScheme;
   const [state, setState] = ctx.useState<SidebarState>("native-sidebar-state", {
     data: prepared?.data ?? null, defaultAvatar: prepared?.defaultAvatar ?? null, context: prepared?.context ?? "", loading: prepared === null, busy: false, error: "", query: "", search: false,
-    collapsed: [], expandedGroups: [], dialog: null,
+    collapsed: [], expandedGroups: [], previewExtras: {}, dialog: null,
   });
   const latest = ctx.useRef("native-sidebar-state-ref", state); latest.current = state;
   const pending = ctx.useRef<{ key: string; promise: Promise<void> } | null>("native-sidebar-pending", null);
@@ -353,6 +353,9 @@ export function renderSidebarScreen(ctx: ComposeDslContext): ComposeNode {
     ? state.collapsed.filter(key => key !== id) : [...state.collapsed, id] });
   const toggleGroup = (id: string): void => update({ expandedGroups: state.expandedGroups.includes(id)
     ? state.expandedGroups.filter(key => key !== id) : [...state.expandedGroups, id] });
+  /** Tracks additional visible chats separately for each directory. */
+  const setPreviewExtra = (id: string, count: number): void =>
+    update({ previewExtras: { ...state.previewExtras, [id]: count } });
   const searchActive = state.search || state.query.trim() !== "";
   const rows: ComposeNode[] = [ctx.UI.Row({ key: "sidebar-toolbar", fillMaxWidth: true,
     verticalAlignment: "center", spacing: 8, paddingStart: 14, paddingEnd: 12, paddingBottom: 8 }, [
@@ -399,13 +402,13 @@ export function renderSidebarScreen(ctx: ComposeDslContext): ComposeNode {
   if (state.error !== "") rows.push(ctx.UI.Text({ key: "sidebar-error", text: state.error, fontSize: 11, color: colors.error, paddingHorizontal: 20, paddingVertical: 6 }));
   let items: ComposeLazyItems | null = null;
   if (data !== null) {
-    const actions = { activate, toggleSection, toggleGroup, menu, longPress,
+    const actions = { activate, toggleSection, toggleGroup, setPreviewExtra, menu, longPress,
       rename: renameChat, confirmSwipeDelete, drop, dropSection };
     // Retained row callbacks read the actions from the latest render.
     const layoutActions = ctx.useRef("native-sidebar-layout-actions", actions);
     Object.assign(layoutActions.current, actions);
     items = nativeSidebarItems(ctx, current.current, { data, query: state.query,
-      collapsed: state.collapsed, expandedGroups: state.expandedGroups, busy: state.busy },
+      collapsed: state.collapsed, expandedGroups: state.expandedGroups, previewExtras: state.previewExtras, busy: state.busy },
       layoutActions.current, state.defaultAvatar);
   }
   else if (state.loading) rows.push(ctx.UI.Box({ fillMaxWidth: true, height: 80, contentAlignment: "center" },
