@@ -204,6 +204,22 @@ impl HostRuntimeTaskSchedulerHost for NativeHostRuntimeTaskSchedulerHost {
             .as_millis() as u64)
     }
 
+    /// Offload CPU work to the shared driver's bounded helper pool. Keep one
+    /// helper available for I/O and retain normal queue admission and poll monitoring.
+    fn scheduleHostComputation(&self, name: &str, task: HostRuntimeTask) -> HostResult<()> {
+        static COMPUTE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        self.scheduleHostRuntimeBlockingAsyncTask(name, Box::new(move || Box::pin(async move {
+            let permit = COMPUTE.acquire().await.expect("compute semaphore is never closed");
+            let result = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                task();
+            }).await;
+            if let Err(error) = result {
+                operit_host_api::logHostError("HostComputation", &error.to_string());
+            }
+        })))
+    }
+
     /// Admits synchronous work without blocking task submission or cooperative execution.
     fn scheduleHostRuntimeTask(&self, name: &str, task: HostRuntimeTask) -> HostResult<()> {
         schedule(
@@ -727,6 +743,29 @@ mod admission_tests {
     use super::*;
     use std::sync::mpsc;
     use std::time::Duration;
+
+    /// A CPU job must leave its affine owner free to run timers and resume there afterwards.
+    #[test]
+    fn computation_runs_outside_the_poll_worker() {
+        let scheduler = NativeHostRuntimeTaskSchedulerHost::new();
+        let (done, result) = mpsc::channel();
+        scheduler.scheduleHostRuntimeAsyncTask("compute-test", Box::new(move || Box::pin(async move {
+            let owner = std::thread::current().id();
+            let (release, wait) = mpsc::channel();
+            let job = operit_host_api::runHostComputation(&scheduler, "index-test", move || {
+                wait.recv_timeout(Duration::from_secs(3)).unwrap();
+                std::thread::current().id()
+            });
+            let (worker, ()) = tokio::join!(job, async {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                release.send(()).unwrap();
+            });
+            assert_ne!(worker.unwrap(), owner);
+            assert_eq!(std::thread::current().id(), owner);
+            done.send(()).unwrap();
+        }))).unwrap();
+        result.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
 
     /// Network waits share the bounded cooperative workers instead of owning a feature pool.
     #[test]
