@@ -202,13 +202,13 @@ fn copied_database_trees_sync_without_policy_or_repeated_inventory_changes() {
     assert_eq!(b.host.readBytes("workspaces/healthy/note.txt").unwrap(), b"independent user file");
     for node in [&a, &b] {
         let history = node.ops();
-        let versions = node.host.readBytes("runtime/sync/entity_versions.jsonl").unwrap();
+        let versions = node.log().shouldApplyOperations(&history).unwrap();
         for _ in 0..5 {
             // Each call creates a fresh store, including reloading its durable inventory.
             assert_eq!(node.workspace().scan().unwrap(), 0);
         }
         assert_eq!(node.ops(), history);
-        assert_eq!(node.host.readBytes("runtime/sync/entity_versions.jsonl").unwrap(), versions);
+        assert_eq!(node.log().shouldApplyOperations(&history).unwrap(), versions);
     }
 
     let path = &copied_files[0].0;

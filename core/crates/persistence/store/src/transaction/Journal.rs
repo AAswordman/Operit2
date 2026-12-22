@@ -4,6 +4,7 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 
 use crate::LegacyTransactionImport::JournalRecord;
+use super::Revision;
 use crate::SyncOperationStore::{SyncOperation, SyncOperationStoreError as Error, SyncReceipt};
 
 pub(crate) struct Journal(pub(super) Box<dyn RuntimeSqliteConnection>);
@@ -37,6 +38,9 @@ impl Journal {
             CREATE TABLE IF NOT EXISTS transaction_files(path TEXT PRIMARY KEY,encrypted INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS transaction_authors(origin TEXT PRIMARY KEY,sequence INTEGER NOT NULL,logical_time INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS originals_target ON originals(target,pending,business_time);
+            CREATE TABLE IF NOT EXISTS entity_versions(
+                entity_key TEXT PRIMARY KEY, business_time INTEGER NOT NULL,
+                origin TEXT NOT NULL, sequence INTEGER NOT NULL) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS journal_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);")?;
         connection.executeBatch(super::compaction::SCHEMA)?;
         connection.executeBatch(super::preference_state::SCHEMA)?;
@@ -76,6 +80,59 @@ impl Journal {
                 Err(error)
             }
         }
+    }
+
+    /// Stores the same total order as Revision; bootstrap explicitly replaces prior state.
+    pub(crate) fn write_entity_version(
+        tx: &mut dyn RuntimeSqliteTransaction, key: &str, order: &Revision, bootstrap: bool,
+    ) -> Result<(), Error> {
+        tx.execute("INSERT INTO entity_versions(entity_key,business_time,origin,sequence) VALUES(?1,?2,?3,?4)
+            ON CONFLICT(entity_key) DO UPDATE SET business_time=excluded.business_time,
+                origin=excluded.origin,sequence=excluded.sequence
+            WHERE ?5 OR (excluded.business_time,excluded.origin,excluded.sequence) > (business_time,origin,sequence)",
+            vec![text(key), SqliteValue::Integer(order.createdAt), text(&order.originDeviceId),
+                SqliteValue::Integer(order.sequence), SqliteValue::Integer(i64::from(bootstrap))])?;
+        Ok(())
+    }
+
+    /// Reads only the requested conflict keys in one indexed snapshot.
+    pub(crate) fn entity_versions(&mut self, keys: &[String]) -> Result<BTreeMap<String, Revision>, Error> {
+        let mut versions = BTreeMap::new();
+        for row in self.0.query("SELECT entity_key,business_time,origin,sequence FROM entity_versions
+            WHERE entity_key IN (SELECT value FROM json_each(?1))", vec![text(&serde_json::to_string(keys)?)])? {
+            versions.insert(row.valueAt(0)?.asString()?, Revision {
+                createdAt: row.valueAt(1)?.asI64()?, originDeviceId: row.valueAt(2)?.asString()?,
+                sequence: row.valueAt(3)?.asI64()?,
+            });
+        }
+        Ok(versions)
+    }
+
+    /// Reports whether legacy versions were migrated or explicitly retired.
+    pub(crate) fn entity_versions_imported(&mut self) -> Result<bool, Error> {
+        Ok(!self.0.query("SELECT 1 FROM journal_meta WHERE key='entity_versions_imported'", vec![])?.is_empty())
+    }
+
+    /// Only a committed import with zero damaged records permits source removal.
+    pub(crate) fn entity_versions_cleanup_ready(&mut self) -> Result<bool, Error> {
+        Ok(!self.0.query("SELECT 1 FROM journal_meta WHERE key='entity_versions_imported' AND value='0'", vec![])?.is_empty())
+    }
+
+    /// Commit only explicit application records. An archived original is not proof of application.
+    pub(crate) fn import_entity_versions(&mut self, versions: &BTreeMap<String, Revision>, damaged: usize) -> Result<(), Error> {
+        self.transaction(|tx| {
+            // A concurrent migration or retirement can finish while the legacy file is read.
+            if !tx.query("SELECT 1 FROM journal_meta WHERE key='entity_versions_imported'", vec![])?.is_empty() {
+                return Ok(());
+            }
+            for (key, order) in versions {
+                Self::write_entity_version(tx, key, order, false)?;
+            }
+            tx.execute("INSERT INTO journal_meta VALUES('entity_versions_imported',?1)", vec![text(
+                &if versions.is_empty() && damaged == 0 { "absent".into() } else { damaged.to_string() }
+            )])?;
+            Ok(())
+        })
     }
 
     /// Validation and publication share a SQL transaction, including duplicate IDs in a batch.
@@ -225,12 +282,6 @@ impl Journal {
         })
     }
 
-    pub(crate) fn skipped_ids(&mut self, domain: Option<&str>) -> Result<Vec<String>, Error> {
-        self.0.query("SELECT id FROM originals WHERE pending=2 AND (?1 IS NULL OR domain=?1) ORDER BY id",
-            vec![domain.map(text).unwrap_or(SqliteValue::Null)])?.into_iter()
-            .map(|row| Ok(row.valueAt(0)?.asString()?)).collect()
-    }
-
     pub(crate) fn complete(&mut self, operations: &[SyncOperation],
         mut canonical_stored: impl FnMut(&str, &str) -> Result<String, Error>,
     ) -> Result<(), Error> {
@@ -363,10 +414,6 @@ impl Journal {
     pub(crate) fn has_legacy_preference_owner(&mut self, path: &str) -> Result<bool, Error> {
         Ok(!self.0.query("SELECT 1 FROM transaction_owners WHERE path=?1
             AND NOT EXISTS(SELECT 1 FROM preference_state_layout WHERE path=?1)", vec![text(path)])?.is_empty())
-    }
-
-    pub(crate) fn owner_state(&mut self, path: &str) -> Result<Option<super::kernel::OwnerState>, Error> {
-        self.owner_state_for_write(path, true)
     }
 
     /// Increment batches need current totals and versions, independently of retained contributions.

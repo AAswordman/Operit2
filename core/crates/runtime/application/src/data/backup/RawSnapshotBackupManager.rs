@@ -364,13 +364,13 @@ mod tests {
             assert_eq!(workspace.scan().unwrap(), 2);
             let journal = SyncOperationStore::new(destination.host.clone(), RUNTIME_SYNC_DIR_PATH);
             let operations = journal.operationsSince(&SyncClock::empty(), &[], 100).unwrap();
-            let versions = destination.host.readBytes("runtime/sync/entity_versions.jsonl").unwrap();
+            let versions = journal.shouldApplyOperations(&operations).unwrap();
             for _ in 0..5 {
                 assert_eq!(WorkspaceFileSyncStore::new(destination.host.clone(), RUNTIME_SYNC_DIR_PATH)
                     .scan().unwrap(), 0);
             }
             assert_eq!(journal.operationsSince(&SyncClock::empty(), &[], 100).unwrap(), operations);
-            assert_eq!(destination.host.readBytes("runtime/sync/entity_versions.jsonl").unwrap(), versions);
+            assert_eq!(journal.shouldApplyOperations(&operations).unwrap(), versions);
 
             // Subsequent application writes and another device restore use the same path.
             workspace.trackPaths(&[&database], || {
