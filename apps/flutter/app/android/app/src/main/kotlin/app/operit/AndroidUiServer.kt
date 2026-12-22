@@ -105,11 +105,6 @@ internal class AndroidUiServer(private val context: Context) {
         server?.let { call(it, JSONObject().put("operation", "close_windows")) }
     }
 
-    /** Ends the AI display-power lease without creating a server or affecting remote viewers. */
-    fun finishAutomation() {
-        if (server != null) executeAutomation(JSONObject().put("operation", "end_ui_operation").put("parameters", JSONObject()))
-    }
-
     /** Disposes windows through Host scheduling without blocking Android's lifecycle thread. */
     fun release() {
         released = true
