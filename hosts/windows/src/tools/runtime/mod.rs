@@ -41,10 +41,14 @@ impl ManagedRuntimeHost for WindowsManagedRuntimeHost {
         let mut command = match action {
             RuntimePathAction::Reveal => {
                 let mut command = background_command("explorer.exe");
-                if !target.is_dir() {
-                    command.arg("/select,");
+                let native = path.replace('/', "\\");
+                if target.is_dir() {
+                    command.arg(native);
+                } else {
+                    // Explorer only parses /select when the Windows-separated path
+                    // is attached to it; a separate argument opens the default root.
+                    command.raw_arg(format!("/select,\"{native}\""));
                 }
-                command.arg(path);
                 command
             }
             RuntimePathAction::Terminal => {
