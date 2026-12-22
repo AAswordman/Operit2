@@ -129,6 +129,56 @@ void main() {
     expect(find.text('Frontend toast'), findsNothing);
   });
 
+  testWidgets('toast and snack-bar notices are announced as live regions', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    const snackBarMessage = 'Model processing failed';
+    const toastMessage = 'Update check completed';
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(
+          useMaterial3: false,
+          splashFactory: NoSplash.splashFactory,
+        ),
+        builder: (context, child) => Material(
+          child: AppToastHost(child: MacNoticeScaffoldMessenger(child: child!)),
+        ),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => ScaffoldMessenger.of(
+                context,
+              ).showSnackBar(const SnackBar(content: Text(snackBarMessage))),
+              child: const Text('Show model error'),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Show model error'));
+    await _pumpNotice(tester);
+    expect(
+      tester.getSemantics(find.text(snackBarMessage)),
+      isSemantics(label: snackBarMessage, isLiveRegion: true),
+    );
+
+    AppToastController.instance.reset();
+    await _pumpNotice(tester);
+    AppToastController.instance.show(toastMessage);
+    await _pumpNotice(tester);
+    expect(
+      tester.getSemantics(find.text(toastMessage)),
+      isSemantics(label: toastMessage, isLiveRegion: true),
+    );
+
+    AppToastController.instance.reset();
+    await _pumpNotice(tester);
+    await tester.pumpWidget(const SizedBox.shrink());
+    semantics.dispose();
+  });
+
   testWidgets(
     'duplicate package snack bars show localized instructions and retain diagnostics',
     (tester) async {

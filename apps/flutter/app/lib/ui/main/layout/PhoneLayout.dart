@@ -487,7 +487,15 @@ class _PhoneLayoutState extends State<PhoneLayout>
                             // Fade controls without isolating the backdrop.
                             child: Opacity(
                               opacity: clampedDrawerContentAlpha,
-                              child: animatedChild.drawerContent,
+                              child: Semantics(
+                                scopesRoute: true,
+                                namesRoute: true,
+                                explicitChildNodes: true,
+                                label: MaterialLocalizations.of(
+                                  context,
+                                ).drawerLabel,
+                                child: animatedChild.drawerContent,
+                              ),
                             ),
                           ),
                         ),

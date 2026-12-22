@@ -539,6 +539,7 @@ class _ChatContextStatsTopBarButtonState
         (_summary?.currentWindowSize ?? 0) > 0 &&
         _processingState.tag != 'Summarizing';
     return OperitModalOverlay(
+      semanticLabel: context.l10n.uiContextUsagePanelChildren,
       onDismiss: _closeMenu,
       children: <Widget>[
         CustomSingleChildLayout(

@@ -1,7 +1,7 @@
 // ignore_for_file: file_names
 
 import 'dart:math' as math;
-import 'dart:ui' show ImageFilter, lerpDouble;
+import 'dart:ui' show ImageFilter, SemanticsRole, lerpDouble;
 
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
@@ -145,11 +145,15 @@ class SatinSectionCard extends StatelessWidget {
                       const SizedBox(width: 8),
                     ],
                     Expanded(
-                      child: Text(
-                        title,
-                        style: SettingsControlStyles.sectionTitleTextStyle(
-                          context,
-                        ).copyWith(fontSize: 13.5, letterSpacing: 0.15),
+                      child: Semantics(
+                        container: true,
+                        header: true,
+                        child: Text(
+                          title,
+                          style: SettingsControlStyles.sectionTitleTextStyle(
+                            context,
+                          ).copyWith(fontSize: 13.5, letterSpacing: 0.15),
+                        ),
                       ),
                     ),
                     if (action != null) ...<Widget>[
@@ -1070,101 +1074,109 @@ class _SatinCollapsibleSectionCardState
               onExit: (_) {
                 if (_hovered) setState(() => _hovered = false);
               },
-              child: InkWell(
-                borderRadius: _expanded
-                    ? const BorderRadius.vertical(top: Radius.circular(14))
-                    : radius,
-                onTap: () => setState(() => _expanded = !_expanded),
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(13, 11, 13, 11),
-                  child: Row(
-                    children: <Widget>[
-                      if (widget.leadingBuilder != null) ...<Widget>[
-                        widget.leadingBuilder!(context, _expanded, _hovered),
-                        const SizedBox(width: 10),
-                      ] else if (widget.icon != null) ...<Widget>[
-                        Container(
-                          width: 22,
-                          height: 22,
-                          decoration: BoxDecoration(
-                            color: colorScheme.primary.withValues(
-                              alpha: isDark ? 0.14 : 0.11,
+              child: Semantics(
+                container: true,
+                header: true,
+                button: true,
+                expanded: _expanded,
+                child: InkWell(
+                  borderRadius: _expanded
+                      ? const BorderRadius.vertical(top: Radius.circular(14))
+                      : radius,
+                  onTap: () => setState(() => _expanded = !_expanded),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(13, 11, 13, 11),
+                    child: Row(
+                      children: <Widget>[
+                        if (widget.leadingBuilder != null) ...<Widget>[
+                          widget.leadingBuilder!(context, _expanded, _hovered),
+                          const SizedBox(width: 10),
+                        ] else if (widget.icon != null) ...<Widget>[
+                          Container(
+                            width: 22,
+                            height: 22,
+                            decoration: BoxDecoration(
+                              color: colorScheme.primary.withValues(
+                                alpha: isDark ? 0.14 : 0.11,
+                              ),
+                              borderRadius: BorderRadius.circular(6.5),
                             ),
-                            borderRadius: BorderRadius.circular(6.5),
+                            child: Icon(
+                              widget.icon,
+                              size: 13.5,
+                              color: colorScheme.primary,
+                            ),
                           ),
-                          child: Icon(
-                            widget.icon,
-                            size: 13.5,
-                            color: colorScheme.primary,
+                          const SizedBox(width: 8),
+                        ],
+                        Expanded(
+                          child: Text(
+                            widget.title,
+                            style: SettingsControlStyles.sectionTitleTextStyle(
+                              context,
+                            ).copyWith(fontSize: 13.5, letterSpacing: 0.15),
                           ),
                         ),
-                        const SizedBox(width: 8),
-                      ],
-                      Expanded(
-                        child: Text(
-                          widget.title,
-                          style: SettingsControlStyles.sectionTitleTextStyle(
-                            context,
-                          ).copyWith(fontSize: 13.5, letterSpacing: 0.15),
-                        ),
-                      ),
-                      if (widget.summaryChip != null) ...<Widget>[
-                        DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: satin.trackFill.withValues(alpha: 0.72),
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(
-                              color: satin.trackBorder.withValues(alpha: 0.45),
-                              width: 0.75,
+                        if (widget.summaryChip != null) ...<Widget>[
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: satin.trackFill.withValues(alpha: 0.72),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: satin.trackBorder.withValues(
+                                  alpha: 0.45,
+                                ),
+                                width: 0.75,
+                              ),
                             ),
-                          ),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 3,
-                            ),
-                            child: Text(
-                              widget.summaryChip!,
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w500,
-                                color: colorScheme.onSurfaceVariant,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              child: Text(
+                                widget.summaryChip!,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w500,
+                                  color: colorScheme.onSurfaceVariant,
+                                ),
                               ),
                             ),
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                      ],
-                      if (widget.action != null) ...<Widget>[
-                        widget.action!,
-                        const SizedBox(width: 8),
-                      ],
-                      AnimatedContainer(
-                        duration: const Duration(milliseconds: 160),
-                        width: 24,
-                        height: 24,
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(7),
-                          color: _hovered
-                              ? colorScheme.primary.withValues(
-                                  alpha: isDark ? 0.14 : 0.10,
-                                )
-                              : colorScheme.onSurface.withValues(alpha: 0.05),
-                        ),
-                        child: AnimatedRotation(
-                          turns: _expanded ? 0.5 : 0.0,
-                          duration: const Duration(milliseconds: 220),
-                          curve: Curves.easeOutCubic,
-                          child: Icon(
-                            Icons.keyboard_arrow_down_rounded,
-                            size: 17,
+                          const SizedBox(width: 8),
+                        ],
+                        if (widget.action != null) ...<Widget>[
+                          widget.action!,
+                          const SizedBox(width: 8),
+                        ],
+                        AnimatedContainer(
+                          duration: const Duration(milliseconds: 160),
+                          width: 24,
+                          height: 24,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(7),
                             color: _hovered
-                                ? colorScheme.primary
-                                : colorScheme.onSurfaceVariant,
+                                ? colorScheme.primary.withValues(
+                                    alpha: isDark ? 0.14 : 0.10,
+                                  )
+                                : colorScheme.onSurface.withValues(alpha: 0.05),
+                          ),
+                          child: AnimatedRotation(
+                            turns: _expanded ? 0.5 : 0.0,
+                            duration: const Duration(milliseconds: 220),
+                            curve: Curves.easeOutCubic,
+                            child: Icon(
+                              Icons.keyboard_arrow_down_rounded,
+                              size: 17,
+                              color: _hovered
+                                  ? colorScheme.primary
+                                  : colorScheme.onSurfaceVariant,
+                            ),
                           ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -1632,6 +1644,7 @@ Future<T?> showSatinModalDialog<T>({
 class SatinModalShell extends StatelessWidget {
   const SatinModalShell({
     super.key,
+    required this.semanticLabel,
     required this.width,
     this.height,
     this.maxHeight,
@@ -1641,6 +1654,7 @@ class SatinModalShell extends StatelessWidget {
     this.animateDimensions = true,
   });
 
+  final String semanticLabel;
   final double width;
   final double? height;
   final double? maxHeight;
@@ -1715,29 +1729,36 @@ class SatinModalShell extends StatelessWidget {
       ],
     );
 
-    return SafeArea(
-      minimum: margin is EdgeInsets ? margin as EdgeInsets : EdgeInsets.zero,
-      child: Padding(
-        padding: margin is EdgeInsets ? EdgeInsets.zero : margin,
-        child: Material(
-          type: MaterialType.transparency,
-          child: animateDimensions
-              ? AnimatedContainer(
-                  duration: const Duration(milliseconds: 300),
-                  curve: const Cubic(0.22, 1.0, 0.36, 1.0),
-                  width: width,
-                  height: height,
-                  constraints: boxConstraints,
-                  decoration: boxDecoration,
-                  child: surfaceChild,
-                )
-              : Container(
-                  width: width,
-                  height: height,
-                  constraints: boxConstraints,
-                  decoration: boxDecoration,
-                  child: surfaceChild,
-                ),
+    return Semantics(
+      // showGeneralDialog already supplies the route scope.
+      role: SemanticsRole.dialog,
+      namesRoute: true,
+      label: semanticLabel,
+      explicitChildNodes: true,
+      child: SafeArea(
+        minimum: margin is EdgeInsets ? margin as EdgeInsets : EdgeInsets.zero,
+        child: Padding(
+          padding: margin is EdgeInsets ? EdgeInsets.zero : margin,
+          child: Material(
+            type: MaterialType.transparency,
+            child: animateDimensions
+                ? AnimatedContainer(
+                    duration: const Duration(milliseconds: 300),
+                    curve: const Cubic(0.22, 1.0, 0.36, 1.0),
+                    width: width,
+                    height: height,
+                    constraints: boxConstraints,
+                    decoration: boxDecoration,
+                    child: surfaceChild,
+                  )
+                : Container(
+                    width: width,
+                    height: height,
+                    constraints: boxConstraints,
+                    decoration: boxDecoration,
+                    child: surfaceChild,
+                  ),
+          ),
         ),
       ),
     );

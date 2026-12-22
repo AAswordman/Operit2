@@ -1,11 +1,26 @@
-import 'dart:ui' show SemanticsAction, SemanticsActionEvent;
+import 'dart:ui'
+    show SemanticsAction, SemanticsActionEvent, SemanticsRole, Tristate;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/ui/features/settings/components/SettingsSatinControls.dart';
+import 'package:operit2/data/preferences/UserPreferencesManager.dart';
+import 'package:operit2/ui/theme/OperitTheme.dart';
 
 Widget _app(Widget child) => MaterialApp(
   home: Scaffold(
+    body: Center(child: SizedBox(width: 360, child: child)),
+  ),
+);
+
+// Glass surfaces need the same theme scope as the production settings route.
+Widget _glassApp(Widget child) => OperitTheme(
+  initialThemePreferenceSnapshot:
+      UserPreferencesManager.defaultThemePreferenceSnapshot,
+  initialThemeIsReady: false,
+  unconfiguredChildEnabled: true,
+  hostInteractionHostsEnabled: false,
+  child: Scaffold(
     body: Center(child: SizedBox(width: 360, child: child)),
   ),
 );
@@ -21,6 +36,138 @@ void _perform(WidgetTester tester, Finder finder, SemanticsAction action) {
 }
 
 void main() {
+  testWidgets('section headings keep actions separate and expose expansion', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    await tester.pumpWidget(
+      _glassApp(
+        Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SatinSectionCard(
+              title: 'Basics',
+              action: TextButton(onPressed: () {}, child: const Text('Reset')),
+              children: [
+                TextButton(
+                  onPressed: () {},
+                  child: const Text('Basic setting'),
+                ),
+              ],
+            ),
+            SatinCollapsibleSectionCard(
+              title: 'Advanced',
+              summaryChip: '2 options',
+              action: TextButton(onPressed: () {}, child: const Text('Help')),
+              children: [
+                TextButton(
+                  onPressed: () {},
+                  child: const Text('Advanced setting'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+    final basics = find.semantics.byLabel('Basics').evaluate().single;
+    expect(basics.getSemanticsData().flagsCollection.isHeader, isTrue);
+    final advanced = find.semantics.byPredicate(
+      (node) =>
+          node.getSemanticsData().flagsCollection.isHeader &&
+          node.label.contains('Advanced'),
+    );
+    final heading = advanced.evaluate().single;
+    final data = heading.getSemanticsData();
+    expect(data.flagsCollection.isButton, isTrue);
+    expect(data.flagsCollection.isExpanded, Tristate.isTrue);
+    expect(data.hasAction(SemanticsAction.tap), isTrue);
+    for (final label in [
+      'Reset',
+      'Help',
+      'Basic setting',
+      'Advanced setting',
+    ]) {
+      final node = find.semantics.byLabel(label).evaluate().single;
+      expect(node.getSemanticsData().flagsCollection.isHeader, isFalse);
+    }
+    tester.binding.performSemanticsAction(
+      SemanticsActionEvent(
+        type: SemanticsAction.tap,
+        viewId: tester.view.viewId,
+        nodeId: heading.id,
+      ),
+    );
+    await tester.pumpAndSettle();
+    final collapsed = advanced.evaluate().single;
+    expect(collapsed.id, heading.id);
+    expect(
+      collapsed.getSemanticsData().flagsCollection.isExpanded,
+      Tristate.isFalse,
+    );
+    expect(find.semantics.byLabel('Advanced setting'), findsNothing);
+    expect(find.semantics.byLabel('Help'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    semantics.dispose();
+  });
+
+  testWidgets('satin modal names the existing route without adding a scope', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    late BuildContext host;
+    await tester.pumpWidget(
+      _glassApp(
+        Builder(
+          builder: (context) {
+            host = context;
+            return const Text('Settings page');
+          },
+        ),
+      ),
+    );
+    final routes = find.semantics.byPredicate(
+      (node) => node.getSemanticsData().flagsCollection.scopesRoute,
+    );
+    final initialRouteCount = routes.evaluate().length;
+    final initialRouteId = routes.evaluate().single.id;
+    final closed = showSatinModalDialog<void>(
+      context: host,
+      builder: (context) => SatinModalShell(
+        semanticLabel: 'API key editor',
+        width: 320,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('API key'),
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Save key'),
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final dialog = find.semantics.byLabel('API key editor').evaluate().single;
+    final data = dialog.getSemanticsData();
+    expect(data.role, SemanticsRole.dialog);
+    expect(data.flagsCollection.namesRoute, isTrue);
+    expect(data.flagsCollection.scopesRoute, isFalse);
+    expect(routes.evaluate(), hasLength(1));
+    expect(routes.evaluate().single.id, isNot(initialRouteId));
+    expect(find.semantics.byLabel('Save key'), findsOneWidget);
+    expect(find.semantics.byLabel('Settings page'), findsNothing);
+    _perform(tester, find.bySemanticsLabel('Save key'), SemanticsAction.tap);
+    await tester.pumpAndSettle();
+    await closed;
+    expect(routes.evaluate().length, initialRouteCount);
+    expect(find.semantics.byLabel('API key editor'), findsNothing);
+    expect(find.semantics.byLabel('Settings page'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    semantics.dispose();
+  });
+
   testWidgets('standalone switch exposes its name, state and one action', (
     tester,
   ) async {

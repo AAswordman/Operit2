@@ -251,6 +251,7 @@ class _ClassicChatInputSectionState extends State<ClassicChatInputSection>
           width: placement.width,
           maxHeight: placement.maxHeight,
           onDismiss: _dismissInputMenuPopupAnimated,
+          semanticLabel: context.l10n.settings,
           child: InputMenuPopupTransition(
             key: _inputMenuTransitionKey,
             alignment: Alignment.bottomLeft,
@@ -293,6 +294,7 @@ class _ClassicChatInputSectionState extends State<ClassicChatInputSection>
           width: placement.width,
           maxHeight: placement.maxHeight,
           onDismiss: _dismissAttachmentPopup,
+          semanticLabel: context.l10n.addAttachment,
           child: ChatAttachmentMenuPopup(
             clients: widget.viewModel.clients,
             chatId: widget.currentChatId,
@@ -913,6 +915,7 @@ class _ClassicPopupShell extends StatelessWidget {
     required this.bottom,
     required this.width,
     required this.maxHeight,
+    required this.semanticLabel,
     required this.onDismiss,
     required this.child,
   });
@@ -921,6 +924,7 @@ class _ClassicPopupShell extends StatelessWidget {
   final double bottom;
   final double width;
   final double maxHeight;
+  final String semanticLabel;
   final VoidCallback onDismiss;
   final Widget child;
 
@@ -928,6 +932,7 @@ class _ClassicPopupShell extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return OperitModalOverlay(
+      semanticLabel: semanticLabel,
       onDismiss: onDismiss,
       children: <Widget>[
         Positioned(

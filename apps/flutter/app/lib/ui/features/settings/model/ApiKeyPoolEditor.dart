@@ -866,13 +866,13 @@ class _ApiKeyPoolEditorState extends State<ApiKeyPoolEditor> {
         autovalidateMode: AutovalidateMode.onUserInteractionIfError,
         validator: (entries) =>
             (widget.allowEmpty && entries!.isEmpty) ||
-            entries!.any(
-              (entry) =>
-                  entry.isEnabled &&
-                  entry.key.trim().isNotEmpty &&
-                  entry.availabilityStatus !=
-                      core.ApiKeyAvailabilityStatus.unavailable,
-            )
+                entries!.any(
+                  (entry) =>
+                      entry.isEnabled &&
+                      entry.key.trim().isNotEmpty &&
+                      entry.availabilityStatus !=
+                          core.ApiKeyAvailabilityStatus.unavailable,
+                )
             ? null
             : l10n.settingsModelPoolNoEligible,
         builder: (field) => Column(
@@ -1106,6 +1106,7 @@ class _EditApiKeyDialogState extends State<_EditApiKeyDialog> {
     final width = (viewport.width - 48).clamp(300.0, 480.0).toDouble();
 
     return SatinModalShell(
+      semanticLabel: l10n.settingsModelEditApiKey,
       width: width,
       animateDimensions: false,
       child: Form(
@@ -1135,11 +1136,15 @@ class _EditApiKeyDialogState extends State<_EditApiKeyDialog> {
                   ),
                   const SizedBox(width: 10),
                   Expanded(
-                    child: Text(
-                      l10n.settingsModelEditApiKey,
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w700,
+                    child: Semantics(
+                      container: true,
+                      header: true,
+                      child: Text(
+                        l10n.settingsModelEditApiKey,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ),
                   ),
