@@ -155,6 +155,13 @@ impl SyncReceipt {
     }
     /// Adds one committed operation without acknowledging any missing predecessor.
     pub fn observe(&mut self, origin: &str, sequence: i64) {
+        // Ordered journal and SQL scans usually extend the last interval by one.
+        if let Some(last) = self.ranges.get_mut(origin).and_then(|ranges| ranges.last_mut()) {
+            if last[1].checked_add(1) == Some(sequence) {
+                last[1] = sequence;
+                return;
+            }
+        }
         self.observeRange(origin, sequence, sequence);
     }
     /// Unions one durable source interval with the existing exact intervals.

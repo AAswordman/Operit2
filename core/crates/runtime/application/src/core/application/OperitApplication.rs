@@ -1063,23 +1063,25 @@ impl OperitApplication {
     /// Advertises exact durable receipts and separately reports unapplied data.
     #[allow(non_snake_case)]
     pub fn syncClock(&self) -> Result<serde_json::Value, String> {
+        let started = currentTimeMillis();
         let storage = self
             .hostManager
             .runtimeStorageHost
             .clone()
             .ok_or("RuntimeStorageHost is not registered for persistent sync")?;
         let mut errors = PreferenceSpaceMerge::prepare(storage);
-        if let Err(error) = self
-            .runtimeWorkspaceFileSyncStore()
-            .and_then(|store| store.materializeDeferred())
-        {
+        let managedFiles = self.runtimeWorkspaceFileSyncStore()?;
+        if let Err(error) = managedFiles.materializeDeferred() {
             errors.push(format!("workspace materialization: {error}"));
         }
         let store = self.runtimeSyncOperationStore()?;
         errors.extend(store.publishPreferenceOutboxes().map_err(|error| error.to_string())?);
+        let prepared = currentTimeMillis();
         let registry = self.transactionSourceRegistry()?;
-        let summary = store.synchronizationSummary(self.runtimeChatSyncStore().and_then(|store| store.localClock().map_err(|error| error.to_string()))).map_err(|e|e.to_string())?;
+        let summary = store.synchronizationSummary(self.chatSyncClock()).map_err(|e|e.to_string())?;
+        let summarized = currentTimeMillis();
         let (receipt,failures) = registry.receipt()?;
+        let received = currentTimeMillis();
         errors.extend(failures);
         let pending = store.applicationOperations().map_err(|e|e.to_string())?;
         let mut states = BTreeMap::<&str, &SyncOperation>::new();
@@ -1090,10 +1092,7 @@ impl OperitApplication {
             }
         }
         let mut blobs = BTreeMap::new();
-        let managedFiles = self.runtimeWorkspaceFileSyncStore()?;
         for reference in managedFiles.deferredBlobs()? {
-            operit_util::AppLogger::AppLogger::trace("CoreSyncTrace", &format!(
-                "sync_clock.blob hash={} bytes={} source=deferred", syncTraceHashPrefix(&reference.contentHash), reference.size));
             blobs.insert(reference.contentHash.clone(), reference);
         }
         for operation in states.into_values() {
@@ -1110,6 +1109,8 @@ impl OperitApplication {
                 Err(error) => errors.push(format!("pending blob op={}: {error}", operation.opId)),
             }
         }
+        let planned = currentTimeMillis();
+        let blobCount = blobs.len();
         let mut result = serde_json::to_value(&receipt).map_err(|error| error.to_string())?;
         self.chatMessageSync.advertise(&receipt, &mut result);
         result["stateSummary"] = serde_json::json!(format!("digest:{summary}"));
@@ -1118,6 +1119,11 @@ impl OperitApplication {
         result["pendingBlobs"] = serde_json::to_value(blobs.into_values().collect::<Vec<_>>())
             .map_err(|error| error.to_string())?;
         result["errors"] = serde_json::json!(errors);
+        let finished = currentTimeMillis();
+        operit_util::AppLogger::AppLogger::trace("CoreSyncTrace", &format!(
+            "sync_clock.done prepareMs={} summaryMs={} receiptMs={} pendingMs={} encodeMs={} blobs={blobCount} elapsedMs={}",
+            prepared - started, summarized - prepared, received - summarized,
+            planned - received, finished - planned, finished - started));
         Ok(result)
     }
 
@@ -1159,10 +1165,16 @@ impl OperitApplication {
             serde_json::from_value(reference).map_err(|e| e.to_string())?)
     }
 
+    /// Reads the live SQL clock without repeating schema setup or compaction on every probe.
+    fn chatSyncClock(&self) -> Result<operit_store::SyncOperationStore::SyncClock, String> {
+        self.toolRuntimeDependencies.runtime_support().chatHistoryManager()?
+            .syncClock().map_err(|error| error.to_string())
+    }
+
     /// Returns the same change boundary carried by the ordinary synchronization receipt.
     #[allow(non_snake_case)]
     pub fn syncClockDigest(&self) -> Result<serde_json::Value, String> {
-        let digest = self.runtimeSyncOperationStore()?.synchronizationSummary(self.runtimeChatSyncStore().and_then(|store| store.localClock().map_err(|error| error.to_string()))).map_err(|e|e.to_string())?;
+        let digest = self.runtimeSyncOperationStore()?.synchronizationSummary(self.chatSyncClock()).map_err(|e|e.to_string())?;
         Ok(serde_json::json!({"digest":digest}))
     }
 
@@ -1300,12 +1312,10 @@ impl OperitApplication {
         ).map_err(|error| error.to_string())
     }
 
-    /// Opens synchronization against this application's own database and storage.
+    /// Shares the initialized store across receipt, page and consistency requests.
     pub(super) fn runtimeChatSyncStore(&self) -> Result<SqlChatSyncStore, String> {
-        SqlChatSyncStore::newWithStorage(
-            self.hostManager.runtimeStorageHost.clone().ok_or("Application runtime storage is unavailable")?,
-            RuntimeStorePaths::default(), self.runtimeDatabase()?.as_ref(),
-        ).map_err(|error| error.to_string())
+        let manager = self.toolRuntimeDependencies.runtime_support().chatHistoryManager()?;
+        Ok(manager.into_sync_store())
     }
 
     /// Consumes committed chat changes through the runtime queue, independently of sync results.

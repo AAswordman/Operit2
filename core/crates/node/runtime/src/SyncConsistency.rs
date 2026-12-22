@@ -36,8 +36,8 @@ impl SpacePersistenceSyncService {
         let startedAt = currentTimeMillis();
         let (local, remote) = self.consistencyReports(target).await?;
         if let Some((a,b)) = clocks {
-            if !reportsAtExchange(&local, &remote, &serde_json::from_value(a.clone()).map_err(|e|e.to_string())?,
-                &serde_json::from_value(b.clone()).map_err(|e|e.to_string())?)? {
+            if !reportsAtExchange(&local, &remote, &SyncReceipt::deserialize(a).map_err(|e|e.to_string())?,
+                &SyncReceipt::deserialize(b).map_err(|e|e.to_string())?)? {
                 operit_util::AppLogger::AppLogger::i("CoreSyncTrace", &format!("sync_consistency.recapture target={target} stage=exchange_boundary"));
                 return Ok(false);
             }
@@ -97,9 +97,13 @@ impl SpacePersistenceSyncService {
             }
         }
         // Only repairs invalidate the already verified content reports.
-        let (latest_local, latest_remote) = if correctionCount == 0 { (local, remote) }
-            else { self.consistencyReports(target).await? };
-        let complete = verifyReports(&latest_local, &latest_remote)?;
+        let complete = if correctionCount == 0 {
+            checkOwnerErrors(&local, &remote)?;
+            true
+        } else {
+            let (latest_local, latest_remote) = self.consistencyReports(target).await?;
+            verifyReports(&latest_local, &latest_remote)?
+        };
         operit_util::AppLogger::AppLogger::i("CoreSyncTrace", &format!(
             "sync_consistency.done target={target} mode=full_snapshot corrections={correctionCount} complete={complete} elapsedMs={}", currentTimeMillis() - startedAt));
         Ok(complete)
@@ -165,10 +169,16 @@ fn correctionPlans<'a>(local: &'a Report, remote: &'a Report, failed: &BTreeMap<
 }
 
 /// Completion requires equal synchronized contents; data failures are never deferred.
-fn verifyReports(local: &Report, remote: &Report) -> Result<bool, String> {
+fn checkOwnerErrors(local: &Report, remote: &Report) -> Result<(), String> {
     if !local.errors.is_empty() || !remote.errors.is_empty() {
         return Err(format!("Consistency check has owner errors: local={:?}; remote={:?}", local.errors, remote.errors));
     }
+    Ok(())
+}
+
+/// Recompute plans only for new reports captured after corrections.
+fn verifyReports(local: &Report, remote: &Report) -> Result<bool, String> {
+    checkOwnerErrors(local, remote)?;
     Ok(correctionPlans(local,remote,&BTreeMap::new())?.is_empty())
 }
 
