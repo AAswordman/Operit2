@@ -4,9 +4,47 @@
 #include <dwmapi.h>
 #include <windowsx.h>
 
+#include <map>
+#include <memory>
+
 #pragma comment(lib, "comctl32.lib")
 
 namespace {
+
+/// Carries the caption channel and zoom state of one subclassed window.
+struct ClientZoomState {
+  std::shared_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel;
+  bool maximized;
+};
+
+/// Keeps active zoom observers keyed by the window whose caption they drive.
+std::map<HWND, std::unique_ptr<ClientZoomState>> g_client_zoom_states;
+
+constexpr UINT_PTR kClientZoomSubclassId = 2;
+
+/// Sends the window's current zoom state whenever it differs from the last one.
+void PublishClientZoom(HWND window, ClientZoomState& state) {
+  const bool maximized = IsZoomed(window) != FALSE;
+  if (maximized == state.maximized) return;
+  state.maximized = maximized;
+  state.channel->InvokeMethod(
+      "maximizedChanged", std::make_unique<flutter::EncodableValue>(maximized));
+}
+
+/// Forwards zoom transitions into the caption while its window is alive.
+LRESULT CALLBACK ClientZoomProc(HWND window, UINT message, WPARAM wparam,
+                                LPARAM lparam, UINT_PTR id, DWORD_PTR) {
+  if (message == WM_NCDESTROY) {
+    RemoveWindowSubclass(window, ClientZoomProc, id);
+    g_client_zoom_states.erase(window);
+  } else if (message == WM_SIZE) {
+    const auto entry = g_client_zoom_states.find(window);
+    if (entry != g_client_zoom_states.end()) {
+      PublishClientZoom(window, *entry->second);
+    }
+  }
+  return DefSubclassProc(window, message, wparam, lparam);
+}
 
 /// Identifies windows whose caption and resize strips belong to Flutter.
 bool HasClientFrame(HWND window) {
@@ -111,4 +149,25 @@ bool ConfigureClientWindowFrame(HWND window, HWND view) {
   return SetWindowPos(window, nullptr, 0, 0, 0, 0,
                       SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
                       SWP_NOACTIVATE | SWP_FRAMECHANGED) != FALSE;
+}
+
+/// Starts sending zoom transitions to the engine that paints this window caption.
+void ObserveClientWindowZoom(
+    HWND window,
+    std::shared_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel) {
+  auto state = std::make_unique<ClientZoomState>();
+  state->maximized = IsZoomed(window) != FALSE;
+  state->channel = std::move(channel);
+  auto* const published = state.get();
+  g_client_zoom_states[window] = std::move(state);
+  SetWindowSubclass(window, ClientZoomProc, kClientZoomSubclassId, 0);
+  published->channel->InvokeMethod(
+      "maximizedChanged",
+      std::make_unique<flutter::EncodableValue>(published->maximized));
+}
+
+/// Releases the zoom observer before its engine messenger stops answering.
+void StopObservingClientWindowZoom(HWND window) {
+  RemoveWindowSubclass(window, ClientZoomProc, kClientZoomSubclassId);
+  g_client_zoom_states.erase(window);
 }
