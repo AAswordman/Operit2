@@ -424,6 +424,26 @@ mod bridge_tests {
         assert!(runtime.promises.borrow().is_empty());
     }
 
+    /// Binary readers preserve metadata and the exact bounds of a returned view.
+    #[test]
+    fn binary_binding_round_trips_a_subarray() {
+        let mut runtime = runtime();
+        runtime.registerHostJavaScriptBinaryFunction("readBytes", Arc::new(|args| {
+            Ok((args[0].clone(), vec![12, 34, 56, 78]))
+        })).unwrap();
+        runtime.registerHostJavaScriptFunction("inspectView", Arc::new(|args| {
+            let operit_host_api::HostJavaScriptValue::Buffer(bytes) = &args[0] else {
+                return Err(HostError::new("Expected a binary argument"));
+            };
+            Ok(serde_json::json!(bytes.as_ref()))
+        })).unwrap();
+        let value = runtime.evaluateHostJavaScriptString("binary.js", r#"
+            const {metadata, bytes} = readBytes({id:7});
+            JSON.stringify([metadata.id, inspectView(bytes.subarray(1,3))])
+        "#).unwrap();
+        assert_eq!(value, "[7,[34,56]]");
+    }
+
     /// Rejects unsupported top-level values before retaining a native Promise handle.
     #[test]
     fn structured_bindings_reject_non_json_arguments() {

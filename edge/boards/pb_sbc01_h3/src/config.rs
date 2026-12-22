@@ -78,6 +78,8 @@ fn usage() -> String {
     [
         "usage: operit-pb-sbc01-h3 [--bind <address:port>]",
         "       [--runtime-root <path>] [--workspace-root <path>] [--state-root <path>]",
+        #[cfg(all(target_arch = "arm", target_env = "gnu", target_abi = "eabihf"))]
+        "       operit-pb-sbc01-h3 --quickjs-notices",
     ]
     .join("\n")
 }
