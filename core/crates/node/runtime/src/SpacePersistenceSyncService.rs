@@ -54,6 +54,21 @@ const WORKSPACE_SCAN_ACTIVE_INTERVAL_MS: u64 = 2_000;
 /// Bound idle polling for local edits. Unchanged files
 /// reuse metadata and blob references; the five-second ceiling leaves time to apply.
 const WORKSPACE_SCAN_IDLE_INTERVAL_MS: u64 = 5_000;
+/// File discovery stays fast. A quiet scan need not repeat a successful
+/// peer probe, but keep a fallback for remote changes without notifications.
+const IDLE_PEER_PROBE_MS: i64 = 20_000;
+
+fn recentSuccess(at: i64, now: i64, window: i64) -> bool {
+    at > 0 && (0..window).contains(&now.saturating_sub(at))
+}
+
+fn needsIdleProbe<'a>(last: i64, now: i64, mut peers: impl Iterator<Item = &'a PeerSyncGate>) -> bool {
+    !recentSuccess(last, now, IDLE_PEER_PROBE_MS) || peers.any(|gate| {
+        gate.pendingWork || gate.correctionError.is_some()
+            || (gate.consecutiveFailures > 0 && gate.backoffElapsed(now))
+    })
+}
+
 const WORKSPACE_CHANGED: &str = "workspace_changed";
 const WORKSPACE_RETRY_POLL: &str = "workspace_retry_poll";
 
@@ -174,6 +189,8 @@ struct SpacePersistenceSyncState {
     peerChangesStop: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     synchronizationRequested: AtomicBool,
     synchronizationReasons: Mutex<BTreeSet<&'static str>>,
+    lastScanAt: AtomicI64,
+    lastCycleAt: AtomicI64,
     workspaceScanStop: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     peerGates: Mutex<BTreeMap<String, PeerSyncGate>>,
     progress: SyncProgressTracker,
@@ -207,6 +224,8 @@ impl SpacePersistenceSyncService {
             peerChangesStop: Mutex::new(None),
             synchronizationRequested: AtomicBool::new(false),
             synchronizationReasons: Mutex::new(BTreeSet::new()),
+            lastScanAt: AtomicI64::new(0),
+            lastCycleAt: AtomicI64::new(0),
             workspaceScanStop: Mutex::new(None),
             peerGates: Mutex::new(BTreeMap::new()),
             progress: SyncProgressTracker::default(),
@@ -340,9 +359,13 @@ impl SpacePersistenceSyncService {
                     if !state.active.load(Ordering::Acquire) { break; }
                     let service = SpacePersistenceSyncService { state };
                     let mut changes = 0;
+                    let scanStarted = currentTimeMillis();
                     if let Err(error) = crate::fault_isolation::run("workspace file scanner", || service.workspaceFiles().scan().map(|scanned| changes = scanned)) {
                         operit_util::AppLogger::AppLogger::w("SpacePersistenceSyncService",
                             &format!("Workspace scan failed; no missing-file deletions published: {error}"));
+                        service.state.lastScanAt.store(0, Ordering::Release);
+                    } else {
+                        service.state.lastScanAt.store(scanStarted, Ordering::Release);
                     }
                     // Reclamation belongs to background maintenance, never a file commit.
                     operit_store::SyncOperationStore::SyncOperationStore::new(
@@ -355,8 +378,14 @@ impl SpacePersistenceSyncService {
                     } else {
                         (intervalMs * 2).min(WORKSPACE_SCAN_IDLE_INTERVAL_MS)
                     };
-                    // Also retry interrupted transfers even when no new edits occur.
-                    let _ = service.scheduleSynchronization(if changes > 0 { WORKSPACE_CHANGED } else { WORKSPACE_RETRY_POLL });
+                    if changes > 0 {
+                        let _ = service.scheduleSynchronization(WORKSPACE_CHANGED);
+                    } else {
+                        let retry = service.state.peerGates.lock().map(|gates| needsIdleProbe(
+                            service.state.lastCycleAt.load(Ordering::Acquire), currentTimeMillis(), gates.values(),
+                        )).unwrap_or(true);
+                        if retry { let _ = service.scheduleSynchronization(WORKSPACE_RETRY_POLL); }
+                    }
                 }
             })),
         ).map_err(|e| e.to_string())?;
@@ -1403,9 +1432,12 @@ impl SpacePersistenceSyncService {
                     service.state.synchronizationRequested.store(false, Ordering::Release);
                     let reasons = std::mem::take(&mut *service.state.synchronizationReasons.lock()
                         .unwrap_or_else(|error| error.into_inner()));
-                    // A workspace tick has already scanned (and reported any failure).
-                    // Other wakeups keep the immediate scan before exchanging with peers.
-                    let scanWorkspace = !reasons.contains(WORKSPACE_CHANGED) && !reasons.contains(WORKSPACE_RETRY_POLL);
+                    // Connectivity and mutation events still probe peers immediately.
+                    // Avoid rewalking the same tree while the scanner's result is fresh.
+                    let scanWorkspace = !reasons.contains(WORKSPACE_CHANGED) && !reasons.contains(WORKSPACE_RETRY_POLL)
+                        && (reasons.contains("service_start") || reasons.contains("space_joined")
+                            || !recentSuccess(service.state.lastScanAt.load(Ordering::Acquire),
+                                currentTimeMillis(), WORKSPACE_SCAN_IDLE_INTERVAL_MS as i64));
                     let reasons = reasons.into_iter().collect::<Vec<_>>().join(",");
                     let synchronizedRevision = syncMutationRevision();
                     let syncStartedAt = currentTimeMillis();
@@ -1418,7 +1450,9 @@ impl SpacePersistenceSyncService {
                         ),
                         operit_util::AppLogger::VERBOSE_LEVEL_5,
                     );
-                    match crate::fault_isolation::operation("Space synchronization pass", service.synchronizeCycle(scanWorkspace)).await {
+                    let result = crate::fault_isolation::operation("Space synchronization pass", service.synchronizeCycle(scanWorkspace)).await;
+                    service.state.lastCycleAt.store(if result.is_ok() { currentTimeMillis() } else { 0 }, Ordering::Release);
+                    match result {
                         Ok(()) => {
                             operit_util::AppLogger::AppLogger::v_with_level(
                                 "SpacePersistenceSyncService",
@@ -1744,6 +1778,23 @@ mod page_budget_tests {
             toCoreValue(json!({"operations":operations})).unwrap());
         assert_eq!(toCoreValue(SyncOperationBatch::<Value> { operations: &[] }).unwrap(),
             toCoreValue(json!({"operations":[]})).unwrap());
+    }
+
+    #[test]
+    fn quiet_scans_preserve_pending_work_failure_retries_and_fallback_probes() {
+        let mut gate = PeerSyncGate::default();
+        let due = |now, gate: &PeerSyncGate| needsIdleProbe(100, now, std::iter::once(gate));
+        assert!(!due(5100, &gate));
+        assert!(due(100 + IDLE_PEER_PROBE_MS, &gate));
+        assert!(due(99, &gate));
+        assert!(needsIdleProbe(0, 1, std::iter::empty()));
+        gate.pendingWork = true;
+        assert!(due(101, &gate));
+        gate.pendingWork = false;
+        gate.consecutiveFailures = 1;
+        gate.nextFullSyncAllowedAt = 2100;
+        assert!(!due(2099, &gate));
+        assert!(due(2100, &gate));
     }
 
     #[test]
