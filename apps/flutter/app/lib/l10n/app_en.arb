@@ -3030,6 +3030,7 @@
       }
     }
   },
+  "workspaceSyncPolicyWarning": "Sync will skip workspace “{folder}” because .operit/sync.json is invalid or unreadable. Fix it manually or ask AI to help.",
   "workspaceMountStorageHint": "This synced folder is suitable for a few documents and attachments. Store large files and projects in a mounted folder.",
   "peerProtocolVersion": "Protocol v{version}",
   "@chatFileDownloadCount": {

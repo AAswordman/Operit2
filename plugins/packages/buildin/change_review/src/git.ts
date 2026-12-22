@@ -2,9 +2,11 @@ import { lineStats, type ReviewFile } from './model';
 
 /** Captures the unmodified output of the host's argument-vector executor. */
 export interface CommandOutput { exitCode: number | null; stdout: string; stderr: string; workingDirectory: string }
-export type RunCommand = (workspace: string, program: string, args: string[]) => Promise<CommandOutput>;
+export type WorkspaceFolder = { name: string; path: string };
+type GitTarget = WorkspaceFolder & { workspaceId: string; child?: string };
+export type RunCommand = (workspace: GitTarget, program: string, args: string[]) => Promise<CommandOutput>;
 export interface ResolvedPath { vfsPath: string; nativePath: string }
-export interface GitFile extends ReviewFile { root: string; workspace: string; status: string; untracked: boolean; originalPath: string | null; base: string | null; unborn: boolean; loaded?: boolean }
+export interface GitFile extends ReviewFile { root: string; workspace: GitTarget; status: string; untracked: boolean; originalPath: string | null; base: string | null; unborn: boolean; loaded?: boolean }
 
 /** Splits the shared node-qualified address syntax while preserving native drive paths. */
 function address(value: string): { node: string | null; path: string } {
@@ -24,9 +26,10 @@ async function command(node: string | null, args: string[]): Promise<string> {
 }
 
 /** Runs through the workspace owner's authenticated core-command transport. */
-export async function runCommand(workspace: string, program: string, args: string[]): Promise<CommandOutput> {
-  const target = address(workspace);
-  return JSON.parse(await command(target.node, ['exec', target.path, program, ...args])) as CommandOutput;
+export async function runCommand(workspace: GitTarget, program: string, args: string[]): Promise<CommandOutput> {
+  const { node } = address(workspace.path);
+  const directory = workspace.child === undefined ? [] : ['-C', workspace.child];
+  return JSON.parse(await command(node, ['exec', workspace.workspaceId, '--folder', workspace.name, program, ...directory, ...args])) as CommandOutput;
 }
 
 /** Resolves locators through the owning runtime mapper, including Git's native roots. */
@@ -51,7 +54,7 @@ export async function openPath(path: string, action: 'reveal' | 'terminal' | 'pr
 }
 
 /** Rejects unsuccessful commands without swallowing diagnostics or trying another executable. */
-export async function git(run: RunCommand, workspace: string, args: string[]): Promise<string> {
+export async function git(run: RunCommand, workspace: GitTarget, args: string[]): Promise<string> {
   const result = await run(workspace, 'git', ['--no-optional-locks', ...args]);
   if (result.exitCode !== 0) throw new Error(`git ${args[0]} (${result.exitCode}): ${result.stderr.trim()}`);
   return result.stdout;
@@ -108,7 +111,7 @@ export function parseNumstat(text: string): Map<string, { additions: number; del
 }
 
 /** Selects the declared upstream or conventional base from one complete ref inventory, without command retries. */
-export async function comparisonBase(workspace: string, run: RunCommand): Promise<string> {
+export async function comparisonBase(workspace: GitTarget, run: RunCommand): Promise<string> {
   const inventory = await git(run, workspace, ['for-each-ref', '--format=%(refname)%00%(HEAD)%00%(upstream)']);
   const refs = new Set<string>();
   let upstream: string | null = null;
@@ -130,7 +133,7 @@ export async function comparisonBase(workspace: string, run: RunCommand): Promis
 }
 
 /** Loads one repository catalog with explicit handling of its initial, unborn HEAD state. */
-export async function loadChanges(workspace: string, source: 'git' | 'branch', base: string | null, run: RunCommand = runCommand): Promise<GitFile[]> {
+export async function loadChanges(workspace: GitTarget, source: 'git' | 'branch', base: string | null, run: RunCommand = runCommand): Promise<GitFile[]> {
   const root = (await git(run, workspace, ['rev-parse', '--show-toplevel'])).replace(/\r?\n$/, '');
   const head = await run(workspace, 'git', ['--no-optional-locks', 'rev-parse', '--verify', '--quiet', 'HEAD']);
   if (head.exitCode !== 0 && head.exitCode !== 1) throw new Error(`Cannot inspect HEAD: ${head.stderr}`);
@@ -148,30 +151,44 @@ export async function loadChanges(workspace: string, source: 'git' | 'branch', b
     additions: stats.get(entry.path)?.additions ?? 0, deletions: stats.get(entry.path)?.deletions ?? 0 }));
 }
 
-/** Discovers immediate mounted repositories through VFS entries and deduplicates their canonical Git roots. */
-export async function loadWorkspaceChanges(workspace: string, source: 'git' | 'branch', base: string | null): Promise<GitFile[]> {
-  const listing = await Tools.Files.list(workspace);
-  const ownRepository = listing.entries.some(entry => entry.name === '.git');
-  const children = listing.entries.filter(entry => entry.isDirectory && !entry.name.startsWith('.'));
-  const candidates = await Promise.all(children.map(async entry => {
-    const path = `${workspace.replace(/\/$/, '')}/${entry.name}`;
-    return (await Tools.Files.list(path)).entries.some(entry => entry.name === '.git') ? path : null;
+/** Discovers Git roots under one mount, including immediate child repositories. */
+async function repositories(folder: GitTarget): Promise<GitTarget[]> {
+  const { entries } = await Tools.Files.list(folder.path);
+  const roots = entries.some(entry => entry.name === '.git') ? [folder] : [];
+  const children = entries.filter(entry => entry.isDirectory && !entry.name.startsWith('.'));
+  const nested = await Promise.all(children.map(async entry => {
+    const marker = `${folder.path.replace(/\/$/, '')}/${entry.name}/.git`;
+    return (await Tools.Files.exists(marker)).exists ? { ...folder, child: entry.name } : null;
   }));
-  const mounted = candidates.filter((path): path is string => path !== null);
-  const paths = ownRepository || mounted.length === 0 ? [workspace, ...mounted] : mounted;
-  const repositories = await Promise.all(paths.map(path => loadChanges(path, source, base)));
+  return roots.concat(nested.flatMap(target => target === null ? [] : [target]));
+}
+
+/** Loads each mount independently so an offline owner cannot discard another repository's changes. */
+export async function loadWorkspaceChanges(workspaceId: string, folders: WorkspaceFolder[], source: 'git' | 'branch', base: string | null) {
+  const results = await Promise.allSettled(folders.map(async folder => {
+    const targets = await repositories({ ...folder, workspaceId });
+    return Promise.all(targets.map(target => loadChanges(target, source, base)));
+  }));
+  const files: GitFile[] = [], errors: string[] = [];
   const seen = new Set<string>();
-  return repositories.flatMap(files => {
-    if (files.length === 0) return [];
-    const root = JSON.stringify([address(files[0].workspace).node, files[0].root]);
-    if (seen.has(root)) return [];
-    seen.add(root);
-    return files;
+  results.forEach((result, index) => {
+    if (result.status === 'rejected') {
+      errors.push(`${folders[index].name}: ${result.reason}`);
+      return;
+    }
+    for (const changes of result.value) {
+      if (!changes.length) continue;
+      const root = JSON.stringify([address(changes[0].workspace.path).node, changes[0].root]);
+      if (seen.has(root)) continue;
+      seen.add(root);
+      files.push(...changes);
+    }
   });
+  return { files, errors };
 }
 
 /** Loads the exact selected comparison and keeps untracked files independent of platform null devices. */
-export async function loadFileDiff(workspace: string, file: GitFile, readUntracked: () => Promise<string>, run: RunCommand = runCommand): Promise<GitFile> {
+export async function loadFileDiff(file: GitFile, readUntracked: () => Promise<string>, run: RunCommand = runCommand): Promise<GitFile> {
   let diffContent: string;
   if (file.untracked || file.unborn) {
     const content = await readUntracked();

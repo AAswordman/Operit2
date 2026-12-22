@@ -32,6 +32,7 @@ pub struct WorkspaceFileEntry {
     pub isDirectory: bool,
     pub size: i64,
     pub lastModified: String,
+    pub syncPolicyValid: Option<bool>,
 }
 
 /// Base64-encoded file bytes returned through the workspace bridge.
@@ -146,7 +147,7 @@ impl WorkspaceService {
                 .ok_or_else(|| PreferencesDataStoreError::Message(format!("Workspace does not exist: {workspaceId}")))?;
             Ok(workspace.folders.into_iter().map(|folder| WorkspaceFileEntry {
                 name: folder.name.clone(), path: folder.path, relativePath: folder.name,
-                isDirectory: true, size: 0, lastModified: String::new(),
+                isDirectory: true, size: 0, lastModified: String::new(), syncPolicyValid: None,
             }).collect())
         })
     }
@@ -382,6 +383,12 @@ impl WorkspaceService {
                     isDirectory: true,
                     size: 0,
                     lastModified: String::new(),
+                    syncPolicyValid: VfsPath::managedStoragePath(&folder.path).map(|root| {
+                        let host = self.runtimeStorageHost.as_ref();
+                        operit_store::FileSyncPolicy::FileSyncPolicy::load(host, &root)
+                            .and_then(|policy| policy.rules(host, &root))
+                            .is_ok()
+                    }),
                 })
                 .collect::<Vec<_>>();
             workspaceEntries
@@ -430,7 +437,7 @@ impl WorkspaceService {
                             score,
                             entry: WorkspaceFileEntry {
                                 name: entry.name, path: childPath.clone(), relativePath: childRelative.clone(),
-                                isDirectory: entry.isDirectory, size: entry.size, lastModified: entry.lastModified,
+                                isDirectory: entry.isDirectory, size: entry.size, lastModified: entry.lastModified, syncPolicyValid: None,
                             },
                         });
                     }
@@ -497,6 +504,7 @@ impl WorkspaceService {
                 isDirectory: entry.isDirectory,
                 size: entry.size,
                 lastModified: entry.lastModified,
+                syncPolicyValid: None,
             });
         }
         browserEntries.sort_by(|left, right| {

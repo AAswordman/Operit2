@@ -14,7 +14,7 @@ const api = context.module.exports;
 const execute = promisify(execFile);
 
 /** Runs real Git as argument vectors using the same structured contract as production. */
-async function run(workspace, program, args) {
+async function run({ path: workspace }, program, args) {
   try {
     const result = await execute(program, args, { cwd: workspace, encoding: 'utf8' });
     return { ...result, exitCode: 0, workingDirectory: workspace };
@@ -54,8 +54,8 @@ test('qualified workspaces execute and resolve native roots on their owning devi
     },
   };
   for (const workspace of ['core-linux://virtual/linux/home/repo', 'core-linux:/virtual/linux/home/repo']) {
-    await api.runCommand(workspace, 'git', ['status', '--porcelain=v1', '-z']);
-    assert.deepEqual(calls.at(-1), ['--json', 'workspace', 'exec', '/virtual/linux/home/repo', 'git', 'status', '--porcelain=v1', '-z']);
+    await api.runCommand({ workspaceId: 'w-1', name: 'repo', path: workspace }, 'git', ['status', '--porcelain=v1', '-z']);
+    assert.deepEqual(calls.at(-1), ['--json', 'workspace', 'exec', 'w-1', '--folder', 'repo', 'git', 'status', '--porcelain=v1', '-z']);
   }
   const resolved = await api.resolvePath('/home/repo/new.ts', true, 'core-linux://virtual/linux/home/repo');
   assert.equal(resolved.vfsPath, 'core-linux://virtual/linux/home/repo/new.ts');
@@ -89,16 +89,17 @@ test('an unavailable workspace owner propagates its error without local executio
     SoftwareSettings: { exec: async () => { localCalls++; } },
     device: () => ({ SoftwareSettings: { exec: async () => { throw new Error('Device is currently unreachable'); } } }),
   };
-  await assert.rejects(api.runCommand('core-linux://virtual/linux/home/repo', 'git', ['status']), /currently unreachable/);
+  await assert.rejects(api.runCommand({ workspaceId: 'w-1', name: 'repo', path: 'core-linux://virtual/linux/home/repo' }, 'git', ['status']), /currently unreachable/);
   assert.equal(localCalls, 0);
 });
 
 test('real repository preserves branch comparison when lazily selecting a diff', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'operit-review-'));
   try {
+    const mount = { workspaceId: 'w-1', name: 'repo', path: root };
     /** Executes setup commands and fails immediately on any unexpected exit code. */
     async function command(...args) {
-      const result = await run(root, 'git', args);
+      const result = await run(mount, 'git', args);
       assert.equal(result.exitCode, 0, result.stderr);
     }
     await command('init', '-b', 'main');
@@ -106,36 +107,36 @@ test('real repository preserves branch comparison when lazily selecting a diff',
     await command('config', 'user.name', 'Review test');
     await writeFile(path.join(root, 'a file.ts'), 'one\ntwo\n');
     await command('add', '.');
-    const unborn = await api.loadChanges(root, 'git', null, run);
+    const unborn = await api.loadChanges(mount, 'git', null, run);
     assert.equal(unborn[0].unborn, true);
-    const initial = await api.loadFileDiff(root, unborn[0], async () => 'one\ntwo\n', run);
+    const initial = await api.loadFileDiff(unborn[0], async () => 'one\ntwo\n', run);
     assert.equal(initial.additions, 2);
-    assert.deepEqual(Array.from(await api.loadChanges(root, 'branch', null, run)), []);
+    assert.deepEqual(Array.from(await api.loadChanges(mount, 'branch', null, run)), []);
     await command('commit', '-m', 'base');
     await command('switch', '-c', 'feature');
     await writeFile(path.join(root, 'a file.ts'), 'one\nbranch\n');
     await command('add', '.'); await command('commit', '-m', 'branch change');
     await writeFile(path.join(root, 'a file.ts'), 'one\nworktree\n');
     await writeFile(path.join(root, 'new.txt'), 'untracked\n');
-    const branch = await api.loadChanges(root, 'branch', 'main', run);
-    const automatic = await api.loadChanges(root, 'branch', null, run);
+    const branch = await api.loadChanges(mount, 'branch', 'main', run);
+    const automatic = await api.loadChanges(mount, 'branch', null, run);
     assert.equal(automatic[0].base, 'refs/heads/main');
     assert.equal(branch.length, 1);
-    const selected = await api.loadFileDiff(root, branch[0], () => { throw new Error('Unexpected untracked read'); }, run);
+    const selected = await api.loadFileDiff(branch[0], () => { throw new Error('Unexpected untracked read'); }, run);
     assert.match(selected.diffContent, /\+branch/);
     assert.doesNotMatch(selected.diffContent, /worktree/);
-    const working = await api.loadChanges(root, 'git', 'main', run);
+    const working = await api.loadChanges(mount, 'git', 'main', run);
     assert.equal(working.length, 2);
     const tracked = working.find(file => file.path === 'a file.ts');
-    const worktree = await api.loadFileDiff(root, tracked, () => { throw new Error('Unexpected untracked read'); }, run);
+    const worktree = await api.loadFileDiff(tracked, () => { throw new Error('Unexpected untracked read'); }, run);
     assert.match(worktree.diffContent, /\+worktree/);
-    const untracked = await api.loadFileDiff(root, working.find(file => file.untracked), async () => 'untracked\n', run);
+    const untracked = await api.loadFileDiff(working.find(file => file.untracked), async () => 'untracked\n', run);
     assert.equal(untracked.additions, 1);
     assert.match(untracked.diffContent, /@@ -0,0 \+1,1 @@/);
     await command('restore', 'a file.ts');
     await rename(path.join(root, 'a file.ts'), path.join(root, 'renamed.ts'));
     await command('add', '-A');
-    const renamed = (await api.loadChanges(root, 'git', 'main', run)).find(file => file.status === 'R');
+    const renamed = (await api.loadChanges(mount, 'git', 'main', run)).find(file => file.status === 'R');
     assert.equal(renamed.path, 'renamed.ts');
     assert.equal(renamed.originalPath, 'a file.ts');
   } finally {
@@ -147,7 +148,7 @@ test('real repository preserves branch comparison when lazily selecting a diff',
 
 test('command failure remains a visible error and does not try another executable or ref', async () => {
   let calls = 0;
-  await assert.rejects(api.loadChanges('/workspace', 'git', 'main', async () => {
+  await assert.rejects(api.loadChanges({ workspaceId: 'w-1', name: 'repo', path: '/workspace' }, 'git', 'main', async () => {
     calls++;
     return { exitCode: 128, stdout: '', stderr: 'not a git repository' };
   }), /not a git repository/);

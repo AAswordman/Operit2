@@ -3009,6 +3009,7 @@
   "workspaceUnmountFolder": "Démonter le dossier",
   "workspaceKeepOneFolder": "Conserver au moins un dossier",
   "workspaceUnmountFolderConfirmation": "Retirer « {folderName} » de cet espace de travail ? Le dossier et ses fichiers seront conservés. Toutes les discussions de cet espace de travail sont concernées.",
+  "workspaceSyncPolicyWarning": "La synchronisation ignorera l’espace de travail « {folder} » car .operit/sync.json est invalide ou illisible. Corrigez le fichier vous-même ou demandez de l’aide à l’IA.",
   "workspaceMountStorageHint": "Ce dossier synchronisé convient à quelques documents et pièces jointes. Placez les fichiers volumineux et les projets dans un dossier monté.",
   "peerProtocolVersion": "Protocole v{version}",
   "@chatFileDownloadCount": {

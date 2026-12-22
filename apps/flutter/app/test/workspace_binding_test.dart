@@ -122,6 +122,7 @@ void main() {
                 isDirectory: true,
                 size: 0,
                 lastModified: '',
+                syncPolicyValid: null,
               ),
             ];
           },

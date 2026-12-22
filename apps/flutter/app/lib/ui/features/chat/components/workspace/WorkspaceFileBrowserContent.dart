@@ -67,6 +67,7 @@ class _WorkspaceFileBrowserContentState
   String? _selectionError;
   String? _pathError;
   Future<List<WorkspaceFileEntry>>? _entriesFuture;
+  Future<List<WorkspaceFileEntry>>? _syncRoots;
 
   @override
   void initState() {
@@ -118,6 +119,29 @@ class _WorkspaceFileBrowserContentState
     return LayoutBuilder(
       builder: (context, constraints) => Column(
         children: <Widget>[
+          if (widget.protectWorkspaceRoots)
+            FutureBuilder<List<WorkspaceFileEntry>>(
+              future: _syncRoots,
+              builder: (context, snapshot) {
+                final path = _currentPath.isEmpty
+                    ? widget.initiallyExpandedPath
+                    : _currentPath;
+                final root = snapshot.data
+                    ?.where(
+                      (entry) => path.isEmpty
+                          ? entry.syncPolicyValid == false
+                          : path == entry.relativePath ||
+                                path.startsWith('${entry.relativePath}/'),
+                    )
+                    .firstOrNull;
+                if (root != null && root.syncPolicyValid != null) {
+                  return _WorkspaceSyncedFolderNotice(
+                    warning: root.syncPolicyValid! ? null : root.name,
+                  );
+                }
+                return const SizedBox.shrink();
+              },
+            ),
           WorkspacePathBar.editable(
             path: _displayPath(),
             controller: _pathController,
@@ -345,6 +369,12 @@ class _WorkspaceFileBrowserContentState
     // keeping the original result available to the listing's error and retry UI.
     entries.ignore();
     _entriesFuture = entries;
+    if (widget.protectWorkspaceRoots) {
+      _syncRoots = _currentPath.isEmpty
+          ? entries
+          : widget.onListWorkspaceFiles('');
+      _syncRoots!.ignore();
+    }
   }
 
   Future<List<WorkspaceFileEntry>> _listTreeDirectory(String path) {
@@ -551,6 +581,7 @@ class _WorkspaceFileBrowserContentState
               isDirectory: true,
               size: 0,
               lastModified: '',
+              syncPolicyValid: null,
             ),
         title: entry == null ? context.l10n.workspaceNewFolder : null,
       ),
@@ -629,6 +660,49 @@ class _WorkspaceFileMessage extends StatelessWidget {
               textAlign: TextAlign.center,
               style: theme.textTheme.bodyMedium?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _WorkspaceSyncedFolderNotice extends StatelessWidget {
+  /// Creates a read-only notice for the synced file browser.
+  const _WorkspaceSyncedFolderNotice({this.warning});
+  final String? warning;
+
+  /// Places the storage guidance above the path and file tree.
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final l10n = context.l10n;
+    final foreground = warning == null
+        ? colors.onSecondaryContainer
+        : colors.onErrorContainer;
+    return ColoredBox(
+      color: warning == null
+          ? colors.secondaryContainer
+          : colors.errorContainer,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        child: Row(
+          children: [
+            Icon(
+              warning == null ? Icons.sync : Icons.warning_amber_rounded,
+              size: 18,
+              color: foreground,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                warning == null
+                    ? l10n.workspaceMountStorageHint
+                    : l10n.workspaceSyncPolicyWarning(warning!),
+                style: theme.textTheme.bodySmall?.copyWith(color: foreground),
               ),
             ),
           ],
