@@ -3990,6 +3990,8 @@
   "settingsUsageTokenMixLabel": "Composition des tokens",
   "settingsUsageDirectInputLabel": "Entrée directe",
   "settingsUsageNoModelsInRange": "Aucun trafic modèle sur cette période",
+  "settingsUsageKpiPartialSpend": "Sous-total estimé",
+  "settingsUsageKpiPricingCoverage": "{priced}/{total} requêtes tarifées",
   "settingsUsageKpiNoPriceHint": "Tarifs modèle non trouvés",
   "settingsUsageKpiStreamHint": "Requiert flux ≥100 ms",
   "settingsUsageHeatmapWeeks": "Activité sur {weeks} sem.",

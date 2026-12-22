@@ -3884,6 +3884,8 @@
   "settingsUsageTokenMixLabel": "Token 构成比例",
   "settingsUsageDirectInputLabel": "直传输入",
   "settingsUsageNoModelsInRange": "当前时间窗口暂无模型调用",
+  "settingsUsageKpiPartialSpend": "已计价部分费用",
+  "settingsUsageKpiPricingCoverage": "已计价 {priced}/{total} 次请求",
   "settingsUsageKpiNoPriceHint": "未匹配模型单价，请检查定价",
   "settingsUsageKpiStreamHint": "需包含 ≥100ms 流式输出",
   "settingsUsageHeatmapWeeks": "近 {weeks} 周活跃度",

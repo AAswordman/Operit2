@@ -4469,6 +4469,18 @@
   "settingsUsageTokenMixLabel": "Token composition",
   "settingsUsageDirectInputLabel": "Direct input",
   "settingsUsageNoModelsInRange": "No model traffic in this window",
+  "settingsUsageKpiPartialSpend": "Estimated subtotal",
+  "settingsUsageKpiPricingCoverage": "{priced}/{total} requests priced",
+  "@settingsUsageKpiPricingCoverage": {
+    "placeholders": {
+      "priced": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
   "settingsUsageKpiNoPriceHint": "No model pricing matched",
   "settingsUsageKpiStreamHint": "Needs streamed reply ≥100ms",
   "settingsUsageHeatmapWeeks": "{weeks}-week activity",

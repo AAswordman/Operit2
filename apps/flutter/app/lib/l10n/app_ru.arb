@@ -4437,6 +4437,8 @@
   "settingsUsageTokenMixLabel": "Токеновая композиция",
   "settingsUsageDirectInputLabel": "Прямой ввод",
   "settingsUsageNoModelsInRange": "Никакого трафика в этом окне",
+  "settingsUsageKpiPartialSpend": "Оценочная подытоговая сумма",
+  "settingsUsageKpiPricingCoverage": "Оценено запросов: {priced}/{total}",
   "settingsUsageKpiNoPriceHint": "Ни одна модель ценообразования не соответствует",
   "settingsUsageKpiStreamHint": "Потребности в потоковом ответе ≥ 100 мс",
   "settingsUsageHeatmapWeeks": "{weeks} Недельная активность",

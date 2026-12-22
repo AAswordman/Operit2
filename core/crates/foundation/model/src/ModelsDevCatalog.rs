@@ -4,7 +4,8 @@
 //! (`models.json`). A model's context window, inputs and tool calling are taken as most
 //! of the entries naming it say, keyed by its id without a vendor prefix, so a model one
 //! provider lists is recognized under every provider and relay that serves it. Prices stay
-//! with the provider that charges them. Reasoning controls are per host, so a model's are
+//! with the provider that charges them; original API prices are also indexed for
+//! cross-channel estimates. Reasoning controls are per host, so a model's are
 //! taken from its provider's entry when there is one, else as most hosts serving it say.
 //!
 //! An id is looked up in this order, the first that names a known model winning: the
@@ -268,6 +269,8 @@ impl CatalogProvider {
 /// The models.dev catalog indexed by provider and by model.
 pub struct ModelsDevCatalog {
     providers: HashMap<String, CatalogProvider>,
+    /// Prices published by the model's maker, not another relay's tariff.
+    originalPrices: CatalogProvider,
     facts: HashMap<String, ModelsDevFacts>,
     /// The bare id models.dev spells a model by, by its `sameModel` spelling.
     normal: HashMap<String, String>,
@@ -298,6 +301,7 @@ impl ModelsDevCatalog {
             .ok_or_else(|| "models.dev models.json is not an object".to_string())?;
 
         let mut providers = HashMap::new();
+        let mut originalPrices = CatalogProvider::default();
         let mut endpoints: HashMap<String, Vec<String>> = HashMap::new();
         let mut votes: HashMap<String, Votes> = HashMap::new();
         let mut canonicalVotes = HashMap::<String, Votes>::new();
@@ -323,6 +327,13 @@ impl ModelsDevCatalog {
                     continue;
                 };
                 let bare = bareId(key);
+                let originalApi = match entry.canonical.as_deref().and_then(|id| id.split_once('/')) {
+                    Some((maker, _)) => providerId.eq_ignore_ascii_case(maker),
+                    None => labCatalog.contains_key(&format!("{providerId}/{bare}")),
+                };
+                if originalApi {
+                    originalPrices.push(providerId, key, &bare, &entry);
+                }
                 votes.entry(bare.clone()).or_default().add(&entry);
                 catalogProvider.push(providerId, key, &bare, &entry);
                 let canonical = entry
@@ -375,6 +386,7 @@ impl ModelsDevCatalog {
             .collect();
         Ok(Self {
             providers,
+            originalPrices,
             facts,
             normal: normal
                 .into_iter()
@@ -438,6 +450,15 @@ impl ModelsDevCatalog {
         }
         let (renamed, _) = self.renamed(&bareId(modelId))?;
         self.price(providerIds, &renamed)
+    }
+
+    /// Returns the maker's catalog price for cross-channel estimates of the same model.
+    pub fn originalPrice(&self, modelId: &str) -> Option<ModelPricing> {
+        if let Some(model) = self.originalPrices.find(modelId) {
+            return model.pricing.clone();
+        }
+        let (renamed, _) = self.renamed(&bareId(modelId))?;
+        self.originalPrices.find(&renamed)?.pricing.clone()
     }
 
     /// Returns the models the providers list, each id once.
@@ -975,6 +996,41 @@ mod tests {
         assert_eq!(canonical.contextTokens, Some(1_048_576));
         let lab = catalog.facts(&[], "claude-mythos-5.1").expect("lab-only model");
         assert!(lab.capabilities.directImage);
+    }
+
+    /// Uses only the maker's original price across channels and preserves model variants.
+    #[test]
+    fn cross_channel_original_prices_require_the_models_maker() {
+        let catalog = ModelsDevCatalog::parse(br#"{
+            "openai": {"models": {
+                "gpt-6.3-astra": {
+                    "canonical_model_id": "openai/gpt-6.3-astra",
+                    "cost": {"input": 8, "cache_read": 0.4, "output": 40}
+                },
+                "gpt-4o-mini": {"cost": {"input": 0.15, "output": 0.6}}
+            }},
+            "relay": {"models": {
+                "gpt-6.3-astra": {
+                    "canonical_model_id": "openai/gpt-6.3-astra",
+                    "cost": {"input": 1, "cache_read": 0.05, "output": 5}
+                },
+                "relay-only-1": {"cost": {"input": 2, "output": 4}}
+            }}
+        }"#, br#"{"openai/gpt-4o-mini": {}}"#).unwrap();
+        let unknown = catalog.providerIdsFor("OPENAI_RESPONSES", "https://relay.example/v1");
+        assert!(unknown.is_empty());
+        assert!(catalog.price(&unknown, "gpt-6.3-astra").is_none());
+        for model in ["gpt-6.3-astra", "openai/gpt-6.3-astra", "GPT-6-3-Astra"] {
+            let price = catalog.originalPrice(model).expect("original Astra price");
+            assert_eq!(price.inputPricePerMillion, 8.0);
+            assert_eq!(price.cachedInputPricePerMillion, Some(0.4));
+            assert_eq!(price.outputPricePerMillion, 40.0);
+        }
+        assert_eq!(catalog.price(&["relay".into()], "gpt-6.3-astra").unwrap().inputPricePerMillion, 1.0);
+        assert_eq!(catalog.originalPrice("gpt-4o-mini").unwrap().inputPricePerMillion, 0.15);
+        for model in ["gpt-6.3-astra-mini", "gpt-6.4-astra", "relay-only-1"] {
+            assert!(catalog.originalPrice(model).is_none(), "{model}");
+        }
     }
 
     #[test]

@@ -755,17 +755,25 @@ class _UsageStatisticsDetailScreenState
         child: _MetricCard(
           key: const ValueKey('usage-kpi-spend'),
           icon: Icons.payments_outlined,
-          label: l10n.settingsUsageColSpend,
+          label:
+              viewData.pricedRequestCount > 0 &&
+                  viewData.pricedRequestCount < viewData.requestCount
+              ? l10n.settingsUsageKpiPartialSpend
+              : l10n.settingsUsageColSpend,
           value: costValue,
           accent: colors.tertiary,
           mutedValue: viewData.costByCurrency.isEmpty,
           badgeText: viewData.primaryCurrency,
           badgeColor: colors.tertiary,
-          progress: viewData.costByCurrency.isEmpty ? 0.0 : 1.0,
+          progress: viewData.requestCount == 0
+              ? 0.0
+              : viewData.pricedRequestCount / viewData.requestCount,
           subtitle: snapshot.pricingLoadFailed
               ? l10n.settingsDataTimelinePricesFailed
               : viewData.costByCurrency.isEmpty
               ? l10n.settingsUsageKpiNoPriceHint
+              : viewData.pricedRequestCount < viewData.requestCount
+              ? '${l10n.settingsUsageKpiPricingCoverage(viewData.pricedRequestCount, viewData.requestCount)} · ${l10n.settingsDataTimelineUnpriced(viewData.requestCount - viewData.pricedRequestCount)}'
               : (viewData.reasoningTokens > 0
                     ? '${l10n.settingsUsageKpiReasoning}: ${_formatCompactInt(viewData.reasoningTokens)}'
                     : viewData.cacheWriteTokens > 0
