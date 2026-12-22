@@ -604,7 +604,7 @@ impl AIMessageManager {
         // The model receives the ordinary structured history, including the previous checkpoint.
         // Cleaning and condensing belong only to the display review appended after generation.
         let mut checkpoint = ChatMessage::new("summary".into());
-        ChatEnvironment::checkpoint(&messages, configuration, &mut checkpoint).map_err(AiServiceError::RequestFailed)?;
+        ChatEnvironment::checkpoint(&messages, &mut checkpoint).map_err(AiServiceError::RequestFailed)?;
         let conversationToSummarize = Self::getMemoryFromMessages(messages, configuration)?;
         let mut conversationReviewEntries = Vec::<(String, String)>::new();
         for message in &messagesToSummarize {
@@ -1572,6 +1572,12 @@ mod tests {
         ChatEnvironment::editSwitch(&mut automatic, &rename.to_string()).unwrap();
         ChatEnvironment::editSwitch(&mut automatic, r#"{"sourcePrompt":"old desktop","targetPrompt":"new phone"}"#).unwrap();
         assert!(ChatEnvironment::switchInstruction(&automatic).unwrap().ends_with("new phone"));
+        ChatEnvironment::editSwitch(&mut automatic, r#"{"from":"PC","to":"Phone","instruction":""}"#).unwrap();
+        let mut blankHistory = switched.clone();
+        blankHistory[1] = automatic;
+        let blankTurns = AIMessageManager::getMemoryFromMessages(blankHistory, &configuration).unwrap();
+        assert!(blankTurns.iter().all(|turn| !matches!(turn.kind, PromptTurnKind::SYSTEM | PromptTurnKind::SWITCH)));
+        assert!(blankTurns.iter().any(|turn| turn.content == "[From user]\nnext"));
         phone.chatHistoryManager.deleteMessage("chat".into(), switched[1].timestamp).unwrap();
         let deleted = phone.getRuntimeChatHistory("chat".into());
         assert_eq!(deleted.len(), 2);
@@ -1602,11 +1608,51 @@ mod tests {
         assert_eq!(replayed.last(), Some(&returned));
         messages.push(ChatMessage::new("ai".into()));
         let mut summary = ChatMessage::new_with_markdown("summary".into(), "checkpoint".into());
-        ChatEnvironment::checkpoint(&messages, &configuration, &mut summary).unwrap();
+        ChatEnvironment::checkpoint(&messages, &mut summary).unwrap();
         messages.push(summary);
         let compacted = AIMessageManager::getMemoryFromMessages(messages.clone(), &configuration).unwrap();
         assert_eq!(compacted, [PromptTurn::new(PromptTurnKind::SUMMARY, "checkpoint")]);
         assert!(submit(&desktop, &messages, "Windows").prepare(&mut original.to_owned()).unwrap().is_none());
+
+        // A different configuration still records the device change, but must not inherit its prompt.
+        let checkpoint = messages.last().unwrap().clone();
+        phone.chatHistoryManager.addMessage("chat".into(), checkpoint).unwrap();
+        let source = phone.getRuntimeChatHistory("chat".into());
+        let mut changed = configuration.clone();
+        changed.extensionOwner = "other-configuration-owner".into();
+        changed.profile.modelBinding.modelId = "another-model".into();
+        let resumed = ChatEnvironment::Submission::new(&phone, "chat", &source, &changed, "Android".into()).unwrap();
+        let flow = phone.chatMessageFlowForChat("chat".into());
+        let mut system = "current configuration prompt".to_string();
+        assert!(resumed.prepare(&mut system).unwrap().is_none());
+        assert_eq!(system, "current configuration prompt");
+        let marker = resumed.committedSwitch().unwrap();
+        assert!(flow.value().iter().any(|message| message == marker.as_ref()));
+        assert_eq!(marker.sender, "switch");
+        assert_eq!(marker.parts.iter().map(|part| part.partId.as_str()).collect::<Vec<_>>(), ["from", "direction", "to"]);
+        assert_eq!(ChatEnvironment::switchInstruction(&marker).unwrap(), "");
+        let history = phone.getRuntimeChatHistory("chat".into());
+        assert_eq!(history.iter().filter(|message| message.sender == "switch").count(), 1);
+        let projected = AIMessageManager::getMemoryFromMessages(history.clone(), &changed).unwrap();
+        assert!(projected.iter().all(|turn| !matches!(turn.kind, PromptTurnKind::SYSTEM | PromptTurnKind::SWITCH)));
+        assert!(ChatEnvironment::Submission::new(&phone, "chat", &history, &changed, "Android".into()).unwrap()
+            .prepare(&mut system).unwrap().is_none());
+
+        // Empty edits disable an earlier pinned prefix as well, without hiding the marker.
+        let mut turns = first.clone();
+        ChatEnvironment::project(&marker, &changed, &mut turns).unwrap();
+        assert!(turns.iter().all(|turn| turn.kind != PromptTurnKind::SYSTEM));
+        assert!(turns.iter().all(|turn| turn.kind != PromptTurnKind::SWITCH || !turn.content.is_empty()));
+        let mut edited = marker.as_ref().clone();
+        ChatEnvironment::editSwitch(&mut edited, r#"{"from":"PC","to":"Phone","instruction":"explicit instruction"}"#).unwrap();
+        let mut turns = Vec::new();
+        ChatEnvironment::project(&edited, &changed, &mut turns).unwrap();
+        assert_eq!(turns, [PromptTurn::new(PromptTurnKind::SWITCH, "explicit instruction")]);
+        let mut completedHistory = history;
+        completedHistory.push(ChatMessage::new_with_markdown("ai".into(), "resumed reply".into()));
+        let mut summary = ChatMessage::new("summary".into());
+        ChatEnvironment::checkpoint(&completedHistory, &mut summary).unwrap();
+        assert_eq!(summary.pluginExtensions["host.chat.environment"], marker.pluginExtensions["host.chat.environment"]);
     }
 
     /// Refuses to bind an in-flight request to a background checkpoint or edited source.

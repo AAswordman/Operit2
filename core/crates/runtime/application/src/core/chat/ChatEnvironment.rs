@@ -69,18 +69,12 @@ impl Snapshot {
     }
 }
 
-/// Reads the last effective snapshot in this participant's active summary interval.
-fn latest(
-    messages: &[ChatMessage],
-    configuration: &ChatConfigurationResult,
-) -> Result<Option<Snapshot>, String> {
+/// Reads the last executing device independently of its configuration owner or participant.
+fn latest(messages: &[ChatMessage]) -> Result<Option<Snapshot>, String> {
     for message in messages.iter().rev() {
         if let Some(value) = message.pluginExtensions.get(ENVIRONMENT) {
-            let snapshot: Snapshot =
-                serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
-            if snapshot.matches(configuration) {
-                return Ok(Some(snapshot));
-            }
+            return serde_json::from_value(value.clone())
+                .map(Some).map_err(|error| error.to_string());
         }
         if message.sender == "summary" {
             break;
@@ -92,11 +86,10 @@ fn latest(
 /// Retains the device at the checkpoint without replaying compacted switches.
 pub(crate) fn checkpoint(
     messages: &[ChatMessage],
-    configuration: &ChatConfigurationResult,
     summary: &mut ChatMessage,
 ) -> Result<(), String> {
     if let Some(index) = messages.iter().rposition(|message| message.sender == "ai") {
-        if let Some(snapshot) = latest(&messages[..=index], configuration)? {
+        if let Some(snapshot) = latest(&messages[..=index])? {
             snapshot.attach(summary);
         }
     }
@@ -191,17 +184,26 @@ pub(crate) fn editSwitch(message: &mut ChatMessage, content: &str) -> Result<(),
     Ok(())
 }
 
-/// Pins the first source prompt once and replays each transition at its own history position.
+/// Replays nonempty instructions without letting a display-only switch pin an old system prompt.
 pub(crate) fn project(
     message: &ChatMessage,
     configuration: &ChatConfigurationResult,
     turns: &mut Vec<PromptTurn>,
 ) -> Result<(), String> {
     let before = snapshot(message, SWITCH)?;
-    if !before.matches(configuration) {
+    let after = snapshot(message, ENVIRONMENT)?;
+    if !after.matches(configuration) {
         return Ok(());
     }
-    if !turns
+    let turn = replay(message, &before)?;
+    let inheritsPrompt = before.matches(configuration);
+    if !inheritsPrompt || turn.content.trim().is_empty() {
+        turns.retain(|turn| !(turn.kind == PromptTurnKind::SYSTEM && turn.metadata.contains_key(SWITCH)));
+    }
+    if turn.content.trim().is_empty() {
+        return Ok(());
+    }
+    if inheritsPrompt && !turns
         .first()
         .is_some_and(|turn| turn.kind == PromptTurnKind::SYSTEM)
     {
@@ -209,7 +211,7 @@ pub(crate) fn project(
         prefix.metadata.insert(SWITCH.into(), true.into());
         turns.insert(0, prefix);
     }
-    turns.push(replay(message, &before)?);
+    turns.push(turn);
     Ok(())
 }
 
@@ -243,7 +245,7 @@ impl Submission {
             history: history.clone_for_core(),
             chatId: chatId.into(),
             timestamp: ChatMessageTimestampAllocator::next(),
-            previous: latest(messages, configuration)?,
+            previous: latest(messages)?,
             platform,
             owner: configuration.extensionOwner.clone(),
             participant: configuration.profile.id.clone(),
@@ -283,9 +285,10 @@ impl Submission {
             }
             return Ok(None);
         };
+        let inheritsPrompt = previous.owner == current.owner && previous.participant == current.participant;
         let mut marker = ChatMessage::new_with_timestamp(
             "switch".into(),
-            switchParts(previous.label(), current.label(), None),
+            switchParts(previous.label(), current.label(), (!inheritsPrompt).then(String::new)),
             self.timestamp,
         );
         marker.roleName = "system".into();
@@ -295,8 +298,12 @@ impl Submission {
         current.attach(&mut marker);
         let marker = self.history.commitSwitch(&self.chatId, marker)?;
         self.committed.store(Some(Arc::new(marker)));
-        system.clone_from(&previous.prompt);
-        Ok(Some(instruction(previous, &current)))
+        if inheritsPrompt {
+            system.clone_from(&previous.prompt);
+            Ok(Some(instruction(previous, &current)))
+        } else {
+            Ok(None)
+        }
     }
 
     /// Saves new baseline data with the normal assistant commit, never as an extra visible row.
