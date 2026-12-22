@@ -24,7 +24,7 @@ const chineseDiff = '@@ -0,0 +1,10 @@\n+# 随手记\n+\n+- 这是一个测试文
 const samples = [
   ...[false, true].flatMap(split => [false, true].map(wrap => ({
     name: `chinese-${split ? 'split' : 'unified'}-${wrap ? 'wrap' : 'nowrap'}`,
-    diff: chineseDiff, path: 'note.md', split, wrap, pane: 'closed',
+    diff: chineseDiff, path: 'note.md', split, wrap, sidebarOpen: false,
   }))),
   { name: 'unified', diff: basicDiff },
   { name: 'split', diff: longDiff, split: true },
@@ -46,8 +46,8 @@ workspaceFixtures.samples = samples;
 for (const brightness of ['light', 'dark']) {
  for (const sample of samples) {
   const page = await screen('../src/ui/workspace.ui.ts', {
-    locale: sample.locale ?? 'zh', size: { width: sample.width ?? 800, height: 600 }, split: sample.split ?? false, wrap: sample.wrap ?? false,
-    pane: sample.pane ?? 'changes', ...(sample.preview ? { preview: sample.preview } : {}),
+    locale: sample.locale ?? 'zh', size: { width: sample.width ?? 800, height: 600 }, split: sample.split ?? false, wrap: sample.wrap ?? null,
+    pane: sample.pane ?? 'changes', 'sidebar-open': sample.sidebarOpen ?? true, ...(sample.preview ? { preview: sample.preview } : {}),
     ...(sample.pane || sample.full || sample.fullOff ? { workspacePath: '/operitapp/workspaces/test' } : {}), input: { files: sample.empty ? [] : [
       { path: sample.path ?? 'src/a.ts', diffContent: sample.diff, additions: sample.diff === longDiff ? 2 : sample.diff === gapDiff ? 2 : 1, deletions: sample.diff === gapDiff ? 2 : 1 },
     ] },

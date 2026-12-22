@@ -36,7 +36,7 @@ test('Windows and absolute resource paths display segments without changing thei
     assert.equal(rows.at(-1).node.name, 'a.ts');
     assert.equal(rows.at(-1).node.id, path);
     assert.equal(rows.at(-1).node.file.path, path);
-    assert.equal(rows.at(-1).parents.length, 3);
+    assert.equal(rows.at(-1).parents.length, 1);
   }
   assert.equal(buildChangeTree([]).length, 0);
 });

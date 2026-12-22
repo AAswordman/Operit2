@@ -304,6 +304,7 @@ test('changed files form shared collapsible directories and filtering reveals ma
   assert.equal(page.nodes().filter(node => node.type === 'Text' && node.props.text === 'src').length, 1);
   assert.equal(page.nodes().filter(node => node.type === 'Text' && node.props.text === 'a.ts').length, 2);
   assert.ok(!page.nodes().some(node => node.type === 'Text' && node.props.text === 'src/features/chat'));
+  assert.ok(page.nodes().some(node => node.props.text === 'features/chat'));
   const folderKey = 'change-dir:' + JSON.stringify(['', 'src/features']);
   await page.click(page.nodes().find(node => node.props.key === folderKey)); await page.settle();
   assert.ok(!page.nodes().some(node => node.props.key === files[0].path));
@@ -320,16 +321,17 @@ test('changed files form shared collapsible directories and filtering reveals ma
 
 test('sidebar can shrink, clamps to the viewport and starts the next drag at its rendered width', async () => {
   const page = await screen('../src/ui/workspace.ui.ts', { input: { files: [review] } });
+  await page.update({ size: { width: 900, height: 600 } }); await page.settle();
   await drag(page, 'sidebar-splitter', -1000);
   assert.ok(page.nodes().some(node => node.type === 'Column' && node.props.width === 120));
   await drag(page, 'sidebar-splitter', 1000);
   assert.ok(page.nodes().some(node => node.type === 'Column' && node.props.width === 500));
-  await page.update({ size: { width: 400, height: 600 } }); await page.settle();
-  assert.ok(page.nodes().some(node => node.type === 'Column' && node.props.width === 239));
+  await page.update({ size: { width: 640, height: 600 } }); await page.settle();
+  assert.ok(page.nodes().some(node => node.type === 'Column' && node.props.width === 339));
   await drag(page, 'sidebar-splitter', -20);
-  assert.ok(page.nodes().some(node => node.type === 'Column' && node.props.width === 219));
+  assert.ok(page.nodes().some(node => node.type === 'Column' && node.props.width === 319));
   await drag(page, 'sidebar-splitter', -20, false);
-  assert.ok(page.nodes().some(node => node.type === 'Column' && node.props.width === 199));
+  assert.ok(page.nodes().some(node => node.type === 'Column' && node.props.width === 299));
   assert.deepEqual(page.errors, []);
 });
 
@@ -339,12 +341,39 @@ test('sidebar header constraints stay valid through zero-width layout and recove
     await page.update({ size: { width, height: 600 } }); await page.settle();
     const constraints = page.nodes().flatMap(node => node.props.modifier?.__modifierOps ?? [])
       .filter(op => op.name === 'widthIn');
+    if (width < 600) {
+      assert.equal(constraints.length, 0);
+      continue;
+    }
     assert.equal(constraints.length, 1);
-    const sidebarWidth = Math.min(220, Math.max(0, width - 161));
+    const sidebarWidth = 220;
     assert.equal(constraints[0].args[0], Math.max(0, sidebarWidth - 16), `Header at viewport width ${width}`);
   }
   await drag(page, 'sidebar-splitter', -20);
   assert.ok(page.nodes().some(node => node.type === 'Column' && node.props.width === 200));
+  assert.deepEqual(page.errors, []);
+});
+
+test('narrow review overlays the file pane and keeps selection when docked again', async () => {
+  const files = [review, { ...review, path: 'src/b.ts' }];
+  const page = await screen('../src/ui/workspace.ui.ts', { input: { files } });
+  await page.update({ size: { width: 400, height: 600 } }); await page.settle();
+  const byKey = key => page.nodes().find(node => node.props.key === key);
+  const open = () => page.click(page.nodes().find(node => node.props.tooltip === '展开文件区'));
+  assert.equal(byKey('sidebar-splitter'), undefined);
+  assert.equal(byKey('src/b.ts'), undefined);
+  assert.ok(page.nodes().some(node => node.type === 'CodeEditor' && node.props.wrapToViewport));
+  await open();
+  assert.ok(page.nodes().some(node => node.type === 'Column' && node.props.width === 340));
+  await page.click(byKey('drawer-scrim'));
+  assert.equal(byKey('src/b.ts'), undefined);
+  await open();
+  await page.click(byKey('src/b.ts')); await page.settle();
+  assert.equal(byKey('drawer-scrim'), undefined);
+  assert.ok(byKey('diff-viewport:lastTurn:src/b.ts'));
+  await page.update({ size: { width: 800, height: 600 } }); await page.settle();
+  assert.ok(byKey('sidebar-splitter'));
+  assert.ok(byKey('diff-viewport:lastTurn:src/b.ts'));
   assert.deepEqual(page.errors, []);
 });
 
