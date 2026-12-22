@@ -26,6 +26,7 @@ import '../dialogs/A2AImportDialog.dart';
 import '../dialogs/A2ATaskDialog.dart';
 import '../dialogs/MCPToolRunDialog.dart';
 import '../dialogs/PackageToolRunDialog.dart';
+import '../dialogs/ToolPkgSubpackageDialog.dart';
 import '../../../common/device/DeviceSpaceState.dart';
 import '../model/ExtensionCatalogController.dart';
 import '../model/ToolPkgDependencyGraph.dart';
@@ -889,7 +890,21 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
                                 (subpackage.packageName).toString(),
                                 (subpackage.toolCount).toString(),
                               ),
-                        trailing: _subpackageSwitch(subpackage, enabled),
+                        onTap: () => _openSubpackageDialog(subpackage),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            _subpackageSwitch(subpackage, enabled),
+                            const SizedBox(width: 2),
+                            Icon(
+                              Icons.chevron_right_rounded,
+                              size: 18,
+                              color: Theme.of(
+                                context,
+                              ).colorScheme.onSurfaceVariant,
+                            ),
+                          ],
+                        ),
                       ),
                   ],
                 ),
@@ -970,6 +985,15 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
         ),
       ),
     ];
+  }
+
+  /// Opens the subpackage dialog that explains what the child contributes.
+  void _openSubpackageDialog(core_proxy.ToolPkgSubpackageInfo subpackage) {
+    showDialog<void>(
+      context: context,
+      builder: (context) =>
+          ToolPkgSubpackageDialog(clients: _clients, subpackage: subpackage),
+    );
   }
 
   Widget _subpackageSwitch(
