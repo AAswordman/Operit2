@@ -1344,12 +1344,7 @@ fn render_arg_decode_type(arg: &SourceArg) -> String {
     } else if arg.ty == "&std::path::Path" {
         "String".to_string()
     } else if let Some(inner) = borrowed_slice_inner(&arg.ty) {
-        match inner {
-            "std::path::PathBuf" => "Vec<std::path::PathBuf>".to_string(),
-            "i64" => "Vec<i64>".to_string(),
-            "String" => "Vec<String>".to_string(),
-            _ => arg.ty.clone(),
-        }
+        format!("Vec<{inner}>")
     } else if let Some(inner) = arg.ty.strip_prefix('&') {
         inner.to_string()
     } else {
