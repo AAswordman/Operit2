@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "toolpkg_id": "com.operit.deepseek_account",
+  "version": "1.0.0",
+  "api_version": "2.0.1",
+  "main": "dist/main.js",
+  "display_name": { "zh": "DeepSeek 账号登录", "en": "DeepSeek Account Sign-In" },
+  "description": {
+    "zh": "使用 DeepSeek 平台账号授权，获取账号可用模型，无需填写 API Key。",
+    "en": "Sign in with a DeepSeek Platform account and use its available models without an API key."
+  },
+  "enabled_by_default": false
+}
