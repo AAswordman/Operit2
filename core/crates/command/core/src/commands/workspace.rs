@@ -133,6 +133,63 @@ fn resolve_workspace_path(
     Ok(())
 }
 
+/// Resolves an exec target addressed either by workspace id or by a mounted folder path.
+///
+/// Embedded surfaces such as the change review panel still pass the folder address they
+/// received from the chat view, while identity-based callers pass the workspace id; try
+/// the id first, then fall back to a unique folder match across equivalent spellings.
+fn resolve_workspace_exec_target(
+    application: &OperitApplication,
+    target: &str,
+) -> Result<(Workspace, String), String> {
+    Ok(with_main_chat_core(application, |core| {
+        let manager = &core.chatHistoryDelegate.chatHistoryManager;
+        if let Some(workspace) = manager.getWorkspace(target).map_err(|error| error.to_string())? {
+            let path = workspace.primaryFolder().path.clone();
+            return Ok((workspace, path));
+        }
+        let matches: Vec<(Workspace, String)> = manager
+            .listWorkspaces()
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .filter_map(|workspace| {
+                let path = workspace
+                    .folders
+                    .iter()
+                    .find(|folder| {
+                        folder_path_spellings(application, &folder.path)
+                            .iter()
+                            .any(|spelling| spelling.as_str() == target)
+                    })?
+                    .path
+                    .clone();
+                Some((workspace, path))
+            })
+            .collect();
+        match matches.as_slice() {
+            [(workspace, path)] => Ok((workspace.clone(), path.clone())),
+            [] => Err(format!("workspace does not exist: {target}")),
+            _ => Err(format!(
+                "workspace folder matches multiple workspaces: {target}"
+            )),
+        }
+    })??)
+}
+
+/// Lists the spellings under which the executing node can address a stored folder path.
+fn folder_path_spellings(application: &OperitApplication, path: &str) -> Vec<String> {
+    let mut spellings = vec![path.to_owned()];
+    if VfsPath::splitNodePath(path).is_some() {
+        if let Ok(local) = CoreNodeIdentityStore::localVfsPath(
+            path,
+            application.hostManager.runtimeStorageHost.clone(),
+        ) {
+            spellings.push(local.to_owned());
+        }
+    }
+    spellings
+}
+
 /// Runs an argument-vector command in a VFS-resolved directory without a shell.
 fn execute_workspace_program(
     application: &OperitApplication,
@@ -142,13 +199,12 @@ fn execute_workspace_program(
     let workspace = args
         .first()
         .filter(|value| !value.is_empty())
-        .ok_or("usage: operit2 workspace exec <workspace-id> <program> [args...]")?;
+        .ok_or("usage: operit2 workspace exec <workspace-id|folder-path> <program> [args...]")?;
     let program = args
         .get(1)
         .filter(|value| !value.is_empty())
         .ok_or("workspace exec requires a program")?;
-    let workspaceRecord = get_workspace(application, workspace)?;
-    let workspacePath = workspaceRecord.primaryFolder().path.clone();
+    let (workspaceRecord, workspacePath) = resolve_workspace_exec_target(application, workspace)?;
     let context = &application.hostManager;
     let vfs = context.vfs()?;
     let cwd = vfs.file(CoreNodeIdentityStore::localVfsPath(&workspacePath, context.runtimeStorageHost.clone())?)?;
@@ -171,7 +227,7 @@ fn execute_workspace_program(
     output.push_stdout(&result.stdout);
     output.push_stderr(&result.stderr);
     output.setJsonStdout(json!({
-        "workspaceId": workspace,
+        "workspaceId": workspaceRecord.id,
         "workspacePath": workspacePath,
         "workingDirectory": workspacePath,
         "exitCode": result.exitCode,
@@ -943,7 +999,7 @@ fn print_workspace_usage(output: &mut CoreCommandOutput) {
         "operit2 workspace chats <workspace-id>",
         "operit2 workspace commands <workspace-id>",
         "operit2 workspace run <workspace-id> <command-id>",
-        "operit2 workspace exec <workspace-id> <program> [args...]",
+        "operit2 workspace exec <workspace-id|folder-path> <program> [args...]",
         "operit2 workspace resolve-path [--native | --from <workspace>] <path>",
         "operit2 workspace open-path <vfs-path> <reveal|terminal|program <name> [args...]>",
     ];

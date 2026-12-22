@@ -17,7 +17,6 @@ use serde_json::{json, Value};
 
 /// Supplies the same local-node ownership route installed by the production CLI proxy.
 struct LocalNodeRoute(String);
-
 impl CoreNodeToolRuntime for LocalNodeRoute {
     /// Resolves qualified folder paths locally without a network transport.
     fn coreNodeRouteState(&self) -> Result<RuntimeCoreNodeRouteState, String> {
@@ -34,6 +33,56 @@ impl CoreNodeToolRuntime for LocalNodeRoute {
                 relayHops: None,
                 relayPath: None,
             }],
+        })
+    }
+}
+
+/// Minimal command runner so exec tests execute real child processes without platform hosts.
+struct TestManagedRuntimeHost;
+
+impl operit_host_api::ManagedRuntimeHost for TestManagedRuntimeHost {
+    fn runtimeWorkspaceDir(&self) -> operit_host_api::HostResult<String> {
+        Ok(std::env::temp_dir().to_string_lossy().into_owned())
+    }
+
+    fn resolveRuntimeExecutable(
+        &self,
+        program: operit_host_api::ManagedRuntimeProgram,
+        executablePath: Option<&str>,
+    ) -> operit_host_api::HostResult<String> {
+        match (program, executablePath) {
+            (operit_host_api::ManagedRuntimeProgram::Command(name), _) => Ok(name),
+            _ => Err(operit_host_api::HostError::new("unsupported program")),
+        }
+    }
+
+    fn startRuntimeProcess(
+        &self,
+        _request: operit_host_api::RuntimeProcessRequest,
+    ) -> operit_host_api::HostResult<Box<dyn operit_host_api::ManagedRuntimeProcess>> {
+        Err(operit_host_api::HostError::new("not supported in tests"))
+    }
+
+    fn runRuntimeCommand(
+        &self,
+        request: operit_host_api::RuntimeProcessRequest,
+    ) -> operit_host_api::HostResult<operit_host_api::RuntimeCommandOutput> {
+        use std::process::Command;
+        let name = match request.program {
+            operit_host_api::ManagedRuntimeProgram::Command(name) => name,
+            _ => return Err(operit_host_api::HostError::new("unsupported program")),
+        };
+        let output = Command::new(&name)
+            .args(&request.args)
+            .current_dir(request.cwd.as_deref().unwrap_or("."))
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .map_err(|error| operit_host_api::HostError::new(error.to_string()))?;
+        Ok(operit_host_api::RuntimeCommandOutput {
+            exitCode: output.status.code(),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         })
     }
 }
@@ -76,6 +125,7 @@ async fn exercise_workspaces() {
     hosts.runtimeSqliteHost = Some(storage);
     hosts.hostJavaScriptRuntimeHost = Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
     hosts.hostRuntimeTaskSchedulerHost = Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
+    hosts.managedRuntimeHost = Some(Arc::new(TestManagedRuntimeHost));
     // Process-default registration is first-writer-wins, so this fixture claims the slot
     // explicitly before asserting through the ambient store entries.
     operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost(
@@ -271,6 +321,33 @@ async fn exercise_workspaces() {
             .is_err()
     );
     assert!(execute(&mut app, &["workspace", "chats", "missing-id"])
+        .await
+        .is_err());
+
+    // exec resolves through the workspace id first, then legacy folder-path addresses.
+    let by_id = execute(&mut app, &["workspace", "exec", &id, "pwd"])
+        .await
+        .unwrap();
+    assert_eq!(by_id["workspaceId"], id);
+    assert_eq!(by_id["exitCode"], 0);
+    assert!(by_id["stdout"].as_str().unwrap().trim().ends_with("app"));
+    let folder_address = mounted["workspace"]["folders"][0]["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let stripped_address = VfsPath::splitNodePath(&folder_address)
+        .unwrap()
+        .1
+        .to_owned();
+    for target in [&folder_address, &stripped_address] {
+        let result = execute(&mut app, &["workspace", "exec", target.as_str(), "pwd"])
+            .await
+            .unwrap();
+        assert_eq!(result["workspaceId"], id);
+        assert!(result["stdout"].as_str().unwrap().trim().ends_with("app"));
+    }
+    let unmounted = root.join("not-a-workspace").to_string_lossy().into_owned();
+    assert!(execute(&mut app, &["workspace", "exec", &unmounted, "pwd"])
         .await
         .is_err());
 
