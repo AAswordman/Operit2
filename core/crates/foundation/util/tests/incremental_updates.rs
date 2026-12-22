@@ -691,12 +691,8 @@ impl operit_host_api::HttpStreamHost for HttpFixture {
         bytes: operit_host_api::HttpStreamChunkCallback,
         closed: operit_host_api::HttpStreamClosedCallback,
     ) -> operit_host_api::HostResult<()> {
-        // Probe samples are separate from actual artifact transfers asserted below.
-        if !request
-            .headers
-            .iter()
-            .any(|(key, _)| key.eq_ignore_ascii_case("range"))
-        {
+        // Only probes have the shorter 10-second deadline; both use ordinary GETs.
+        if request.readTimeoutSeconds != 10 {
             self.requests.lock().unwrap().push(request.url.clone());
         }
         if self.failedUrl.lock().unwrap().as_ref() == Some(&request.url) {
@@ -796,11 +792,11 @@ impl Fixture {
                     &self.base.readBytes().unwrap(),
                 )
                 .unwrap();
-            let bytes = if corrupt {
-                b"\x1f\x8b\0\0broken".to_vec()
-            } else {
-                self.patch.readBytes().unwrap()
-            };
+            let mut bytes = self.patch.readBytes().unwrap();
+            if corrupt {
+                // Preserve size and magic so this exercises digest verification.
+                *bytes.last_mut().unwrap() ^= 1;
+            }
             bodies.insert(patchUrl, bytes);
         }
         let http = Arc::new(HttpFixture {
@@ -928,6 +924,23 @@ async fn release_without_incremental_metadata_uses_full_package() {
         fixture.target
     );
     assert_eq!(*http.requests.lock().unwrap(), vec![url]);
+}
+
+/// A valid file signature cannot qualify a partial or incorrectly sized response.
+#[tokio::test]
+async fn update_probe_rejects_partial_and_wrong_size_packages() {
+    for status in [206, 200] {
+        let mut fixture = Fixture::new();
+        if status == 200 {
+            fixture.target.pop();
+        }
+        let (release, http, current) = fixture.network(false, false);
+        let manifest = release.updateManifest.as_ref().unwrap().url.clone();
+        http.statuses.lock().unwrap().insert(release.downloadUrl.clone(), status);
+        let error = fixture.download(release, current).await.unwrap_err();
+        assert!(error.contains("no reachable download source"), "{error}");
+        assert_eq!(*http.requests.lock().unwrap(), [manifest]);
+    }
 }
 
 /// Server failures and corrupt metadata cannot be mistaken for intentionally absent optional files.
