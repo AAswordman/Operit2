@@ -6140,85 +6140,93 @@ class _CompactColorChipCardState extends State<_CompactColorChipCard> {
     final scheme = theme.colorScheme;
     final satin = ThemeSatinPalette.of(theme);
 
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: Material(
-        color: _hovered
-            ? satin.primaryFill.withValues(alpha: 0.48)
-            : satin.secondaryFill.withValues(alpha: 0.72),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(9.5),
-          side: BorderSide(
-            color: _hovered
-                ? scheme.primary.withValues(alpha: 0.42)
-                : satin.secondaryBorder,
-            width: 0.85,
+    return Semantics(
+      container: true,
+      button: true,
+      label: widget.label,
+      value: _hexColorText(widget.color),
+      onTap: widget.onTap,
+      excludeSemantics: true,
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: Material(
+          color: _hovered
+              ? satin.primaryFill.withValues(alpha: 0.48)
+              : satin.secondaryFill.withValues(alpha: 0.72),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(9.5),
+            side: BorderSide(
+              color: _hovered
+                  ? scheme.primary.withValues(alpha: 0.42)
+                  : satin.secondaryBorder,
+              width: 0.85,
+            ),
           ),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: widget.onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
-            child: Row(
-              children: <Widget>[
-                AnimatedScale(
-                  scale: _hovered ? 1.07 : 1.0,
-                  duration: const Duration(milliseconds: 160),
-                  curve: Curves.easeOutBack,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: widget.color,
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.22),
-                        width: 0.9,
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: widget.onTap,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
+              child: Row(
+                children: <Widget>[
+                  AnimatedScale(
+                    scale: _hovered ? 1.07 : 1.0,
+                    duration: const Duration(milliseconds: 160),
+                    curve: Curves.easeOutBack,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: widget.color,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.22),
+                          width: 0.9,
+                        ),
                       ),
+                      child: const SizedBox(width: 26, height: 26),
                     ),
-                    child: const SizedBox(width: 26, height: 26),
                   ),
-                ),
-                const SizedBox(width: 9),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      Text(
-                        widget.label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          fontSize: 11.5,
-                          fontWeight: OperitFontWeight.medium,
-                          color: scheme.onSurface,
+                  const SizedBox(width: 9),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Text(
+                          widget.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            fontSize: 11.5,
+                            fontWeight: OperitFontWeight.medium,
+                            color: scheme.onSurface,
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: 1),
-                      Text(
-                        _hexColorText(widget.color),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          fontSize: 10.5,
-                          color: scheme.onSurfaceVariant,
-                          fontFeatures: const <FontFeature>[
-                            FontFeature.tabularFigures(),
-                          ],
+                        const SizedBox(height: 1),
+                        Text(
+                          _hexColorText(widget.color),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            fontSize: 10.5,
+                            color: scheme.onSurfaceVariant,
+                            fontFeatures: const <FontFeature>[
+                              FontFeature.tabularFigures(),
+                            ],
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-                Icon(
-                  Icons.tune_rounded,
-                  size: 13.5,
-                  color: _hovered
-                      ? scheme.primary
-                      : scheme.onSurfaceVariant.withValues(alpha: 0.72),
-                ),
-              ],
+                  Icon(
+                    Icons.tune_rounded,
+                    size: 13.5,
+                    color: _hovered
+                        ? scheme.primary
+                        : scheme.onSurfaceVariant.withValues(alpha: 0.72),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -6368,68 +6376,76 @@ class _BubbleColorChipTile extends StatelessWidget {
     final scheme = theme.colorScheme;
     final satin = ThemeSatinPalette.of(theme);
 
-    return Material(
-      color: satin.trackFill,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(9.5),
-        side: BorderSide(color: satin.trackBorder, width: 0.8),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: SizedBox(
-          height: 42,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 9),
-            child: Row(
-              children: <Widget>[
-                AnimatedContainer(
-                  duration: const Duration(milliseconds: 160),
-                  width: 22,
-                  height: 22,
-                  decoration: BoxDecoration(
-                    color: color,
-                    borderRadius: BorderRadius.circular(6.5),
-                    border: Border.all(
-                      color: scheme.outlineVariant.withValues(alpha: 0.65),
+    return Semantics(
+      container: true,
+      button: true,
+      label: label,
+      value: _hexColorText(color),
+      onTap: onTap,
+      excludeSemantics: true,
+      child: Material(
+        color: satin.trackFill,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(9.5),
+          side: BorderSide(color: satin.trackBorder, width: 0.8),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: SizedBox(
+            height: 42,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 9),
+              child: Row(
+                children: <Widget>[
+                  AnimatedContainer(
+                    duration: const Duration(milliseconds: 160),
+                    width: 22,
+                    height: 22,
+                    decoration: BoxDecoration(
+                      color: color,
+                      borderRadius: BorderRadius.circular(6.5),
+                      border: Border.all(
+                        color: scheme.outlineVariant.withValues(alpha: 0.65),
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          fontSize: 11.5,
-                          fontWeight: OperitFontWeight.medium,
-                          color: scheme.onSurface,
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            fontSize: 11.5,
+                            fontWeight: OperitFontWeight.medium,
+                            color: scheme.onSurface,
+                          ),
                         ),
-                      ),
-                      Text(
-                        _hexColorText(color),
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          fontSize: 10,
-                          color: scheme.onSurfaceVariant,
-                          fontFeatures: const <FontFeature>[
-                            FontFeature.tabularFigures(),
-                          ],
+                        Text(
+                          _hexColorText(color),
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            fontSize: 10,
+                            color: scheme.onSurfaceVariant,
+                            fontFeatures: const <FontFeature>[
+                              FontFeature.tabularFigures(),
+                            ],
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-                Icon(
-                  Icons.tune_outlined,
-                  size: 13.5,
-                  color: scheme.onSurfaceVariant.withValues(alpha: 0.72),
-                ),
-              ],
+                  Icon(
+                    Icons.tune_outlined,
+                    size: 13.5,
+                    color: scheme.onSurfaceVariant.withValues(alpha: 0.72),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -6612,6 +6628,9 @@ class _ColorPickerDialogState extends State<_ColorPickerDialog> {
     var valid = true;
     final inputs = <Widget>[];
     for (final (index, label) in labels.indexed) {
+      final semanticLabel = _mode == _ColorPickerMode.rgb
+          ? l10n.settingsAppearanceColorName(['red', 'green', 'blue'][index])
+          : label;
       final max = switch (_mode) {
         _ColorPickerMode.hex => 0xFFFFFF,
         _ColorPickerMode.rgb => 255,
@@ -6626,65 +6645,73 @@ class _ColorPickerDialogState extends State<_ColorPickerDialog> {
         inputs.add(
           Padding(
             padding: const EdgeInsets.only(top: 10),
-            child: TextField(
-              key: ValueKey((_mode, index)),
-              controller: field,
-              autocorrect: false,
-              enableSuggestions: false,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                fontWeight: OperitFontWeight.medium,
-                fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
-              ),
-              decoration: InputDecoration(
-                isDense: true,
-                filled: true,
-                fillColor: satin.trackFill,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 11,
+            child: Semantics(
+              label: 'HEX',
+              child: TextField(
+                key: ValueKey((_mode, index)),
+                controller: field,
+                autocorrect: false,
+                enableSuggestions: false,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  fontWeight: OperitFontWeight.medium,
+                  fontFeatures: const <FontFeature>[
+                    FontFeature.tabularFigures(),
+                  ],
                 ),
-                prefixIconConstraints: const BoxConstraints.tightFor(
-                  width: 38,
-                  height: 36,
-                ),
-                prefixIcon: Center(
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 160),
-                    width: 16,
-                    height: 16,
-                    decoration: BoxDecoration(
-                      color: color,
-                      borderRadius: BorderRadius.circular(5),
-                      border: Border.all(
-                        color: scheme.outlineVariant.withValues(alpha: 0.72),
+                decoration: InputDecoration(
+                  isDense: true,
+                  filled: true,
+                  fillColor: satin.trackFill,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 11,
+                  ),
+                  prefixIconConstraints: const BoxConstraints.tightFor(
+                    width: 38,
+                    height: 36,
+                  ),
+                  prefixIcon: Center(
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 160),
+                      width: 16,
+                      height: 16,
+                      decoration: BoxDecoration(
+                        color: color,
+                        borderRadius: BorderRadius.circular(5),
+                        border: Border.all(
+                          color: scheme.outlineVariant.withValues(alpha: 0.72),
+                        ),
                       ),
                     ),
                   ),
+                  suffixText: 'HEX',
+                  hintText: '#161616',
+                  errorText: fieldValid ? null : '#RRGGBB',
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: BorderSide(
+                      color: satin.trackBorder,
+                      width: 0.9,
+                    ),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: BorderSide(color: scheme.primary, width: 1.2),
+                  ),
+                  errorBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: BorderSide(color: scheme.error, width: 1.0),
+                  ),
+                  focusedErrorBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: BorderSide(color: scheme.error, width: 1.3),
+                  ),
                 ),
-                suffixText: 'HEX',
-                hintText: '#161616',
-                errorText: fieldValid ? null : '#RRGGBB',
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: BorderSide(color: satin.trackBorder, width: 0.9),
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: BorderSide(color: scheme.primary, width: 1.2),
-                ),
-                errorBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: BorderSide(color: scheme.error, width: 1.0),
-                ),
-                focusedErrorBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: BorderSide(color: scheme.error, width: 1.3),
-                ),
+                onChanged: (text) => setState(() {
+                  final value = _parseValue(text, max);
+                  if (value != null) _changeChannel(index, value);
+                }),
               ),
-              onChanged: (text) => setState(() {
-                final value = _parseValue(text, max);
-                if (value != null) _changeChannel(index, value);
-              }),
             ),
           ),
         );
@@ -6701,6 +6728,8 @@ class _ColorPickerDialogState extends State<_ColorPickerDialog> {
                     Expanded(
                       child: _ColorChannelScrubBar(
                         label: label,
+                        semanticLabel: semanticLabel,
+                        unit: unit ?? '',
                         value: values[index],
                         max: max.toDouble(),
                         gradientColors: _channelGradient(index, color),
@@ -6717,55 +6746,60 @@ class _ColorPickerDialogState extends State<_ColorPickerDialog> {
                     SizedBox(
                       width: 88,
                       height: 34,
-                      child: TextField(
-                        key: ValueKey((_mode, index)),
-                        controller: field,
-                        autocorrect: false,
-                        enableSuggestions: false,
-                        textAlign: TextAlign.right,
-                        keyboardType: TextInputType.numberWithOptions(
-                          decimal: isHsv,
-                        ),
-                        style: theme.textTheme.labelMedium?.copyWith(
-                          fontWeight: OperitFontWeight.medium,
-                          color: scheme.onSurface,
-                          fontFeatures: const <FontFeature>[
-                            FontFeature.tabularFigures(),
-                          ],
-                        ),
-                        decoration: InputDecoration(
-                          isDense: true,
-                          filled: true,
-                          fillColor: satin.trackFill,
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 9,
-                            vertical: 8,
+                      child: Semantics(
+                        label: semanticLabel,
+                        child: TextField(
+                          key: ValueKey((_mode, index)),
+                          controller: field,
+                          autocorrect: false,
+                          enableSuggestions: false,
+                          textAlign: TextAlign.right,
+                          keyboardType: TextInputType.numberWithOptions(
+                            decimal: isHsv,
                           ),
-                          suffixText: unit,
-                          suffixStyle: theme.textTheme.labelSmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            fontWeight: OperitFontWeight.medium,
+                            color: scheme.onSurface,
+                            fontFeatures: const <FontFeature>[
+                              FontFeature.tabularFigures(),
+                            ],
                           ),
-                          enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(9),
-                            borderSide: BorderSide(
-                              color: fieldValid
-                                  ? satin.trackBorder
-                                  : scheme.error,
-                              width: fieldValid ? 0.85 : 1.1,
+                          decoration: InputDecoration(
+                            isDense: true,
+                            filled: true,
+                            fillColor: satin.trackFill,
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 9,
+                              vertical: 8,
+                            ),
+                            suffixText: unit,
+                            suffixStyle: theme.textTheme.labelSmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                            enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(9),
+                              borderSide: BorderSide(
+                                color: fieldValid
+                                    ? satin.trackBorder
+                                    : scheme.error,
+                                width: fieldValid ? 0.85 : 1.1,
+                              ),
+                            ),
+                            focusedBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(9),
+                              borderSide: BorderSide(
+                                color: fieldValid
+                                    ? scheme.primary
+                                    : scheme.error,
+                                width: 1.2,
+                              ),
                             ),
                           ),
-                          focusedBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(9),
-                            borderSide: BorderSide(
-                              color: fieldValid ? scheme.primary : scheme.error,
-                              width: 1.2,
-                            ),
-                          ),
+                          onChanged: (text) => setState(() {
+                            final value = _parseValue(text, max);
+                            if (value != null) _changeChannel(index, value);
+                          }),
                         ),
-                        onChanged: (text) => setState(() {
-                          final value = _parseValue(text, max);
-                          if (value != null) _changeChannel(index, value);
-                        }),
                       ),
                     ),
                   ],
@@ -6855,74 +6889,82 @@ class _ColorPickerDialogState extends State<_ColorPickerDialog> {
                   if (isChanged)
                     Container(width: 0.8, color: satin.trackBorder),
                   Expanded(
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 120),
-                      color: color,
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      child: Row(
-                        children: <Widget>[
-                          Expanded(
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: <Widget>[
-                                Text(
-                                  hexText,
-                                  style: theme.textTheme.titleSmall?.copyWith(
-                                    fontSize: 13.5,
-                                    fontWeight: OperitFontWeight.bold,
-                                    letterSpacing: 0.4,
-                                    color: onPreviewColor,
-                                    fontFeatures: const <FontFeature>[
-                                      FontFeature.tabularFigures(),
-                                    ],
-                                  ),
-                                ),
-                                const SizedBox(height: 1),
-                                Text(
-                                  summaryText,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: theme.textTheme.labelSmall?.copyWith(
-                                    fontSize: 10.5,
-                                    color: onPreviewColor.withValues(
-                                      alpha: 0.72,
+                    child: Semantics(
+                      container: true,
+                      label: l10n.settingsAppearanceCurrentColor,
+                      value: '$hexText, $summaryText',
+                      excludeSemantics: true,
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 120),
+                        color: color,
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        child: Row(
+                          children: <Widget>[
+                            Expanded(
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: <Widget>[
+                                  Text(
+                                    hexText,
+                                    style: theme.textTheme.titleSmall?.copyWith(
+                                      fontSize: 13.5,
+                                      fontWeight: OperitFontWeight.bold,
+                                      letterSpacing: 0.4,
+                                      color: onPreviewColor,
+                                      fontFeatures: const <FontFeature>[
+                                        FontFeature.tabularFigures(),
+                                      ],
                                     ),
-                                    fontFeatures: const <FontFeature>[
-                                      FontFeature.tabularFigures(),
-                                    ],
                                   ),
+                                  const SizedBox(height: 1),
+                                  Text(
+                                    summaryText,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      fontSize: 10.5,
+                                      color: onPreviewColor.withValues(
+                                        alpha: 0.72,
+                                      ),
+                                      fontFeatures: const <FontFeature>[
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: onPreviewColor.withValues(alpha: 0.12),
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(
+                                  color: onPreviewColor.withValues(alpha: 0.16),
+                                  width: 0.7,
                                 ),
-                              ],
-                            ),
-                          ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 7,
-                              vertical: 3,
-                            ),
-                            decoration: BoxDecoration(
-                              color: onPreviewColor.withValues(alpha: 0.12),
-                              borderRadius: BorderRadius.circular(999),
-                              border: Border.all(
-                                color: onPreviewColor.withValues(alpha: 0.16),
-                                width: 0.7,
+                              ),
+                              child: Text(
+                                isDarkColor
+                                    ? context
+                                          .l10n
+                                          .uiAppearanceSettingsPanelChild6
+                                    : context
+                                          .l10n
+                                          .uiAppearanceSettingsPanelChild7,
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  fontSize: 10,
+                                  fontWeight: OperitFontWeight.medium,
+                                  color: onPreviewColor.withValues(alpha: 0.9),
+                                ),
                               ),
                             ),
-                            child: Text(
-                              isDarkColor
-                                  ? context.l10n.uiAppearanceSettingsPanelChild6
-                                  : context
-                                        .l10n
-                                        .uiAppearanceSettingsPanelChild7,
-                              style: theme.textTheme.labelSmall?.copyWith(
-                                fontSize: 10,
-                                fontWeight: OperitFontWeight.medium,
-                                color: onPreviewColor.withValues(alpha: 0.9),
-                              ),
-                            ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -7011,14 +7053,15 @@ class _ColorPickerDialogState extends State<_ColorPickerDialog> {
                 spacing: spacing,
                 runSpacing: spacing,
                 children: <Widget>[
-                  for (final preset in _pickerPresetColors)
+                  for (final preset in _pickerPresetColors.entries)
                     _ColorSwatchButton(
+                      label: l10n.settingsAppearanceColorName(preset.key),
                       size: swatchSize,
-                      color: preset,
-                      selected: preset.toARGB32() == color.toARGB32(),
+                      color: preset.value,
+                      selected: preset.value.toARGB32() == color.toARGB32(),
                       onTap: () => setState(() {
                         FocusScope.of(context).unfocus();
-                        _hsv = HSVColor.fromColor(preset);
+                        _hsv = HSVColor.fromColor(preset.value);
                         _syncFields();
                       }),
                     ),
@@ -7049,29 +7092,40 @@ class _PickerModeTab extends StatelessWidget {
     final scheme = theme.colorScheme;
     final satin = ThemeSatinPalette.of(theme);
 
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
+    return Semantics(
+      container: true,
+      button: true,
+      selected: selected,
+      inMutuallyExclusiveGroup: true,
+      label: label,
       onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
-        curve: Curves.easeOutCubic,
-        decoration: BoxDecoration(
-          color: selected ? satin.primaryFill : Colors.transparent,
-          borderRadius: BorderRadius.circular(6.5),
-          border: Border.all(
-            color: selected ? satin.primaryBorder : Colors.transparent,
-            width: 0.8,
+      excludeSemantics: true,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          curve: Curves.easeOutCubic,
+          decoration: BoxDecoration(
+            color: selected ? satin.primaryFill : Colors.transparent,
+            borderRadius: BorderRadius.circular(6.5),
+            border: Border.all(
+              color: selected ? satin.primaryBorder : Colors.transparent,
+              width: 0.8,
+            ),
           ),
-        ),
-        alignment: Alignment.center,
-        child: Text(
-          label,
-          style: theme.textTheme.labelSmall?.copyWith(
-            fontSize: 11,
-            fontWeight: selected
-                ? OperitFontWeight.bold
-                : OperitFontWeight.medium,
-            color: selected ? satin.primaryLabelColor : scheme.onSurfaceVariant,
+          alignment: Alignment.center,
+          child: Text(
+            label,
+            style: theme.textTheme.labelSmall?.copyWith(
+              fontSize: 11,
+              fontWeight: selected
+                  ? OperitFontWeight.bold
+                  : OperitFontWeight.medium,
+              color: selected
+                  ? satin.primaryLabelColor
+                  : scheme.onSurfaceVariant,
+            ),
           ),
         ),
       ),
@@ -7105,102 +7159,117 @@ class _ColorSpectrumPadState extends State<_ColorSpectrumPad> {
     final pureHue = HSVColor.fromAHSV(1, widget.hsv.hue, 1, 1).toColor();
     final activeColor = widget.hsv.toColor();
 
-    return MouseRegion(
-      cursor: SystemMouseCursors.precise,
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final width = constraints.maxWidth;
-          const height = 144.0;
-          final loupeX = (widget.hsv.saturation * width).clamp(0.0, width);
-          final loupeY = ((1.0 - widget.hsv.value) * height).clamp(0.0, height);
+    return Semantics(
+      container: true,
+      label: context.l10n.settingsAppearanceColorSpectrum,
+      value:
+          '${context.l10n.settingsAppearanceSaturation}: ${(widget.hsv.saturation * 100).round()}%, '
+          '${context.l10n.settingsAppearanceBrightness}: ${(widget.hsv.value * 100).round()}%',
+      hint: context.l10n.settingsAppearanceColorSpectrumHint,
+      excludeSemantics: true,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.precise,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final width = constraints.maxWidth;
+            const height = 144.0;
+            final loupeX = (widget.hsv.saturation * width).clamp(0.0, width);
+            final loupeY = ((1.0 - widget.hsv.value) * height).clamp(
+              0.0,
+              height,
+            );
 
-          return GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onPanDown: (details) {
-              setState(() => _dragging = true);
-              _updateAt(details.localPosition, Size(width, height));
-            },
-            onPanUpdate: (details) =>
-                _updateAt(details.localPosition, Size(width, height)),
-            onPanEnd: (_) => setState(() => _dragging = false),
-            onPanCancel: () => setState(() => _dragging = false),
-            child: SizedBox(
-              height: height,
-              child: Stack(
-                clipBehavior: Clip.none,
-                children: <Widget>[
-                  Positioned.fill(
-                    child: Container(
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(11),
-                        border: Border.all(
-                          color: satin.trackBorder,
-                          width: 0.9,
+            return GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onPanDown: (details) {
+                setState(() => _dragging = true);
+                _updateAt(details.localPosition, Size(width, height));
+              },
+              onPanUpdate: (details) =>
+                  _updateAt(details.localPosition, Size(width, height)),
+              onPanEnd: (_) => setState(() => _dragging = false),
+              onPanCancel: () => setState(() => _dragging = false),
+              child: SizedBox(
+                height: height,
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  children: <Widget>[
+                    Positioned.fill(
+                      child: Container(
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(11),
+                          border: Border.all(
+                            color: satin.trackBorder,
+                            width: 0.9,
+                          ),
                         ),
-                      ),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(10.2),
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: <Widget>[
-                            DecoratedBox(
-                              decoration: BoxDecoration(
-                                gradient: LinearGradient(
-                                  begin: Alignment.centerLeft,
-                                  end: Alignment.centerRight,
-                                  colors: <Color>[Colors.white, pureHue],
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(10.2),
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: <Widget>[
+                              DecoratedBox(
+                                decoration: BoxDecoration(
+                                  gradient: LinearGradient(
+                                    begin: Alignment.centerLeft,
+                                    end: Alignment.centerRight,
+                                    colors: <Color>[Colors.white, pureHue],
+                                  ),
                                 ),
                               ),
-                            ),
-                            const DecoratedBox(
-                              decoration: BoxDecoration(
-                                gradient: LinearGradient(
-                                  begin: Alignment.topCenter,
-                                  end: Alignment.bottomCenter,
-                                  colors: <Color>[
-                                    Color(0x00000000),
-                                    Colors.black,
-                                  ],
+                              const DecoratedBox(
+                                decoration: BoxDecoration(
+                                  gradient: LinearGradient(
+                                    begin: Alignment.topCenter,
+                                    end: Alignment.bottomCenter,
+                                    colors: <Color>[
+                                      Color(0x00000000),
+                                      Colors.black,
+                                    ],
+                                  ),
                                 ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                  Positioned(
-                    left: loupeX - 10,
-                    top: loupeY - 10,
-                    width: 20,
-                    height: 20,
-                    child: IgnorePointer(
-                      child: AnimatedScale(
-                        scale: _dragging ? 1.24 : 1.0,
-                        duration: const Duration(milliseconds: 140),
-                        curve: Curves.easeOutBack,
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: activeColor,
-                            shape: BoxShape.circle,
-                            border: Border.all(color: Colors.white, width: 2.2),
-                            boxShadow: <BoxShadow>[
-                              BoxShadow(
-                                color: Colors.black.withValues(alpha: 0.42),
-                                blurRadius: 5,
-                                offset: const Offset(0, 1),
                               ),
                             ],
                           ),
                         ),
                       ),
                     ),
-                  ),
-                ],
+                    Positioned(
+                      left: loupeX - 10,
+                      top: loupeY - 10,
+                      width: 20,
+                      height: 20,
+                      child: IgnorePointer(
+                        child: AnimatedScale(
+                          scale: _dragging ? 1.24 : 1.0,
+                          duration: const Duration(milliseconds: 140),
+                          curve: Curves.easeOutBack,
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: activeColor,
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: Colors.white,
+                                width: 2.2,
+                              ),
+                              boxShadow: <BoxShadow>[
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.42),
+                                  blurRadius: 5,
+                                  offset: const Offset(0, 1),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
     );
   }
@@ -7229,79 +7298,98 @@ class _HueSpectrumBarState extends State<_HueSpectrumBar> {
   Widget build(BuildContext context) {
     final satin = ThemeSatinPalette.of(Theme.of(context));
     final hueColor = HSVColor.fromAHSV(1, widget.hue, 1, 1).toColor();
+    final increased = (widget.hue + 1).clamp(0.0, 360.0);
+    final decreased = (widget.hue - 1).clamp(0.0, 360.0);
 
-    return MouseRegion(
-      cursor: SystemMouseCursors.resizeLeftRight,
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final width = constraints.maxWidth;
-          final handleX = ((widget.hue / 360.0) * width).clamp(0.0, width);
+    return Semantics(
+      container: true,
+      slider: true,
+      label: context.l10n.settingsAppearanceHue,
+      value: '${widget.hue.round()}°',
+      increasedValue: widget.hue < 360 ? '${increased.round()}°' : null,
+      decreasedValue: widget.hue > 0 ? '${decreased.round()}°' : null,
+      onIncrease: widget.hue < 360 ? () => widget.onChanged(increased) : null,
+      onDecrease: widget.hue > 0 ? () => widget.onChanged(decreased) : null,
+      excludeSemantics: true,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.resizeLeftRight,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final width = constraints.maxWidth;
+            final handleX = ((widget.hue / 360.0) * width).clamp(0.0, width);
 
-          return GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onPanDown: (details) {
-              setState(() => _dragging = true);
-              _updateAt(details.localPosition.dx, width);
-            },
-            onPanUpdate: (details) =>
-                _updateAt(details.localPosition.dx, width),
-            onPanEnd: (_) => setState(() => _dragging = false),
-            onPanCancel: () => setState(() => _dragging = false),
-            child: SizedBox(
-              height: 20,
-              child: Stack(
-                alignment: Alignment.center,
-                clipBehavior: Clip.none,
-                children: <Widget>[
-                  Container(
-                    height: 13,
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: satin.trackBorder, width: 0.85),
-                      gradient: const LinearGradient(
-                        colors: <Color>[
-                          Color(0xFFFF0000),
-                          Color(0xFFFFFF00),
-                          Color(0xFF00FF00),
-                          Color(0xFF00FFFF),
-                          Color(0xFF0000FF),
-                          Color(0xFFFF00FF),
-                          Color(0xFFFF0000),
-                        ],
+            return GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onPanDown: (details) {
+                setState(() => _dragging = true);
+                _updateAt(details.localPosition.dx, width);
+              },
+              onPanUpdate: (details) =>
+                  _updateAt(details.localPosition.dx, width),
+              onPanEnd: (_) => setState(() => _dragging = false),
+              onPanCancel: () => setState(() => _dragging = false),
+              child: SizedBox(
+                height: 20,
+                child: Stack(
+                  alignment: Alignment.center,
+                  clipBehavior: Clip.none,
+                  children: <Widget>[
+                    Container(
+                      height: 13,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: satin.trackBorder,
+                          width: 0.85,
+                        ),
+                        gradient: const LinearGradient(
+                          colors: <Color>[
+                            Color(0xFFFF0000),
+                            Color(0xFFFFFF00),
+                            Color(0xFF00FF00),
+                            Color(0xFF00FFFF),
+                            Color(0xFF0000FF),
+                            Color(0xFFFF00FF),
+                            Color(0xFFFF0000),
+                          ],
+                        ),
                       ),
                     ),
-                  ),
-                  Positioned(
-                    left: handleX - 9,
-                    width: 18,
-                    height: 18,
-                    child: IgnorePointer(
-                      child: AnimatedScale(
-                        scale: _dragging ? 1.18 : 1.0,
-                        duration: const Duration(milliseconds: 140),
-                        curve: Curves.easeOutBack,
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: hueColor,
-                            shape: BoxShape.circle,
-                            border: Border.all(color: Colors.white, width: 2.3),
-                            boxShadow: <BoxShadow>[
-                              BoxShadow(
-                                color: Colors.black.withValues(alpha: 0.4),
-                                blurRadius: 5,
-                                offset: const Offset(0, 1),
+                    Positioned(
+                      left: handleX - 9,
+                      width: 18,
+                      height: 18,
+                      child: IgnorePointer(
+                        child: AnimatedScale(
+                          scale: _dragging ? 1.18 : 1.0,
+                          duration: const Duration(milliseconds: 140),
+                          curve: Curves.easeOutBack,
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: hueColor,
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: Colors.white,
+                                width: 2.3,
                               ),
-                            ],
+                              boxShadow: <BoxShadow>[
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.4),
+                                  blurRadius: 5,
+                                  offset: const Offset(0, 1),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
     );
   }
@@ -7310,6 +7398,8 @@ class _HueSpectrumBarState extends State<_HueSpectrumBar> {
 class _ColorChannelScrubBar extends StatefulWidget {
   const _ColorChannelScrubBar({
     required this.label,
+    required this.semanticLabel,
+    required this.unit,
     required this.value,
     required this.max,
     required this.gradientColors,
@@ -7317,6 +7407,8 @@ class _ColorChannelScrubBar extends StatefulWidget {
   });
 
   final String label;
+  final String semanticLabel;
+  final String unit;
   final double value;
   final double max;
   final List<Color> gradientColors;
@@ -7342,140 +7434,161 @@ class _ColorChannelScrubBarState extends State<_ColorChannelScrubBar> {
     final fraction = widget.max > 0
         ? (widget.value / widget.max).clamp(0.0, 1.0)
         : 0.0;
+    final increased = (widget.value + 1).clamp(0.0, widget.max).roundToDouble();
+    final decreased = (widget.value - 1).clamp(0.0, widget.max).roundToDouble();
+    String describe(double value) => '${value.round()}${widget.unit}';
 
-    return MouseRegion(
-      cursor: SystemMouseCursors.resizeLeftRight,
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final width = constraints.maxWidth;
-          final needleLeft = (fraction * width - 2.5).clamp(
-            2.0,
-            (width - 6.0).clamp(2.0, width),
-          );
+    return Semantics(
+      container: true,
+      slider: true,
+      label: widget.semanticLabel,
+      value: describe(widget.value),
+      increasedValue: widget.value < widget.max ? describe(increased) : null,
+      decreasedValue: widget.value > 0 ? describe(decreased) : null,
+      onIncrease: widget.value < widget.max
+          ? () => widget.onChanged(increased)
+          : null,
+      onDecrease: widget.value > 0 ? () => widget.onChanged(decreased) : null,
+      excludeSemantics: true,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.resizeLeftRight,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final width = constraints.maxWidth;
+            final needleLeft = (fraction * width - 2.5).clamp(
+              2.0,
+              (width - 6.0).clamp(2.0, width),
+            );
 
-          return GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onPanDown: (details) {
-              setState(() => _dragging = true);
-              _updateAt(details.localPosition.dx, width);
-            },
-            onPanUpdate: (details) =>
-                _updateAt(details.localPosition.dx, width),
-            onPanEnd: (_) => setState(() => _dragging = false),
-            onPanCancel: () => setState(() => _dragging = false),
-            child: Container(
-              height: 34,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(9),
-                border: Border.all(
-                  color: _dragging ? satin.primaryBorder : satin.trackBorder,
-                  width: 0.9,
+            return GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onPanDown: (details) {
+                setState(() => _dragging = true);
+                _updateAt(details.localPosition.dx, width);
+              },
+              onPanUpdate: (details) =>
+                  _updateAt(details.localPosition.dx, width),
+              onPanEnd: (_) => setState(() => _dragging = false),
+              onPanCancel: () => setState(() => _dragging = false),
+              child: Container(
+                height: 34,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(9),
+                  border: Border.all(
+                    color: _dragging ? satin.primaryBorder : satin.trackBorder,
+                    width: 0.9,
+                  ),
                 ),
-              ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(8.2),
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: <Widget>[
-                    DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.centerLeft,
-                          end: Alignment.centerRight,
-                          colors: widget.gradientColors,
-                        ),
-                      ),
-                    ),
-                    const DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.centerLeft,
-                          end: Alignment.centerRight,
-                          colors: <Color>[Color(0x52000000), Color(0x0A000000)],
-                        ),
-                      ),
-                    ),
-                    AnimatedPositioned(
-                      duration: _dragging
-                          ? Duration.zero
-                          : const Duration(milliseconds: 140),
-                      curve: Curves.easeOutCubic,
-                      left: needleLeft,
-                      top: 4,
-                      bottom: 4,
-                      width: _dragging ? 4 : 3,
-                      child: DecoratedBox(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(8.2),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: <Widget>[
+                      DecoratedBox(
                         decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(999),
-                          boxShadow: <BoxShadow>[
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.52),
-                              blurRadius: 3,
-                            ),
-                          ],
+                          gradient: LinearGradient(
+                            begin: Alignment.centerLeft,
+                            end: Alignment.centerRight,
+                            colors: widget.gradientColors,
+                          ),
                         ),
                       ),
-                    ),
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: Padding(
-                        padding: const EdgeInsets.only(left: 9),
-                        child: Text(
-                          widget.label,
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            fontSize: 11,
-                            fontWeight: OperitFontWeight.bold,
-                            color: Colors.white.withValues(alpha: 0.94),
-                            shadows: const <Shadow>[
-                              Shadow(color: Color(0x99000000), blurRadius: 3),
+                      const DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.centerLeft,
+                            end: Alignment.centerRight,
+                            colors: <Color>[
+                              Color(0x52000000),
+                              Color(0x0A000000),
                             ],
                           ),
                         ),
                       ),
-                    ),
-                  ],
+                      AnimatedPositioned(
+                        duration: _dragging
+                            ? Duration.zero
+                            : const Duration(milliseconds: 140),
+                        curve: Curves.easeOutCubic,
+                        left: needleLeft,
+                        top: 4,
+                        bottom: 4,
+                        width: _dragging ? 4 : 3,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(999),
+                            boxShadow: <BoxShadow>[
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.52),
+                                blurRadius: 3,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Padding(
+                          padding: const EdgeInsets.only(left: 9),
+                          child: Text(
+                            widget.label,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              fontSize: 11,
+                              fontWeight: OperitFontWeight.bold,
+                              color: Colors.white.withValues(alpha: 0.94),
+                              shadows: const <Shadow>[
+                                Shadow(color: Color(0x99000000), blurRadius: 3),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
     );
   }
 }
 
-const List<Color> _pickerPresetColors = <Color>[
-  Color(0xFFE53935),
-  Color(0xFFD81B60),
-  Color(0xFF8E24AA),
-  Color(0xFF5E35B1),
-  Color(0xFF3949AB),
-  Color(0xFF1E88E5),
-  Color(0xFF039BE5),
-  Color(0xFF00ACC1),
-  Color(0xFF00897B),
-  Color(0xFF43A047),
-  Color(0xFF7CB342),
-  Color(0xFFC0CA33),
-  Color(0xFFFDD835),
-  Color(0xFFFFB300),
-  Color(0xFFFB8C00),
-  Color(0xFFF4511E),
-  Color(0xFF6D4C41),
-  Color(0xFF546E7A),
-  Color(0xFF111827),
-  Color(0xFFFFFFFF),
-];
+const _pickerPresetColors = <String, Color>{
+  'red': Color(0xFFE53935),
+  'pink': Color(0xFFD81B60),
+  'purple': Color(0xFF8E24AA),
+  'deepPurple': Color(0xFF5E35B1),
+  'indigo': Color(0xFF3949AB),
+  'blue': Color(0xFF1E88E5),
+  'lightBlue': Color(0xFF039BE5),
+  'cyan': Color(0xFF00ACC1),
+  'teal': Color(0xFF00897B),
+  'green': Color(0xFF43A047),
+  'lightGreen': Color(0xFF7CB342),
+  'lime': Color(0xFFC0CA33),
+  'yellow': Color(0xFFFDD835),
+  'amber': Color(0xFFFFB300),
+  'orange': Color(0xFFFB8C00),
+  'deepOrange': Color(0xFFF4511E),
+  'brown': Color(0xFF6D4C41),
+  'blueGrey': Color(0xFF546E7A),
+  'dark': Color(0xFF111827),
+  'white': Color(0xFFFFFFFF),
+};
 
 class _ColorSwatchButton extends StatefulWidget {
   const _ColorSwatchButton({
+    required this.label,
     required this.color,
     required this.selected,
     required this.onTap,
     this.size = 30,
   });
 
+  final String label;
   final Color color;
   final bool selected;
   final VoidCallback onTap;
@@ -7496,41 +7609,51 @@ class _ColorSwatchButtonState extends State<_ColorSwatchButton> {
         ? Colors.white
         : Colors.black;
 
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(9),
-        onTap: widget.onTap,
-        child: AnimatedScale(
-          scale: widget.selected ? 1.07 : (_hovered ? 1.05 : 1.0),
-          duration: const Duration(milliseconds: 140),
-          curve: Curves.easeOutCubic,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 160),
+    return Semantics(
+      container: true,
+      button: true,
+      selected: widget.selected,
+      inMutuallyExclusiveGroup: true,
+      label: widget.label,
+      value: _hexColorText(widget.color),
+      onTap: widget.onTap,
+      excludeSemantics: true,
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(9),
+          onTap: widget.onTap,
+          child: AnimatedScale(
+            scale: widget.selected ? 1.07 : (_hovered ? 1.05 : 1.0),
+            duration: const Duration(milliseconds: 140),
             curve: Curves.easeOutCubic,
-            width: widget.size,
-            height: widget.size,
-            padding: const EdgeInsets.all(2.5),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(9),
-              border: Border.all(
-                width: widget.selected ? 1.8 : 0.9,
-                color: widget.selected
-                    ? colorScheme.primary
-                    : _hovered
-                    ? colorScheme.outline
-                    : colorScheme.outlineVariant.withValues(alpha: 0.6),
-              ),
-            ),
-            child: DecoratedBox(
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 160),
+              curve: Curves.easeOutCubic,
+              width: widget.size,
+              height: widget.size,
+              padding: const EdgeInsets.all(2.5),
               decoration: BoxDecoration(
-                color: widget.color,
-                borderRadius: BorderRadius.circular(6.5),
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(
+                  width: widget.selected ? 1.8 : 0.9,
+                  color: widget.selected
+                      ? colorScheme.primary
+                      : _hovered
+                      ? colorScheme.outline
+                      : colorScheme.outlineVariant.withValues(alpha: 0.6),
+                ),
               ),
-              child: widget.selected
-                  ? Icon(Icons.check_rounded, size: 15, color: checkColor)
-                  : null,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: widget.color,
+                  borderRadius: BorderRadius.circular(6.5),
+                ),
+                child: widget.selected
+                    ? Icon(Icons.check_rounded, size: 15, color: checkColor)
+                    : null,
+              ),
             ),
           ),
         ),

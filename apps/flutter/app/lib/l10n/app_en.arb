@@ -1798,6 +1798,18 @@
   "settingsAppearanceColorRose": "Rose",
   "settingsAppearanceColorCustom": "Custom colors",
   "settingsAppearanceCustomColorsTitle": "Custom theme colors",
+  "settingsAppearanceColorName": "{color, select, red{Red} pink{Pink} purple{Purple} deepPurple{Deep purple} indigo{Indigo} blue{Blue} lightBlue{Light blue} cyan{Cyan} teal{Teal} green{Green} lightGreen{Light green} lime{Lime} yellow{Yellow} amber{Amber} orange{Orange} deepOrange{Deep orange} brown{Brown} blueGrey{Blue-grey} dark{Dark blue-grey} white{White} other{Color}}",
+  "@settingsAppearanceColorName": {
+    "description": "Accessible name of a preset swatch or RGB channel.",
+    "placeholders": {
+      "color": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsAppearanceColorSpectrum": "Saturation and brightness",
+  "settingsAppearanceColorSpectrumHint": "Use the saturation and brightness controls in HSV mode to adjust this color.",
+  "settingsAppearanceCurrentColor": "Current color",
   "settingsAppearancePrimaryColor": "Primary color",
   "settingsAppearanceSecondaryColor": "Secondary color",
   "settingsAppearanceHexColorHint": "#RRGGBB",
