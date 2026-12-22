@@ -210,6 +210,29 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('a completed reply stays visible until its revision is read', (tester) async {
+    final bridge = _DrawerBridge();
+    const file = 'chat_replies.preferences.json';
+    final values = bridge._preferencesFor(file);
+    final histories = [for (var i = 0; i < 7; i++) _history('A', i)];
+    final dot = find.byKey(const ValueKey('conversation-unread-indicator'));
+    values['reply:A-6'] = '100:1';
+    await _pumpDrawer(tester, bridge, histories, streamingIds: {'A-6'});
+    expect(dot, findsNothing);
+    await _pumpDrawer(tester, bridge, histories);
+    expect(dot, findsOneWidget);
+    expect(_workspaceIds(tester), contains('A-6'));
+    values['read:A-6'] = '100:0';
+    bridge._emitPreferences(file);
+    await _pumpSidebar(tester);
+    expect(dot, findsOneWidget);
+    values['read:A-6'] = '100:1';
+    bridge._emitPreferences(file);
+    await _pumpSidebar(tester);
+    expect(dot, findsNothing);
+    expect(_workspaceIds(tester), isNot(contains('A-6')));
+  });
+
   testWidgets(
     'workspace preview retains parents of active descendants and counts roots',
     (tester) async {
@@ -1938,6 +1961,7 @@ class _DrawerBridge extends OperitRuntimeBridge {
       <String, Map<String, Object?>>{
         _userFile: <String, Object?>{},
         _dockFile: <String, Object?>{},
+        'chat_replies.preferences.json': <String, Object?>{},
       };
   final Map<String, CoreWatchRequest> _preferenceRequests = {};
   final Map<String, StreamController<CoreEvent>> _preferenceControllers = {};

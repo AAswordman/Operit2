@@ -418,6 +418,7 @@ class ConversationDrawerItem extends StatefulWidget {
     required this.title,
     required this.selected,
     required this.isRunning,
+    this.unread = false,
     required this.appearance,
     required this.onClick,
     required this.onRename,
@@ -442,6 +443,7 @@ class ConversationDrawerItem extends StatefulWidget {
   final String title;
   final bool selected;
   final bool isRunning;
+  final bool unread;
   final NavigationDrawerAppearance appearance;
   final VoidCallback onClick;
   final VoidCallback? onSearchMessages;
@@ -593,6 +595,7 @@ class _ConversationDrawerItemState extends State<ConversationDrawerItem>
                       opacity: 0.35,
                       child: _ConversationStatusHandle(
                         isRunning: widget.isRunning,
+                        unread: widget.unread,
                         animation: _marqueeController,
                         selected: selected,
                         hovered: active,
@@ -612,7 +615,7 @@ class _ConversationDrawerItemState extends State<ConversationDrawerItem>
                     alignment: AlignmentDirectional.centerStart,
                     child: AnimatedOpacity(
                       duration: const Duration(milliseconds: 140),
-                      opacity: widget.isRunning
+                      opacity: widget.isRunning || widget.unread
                           ? 1.0
                           : active
                           ? 0.72
@@ -621,6 +624,7 @@ class _ConversationDrawerItemState extends State<ConversationDrawerItem>
                           : 0.30,
                       child: _ConversationStatusHandle(
                         isRunning: widget.isRunning,
+                        unread: widget.unread,
                         animation: _marqueeController,
                         selected: selected,
                         hovered: active,
@@ -990,6 +994,7 @@ class _ConversationStatusHandle extends StatelessWidget {
   /// Creates the existing generic activity handle without an unused widget key.
   const _ConversationStatusHandle({
     required this.isRunning,
+    this.unread = false,
     required this.selected,
     required this.hovered,
     required this.appearance,
@@ -998,6 +1003,7 @@ class _ConversationStatusHandle extends StatelessWidget {
   });
 
   final bool isRunning;
+  final bool unread;
   final bool selected;
   final bool hovered;
   final NavigationDrawerAppearance appearance;
@@ -1008,8 +1014,11 @@ class _ConversationStatusHandle extends StatelessWidget {
   Widget build(BuildContext context) {
     return ThemeConversationStatusHandle(
       isRunning: isRunning,
+      unread: unread,
       tooltip: isRunning
           ? context.l10n.uiTopBarCapsuleModelsExecutionActivityLabel5
+          : unread
+          ? context.l10n.drawerUnreadReply
           : context.l10n.drawerDragConversation,
       selected: selected,
       hovered: hovered,

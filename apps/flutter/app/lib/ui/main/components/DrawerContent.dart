@@ -13,6 +13,7 @@ import '../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../common/contributions/ChatSidebarTabHost.dart';
+import '../../features/chat/viewmodel/ChatReplyReceipts.dart';
 import '../../features/chat/viewmodel/ChatSelectionTransition.dart';
 import '../../features/chat/viewmodel/ChatMessageLookupRequests.dart';
 import '../../features/chat/components/NewChatIntro.dart';
@@ -107,6 +108,9 @@ class _DrawerContentState extends State<DrawerContent> {
   StreamSubscription<List<core_proxy.Workspace>>? _workspacesSubscription;
   StreamSubscription<Set<SidebarDirectory>>? _directoryPinsSubscription;
 
+  late final StreamSubscription<Map<String, String>> _repliesSubscription;
+  Set<String> _unreadChatIds = const {};
+
   /// Uses the actual receiving bridge for native conversation operations.
   GeneratedCoreProxyClients get _clients =>
       GeneratedCoreProxyClients(widget.bridge);
@@ -122,6 +126,10 @@ class _DrawerContentState extends State<DrawerContent> {
   @override
   void initState() {
     super.initState();
+    _repliesSubscription = ChatReplyReceipts(_clients).watch().listen(
+      (replies) => setState(() => _unreadChatIds = replies.keys.toSet()),
+      onError: (Object error) => debugPrint('Failed to watch chat replies: $error'),
+    );
     if (widget.conversationsOnly) _collapsedWorkspaces.clear();
     _searchController.addListener(_onSearchChanged);
     unawaited(_loadWorkspaces());
@@ -204,6 +212,7 @@ class _DrawerContentState extends State<DrawerContent> {
     unawaited(_workspacesSubscription?.cancel());
     unawaited(_directoryPinsSubscription?.cancel());
     _searchController.removeListener(_onSearchChanged);
+    _repliesSubscription.cancel();
     _searchController.dispose();
     _historyScrollController.dispose();
     super.dispose();
@@ -908,6 +917,7 @@ class _DrawerContentState extends State<DrawerContent> {
     title: history.title,
     selected: _isChatRouteSelected && widget.currentChatId == history.id,
     isRunning: widget.activeStreamingChatIds.contains(history.id),
+    unread: _unreadChatIds.contains(history.id),
     appearance: widget.appearance,
     nested: false,
     childToggle: childCount == 0

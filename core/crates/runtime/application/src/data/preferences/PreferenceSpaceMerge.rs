@@ -24,6 +24,12 @@ use super::TtsConfigManager::TtsConfigManager;
 pub(crate) fn schema() -> PreferenceMergeSchema {
     PreferenceMergeSchema {
         stores: vec![
+            PreferenceMergeStore::values(
+                operit_util::RuntimeStorageLayout::CHAT_REPLIES_PREFERENCES_PATH,
+                false,
+                |storage, path| operit_store::PreferencesDataStore::PreferencesDataStore::newWithStorage(storage, path)
+                    .withSchema(1, |_, _| Ok(())),
+            ),
             {
                 let path = operit_util::RuntimeStorageLayout::MODEL_CONFIGS_PREFERENCES_PATH;
                 PreferenceMergeStore {

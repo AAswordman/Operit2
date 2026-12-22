@@ -3157,6 +3157,28 @@ impl MessageProcessingDelegate {
         }
     }
 
+    /// Records a persisted revision independently of the operating system notification policy.
+    fn publishCompletedReply(&self, chatId: &str, message: &ChatMessage, notify: bool) {
+        use crate::data::preferences::PreferenceStorageManager::PreferenceStorageManager;
+        let handler = self.toolPkgHandler.as_ref().expect("Chat replies require a runtime handler");
+        let storage = handler.getContext().runtimeStorageHost.clone().expect("Chat replies require runtime storage");
+        let revision = format!("{}:{}", message.timestamp, message.selectedVariantIndex);
+        if let Err(error) = PreferenceStorageManager::withStorage(storage).setPreference(
+            "chat_replies.preferences.json", &format!("reply:{chatId}"), revision.into(),
+        ) {
+            AppLogger::e("MessageProcessingDelegate", &format!("Failed to record completed reply: {error}"));
+        }
+        if notify {
+            publishOwnerAppNotificationScoped(&handler.getContext().ownerInteractionScope, RuntimeHostInteractionAppNotificationPayload {
+                notificationType: "ai_message_completed".to_string(),
+                title: "Operit".to_string(),
+                message: aiMessageNotificationPreview(&message.parts),
+                chatId: Some(chatId.to_string()),
+                messageTimestamp: Some(message.timestamp),
+            });
+        }
+    }
+
     /// Finalizes a completed AI message and publishes completion notifications.
     #[allow(non_snake_case)]
     pub fn finalizeMessageAndNotify(
@@ -3170,7 +3192,6 @@ impl MessageProcessingDelegate {
         if !self.isCurrentChatTurn(&chatId, turnId) {
             return;
         }
-        let shouldNotifyReply = turnOptions.persistTurn && !turnOptions.deferSequenceCompletion && turnOptions.notifyReply != Some(false);
         let pendingAsyncSummaryUi = self.hasPendingAsyncSummaryUiForChat(&chatId);
         self.publishWorkState(&chatId, &InputProcessingState::Completed);
         self.cleanupRuntimeAfterTurn(chatId.clone(), turnId);
@@ -3191,15 +3212,8 @@ impl MessageProcessingDelegate {
         self.turnCompleteCounterByChatId = counters.clone();
         self.turnCompleteCounterByChatIdFlow.set_value(counters);
         }
-        if shouldNotifyReply {
-            let handler = self.toolPkgHandler.as_ref().expect("Message notifications require their runtime tool handler");
-            publishOwnerAppNotificationScoped(&handler.getContext().ownerInteractionScope, RuntimeHostInteractionAppNotificationPayload {
-                notificationType: "ai_message_completed".to_string(),
-                title: "Operit".to_string(),
-                message: aiMessageNotificationPreview(&aiMessage.parts),
-                chatId: Some(chatId.clone()),
-                messageTimestamp: Some(aiMessage.timestamp),
-            });
+        if turnOptions.persistTurn && !turnOptions.deferSequenceCompletion {
+            self.publishCompletedReply(&chatId, &aiMessage, turnOptions.notifyReply != Some(false));
         }
         self.completeTurnReceipt(&chatId, turnId, MessageSendStatus::Completed, Some(&aiMessage));
         let _ = nextWindowSize;
@@ -3229,14 +3243,9 @@ impl MessageProcessingDelegate {
             counters.insert(chatId.to_string(), next);
             self.turnCompleteCounterByChatId = counters.clone();
             self.turnCompleteCounterByChatIdFlow.set_value(counters);
-            if *status == ChatSequenceStatus::Completed && notifyReply {
+            if *status == ChatSequenceStatus::Completed {
                 if let Some(assistant) = assistant {
-                    let handler = self.toolPkgHandler.as_ref().expect("Message notifications require their runtime tool handler");
-            publishOwnerAppNotificationScoped(&handler.getContext().ownerInteractionScope, RuntimeHostInteractionAppNotificationPayload {
-                        notificationType: "ai_message_completed".to_string(), title: "Operit".to_string(),
-                        message: aiMessageNotificationPreview(&assistant.parts), chatId: Some(chatId.to_string()),
-                        messageTimestamp: Some(assistant.timestamp),
-                    });
+                    self.publishCompletedReply(chatId, assistant, notifyReply);
                 }
             }
         }

@@ -5106,6 +5106,7 @@
   "folderPickerUseThisFolder": "使用此文件夹",
   "folderPickerFolderName": "文件夹名称",
   "folderPickerEnterValidFolderName": "请输入有效的文件夹名称",
+  "drawerUnreadReply": "有未读回复",
   "drawerDragConversation": "拖动对话",
   "workspaceUserscriptUnnamed": "未命名脚本",
   "hostPermissionWindowsAdminTitle": "管理员权限",

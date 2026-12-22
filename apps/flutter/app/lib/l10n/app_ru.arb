@@ -5947,6 +5947,7 @@
   "folderPickerUseThisFolder": "Использовать эту папку",
   "folderPickerFolderName": "Имя папки",
   "folderPickerEnterValidFolderName": "Введите корректное имя папки",
+  "drawerUnreadReply": "Непрочитанный ответ",
   "drawerDragConversation": "Перетащить чат",
   "workspaceUserscriptUnnamed": "Скрипт без названия",
   "hostPermissionWindowsAdminTitle": "Права администратора",

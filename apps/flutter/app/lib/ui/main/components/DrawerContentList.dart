@@ -172,6 +172,7 @@ extension _LazyWorkspaceContent on _DrawerContentState {
       (chat) =>
           chat.pinned ||
           chat.id == widget.currentChatId ||
+          _unreadChatIds.contains(chat.id) ||
           widget.activeStreamingChatIds.contains(chat.id),
     );
     const initialLimit = _DrawerContentState._previewLimit;

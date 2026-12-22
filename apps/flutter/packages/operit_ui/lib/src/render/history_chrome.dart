@@ -61,6 +61,7 @@ class ThemeConversationStatusHandle extends StatelessWidget {
   const ThemeConversationStatusHandle({
     super.key,
     required this.isRunning,
+    this.unread = false,
     required this.tooltip,
     required this.selected,
     required this.hovered,
@@ -70,6 +71,7 @@ class ThemeConversationStatusHandle extends StatelessWidget {
   });
 
   final bool isRunning;
+  final bool unread;
   final String tooltip;
   final bool selected;
   final bool hovered;
@@ -91,6 +93,8 @@ class ThemeConversationStatusHandle extends StatelessWidget {
         child: SizedBox(
           key: isRunning
               ? const ValueKey<String>('conversation-running-indicator')
+              : unread
+              ? const ValueKey<String>('conversation-unread-indicator')
               : null,
           width: width,
           height: height,
@@ -102,7 +106,9 @@ class ThemeConversationStatusHandle extends StatelessWidget {
                     activeColor: activeColor,
                     dimColor: restingColor.withValues(alpha: 0.18),
                   )
-                : _ThemeStaticDotsPainter(color: restingColor),
+                : _ThemeStaticDotsPainter(
+                    color: unread ? activeColor : restingColor,
+                  ),
           ),
         ),
       ),
@@ -627,6 +633,15 @@ class _ThemeHistoryCountBadge extends StatelessWidget {
   }
 }
 
+const List<Offset> _conversationDotPositions = <Offset>[
+  Offset(0.25, 0.18),
+  Offset(0.25, 0.50),
+  Offset(0.25, 0.82),
+  Offset(0.75, 0.82),
+  Offset(0.75, 0.50),
+  Offset(0.75, 0.18),
+];
+
 class _ThemeMarqueeDotsPainter extends CustomPainter {
   const _ThemeMarqueeDotsPainter({
     required this.animation,
@@ -637,15 +652,6 @@ class _ThemeMarqueeDotsPainter extends CustomPainter {
   final Animation<double> animation;
   final Color activeColor;
   final Color dimColor;
-
-  static const List<Offset> _positions = <Offset>[
-    Offset(0.25, 0.18),
-    Offset(0.25, 0.50),
-    Offset(0.25, 0.82),
-    Offset(0.75, 0.82),
-    Offset(0.75, 0.50),
-    Offset(0.75, 0.18),
-  ];
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -660,8 +666,8 @@ class _ThemeMarqueeDotsPainter extends CustomPainter {
           : dimColor;
       final radius = baseDotRadius * (1.0 + intensity * 0.25);
       final center = Offset(
-        size.width * _positions[i].dx,
-        size.height * _positions[i].dy,
+        size.width * _conversationDotPositions[i].dx,
+        size.height * _conversationDotPositions[i].dy,
       );
       if (intensity > 0.82) {
         final glowPaint = Paint()
@@ -689,20 +695,11 @@ class _ThemeStaticDotsPainter extends CustomPainter {
 
   final Color color;
 
-  static const List<Offset> _positions = <Offset>[
-    Offset(0.22, 0.16),
-    Offset(0.22, 0.50),
-    Offset(0.22, 0.84),
-    Offset(0.78, 0.84),
-    Offset(0.78, 0.50),
-    Offset(0.78, 0.16),
-  ];
-
   @override
   void paint(Canvas canvas, Size size) {
     final paint = Paint()..color = color;
-    final dotRadius = size.width * 0.11;
-    for (final position in _positions) {
+    final dotRadius = size.width * 0.115;
+    for (final position in _conversationDotPositions) {
       canvas.drawCircle(
         Offset(size.width * position.dx, size.height * position.dy),
         dotRadius,
