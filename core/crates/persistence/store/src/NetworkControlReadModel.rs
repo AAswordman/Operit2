@@ -256,6 +256,16 @@ pub(crate) struct ControlWrite {
 }
 
 impl ControlWrite {
+    /// A projected or pending command is not a durable journal receipt. Only
+    /// identical originals may skip the transaction under the write guard.
+    pub(crate) fn contains_journal_batch(&self, operations: &[SyncOperation]) -> Result<bool, SyncOperationStoreError> {
+        let Some(model) = &self.model else { return Ok(false); };
+        let model = lockControlReadModel(model)?;
+        Ok(model.recovery_error.is_none() && operations.iter().all(|op| {
+            op.domain == NETWORK_CONTROL_SYNC_DOMAIN && model.journal.get(&op.opId) == Some(op)
+        }))
+    }
+
     pub(crate) fn update(
         &self,
         update: impl FnOnce(&mut NetworkControlReadModel),
