@@ -164,6 +164,75 @@ void main() {
     dispose();
   });
 
+  testWidgets('flex keeps keyed text and alignment across child replacement', (
+    tester,
+  ) async {
+    late void Function(core.ToolPkgComposeDslTransaction) apply;
+    late VoidCallback dispose;
+    final child = buildComposeProgramLayoutForTest(
+      update: composeTestTransaction(
+        reset: true,
+        revision: 1,
+        rootInstanceId: 'root',
+        instances: [
+          record('root', 'Row', {}, ['a', 'b', 'tall']),
+          record('a', 'Text', {'key': 'a', 'text': 'A', 'align': 'bottom'}),
+          record('b', 'Text', {'key': 'b', 'text': 'B'}),
+          record('tall', 'Box', {'key': 'tall', 'width': 20, 'height': 80}),
+        ],
+      ),
+      hostContext: ComposeDslWebViewHostContext(
+        packageName: 'layout-test',
+        routeInstanceId: 'page',
+        executionContextKey: 'page',
+        dispatchAction: (id, [payload]) async => null,
+        runtimeOptionsProvider: () => {},
+      ),
+      registerApply: (callback) => apply = callback,
+      registerDispose: (callback) => dispose = callback,
+    );
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: child)));
+    final a = find.text('A');
+    final original = tester.element(a);
+    final tall = find.byKey(const ValueKey<Object?>('tall'));
+    expect(tester.getBottomLeft(a).dy, tester.getBottomLeft(tall).dy);
+    apply(
+      composeTestTransaction(
+        reset: false,
+        revision: 2,
+        rootInstanceId: 'root',
+        instances: [
+          record('root', 'Row', {}, ['tall', 'c', 'a']),
+          record('c', 'Text', {'key': 'c', 'text': 'C'}),
+        ],
+        removed: ['b'],
+      ),
+    );
+    await tester.pump();
+    expect(tester.element(a), same(original));
+    expect(find.text('B'), findsNothing);
+    expect(
+      tester.getTopLeft(a).dx,
+      greaterThan(tester.getTopLeft(find.text('C')).dx),
+    );
+    expect(tester.getBottomLeft(a).dy, tester.getBottomLeft(tall).dy);
+    apply(
+      composeTestTransaction(
+        reset: false,
+        revision: 3,
+        rootInstanceId: 'root',
+        instances: [
+          record('a', 'Text', {'key': 'a', 'text': 'A', 'align': 'top'}),
+        ],
+      ),
+    );
+    await tester.pump();
+    expect(tester.getTopLeft(a).dy, tester.getTopLeft(tall).dy);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    dispose();
+  });
+
   testWidgets('program Box updates cached hit order and child alignment', (
     tester,
   ) async {

@@ -525,14 +525,12 @@ class _ComposeProgramExecutorState extends State<_ComposeProgramExecutor> {
         return _ComposeFlex(
           direction: Axis.vertical,
           mainAxisSize: MainAxisSize.min,
-          nodes: _slotNodes('content', useChildren: true),
           crossAxisAlignment: _crossAxis(props['horizontalAlignment']),
           mainAxisAlignment: _mainAxis(props['verticalArrangement']),
           spacing: _flexSpacing(props['verticalArrangement'], props['spacing']),
-          children: _slotChildren(
-            'content',
-            useChildren: true,
-            modifierScope: _ComposeDslModifierScope.column,
+          children: _buildFlexChildren(
+            _slotNodes('content', useChildren: true),
+            _ComposeDslModifierScope.column,
           ),
         );
       case 'LazyColumn':
@@ -546,7 +544,6 @@ class _ComposeProgramExecutorState extends State<_ComposeProgramExecutor> {
             props['horizontalArrangement'] ?? props['mainAxisAlignment'];
         return _ComposeFlex(
           direction: Axis.horizontal,
-          nodes: contentNodes,
           mainAxisSize:
               props['mainAxisSize'] == 'max' ||
                   _nodesRequireRowFlex(contentNodes)
@@ -555,9 +552,9 @@ class _ComposeProgramExecutorState extends State<_ComposeProgramExecutor> {
           crossAxisAlignment: _crossAxis(props['verticalAlignment']),
           mainAxisAlignment: _mainAxis(arrangement),
           spacing: _flexSpacing(arrangement, props['spacing']),
-          children: _buildRowChildren(
+          children: _buildFlexChildren(
             contentNodes,
-            pathPrefix: '$nodePath:content',
+            _ComposeDslModifierScope.row,
           ),
         );
       case 'FlowRow':

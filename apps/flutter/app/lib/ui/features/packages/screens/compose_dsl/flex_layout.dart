@@ -7,7 +7,6 @@ class _ComposeFlex extends Flex {
   /// Creates a scoped row or column using Flutter's existing flex parent data.
   const _ComposeFlex({
     required super.direction,
-    required this.nodes,
     required super.children,
     super.mainAxisSize,
     super.mainAxisAlignment,
@@ -15,12 +14,9 @@ class _ComposeFlex extends Flex {
     super.spacing,
   });
 
-  final List<_ComposeProgramNode> nodes;
-
   /// Creates a flex layout with per-child Compose drawing metadata.
   @override
   RenderFlex createRenderObject(BuildContext context) => _ComposeRenderFlex(
-    nodes: nodes,
     direction: direction,
     mainAxisSize: mainAxisSize,
     mainAxisAlignment: mainAxisAlignment,
@@ -28,68 +24,67 @@ class _ComposeFlex extends Flex {
     textDirection: Directionality.of(context),
     spacing: spacing,
   );
+}
 
-  /// Updates both Flutter flex properties and Compose child metadata.
+/// Keeps scoped modifiers on the same render child as Flutter's flex and fit.
+class _ComposeFlexParentData extends FlexParentData {
+  Object? align;
+  double zIndex = 0;
+}
+
+/// Binds each instruction's modifiers to its own render box.
+class _ComposeFlexChild extends ParentDataWidget<_ComposeFlexParentData> {
+  /// Preserves the sibling key outside any Flexible wrapper.
+  const _ComposeFlexChild({
+    super.key,
+    required this.props,
+    required super.child,
+  });
+
+  final Map<String, Object?> props;
+
+  /// Invalidates layout and its cached paint order together.
   @override
-  void updateRenderObject(
-    BuildContext context,
-    _ComposeRenderFlex renderObject,
-  ) {
-    super.updateRenderObject(context, renderObject);
-    renderObject.nodes = nodes;
+  void applyParentData(RenderObject renderObject) {
+    final data = renderObject.parentData! as _ComposeFlexParentData;
+    final alignArgs =
+        _modifierOpByToken(props['modifier'], 'align')?['args']
+            as List<Object?>?;
+    final zArgs =
+        _modifierOpByToken(props['modifier'], 'zindex')?['args']
+            as List<Object?>?;
+    final align = props['align'] ?? alignArgs?.firstOrNull;
+    final z = _number(props['zIndex'] ?? zArgs?.firstOrNull) ?? 0.0;
+    if (data.align == align && data.zIndex == z) return;
+    data.align = align;
+    data.zIndex = z;
+    renderObject.parent?.markNeedsLayout();
   }
+
+  /// Identifies the flex that installs the extended data.
+  @override
+  Type get debugTypicalAncestorWidgetClass => _ComposeFlex;
 }
 
 class _ComposeRenderFlex extends RenderFlex {
   /// Configures standard flex measurement with plugin child metadata.
   _ComposeRenderFlex({
-    required List<_ComposeProgramNode> nodes,
     required super.direction,
     required super.mainAxisSize,
     required super.mainAxisAlignment,
     required super.crossAxisAlignment,
     required super.textDirection,
     super.spacing,
-  }) : _nodes = nodes {
-    for (final source in _nodes.map((node) => node.source).toSet()) {
-      source.addListener(_nodeChanged);
-    }
-  }
+  });
 
-  List<_ComposeProgramNode> _nodes;
   List<RenderBox>? _paintChildren;
 
-  /// Exposes child metadata used by layout and paint.
-  List<_ComposeProgramNode> get nodes => _nodes;
-
-  /// Rebinds child metadata listeners when the flex membership changes.
-  set nodes(List<_ComposeProgramNode> value) {
-    if (listEquals(_nodes, value)) return;
-    for (final source in _nodes.map((node) => node.source).toSet()) {
-      source.removeListener(_nodeChanged);
-    }
-    _nodes = value;
-    _paintChildren = null;
-    for (final source in _nodes.map((node) => node.source).toSet()) {
-      source.addListener(_nodeChanged);
-    }
-    markNeedsLayout();
-  }
-
-  /// Invalidates layout and drawing when retained child metadata changes.
-  void _nodeChanged() {
-    _paintChildren = null;
-    markNeedsLayout();
-    markNeedsPaint();
-  }
-
-  /// Releases retained child subscriptions with the render object.
+  /// Installs per-child layout metadata for both rows and columns.
   @override
-  void dispose() {
-    for (final source in _nodes.map((node) => node.source).toSet()) {
-      source.removeListener(_nodeChanged);
+  void setupParentData(RenderBox child) {
+    if (child.parentData is! _ComposeFlexParentData) {
+      child.parentData = _ComposeFlexParentData();
     }
-    super.dispose();
   }
 
   /// Applies explicit child alignment after Flutter distributes flex space.
@@ -98,13 +93,9 @@ class _ComposeRenderFlex extends RenderFlex {
     _paintChildren = null;
     super.performLayout();
     var child = firstChild;
-    var index = 0;
     while (child != null) {
-      final props = nodes[index].props;
-      final args =
-          _modifierOpByToken(props['modifier'], 'align')?['args']
-              as List<Object?>?;
-      final rawAlign = props['align'] ?? args?.firstOrNull;
+      final data = child.parentData! as _ComposeFlexParentData;
+      final rawAlign = data.align;
       if (rawAlign != null) {
         final token = _normalizeToken(_string(rawAlign));
         var fraction = switch (token) {
@@ -120,7 +111,6 @@ class _ComposeRenderFlex extends RenderFlex {
             (token == 'start' || token == 'end')) {
           fraction = 1 - fraction;
         }
-        final data = child.parentData! as FlexParentData;
         data.offset = direction == Axis.horizontal
             ? Offset(
                 data.offset.dx,
@@ -132,7 +122,6 @@ class _ComposeRenderFlex extends RenderFlex {
               );
       }
       child = childAfter(child);
-      index++;
     }
   }
 
@@ -147,11 +136,7 @@ class _ComposeRenderFlex extends RenderFlex {
     var ordered = true;
     var previousZ = double.negativeInfinity;
     while (child != null) {
-      final props = nodes[index].props;
-      final args =
-          _modifierOpByToken(props['modifier'], 'zindex')?['args']
-              as List<Object?>?;
-      final z = _number(props['zIndex'] ?? args?.firstOrNull) ?? 0;
+      final z = (child.parentData! as _ComposeFlexParentData).zIndex;
       if (z < previousZ) ordered = false;
       previousZ = z;
       entries.add((child: child, z: z, index: index));
