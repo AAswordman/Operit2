@@ -3,28 +3,51 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
+import '../components/ExtensionAvatar.dart';
+import '../model/ExtensionCatalogController.dart';
 import '../utils/PackageDisplayUtils.dart';
+
+/// Couples the editable declarations with their visible name and installation icon.
+typedef _PackageSection = ({
+  core_proxy.ToolPackage package,
+  core_proxy.ExtensionCatalogEntry? entry,
+  String label,
+});
 
 class PackageEnvironmentVariablesDialog extends StatefulWidget {
   /// Creates an editor backed by the runtime environment preference store.
-  const PackageEnvironmentVariablesDialog({super.key, required this.clients});
+  const PackageEnvironmentVariablesDialog({
+    super.key,
+    required this.clients,
+    this.package,
+    this.focusVariable,
+  });
 
   final GeneratedCoreProxyClients clients;
+  final core_proxy.ToolPackage? package;
+  final String? focusVariable;
 
-  /// Opens the environment editor for all currently enabled tool packages.
+  /// Opens the editor for one installed package or the enabled package list.
   static Future<void> show({
     required BuildContext context,
     required GeneratedCoreProxyClients clients,
+    core_proxy.ToolPackage? package,
+    String? focusVariable,
   }) {
     return showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (context) => PackageEnvironmentVariablesDialog(clients: clients),
+      builder: (context) => PackageEnvironmentVariablesDialog(
+        clients: clients,
+        package: package,
+        focusVariable: focusVariable,
+      ),
     );
   }
 
@@ -39,7 +62,7 @@ class _PackageEnvironmentVariablesDialogState
   final Map<(String, String), TextEditingController> _controllers = {};
   final Map<(String, String), String> _initialValues = {};
   final Map<String, String> _owners = {};
-  List<core_proxy.ToolPackage> _packages = <core_proxy.ToolPackage>[];
+  final List<_PackageSection> _packages = [];
   bool _loading = true;
   bool _loaded = false;
   bool _saving = false;
@@ -61,20 +84,23 @@ class _PackageEnvironmentVariablesDialogState
     super.dispose();
   }
 
-  /// Loads enabled packages, including containers and their subpackages.
+  /// Collects enabled packages with environment declarations.
+  Future<List<core_proxy.ToolPackage>> _enabledPackages() async {
+    final manager = widget.clients.application.packageManager();
+    final available = await manager.getAvailablePackages();
+    final enabled = (await manager.getEnabledPackageNames()).toSet();
+    return available.values
+        .where(
+          (package) => enabled.contains(package.name) && package.env.isNotEmpty,
+        )
+        .toList();
+  }
+
+  /// Reads only the environments shown by this editor.
   Future<void> _load() async {
     try {
-      final manager = widget.clients.application.packageManager();
-      final available = await manager.getAvailablePackages();
-      final enabled = (await manager.getEnabledPackageNames()).toSet();
-      final packages =
-          available.values
-              .where(
-                (package) =>
-                    enabled.contains(package.name) && package.env.isNotEmpty,
-              )
-              .toList()
-            ..sort((left, right) => left.name.compareTo(right.name));
+      final package = widget.package;
+      final packages = package == null ? await _enabledPackages() : [package];
       final preferences = widget.clients.preferences.envPreferences;
       final environments = await Future.wait(
         packages.map(
@@ -85,11 +111,23 @@ class _PackageEnvironmentVariablesDialogState
       if (!mounted) {
         return;
       }
+      final language = Localizations.localeOf(context).languageCode;
+      final catalog = ExtensionCatalogController.of(widget.clients).snapshot;
+      final entries = {
+        if (catalog != null)
+          for (final entry in catalog.installed)
+            if (entry.kind == 'script' || entry.kind == 'toolpkg')
+              entry.id: entry,
+      };
       setState(() {
-        _packages = packages;
         for (var index = 0; index < packages.length; index++) {
           final package = packages[index];
           final environment = environments[index];
+          final entry = entries[environment.ownerId];
+          final label = package.displayName.values.isEmpty && entry != null
+              ? entry.displayName
+              : toolPackageDisplayName(package, languageCode: language);
+          _packages.add((package: package, entry: entry, label: label));
           _owners[package.name] = environment.ownerId;
           for (final variable in package.env) {
             final key = (environment.ownerId, variable.name);
@@ -102,6 +140,9 @@ class _PackageEnvironmentVariablesDialogState
             _initialValues[key] = controller.text;
           }
         }
+        _packages.sort(
+          (a, b) => a.label.toLowerCase().compareTo(b.label.toLowerCase()),
+        );
         _loading = false;
         _loaded = true;
       });
@@ -162,7 +203,14 @@ class _PackageEnvironmentVariablesDialogState
     return PopScope(
       canPop: !_saving,
       child: AlertDialog(
-        title: Text(l10n.packageConfigureEnvironmentVariables),
+        backgroundColor: theme.colorScheme.surface,
+        title: Text(
+          l10n.packageConfigureEnvironmentVariables,
+          style: theme.textTheme.titleLarge?.copyWith(
+            fontWeight: OperitFontWeight.bold,
+          ),
+        ),
+        contentPadding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
         content: SizedBox(
           width: 560,
           child: Column(
@@ -184,27 +232,14 @@ class _PackageEnvironmentVariablesDialogState
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: <Widget>[
-                          for (final package in _packages) ...<Widget>[
-                            Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 8),
-                              child: Row(
-                                children: <Widget>[
-                                  const Icon(
-                                    Icons.extension_outlined,
-                                    size: 24,
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: Text(
-                                      package.name,
-                                      style: theme.textTheme.titleSmall,
-                                    ),
-                                  ),
-                                ],
+                          for (final package in _packages) ...[
+                            if (package != _packages.first)
+                              Divider(
+                                height: 1,
+                                indent: 52,
+                                color: theme.colorScheme.outlineVariant,
                               ),
-                            ),
-                            for (final env in package.env)
-                              _buildVariable(context, package.name, env),
+                            _buildPackage(context, package),
                           ],
                         ],
                       ),
@@ -232,6 +267,48 @@ class _PackageEnvironmentVariablesDialogState
           ),
         ],
       ),
+    );
+  }
+
+  /// Keeps the package index compact while opening a single package directly.
+  Widget _buildPackage(BuildContext context, _PackageSection section) {
+    final theme = Theme.of(context);
+    final (:package, :entry, :label) = section;
+    final name = package.name;
+    final title = Row(
+      children: [
+        if (entry != null) ...[
+          CatalogEntryAvatar(clients: widget.clients, entry: entry, size: 36),
+          const SizedBox(width: 12),
+        ],
+        Expanded(
+          child: Text(
+            label,
+            style: theme.textTheme.titleSmall?.copyWith(
+              fontWeight: OperitFontWeight.bold,
+              color: theme.colorScheme.onSurface,
+            ),
+          ),
+        ),
+      ],
+    );
+    final fields = [
+      for (final env in package.env) _buildVariable(context, name, env),
+    ];
+    if (_packages.length == 1) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [title, const SizedBox(height: 12), ...fields],
+      );
+    }
+    return ExpansionTile(
+      tilePadding: const EdgeInsets.symmetric(horizontal: 4),
+      shape: const Border(),
+      collapsedShape: const Border(),
+      childrenPadding: const EdgeInsets.all(4),
+      title: title,
+      expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+      children: fields,
     );
   }
 
@@ -285,6 +362,7 @@ class _PackageEnvironmentVariablesDialogState
             key: ValueKey<String>('package-env:$packageName:${env.name}'),
             controller: _controllers[(_owners[packageName]!, env.name)]!,
             enabled: !_saving,
+            autofocus: widget.focusVariable == env.name,
             maxLines: 1,
             autocorrect: false,
             enableSuggestions: false,

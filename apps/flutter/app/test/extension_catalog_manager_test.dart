@@ -22,6 +22,7 @@ import 'package:operit2/ui/features/packages/screens/MarketPane.dart';
 import 'package:operit2/ui/features/packages/screens/OfficialExtensionsScreen.dart';
 import 'package:operit2/ui/features/packages/market/MarketStatsSupport.dart';
 import 'package:operit2/ui/features/packages/screens/PackageManagerScreen.dart';
+import 'package:operit2/ui/features/packages/dialogs/PackageEnvironmentVariablesDialog.dart';
 import 'package:operit2/ui/features/packages/dialogs/ToolPkgSubpackageDialog.dart';
 import 'package:operit2/ui/features/packages/screens/ExtensionDetailScreen.dart';
 import 'package:operit2/ui/main/MainLayoutController.dart';
@@ -735,6 +736,53 @@ void main() {
     expect(bridge.requestedUiModules, ['second']);
   });
 
+  testWidgets('script details edit the selected environment variable', (
+    tester,
+  ) async {
+    const id = 'demo_script';
+    final bridge = _CatalogBridge()
+      ..fileInstalledEntry = _entry(id: id, kind: 'script', source: 'manual')
+      ..packageTools = const core_proxy.ToolPackage(
+        name: id,
+        description: core_proxy.LocalizedText(values: {}),
+        displayName: core_proxy.LocalizedText(values: {}),
+        tools: [],
+        states: [],
+        env: [_tokenVariable],
+        isBuiltIn: false,
+        enabledByDefault: false,
+        category: 'Other',
+        author: [],
+      );
+    await tester.pumpWidget(
+      _manager(
+        bridge,
+        child: ExtensionDetailScreen(
+          kind: 'script',
+          id: id,
+          clients: GeneratedCoreProxyClients(bridge),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('TOKEN'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('TOKEN'));
+    await tester.pumpAndSettle();
+    final field = find.byKey(const ValueKey('package-env:$id:TOKEN'));
+    expect(tester.widget<TextField>(field).controller!.text, 'stored');
+    expect(_environmentAvatar(tester).entry.id, id);
+    expect(
+      find.descendant(
+        of: find.byType(PackageEnvironmentVariablesDialog),
+        matching: find.text('Demo $id'),
+      ),
+      findsOneWidget,
+    );
+    final input = find.descendant(of: field, matching: find.byType(EditableText));
+    expect(tester.widget<EditableText>(input).focusNode.hasFocus, isTrue);
+  });
+
   testWidgets('tapping a subpackage opens its detail dialog with its tools', (
     tester,
   ) async {
@@ -793,7 +841,7 @@ void main() {
           ),
         ],
         states: const <core_proxy.ToolPackageState>[],
-        env: const <core_proxy.EnvVar>[],
+        env: const <core_proxy.EnvVar>[_tokenVariable],
         isBuiltIn: true,
         enabledByDefault: true,
         displayName: const core_proxy.LocalizedText(
@@ -827,6 +875,20 @@ void main() {
     expect(find.text('life_now'), findsOneWidget);
     expect(find.text('读取当前时间'), findsOneWidget);
     expect(find.text('zone *'), findsOneWidget);
+    await tester.tap(find.text('配置环境变量'));
+    await tester.pumpAndSettle();
+    expect(_environmentAvatar(tester).entry.id, 'toolpkg');
+    expect(
+      find.descendant(
+        of: find.byType(PackageEnvironmentVariablesDialog),
+        matching: find.text(subpackage.displayName),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(ValueKey('package-env:${subpackage.packageName}:TOKEN')),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
   });
 
@@ -2008,6 +2070,21 @@ Map<String, Object?> _fileImportResult({
   };
 }
 
+/// Locates the installation avatar in the open environment editor.
+CatalogEntryAvatar _environmentAvatar(WidgetTester tester) => tester.widget(
+  find.descendant(
+    of: find.byType(PackageEnvironmentVariablesDialog),
+    matching: find.byType(CatalogEntryAvatar),
+  ),
+);
+
+const _tokenVariable = core_proxy.EnvVar(
+  name: 'TOKEN',
+  description: core_proxy.LocalizedText(values: {}),
+  requiredValue: true,
+  defaultValue: null,
+);
+
 class _CatalogBridge extends OperitRuntimeBridge {
   core_proxy.ToolPkgContainerRuntime runtime = _toolpkgRuntime();
   core_proxy.ToolPkgContainerDetails? details;
@@ -2130,6 +2207,16 @@ class _CatalogBridge extends OperitRuntimeBridge {
         ];
       case 'getToolPkgContainerDetails':
         return details?.toJson();
+      case 'getExecutableAvailablePackages':
+        return {packageTools!.name: packageTools!.toJson()};
+      case 'getPackageEnvironment':
+        expect((request.args as Map)['packageName'], packageTools!.name);
+        return {
+          'ownerId': packageTools!.category == 'toolpkg'
+              ? 'toolpkg'
+              : packageTools!.name,
+          'variables': {'TOKEN': 'stored'},
+        };
       case 'getPackageTools':
         final packageName = (request.args as Map)['packageName'] as String;
         requestedPackageTools.add(packageName);
