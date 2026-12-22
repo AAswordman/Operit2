@@ -264,7 +264,26 @@ impl AndroidTerminalHost {
     }
 }
 
+struct PeerBridge(String);
+impl Drop for PeerBridge {
+    /// Releases the session socket independently of the local SAF listener.
+    fn drop(&mut self) {
+        let _ = crate::document_filesystem::call(serde_json::json!({"operation":"unmountPeer", "path":self.0}));
+    }
+}
+
 impl TerminalHost for AndroidTerminalHost {
+    /// Gives each PRoot-backed process a private socket and revocable peer capability.
+    fn mountRemoteDirectory(&self, terminal: &str, directory: Arc<dyn operit_host_api::TerminalDirectory>) -> HostResult<operit_host_api::TerminalDirectoryMount> {
+        if !matches!(terminal, PROOT_TERMINAL | ANDROID_SYSTEM_TERMINAL) {
+            return Err(HostError::new(format!("Terminal {terminal} does not support remote workspace mounts")));
+        }
+        let mut mount = operit_host_native_common::TerminalDirectory::mount(directory)?;
+        crate::document_filesystem::call(serde_json::json!({"operation":"mountPeer", "path":mount.path}))?;
+        mount.lease = Box::new((PeerBridge(mount.path.clone()), mount.lease));
+        Ok(mount)
+    }
+
     /// Launches a fresh Android PTY with its complete command supplied as an argument.
     fn openTerminalSession(&self, request: &operit_host_api::TerminalSessionRequest) -> HostResult<TerminalSessionInfo> {
         let name = nonBlank(&request.sessionName, "session_name")?;
@@ -410,6 +429,34 @@ impl TerminalHost for AndroidTerminalHost {
         mountAndroidWorkingDirectory(vfsPath, path, &crate::document_filesystem::call)
     }
 
+    /// Secondary folders must be reachable without enabling a startup-only document bridge.
+    fn resolveWorkspaceDirectory(
+        &self, terminal: &str, terminalType: &str, directory: &str, primary: bool,
+        resolve: &dyn Fn(&str) -> HostResult<String>,
+    ) -> HostResult<String> {
+        let shared = |path: &str| {
+            let locator = resolve(path)?;
+            if primary && matches!(terminal, PROOT_TERMINAL | ANDROID_SYSTEM_TERMINAL) {
+                return self.mountWorkingDirectory(path, &locator);
+            }
+            if operit_host_api::FileSystemResource::FileSystemResource::parse(&locator)?.is_none() {
+                return Ok(locator);
+            }
+            let value = crate::document_filesystem::call(serde_json::json!({
+                "operation": "resolveTerminalDirectory", "path": locator,
+            }))?;
+            serde_json::from_value::<String>(value).map_err(|error| HostError::new(error.to_string()))
+        };
+        if terminal == TERMUX_TERMINAL {
+            let path = shared(directory)?;
+            if Path::new(&path).starts_with(requiredAndroidRuntimePath("OPERIT_ANDROID_INTERNAL_ROOT")?) {
+                return Err(HostError::new("Termux cannot access app-private directories"));
+            }
+            return Ok(path);
+        }
+        self.resolveWorkingDirectory(terminal, terminalType, directory, &shared)
+    }
+
     /// Resolves proot guest paths separately from Android system-shell host paths.
     fn resolveWorkingDirectory(
         &self,
@@ -438,16 +485,7 @@ impl TerminalHost for AndroidTerminalHost {
                     Ok(androidMountedWorkingDirectory(&directory, &mounts))
                 },
             ),
-            "shell" => {
-                let directory = resolveHostDirectory(workingDir)?;
-                let transport = crate::terminal_privilege::privileges()?.select()?;
-                let internalRoot = requiredAndroidRuntimePath("OPERIT_ANDROID_INTERNAL_ROOT")?;
-                Ok(androidSystemShellWorkingDirectory(
-                    &transport,
-                    &directory,
-                    &internalRoot,
-                ))
-            }
+            "shell" => resolveHostDirectory(workingDir),
             value => Err(HostError::new(format!(
                 "Unsupported Android terminal type: {value}"
             ))),
@@ -1094,6 +1132,7 @@ fn scheduleAndroidPtyReader(
         }
         let closed = commandOutput.clone();
         let outputClosed = output.clone();
+        let failedScreenOutput = screenOutput.clone();
         let reader = operit_host_native_common::scheduleNativeFdReader("android-pty-reader", descriptor,
             move |data| {
                 processAndroidPtyTerminalQueries(&writer, &cursorState, data)?;
@@ -1106,7 +1145,8 @@ fn scheduleAndroidPtyReader(
             },
             move |error| {
                 outputClosed.close();
-                closed.fail(HostError::new(format!("Android PTY reached EOF or stopped: {}", error.message)));
+                let output = failedScreenOutput.lock().unwrap_or_else(|error| error.into_inner());
+                closed.fail(androidPtyReaderError(HostError::new(error.message), &output));
             },
         )?;
         Ok(Box::new(move || {
@@ -1144,6 +1184,21 @@ fn processAndroidPtyTerminalQueries(
 
 /// Uses the session-owned event buffer for command output.
 fn clearAndroidPtyCommandOutput(output: &AndroidPtyCommandOutput) -> HostResult<()> { output.clear() }
+
+/// Preserves the PTY's final diagnostic text when the child exits before its shell starts.
+fn androidPtyReaderError(error: HostError, output: &VecDeque<u8>) -> HostError {
+    let start = output.len().saturating_sub(8192);
+    let recentOutput = renderTerminalText(&String::from_utf8_lossy(
+        &output.iter().skip(start).copied().collect::<Vec<_>>(),
+    ));
+    let detail = recentOutput.trim();
+    let message = if detail.is_empty() {
+        format!("Android PTY reached EOF or stopped: {}", error.message)
+    } else {
+        format!("Android PTY reached EOF or stopped: {}\nTerminal output:\n{detail}", error.message)
+    };
+    HostError::new(message)
+}
 
 
 /// Preserves startup diagnostics in the error returned to terminal callers and tools.
@@ -1283,8 +1338,11 @@ fn initialAndroidWorkingDir(terminal: &str, terminalType: &str) -> HostResult<St
     }
     match terminalType {
         "bash" => Ok("/root".to_string()),
-        "shell" => requiredAndroidRuntimePath("OPERIT_ANDROID_INTERNAL_ROOT")
-            .map(|path| path.to_string_lossy().to_string()),
+        "shell" => match crate::terminal_privilege::privileges()?.select()? {
+            crate::terminal_privilege::ShellTransport::Shizuku => Ok("/sdcard".into()),
+            _ => requiredAndroidRuntimePath("OPERIT_ANDROID_INTERNAL_ROOT")
+                .map(|path| path.to_string_lossy().to_string()),
+        },
         value => Err(HostError::new(format!(
             "Unsupported terminal type for android host: {value}"
         ))),
@@ -1333,6 +1391,7 @@ struct AndroidPtyCommand {
     envp: Vec<CString>,
     cwd: CString,
     shizuku: bool,
+    workspace: Option<String>,
     rootArguments: Vec<String>,
     dropRootToShell: bool,
     workingDir: Option<String>,
@@ -1508,6 +1567,7 @@ fn buildAndroidChrootProcess(rootfs: &Path, workingDir: &str, mounts: &[Terminal
         envp,
         cwd: cstring("/")?,
         shizuku: false,
+        workspace: None,
         rootArguments,
         dropRootToShell: false,
         workingDir: None,
@@ -1583,6 +1643,7 @@ fn buildAndroidProotPtyCommand(
                 .ok_or_else(|| HostError::new("Proot process directory is required"))?,
         )?,
         shizuku: false,
+        workspace: None,
         rootArguments: Vec::new(),
         dropRootToShell: false,
         workingDir: None,
@@ -1652,34 +1713,6 @@ fn buildAndroidShellProcess(workingDir: &str, script: Option<&str>, managedPromp
     )
 }
 
-/// Maps app-private directories to shared storage for Shizuku system shells.
-fn androidSystemShellWorkingDirectory(
-    transport: &crate::terminal_privilege::ShellTransport,
-    workingDir: &str,
-    internalRoot: &Path,
-) -> String {
-    if *transport == crate::terminal_privilege::ShellTransport::Shizuku
-        && Path::new(workingDir).starts_with(internalRoot)
-    {
-        "/sdcard".to_string()
-    } else {
-        workingDir.to_string()
-    }
-}
-
-/// Builds the selected persistent shell with literal argv and transport-specific paths.
-fn buildAndroidSystemShellCommand(
-    transport: crate::terminal_privilege::ShellTransport,
-    workingDir: &str,
-    runtimeDir: &Path,
-    internalRoot: &Path,
-    tmpDir: &Path,
-    nativeLibraryDir: &Path,
-    systemPath: &str,
-) -> HostResult<AndroidPtyCommand> {
-    buildAndroidSystemShellProcess(None, true, transport, workingDir, runtimeDir, internalRoot, tmpDir, nativeLibraryDir, systemPath)
-}
-
 /// Supplies the full script to sh before startup; no startup text is typed into the terminal.
 fn buildAndroidSystemShellProcess(
     command: Option<&str>, managedPrompt: bool, transport: crate::terminal_privilege::ShellTransport,
@@ -1688,11 +1721,12 @@ fn buildAndroidSystemShellProcess(
 ) -> HostResult<AndroidPtyCommand> {
     use crate::terminal_privilege::ShellTransport;
 
-    let workDir = androidSystemShellWorkingDirectory(
-        &transport,
-        &nonBlank(workingDir, "working_directory")?,
-        internalRoot,
-    );
+    let workDir = nonBlank(workingDir, "working_directory")?;
+    let workspace = if transport == ShellTransport::Shizuku && Path::new(&workDir).starts_with(internalRoot) {
+        Some(format!("operit-workspace-{}", uuid::Uuid::new_v4().simple()))
+    } else {
+        None
+    };
     let ldLibraryPath = format!(
         "{}:{}",
         nativeLibraryDir.to_string_lossy(),
@@ -1722,13 +1756,30 @@ fn buildAndroidSystemShellProcess(
         ]
     };
     let mut startDirectory = workDir.clone();
-    if let Some(endpoint) = crate::document_filesystem::terminalBridgeEndpoint()? {
-        let proot = requiredAndroidRuntimePath("OPERIT_ANDROID_PROOT")?;
-        let loader = requiredAndroidRuntimePath("OPERIT_ANDROID_LOADER")?;
+    let endpoint = match &workspace {
+        Some(endpoint) => Some(endpoint.clone()),
+        None => crate::runtime_common::documentEndpoint(Some(&workDir))?,
+    };
+    if let Some(endpoint) = endpoint {
+        // Shell can execute APK libraries directly, but cannot traverse private runtime symlinks.
+        let (proot, loader) = if transport == ShellTransport::Shizuku {
+            (nativeLibraryDir.join("liboperit_proot.so"), nativeLibraryDir.join("liboperit_loader.so"))
+        } else {
+            (requiredAndroidRuntimePath("OPERIT_ANDROID_PROOT")?, requiredAndroidRuntimePath("OPERIT_ANDROID_LOADER")?)
+        };
         environment.extend([format!("PROOT_LOADER={}", loader.to_string_lossy()),
             format!("PROOT_TMP_DIR={}", if transport == ShellTransport::Shizuku { "/data/local/tmp".into() } else { tmpDir.to_string_lossy() })]);
+        // Enter the private cwd through the live document syscalls. PRoot's initial
+        // native chdir can silently fall back to /, where no user command may run.
         let mut args = vec![proot.to_string_lossy().into_owned(), format!("--operit-document-fs={endpoint}"),
-            "-r".into(), "/".into(), "-w".into(), workDir.clone(), "/system/bin/sh".into()];
+            "-r".into(), "/".into(), "-w".into()];
+        if workspace.is_some() {
+            args.extend(["/".into(), "/system/bin/sh".into(), "-c".into(),
+                r#"cd "$1" || exit 1; shift; exec "$@""#.into(), "operit-workspace".into(), workDir.clone()]);
+        } else {
+            args.push(workDir.clone());
+        }
+        args.push("/system/bin/sh".into());
         match command { Some(script) => args.extend(["-c".into(), script.into()]), None => args.push("-i".into()) }
         commandText = format!("exec {}", args.iter().map(|arg| quoteAndroidShellArgument(arg)).collect::<Vec<_>>().join(" "));
         startDirectory = if transport == ShellTransport::Shizuku { "/".into() } else { internalRoot.to_string_lossy().into_owned() };
@@ -1784,6 +1835,7 @@ fn buildAndroidSystemShellProcess(
             cstringPath(&internalRoot)?
         },
         shizuku: transport == ShellTransport::Shizuku,
+        workspace,
         rootArguments: match transport {
             ShellTransport::Root(arguments) => arguments,
             _ => Vec::new(),
@@ -1871,6 +1923,9 @@ fn startAndroidPtyProcess(
         let request = serde_json::json!({
             "operation": "start", "argv": command.argv.iter().map(|s| s.to_string_lossy()).collect::<Vec<_>>(),
             "env": command.envp.iter().map(|s| s.to_string_lossy()).collect::<Vec<_>>(),
+            "workspace": command.workspace.as_ref().map(|endpoint| serde_json::json!({
+                "endpoint": endpoint, "path": command.workingDir,
+            })),
             "cwd": command.cwd.to_string_lossy(), "rows": rows, "cols": cols,
         });
         let response = crate::terminal_privilege::call(request)?;
@@ -1909,6 +1964,128 @@ fn requiredPtyInteger(value: &serde_json::Value, key: &str) -> HostResult<i32> {
         .ok_or_else(|| HostError::new(format!("Invalid Android PTY {key}")))
 }
 
+/// One `/proc/<pid>` record needed to decide what a session close must kill.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProcRecord {
+    pid: i32,
+    pgrp: i32,
+    tracer_pid: i32,
+}
+
+/// Parses the fields after `comm` in `/proc/<pid>/stat`.
+///
+/// `comm` is parenthesised and may itself contain spaces or parentheses, so the
+/// split must start after the LAST ')'. Field indexes below are relative to the
+/// state character (proc(5) field 3).
+fn parseProcStat(pid: i32, stat: &str) -> Option<ProcRecord> {
+    let close = stat.rfind(')')?;
+    let fields: Vec<&str> = stat.get(close + 1..)?.split_whitespace().collect();
+    // fields[0]=state(3) fields[1]=ppid(4) fields[2]=pgrp(5)
+    let pgrp = fields.get(2)?.parse::<i32>().ok()?;
+    Some(ProcRecord { pid, pgrp, tracer_pid: 0 })
+}
+
+/// Reads `TracerPid:` from `/proc/<pid>/status`; 0 means untraced.
+fn parseTracerPid(status: &str) -> i32 {
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("TracerPid:") {
+            return rest.trim().parse::<i32>().unwrap_or(0);
+        }
+    }
+    0
+}
+
+/// Computes the kill set for a session leader: its own process group plus every
+/// task it traces.
+///
+/// proot is a ptrace tracer. Killing only the tracer detaches its guests, which
+/// are then reparented to PID 1 and keep running (observed: a `bash -c` busy
+/// loop at ~99% CPU for hours after the session reported a successful close).
+/// Guests normally share the tracer's process group, but a guest that calls
+/// setpgid escapes it, so tracees are collected explicitly as well.
+///
+/// Returns (process groups to signal, individual pids to signal). The leader pid
+/// itself is always included so a leader that already left its group is covered.
+fn sessionKillTargets(leader: i32, records: &[ProcRecord]) -> (Vec<i32>, Vec<i32>) {
+    let mut pids: Vec<i32> = vec![leader];
+    for record in records {
+        if record.pid != leader && record.tracer_pid == leader && !pids.contains(&record.pid) {
+            pids.push(record.pid);
+        }
+    }
+    // Group signalling is an optimisation for descendants that are neither the
+    // leader nor a direct tracee (e.g. a shell's own children). It is only safe
+    // when the group's leader is provably part of this session: proot remaps
+    // group ids inside the guest namespace, so a guest can report the *caller's*
+    // group. Signalling that blindly kills unrelated sessions (observed on
+    // device: the calling shell died with SIGKILL).
+    let mut groups: Vec<i32> = Vec::new();
+    let own_group = unsafe { libc::getpgrp() };
+    for record in records {
+        if record.pgrp <= 0 || !pids.contains(&record.pid) {
+            continue;
+        }
+        // Never signal the caller's own group: inside a proot guest the reported
+        // group can be the host session's, and killing it terminates the app's
+        // own terminal (observed on device: exit 137).
+        if record.pgrp == own_group {
+            continue;
+        }
+        // The group id must itself belong to the kill set as a process.
+        if pids.contains(&record.pgrp) && !groups.contains(&record.pgrp) {
+            groups.push(record.pgrp);
+        }
+    }
+    (groups, pids)
+}
+
+/// Signals the session's process groups and tracees before the leader is reaped.
+///
+/// Errors are deliberately swallowed per target: a task can exit between the
+/// /proc scan and the signal, and one ESRCH must not abort the rest of the cleanup.
+#[cfg(target_os = "android")]
+unsafe fn signalAndroidSessionTree(leader: i32, rootArguments: &[String]) {
+    let records = collectProcRecords();
+    let (groups, pids) = sessionKillTargets(leader, &records);
+    if let Some((su, arguments)) = rootArguments.split_first() {
+        // Root path: one su invocation covering groups and individual pids.
+        let mut script = String::new();
+        for group in &groups {
+            script.push_str(&format!("/system/bin/kill -KILL -- -{group} 2>/dev/null;"));
+        }
+        for pid in &pids {
+            script.push_str(&format!("/system/bin/kill -KILL {pid} 2>/dev/null;"));
+        }
+        let _ = std::process::Command::new(su).args(arguments).arg("-c").arg(script).output();
+        return;
+    }
+    for group in groups {
+        libc::kill(-group, libc::SIGKILL);
+    }
+    for pid in pids {
+        libc::kill(pid, libc::SIGKILL);
+    }
+}
+
+/// Snapshots the process table once so the kill set is computed from one view.
+#[cfg(target_os = "android")]
+fn collectProcRecords() -> Vec<ProcRecord> {
+    let mut records = Vec::new();
+    let Ok(entries) = std::fs::read_dir("/proc") else { return records };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Ok(pid) = name.parse::<i32>() else { continue };
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{name}/stat")) else { continue };
+        let Some(mut record) = parseProcStat(pid, &stat) else { continue };
+        if let Ok(status) = std::fs::read_to_string(format!("/proc/{name}/status")) {
+            record.tracer_pid = parseTracerPid(&status);
+        }
+        records.push(record);
+    }
+    records
+}
+
 /// Stops a session through the same security context that created it.
 fn terminateAndroidPtyProcess(process: &AndroidPtyProcess) -> HostResult<()> {
     match process {
@@ -1937,16 +2114,11 @@ fn terminateAndroidPtyProcess(process: &AndroidPtyProcess) -> HostResult<()> {
                         _ => return Err(error.into()),
                     }
                 }
-                if let Some((su, arguments)) = rootArguments.split_first() {
-                    let result = std::process::Command::new(su).args(arguments)
-                        .arg("-c").arg(format!("/system/bin/kill -KILL {pid}")).output()?;
-                    if !result.status.success() {
-                        return Err(HostError::new(format!("Root terminal close failed: {}", String::from_utf8_lossy(&result.stderr).trim())));
-                    }
-                } else if libc::kill(pid, libc::SIGKILL) < 0 {
-                    let error = std::io::Error::last_os_error();
-                    if error.raw_os_error() != Some(libc::ESRCH) { return Err(error.into()); }
-                }
+                // Kill the whole session tree first: proot is a ptrace tracer and
+                // its guests survive the tracer's death, get reparented to PID 1
+                // and keep running. Signalling only `pid` used to leave an orphaned
+                // `bash -c` burning a core after the close reported success.
+                signalAndroidSessionTree(pid, rootArguments);
                 while libc::waitpid(pid, &mut status, 0) < 0 {
                     let error = std::io::Error::last_os_error();
                     match error.raw_os_error() {
@@ -2034,36 +2206,6 @@ unsafe fn dropRootToShellIdentity() {
     if libc::getuid() != SHELL_UID || libc::getgid() != SHELL_GID {
         fail(b"shell identity verification failed\n");
     }
-}
-
-/// Re-execs a standalone Android Host after applying the terminal's shell identity.
-#[cfg(target_os = "android")]
-pub fn androidExecShellProcess(arguments: &[String]) -> HostResult<()> {
-    let arguments = arguments
-        .iter()
-        .map(|argument| cstring(argument))
-        .collect::<HostResult<Vec<_>>>()?;
-    let executable = arguments
-        .first()
-        .ok_or_else(|| HostError::new("Missing Android shell executable"))?;
-    let mut pointers = arguments
-        .iter()
-        .map(|argument| argument.as_ptr())
-        .collect::<Vec<_>>();
-    pointers.push(std::ptr::null());
-    unsafe {
-        if libc::geteuid() == 0 {
-            dropRootToShellIdentity();
-        }
-        if libc::getuid() != 2000 || libc::getgid() != 2000 {
-            return Err(HostError::new("Android UI server requires shell uid/gid 2000"));
-        }
-        libc::execv(executable.as_ptr(), pointers.as_ptr());
-    }
-    Err(HostError::new(format!(
-        "Android shell exec failed: {}",
-        std::io::Error::last_os_error()
-    )))
 }
 
 #[cfg(target_os = "android")]
@@ -2154,6 +2296,13 @@ fn forkPtyExecve(
         if pid == 0 {
             drop(reader);
             unsafe {
+                // forkpty already made this child a session leader; assert it so the
+                // group id used by session close is deterministic even if the libc
+                // implementation changes. Failure is non-fatal: the tracer scan in
+                // signalAndroidSessionTree still covers the guests.
+                if libc::getpgrp() != libc::getpid() {
+                    libc::setsid();
+                }
                 if command.dropRootToShell && libc::geteuid() == 0 {
                     dropRootToShellIdentity();
                 }
@@ -2475,6 +2624,7 @@ fn privilegedPtyCommand(request: &serde_json::Value) -> HostResult<AndroidPtyCom
         envp: strings("env")?,
         cwd: cstring(cwd)?,
         shizuku: false,
+        workspace: None,
         rootArguments: Vec::new(),
         dropRootToShell: true,
         workingDir: None,
@@ -2534,6 +2684,17 @@ pub fn androidPrivilegedPtyOperation(request: &str) -> HostResult<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Appends child diagnostics to the transport error reported by the PTY reader.
+    #[test]
+    fn pty_reader_error_preserves_startup_stderr() {
+        let error = androidPtyReaderError(
+            HostError::new("I/O error (os error 5)"),
+            &"proot error: unknown option '--operit-document-fs'\n".bytes().collect(),
+        );
+        assert!(error.message.contains("I/O error (os error 5)"));
+        assert!(error.message.contains("proot error: unknown option '--operit-document-fs'"));
+    }
 
     /// Failed command completion removes the hidden executor mapping.
     #[test]
@@ -2661,7 +2822,9 @@ mod tests {
         transport: crate::terminal_privilege::ShellTransport,
         directory: &str,
     ) -> AndroidPtyCommand {
-        buildAndroidSystemShellCommand(
+        buildAndroidSystemShellProcess(
+            None,
+            true,
             transport,
             directory,
             Path::new("/private/runtime"),
@@ -2706,31 +2869,35 @@ mod tests {
         assert!(!command.shizuku);
     }
 
-    /// Shizuku must not inherit private app paths that the ADB shell UID cannot access.
+    /// The VFS path and the actual shell cwd must agree even with Shizuku authorized.
     #[test]
-    fn shizuku_system_shell_has_accessible_environment_and_default_directory() {
-        for directory in ["/private/app", "/private/app/workspaces/project"] {
-            let command = system_shell(
-                crate::terminal_privilege::ShellTransport::Shizuku,
-                directory,
-            );
+    fn shizuku_mounts_private_workspace_and_keeps_shared_paths_native() {
+        let host = AndroidTerminalHost::default();
+        use crate::terminal_privilege::ShellTransport;
+        for directory in ["/private/app/workspaces/project", "/private/app/workspaces/my project"] {
+            let resolved = host.resolveWorkingDirectory(
+                ANDROID_SYSTEM_TERMINAL, "shell", "/operitapp/workspaces/project",
+                &|_| Ok(directory.into()),
+            ).unwrap();
+            let command = system_shell(ShellTransport::Shizuku, &resolved);
             assert!(command.shizuku);
             assert_eq!(command.cwd.to_str().unwrap(), "/");
-            assert_eq!(command.workingDir.as_deref(), Some("/sdcard"));
-            assert!(command.argv[2]
-                .to_str()
-                .unwrap()
-                .contains("cd '/sdcard' || exit;"));
+            assert_eq!(command.workingDir.as_deref(), Some(directory));
+            let script = command.argv[2].to_str().unwrap().replace('\\', "/");
+            let endpoint = command.workspace.as_ref().unwrap();
+            assert!(script.contains(&format!("exec '/private/lib/liboperit_proot.so' '--operit-document-fs={endpoint}'")));
+            assert!(script.contains(&format!(r#"'-w' '/' '/system/bin/sh' '-c' 'cd "$1" || exit 1; shift; exec "$@"' 'operit-workspace' '{directory}' '/system/bin/sh' '-i'"#)));
+            assert!(script.contains("PROOT_LOADER=/private/lib/liboperit_loader.so"));
+        }
+        for directory in ["/sdcard/custom", "/private/app-other/workspaces/project"] {
+            let command = system_shell(ShellTransport::Shizuku, directory);
+            assert!(command.shizuku);
+            assert_eq!(command.cwd.to_str().unwrap(), "/");
+            assert_eq!(command.workingDir.as_deref(), Some(directory));
+            assert!(command.workspace.is_none());
             for value in command.envp {
                 assert!(!value.to_str().unwrap().contains("/private/"));
             }
-        }
-        for directory in ["/sdcard/custom", "/private/app-other/workspaces/project"] {
-            let explicit = system_shell(
-                crate::terminal_privilege::ShellTransport::Shizuku,
-                directory,
-            );
-            assert_eq!(explicit.workingDir.as_deref(), Some(directory));
         }
     }
 
@@ -2880,4 +3047,83 @@ mod tests {
         assert_eq!(broken.kind(), std::io::ErrorKind::BrokenPipe);
         assert_eq!(writePtyBytesWith(|_| panic!("empty input must not write"), b"").unwrap(), 0);
     }
+
+    /// proot guests share the leader's group; the kill set must cover the group.
+    #[test]
+    fn session_kill_targets_cover_the_leader_group() {
+        let records = vec![
+            ProcRecord { pid: 100, pgrp: 100, tracer_pid: 0 },
+            ProcRecord { pid: 101, pgrp: 100, tracer_pid: 100 },
+            ProcRecord { pid: 102, pgrp: 100, tracer_pid: 100 },
+            ProcRecord { pid: 900, pgrp: 900, tracer_pid: 0 },
+        ];
+        let (groups, pids) = sessionKillTargets(100, &records);
+        // Group 100 is led by the session leader itself, so it is safe.
+        assert_eq!(groups, vec![100]);
+        assert_eq!(pids, vec![100, 101, 102]);
+        // An unrelated session must never be signalled.
+        assert!(!pids.contains(&900));
+        assert!(!groups.contains(&900));
+    }
+
+    /// A tracee that moved into its own group is killed by pid; its group is
+    /// signalled only because the tracee itself leads that group.
+    #[test]
+    fn session_kill_targets_follow_tracees_that_left_the_group() {
+        let records = vec![
+            ProcRecord { pid: 100, pgrp: 100, tracer_pid: 0 },
+            ProcRecord { pid: 777, pgrp: 777, tracer_pid: 100 },
+        ];
+        let (groups, pids) = sessionKillTargets(100, &records);
+        assert_eq!(groups, vec![100, 777]);
+        assert_eq!(pids, vec![100, 777]);
+    }
+
+    /// proot remaps guest group ids onto the caller's group. A tracee reporting
+    /// a foreign group must be killed by pid only, never by that group.
+    #[test]
+    fn session_kill_targets_never_signal_a_foreign_group() {
+        let records = vec![
+            ProcRecord { pid: 100, pgrp: 100, tracer_pid: 0 },
+            // Guest claims group 4805, which belongs to an unrelated live shell.
+            ProcRecord { pid: 101, pgrp: 4805, tracer_pid: 100 },
+            ProcRecord { pid: 4805, pgrp: 4805, tracer_pid: 0 },
+            ProcRecord { pid: 4806, pgrp: 4805, tracer_pid: 4805 },
+        ];
+        let (groups, pids) = sessionKillTargets(100, &records);
+        assert_eq!(groups, vec![100]);
+        assert_eq!(pids, vec![100, 101]);
+        assert!(!groups.contains(&4805));
+        assert!(!pids.contains(&4805));
+        assert!(!pids.contains(&4806));
+    }
+
+    /// A leader missing from the snapshot still yields its own pid, never a guess.
+    #[test]
+    fn session_kill_targets_without_leader_record_signal_only_the_leader() {
+        let records = vec![ProcRecord { pid: 500, pgrp: 500, tracer_pid: 42 }];
+        let (groups, pids) = sessionKillTargets(100, &records);
+        assert!(groups.is_empty());
+        assert_eq!(pids, vec![100]);
+    }
+
+    /// `comm` may contain spaces and parentheses; pgrp must still parse.
+    #[test]
+    fn proc_stat_parses_comm_with_spaces_and_parens() {
+        let stat = "123 (bash (weird) name) S 1 123 123 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0";
+        let record = parseProcStat(123, stat).unwrap();
+        assert_eq!(record.pid, 123);
+        assert_eq!(record.pgrp, 123);
+        assert!(parseProcStat(1, "garbage").is_none());
+    }
+
+    /// TracerPid is read from status; absent or malformed means untraced.
+    #[test]
+    fn tracer_pid_parses_status_and_defaults_to_zero() {
+        let status = "Name:\tbash\nPPid:\t100\nTracerPid:\t100\nUid:\t0";
+        assert_eq!(parseTracerPid(status), 100);
+        assert_eq!(parseTracerPid("PPid:\t1\n"), 0);
+        assert_eq!(parseTracerPid("TracerPid:\tnope\n"), 0);
+    }
+
 }
