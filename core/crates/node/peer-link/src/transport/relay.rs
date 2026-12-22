@@ -279,16 +279,18 @@ pub async fn listen(
                 }
                 _ => {
                     control.close().await;
+                    let mut delay = 250;
                     loop {
                         tokio::select! {
                             _ = stopped.changed() => return,
-                            _ = tasks.waitForHostRuntimeDelay(3000) => {},
+                            _ = tasks.waitForHostRuntimeDelay(delay) => {},
                         }
                         let renewed = tokio::select! {
                             _ = stopped.changed() => return,
                             result = register(&host, &config, maximum, &identity) => result,
                         };
                         if let Ok(socket) = renewed { control = socket; break; }
+                        delay = (delay * 2).min(3000);
                     }
                 }
             }

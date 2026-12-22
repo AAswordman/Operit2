@@ -184,8 +184,8 @@ Both pairing methods negotiate the same paths on desktop, Android, iOS, OpenHarm
 
 `PeerConnection::usesRelay()` and `PeerPath` logs identify the active carrier; the saved rendezvous transport stays `relay`.
 When both peers advertise live ICE upgrades, a relayed Link retries direct connectivity
-in the background. The peers alternate who initiates, starting after 5 seconds and
-tripling the delay up to 3 minutes. Only the deployment's STUN addresses are used.
+in the background. The receiver starts the reverse round immediately. Subsequent
+rounds alternate initiators, waiting 5 seconds and then tripling the delay up to 3 minutes. Only the deployment's STUN addresses are used.
 Native peers alternate two shared-port IPv4 rounds with two ordinary dual-stack rounds.
 The shared-port strategy compares mappings from up to four distinct UDP STUN targets
 using the same socket that carries ICE. Configure independent STUN addresses in
@@ -199,7 +199,7 @@ verify the direct channel and drain ordered relay frames through a barrier. No c
 is replayed. Older peers keep their initial path. The relay dashboard records the
 initial decision; a later upgrade closes the data sockets, not the listener.
 
-After a connection failure, LAN and relay discovery match the paired node ID and Core renegotiates the connection, saving new coordinates only after authentication. Space membership stays unchanged. Remote discovery runs every 15 seconds and disconnected peers are checked every 3 seconds.
+After a connection failure, LAN and relay discovery match the paired node ID and Core renegotiates the connection, saving new coordinates only after authentication. Space membership stays unchanged. Losing a live channel wakes discovery and reconnection immediately. Periodic discovery runs every 15 seconds and disconnected peers are checked every 3 seconds. Up to three endpoints can open concurrently, with a 250 ms head start for LAN over relay. Authentication stays serial.
 
 ## Operational boundaries
 
@@ -228,7 +228,8 @@ After a connection failure, LAN and relay discovery match the paired node ID and
   device, including its expiry and single-use rules. Existing
   saved device credentials stay on devices.
 - SDP is bounded to 64 KiB per signal. Initial gathering has a 1.5 second Host
-  window and the offerer has 4 seconds after answer exchange. Background retries
+  window. After answer exchange, peers supporting live upgrades allow 750 ms per
+  side for fast direct setup; older peers retain the 4 second offerer budget. Background retries
   allow 5.1 seconds for native gathering and 12 seconds for direct checks. Data channels use reliable ordered 16 KiB chunks with bounded queues
   and output backpressure. The STUN responder retains no client state and caps
   valid responses at 1,000 per second for the process.

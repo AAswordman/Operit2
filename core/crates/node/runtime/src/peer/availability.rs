@@ -95,6 +95,7 @@ impl HostRuntimePeerService {
         let scheduler = self.state.host.hostRuntimeTaskSchedulerHost.clone()
             .ok_or_else(|| error("Host scheduler is not installed"))?;
         let tasks = scheduler.clone();
+        let reconnect = self.state.reconnect.clone();
         let state = Arc::downgrade(&self.state);
         let (stop, mut stopped) = oneshot::channel();
         let (done, finished) = oneshot::channel();
@@ -113,6 +114,11 @@ impl HostRuntimePeerService {
                 tokio::select! {
                     biased;
                     _ = &mut stopped => break,
+                    _ = reconnect.notified() => {
+                        // A live carrier disappeared. Recheck cached routes and refresh discovery together.
+                        nextDiscoveryRefresh = 0;
+                        tick = tasks.waitForHostRuntimeDelay(0);
+                    }
                     result = discoveryRefresh.next(), if !discoveryRefresh.is_empty() => {
                         let failure = match result {
                             Some(refresh) => {

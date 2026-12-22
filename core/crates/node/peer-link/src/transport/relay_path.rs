@@ -152,7 +152,7 @@ pub(super) async fn choose(
         urls.push(urls[0].clone());
     }
     let (mut selected, capability) = attempt(host, &socket, urls.clone(), caller, false).await?;
-    if selected.is_none() && capability != Capability::Legacy {
+    if selected.is_none() && capability == Capability::Reverse {
         selected = attempt(host, &socket, urls.clone(), !caller, true).await?.0;
     }
     if let Some(session) = selected {
@@ -228,9 +228,16 @@ async fn readiness(
     host: &HostManager,
     session: &Arc<dyn IceSession>,
     answer: Option<String>,
+    capability: Capability,
 ) -> Outcome {
     let initiator = answer.is_some();
-    bounded(host, if initiator { 4000 } else { 1500 }, async {
+    // Upgrade-capable peers need only a short window for a fast direct path.
+    let budget = match (capability, initiator) {
+        (Capability::Upgrade, _) => 750,
+        (_, true) => 4000,
+        (_, false) => 1500,
+    };
+    bounded(host, budget, async {
         if let Some(sdp) = answer {
             if session.setRemoteDescription(sdp).await.is_err() {
                 return Ok(Outcome::InvalidAnswer);
@@ -287,7 +294,7 @@ async fn attempt(
         let outcome = match (&local, description) {
             (None, _) => Outcome::OfferUnavailable,
             (_, None) => Outcome::AnswerUnavailable,
-            (Some((session, _)), Some(sdp)) => readiness(host, session, Some(sdp)).await,
+            (Some((session, _)), Some(sdp)) => readiness(host, session, Some(sdp), capability).await,
         };
         send(
             host,
@@ -365,7 +372,7 @@ async fn attempt(
         };
         let result = match (&local, outcome) {
             (None, _) => Outcome::AnswerUnavailable,
-            (Some((session, _)), Outcome::Direct) => readiness(host, session, None).await,
+            (Some((session, _)), Outcome::Direct) => readiness(host, session, None, capability).await,
             _ => outcome,
         };
         send(

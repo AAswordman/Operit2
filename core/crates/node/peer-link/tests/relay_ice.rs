@@ -241,7 +241,7 @@ impl TcpConnection for StalledSession {
 /// A timeout after SDP exchange selects relay even when the receiver's direct channel is ready.
 #[tokio::test]
 async fn stalled_connectivity_checks_commit_relay_on_both_sides() {
-    tokio::time::timeout(Duration::from_secs(15), async {
+    tokio::time::timeout(Duration::from_secs(3), async {
         let server = server().await;
         let (caller, receiver, listener) = pair(
             &server,
@@ -325,7 +325,7 @@ impl IceHost for ReverseOnly {
 
 /// Exercise the second channel with actual Link frames.
 #[tokio::test]
-async fn reverse_round_recovers_without_relaying_business_bytes() {
+async fn reverse_round_upgrades_a_live_relay() {
     tokio::time::timeout(Duration::from_secs(20), async {
         let server = server().await;
         let (a, b, listener) = pair(
@@ -334,7 +334,9 @@ async fn reverse_round_recovers_without_relaying_business_bytes() {
             host(Some(Arc::new(NativeIceHost))),
         )
         .await;
-        assert!(!a.usesRelay() && !b.usesRelay());
+        while a.usesRelay() || b.usesRelay() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         transfer(&a, &b).await;
         a.close().await;
         b.close().await;
