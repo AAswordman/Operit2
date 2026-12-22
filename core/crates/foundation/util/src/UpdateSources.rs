@@ -7,6 +7,7 @@ use crate::UpdateHttp::{requestOptional, UpdateHttpEvent};
 use futures_util::{stream::FuturesUnordered, StreamExt};
 use operit_host_api::{
     HostManager::HostManager, HostRuntimeTaskSchedulerHost, HttpDownloadControl, HttpHost,
+    HttpResponseHead,
 };
 use std::sync::{Arc, Mutex};
 
@@ -63,7 +64,11 @@ pub fn validateSource(source: Option<&str>) -> Result<(), String> {
 pub fn selectedUrl(url: &str, name: &str, source: &str) -> Result<String, String> {
     validateUpdatePackageSource(url, name)?;
     validateSource(Some(source))?;
-    Ok(if source == "direct" { url.into() } else { format!("{source}{url}") })
+    Ok(if source == "direct" {
+        url.into()
+    } else {
+        format!("{source}{url}")
+    })
 }
 
 /// Derives candidates for a caller-validated public GitHub release asset URL.
@@ -73,20 +78,83 @@ fn sources(url: &str) -> Vec<String> {
         .collect()
 }
 
-/// Checks sample bytes so HTML gateways never win a speed test.
-fn validateSample(prefix: &[u8], name: &str) -> Result<(), String> {
-    if name.ends_with(".update.json") {
-        if prefix
-            .iter()
-            .copied()
-            .find(|byte| !byte.is_ascii_whitespace())
-            == Some(b'{')
-        {
-            return Ok(());
+/// Uses the same GET for update probes and transfers; only rootfs needs byte ranges.
+#[derive(Clone, Copy)]
+pub(crate) enum AssetRequest {
+    Full(Option<u64>),
+    RootfsRange(u64),
+}
+
+impl AssetRequest {
+    /// Builds the request measured by the source selector.
+    pub(crate) fn get(self, url: &str) -> operit_host_api::HttpRequestData {
+        let mut request = updateHttpRequest(url, "GET");
+        request.connectTimeoutSeconds = 8;
+        request.readTimeoutSeconds = 15;
+        request
+            .headers
+            .push(("Accept-Encoding".into(), "identity".into()));
+        if let Self::RootfsRange(_) = self {
+            request
+                .headers
+                .push(("Range".into(), format!("bytes=0-{}", SAMPLE_BYTES - 1)));
         }
-        return Err("Download source returned invalid update metadata".into());
+        request
     }
-    validateDownloadedUpdatePackage(prefix, name)
+
+    /// Rejects partial responses and incorrect sizes before accepting any body bytes.
+    pub(crate) fn length(self, head: &HttpResponseHead) -> Result<u64, String> {
+        let header = |name: &str| {
+            head.headers
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.trim())
+        };
+        if header("content-type")
+            .and_then(|value| value.split(';').next())
+            .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/html"))
+        {
+            return Err("Download source returned HTML".into());
+        }
+        let length = header("content-length")
+            .ok_or("Update response has no Content-Length")?
+            .parse::<u64>()
+            .map_err(|error| error.to_string())?;
+        match self {
+            Self::Full(expected) => {
+                if head.statusCode != 200 || header("content-range").is_some() {
+                    return Err("Expected a full HTTP 200 update response".into());
+                }
+                if length == 0 || expected.is_some_and(|size| size != length) {
+                    return Err(format!("Unexpected update Content-Length: {length}"));
+                }
+            }
+            Self::RootfsRange(total) => {
+                let range = format!("bytes 0-{}/{total}", SAMPLE_BYTES - 1);
+                if head.statusCode != 206
+                    || length != SAMPLE_BYTES as u64
+                    || header("content-range") != Some(range.as_str())
+                {
+                    return Err(
+                        "Download source does not serve the expected archive byte range".into(),
+                    );
+                }
+            }
+        }
+        Ok(length)
+    }
+}
+
+/// Rejects JSON error objects while allowing manifests larger than the sample.
+fn validateSample(prefix: &[u8], name: &str) -> Result<(), String> {
+    if !name.ends_with(".update.json") {
+        return validateDownloadedUpdatePackage(prefix, name);
+    }
+    match serde_json::from_slice::<crate::IncrementalUpdate::UpdateManifest>(prefix) {
+        Ok(_) => Ok(()),
+        Err(error) if prefix.len() == SAMPLE_BYTES && error.is_eof() => Ok(()),
+        Err(_) => Err("Download source returned invalid update metadata".into()),
+    }
 }
 
 /// Measures useful bytes including connection time with a bounded sample.
@@ -95,68 +163,26 @@ async fn probe(
     http: Arc<dyn HttpHost>,
     clock: &dyn HostRuntimeTaskSchedulerHost,
     control: HttpDownloadControl,
-    expectedRangeTotal: Option<u64>,
+    asset: AssetRequest,
     validate: impl Fn(&[u8]) -> Result<(), String> + Send + 'static,
 ) -> Result<Option<u64>, String> {
     let started = clock.monotonicTimeMillis().map_err(|e| e.to_string())?;
-    let sample = Arc::new(Mutex::new((Vec::with_capacity(8), 0usize, SAMPLE_BYTES)));
+    let sample = Arc::new(Mutex::new((Vec::new(), SAMPLE_BYTES)));
     let sink = sample.clone();
-    let mut request = updateHttpRequest(url, "GET");
-    request.connectTimeoutSeconds = 8;
-    request.headers.extend([
-        ("Range".into(), format!("bytes=0-{}", SAMPLE_BYTES - 1)),
-        ("Accept-Encoding".into(), "identity".into()),
-    ]);
+    let mut request = asset.get(url);
+    if let AssetRequest::Full(_) = asset {
+        request.readTimeoutSeconds = UPDATE_PROBE_TIMEOUT_MS / 1000;
+    }
     let result = requestOptional(http, request, control, move |event| {
+        let mut sample = sink.lock().map_err(|e| e.to_string())?;
+        let (prefix, target) = &mut *sample;
         match event {
             UpdateHttpEvent::Head(head) => {
-                if let Some(total) = expectedRangeTotal {
-                    let range = format!("bytes 0-{}/{total}", SAMPLE_BYTES - 1);
-                    if head.statusCode != 206
-                        || !head.headers.iter().any(|(key, value)| {
-                            key.eq_ignore_ascii_case("content-range") && value == &range
-                        })
-                    {
-                        return Err(
-                            "Download source does not serve the expected archive byte range".into(),
-                        );
-                    }
-                }
-                if !matches!(head.statusCode, 200 | 206) {
-                    return Err(format!(
-                        "Unexpected download source status {}",
-                        head.statusCode
-                    ));
-                }
-                if head.headers.iter().any(|(key, value)| {
-                    key.eq_ignore_ascii_case("content-type")
-                        && value
-                            .split(';')
-                            .next()
-                            .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/html"))
-                }) {
-                    return Err("Download source returned HTML".into());
-                }
-                let length = head
-                    .headers
-                    .iter()
-                    .find(|(key, _)| key.eq_ignore_ascii_case("content-length"))
-                    .ok_or("Download source has no Content-Length")?
-                    .1
-                    .parse::<u64>()
-                    .map_err(|error| error.to_string())?;
-                if length == 0 {
-                    return Err("Download source Content-Length must be positive".into());
-                }
-                sink.lock().map_err(|e| e.to_string())?.2 =
-                    length.min(SAMPLE_BYTES as u64) as usize;
+                *target = asset.length(&head)?.min(SAMPLE_BYTES as u64) as usize;
             }
             UpdateHttpEvent::Bytes(bytes) => {
-                let mut sample = sink.lock().map_err(|e| e.to_string())?;
-                let length = bytes.len().min(8 - sample.0.len());
-                sample.0.extend_from_slice(&bytes[..length]);
-                sample.1 = sample.1.saturating_add(bytes.len()).min(sample.2);
-                if sample.1 == sample.2 {
+                prefix.extend_from_slice(&bytes[..bytes.len().min(*target - prefix.len())]);
+                if prefix.len() == *target {
                     return Err(SAMPLE_COMPLETE.into());
                 }
             }
@@ -170,19 +196,21 @@ async fn probe(
         _ => {}
     }
     let sample = sample.lock().map_err(|e| e.to_string())?;
-    if sample.1 != sample.2 {
+    let (prefix, target) = &*sample;
+    if prefix.len() != *target {
         return Err(format!(
             "Incomplete download source sample: expected {} bytes, received {}",
-            sample.2, sample.1
+            target,
+            prefix.len()
         ));
     }
-    validate(&sample.0)?;
+    validate(prefix)?;
     let elapsed = clock
         .monotonicTimeMillis()
         .map_err(|e| e.to_string())?
         .saturating_sub(started)
         .max(1);
-    Ok(Some((sample.1 as u64).saturating_mul(1000) / elapsed))
+    Ok(Some((prefix.len() as u64).saturating_mul(1000) / elapsed))
 }
 
 /// Ranks reachable sources once; failed probes and later failed downloads are never retried in the attempt.
@@ -192,6 +220,7 @@ pub(crate) async fn ranked(
     context: &HostManager,
     control: HttpDownloadControl,
     optional: bool,
+    expectedSize: Option<u64>,
 ) -> Result<Vec<String>, String> {
     validateUpdatePackageSource(url, name)?;
     let name = name.to_owned();
@@ -200,7 +229,7 @@ pub(crate) async fn ranked(
         context,
         control,
         optional,
-        None,
+        AssetRequest::Full(expectedSize),
         UPDATE_PROBE_TIMEOUT_MS,
         move |prefix| validateSample(prefix, &name),
     )
@@ -228,7 +257,7 @@ pub async fn fastestTermuxRootfsSource(
         context,
         control,
         false,
-        Some(expectedBytes),
+        AssetRequest::RootfsRange(expectedBytes),
         15_000,
         |prefix| {
             if prefix.starts_with(b"\xfd7zXZ\0") {
@@ -250,7 +279,7 @@ async fn rankSources(
     context: &HostManager,
     control: HttpDownloadControl,
     optional: bool,
-    expectedRangeTotal: Option<u64>,
+    asset: AssetRequest,
     timeoutMs: u64,
     validate: impl Fn(&[u8]) -> Result<(), String> + Clone + Send + 'static,
 ) -> Result<Vec<String>, String> {
@@ -268,7 +297,7 @@ async fn rankSources(
     for source in sources(url) {
         let (http, control, validate) = (http.clone(), control.clone(), validate.clone());
         probes.push(async move {
-            let result = probe(&source, http, clock, control, expectedRangeTotal, validate).await;
+            let result = probe(&source, http, clock, control, asset, validate).await;
             (source, result)
         });
     }
