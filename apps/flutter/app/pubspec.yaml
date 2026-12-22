@@ -111,7 +111,8 @@ dependencies:
     path: ../thirdparty/xterm
   liquid_glass_widgets:
     path: ../thirdparty/liquid_glass_widgets
-  desktop_drop: ^0.7.1
+  desktop_drop:
+    path: ../thirdparty/desktop_drop
   desktop_multi_window: ^0.3.0
   floating_windows:
     path: ../thirdparty/floating_windows
