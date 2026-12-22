@@ -212,3 +212,34 @@ test("retiring nested hooks never restores the runtime of an already retired par
   `, sandbox);
   assert.deepEqual(structuredClone(report), { callId: "outer", runtime: "outer" });
 });
+
+/** Linux ARM has structured bindings without V8's private request capsules. */
+test("tools without native snapshots validate and copy parameters before dispatch", async () => {
+  const requests = [];
+  const sandbox = vm.createContext({
+    __operitNativeActivateCall() {},
+    async __operitNativeCallToolStructured(owner, type, name, params) {
+      requests.push({ owner, name, params });
+      return { success: true, data: "ok" };
+    },
+  });
+  vm.runInContext(bootstrap, sandbox);
+  const bridge = new URL("../../core/crates/plugin/sdk/src/JsExecutionRuntimeBridge.script.js", import.meta.url);
+  vm.runInContext(readFileSync(bridge, "utf8"), sandbox);
+  const result = vm.runInContext(`
+    var state = __operitRegisterCallSession('arm', {});
+    state.callRuntime = { callId: 'arm' };
+    __operitActivateCall('arm');
+    var params = { nested: [1, { ok: true }] };
+    var pending = toolCall('echo', params);
+    params.nested[1].ok = false;
+    pending;
+  `, sandbox);
+  assert.equal(await result, "ok");
+  assert.deepEqual(JSON.parse(JSON.stringify(requests)), [
+    { owner: "arm", name: "echo", params: { nested: [1, { ok: true }] } },
+  ]);
+  await assert.rejects(vm.runInContext("toolCall('echo', { get x() { throw Error('getter ran'); } })", sandbox), /non-JSON property/);
+  await assert.rejects(vm.runInContext("params.self = params; toolCall('echo', params)", sandbox), /cyclic/);
+  assert.equal(requests.length, 1);
+});
