@@ -3,6 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use crate::sync::SqlChatSyncStore::scopes;
+use crate::Transaction::Revision;
 use crate::PluginExtensions::{decodePluginExtensions, encodePluginExtensions};
 use crate::SqliteStore::{SqliteRowGet, SqliteStoreError, SqliteTransaction};
 use operit_host_api::{HostError, SqliteValue};
@@ -136,6 +138,54 @@ fn chat_extensions(owner: &Owner, name: &str) -> bool {
         && matches!(name, "chats" | "messages" | "message_variants")
 }
 
+/// Identifies clocks whose business keys depend on the retained deletion scopes.
+fn chat_scopes(owner: &Owner, name: &str) -> bool {
+    owner.path == operit_util::RuntimeStorageLayout::SQLITE_DATABASE_PATH && name == "sync_sql_versions"
+}
+
+struct ScopeVersion {
+    kind: String,
+    chat: String,
+    time: i64,
+    index: i64,
+    revision: Revision,
+}
+impl ScopeVersion {
+    /// Decodes a scope independently of physical SQL column order.
+    fn decode(columns: &[String], row: &[Cell]) -> Result<Self> {
+        let cell = |name: &str| columns.iter().position(|column| column == name).and_then(|index| row.get(index))
+            .ok_or_else(|| format!("Missing SQL scope column: {name}"));
+        let text = |name| match cell(name)? { Cell::Text(value) => Ok(value.clone()), _ => Err(format!("Expected scope text: {name}")) };
+        let integer = |name| match cell(name)? { Cell::Integer(value) => Ok(*value), _ => Err(format!("Expected scope integer: {name}")) };
+        Ok(Self { kind: text("kind")?, chat: text("chatId")?, time: integer("timestamp")?, index: integer("variantIndex")?,
+            revision: Revision { createdAt: integer("createdAt")?, originDeviceId: text("origin")?, sequence: integer("sequence")? } })
+    }
+
+    /// Uses the same deletion clocks and causal order as business row acceptance.
+    fn visible(&self, tx: &mut SqliteTransaction<'_>) -> Result<bool> {
+        scopes::content_visible(tx, &self.kind, &self.chat, self.time, self.index, &self.revision).map_err(|e| e.to_string())
+    }
+}
+
+/// Materializes only small scope clocks into an indexed staging table, never message bodies.
+fn stage_scopes(tx: &mut SqliteTransaction<'_>, columns: &[String]) -> Result<()> {
+    if tx.queryOne("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_sql_versions'", vec![]).map_err(|e| e.to_string())?.is_some() { return Ok(()); }
+    tx.execute("CREATE TABLE sync_sql_versions(kind TEXT NOT NULL,chatId TEXT NOT NULL,timestamp INTEGER NOT NULL,variantIndex INTEGER NOT NULL,createdAt INTEGER NOT NULL,origin TEXT NOT NULL,sequence INTEGER NOT NULL,PRIMARY KEY(kind,chatId,timestamp,variantIndex)) WITHOUT ROWID", vec![]).map_err(|e| e.to_string())?;
+    let mut last = String::new();
+    loop {
+        let rows = tx.queryRows("SELECT value FROM rows WHERE name='sync_sql_versions' AND value>?1 ORDER BY value LIMIT 256", vec![text(&last)]).map_err(|e| e.to_string())?;
+        if rows.is_empty() { break; }
+        for row in rows {
+            last = row.get(0).map_err(|e| e.to_string())?;
+            let cells: Vec<Cell> = serde_json::from_str(&last).map_err(|e| e.to_string())?;
+            let scope = ScopeVersion::decode(columns, &cells)?;
+            tx.execute("INSERT INTO sync_sql_versions VALUES(?1,?2,?3,?4,?5,?6,?7)", vec![text(&scope.kind), text(&scope.chat), SqliteValue::Integer(scope.time),
+                SqliteValue::Integer(scope.index), SqliteValue::Integer(scope.revision.createdAt), text(&scope.revision.originDeviceId), SqliteValue::Integer(scope.revision.sequence)]).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 /// Shares the raw index only when every cell already has its business representation.
 fn needs_projection(owner: &Owner, name: &str) -> bool {
     !local_columns(owner, name).is_empty() || chat_extensions(owner, name)
@@ -190,6 +240,11 @@ fn staged(sql: &super::sql_snapshot::SqlSnapshot, owner: &Owner, projected: bool
     sql.store().transaction(|tx| {
         for statement in SCHEMA.split(';').filter(|sql| !sql.trim().is_empty()) { tx.execute(statement, vec![])?; }
         tx.execute("CREATE TABLE IF NOT EXISTS _operit_state_snapshot(kind INTEGER NOT NULL,name TEXT NOT NULL,hash TEXT NOT NULL,bytes INTEGER NOT NULL,copies INTEGER NOT NULL,PRIMARY KEY(kind,name,hash)) WITHOUT ROWID", vec![])?;
+        if projected {
+            for (name, columns) in &sql.columns {
+                if chat_scopes(owner, name) { stage_scopes(tx, columns).map_err(error)?; }
+            }
+        }
         let mut schema = BTreeMap::new();
         let mut summaries = BTreeMap::new();
         for (name, columns) in &sql.columns {
@@ -221,9 +276,15 @@ fn staged(sql: &super::sql_snapshot::SqlSnapshot, owner: &Owner, projected: bool
                     loop {
                         let mut hashes = Vec::new();
                         let boundary = last.clone();
+                        let mut scope_rows = Vec::new();
                         tx.visitRows("SELECT value,copies FROM rows WHERE name=?1 AND value>?2 ORDER BY value LIMIT 256", vec![text(name), text(&boundary)], &mut |row| {
                             let encoded: String = row.get(0).map_err(|e|HostError::new(e.to_string()))?;
                             let copies: i64 = row.get(1).map_err(|e|HostError::new(e.to_string()))?;
+                            if kind == 1 && chat_scopes(owner, name) {
+                                scope_rows.push((serde_json::from_str::<Vec<Cell>>(&encoded).map_err(|e|HostError::new(e.to_string()))?, copies));
+                                last = encoded;
+                                return Ok(());
+                            }
                             let (hash, bytes) = if kind == 0 { (format!("{:x}",Sha256::digest(encoded.as_bytes())),encoded.len() as u64) }
                                 else {
                                     let cells: Vec<Cell> = serde_json::from_str(&encoded).map_err(|e|HostError::new(e.to_string()))?;
@@ -233,7 +294,13 @@ fn staged(sql: &super::sql_snapshot::SqlSnapshot, owner: &Owner, projected: bool
                             last = encoded;
                             Ok(())
                         })?;
-                        if hashes.is_empty() { break; }
+                        for (cells, copies) in scope_rows {
+                            if ScopeVersion::decode(columns, &cells).and_then(|scope| scope.visible(tx)).map_err(error)? {
+                                let (hash, bytes) = record(&project(owner, name, columns, &cells).map_err(error)?).map_err(error)?;
+                                hashes.push((hash, bytes, copies));
+                            }
+                        }
+                        if last == boundary { break; }
                         write_snapshot_hashes(tx, kind, name, &hashes).map_err(error)?;
                     }
                 }
@@ -253,6 +320,17 @@ pub(crate) fn snapshot(snapshot: &Snapshot, projected: bool) -> Result<Summary> 
     if let Some(sql) = &snapshot.data.sql { return staged(sql, &snapshot.data.owner, projected); }
     let columns = snapshot.data.values.iter().map(|(name, value)| serde_json::from_value(value["columns"].clone())
         .map(|columns| (name.clone(), columns)).map_err(|e| e.to_string())).collect::<Result<BTreeMap<String, Vec<String>>>>()?;
+    let mut deletions = BTreeMap::<String, Vec<ScopeVersion>>::new();
+    if projected {
+        for (name, columns) in &columns {
+            if !chat_scopes(&snapshot.data.owner, name) { continue; }
+            for row in snapshot.data.values[name]["rows"].as_array().ok_or("Missing SQL scope rows")? {
+                let cells: Vec<Cell> = serde_json::from_value(row.clone()).map_err(|e| e.to_string())?;
+                let scope = ScopeVersion::decode(columns, &cells)?;
+                if scope.kind.starts_with("delete:") { deletions.entry(scope.chat.clone()).or_default().push(scope); }
+            }
+        }
+    }
     let mut schema = BTreeMap::new();
     let mut tables = BTreeMap::new();
     for (name, columns) in columns {
@@ -260,6 +338,14 @@ pub(crate) fn snapshot(snapshot: &Snapshot, projected: bool) -> Result<Summary> 
         let distinct = projected && needs_projection(&snapshot.data.owner, &name);
         let mut records = BTreeMap::<String, (u64, u64)>::new();
         let mut append = |row: Vec<Cell>| -> Result<()> {
+            if projected && chat_scopes(&snapshot.data.owner, &name) {
+                let scope = ScopeVersion::decode(&columns, &row)?;
+                if matches!(scope.kind.as_str(), "chats" | "messages" | "message_variants") &&
+                    deletions.get(&scope.chat).is_some_and(|rows| rows.iter().any(|deletion| {
+                        deletion.kind == "delete:chats" || (scopes::deletion_covers(&scope.kind, scope.time, scope.index,
+                            &deletion.kind, deletion.time, deletion.index) && super::newer(&deletion.revision, &scope.revision))
+                    })) { return Ok(()); }
+            }
             let row = if projected { project(&snapshot.data.owner, &name, &columns, &row)? } else { row };
             let (key, bytes) = record(&row)?;
             records.entry(key).or_insert((bytes, 0)).1 += 1;
@@ -319,7 +405,7 @@ fn tables(tx: &mut SqliteTransaction<'_>, names: &[&str]) -> Result<Vec<Table>> 
 fn prepare(tx: &mut SqliteTransaction<'_>, owner: &Owner, names: &[&str]) -> Result<Vec<Table>> {
     for sql in SCHEMA.split(';').filter(|sql| !sql.trim().is_empty()) { tx.execute(sql, vec![]).map_err(|e| e.to_string())?; }
     let version: i64 = tx.queryOne("PRAGMA schema_version", vec![]).map_err(|e| e.to_string())?.ok_or("Missing SQL schema version")?.get(0).map_err(|e| e.to_string())?;
-    let layout = if names.iter().any(|name| chat_extensions(owner, name)) { 3 } else { 2 };
+    let layout = if names.iter().any(|name| chat_scopes(owner, name)) { 4 } else if names.iter().any(|name| chat_extensions(owner, name)) { 3 } else { 2 };
     let owner_json = serde_json::to_string(&(layout, owner, names)).map_err(|e| e.to_string())?;
     let current = tx.queryOne("SELECT 1 FROM _operit_state_layout WHERE schema_version=?1 AND owner=?2", vec![SqliteValue::Integer(version), text(&owner_json)]).map_err(|e| e.to_string())?.is_some();
     let tables = tables(tx, names)?;
@@ -329,7 +415,7 @@ fn prepare(tx: &mut SqliteTransaction<'_>, owner: &Owner, names: &[&str]) -> Res
     for table in &tables {
         let declaration: String = tx.queryOne("SELECT sql FROM sqlite_master WHERE type='table' AND name=?1", vec![text(&table.name)])
             .map_err(|e|e.to_string())?.ok_or("Missing synchronized SQL table")?.get(0).map_err(|e|e.to_string())?;
-        let index = if chat_extensions(owner, &table.name) { "sql-state-v3" } else { "sql-state-v2" };
+        let index = if chat_scopes(owner, &table.name) { "sql-state-v4" } else if chat_extensions(owner, &table.name) { "sql-state-v3" } else { "sql-state-v2" };
         let definition = hash(&(index, owner, &table.columns, &table.keys, declaration))?;
         let tracked: i64 = tx.queryOne("SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name IN (?1,?2,?3)",
             ["insert", "delete", "update"].map(|suffix| text(&format!("_operit_state_{}_{suffix}", table.name))).to_vec())
@@ -338,8 +424,11 @@ fn prepare(tx: &mut SqliteTransaction<'_>, owner: &Owner, names: &[&str]) -> Res
         for (suffix, action, qualifiers) in [("insert", "INSERT", &["NEW."][..]), ("delete", "DELETE", &["OLD."][..]), ("update", "UPDATE", &["OLD.", "NEW."][..])] {
             let trigger = sql_identifier(&format!("_operit_state_{}_{suffix}", table.name));
             tx.execute(&format!("DROP TRIGGER IF EXISTS {trigger}"), vec![]).map_err(|e| e.to_string())?;
-            let body = qualifiers.iter().map(|qualifier| format!("INSERT INTO _operit_state_dirty VALUES('{}',{}) ON CONFLICT(name,key) DO NOTHING;",
-                table.name.replace('\'', "''"), table.key_sql(qualifier))).collect::<String>();
+            let body = qualifiers.iter().map(|qualifier| {
+                let mut body = format!("INSERT INTO _operit_state_dirty VALUES('{}',{}) ON CONFLICT(name,key) DO NOTHING;", table.name.replace('\'', "''"), table.key_sql(qualifier));
+                if chat_scopes(owner, &table.name) { body.push_str(&scopes::content_dirty_sql(qualifier)); }
+                body
+            }).collect::<String>();
             tx.execute(&format!("CREATE TRIGGER {trigger} AFTER {action} ON {} BEGIN {body} END", sql_identifier(&table.name)), vec![]).map_err(|e| e.to_string())?;
         }
         refresh_table(tx, owner, table, true)?;
@@ -365,7 +454,11 @@ fn update_row(tx: &mut SqliteTransaction<'_>, owner: &Owner, table: &Table, key:
     dirty: &mut [BTreeSet<u8>; 2]) -> Result<()> {
     let previous = tx.queryOne("SELECT raw,raw_bytes,content,content_bytes FROM _operit_state_rows WHERE name=?1 AND key=?2", vec![text(&table.name), text(key)]).map_err(|e| e.to_string())?;
     let raw = row.map(record).transpose()?;
-    let content = if !needs_projection(owner, &table.name) || aliases(owner, &table.name) { None }
+    let visible = match row {
+        Some(row) if chat_scopes(owner, &table.name) => ScopeVersion::decode(&table.columns, row)?.visible(tx)?,
+        _ => true,
+    };
+    let content = if !visible || !needs_projection(owner, &table.name) || aliases(owner, &table.name) { None }
         else { row.map(|row| project(owner, &table.name, &table.columns, row).and_then(|row| record(&row))).transpose()? };
     for (kind, next) in [&raw, &content].into_iter().enumerate() {
         let old: Option<(String, u64)> = previous.as_ref().map(|row| {
@@ -461,13 +554,15 @@ fn rebuild_table(tx: &mut SqliteTransaction<'_>, owner: &Owner, table: &Table) -
             None => format!("{select} ORDER BY {keys} LIMIT 256"),
         };
         let mut fingerprints = Vec::new();
+        let mut scope_rows = Vec::new();
         let params = boundary.take().unwrap_or_default();
         tx.visitRows(&query, params, &mut |row| {
             let key: String = row.get(0).map_err(|e|HostError::new(e.to_string()))?;
             boundary = Some(key_positions.iter().map(|index| row.values[*index].clone()).collect());
             let cells = row.values.into_iter().skip(1).map(Cell::from).collect::<Vec<_>>();
             let raw = record(&cells).map_err(HostError::new)?;
-            let content = if aliases(owner, &table.name) { alias_rows.push(cells); None }
+            let content = if chat_scopes(owner, &table.name) { scope_rows.push((fingerprints.len(), cells)); None }
+                else if aliases(owner, &table.name) { alias_rows.push(cells); None }
                 else if !needs_projection(owner, &table.name) { None }
                 else { Some(project(owner, &table.name, &table.columns, &cells).and_then(|row| record(&row)).map_err(HostError::new)?) };
             fingerprints.push(vec![text(&table.name), text(&key), text(&raw.0), SqliteValue::Integer(raw.1 as i64),
@@ -475,6 +570,13 @@ fn rebuild_table(tx: &mut SqliteTransaction<'_>, owner: &Owner, table: &Table) -
             Ok(())
         }).map_err(|e|e.to_string())?;
         if fingerprints.is_empty() { break; }
+        for (index, cells) in scope_rows {
+            if ScopeVersion::decode(&table.columns, &cells)?.visible(tx)? {
+                let (hash, bytes) = record(&project(owner, &table.name, &table.columns, &cells)?)?;
+                fingerprints[index][4] = text(&hash);
+                fingerprints[index][5] = SqliteValue::Integer(bytes as i64);
+            }
+        }
         write_records(tx, fingerprints)?;
     }
     if aliases(owner, &table.name) {

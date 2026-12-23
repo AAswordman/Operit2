@@ -1609,4 +1609,4 @@ pub(crate) mod tests;
 mod extension_transactions;
 
 #[path = "SqlChatScopeVersions.rs"]
-mod scopes;
+pub(crate) mod scopes;
