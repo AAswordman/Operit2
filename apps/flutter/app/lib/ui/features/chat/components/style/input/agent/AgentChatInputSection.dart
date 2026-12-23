@@ -405,7 +405,6 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
         currentChatId: chatId,
         onDismiss: _dismissInputMenuPopup,
         isChatContextCurrent: isChatContextCurrent,
-        showNativeStatistics: false,
         transitionAnimation: animation,
       ),
     );

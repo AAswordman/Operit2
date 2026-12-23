@@ -275,7 +275,7 @@ void main() {
     );
     expect(
       bridge.calls.any((c) => c.methodName == 'chatInputMenuSummary'),
-      isTrue,
+      isFalse,
     );
     expect(
       bridge.calls.any((c) => c.methodName == 'chatMemoryAutoSaveStatus'),
@@ -657,17 +657,6 @@ class _MenuBridge extends OperitRuntimeBridge {
               ).toJson(),
             ],
         };
-      case 'chatInputMenuSummary':
-        value = const ChatInputMenuSummary(
-          currentWindowSize: 123,
-          inputTokenCount: 456,
-          outputTokenCount: 789,
-          cachedInputTokenCount: null,
-          cacheHitRate: null,
-          maxContextTokens: 64_000,
-          breakdown: null,
-          summaryThresholdRatio: null,
-        ).toJson();
       case 'getToolPkgPublicApiOwners':
         expect((request.args as Map)['apiName'], 'chat.context.actions');
         value = const <Object?>[];

@@ -106,20 +106,13 @@ hidden. The canonical sidebar metadata/catalog contract is unchanged.
 
 ## Chat input menu
 
-The package registers one `chat_input_menu` navigation entry pointing to
-`src/ui/chat-input-menu/index.ui.ts`. Flutter embeds that Compose DSL module
-above its native statistics section. The TS renderer owns the avatar, current
-character label, name, spacing and click action; the public chat-context API
-contains only identity and background data.
+The `chat_input_menu` entry renders the current character above the native
+controls. The `chat_input_menu_sections` entry keeps memory inside the Plugins
+tab. Its compact row shows effective recall for the current character. Expand
+it for per-character recall and manual extraction, or open memory settings for
+global preferences and on-demand queue status. Flutter carries no memory rules.
 
-The memory group registers on `chat_input_menu_sections` and renders below native
-statistics, before Tools, through `src/ui/chat-input-memory/index.ui.ts`. The plugin
-owns its original summary, two switches, manual extraction and three-second queue
-polling. `memory-status` provides the original status dialog through the same
-generic presentation protocol. Preferences, owner resolution and extraction all
-use the existing plugin service and Storage; Flutter carries no memory rules.
-
-The row emits `{type: "toolpkg.ui.present", routeId, input}` to open the existing
+The character row emits `{type: "toolpkg.ui.present", routeId, input}` to open the existing
 registered selector. The host validates the requesting package and route, keeps
 opaque input unchanged, and uses its existing chat lifecycle guard and
 presentation completion refresh. Character menu fields are drawn by TS.

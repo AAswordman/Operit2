@@ -182,7 +182,7 @@ void main() {
       );
       expect(
         tester.getTopLeft(find.text('DSL participant').first).dy,
-        lessThan(tester.getTopLeft(find.text('统计')).dy),
+        lessThan(tester.getTopLeft(find.text('控制')).dy),
       );
       await tester.tap(find.text('Choose example.selector'));
       await tester.pumpAndSettle();
@@ -248,17 +248,20 @@ void main() {
   );
 
   testWidgets(
-    'statistics failure does not remove unconfigured chat selectors',
+    'unconfigured chat selectors do not request token statistics',
     (tester) async {
       final bridge = _ContextBridge(
         currentChatId: 'chat-a',
         publishIdentity: false,
-      )..statisticsError = StateError('No configured model for statistics');
+      );
       addTearDown(bridge.close);
       await tester.pumpWidget(_app(bridge));
       await tester.pumpAndSettle();
       expect(find.text('Choose example.selector'), findsOneWidget);
-      expect(find.textContaining('统计加载失败：'), findsOneWidget);
+      expect(
+        bridge.calls.any((call) => call.methodName == 'chatInputMenuSummary'),
+        isFalse,
+      );
       expect(tester.takeException(), isNull);
       await _removeHost(tester);
     },
@@ -880,7 +883,6 @@ class _ContextBridge extends OperitRuntimeBridge {
   Completer<void>? configurationGate;
   Object? contextError;
   Object? configurationError;
-  Object? statisticsError;
   Object? switchError;
   Object? completionValue = true;
   bool durableCommitted = false;
@@ -916,18 +918,6 @@ class _ContextBridge extends OperitRuntimeBridge {
           disableUserPreferenceDescription: false,
           pluginChangeVersion: 0,
           pluginToggles: [],
-        ).toJson();
-      case 'chatInputMenuSummary':
-        if (statisticsError case final Object error) throw error;
-        value = const core_proxy.ChatInputMenuSummary(
-          currentWindowSize: 0,
-          inputTokenCount: 0,
-          outputTokenCount: 0,
-          cachedInputTokenCount: null,
-          cacheHitRate: null,
-          maxContextTokens: 32_000,
-          breakdown: null,
-          summaryThresholdRatio: null,
         ).toJson();
       case 'getToolPkgPublicApiOwners':
         if (args['apiName'] != 'chat.context.actions') {

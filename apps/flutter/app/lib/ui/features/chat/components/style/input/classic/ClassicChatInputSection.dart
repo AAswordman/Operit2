@@ -259,7 +259,6 @@ class _ClassicChatInputSectionState extends State<ClassicChatInputSection>
               currentChatId: chatId,
               onDismiss: _dismissInputMenuPopup,
               isChatContextCurrent: isChatContextCurrent,
-              showNativeStatistics: false,
               leadingChildren: <Widget>[
                 AgentModelMenuSection(
                   viewModel: viewModel,

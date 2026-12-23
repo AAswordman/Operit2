@@ -3,6 +3,7 @@ import type { BindableChat, Card, Snapshot, StoreValues } from "./model";
 import { renderManagedEntityScreen, type ManagedEntityRequest, type NativeEntityInput } from "./ui-entity-native";
 import { initializationRecoveryUi } from "./ui-initialization-recovery";
 import { nativeUi, readUiImport, uiRequest, uiState } from "./ui-controls";
+import { memoryUi } from "./ui-memory-controls";
 import { renderMemoryWorkspace, type MemoryTarget } from "./ui-memory-workspace";
 import { groupPortrait, renderGroupAvatar } from "./group-avatar";
 import { requireChatSelection } from "./chat-bindings";
@@ -39,7 +40,8 @@ export function renderManagement(ctx: ComposeDslContext, view: "characters" | "m
   const [managed, setManaged] = ctx.useState<ManagedEntityRequest | null>("managed-entity", null);
   const sequence = ctx.useRef("management-entity-sequence", 0);
   const recovery = initializationRecoveryUi(ctx, () => { void load(); });
-  const ui = nativeUi(ctx, !state.busy);
+  const libraryUi = view === "memory" ? memoryUi(ctx, !state.busy) : null;
+  const ui = libraryUi ?? nativeUi(ctx, !state.busy);
   /** Serializes foreground operations and keeps failures visible beside their draft. */
   async function act(operation: () => Promise<void>): Promise<void> {
     if (live.current.busy) return;
@@ -147,24 +149,66 @@ export function renderManagement(ctx: ComposeDslContext, view: "characters" | "m
         return ui.tile("group:" + group.id, group.name, group.members.map(member => snapshot.cards.find(card => card.id === member.characterCardId)?.name ?? (text("deletedCharacter"))).join(text("label")), [format("characterS", group.members.length)], [ui.iconButton("group-bind:" + group.id, text("bindConversations"), "ChatBubbleOutline", () => bindings("group:" + group.id)), active ? ui.activePill() : ui.sectionAction("group-activate:" + group.id, text("use"), "", () => act(async () => update({ snapshot: await uiRequest({ action: "activate", type: "group", id: group.id }) })))], active, () => entity({ mode: "edit", entity: "group", id: group.id }), null, "GroupsOutlined", renderGroupAvatar(ctx, groupPortrait(group, snapshot.cards), state.defaultAvatar, 32, "management-avatar:" + group.id));
       });
       children.push(ui.section("group-section", text("groups"), "GroupsOutlined", [ui.menu("add-group", text("add"), "Add", [{ key: "create-group", label: text("newGroup"), name: "Add", action: () => entity({ mode: "create", entity: "group", id: "" }) }, { key: "import-group", label: text("importGroup"), name: "Upload", action: () => update({ panel: { type: "import", entity: "group", format: "operit" } }) }])], groups.length === 0 ? [ui.text(text("noGroupsYetTapAddToCreateOrImportAGroup"))] : groups));
-    } else {
-      const global: ComposeNode[] = [];
-      for (const [key, label, description] of [["userDescriptionEnabled", text("provideUserProfileToModels"), text("suppliesTheUserProfileWhileChatsRunTurningThisOffDoesNotDeleteUs")], ["autoUpdateEnabled", text("autoUpdateMemoryLibraries"), text("allowsAutomaticCandidateQueuingAndScheduledExtractionTurningThis")]] as const) global.push(ctx.UI.Row({ fillMaxWidth: true, spacing: 16, paddingVertical: 10, verticalAlignment: "center" }, [ctx.UI.Column({ weight: 1, spacing: 4 }, [ctx.UI.Text({ text: label, fontSize: 14 }), ctx.UI.Text({ text: description, fontSize: 12, color: ctx.MaterialTheme.colorScheme.onSurfaceVariant })]), ctx.UI.Switch({ key: "memory-preference:" + key, checked: snapshot.memoryPreferences[key], enabled: !state.busy, onCheckedChange: value => act(async () => { const memoryPreferences = await uiRequest({ action: "writeGlobalMemoryPreference", key, value }); update({ snapshot: { ...live.current.snapshot!, memoryPreferences } }); }) })]));
-      children.push(ui.section("global-memory-section", text("globalMemorySettings"), "Tune", [], global));
-      /** Keeps graph, USER.md and settings as three separate original entries. */
-      function ownerActions(target: MemoryTarget, scope = ""): ComposeNode[] {
-        if (!snapshot!.memoryOwnerKeys.includes(target.ownerKey)) return [ui.sectionAction("library-create:" + target.ownerKey + scope, target.ownerKey.startsWith("character:") ? (text("newCharacterMemoryLibrary")) : (text("newSharedMemoryLibrary")), "Add", () => act(async () => update({ snapshot: await uiRequest({ action: "createMemoryLibrary", ownerKey: target.ownerKey }) })))];
-        return [ui.iconButton("library-open:" + target.ownerKey + scope, text("memoryGraph"), "AccountTreeOutlined", () => memory(target)), ui.iconButton("library-user:" + target.ownerKey + scope, text("userProfileUserMd"), "AccountBoxOutlined", () => memory(target, "profile")), ui.iconButton("library-settings:" + target.ownerKey + scope, text("memorySettings"), "Tune", () => memory(target, "settings"))];
+    } else if (libraryUi !== null) {
+      const colors = ctx.MaterialTheme.colorScheme;
+      /** Opens the graph from the row and keeps profile and settings one tap away. */
+      function library(key: string, title: string, subtitle: string, leading: ComposeNode, target: MemoryTarget | null,
+          controls: ComposeNode[], scope = ""): ComposeNode {
+        if (target === null) return libraryUi!.actionTile(key, leading, title, subtitle, controls);
+        const id = target.ownerKey + scope;
+        const ready = snapshot!.memoryOwnerKeys.includes(target.ownerKey);
+        const actions = ready ? [
+          ui.iconButton("library-user:" + id, text("userProfile"), "AccountBoxOutlined", () => memory(target, "profile")),
+          ui.iconButton("library-settings:" + id, text("memorySettings"), "Tune", () => memory(target, "settings")),
+        ] : [ui.iconButton("library-create:" + id, text("create"), "Add", () => act(async () => {
+          update({ snapshot: await uiRequest({ action: "createMemoryLibrary", ownerKey: target.ownerKey }) });
+        }))];
+        const trailing = ctx.UI.Row({ verticalAlignment: "center" }, [...actions, ...controls]);
+        return ctx.UI.Box({ key, fillMaxWidth: true }, libraryUi!.actionTile(ready ? "library-open:" + id : key + "-row",
+          leading, title, subtitle, [trailing], ready ? () => memory(target) : undefined));
       }
-      const stores = snapshot.stores.map(store => ui.tile("store:" + store.id, store.name, "", [format("characterSBound", snapshot.cards.filter(card => card.memoryBindingMode === "SHARED" && card.sharedMemoryId === store.id).length)], [...ownerActions({ ownerKey: "shared:" + store.id, name: store.name }), ui.iconButton("store-edit:" + store.id, text("editSharedMemoryLibrary"), "EditOutlined", () => update({ panel: { type: "store", create: false, store: { id: store.id, name: store.name } } })), ui.iconButton("store-delete:" + store.id, text("deleteSharedMemoryLibrary"), "DeleteOutline", () => update({ panel: { type: "delete-store", id: store.id, name: store.name } }))], false, undefined, null, "HubOutlined"));
-      children.push(ui.section("shared-memory-section", text("sharedMemoryLibraries"), "HubOutlined", [ui.sectionAction("create-store", text("create"), "Add", () => update({ panel: { type: "store", create: true, store: { id: "", name: "" } } }))], stores.length === 0 ? [ui.text(text("noSharedMemoryLibrariesYetCreateOneToShareItAcrossCharacterCards"))] : stores));
+      const global = ([
+        ["userDescriptionEnabled", text("provideUserProfileToModels"), text("suppliesTheUserProfileWhileChatsRunTurningThisOffDoesNotDeleteUs")],
+        ["autoUpdateEnabled", text("autoOrganize"), text("allowsAutomaticCandidateQueuingAndScheduledExtractionTurningThis")],
+      ] as const).map(([key, label, hint]) => libraryUi.toggle("memory-preference:" + key, label, snapshot.memoryPreferences[key],
+        value => act(async () => {
+          const memoryPreferences = await uiRequest({ action: "writeGlobalMemoryPreference", key, value });
+          update({ snapshot: { ...live.current.snapshot!, memoryPreferences } });
+        }), hint, key === "userDescriptionEnabled" ? "AssignmentIndOutlined" : "AutoAwesome"));
+      children.push(libraryUi.section("global-memory-section", text("globalMemorySettings"), "Tune", [], global));
+      const stores = snapshot.stores.map(store => library("store:" + store.id, store.name,
+        format("characterSBound", snapshot.cards.filter(card => card.memoryBindingMode === "SHARED" && card.sharedMemoryId === store.id).length),
+        libraryUi.badge("HubOutlined", 28), { ownerKey: "shared:" + store.id, name: store.name }, [
+          ui.iconButton("store-edit:" + store.id, text("editSharedMemoryLibrary"), "EditOutlined", () => update({ panel: { type: "store", create: false, store: { id: store.id, name: store.name } } })),
+          ui.iconButton("store-delete:" + store.id, text("deleteSharedMemoryLibrary"), "DeleteOutline", () => update({ panel: { type: "delete-store", id: store.id, name: store.name } })),
+        ]));
+      const create = ctx.UI.Row({ key: "create-store", height: 26, paddingHorizontal: 8, spacing: 3,
+        verticalAlignment: "center", background: colors.surfaceContainerHigh, backgroundShape: { cornerRadius: 13 },
+        modifier: ctx.Modifier.border(0.8, colors.outlineVariant.copy({ alpha: 0.45 }), { cornerRadius: 13 }),
+        ...(!state.busy ? { onClick: () => update({ panel: { type: "store", create: true, store: { id: "", name: "" } } }) } : {}) }, [
+        ctx.UI.Icon({ name: "Add", size: 13, tint: colors.primary }), ctx.UI.Text({ text: text("create"), fontSize: 12 }),
+      ]);
+      const shared = libraryUi.section("shared-memory-section", text("sharedMemoryLibraries"), "HubOutlined", [create], stores.length ? stores : [
+        ctx.UI.Text({ text: text("noSharedMemoryLibrariesYetCreateOneToShareItAcrossCharacterCards"), fontSize: 12, color: colors.onSurfaceVariant }),
+      ]);
       const cards = snapshot.cards.map(card => {
         const missing = card.memoryBindingMode === "SHARED" && !snapshot.stores.some(store => store.id === card.sharedMemoryId);
         const target = missing ? null : cardMemoryTarget(card);
         const active = "CharacterCard" in snapshot.active && snapshot.active.CharacterCard.id === card.id;
-        return ui.tile("memory-card:" + card.id, card.name, "", [card.memoryBindingMode === "SHARED" ? (text("sharedMemory")) : (text("characterMemory")), ...(missing ? [text("memoryLibraryNeedsRebinding")] : target !== null && !snapshot.memoryOwnerKeys.includes(target.ownerKey) ? [text("noMemoryLibraryForThisCharacter")] : []), ...(active ? [text("inUse")] : [])], target === null ? [ui.sectionAction("memory-rebind:" + card.id, text("rebindMemoryLibrary"), "EditOutlined", () => entity({ mode: "edit", entity: "card", id: card.id }))] : ownerActions(target, card.memoryBindingMode === "SHARED" ? ":card:" + card.id : ""), active, undefined, card.avatarUri ?? state.defaultAvatar);
+        const avatar = card.avatarUri ?? state.defaultAvatar;
+        const details = [card.memoryBindingMode === "SHARED" ? text("sharedMemory") : text("characterMemory")];
+        if (missing) details.push(text("memoryLibraryNeedsRebinding"));
+        else if (target !== null && !snapshot.memoryOwnerKeys.includes(target.ownerKey)) details.push(text("noMemoryLibraryForThisCharacter"));
+        if (active) details.push(text("inUse"));
+        const portrait = avatar
+          ? ctx.UI.Image({ uri: avatar, width: 28, height: 28, contentScale: "crop", modifier: ctx.Modifier.clip({ type: "circle" }) })
+          : libraryUi.badge("PersonOutline", 28);
+        const controls = missing ? [ui.iconButton("memory-rebind:" + card.id, text("rebindMemoryLibrary"), "EditOutlined",
+          () => entity({ mode: "edit", entity: "card", id: card.id }))] : [];
+        return library("memory-card:" + card.id, card.name, details.join(" · "), portrait, target, controls,
+          card.memoryBindingMode === "SHARED" ? ":card:" + card.id : "");
       });
-      children.push(ui.section("character-memory-section", text("characterMemoryLibraries"), "BadgeOutlined", [], cards));
+      children.push(libraryUi.section("character-memory-section", text("characterMemoryLibraries"), "BadgeOutlined", [], cards), shared);
     }
   } else children.push(ui.text(state.busy ? (text("loading")) : (text("couldNotLoadPleaseTryAgain"))));
   const overlays: ComposeNode[] = [];
