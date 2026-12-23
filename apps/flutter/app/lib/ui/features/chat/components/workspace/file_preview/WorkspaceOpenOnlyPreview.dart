@@ -7,18 +7,6 @@ import 'package:operit2/l10n/AppLocalization.dart';
 import '../WorkspaceTabModels.dart';
 import 'WorkspaceExternalOpenAction.dart';
 
-/// Formats the stored byte count independently of the decoded preview.
-String _fileSize(int bytes) {
-  var value = bytes.toDouble();
-  for (final unit in ['B', 'KiB', 'MiB', 'GiB', 'TiB']) {
-    if (value < 1024 || unit == 'TiB') {
-      return '${value.toStringAsFixed(value % 1 == 0 ? 0 : 1)} $unit';
-    }
-    value /= 1024;
-  }
-  throw StateError('Invalid file size');
-}
-
 class WorkspaceOpenOnlyPreview extends StatelessWidget {
   const WorkspaceOpenOnlyPreview({
     super.key,
@@ -91,7 +79,7 @@ class WorkspaceOpenOnlyPreviewBody extends StatelessWidget {
             Text(
               tab.fileAccess == null
                   ? detail
-                  : '${_fileSize(tab.fileAccess!.size)} · $detail',
+                  : '${workspaceFileSize(tab.fileAccess!.size)} · $detail',
               textAlign: TextAlign.center,
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
