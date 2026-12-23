@@ -1,7 +1,7 @@
 use super::build_rust_codegen_utils::*;
 use super::build_rust_dispatch_codegen::{
     render_core_proxy_dispatch, render_object_call_dispatch, render_object_path_matchers,
-    render_owned_call_dispatch, render_resolved_holder_lookup,
+    render_owned_call_dispatch, render_owned_watch_dispatch, render_resolved_holder_lookup,
     render_object_sync_call_dispatch, render_object_watch_async_dispatch,
     render_object_watch_dispatch, render_object_watch_snapshot_async_dispatch,
     render_object_watch_snapshot_dispatch, render_object_watch_transition_dispatch,
@@ -48,8 +48,13 @@ pub(crate) fn render_generated(
     output.push_str(&render_reverse_stream_dispatch(objects));
     output.push_str(&render_generated_error_details(objects, error_types));
     for object in objects {
+        let shared = matches!(object.access, ObjectAccess::Application | ObjectAccess::ResolvedHolder { .. });
+        output.push_str(&render_owned_watch_dispatch(object, true));
+        output.push_str(&render_owned_watch_dispatch(object, false));
         if object.has_async_call_dispatch() {
-            output.push_str(&render_object_call_dispatch(object, error_types));
+            if !shared {
+                output.push_str(&render_object_call_dispatch(object, error_types));
+            }
             output.push_str(&render_owned_call_dispatch(object, error_types));
             output.push('\n');
         }
@@ -59,11 +64,15 @@ pub(crate) fn render_generated(
         }
         output.push_str(&render_object_watch_snapshot_dispatch(object));
         output.push('\n');
-        output.push_str(&render_object_watch_snapshot_async_dispatch(object));
+        if !shared {
+            output.push_str(&render_object_watch_snapshot_async_dispatch(object));
+        }
         output.push('\n');
         output.push_str(&render_object_watch_dispatch(object));
         output.push('\n');
-        output.push_str(&render_object_watch_async_dispatch(object));
+        if !shared {
+            output.push_str(&render_object_watch_async_dispatch(object));
+        }
         output.push('\n');
         output.push_str(&render_object_watch_transition_dispatch(object));
         output.push('\n');
@@ -132,6 +141,9 @@ fn render_reverse_stream_dispatch(objects: &[SourceObject]) -> String {
                     object.full_type
                 ),
                 ObjectAccess::ResolvedHolder { holder_field, resolver_method, .. } => {
+                    assert!(method.returns_owned_future,
+                        "{}.{} must return impl Future<Output = T> + 'static; proxy push dispatch cannot await a shared receiver borrow",
+                        object.full_type, method.name);
                     let lookup = render_resolved_holder_lookup(object, resolver_method,
                         "request.target.as_str()", "                    ");
                     format!("                    let mut holder = proxy.{holder_field}.lock().await;\n                    let object = {lookup}.ok_or_else(|| operit_link::CoreLinkError::methodNotFound(&request.methodName));\n")

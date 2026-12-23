@@ -1627,27 +1627,49 @@ impl ChatHistoryDelegate {
         Ok(())
     }
 
-    /// Initializes a true source branch through the same hook and draft transaction as a new conversation.
-    pub async fn createBranch(
+    /// Captures the selected source before returning an owned branch-creation future.
+    pub fn createBranch(
         &mut self,
         service: &EnhancedAIService,
         upToMessageTimestamp: Option<i64>,
-    ) -> Result<String, String> {
-        let sourceChatId = self
-            .currentChatIdFlow
-            .value()
-            .ok_or_else(|| "Branch creation requires a selected chat".to_string())?;
-        self.createChatDraft(
-            service,
-            ToolPkgChatCreationKind::Branch,
-            true,
-            Some(sourceChatId.clone()),
-            Some(sourceChatId),
-            None,
-            upToMessageTimestamp,
-            None,
-        )
-        .await
+    ) -> impl std::future::Future<Output = Result<String, String>> + 'static {
+        let sourceChatId = self.currentChatIdFlow.value()
+            .ok_or_else(|| "Branch creation requires a selected chat".to_string());
+        let service = service.clone();
+        let mut history = self.clone_for_core();
+        async move {
+            let sourceChatId = sourceChatId?;
+            history.createChatDraft(
+                &service,
+                ToolPkgChatCreationKind::Branch,
+                true,
+                Some(sourceChatId.clone()),
+                Some(sourceChatId),
+                None,
+                upToMessageTimestamp,
+                None,
+            ).await
+        }
+    }
+
+    /// Restores the live selection's token flows without discarding a computed context window.
+    pub(crate) fn syncTokenStatisticsForCurrentChat(
+        &self,
+        statistics: &mut crate::services::core::TokenStatisticsDelegate::TokenStatisticsDelegate,
+    ) {
+        let chatId = self.currentChatIdFlow.value();
+        statistics.setActiveChatId(chatId.clone());
+        if let Some(chatId) = chatId {
+            if let Some(chat) = self.chatHistoriesFlow().value().into_iter()
+                .find(|chat| chat.id == chatId)
+            {
+                let (windowSize, breakdown) = statistics.windowFlow(chat.id.clone()).value().1
+                    .unwrap_or((chat.currentWindowSize, None));
+                statistics.setTokenCountsWithBreakdown(
+                    Some(chat.id), chat.inputTokens, chat.outputTokens, windowSize, breakdown,
+                );
+            }
+        }
     }
 
     #[allow(non_snake_case)]

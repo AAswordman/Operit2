@@ -62,16 +62,91 @@ fn borrowed_async_method_on_locked_object_is_rejected() {
     render_constructed_dispatch(&object, DispatchMode::Call);
 }
 
+/// Builds the two shared receiver access strategies used by application and chat dispatch.
+fn shared_accesses() -> [ObjectAccess; 2] {
+    [ObjectAccess::Application, ObjectAccess::ResolvedHolder {
+        holder_field: "chatRuntimeHolder".into(), resolver_method: "resolve".into(), proxy_aliases: vec![],
+    }]
+}
+
+/// Refuses borrowed calls, watch setup and pushes on every shared receiver strategy.
+#[test]
+fn shared_receiver_dispatch_rejects_borrowing_futures() {
+    for access in shared_accesses() {
+        for protocol in [
+            MethodProtocol::Call(CallProtocol::Unit),
+            MethodProtocol::Watch(WatchProtocol {
+                snapshot_type: Some("String".into()), item_type: "String".into(),
+                stream: WatchStreamProtocol::JsonState { fallible: false },
+            }),
+            MethodProtocol::ReverseStream(ReverseStreamProtocol {
+                argument_name: "input".into(), item_type: "String".into(),
+            }),
+        ] {
+            let mut object = fixture_object();
+            object.access = access.clone();
+            object.methods.truncate(1);
+            object.methods[0].returns_owned_future = false;
+            object.methods[0].protocol = protocol;
+            let failure = std::panic::catch_unwind(|| render_core_proxy_dispatch(&[object])).unwrap_err();
+            let message = failure.downcast_ref::<String>().expect("ownership diagnostic");
+            assert!(message.contains("must return impl Future<Output = T> + 'static"));
+        }
+    }
+}
+
+/// Unsupported associated functions never enter dispatch and cannot retain a receiver guard.
+#[test]
+fn shared_receiver_ignores_non_dispatchable_associated_functions() {
+    let mut object = fixture_object();
+    object.methods[0].returns_owned_future = false;
+    object.methods[0].protocol = MethodProtocol::Unsupported("associated factory".into());
+    assert_owned_shared_methods(&object);
+}
+
+/// Shared dispatch captures calls, snapshots and watch setup before releasing the guard.
+#[test]
+fn shared_dispatch_awaits_only_captured_operations() {
+    let mut application = fixture_object();
+    application.access = ObjectAccess::Application;
+    application.schema_key = "application".into();
+    application.dispatch_name = "application".into();
+    application.object_id = "core/application".into();
+    let mut holder = fixture_object();
+    holder.access = shared_accesses()[1].clone();
+    let source = render_core_proxy_dispatch(&[application, holder]);
+    for receiver in ["&mut application", "object"] {
+        assert!(source.contains(&format!("_capture({receiver}, request)?\n        }};\n        return pending.await;")));
+        assert!(source.contains(&format!("_watch_snapshot_capture({receiver}, &request)?\n        }};\n        let value = pending.await?;")));
+        assert!(source.contains(&format!("_watch_capture({receiver}, request, proxy.streamAttachmentAdopter())?\n        }};\n        return pending.await;")));
+    }
+    assert!(!source.contains("_watch_async(object, request"));
+    assert!(!source.contains("_watch_async(&mut application, request"));
+    assert!(!source.contains("_call(object, request)"));
+    assert!(!source.contains("_call(&mut application, request)"));
+}
+
 /// Compiles and executes the actual generated dispatcher against a non-Clone, reentrant fixture.
 #[test]
 fn generated_capture_releases_lock_and_owns_operation_lifetime() {
-    let object = fixture_object();
+    let mut object = fixture_object();
+    object.methods.push(SourceMethod {
+        name: "state".into(), sdk_exposed: false, args: vec![],
+        rust_return_type: "StateFlow<String>".into(), is_async: true, returns_owned_future: true,
+        cfg_attrs: vec![], doc_lines: vec![],
+        protocol: MethodProtocol::Watch(WatchProtocol {
+            snapshot_type: Some("String".into()), item_type: "String".into(),
+            stream: WatchStreamProtocol::JsonState { fallible: false },
+        }),
+    });
     let errors = HashMap::new();
-    let source = format!("{}\n{}\n{}\nasync fn invoke(object: std::sync::Arc<std::sync::Mutex<Subject>>, request: operit_link::CoreCallRequest) -> Result<operit_link::CoreValue, operit_link::CoreLinkError> {{\n{}\n}}\n",
+    let mut source = format!("{}\n{}\n{}\nasync fn invoke(object: std::sync::Arc<std::sync::Mutex<Subject>>, request: operit_link::CoreCallRequest) -> Result<operit_link::CoreValue, operit_link::CoreLinkError> {{\n{}\n}}\n",
         include_str!("owned_dispatch_fixture.rs.txt"),
         render_owned_call_dispatch(&object, &errors),
         render_object_sync_call_dispatch(&object, &errors),
         render_constructed_dispatch(&object, DispatchMode::Call));
+    source.push_str(&render_owned_watch_dispatch(&object, true));
+    source.push_str(&render_owned_watch_dispatch(&object, false));
     let temp = std::env::temp_dir().canonicalize().unwrap();
     let directory = temp.join(format!("operit-owned-dispatch-{}", std::process::id()));
     std::fs::create_dir(&directory).unwrap();

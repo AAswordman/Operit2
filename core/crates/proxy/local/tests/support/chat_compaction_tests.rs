@@ -53,9 +53,9 @@ async fn immediatelyReady<T>(future: impl std::future::Future<Output = T>) -> T 
     }).await
 }
 
-/// Local and Space calls release Holder before configuration waits and clean up failed or dropped requests.
+/// Chat operations release Holder before configuration waits and preserve per-chat execution ownership.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn compaction_keeps_chat_and_model_reads_available() {
+async fn chat_operations_keep_chat_and_model_reads_available() {
     let _guard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
     tokio::task::LocalSet::new().run_until(async {
         let storage = register_test_runtime_roots();
@@ -86,8 +86,15 @@ async fn compaction_keeps_chat_and_model_reads_available() {
         ).unwrap();
         let database = AppDatabase::getDatabaseWithStorage(storage.clone(), RuntimeStorePaths::default()).unwrap();
 
-        for (throughSpace, abandon) in [(false, false), (false, true), (true, false), (true, true)] {
-            let chatId = format!("compact-{throughSpace}-{abandon}");
+        for (method, throughSpace, abandon) in [
+            ("compactChat", false, false), ("compactChat", false, true),
+            ("compactChat", true, false), ("compactChat", true, true),
+            ("insertSummary", false, false),
+            ("resume", false, false), ("resume", true, false),
+            ("chatConfigurationForParticipant", false, false),
+            ("chatConfigurationForParticipant", true, false),
+        ] {
+            let chatId = format!("{method}-{throughSpace}-{abandon}");
             database.chatDao().insertChat(ChatEntity::new(chatId.clone(), chatId.clone(), 1)).unwrap();
             holder.lock().await.getCore(operit_runtime::core::chat::ChatRuntimeSlot::ChatRuntimeSlot::MAIN)
                 .chatHistoryDelegate.addMessageToChat(
@@ -98,7 +105,19 @@ async fn compaction_keeps_chat_and_model_reads_available() {
                 LocalCoreProxy::generatedTargetForSchema("chatRuntimeHolderMain").unwrap()
             };
             let args = toCoreValue(json!({"chatId": chatId})).unwrap();
-            let request = CoreCallRequest::new("compact", target, "compactChat", args.clone());
+            let requestArgs = if method == "insertSummary" {
+                let mut runtime = holder.lock().await;
+                let core = runtime.getCore(operit_runtime::core::chat::ChatRuntimeSlot::ChatRuntimeSlot::MAIN);
+                core.chatHistoryDelegate.currentChatIdFlow.set_value(Some(chatId.clone()));
+                let message = ChatMessage::new_with_markdown("ai".into(), "Summary anchor".into());
+                core.chatHistoryDelegate.addMessageToChat(message.clone(), Some(chatId.clone()));
+                toCoreValue(json!({"message": message})).unwrap()
+            } else if method == "chatConfigurationForParticipant" {
+                toCoreValue(json!({"chatId": chatId, "participantId": "model:chat"})).unwrap()
+            } else {
+                args.clone()
+            };
+            let request = CoreCallRequest::new("compact", target, method, requestArgs);
             let mut pending = Box::pin(async {
                 if throughSpace { space.call(request).await } else {
                     CoreLinkSharedClient::call(&proxy, request).await
@@ -110,7 +129,9 @@ async fn compaction_keeps_chat_and_model_reads_available() {
             }).await;
             assert_eq!(scheduler.configurations.lock().unwrap().len(), 1);
             assert!(holder.try_lock().is_ok(), "configuration must not retain Holder");
-            assert!(database.store().beginChatExecution(&chatId).is_err(), "only the target chat stays reserved");
+            if matches!(method, "compactChat" | "insertSummary") {
+                assert!(database.store().beginChatExecution(&chatId).is_err(), "only the target chat stays reserved");
+            }
 
             let read = CoreCallRequest::new("compact-model", target, "chatModelBinding", args.clone());
             let response = immediatelyReady(async {
@@ -133,7 +154,12 @@ async fn compaction_keeps_chat_and_model_reads_available() {
             } else {
                 scheduler.configurations.lock().unwrap().clear();
                 let response = immediatelyReady(pending).await;
-                assert!(response.result.is_err(), "configuration failure must reach the caller");
+                if method == "insertSummary" {
+                    assert_eq!(fromCoreValue::<bool>(response.result.unwrap()).unwrap(), false,
+                        "insertion must retain its boolean failure contract");
+                } else {
+                    assert!(response.result.is_err(), "configuration failure must reach the caller");
+                }
             }
             database.store().beginChatExecution(&chatId).expect("failure and dropped requests must release execution").release().unwrap();
         }

@@ -431,7 +431,7 @@ async fn workspace_file_actions_worker() {
             let mut holder = holder.lock().await;
             let core = holder.coreForTarget(chat_target).unwrap();
             core.handleAttachment(format!("workspace_mention:{}", remote_path("report.txt"))).await;
-            assert!(core.attachments.iter().any(|entry| entry.content.contains("File content:\nremote content")));
+            assert!(core.attachments().iter().any(|entry| entry.content.contains("File content:\nremote content")));
         }
         assert!(!requests.lock().unwrap().iter().any(|request| request.tool_name == "open_file"));
         macro_rules! read_bytes {

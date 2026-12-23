@@ -589,10 +589,16 @@ impl OperitApplication {
 
     /// Fetches and validates an Agent Card before the user saves a connection.
     #[allow(non_snake_case)]
-    pub async fn discoverA2AAgent(&self, configJson: String) -> Result<String, String> {
-        let config = serde_json::from_str(&configJson).map_err(|e| e.to_string())?;
-        let config = operit_tools::tools::a2a::A2ARepository::A2ARepository::new(self.hostManager.clone())?.discover(config).await?;
-        serde_json::to_string(&config).map_err(|e| e.to_string())
+    pub fn discoverA2AAgent(
+        &self,
+        configJson: String,
+    ) -> impl std::future::Future<Output = Result<String, String>> + 'static {
+        let repository = operit_tools::tools::a2a::A2ARepository::A2ARepository::new(self.hostManager.clone());
+        async move {
+            let config = serde_json::from_str(&configJson).map_err(|e| e.to_string())?;
+            let config = repository?.discover(config).await?;
+            serde_json::to_string(&config).map_err(|e| e.to_string())
+        }
     }
 
     /// Enables or disables an installed A2A package through its canonical owner record.
@@ -613,10 +619,18 @@ impl OperitApplication {
 
     /// Executes the same A2A operations used by the installed package's tools.
     #[allow(non_snake_case)]
-    pub async fn invokeA2A(&self, id: String, operation: String, argumentsJson: String) -> Result<String, String> {
-        let arguments = serde_json::from_str(&argumentsJson).map_err(|e| e.to_string())?;
-        let result = operit_tools::tools::a2a::A2ARepository::A2ARepository::new(self.hostManager.clone())?.invoke(&id, &operation, arguments).await?;
-        serde_json::to_string(&result).map_err(|e| e.to_string())
+    pub fn invokeA2A(
+        &self,
+        id: String,
+        operation: String,
+        argumentsJson: String,
+    ) -> impl std::future::Future<Output = Result<String, String>> + 'static {
+        let repository = operit_tools::tools::a2a::A2ARepository::A2ARepository::new(self.hostManager.clone());
+        async move {
+            let arguments = serde_json::from_str(&argumentsJson).map_err(|e| e.to_string())?;
+            let result = repository?.invoke(&id, &operation, arguments).await?;
+            serde_json::to_string(&result).map_err(|e| e.to_string())
+        }
     }
 
     /// Creates a skill repository with this runtime's host and tool support.
@@ -1299,14 +1313,23 @@ impl OperitApplication {
     }
 
     /// Installs the inspected file and refreshes open chat windows belonging to this runtime.
-    pub async fn restoreChatDatabase(&self, path: String, preview: ChatBackupPreview) -> Result<(), String> {
-        let backup = ChatBackupDirectoryService::getInstance(&self.hostManager)?;
-        let mut holder = self.chatRuntimeHolder.lock().await;
-        backup.restoreSelectedFile(path, preview)?;
-        for core in holder.cores.values_mut() {
-            core.chatHistoryDelegate.reloadRestoredChats()?;
+    /// Captures services before waiting for the holder, then restores and reloads without async hooks.
+    pub fn restoreChatDatabase(
+        &self,
+        path: String,
+        preview: ChatBackupPreview,
+    ) -> impl std::future::Future<Output = Result<(), String>> + 'static {
+        let backup = ChatBackupDirectoryService::getInstance(&self.hostManager);
+        let holder = self.chatRuntimeHolder.clone();
+        async move {
+            let backup = backup?;
+            let mut holder = holder.lock().await;
+            backup.restoreSelectedFile(path, preview)?;
+            for core in holder.cores.values_mut() {
+                core.chatHistoryDelegate.reloadRestoredChats()?;
+            }
+            Ok(())
         }
-        Ok(())
     }
 
     /// Opens the database owned by this application, independent of process defaults.
@@ -1333,17 +1356,24 @@ impl OperitApplication {
         let holder = self.chatRuntimeHolder.clone();
         scheduler.scheduleHostRuntimeAsyncTask("operit-chat-sync-refresh", Box::new(move || {
             Box::pin(async move {
-                let mut holder = holder.lock().await;
-                for core in holder.cores.values_mut() {
-                    let active = core.activeStreamingChatIds();
-                    for (chatId, deleted) in &changes {
-                        if *deleted {
-                            if let Err(error) = core.applySynchronizedChatDeletion(chatId.clone()).await {
-                                AppLogger::e("CoreSyncTrace", &format!("sync_apply.chat_deletion_cleanup chatId={chatId}: {error}"));
+                let cleanups = {
+                    let mut holder = holder.lock().await;
+                    let mut cleanups = Vec::new();
+                    for core in holder.cores.values_mut() {
+                        let active = core.activeStreamingChatIds();
+                        for (chatId, deleted) in &changes {
+                            if *deleted {
+                                cleanups.push((chatId.clone(), core.applySynchronizedChatDeletion(chatId.clone())));
+                            } else if !active.iter().any(|id| id == chatId) {
+                                core.chatHistoryDelegate.refreshChatMessagesFromPersistence(chatId.clone());
                             }
-                        } else if !active.iter().any(|id| id == chatId) {
-                            core.chatHistoryDelegate.refreshChatMessagesFromPersistence(chatId.clone());
                         }
+                    }
+                    cleanups
+                };
+                for (chatId, cleanup) in cleanups {
+                    if let Err(error) = cleanup.await {
+                        AppLogger::e("CoreSyncTrace", &format!("sync_apply.chat_deletion_cleanup chatId={chatId}: {error}"));
                     }
                 }
             }) as std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>

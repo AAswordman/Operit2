@@ -69,16 +69,11 @@ impl SpaceRuntime {
                     };
                     return operit_tools::tools::packTool::ToolPkgRouteRuntime::dispatch(handler, &request.methodName, request.args).await;
                 }
-                if crate::generated_space_call_is_owned(&request.methodName) {
-                    let pending = {
-                        let mut holder = holder.lock().await;
-                        crate::generated_space_capture_call(holder.getCore(ChatRuntimeSlot::MAIN), request)
-                    };
-                    return pending.await;
-                }
-                let mut holder = holder.lock().await;
-                let core = holder.getCore(ChatRuntimeSlot::MAIN);
-                crate::generated_space_call_on_chat_core(core, request).await
+                let pending = {
+                    let mut holder = holder.lock().await;
+                    crate::generated_space_capture_call(holder.getCore(ChatRuntimeSlot::MAIN), request)
+                };
+                pending.await
             }
         })
         .await;
@@ -106,9 +101,12 @@ impl SpaceRuntime {
         let (result, attachments) = operit_link::withCoreStreamCapture({
             let holder = self.chatRuntimeHolder.clone();
             async move {
-                let mut holder = holder.lock().await;
-                let core = holder.getCore(ChatRuntimeSlot::MAIN);
-                crate::generated_space_watch_snapshot_on_chat_core(core, &request).await
+                let pending = {
+                    let mut holder = holder.lock().await;
+                    let core = holder.getCore(ChatRuntimeSlot::MAIN);
+                    crate::generated_space_watch_snapshot_on_chat_core(core, &request)
+                };
+                pending.await
             }
         })
         .await;
@@ -133,10 +131,12 @@ impl SpaceRuntime {
                 "Space watch route is not registered",
             ));
         };
-        let mut holder = self.chatRuntimeHolder.lock().await;
-        let core = holder.getCore(ChatRuntimeSlot::MAIN);
-        crate::generated_space_watch_on_chat_core(core, request, self.streamAttachmentAdopter())
-            .await
+        let pending = {
+            let mut holder = self.chatRuntimeHolder.lock().await;
+            let core = holder.getCore(ChatRuntimeSlot::MAIN);
+            crate::generated_space_watch_on_chat_core(core, request, self.streamAttachmentAdopter())
+        };
+        pending.await
     }
 
     /// Adopts captured stream sources into the Space-owned pool.
