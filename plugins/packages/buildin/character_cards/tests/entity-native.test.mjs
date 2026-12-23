@@ -240,6 +240,14 @@ test("native editor geometry follows main's scaffold field tabs and binding sect
   assert.deepEqual([footer.props.paddingStart, footer.props.paddingTop, footer.props.paddingEnd, footer.props.paddingBottom], [24, 0, 24, 20]);
   assert.equal(footer.props.spacing, 8); assert.equal(footer.props.runSpacing, 8);
   assert.equal(keyedNode(tree, "entity-tab").type, "PrimaryTabRow"); assert.equal(keyedNode(tree, "entity-pager").type, "HorizontalPager");
+  const tabs = composeNodes(keyedNode(tree, "entity-tab"), node => node.type === "Tab");
+  assert.equal(tabs.length, 3);
+  for (const [index, tab] of tabs.entries()) {
+    const labels = composeNodes(tab, node => node.type === "Text");
+    assert.equal(labels.length, 1); assert.ok(labels[0].props.text.length > 0);
+    assert.equal(tab.props.semanticsLabel, labels[0].props.text);
+    assert.equal(tab.props.selected, index === 0);
+  }
   for (const i of [0, 1, 2]) {
     const list = keyedNode(tree, "entity-body-" + i);
     assert.equal(list.type, "LazyColumn");

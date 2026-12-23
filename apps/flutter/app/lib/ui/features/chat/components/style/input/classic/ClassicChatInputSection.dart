@@ -850,7 +850,7 @@ class _ClassicInputBody extends StatelessWidget {
                   ? l10n.chatQueueAddMessage
                   : showMissingHost
                   ? l10n.chatRouteClaimHostPrompt
-                  : (canSendMessage ? l10n.send : ''),
+                  : (canSendMessage ? l10n.send : l10n.chatVoiceInput),
               onPressed: () {
                 if (showCancelAction) {
                   onCancelMessage();

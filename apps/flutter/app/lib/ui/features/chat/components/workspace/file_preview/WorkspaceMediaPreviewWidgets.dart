@@ -161,7 +161,6 @@ class _WorkspaceAudioPreviewState extends State<WorkspaceAudioPreview> {
               ),
               const SizedBox(height: 18),
               _PlaybackProgressSlider(
-                label: context.l10n.audioPreview,
                 position: _position,
                 duration: _duration,
                 onSeek: _player.seek,
@@ -172,7 +171,9 @@ class _WorkspaceAudioPreviewState extends State<WorkspaceAudioPreview> {
                   Text(_formatDuration(_position)),
                   const SizedBox(width: 14),
                   IconButton.filled(
-                    tooltip: playing ? context.l10n.pause : context.l10n.resume,
+                    tooltip: playing
+                        ? context.l10n.pause
+                        : context.l10n.mediaPlay,
                     onPressed: () {
                       if (playing) {
                         _player.pause();
@@ -249,7 +250,7 @@ class _WorkspaceVideoPreviewState extends State<WorkspaceVideoPreview> {
                       return IconButton.filled(
                         tooltip: controller.value.isPlaying
                             ? context.l10n.pause
-                            : context.l10n.resume,
+                            : context.l10n.mediaPlay,
                         onPressed: () {
                           if (controller.value.isPlaying) {
                             controller.pause();
@@ -272,7 +273,6 @@ class _WorkspaceVideoPreviewState extends State<WorkspaceVideoPreview> {
                     child: AnimatedBuilder(
                       animation: controller,
                       builder: (context, child) => _PlaybackProgressSlider(
-                        label: context.l10n.videoPreview,
                         position: controller.value.position,
                         duration: controller.value.duration,
                         onSeek: controller.seekTo,
@@ -292,13 +292,11 @@ class _WorkspaceVideoPreviewState extends State<WorkspaceVideoPreview> {
 /// Audio and video share a standard adjustable control with time values.
 class _PlaybackProgressSlider extends StatelessWidget {
   const _PlaybackProgressSlider({
-    required this.label,
     required this.position,
     required this.duration,
     required this.onSeek,
   });
 
-  final String label;
   final Duration position;
   final Duration duration;
   final ValueChanged<Duration> onSeek;
@@ -307,17 +305,15 @@ class _PlaybackProgressSlider extends StatelessWidget {
   Widget build(BuildContext context) {
     final durationMs = duration.inMilliseconds;
     return Slider(
-      label: label,
+      label: context.l10n.mediaPlaybackProgress,
       value: position.inMilliseconds
           .clamp(0, durationMs > 0 ? durationMs : 0)
           .toDouble(),
       max: durationMs > 0 ? durationMs.toDouble() : 1,
-      semanticFormatterCallback: (value) {
-        final positionLabel = _formatDuration(
-          Duration(milliseconds: value.round()),
-        );
-        return '$positionLabel / ${_formatDuration(duration)}';
-      },
+      semanticFormatterCallback: (value) => context.l10n.mediaPlaybackPosition(
+        _formatDuration(Duration(milliseconds: value.round())),
+        _formatDuration(duration),
+      ),
       onChanged: durationMs > 0
           ? (value) => onSeek(Duration(milliseconds: value.round()))
           : null,

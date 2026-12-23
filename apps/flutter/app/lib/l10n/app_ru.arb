@@ -154,6 +154,29 @@
   "chatPleaseCreateNewChat": "Создайте чат",
   "cancel": "Отмена",
   "send": "Отправить",
+  "chatVoiceInput": "Голосовой ввод",
+  "mediaPlay": "Воспроизвести",
+  "mediaPlaybackProgress": "Позиция воспроизведения",
+  "mediaPlaybackPosition": "{position} / {duration}",
+  "@mediaPlaybackPosition": {
+    "placeholders": {
+      "position": {
+        "type": "String"
+      },
+      "duration": {
+        "type": "String"
+      }
+    }
+  },
+  "removeAttachment": "Удалить вложение: {name}",
+  "@removeAttachment": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "dismissNotice": "Закрыть уведомление",
   "model": "Модель",
   "processingInput": "Обработка ввода…",
   "processingMessage": "Обработка сообщения…",

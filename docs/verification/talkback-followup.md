@@ -61,3 +61,47 @@ Flutter 修复 [#186826](https://github.com/flutter/flutter/pull/186826) 已合�
 6. 长时间使用并切换前后台、菜单、工作区，记录任何整页失焦及恢复方式。
 
 本后续改动已 rebase 到当前 `upstream/main`；本次验证边界与结果见上文。
+
+
+## 2026-12-23 预览分支完整性补齐与新增问题
+
+本轮基于预览分支 `test/talkback-accessibility-preview-20261223` 的 `8cb8fc6`，不是修改或合并原 PR #753。旧 APK 与该远端提交一致；问题在于部分历史名称及插件类型生成源没有汇总完整，不能仅以提交继承或旧测试文件存在来声称全部保留。
+
+### Markdown 表格的聚焦跳动
+
+当前作者实现对单元格的每次 `didGainAccessibilityFocus` 无条件调用 `ensureVisible(alignment: 0.5)`。这不区分线性遍历与触摸探索，即使文本已经可见也会居中，导致手指下的内容横向跳动。新增定向用例在修复前实测：聚焦可见的 D 列后，偏移从 0 变为约 124.2。
+
+现改为：完全可见或部分可见的单元格保持当前位置；只有完全位于视口外的目标才沿最近边缘显露。保留作者的列顺序、表头与单元格角色、屏外列遍历、正文链接等独立动作，不滚动外层会话。原 r11 的应用表格补丁 PR #783 已主动撤回、以维护者修复为准，因此不以恢复旧整格标签为由回退作者实现。本问题也不同于独立 SDK 的 `RenderTable.clearSemantics()` 缓存补丁。
+
+实际检查：`markdown_table_layout_test.dart` 中原有的有序语义/屏外目标用例与新增稳定性用例，2 项通过。新增用例检查已可见及部分可见目标不滚动、屏外目标在边缘显露、重复聚焦不再移动、反向遍历仍可达及外层滚动位置不变。两个表格文件的 `dart analyze` 为 `No issues found`。
+
+### 聊天主操作名称
+
+已恢复 Agent 与经典样式空输入时的 `chatVoiceInput`，四种语言与测试同步，删除了允许空名称的测试预期。现有 `chat_priority_semantics_test.dart` 和 `chat_composer_send_action_menu_test.dart` 共 9 项通过，保留发送、附件发送、队列、取消、宿主分支、禁用状态和实际语义回调。
+
+以上组件测试使用本机缓存的桌面 Flutter 测试入口，不包含 Android 真机 TalkBack 验收。标准 Flutter 命令曾被原生资源 hook 的本机 Cargo 链接环境阻塞；不能把该环境失败记为测试通过。
+
+
+### 媒体、附件和提示名称
+
+恢复 `mediaPlay`、`mediaPlaybackProgress`、`mediaPlaybackPosition`、`removeAttachment`、`dismissNotice` 及四语占位符声明，保留此前新增的 `chatVoiceInput`。音视频进度使用“播放进度”和本地化时间值；移除附件操作包含目标文件名；STT/TTS 提示关闭与窗口关闭区别命名。原有回调、未知时长禁用和布局不变。
+
+本地化生成成功。仅运行两个现有测试文件中的三个相关用例：媒体名称与操作、未知时长禁定位、按文件名移除指定附件，3 项通过。本组 6 个 Dart 文件的定向分析为 `No issues found`。
+
+
+### 角色卡与 Compose 生成契约
+
+此前仅手改 v201 声明而未同步 Rust 契约，插件同步会先由 Rust 重生成声明，导致语义字段再次丢失或编译失败。本轮在 Rust 源补齐 `ComposeSemanticsProps`、公共 `semantics` 与 Tab `semanticsLabel`，再由现有生成器生成 v201；没有修改通用生成器、协议或 v100/v200。
+
+恢复角色行的结构化选中态、关闭按钮的显式名称与后代合并/去重、实体页 Tab 的稳定名称，沿用现有 Flutter 生产渲染器。生成一致性检查和严格 TypeScript 类型契约检查通过；5 个受影响 Node 用例及 3 个 Flutter 语义用例通过，覆盖最终可点击节点的状态/名称、关闭取消和忙碌行为、Tab 选中/禁用/一次点击回调。未运行原生全量构建或设备安装。
+
+
+### 主页面窗口名称
+
+主导航由缓存页面 Stack 切换，不经过常规 `PageRoute`；包管理/市场等已有本地化标题，但原来仅绘制在顶栏。现给共用页面槽增加独立的 `scopesRoute`、`namesRoute` 和当前标题，排除退场页面语义，不重新挂载缓存页面，也不手动发 announce、原生事件或移动焦点。
+
+已核对本机 Flutter `AccessibilityBridge.java`：路由节点身份或数量变化触发窗口名更新；Android 9+ 设置 `accessibilityPaneTitle`，旧版使用 `TYPE_WINDOW_STATE_CHANGED`。只在一个全局稳定节点上改变 label 不足以覆盖切页。
+
+增强后的缓存导航现有用例与现有包管理导航用例均通过，覆盖切页名称/节点身份、普通更新身份稳定、退场语义排除及返回状态保留；两个改动 Dart 文件定向分析无问题。这里证明共用主导航的路由语义，不声称每个插件自绘子视图都有独立窗口，也未采集 Android 真机事件或实听 TalkBack。
+
+本轮按行为分组的最小检查最终共 19 项 Flutter 用例、5 项 Node 用例通过，另有本地化生成、Rust→v201 一致性检查、严格 TypeScript 类型契约检查和改动范围分析；不是全仓库测试或真机验收。新预览产物必须使用本轮提交重新构建，旧 `8cb8fc6` APK 不包含这些修改。

@@ -54,14 +54,14 @@ void main() {
       final l10n = AppLocalizations.of(
         tester.element(find.byType(WorkspaceVideoPreview)),
       )!;
-      final progress = find.bySemanticsLabel(l10n.videoPreview);
+      final progress = find.bySemanticsLabel(l10n.mediaPlaybackProgress);
       expect(progress, findsOneWidget);
       final progressId = tester.getSemantics(progress).id;
       expect(
         tester.getSemantics(progress),
         isSemantics(
-          label: l10n.videoPreview,
-          value: '00:00 / 01:40',
+          label: l10n.mediaPlaybackProgress,
+          value: l10n.mediaPlaybackPosition('00:00', '01:40'),
           isSlider: true,
           hasEnabledState: true,
           isEnabled: true,
@@ -74,16 +74,20 @@ void main() {
       expect(platform.seeks, [const Duration(seconds: 5)]);
       expect(
         tester.getSemantics(progress),
-        isSemantics(value: '00:05 / 01:40'),
+        isSemantics(value: l10n.mediaPlaybackPosition('00:05', '01:40')),
       );
       _perform(tester, progress, SemanticsAction.decrease);
       await tester.pumpAndSettle();
       expect(platform.seeks.last, Duration.zero);
       expect(tester.getSemantics(progress).id, progressId);
-      final play = find.byTooltip(l10n.resume);
+      final play = find.byTooltip(l10n.mediaPlay);
       expect(
         tester.getSemantics(play),
-        isSemantics(tooltip: l10n.resume, isButton: true, hasTapAction: true),
+        isSemantics(
+          tooltip: l10n.mediaPlay,
+          isButton: true,
+          hasTapAction: true,
+        ),
       );
       _perform(tester, play, SemanticsAction.tap);
       await tester.pump();
@@ -97,7 +101,7 @@ void main() {
       _perform(tester, pause, SemanticsAction.tap);
       await tester.pump();
       expect(platform.pauses, previousPauses + 1);
-      expect(find.byTooltip(l10n.resume), findsOneWidget);
+      expect(find.byTooltip(l10n.mediaPlay), findsOneWidget);
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
@@ -113,12 +117,12 @@ void main() {
       final l10n = AppLocalizations.of(
         tester.element(find.byType(WorkspaceVideoPreview)),
       )!;
-      final progress = find.bySemanticsLabel(l10n.videoPreview);
+      final progress = find.bySemanticsLabel(l10n.mediaPlaybackProgress);
       expect(
         tester.getSemantics(progress),
         isSemantics(
-          label: l10n.videoPreview,
-          value: '00:00 / 00:00',
+          label: l10n.mediaPlaybackProgress,
+          value: l10n.mediaPlaybackPosition('00:00', '00:00'),
           isSlider: true,
           hasEnabledState: true,
           isEnabled: false,

@@ -147,6 +147,29 @@
   "chatPleaseCreateNewChat": "Veuillez créer une conversation",
   "cancel": "Annuler",
   "send": "Envoyer",
+  "chatVoiceInput": "Saisie vocale",
+  "mediaPlay": "Lire",
+  "mediaPlaybackProgress": "Progression de lecture",
+  "mediaPlaybackPosition": "{position} / {duration}",
+  "@mediaPlaybackPosition": {
+    "placeholders": {
+      "position": {
+        "type": "String"
+      },
+      "duration": {
+        "type": "String"
+      }
+    }
+  },
+  "removeAttachment": "Retirer la pièce jointe : {name}",
+  "@removeAttachment": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "dismissNotice": "Fermer la notification",
   "model": "Modèle",
   "processingInput": "Traitement de l'entrée...",
   "processingMessage": "Traitement du message...",

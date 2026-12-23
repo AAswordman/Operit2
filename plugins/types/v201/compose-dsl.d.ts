@@ -2658,9 +2658,31 @@ export interface ComposeTextFieldStyle {
 }
 
 /**
+ * Accessibility metadata that does not change node layout, paint, or interaction.
+ */
+export interface ComposeSemanticsProps {
+  /**
+   * Spoken label added to the node's existing accessible content and actions.
+   */
+  label?: string;
+  /**
+   * Current selection state; omit for nodes that do not represent a choice.
+   */
+  selected?: boolean;
+  /**
+   * Merges descendant accessibility nodes into this control's semantic node.
+   */
+  mergeDescendants?: boolean;
+}
+
+/**
  * Layout, drawing, identity, and lifecycle properties shared by Compose nodes.
  */
 export interface ComposeCommonProps {
+  /**
+   * Accessibility-only metadata, with no visible tooltip or styling changes.
+   */
+  semantics?: ComposeSemanticsProps;
   /**
    * Stable identity used to preserve node state across render passes.
    */

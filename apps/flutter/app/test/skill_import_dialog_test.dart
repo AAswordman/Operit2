@@ -14,7 +14,7 @@ import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
 import 'package:operit2/ui/features/packages/dialogs/SkillImportDialog.dart';
 
 void main() {
-  testWidgets('attachment removal exposes a close action and removes only it', (
+  testWidgets('attachment removal names the file and removes only it', (
     tester,
   ) async {
     final semantics = tester.ensureSemantics();
@@ -59,14 +59,14 @@ void main() {
       await tester.ensureVisible(find.text(l10n.addAttachment));
       await tester.tap(find.text(l10n.addAttachment));
       await tester.pumpAndSettle();
-      final remove = find.byTooltip(l10n.close).first;
+      final remove = find.byTooltip(l10n.removeAttachment('brief.txt'));
       await tester.ensureVisible(remove);
       await tester.pumpAndSettle();
       expect(remove, findsOneWidget);
       expect(
         tester.getSemantics(remove),
         isSemantics(
-          tooltip: l10n.close,
+          tooltip: l10n.removeAttachment('brief.txt'),
           isButton: true,
           hasEnabledState: true,
           isEnabled: true,
@@ -82,9 +82,9 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('brief.txt'), findsNothing);
-      expect(find.byTooltip(l10n.close), findsOneWidget);
+      expect(find.byTooltip(l10n.removeAttachment('brief.txt')), findsNothing);
       expect(find.text('notes.md'), findsOneWidget);
-      expect(find.byTooltip(l10n.close), findsOneWidget);
+      expect(find.byTooltip(l10n.removeAttachment('notes.md')), findsOneWidget);
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
       semantics.dispose();

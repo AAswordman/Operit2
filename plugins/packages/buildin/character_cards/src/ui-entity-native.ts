@@ -284,7 +284,7 @@ function renderNativeEntity(ctx: ComposeDslContext, input: NativeEntityInput, li
         paddingBottom: index === children.length - 1 ? padding.paddingBottom : 0,
       }, child)));
   const tabs = (key: string, labels: string[], selected: number, apply: (tab: number) => void): ComposeNode => ctx.UI.PrimaryTabRow({ key, fillMaxWidth: true, selectedTabIndex: selected,
-    tabs: labels.map((label, tab) => ctx.UI.Tab({ key: key + "-" + tab, selected: selected === tab, enabled, onClick: () => { assertOwner(); apply(tab); } }, ctx.UI.Text({ text: label, style: "titleSmall" }))),
+    tabs: labels.map((label, tab) => ctx.UI.Tab({ key: key + "-" + tab, semanticsLabel: label, selected: selected === tab, enabled, onClick: () => { assertOwner(); apply(tab); } }, ctx.UI.Text({ text: label, style: "titleSmall" }))),
   });
   const standardButton = (key: string, label: string, action: () => Promise<ToolPkgTypes.JsonValue> | Promise<void> | ToolPkgTypes.JsonValue | void, filled = false): ComposeNode =>
     filled ? ctx.UI.Button({ key, text: label, enabled, onClick: action }) : ctx.UI.TextButton({ key, text: label, enabled, onClick: action });

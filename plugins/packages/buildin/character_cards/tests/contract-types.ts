@@ -63,3 +63,19 @@ export type LazyItemVariableExtentContract = Assert<Equal<
   Pick<import("../../../../types/v201/compose-dsl").ComposeLazyItemOptions, "variableExtent">,
   { variableExtent?: boolean }
 >>;
+
+/** Keeps accessibility metadata in the generated Rust-owned Compose declarations. */
+export type ComposeAccessibilityContracts = [
+  Assert<Equal<
+    import("../../../../types/v201/compose-dsl").ComposeSemanticsProps,
+    { label?: string; selected?: boolean; mergeDescendants?: boolean }
+  >>,
+  Assert<Equal<
+    import("../../../../types/v201/compose-dsl").ComposeCommonProps["semantics"],
+    import("../../../../types/v201/compose-dsl").ComposeSemanticsProps | undefined
+  >>,
+  Assert<Equal<
+    import("../../../../types/v201/compose-dsl.material3.generated").ComposeGeneratedTabProps["semanticsLabel"],
+    string | undefined
+  >>,
+];

@@ -152,6 +152,29 @@
   "chatPleaseCreateNewChat": "Please create a chat",
   "cancel": "Cancel",
   "send": "Send",
+  "chatVoiceInput": "Voice input",
+  "mediaPlay": "Play",
+  "mediaPlaybackProgress": "Playback progress",
+  "mediaPlaybackPosition": "{position} / {duration}",
+  "@mediaPlaybackPosition": {
+    "placeholders": {
+      "position": {
+        "type": "String"
+      },
+      "duration": {
+        "type": "String"
+      }
+    }
+  },
+  "removeAttachment": "Remove attachment: {name}",
+  "@removeAttachment": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "dismissNotice": "Dismiss notice",
   "model": "Model",
   "processingInput": "Processing input...",
   "processingMessage": "Processing message...",

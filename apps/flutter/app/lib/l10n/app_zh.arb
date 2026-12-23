@@ -131,6 +131,29 @@
   "chatPleaseCreateNewChat": "请新建对话",
   "cancel": "取消",
   "send": "发送",
+  "chatVoiceInput": "语音输入",
+  "mediaPlay": "播放",
+  "mediaPlaybackProgress": "播放进度",
+  "mediaPlaybackPosition": "{position} / {duration}",
+  "@mediaPlaybackPosition": {
+    "placeholders": {
+      "position": {
+        "type": "String"
+      },
+      "duration": {
+        "type": "String"
+      }
+    }
+  },
+  "removeAttachment": "移除附件：{name}",
+  "@removeAttachment": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "dismissNotice": "关闭提示",
   "model": "模型",
   "processingInput": "正在处理输入...",
   "processingMessage": "正在处理消息...",

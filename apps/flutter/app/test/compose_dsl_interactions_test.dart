@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show SemanticsAction, SemanticsActionEvent;
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -110,6 +111,108 @@ Map<String, Object?> draggable(
 );
 
 void main() {
+  testWidgets('Compose semantics selected belongs to the clickable role row', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    final events = <(String, Object?)>[];
+    await mount(
+      tester,
+      node('Column', {}, [
+        for (final selected in [true, false])
+          node(
+            'Row',
+            {
+              'semantics': {'selected': selected},
+              'onClick': action(selected ? 'current' : 'other'),
+            },
+            [text(selected ? 'Current role' : 'Other role')],
+          ),
+      ]),
+      events,
+    );
+    for (final selected in [true, false]) {
+      final label = selected ? 'Current role' : 'Other role';
+      final target = find.bySemanticsLabel(label);
+      expect(target, findsOneWidget);
+      expect(
+        tester.getSemantics(target),
+        isSemantics(
+          label: label,
+          hasSelectedState: true,
+          isSelected: selected,
+          hasTapAction: true,
+        ),
+      );
+    }
+    tester.binding.performSemanticsAction(
+      SemanticsActionEvent(
+        type: SemanticsAction.tap,
+        viewId: tester.view.viewId,
+        nodeId: tester.getSemantics(find.bySemanticsLabel('Current role')).id,
+      ),
+    );
+    await tester.pump();
+    expect(events, [('current', null)]);
+    await tester.pumpWidget(const SizedBox.shrink());
+    semantics.dispose();
+  });
+
+  testWidgets('Compose semantics close merges its button label and tap', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    final events = <(String, Object?)>[];
+    await mount(
+      tester,
+      node(
+        'IconButton',
+        {
+          'semantics': {'label': 'close', 'mergeDescendants': true},
+          'enabled': true,
+          'width': 32,
+          'height': 32,
+          'onClick': action('cancel'),
+        },
+        [
+          node('Icon', {'name': 'Close', 'size': 18}),
+        ],
+      ),
+      events,
+    );
+    final target = find.bySemanticsLabel('close');
+    expect(target, findsOneWidget);
+    final button = tester.getSemantics(target);
+    expect(
+      button,
+      isSemantics(
+        label: 'close',
+        isButton: true,
+        hasEnabledState: true,
+        isEnabled: true,
+        hasTapAction: true,
+      ),
+    );
+    // MergeSemantics retains internal nodes but exports only their merged parent.
+    expect(button.mergeAllDescendantsIntoThisNode, isTrue);
+    expect(button.isMergedIntoParent, isFalse);
+    button.visitChildren((child) {
+      expect(child.isMergedIntoParent, isTrue);
+      return true;
+    });
+    tester.binding.performSemanticsAction(
+      SemanticsActionEvent(
+        type: SemanticsAction.tap,
+        viewId: tester.view.viewId,
+        nodeId: button.id,
+      ),
+    );
+    await tester.pump();
+    expect(events, [('cancel', null)]);
+    await tester.pumpWidget(const SizedBox.shrink());
+    semantics.dispose();
+  });
+
   testWidgets(
     'generic pill Surface uses native Material stadium geometry and clipping',
     (tester) async {
