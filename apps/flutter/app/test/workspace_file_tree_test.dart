@@ -657,6 +657,34 @@ void main() {
     },
   );
 
+  testWidgets('a long filename scrolls to its extension without opening', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(240, 480));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    const name =
+        'release-android-arm64-v8a-production-with-debug-symbols-2026-12-23-signed.apk';
+    await mount(
+      tester,
+      list: (_) async => [_entry(name)],
+      open: (_) async => fail('unexpected open'),
+    );
+    final label = find.text(name);
+    final viewport = find
+        .ancestor(of: label, matching: find.byType(SingleChildScrollView))
+        .first;
+    expect(
+      tester.getTopRight(label).dx,
+      greaterThan(tester.getTopRight(viewport).dx),
+    );
+    await tester.drag(viewport, const Offset(-750, 0));
+    await tester.pumpAndSettle();
+    expect(
+      tester.getTopRight(label).dx,
+      closeTo(tester.getTopRight(viewport).dx, 0.1),
+    );
+  });
+
   testWidgets('narrow panels support deep paths at large text scales', (
     tester,
   ) async {

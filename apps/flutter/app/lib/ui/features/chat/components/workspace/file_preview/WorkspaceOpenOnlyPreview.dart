@@ -76,14 +76,15 @@ class WorkspaceOpenOnlyPreviewBody extends StatelessWidget {
           children: <Widget>[
             Icon(icon, size: 44, color: theme.colorScheme.primary),
             const SizedBox(height: 12),
-            Text(
-              title,
-              textAlign: TextAlign.center,
-              maxLines: 3,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.titleMedium?.copyWith(
-                color: theme.colorScheme.onSurface,
-                fontWeight: OperitFontWeight.bold,
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Text(
+                title,
+                softWrap: false,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  color: theme.colorScheme.onSurface,
+                  fontWeight: OperitFontWeight.bold,
+                ),
               ),
             ),
             const SizedBox(height: 6),

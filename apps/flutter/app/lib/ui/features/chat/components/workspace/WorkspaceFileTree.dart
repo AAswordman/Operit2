@@ -626,12 +626,16 @@ class _WorkspaceFileTreeState extends State<WorkspaceFileTree> {
                   Icon(Icons.folder_outlined, size: 16, color: colors.primary),
                   const SizedBox(width: 6),
                   Expanded(
-                    child: Text(
-                      rootName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        fontWeight: OperitFontWeight.bold,
+                    child: SingleChildScrollView(
+                      key: ValueKey(rootName),
+                      scrollDirection: Axis.horizontal,
+                      child: Text(
+                        rootName,
+                        maxLines: 1,
+                        softWrap: false,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          fontWeight: OperitFontWeight.bold,
+                        ),
                       ),
                     ),
                   ),
@@ -855,19 +859,23 @@ class _WorkspaceFileTreeState extends State<WorkspaceFileTree> {
                                 ),
                               const SizedBox(width: 6),
                               Expanded(
-                                child: Text(
-                                  loading && entry == null ? '' : label,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context).textTheme.bodySmall
-                                      ?.copyWith(
-                                        fontSize: 13,
-                                        color: error != null && entry == null
-                                            ? colors.error
-                                            : entry == null
-                                            ? colors.onSurfaceVariant
-                                            : colors.onSurface,
-                                      ),
+                                child: SingleChildScrollView(
+                                  key: ValueKey(row.path),
+                                  scrollDirection: Axis.horizontal,
+                                  child: Text(
+                                    loading && entry == null ? '' : label,
+                                    maxLines: 1,
+                                    softWrap: false,
+                                    style: Theme.of(context).textTheme.bodySmall
+                                        ?.copyWith(
+                                          fontSize: 13,
+                                          color: error != null && entry == null
+                                              ? colors.error
+                                              : entry == null
+                                              ? colors.onSurfaceVariant
+                                              : colors.onSurface,
+                                        ),
+                                  ),
                                 ),
                               ),
                             ],
