@@ -30,6 +30,85 @@ impl std::io::Write for RowBuffer {
     fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
 }
 
+/// Raw partition hashes from the same staged rows that produced the CAS token.
+pub type Partitions = BTreeMap<String, BTreeMap<u8, String>>;
+
+/// Only identical raw partitions are reusable: local IDs and replay columns matter here.
+#[derive(Debug, Serialize, serde::Deserialize)]
+pub struct Reuse {
+    shared: BTreeMap<String, std::collections::BTreeSet<u8>>,
+    root: String,
+}
+
+impl super::Snapshot {
+    /// Reads the bounded raw index without exposing row identities or values.
+    pub fn sql_partitions(&self) -> Result<Partitions> {
+        let sql = self.data.sql.as_ref().ok_or("Missing SQL snapshot")?;
+        super::sql_state::snapshot(self, false)?;
+        sql.store().transaction(|tx| {
+            sql.columns.keys().map(|name| {
+                let buckets = super::sql_state::partitions(tx, 0, name).map_err(fail)?;
+                let hashes = buckets.into_iter().map(|(id, summary)| (id, summary.hash)).collect();
+                Ok((name.clone(), hashes))
+            }).collect()
+        }).map_err(|e| e.to_string())
+    }
+
+    /// Keeps the complete schema and only the rows the other replica cannot supply.
+    pub fn retain_changed_partitions(&mut self, peer: &Partitions) -> Result<Reuse> {
+        let mut shared = BTreeMap::new();
+        for (name, buckets) in self.sql_partitions()? {
+            let Some(other) = peer.get(&name) else { continue };
+            let common = buckets.into_iter().filter_map(|(id, hash)|
+                (other.get(&id) == Some(&hash)).then_some(id)).collect();
+            shared.insert(name, common);
+        }
+        let reuse = Reuse { shared, root: super::sql_state::snapshot(self, false)?.hash };
+        let source = self.data.sql.as_ref().ok_or("Missing SQL snapshot")?;
+        let mut delta = SqlSnapshot::new(source.storage.clone())?;
+        delta.columns = source.columns.clone();
+        reuse.copy_rows(source, &delta, false)?;
+        self.data.sql = Some(Arc::new(delta));
+        Ok(reuse)
+    }
+}
+
+impl Reuse {
+    /// Copies canonical encoded rows directly between private stages, retaining multiplicity.
+    fn copy_rows(&self, from: &SqlSnapshot, to: &SqlSnapshot, shared: bool) -> Result<()> {
+        use sha2::{Digest, Sha256};
+        to.store().transaction(|tx| {
+            from.store().visitRows("SELECT name,value,copies FROM rows", vec![], &mut |row| {
+                let name = row.valueAt(0)?.asString()?;
+                let value = row.valueAt(1)?.asString()?;
+                let matched = self.shared.get(&name).is_some_and(|ids| ids.contains(&Sha256::digest(value.as_bytes())[0]));
+                if matched == shared {
+                    tx.execute("INSERT INTO rows(name,value,copies) VALUES(?1,?2,?3)", vec![
+                        SqliteValue::Text(name), SqliteValue::Text(value), row.valueAt(2)?.clone(),
+                    ]).map_err(host_error)?;
+                }
+                Ok(())
+            })
+        }).map_err(|e| e.to_string())
+    }
+
+    /// Reconstructs the complete authority before ranking, sealing or touching live tables.
+    pub(crate) fn complete(self, source: &mut super::Snapshot, current: &super::Snapshot) -> Result<()> {
+        let local = current.data.sql.as_ref().ok_or("Missing SQL repair base")?;
+        // The exporting peer seals the same correction without rebuilding its own rows.
+        if super::sql_state::snapshot(current, false)?.hash == self.root {
+            source.data.sql = Some(local.clone());
+            return Ok(());
+        }
+        let delta = source.data.sql.as_mut().and_then(Arc::get_mut).ok_or("Expected private SQL correction stage")?;
+        self.copy_rows(local, delta, true)?;
+        if super::sql_state::snapshot(source, false)?.hash != self.root {
+            return Err("SQL correction differs from the exported raw state".into());
+        }
+        Ok(())
+    }
+}
+
 pub struct SqlSnapshot {
     store: Option<SqliteStore>,
     pub(crate) storage: Arc<dyn RuntimeStorageHost>,
@@ -211,6 +290,46 @@ impl Serialize for Rows<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A correction carries changed buckets, not shared rows or deleted records.
+    #[test]
+    fn correction_reuses_exact_partitions_and_verifies_the_complete_authority() {
+        use super::super::{Backend, Owner, Snapshot, kernel::CorrectionFile};
+        let root = std::env::temp_dir().join(format!("operit-sql-reuse-{}", uuid::Uuid::new_v4()));
+        let storage = Arc::new(operit_host_native_storage::NativeRuntimeStorageHost::new(root.join("runtime"), root.join("workspace")));
+        let snapshot = |text: &str, extra: i64| {
+            let mut data = Data::empty(Owner { backend: Backend::Sql, path: "runtime/test.sqlite".into(), format: 1, layout: 1 });
+            let common = vec![Cell::Text(text.repeat(128 * 1024))];
+            let tables = BTreeMap::from([
+                ("shared".into(), serde_json::json!({"columns":["value"],"rows":[common, common]})),
+                ("edits".into(), serde_json::json!({"columns":["id"],"rows":[[Cell::Integer(extra)]]})),
+            ]);
+            data.sql = Some(SqlSnapshot::from_values(storage.clone(), &tables).unwrap());
+            Snapshot { node: "node".into(), data, covered: Default::default(), generation: 0, damage: None }
+        };
+        let local = snapshot("a", 1);
+        let mut source = snapshot("a", 2);
+        let token = source.token().unwrap();
+        let authority = source.clone();
+        let reuse = source.retain_changed_partitions(&local.sql_partitions().unwrap()).unwrap();
+        let files = RuntimeFileSyncStore::new(storage.clone(), "runtime/sync");
+        let correction = CorrectionFile { snapshot: source, content: None, definition: None, base: None, reuse: Some(reuse) };
+        let blob = files.storeJsonBlob(&correction).unwrap();
+        drop(correction);
+        assert!(blob.size < 2048);
+        for (base, valid) in [(&local, true), (&authority, true), (&snapshot("b", 1), false)] {
+            let (mut file, sql) = files.readStagedJson::<CorrectionFile>(&blob, &["snapshot"]).unwrap();
+            file.snapshot.data.sql = Some(sql);
+            let result = file.reuse.unwrap().complete(&mut file.snapshot, base);
+            assert_eq!(result.is_ok(), valid, "{result:?}");
+            if valid { assert_eq!(file.snapshot.token().unwrap(), token); }
+        }
+        drop(authority);
+        drop(local);
+        drop(files);
+        drop(storage);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     /// Multi-statement installation preserves typed cells and canonical snapshot bytes.
     #[test]

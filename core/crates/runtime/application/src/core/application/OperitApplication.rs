@@ -1166,12 +1166,15 @@ impl OperitApplication {
         self.consistencyManifest()
     }
 
-    pub fn syncReadSnapshot(&self, owner: serde_json::Value, token: String) -> Result<serde_json::Value, String> {
-        self.exportConsistencySnapshot(serde_json::from_value(owner).map_err(|e| e.to_string())?, &token, false)
+    /// Exports the authority relative to the other side's verified coverage blob.
+    pub fn syncReadSnapshot(&self, owner: serde_json::Value, token: String, superseded: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
+        let base = superseded.map(serde_json::from_value).transpose().map_err(|e| e.to_string())?;
+        self.exportConsistencySnapshot(serde_json::from_value(owner).map_err(|e| e.to_string())?, &token, false, base)
     }
 
+    /// Advertises history and SQL partitions under the same snapshot token.
     pub fn syncReadCoverage(&self, owner: serde_json::Value, token: String) -> Result<serde_json::Value, String> {
-        self.exportConsistencySnapshot(serde_json::from_value(owner).map_err(|e| e.to_string())?, &token, true)
+        self.exportConsistencySnapshot(serde_json::from_value(owner).map_err(|e| e.to_string())?, &token, true, None)
     }
 
     pub fn syncRepairSnapshot(&self, owner: serde_json::Value, expected: String, reference: serde_json::Value) -> Result<bool, String> {

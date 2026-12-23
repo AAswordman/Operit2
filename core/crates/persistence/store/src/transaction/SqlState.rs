@@ -89,14 +89,19 @@ fn table_summary(tx: &mut SqliteTransaction<'_>, kind: i64, name: &str) -> Resul
     serde_json::from_str(&row.get::<_, String>(0).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
 }
 
-/// Publishes a table root from at most 256 partition summaries inside the owner's transaction.
-fn publish_root(tx: &mut SqliteTransaction<'_>, kind: i64, name: &str) -> Result<()> {
-    let buckets = tx.queryRows("SELECT id,value FROM _operit_state_nodes WHERE kind=?1 AND name=?2 ORDER BY id",
+/// Shares the exact partition identities used for both table roots and file corrections.
+pub(super) fn partitions(tx: &mut SqliteTransaction<'_>, kind: i64, name: &str) -> Result<BTreeMap<u8, Summary>> {
+    tx.queryRows("SELECT id,value FROM _operit_state_nodes WHERE kind=?1 AND name=?2 ORDER BY id",
         vec![SqliteValue::Integer(kind), text(name)]).map_err(|e| e.to_string())?.into_iter().map(|row| {
         let prefix = u8::from_str_radix(&row.get::<_, String>(0).map_err(|e| e.to_string())?, 16).map_err(|e| e.to_string())?;
         let summary = serde_json::from_str(&row.get::<_, String>(1).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         Ok((prefix, summary))
-    }).collect::<Result<BTreeMap<_, _>>>()?;
+    }).collect()
+}
+
+/// Publishes a table root from at most 256 partition summaries inside the owner's transaction.
+fn publish_root(tx: &mut SqliteTransaction<'_>, kind: i64, name: &str) -> Result<()> {
+    let buckets = partitions(tx, kind, name)?;
     tx.execute("INSERT INTO _operit_state_roots VALUES(?1,?2,?3) ON CONFLICT(kind,name) DO UPDATE SET root=excluded.root",
         vec![SqliteValue::Integer(kind), text(name), text(&serde_json::to_string(&summarize(&buckets)?).map_err(|e| e.to_string())?)])
         .map_err(|e| e.to_string())?;

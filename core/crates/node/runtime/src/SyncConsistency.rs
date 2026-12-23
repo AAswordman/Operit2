@@ -59,16 +59,16 @@ impl SpacePersistenceSyncService {
                 format!("{}{}", m.digest.get(..12).unwrap_or(&m.digest), if m.damaged {":damaged"} else {""}))
                 .unwrap_or_else(|| "missing".to_string());
             operit_util::AppLogger::AppLogger::i("CoreSyncTrace", &format!(
-                "sync_consistency.correct target={target} mode=full_snapshot owner={} reason={reason} source={choice:?} localDigest={} remoteDigest={} localContentBytes={:?} remoteContentBytes={:?} damaged={} localRevision={:?} remoteRevision={:?}",
+                "sync_consistency.correct target={target} mode=snapshot owner={} reason={reason} source={choice:?} localDigest={} remoteDigest={} localContentBytes={:?} remoteContentBytes={:?} damaged={} localRevision={:?} remoteRevision={:?}",
                 source.owner.path, digest(a), digest(b), a.map(|m|m.contentBytes), b.map(|m|m.contentBytes), a.is_some_and(|m|m.damaged) || b.is_some_and(|m|m.damaged), a.and_then(|m|m.revision.as_ref()), b.and_then(|m|m.revision.as_ref())));
             let correction: Result<bool, String> = async {
                 let other = if choice == Source::Local { b } else { a };
                 let superseded = match other {
-                    Some(manifest) => Some(self.transferSnapshot(target, manifest, choice != Source::Local, true).await?),
+                    Some(manifest) => Some(self.transferSnapshot(target, manifest, choice != Source::Local, true, None).await?),
                     None => None,
                 };
                 let reference = FileCorrectionReference {
-                    source: self.transferSnapshot(target, source, choice == Source::Local, false).await?, superseded,
+                    source: self.transferSnapshot(target, source, choice == Source::Local, false, superseded.as_ref()).await?, superseded,
                     skipped: local.skipped.get(&source.owner.path).into_iter().chain(remote.skipped.get(&source.owner.path)).chain(failed.get(&source.owner.path))
                         .flat_map(|ids|ids.iter().cloned()).collect(),
                 };
@@ -84,7 +84,7 @@ impl SpacePersistenceSyncService {
             }.await;
             match correction {
                 Ok(true) => { failed.remove(&source.owner.path); operit_util::AppLogger::AppLogger::i("CoreSyncTrace", &format!(
-                    "sync_consistency.applied target={target} mode=full_snapshot owner={} source={choice:?}", source.owner.path)); },
+                    "sync_consistency.applied target={target} mode=snapshot owner={} source={choice:?}", source.owner.path)); },
                 Ok(false) => {
                     operit_util::AppLogger::AppLogger::i("CoreSyncTrace", &format!("sync_consistency.recapture target={target} owner={} stage=replace", source.owner.path));
                     return Ok(false);
@@ -105,13 +105,16 @@ impl SpacePersistenceSyncService {
             verifyReports(&latest_local, &latest_remote)?
         };
         operit_util::AppLogger::AppLogger::i("CoreSyncTrace", &format!(
-            "sync_consistency.done target={target} mode=full_snapshot corrections={correctionCount} complete={complete} elapsedMs={}", currentTimeMillis() - startedAt));
+            "sync_consistency.done target={target} mode=snapshot corrections={correctionCount} complete={complete} elapsedMs={}", currentTimeMillis() - startedAt));
         Ok(complete)
     }
-    async fn transferSnapshot(&self, target: &str, source: &Manifest, local: bool, coverage_only: bool) -> Result<RuntimeFileSyncReference, String> {
+    /// Transfer coverage first so SQL owners can omit identical partitions from the correction.
+    async fn transferSnapshot(&self, target: &str, source: &Manifest, local: bool, coverage_only: bool,
+        superseded: Option<&RuntimeFileSyncReference>) -> Result<RuntimeFileSyncReference, String> {
         let (name, method) = if coverage_only { ("syncReadCoverage", PeerSyncMethod::SyncReadCoverage) }
             else { ("syncReadSnapshot", PeerSyncMethod::SyncReadSnapshot) };
-        let args = json!({"owner":source.owner,"token":source.token});
+        let mut args = json!({"owner":source.owner,"token":source.token});
+        if !coverage_only { args["superseded"] = json!(superseded); }
         let reference: RuntimeFileSyncReference = if local { self.callLocal(name,args).await? }
             else { callRemote(&self.state.nodeRouter,target,method,args).await? };
         operit_util::AppLogger::AppLogger::i("CoreSyncTrace", &format!(

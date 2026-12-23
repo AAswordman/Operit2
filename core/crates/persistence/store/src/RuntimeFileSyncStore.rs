@@ -64,6 +64,8 @@ pub struct RuntimeFileSyncStore {
 pub struct FileCoverage {
     pub owner: crate::Transaction::Owner,
     pub covered: std::collections::BTreeSet<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub partitions: Option<crate::Transaction::sql_snapshot::Partitions>,
 }
 
 /// The winning file plus the losing history coverage it supersedes.

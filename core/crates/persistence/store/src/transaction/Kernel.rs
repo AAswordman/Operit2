@@ -4,6 +4,19 @@ use serde::{Deserialize, Serialize};
 use crate::SyncOperationStore::{PlannedSyncOperation, SyncOperation, SyncOperationStore, SyncReceipt};
 use super::{Snapshot, Owner, Revision};
 
+/// One file correction, including the exact history sealed by the authority.
+#[derive(Serialize, Deserialize)]
+pub struct CorrectionFile {
+    pub snapshot: Snapshot,
+    pub content: Option<String>,
+    pub definition: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    #[cfg(feature = "full")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reuse: Option<super::sql_snapshot::Reuse>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OwnerState {
     /// One-time compatibility input; replay starts from an exported initialization transaction.
@@ -420,6 +433,16 @@ impl<'a> Registry<'a> {
 
     /// Applies the shared authority rule and CAS before atomically publishing a replacement.
     pub fn repair_file(&self, owner: &Owner, expected: &str, source: &Snapshot, file: Option<&str>, definition: Option<&serde_json::Value>) -> Result<bool, String> {
+        self.repair_correction(owner, expected, CorrectionFile {
+            snapshot: source.clone(), content: file.map(str::to_owned), definition: definition.cloned(), base: None,
+            #[cfg(feature = "full")]
+            reuse: None,
+        })
+    }
+
+    /// A partial carrier must be completed from the very capture that passed CAS.
+    pub fn repair_correction(&self, owner: &Owner, expected: &str, mut correction: CorrectionFile) -> Result<bool, String> {
+        let source = &mut correction.snapshot;
         if &source.data.owner != owner { return Err("Snapshot owner differs".into()); }
         let participant = self.owners.get(&owner.path).ok_or("Unknown transaction owner")?;
         let mut pending = self.journal.pendingOperations().map_err(|e|e.to_string())?.into_iter()
@@ -432,6 +455,10 @@ impl<'a> Registry<'a> {
         if !expected.is_empty() {
             let current = capture()?;
             if current.token()? != expected { return Ok(false); }
+            #[cfg(feature = "full")]
+            if let Some(reuse) = correction.reuse.take() {
+                reuse.complete(source, &current)?;
+            }
             if current.damage.is_none() {
                 if let Ok(content) = (participant.content_summary)(&current) {
                     let local = current.manifest_with_content(content)?;
@@ -443,7 +470,9 @@ impl<'a> Registry<'a> {
             }
         }
         let repair = participant.repair.as_ref().ok_or("Owner cannot replace files")?;
-        if !repair(expected, source, file, definition)? { return Ok(false); }
+        #[cfg(feature = "full")]
+        if correction.reuse.is_some() { return Err("SQL partition reuse requires an existing owner".into()); }
+        if !repair(expected, source, correction.content.as_deref(), correction.definition.as_ref())? { return Ok(false); }
         let verified = capture()?;
         if verified.damage.is_some() || verified.data != source.data { return Err("Snapshot verification failed after replacement".into()); }
         self.journal.retireCoveredOperations(&pending).map_err(|e|e.to_string())?;

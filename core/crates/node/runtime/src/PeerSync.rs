@@ -91,7 +91,13 @@ impl PeerSyncMethod {
                 }
             },
             Self::SyncPrepareChatFiles | Self::SyncChatFileBoundary => { let _: PrepareChatFiles = operit_link::fromCoreValue(request.args.clone()).map_err(|e| CoreLinkError::new("PEER_SYNC_INVALID_CHAT", e.to_string()))?; },
-            Self::SyncReadSnapshot | Self::SyncReadCoverage => { let _: ReadSnapshot = operit_link::fromCoreValue(request.args.clone()).map_err(|e| CoreLinkError::new("PEER_SYNC_INVALID_SNAPSHOT", e.to_string()))?; },
+            Self::SyncReadSnapshot | Self::SyncReadCoverage => {
+                let args: ReadSnapshot = operit_link::fromCoreValue(request.args.clone())
+                    .map_err(|e| CoreLinkError::new("PEER_SYNC_INVALID_SNAPSHOT", e.to_string()))?;
+                if method == Self::SyncReadCoverage && args.superseded.is_some() {
+                    return Err(CoreLinkError::new("PEER_SYNC_INVALID_SNAPSHOT", "Coverage has no base"));
+                }
+            },
             Self::SyncRepairSnapshot => { let _: RepairSnapshot = operit_link::fromCoreValue(request.args.clone()).map_err(|e| CoreLinkError::new("PEER_SYNC_INVALID_SNAPSHOT", e.to_string()))?; },
             _ => {},
         }
@@ -107,7 +113,11 @@ struct PrepareChatFiles { chatId: String }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 #[allow(dead_code)]
-struct ReadSnapshot { owner: operit_store::Transaction::Owner, token: String }
+struct ReadSnapshot {
+    owner: operit_store::Transaction::Owner,
+    token: String,
+    superseded: Option<operit_store::RuntimeFileSyncStore::RuntimeFileSyncReference>,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -7,18 +7,10 @@ use operit_store::PluginStorage::PLUGIN_STORAGE_SYNC_DOMAIN;
 use operit_store::SyncOperationStore::SyncOperation;
 use std::collections::BTreeMap;
 use operit_store::PreferenceMerge::{self, PreferenceMergeSchema};
-use operit_store::Transaction::{Owner, Snapshot, kernel::{ApplyError, Registry, Participant, Source}};
-use operit_store::RuntimeFileSyncStore::{FileCorrectionReference, FileCoverage};
+use operit_store::Transaction::{Owner, Snapshot, kernel::{ApplyError, CorrectionFile, Registry, Participant, Source}};
+use operit_store::RuntimeFileSyncStore::{FileCorrectionReference, FileCoverage, RuntimeFileSyncReference};
 use operit_store::PluginStorage;
 use serde_json::{json, Value};
-
-/// File contents and their durable replay boundary travel together.
-#[derive(serde::Serialize, serde::Deserialize)]
-struct CorrectionFile {
-    snapshot: Snapshot,
-    content: Option<String>,
-    definition: Option<Value>,
-}
 
 impl OperitApplication {
     /// Opens export sources after preference preparation, independently of owner materialization.
@@ -227,23 +219,38 @@ impl OperitApplication {
         Ok(result)
     }
     /// Captures one CAS-bound file or its coverage through the same owner path.
-    pub(super) fn exportConsistencySnapshot(&self, owner: Owner, token: &str, coverage_only: bool) -> Result<Value,String> {
+    pub(super) fn exportConsistencySnapshot(&self, owner: Owner, token: &str, coverage_only: bool,
+        superseded: Option<RuntimeFileSyncReference>) -> Result<Value,String> {
         let pending = self.runtimeSyncOperationStore()?.pendingOperations().map_err(|e|e.to_string())?;
         let schema = PreferenceSpaceMerge::schema();
         let registry = self.transactionRegistryForPath(&schema,&pending,Some(&owner.path))?;
         let mut snapshot = registry.snapshot(&owner)?;
         if snapshot.token()? != token { return Err("Snapshot changed; synchronize again".into()); }
         snapshot.covered.extend(pending.iter().filter(|op|registry.target(op).as_ref()==Ok(&owner.path)).map(|op|op.opId.clone()));
+        let files = self.runtimeFileSyncStore()?;
         if coverage_only {
-            return serde_json::to_value(self.runtimeFileSyncStore()?.storeJsonBlob(&FileCoverage { owner, covered: snapshot.covered })?).map_err(|e|e.to_string());
+            let partitions = if snapshot.data.sql.is_some() && snapshot.damage.is_none() {
+                Some(snapshot.sql_partitions()?)
+            } else { None };
+            let coverage = FileCoverage { owner, covered: snapshot.covered, partitions };
+            return serde_json::to_value(files.storeJsonBlob(&coverage)?).map_err(|e|e.to_string());
         }
+        // Both peers already hold the losing coverage. Send only the other half of the union.
+        let reuse = if let Some(reference) = &superseded {
+            let peer: FileCoverage = files.readJsonBlob(reference)?;
+            if peer.owner != owner { return Err("Superseded file owner differs".into()); }
+            snapshot.covered.retain(|id| !peer.covered.contains(id));
+            peer.partitions.as_ref().map(|base| snapshot.retain_changed_partitions(base)).transpose()?
+        } else { None };
         let content = if owner.backend == operit_store::Transaction::Backend::DataStore {
             let storage = self.hostManager.runtimeStorageHost.clone().ok_or("Runtime storage is unavailable")?;
             let declaration = schema.owner(&owner.path)?.ok_or("Unknown preference file")?;
             Some(operit_store::Transaction::preference::file_snapshot(&(declaration.open)(storage,&owner.path),token).map_err(|e|e.to_string())?)
         } else { None };
         let definition = registry.snapshot_definition(&owner)?;
-        serde_json::to_value(self.runtimeFileSyncStore()?.storeJsonBlob(&CorrectionFile { snapshot, content, definition })?).map_err(|e|e.to_string())
+        let base = superseded.map(|reference| reference.contentHash);
+        let correction = CorrectionFile { snapshot, content, definition, base, reuse };
+        serde_json::to_value(files.storeJsonBlob(&correction)?).map_err(|e|e.to_string())
     }
     /// Applies a correction against the advertised owner version under the application lock.
     pub(super) fn repairConsistencySnapshot(&self, owner: Owner, expected: &str, reference: FileCorrectionReference) -> Result<bool,String> {
@@ -256,6 +263,9 @@ impl OperitApplication {
             source
         } else { files.readJsonBlob(&reference.source)? };
         if source.snapshot.data.owner != owner { return Err("Correction file owner differs".into()); }
+        if source.base.as_ref() != reference.superseded.as_ref().map(|base| &base.contentHash) {
+            return Err("Correction coverage base differs".into());
+        }
         source.snapshot.covered.extend(reference.skipped);
         if let Some(reference) = reference.superseded {
             let superseded: FileCoverage = files.readJsonBlob(&reference)?;
@@ -268,7 +278,7 @@ impl OperitApplication {
         let missing = registry.owners.get(&owner.path).is_none_or(|owner|owner.snapshot.is_none());
         if expected.is_empty() != missing { return Ok(false); }
         if !missing {
-            return registry.repair_file(&owner,expected,&source.snapshot,source.content.as_deref(),source.definition.as_ref());
+            return registry.repair_correction(&owner, expected, source);
         }
         drop(registry);
         // A missing inventory entry is provisioned by the complete file, then committed as a baseline.
@@ -284,6 +294,6 @@ impl OperitApplication {
             },
         }
         let registry = self.transactionRegistryForPath(&schema,&pending,Some(&owner.path))?;
-        registry.repair_file(&owner,expected,&source.snapshot,source.content.as_deref(),source.definition.as_ref())
+        registry.repair_correction(&owner, expected, source)
     }
 }
