@@ -3,6 +3,7 @@ import { EXITS } from "./transitions";
 
 type Exit = (typeof EXITS)[keyof typeof EXITS];
 export type Clip = Mood | Exit["clip"];
+type Details = "closed" | "hidden" | "shown";
 type Selection = { clip: Clip; duration?: number };
 type Playback = { clip: Clip; startedAt: number; cancelExit?: () => void };
 const exits: Partial<Record<Clip, Exit>> = EXITS;
@@ -17,6 +18,7 @@ export interface Port {
   capabilities(): Promise<{ scope: string; permissionGranted: boolean }>;
   windows(): Promise<ToolPkg.FloatingWindowInfo[]>;
   set(id: string, content: ToolPkg.FloatingWindowContent | null): Promise<string>;
+  hideDetails(): Promise<ToolPkg.FloatingWindowInfo>;
   respond(chatId: string, requestId: string, decision: ToolPkg.ToolPermissionDecision): Promise<void>;
   switchChat(chatId: string): Promise<unknown>;
   now(): number;
@@ -31,7 +33,7 @@ export class PetService {
   private background = false;
   private manual = false;
   private dismissed = false;
-  private details = false;
+  private details: Details = "closed";
   private completed: string | null = null;
   private finish: (() => void) | null = null;
   private ready = false;
@@ -73,27 +75,52 @@ export class PetService {
 
   /** Separates startup queries, resource reads and native window waits in diagnostics. */
   private async measure<T>(stage: string, work: () => Promise<T>, level: "info" | "debug" = "info"): Promise<T> {
-    const startedAt = Date.now();
-    this.port.log(level, "stage.begin", { operation: this.operation, stage });
+    const operation = this.operation, startedAt = Date.now();
+    this.port.log(level, "stage.begin", { operation, stage });
     try {
       const result = await work();
-      this.port.log(level, "stage.done", { operation: this.operation, stage, elapsedMs: Date.now() - startedAt });
+      this.port.log(level, "stage.done", { operation, stage, elapsedMs: Date.now() - startedAt });
       return result;
     } catch (error) {
-      this.port.log("error", "stage.failed", { operation: this.operation, stage, elapsedMs: Date.now() - startedAt,
+      this.port.log("error", "stage.failed", { operation, stage, elapsedMs: Date.now() - startedAt,
         error: error instanceof Error ? error.message : String(error) });
       throw error;
     }
   }
 
-  /** Reads authoritative tasks once at activation, then consumes runtime events. */
-  private async initialize(): Promise<void> {
-    if (this.ready) return;
+  /** Reads live occupancy while retaining the more specific runtime phase for ongoing tasks. */
+  private async refreshTasks(): Promise<void> {
+    const snapshot = await this.measure("task-snapshot", () => this.port.snapshot());
+    const active = new Set(snapshot.filter(task => task.active).map(task => task.chatId));
+    for (const [id, task] of this.tasks) {
+      if (task.active && !active.has(id)) this.tasks.delete(id);
+    }
+    if (active.size) this.clearCompletion();
+    for (const task of snapshot) {
+      if (!task.active && task.state !== "error") continue;
+      const current = this.tasks.get(task.chatId);
+      this.tasks.set(task.chatId, current?.active && task.active && current.round === task.round ? current : task);
+    }
+  }
+
+  /** Loads settings and approvals once and refreshes tasks on explicit visibility checks. */
+  private async initialize(refresh = false): Promise<void> {
+    if (this.ready) {
+      if (refresh) await this.refreshTasks();
+      return;
+    }
     this.settings = validateSettings(await this.measure("load-settings", () => this.port.load()));
-    for (const task of await this.measure("task-snapshot", () => this.port.snapshot())) if (task.active || task.state === "error") this.tasks.set(task.chatId, task);
+    await this.refreshTasks();
     this.approvals = await this.measure("approval-snapshot", () => this.port.approvals());
     this.ready = true;
     this.port.log("info", "initialized", { operation: this.operation, settings: this.settings, tasks: this.tasks.size, approvals: this.approvals.length });
+  }
+
+  /** Cancels the idle transition when a runtime event or snapshot reports new work. */
+  private clearCompletion(): void {
+    this.finish?.(); this.finish = null;
+    this.completed = null;
+    for (const [id, task] of this.tasks) if (task.state === "completed") this.tasks.delete(id);
   }
 
   /** Computes the current presentation without storing conversation contents. */
@@ -151,7 +178,8 @@ export class PetService {
   }
 
   /** Updates task information immediately while keeping the current clip's playback identity. */
-  private async render(): Promise<void> {
+  private async render(details = this.details): Promise<{ details: Promise<unknown> }> {
+    if (this.terminated || !this.settings.enabled) details = "closed";
     const view = this.view();
     const reason = this.terminated ? "terminated" : !this.settings.enabled ? "disabled" : this.dismissed ? "dismissed"
       : !this.manual && this.settings.backgroundOnly && !this.background ? "foreground"
@@ -159,7 +187,7 @@ export class PetService {
       : this.manual ? "manual" : this.settings.backgroundOnly ? "background" : "always";
     const visible = ["manual", "background", "always"].includes(reason);
     const decision = { visible, reason, background: this.background, manual: this.manual, dismissed: this.dismissed, terminated: this.terminated,
-      settings: this.settings, mood: view.mood, activeTasks: view.count, approvals: this.approvals.length, details: this.details };
+      settings: this.settings, mood: view.mood, activeTasks: view.count, approvals: this.approvals.length, details };
     const key = JSON.stringify(decision);
     if (key !== this.decision) {
       this.decision = key;
@@ -182,24 +210,35 @@ export class PetService {
       this.startPlayback(selection);
     }
     if (view.mood !== "completed" || !this.playing?.cancelExit) this.scheduleCompletion();
-    if (this.details && !this.terminated && this.settings.enabled && !this.dismissed) {
-      await this.port.set("details", { route: DETAILS_ROUTE, state: { view }, options: { width: 360, height: 460, alwaysOnTop: true, focusable: false, draggable: true } });
-    } else { this.details = false; await this.port.set("details", null); }
+    // The host serializes window mutations. Only the requesting UI waits for the details reply.
+    const result = this.updateDetails(details, view);
+    void result.catch(() => { /* measure already logged the failed host operation. */ });
+    return { details: result };
+  }
+
+  /** Hides a self-collapsing window and releases its session on lifecycle cleanup. */
+  private updateDetails(target: Details, view: View): Promise<unknown> {
+    if (target === this.details && target !== "shown") return Promise.resolve();
+    this.details = target;
+    if (target === "hidden") return this.measure("details.hide", () => this.port.hideDetails());
+    if (target === "closed") return this.measure("details.close", () => this.port.set("details", null));
+    return this.measure("details.set", () => this.port.set("details", {
+      route: DETAILS_ROUTE, state: { view }, options: { width: 360, height: 460, alwaysOnTop: true, focusable: false, draggable: true },
+    }), "debug");
   }
 
   /** Accepts structured runtime changes and never celebrates cancellation or idle transitions. */
   runtime(event: ToolPkg.ChatRuntimeEventPayload): Promise<void> {
     return this.enqueue(async () => {
       await this.initialize();
-      for (const id of event.activeChatIds) if (!this.tasks.has(id)) this.tasks.set(id, { chatId: id, active: true, state: "processing", message: "正在处理" });
-      for (const [id, task] of this.tasks) if ((task.active && !event.activeChatIds.includes(id) && id !== event.chatId)
-        || (event.isActive && task.state === "completed")) this.tasks.delete(id);
+      // activeChatIds only lists loading chats. A different chat can still be summarizing.
+      if (event.isActive) this.clearCompletion();
+      for (const id of event.activeChatIds) if (!this.tasks.get(id)?.active) this.tasks.set(id, { chatId: id, active: true, state: "processing", message: "正在处理" });
       if (event.isActive || event.state === "error" || event.state === "completed") this.tasks.set(event.chatId, {
         chatId: event.chatId, state: event.state, active: event.isActive, message: event.message ?? "",
         title: event.taskTitle || this.tasks.get(event.chatId)?.title, round: event.currentRound, toolName: event.toolName,
       });
       else this.tasks.delete(event.chatId);
-      if (event.isActive) { this.completed = null; this.finish?.(); this.finish = null; }
       if (event.state === "completed" && this.completed !== event.chatId) {
         this.completed = event.chatId;
         this.finish?.(); this.finish = null;
@@ -217,31 +256,29 @@ export class PetService {
   lifecycle(event: ToolPkg.AppLifecycleEvent, origin: Record<string, unknown> = {}): Promise<void> {
     return this.enqueue(async () => {
       if (event === "application_on_terminate") {
-        this.terminated = true; this.details = false;
+        this.terminated = true;
         this.position = null;
         this.stopPlayback();
-        this.completed = null;
-        this.finish?.(); this.finish = null;
-        await this.port.set("cat", null); await this.port.set("details", null);
-        this.presentation = "closed";
+        this.clearCompletion();
+        await this.render("closed");
         return;
       }
       if (event === "application_on_create") this.terminated = false;
-      await this.initialize();
       const background = event === "application_on_background";
+      await this.initialize(background && !this.background && this.settings.enabled && this.view().mood === "idle");
       this.port.log("info", "lifecycle", { operation: this.operation, event, ...origin, previousBackground: this.background, background,
         unchanged: background === this.background, manual: this.manual, dismissed: this.dismissed });
       if (background !== this.background) { this.manual = false; this.dismissed = false; }
       this.background = background;
-      if (!this.background) this.details = false;
-      await this.render();
+      await this.render(background ? this.details : "closed");
     }, "lifecycle", { event, ...origin }, "info");
   }
 
   /** Executes user controls only in the main runtime and returns the actual host status. */
-  request(request: Request): Promise<Status> {
-    return this.enqueue(async () => {
-      await this.initialize();
+  async request(request: Request): Promise<Status> {
+    const result = await this.enqueue(async () => {
+      await this.initialize(request.kind === "status" || request.kind === "show" || (request.kind === "details" && this.view().mood === "idle"));
+      let details = this.details;
       switch (request.kind) {
         case "save": {
           const settings = validateSettings(request.settings);
@@ -249,9 +286,12 @@ export class PetService {
           break;
         }
         case "show": this.manual = true; this.dismissed = false; break;
-        case "hide": this.manual = false; this.dismissed = true; this.details = false; break;
-        case "details": this.details = true; break;
-        case "closeDetails": this.details = false; break;
+        case "hide":
+          this.manual = false; this.dismissed = true;
+          if (details === "shown") details = "hidden";
+          break;
+        case "details": if (!this.dismissed) details = "shown"; break;
+        case "closeDetails": if (details === "shown") details = "hidden"; break;
         case "switchChat": await this.port.switchChat(request.chatId); break;
         case "respond":
           if (!["allow", "deny", "allow_session"].includes(request.decision)) throw new Error("无效的审批决策");
@@ -261,9 +301,10 @@ export class PetService {
         case "status": break;
         default: throw new Error("未知的任务猫操作");
       }
-      await this.render();
-      const caps = await this.port.capabilities();
-      return { settings: this.settings, scope: caps.scope, permissionGranted: caps.permissionGranted, view: this.view(), presentation: this.presentation };
+      return this.render(details);
     }, "request", { kind: request.kind }, request.kind === "status" ? "debug" : "info");
+    await result.details;
+    const caps = await this.port.capabilities();
+    return { settings: this.settings, scope: caps.scope, permissionGranted: caps.permissionGranted, view: this.view(), presentation: this.presentation };
   }
 }
