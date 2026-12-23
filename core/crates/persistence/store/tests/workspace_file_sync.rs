@@ -504,6 +504,8 @@ fn file_to_directory_and_back_replicate_in_order() {
 struct CountingHost {
     inner: Arc<NativeRuntimeStorageHost>,
     workspaceReads: AtomicUsize,
+    subscriptionReads: AtomicUsize,
+    subscriptionChecks: AtomicUsize,
     inventoryWrites: AtomicUsize,
     failInventoryAt: AtomicUsize,
     failFlush: std::sync::atomic::AtomicBool,
@@ -527,6 +529,9 @@ impl RuntimeStorageHost for CountingHost {
         self.inner.workspaceRootDir()
     }
     fn readBytes(&self, path: &str) -> HostResult<Vec<u8>> {
+        if path == "runtime/sync/workspace_subscriptions.json" {
+            self.subscriptionReads.fetch_add(1, Ordering::SeqCst);
+        }
         if path.starts_with("workspaces/") {
             self.workspaceReads.fetch_add(1, Ordering::SeqCst);
         }
@@ -579,6 +584,9 @@ impl RuntimeStorageHost for CountingHost {
         self.inner.delete(path, recursive)
     }
     fn exists(&self, path: &str) -> HostResult<bool> {
+        if path == "runtime/sync/workspace_subscriptions.json" {
+            self.subscriptionChecks.fetch_add(1, Ordering::SeqCst);
+        }
         if self.deniedExists.lock().unwrap().contains(path) {
             return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into());
         }
@@ -605,7 +613,7 @@ impl CountedNode {
     /// Reuses the native node fixture while instrumenting only workspace content reads.
     fn new() -> Self {
         let node = Node::new();
-        let host = Arc::new(CountingHost { inner: node.host.clone(), workspaceReads: AtomicUsize::new(0), inventoryWrites: AtomicUsize::new(0), failInventoryAt: AtomicUsize::new(0), failFlush: Default::default(), batchFlushes: AtomicUsize::new(0), directoryListings: Default::default(), removeBeforeMetadata: Default::default(), deniedReads: Default::default(), deniedExists: Default::default(), deniedListings: Default::default() });
+        let host = Arc::new(CountingHost { inner: node.host.clone(), workspaceReads: AtomicUsize::new(0), subscriptionReads: AtomicUsize::new(0), subscriptionChecks: AtomicUsize::new(0), inventoryWrites: AtomicUsize::new(0), failInventoryAt: AtomicUsize::new(0), failFlush: Default::default(), batchFlushes: AtomicUsize::new(0), directoryListings: Default::default(), removeBeforeMetadata: Default::default(), deniedReads: Default::default(), deniedExists: Default::default(), deniedListings: Default::default() });
         let journal = SyncOperationStore::new(host.clone(), SYNC);
         Self { host, _node: node, _journal: journal }
     }
@@ -616,6 +624,43 @@ impl CountedNode {
         self.host.workspaceReads.load(Ordering::SeqCst)
     }
 
+}
+
+/// Deferred refresh reads consent once per batch and observes new consent on the next batch.
+#[test]
+fn deferred_materialization_reuses_subscriptions_only_within_each_batch() {
+    let source = Node::new();
+    source.write("workspaces/project/report.txt", b"report");
+    source.workspace().scan().unwrap();
+    let operation = source.ops().pop().unwrap();
+    let reference = RuntimeFileSyncStore::requiredBlob(&operation).unwrap().unwrap();
+    let target = CountedNode::new();
+    RuntimeFileSyncStore::new(target.host.clone(), SYNC).writeBlob(&reference, b"report").unwrap();
+    let mut deferred = serde_json::Map::new();
+    for index in 0..3900 {
+        deferred.insert(format!("workspaces/unopened/{index}.txt"), operation.payload.clone());
+    }
+    for path in ["workspaces/project/report.txt", "workspaces/later/report.txt"] {
+        deferred.insert(path.into(), operation.payload.clone());
+    }
+    let state = serde_json::json!({"files": {}, "deferred": deferred, "pending": null});
+    target.host.writeBytes("runtime/sync/workspace_inventory.json", &serde_json::to_vec(&state).unwrap()).unwrap();
+    target.workspace().subscribe(&["workspaces/project".into()]).unwrap();
+
+    for (batch, roots) in [vec!["workspaces/project".into()], vec!["workspaces/later".into()]].into_iter().enumerate() {
+        if batch == 1 { target.workspace().subscribe(&roots).unwrap(); }
+        let reads = target.host.subscriptionReads.load(Ordering::SeqCst);
+        let checks = target.host.subscriptionChecks.load(Ordering::SeqCst);
+        target.host.directoryListings.lock().unwrap().clear();
+        target.workspace().materializeDeferred().unwrap();
+        assert_eq!(target.host.subscriptionReads.load(Ordering::SeqCst) - reads, 1);
+        assert_eq!(target.host.subscriptionChecks.load(Ordering::SeqCst) - checks, 1);
+        assert_eq!(target.host.readBytes(&format!("{}/report.txt", roots[0])).unwrap(), b"report");
+        assert_eq!(target.workspace().pendingFileCount(&["workspaces/unopened".into()]).unwrap(), 3900);
+        assert!(!target.host.exists("workspaces/unopened").unwrap());
+        assert!(!target.host.directoryListings.lock().unwrap().iter().any(|path| path.starts_with("workspaces/unopened")));
+        assert_eq!(target.workspace().downloadPending("workspaces/later/report.txt").unwrap(), batch == 0);
+    }
 }
 
 /// Inaccessible files and trees retain their observations while readable siblings keep syncing.

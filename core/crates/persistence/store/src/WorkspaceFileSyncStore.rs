@@ -509,11 +509,18 @@ impl WorkspaceFileSyncStore {
 
     /// Reuses received-file recovery and policy checks in scanning and receipt refresh.
     fn materializeDeferredUnlocked(&self, state: &mut ScanState, dirty: &BTreeSet<String>, revision: u64, skipped: &mut ScanSkips) -> Result<(), String> {
+        let mut subscriptions = None;
         for (path, next) in state.deferred.clone() {
             if !FileUtils::isPortableFilePath(&path) || isSkipped(&path, dirty) { continue; }
             let _mutation = self.lock.mutation.lock().map_err(|e| e.to_string())?;
             if self.lock.revision.load(Ordering::Acquire) != revision { return Ok(()); }
-            if self.scanRead(self.acceptsForScan(&path, next.as_ref(), Some(state)), &path, skipped)?.unwrap_or(false) {
+            // Keep consent local to this batch; later batches see concurrent subscriptions.
+            if subscriptions.is_none() {
+                subscriptions = self.scanRead(self.subscribedRoots().map_err(HostError::new), &path, skipped)?;
+            }
+            let Some(subscriptions) = &subscriptions else { continue; };
+            if !subscriptions.contains(&managedDirectory(&path)?) { continue; }
+            if self.scanRead(self.acceptsPolicyForScan(&path, next.as_ref(), Some(state)), &path, skipped)?.unwrap_or(false) {
                 if let Some(snapshot) = &next {
                     if !self.files().hasBlob(&snapshot.reference)? { continue; }
                 }
