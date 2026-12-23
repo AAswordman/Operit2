@@ -5,7 +5,7 @@ use operit_store::SyncOperationStore::{
 };
 use operit_store::Transaction::digest;
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 #[cfg(test)]
 #[path = "ChatMessageSyncTests.rs"]
@@ -13,7 +13,7 @@ mod tests;
 
 const MAX_BASES: usize = 16;
 const MAX_ADVERTISED: usize = 4;
-const MAX_PART_BYTES: usize = 512 * 1024;
+const MAX_CACHED_PART_BYTES: usize = MAX_BASES * 512 * 1024;
 
 #[derive(Default)]
 pub(crate) struct ChatMessageSync {
@@ -26,9 +26,25 @@ pub(crate) struct Base {
     entity: String,
     sequence: i64,
     hash: String,
-    parts: Arc<Vec<Value>>,
+    parts: Arc<Vec<Arc<Part>>>,
     received: bool,
     active: bool,
+}
+
+struct Part {
+    row: Value,
+    bytes: usize,
+}
+
+/// Counts shared rows once while charging each retained revision for its array.
+fn retainedPartBytes(bases: &[Base]) -> usize {
+    let mut seen = HashSet::new();
+    bases.iter().map(|base| {
+        base.parts.len() + 1 + base.parts.iter()
+            .filter(|part| seen.insert(Arc::as_ptr(part)))
+            .map(|part| part.bytes)
+            .sum::<usize>()
+    }).sum()
 }
 
 /// Limits reuse to one author's earlier revision of this exact assistant message.
@@ -45,35 +61,55 @@ fn assistantMessage(op: &SyncOperation) -> bool {
 }
 
 impl ChatMessageSync {
-    /// Retains a bounded window across skipped, concurrent and unacknowledged exports.
-    fn remember(&self, op: &SyncOperation, hash: String, received: bool) {
+    /// Shares unchanged rows within one total budget without replacing an in-use base.
+    fn remember(&self, op: &SyncOperation, hash: String, received: bool, protected: &[Base]) {
         let Some(parts) = op.payload["partRows"].as_array() else { return };
-        if parts.is_empty()
-            || parts.len() > 1024
-            || parts.iter().map(|p| p["content"].as_str().map_or(0, str::len)).sum::<usize>() > MAX_PART_BYTES
-            || !serde_json::to_vec(parts).is_ok_and(|v| v.len() <= MAX_PART_BYTES)
-        {
+        if parts.is_empty() || parts.len() > 1024 {
             return;
         }
-        let base = Base {
-            origin: op.originDeviceId.clone(),
-            entity: op.entityId.clone(),
-            sequence: op.sequence,
-            hash,
-            parts: Arc::new(parts.clone()),
-            received,
-            active: true,
-        };
+        let Ok(sizes) = parts.iter()
+            .map(|part| serde_json::to_vec(part).map(|bytes| bytes.len()))
+            .collect::<Result<Vec<_>, _>>() else { return };
+        if sizes.iter().sum::<usize>() + parts.len() + 1 > MAX_CACHED_PART_BYTES {
+            return;
+        }
         self.recent.rcu(|old| {
-            if old.iter().any(|b| b.hash == base.hash && (b.received || !received)) {
+            if old.iter().any(|b| b.hash == hash && (b.received || !received)) {
                 return old.clone();
             }
-            Arc::new(
-                std::iter::once(base.clone())
-                    .chain(old.iter().filter(|b| b.hash != base.hash).cloned())
-                    .take(MAX_BASES)
-                    .collect(),
-            )
+            let same_message = |b: &&Base| b.origin == op.originDeviceId && b.entity == op.entityId;
+            // Keep the preceding revision available for repeated, in-flight deliveries too.
+            let previous = old.iter().find(same_message);
+            let parts = parts.iter().zip(&sizes).enumerate().map(|(index, (row, bytes))| {
+                let shared = old.iter().filter(same_message)
+                    .filter_map(|base| base.parts.get(index))
+                    .find(|part| part.row == *row);
+                match shared {
+                    Some(part) => part.clone(),
+                    None => Arc::new(Part { row: row.clone(), bytes: *bytes }),
+                }
+            }).collect();
+            let base = Base {
+                origin: op.originDeviceId.clone(),
+                entity: op.entityId.clone(),
+                sequence: op.sequence,
+                hash: hash.clone(),
+                parts: Arc::new(parts),
+                received,
+                active: true,
+            };
+            let mut bases = std::iter::once(base)
+                .chain(old.iter().filter(|b| b.hash != hash).cloned())
+                .collect::<Vec<_>>();
+            while bases.len() > MAX_BASES || retainedPartBytes(&bases) > MAX_CACHED_PART_BYTES {
+                let removable = (1..bases.len()).rev().find(|&index| {
+                    !previous.is_some_and(|b| b.hash == bases[index].hash)
+                        && !protected.iter().any(|b| b.hash == bases[index].hash)
+                });
+                let Some(index) = removable else { return old.clone() };
+                bases.remove(index);
+            }
+            Arc::new(bases)
         });
     }
 
@@ -128,12 +164,13 @@ impl ChatMessageSync {
         op.payload.sort_all_objects();
         let hash = digest(&op)?;
         if streaming {
-            self.remember(&op, hash.clone(), false);
+            self.remember(&op, hash.clone(), false, bases);
         }
         let Some(base) = base else { return Ok(op) };
         let parts = op.payload["partRows"].as_array_mut().ok_or("Missing assistant message parts")?;
         let mut changed = false;
         for (part, previous) in parts.iter_mut().zip(base.parts.iter()) {
+            let previous = &previous.row;
             if part == previous {
                 *part = Value::Null;
                 changed = true;
@@ -181,7 +218,7 @@ impl ChatMessageSync {
             if part.is_object() {
                 continue;
             }
-            let previous = base.parts.get(index).ok_or("Missing chat part base")?;
+            let previous = &base.parts.get(index).ok_or("Missing chat part base")?.row;
             if part.is_null() {
                 *part = previous.clone();
             } else {
@@ -204,7 +241,7 @@ impl ChatMessageSync {
     pub(crate) fn committed<'a>(&self, operations: impl Iterator<Item = &'a SyncOperation>) {
         for op in operations.filter(|op| assistantMessage(op)) {
             if op.payload["messageRows"][0]["completedAt"] == 0 {
-                self.remember(op, digest(op).expect("JSON operation is serializable"), true);
+                self.remember(op, digest(op).expect("JSON operation is serializable"), true, &[]);
             } else if self.recent.load().iter().any(|b| matchesMessage(b, op) && b.received && b.active) {
                 // A completion closes advertisements but in-flight repeats still need their base.
                 self.recent.rcu(|old| {
