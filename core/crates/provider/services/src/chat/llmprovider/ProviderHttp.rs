@@ -449,7 +449,7 @@ pub(super) struct ResponseBody {
 }
 
 impl ResponseBody {
-    /// Bounds each wait for nonempty bytes after model output has started.
+    /// Bounds each wait for nonempty bytes; callers opt in before and after first output.
     pub(super) async fn next_chunk(&mut self, has_output: bool) -> Option<Result<Vec<u8>, AiServiceError>> {
         let mut chunks = self.filter(|chunk| std::future::ready(!matches!(chunk, Ok(bytes) if bytes.is_empty())));
         if !has_output {
@@ -513,7 +513,7 @@ async fn stream_idle_error() -> AiServiceError {
     let millis = std::env::var("OPERIT_PROVIDER_STREAM_IDLE_TIMEOUT_MS")
         .ok().and_then(|value| value.parse::<u64>().ok())
         .filter(|millis| *millis >= 10_000)
-        .unwrap_or(90_000);
+        .unwrap_or(45_000);
     match defaultHostRuntimeTaskSchedulerHost().waitForHostRuntimeDelay(millis).await {
         Ok(()) => AiServiceError::ConnectionFailed(format!("Model response stream idle for {millis}ms without data")),
         Err(error) => AiServiceError::RequestFailed(error.to_string()),

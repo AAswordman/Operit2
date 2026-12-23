@@ -19,7 +19,7 @@ use super::StreamingResponseLines::SseDecoder;
 use super::StructuredToolCallBridge::StructuredToolCallBridge;
 use super::ThinkingDialect::{apply_thinking, ThinkingDialect};
 use crate::chat::llmprovider::AIService::{
-    response_stream_from_chunks, retry_error_text, retry_message, AIService, AiServiceError,
+    is_stream_stall, response_stream_from_chunks, retry_error_text, retry_message, AIService, AiServiceError,
     SendMessageRequest, SharedAiResponseStream, ExtendedTokenCounts, TokenCounts,
     parse_extended_usage_counts,
 };
@@ -422,12 +422,10 @@ impl OpenAIProvider {
         state.reportedUsage = Some(reported);
     }
 
-    /// Slow Chat Completions requests can still be computing when the usual deadline expires.
+    /// Every protocol shares the first-output deadline; a byte-level watchdog
+    /// after the headers keeps buffering relays and slow models safe from it.
     fn first_output_deadline(&self) -> FirstOutputDeadline {
-        match self.provider_type.as_str() {
-            "OPENAI" | "OPENAI_GENERIC" => FirstOutputDeadline::unbounded(),
-            _ => FirstOutputDeadline::default(),
-        }
+        FirstOutputDeadline::default()
     }
 
     /// Preserves the previous attempt's measurements before the provider retry loop continues.
@@ -1025,7 +1023,7 @@ impl OpenAIProvider {
         let result = async {
             loop {
                 let item = tokio::select! {
-                    item = response_stream.next_chunk(first_output.has_output()) => item,
+                    item = response_stream.next_chunk(true) => item,
                     _ = &mut cancelled => return Err(AiServiceError::RequestCancelled),
                 };
                 let Some(item) = item else { break; };
@@ -2147,6 +2145,7 @@ impl OpenAIProvider {
                         let mut emitter = StreamEmitter::new(producer.clone());
                         emitter.emit_savepoint(&request_savepoint_id);
                         let mut retryCount = 0;
+                        let mut stallRetryCount = 0;
                         let result = loop {
                             provider.begin_usage_attempt(retryCount > 0);
                             let attempt = retryCount + 1;
@@ -2189,7 +2188,8 @@ impl OpenAIProvider {
                                 Ok(()) => break Ok(()),
                                 Err(AiServiceError::RequestCancelled) => break Err(AiServiceError::RequestCancelled),
                                 Err(error) => {
-                                    retryCount += 1;
+                                    let stalled = is_stream_stall(&error);
+                                    if stalled { stallRetryCount += 1; } else { retryCount += 1; }
                                     AppLogger::e(
                                         PROVIDER_TRANSPORT_LOG_TAG,
                                         &format!(
@@ -2199,17 +2199,22 @@ impl OpenAIProvider {
                                             error,
                                         ),
                                     );
+                                    // Stall retries are capped on their own so a dead
+                                    // relay cannot loop forever, yet they never consume
+                                    // the ordinary failure budget.
                                     if !enable_retry || matches!(error, AiServiceError::ContextLimit(_))
                                         || retryCount
                                             > super::LlmRetryPolicy::LlmRetryPolicy::MAX_RETRY_ATTEMPTS
+                                        || stallRetryCount > 10
                                     {
                                         break Err(error);
                                     }
                                     let _ = emitter.emit_rollback(&request_savepoint_id);
+                                    let visibleAttempt = if stalled { stallRetryCount } else { retryCount };
                                     if let Some(callback) = on_non_fatal_error.as_ref() {
-                                        callback(retry_message(&retry_error_text(&error), retryCount));
+                                        callback(retry_message(&retry_error_text(&error), visibleAttempt));
                                     }
-                                    if let Err(error) = provider.delayRetryOrCancel(retryCount).await {
+                                    if let Err(error) = provider.delayRetryOrCancel(if stalled { 1 } else { retryCount }).await {
                                         break Err(error);
                                     }
                                 }
@@ -2270,6 +2275,7 @@ impl OpenAIProvider {
         let json_response = {
             let maxRetries = super::LlmRetryPolicy::LlmRetryPolicy::MAX_RETRY_ATTEMPTS;
             let mut retryCount = 0;
+            let mut stallRetryCount = 0;
             loop {
                 self.begin_usage_attempt(retryCount > 0);
                 let first_output = self.first_output_deadline();
@@ -2304,15 +2310,18 @@ impl OpenAIProvider {
                         if !enable_retry || matches!(error, AiServiceError::ContextLimit(_)) {
                             return Err(error);
                         }
-                        let newRetryCount = retryCount + 1;
-                        if newRetryCount > maxRetries {
+                        let stalled = is_stream_stall(&error);
+                        if stalled { stallRetryCount += 1; } else { retryCount += 1; }
+                        // Stall retries keep their own cap and never consume the
+                        // ordinary failure budget.
+                        if retryCount > maxRetries || stallRetryCount > 10 {
                             return Err(error);
                         }
+                        let visibleAttempt = if stalled { stallRetryCount } else { retryCount };
                         if let Some(on_non_fatal_error) = on_non_fatal_error.as_ref() {
-                            on_non_fatal_error(retry_message(&errorText, newRetryCount));
+                            on_non_fatal_error(retry_message(&errorText, visibleAttempt));
                         }
-                        self.delayRetryOrCancel(newRetryCount).await?;
-                        retryCount = newRetryCount;
+                        self.delayRetryOrCancel(if stalled { 1 } else { retryCount }).await?;
                         continue;
                     }
                 }

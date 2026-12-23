@@ -59,7 +59,7 @@ impl HostRuntimeTaskSchedulerHost for Scheduler {
 
     /// Keeps model output deadlines pending and rejects unexpected retry delays.
     fn waitForHostRuntimeDelay(&self, delay_ms: u64) -> HostRuntimeTurnFuture {
-        assert!(matches!(delay_ms, 90_000 | 120_000), "unexpected model delay: {delay_ms}");
+        assert!(matches!(delay_ms, 45_000 | 90_000 | 120_000), "unexpected model delay: {delay_ms}");
         Box::pin(std::future::pending())
     }
 }

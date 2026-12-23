@@ -102,6 +102,8 @@ pub enum AiServiceError {
     RequestCancelled,
     #[error("AI first output timed out after 120 seconds")]
     FirstOutputTimeout,
+    #[error("model response stalled without data")]
+    StreamStalled,
     #[error("connection failed: {0}")]
     ConnectionFailed(String),
     #[error("request failed: {0}")]
@@ -179,6 +181,9 @@ pub fn retry_error_text(error: &AiServiceError) -> String {
     if matches!(error, AiServiceError::FirstOutputTimeout) {
         return "AI 首字等待超过 120 秒".to_string();
     }
+    if matches!(error, AiServiceError::StreamStalled) {
+        return "连接停滞（长时间无数据），可能已中断".to_string();
+    }
     let message = error.to_string();
     let lower = message.to_ascii_lowercase();
     if lower.contains("timeout") || lower.contains("timed out") {
@@ -202,6 +207,15 @@ pub fn retry_error_text(error: &AiServiceError) -> String {
             AiServiceError::RequestCancelled => "请求已取消".to_string(),
             _ => message,
         }
+    }
+}
+
+/// Classifies transport stalls whose retries must not consume the failure budget.
+pub fn is_stream_stall(error: &AiServiceError) -> bool {
+    match error {
+        AiServiceError::StreamStalled => true,
+        AiServiceError::ConnectionFailed(message) => message.contains("stream idle for"),
+        _ => false,
     }
 }
 

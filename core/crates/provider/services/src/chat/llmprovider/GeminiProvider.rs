@@ -623,7 +623,7 @@ impl GeminiProvider {
                 return Err(AiServiceError::RequestCancelled);
             }
             let item = tokio::select! {
-                item = bytes_stream.next_chunk(first_output.has_output()) => item,
+                item = bytes_stream.next_chunk(true) => item,
                 _ = &mut cancelled => return Err(AiServiceError::RequestCancelled),
             };
             let Some(item) = item else {

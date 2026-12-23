@@ -845,6 +845,16 @@ fn buildHttpStreamClient(
     let mut builder = AsyncClient::builder()
         .connector_layer(connector::ConnectionTaskLayer)
         .danger_accept_invalid_certs(ignoreSsl);
+    // Android only: NAT tables and radio sleep silently drop idle sockets.
+    // Kernel keepalive probes surface a dead peer as a read error within
+    // ~45s of silence instead of holding the stream for the read timeout.
+    // Other platforms keep their default transport behavior.
+    #[cfg(target_os = "android")]
+    {
+        builder = builder
+            .tcp_keepalive(Duration::from_secs(15))
+            .tcp_nodelay(true);
+    }
     if connectTimeoutSeconds > 0 {
         builder = builder.connect_timeout(Duration::from_secs(connectTimeoutSeconds));
     }
