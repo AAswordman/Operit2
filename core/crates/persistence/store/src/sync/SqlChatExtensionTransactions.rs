@@ -91,6 +91,65 @@ fn recordInTransaction(
     observeOperation(transaction, &operation)
 }
 
+/// Validates imported namespaces and the ownership and selection of independent revisions.
+fn validateImportedMessageRows(
+    chat: &ChatEntity,
+    messages: &[MessageEntity],
+    variants: &[MessageVariantEntity],
+) -> Result<(), SqlChatSyncStoreError> {
+    for message in messages {
+        if message.chatId != chat.id {
+            return Err(SqlChatSyncStoreError::Message(
+                "Imported message belongs to a different chat".to_string(),
+            ));
+        }
+        crate::PluginExtensions::validatePluginExtensions(&message.pluginExtensions)?;
+    }
+    for variant in variants {
+        if variant.chatId != chat.id
+            || variant.variantIndex <= 0
+            || !messages
+                .iter()
+                .any(|message| message.timestamp == variant.messageTimestamp)
+        {
+            return Err(SqlChatSyncStoreError::Message(
+                "Imported variant has an invalid owning message or index".to_string(),
+            ));
+        }
+        crate::PluginExtensions::validatePluginExtensions(&variant.pluginExtensions)?;
+    }
+    for message in messages {
+        if message.selectedVariantIndex < 0
+            || (message.selectedVariantIndex > 0
+                && !variants.iter().any(|variant| {
+                    variant.messageTimestamp == message.timestamp
+                        && variant.variantIndex == message.selectedVariantIndex
+                }))
+        {
+            return Err(SqlChatSyncStoreError::Message(
+                "Imported selected variant does not exist".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Writes complete imported message revisions using the same row statements as sync replay.
+fn writeImportedMessageRows(
+    transaction: &mut SqliteTransaction<'_>,
+    messages: &[MessageEntity],
+    variants: &[MessageVariantEntity],
+    parts: &[MessagePartEntity],
+) -> Result<(), SqliteStoreError> {
+    for message in messages {
+        upsertMessage(transaction, message)?;
+    }
+    for variant in variants {
+        upsertVariant(transaction, variant)?;
+    }
+    replacePartRows(transaction, parts)
+}
+
 impl SqlChatSyncStore {
     /// Reads the complete map from one exact persisted row without accepting missing records.
     pub fn readPluginExtensions(
@@ -222,6 +281,40 @@ impl SqlChatSyncStore {
         publishSyncMutation();
         Ok(())
     }
+
+    /// Creates a chat and journals its bounded batches inside one SQLite transaction.
+    pub(crate) fn commitImportedChatMessageBatches(
+        &self,
+        chat: &ChatEntity,
+        write: impl FnOnce(
+            &mut dyn FnMut(ChatSyncPayload) -> Result<(), SqliteStoreError>,
+        ) -> Result<(), SqliteStoreError>,
+    ) -> Result<(), SqlChatSyncStoreError> {
+        let params = chatInsertParams(chat)?;
+        let createdAt = currentTimeMillis()?;
+        self.store.transaction(|transaction| {
+            requireLiveChatId(transaction, &chat.id)?;
+            transaction.execute(chatInsertSql(), params)?;
+            write(&mut |mut payload| {
+                validateImportedMessageRows(chat, &payload.messageRows, &payload.variantRows)
+                    .map_err(|error| SqliteStoreError::Message(error.to_string()))?;
+                writeImportedMessageRows(
+                    transaction, &payload.messageRows, &payload.variantRows, &payload.partRows,
+                )?;
+                // Each batch can replay independently even when its peers arrive out of order.
+                payload.chatRows.push(chat.clone());
+                recordInTransaction(transaction, &self.originDeviceId, payload, createdAt)
+            })
+        })?;
+        if let Err(error) = self.store.notifyInvalidated() {
+            operit_util::AppLogger::AppLogger::e(
+                "SqlChatSyncStore", &format!("Imported chat committed, but invalidation failed: {error}"),
+            );
+        }
+        publishSyncMutation();
+        Ok(())
+    }
+
     /// Imports complete chat and independent revision records in one transaction without a metadata side table.
     pub fn commitImportedChatRecords(
         &self,
@@ -231,40 +324,7 @@ impl SqlChatSyncStore {
         parts: Vec<MessagePartEntity>,
     ) -> Result<(), SqlChatSyncStoreError> {
         crate::PluginExtensions::validatePluginExtensions(&chat.pluginExtensions)?;
-        for message in &messages {
-            if message.chatId != chat.id {
-                return Err(SqlChatSyncStoreError::Message(
-                    "Imported message belongs to a different chat".to_string(),
-                ));
-            }
-            crate::PluginExtensions::validatePluginExtensions(&message.pluginExtensions)?;
-        }
-        for variant in &variants {
-            if variant.chatId != chat.id
-                || variant.variantIndex <= 0
-                || !messages
-                    .iter()
-                    .any(|message| message.timestamp == variant.messageTimestamp)
-            {
-                return Err(SqlChatSyncStoreError::Message(
-                    "Imported variant has an invalid owning message or index".to_string(),
-                ));
-            }
-            crate::PluginExtensions::validatePluginExtensions(&variant.pluginExtensions)?;
-        }
-        for message in &messages {
-            if message.selectedVariantIndex < 0
-                || (message.selectedVariantIndex > 0
-                    && !variants.iter().any(|variant| {
-                        variant.messageTimestamp == message.timestamp
-                            && variant.variantIndex == message.selectedVariantIndex
-                    }))
-            {
-                return Err(SqlChatSyncStoreError::Message(
-                    "Imported selected variant does not exist".to_string(),
-                ));
-            }
-        }
+        validateImportedMessageRows(&chat, &messages, &variants)?;
         let createdAt = currentTimeMillis()?;
         self.store.transaction(|transaction| {
             upsertChat(transaction, &chat)?;
@@ -280,13 +340,7 @@ impl SqlChatSyncStore {
                 "DELETE FROM messages WHERE chatId = ?1",
                 sqliteParams![chat.id],
             )?;
-            for message in &messages {
-                upsertMessage(transaction, message)?;
-            }
-            for variant in &variants {
-                upsertVariant(transaction, variant)?;
-            }
-            replacePartRows(transaction, &parts)?;
+            writeImportedMessageRows(transaction, &messages, &variants, &parts)?;
             let mut payload = payloadInTransaction(transaction, &chat.id, None)?;
             payload.deletions.push(ChatSyncDeletion {
                 tableName: DELETE_MESSAGES_FOR_CHAT.to_string(),

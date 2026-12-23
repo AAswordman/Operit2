@@ -431,7 +431,7 @@ void main() {
     ('completed', false),
     ('completed', true),
   ]) {
-    testWidgets('execution stays open between parts: $ending / $override', (
+    testWidgets('group disclosure between parts: $ending / $override', (
       tester,
     ) async {
       final source = StreamController<MarkdownStreamEvent>();
@@ -463,7 +463,7 @@ void main() {
             'sequence': round * 3,
           }),
         );
-        if (override != false || round == 0) {
+        if (override == true || round == 0) {
           expect(find.byType(StreamingCursor), findsOneWidget);
         }
         await publish(
@@ -477,7 +477,7 @@ void main() {
           expect(find.textContaining('Executing'), findsOneWidget);
           expect(
             find.byType(ToolCallRow),
-            override == false ? findsNothing : findsNWidgets(round),
+            override != true ? findsNothing : findsNWidgets(round),
           );
         }
         await publish(
@@ -489,30 +489,31 @@ void main() {
           }),
         );
         if (round == 0) {
-          final fade = find
-              .ancestor(
-                of: find.byType(ToolCallRow),
-                matching: find.byType(FadeTransition),
-              )
-              .first;
-          expect(
-            tester.widget<FadeTransition>(fade).opacity.value,
-            lessThan(1),
-          );
-          await tester.pump(const Duration(milliseconds: 800));
-          expect(tester.widget<FadeTransition>(fade).opacity.value, 1);
+          expect(find.byType(ToolCallRow), findsNothing);
           if (override != null) {
             await tester.tap(find.textContaining('Executing').first);
-            await tester.pump(const Duration(milliseconds: 300));
-            if (override) {
+            await tester.pump();
+            final fade = find
+                .ancestor(
+                  of: find.byType(CustomScrollView),
+                  matching: find.byType(FadeTransition),
+                )
+                .first;
+            expect(
+              tester.widget<FadeTransition>(fade).opacity.value,
+              lessThan(1),
+            );
+            await tester.pump(const Duration(milliseconds: 800));
+            expect(tester.widget<FadeTransition>(fade).opacity.value, 1);
+            if (!override) {
               await tester.tap(find.textContaining('Executing').first);
               await tester.pump(const Duration(milliseconds: 300));
             }
           }
         }
         final row = find.byType(ToolCallRow).last;
-        final rowState = override == false ? null : tester.state(row);
-        if (override != false) {
+        final rowState = override != true ? null : tester.state(row);
+        if (override == true) {
           expect(tester.widget<ToolCallRow>(row).isStreaming, isTrue);
         }
         await publish(
@@ -529,9 +530,9 @@ void main() {
         expect(find.textContaining('Completed'), findsNothing);
         expect(
           find.byType(ToolCallRow),
-          override == false ? findsNothing : findsNWidgets(round + 1),
+          override != true ? findsNothing : findsNWidgets(round + 1),
         );
-        if (override != false) {
+        if (override == true) {
           expect(tester.state(row), same(rowState));
           expect(tester.widget<ToolCallRow>(row).isStreaming, isFalse);
           expect(

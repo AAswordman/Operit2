@@ -154,12 +154,18 @@ fn responses_prompt_cache_key_supports_generic_and_preserves_explicit_keys() {
             provider_type.into(), Vec::new(), false, false, false, Vec::new(), true,
             test_runtime_context(),
         );
-        let first = provider.create_request_body(&send_request(vec![
-            PromptTurn::new(PromptTurnKind::USER, "hello"),
-        ])).unwrap();
+        let mut request = send_request(vec![PromptTurn::new(PromptTurnKind::USER, "hello")]);
+        let (transport, first) = provider.prepare_request(&request).unwrap();
         let key = first["prompt_cache_key"].as_str()
             .unwrap_or_else(|| panic!("{provider_type} must attach a prompt cache key"));
         assert!(key.starts_with("operit_resp_"));
+        assert_eq!(transport.custom_headers, [("session-id".to_string(), key.to_string())]);
+        if provider_type != "OPENAI_CODEX" {
+            assert_eq!(transport.headers().unwrap()["session-id"], key);
+            request.stream = true;
+            let (stream, body) = provider.prepare_request(&request).unwrap();
+            assert_eq!(stream.headers().unwrap()["session-id"], body["prompt_cache_key"].as_str().unwrap());
+        }
         let mut follow_up = provider.create_request_body(&send_request(vec![
             PromptTurn::new(PromptTurnKind::SYSTEM, "updated context"),
             PromptTurn::new(PromptTurnKind::USER, "hello"),
@@ -175,9 +181,10 @@ fn responses_prompt_cache_key_supports_generic_and_preserves_explicit_keys() {
     }
 }
 
+/// Checks stable Codex routing across turns and preserves explicit session headers.
 #[test]
 fn codex_request_keeps_prompt_cache_key_and_attaches_session_id_header() {
-    use super::{attach_codex_session_header, OpenAIResponsesProvider};
+    use super::{attach_responses_session_header, OpenAIResponsesProvider};
     use crate::chat::llmprovider::ProviderMediaTestSupport::{send_request, test_runtime_context};
     use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
 
@@ -217,11 +224,11 @@ fn codex_request_keeps_prompt_cache_key_and_attaches_session_id_header() {
     assert_eq!(dynamic_system["prompt_cache_key"].as_str(), Some(first_key));
 
     let mut headers = Vec::new();
-    attach_codex_session_header(&mut headers, &first);
+    attach_responses_session_header(&mut headers, &first);
     assert_eq!(headers, vec![("session-id".to_string(), first_key.to_string())]);
 
     let mut custom = vec![("Session-Id".to_string(), "explicit-session".to_string())];
-    attach_codex_session_header(&mut custom, &first);
+    attach_responses_session_header(&mut custom, &first);
     assert_eq!(custom, vec![("Session-Id".to_string(), "explicit-session".to_string())]);
 }
 

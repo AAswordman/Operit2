@@ -2259,8 +2259,40 @@
     }
   },
   "settingsDataExportSection": "Export files",
-  "settingsDataExportChatJson": "Export chat JSON",
-  "settingsDataExportModelJson": "Export model settings JSON",
+  "settingsDataExportChatJson": "Export a chat as JSON",
+  "settingsDataExportModelJson": "Export a model as JSON",
+  "settingsDataJsonSection": "Chat and model JSON",
+  "settingsDataJsonModelExportHint": "The export excludes API keys.",
+  "settingsDataJsonImport": "Import Operit JSON",
+  "settingsDataJsonConvert": "Convert external JSON",
+  "settingsDataJsonNoChats": "No chats to export.",
+  "settingsDataJsonSourceFormat": "Choose the source format",
+  "settingsDataJsonMessagesFormat": "OpenAI-style messages",
+  "settingsDataJsonMessagesHint": "Use a message array or an object with a messages array and an optional title string. Each message needs a role (user, assistant, or system) and string content.",
+  "settingsDataJsonModelFormat": "OpenAI-compatible model",
+  "settingsDataJsonModelHint": "Use an object with the string fields name, model (model ID), and baseURL (API base URL).",
+  "settingsDataJsonPreviewTitle": "Operit JSON preview",
+  "settingsDataJsonChatPreview": "Chat • {name}\n{count, plural, one{1 message} other{{count} messages}}",
+  "@settingsDataJsonChatPreview": {
+    "placeholders": {
+      "name": {"type": "String"},
+      "count": {"type": "int"}
+    }
+  },
+  "settingsDataJsonModelPreview": "Model • {name}",
+  "@settingsDataJsonModelPreview": {
+    "placeholders": {
+      "name": {"type": "String"}
+    }
+  },
+  "settingsDataJsonImportHint": "Import creates a new item and keeps existing data.",
+  "settingsDataJsonImported": "Imported as a new item.",
+  "settingsDataJsonTransferError": "JSON transfer failed: {error}",
+  "@settingsDataJsonTransferError": {
+    "placeholders": {
+      "error": {"type": "String"}
+    }
+  },
   "settingsDataSnapshotBytes": "Snapshot size: {bytes} bytes",
   "@settingsDataSnapshotBytes": {
     "placeholders": {

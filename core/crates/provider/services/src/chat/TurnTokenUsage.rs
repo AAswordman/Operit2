@@ -1,13 +1,12 @@
 use std::sync::{Arc, Mutex};
 
 use super::enhance::MultiServiceManager::SharedAIServiceHandle;
-use super::llmprovider::AIService::{ExtendedTokenCounts, TokenCounts};
+use super::llmprovider::AIService::TokenCounts;
 use crate::runtime_support::ProviderRuntimeSupport;
 use operit_host_api::TimeUtils::currentTimeMillis;
 use operit_model::FunctionType::FunctionType;
-use operit_model::ProviderQuota::{
-    UsageRequestStatus,
-};
+use operit_model::ProviderQuota::UsageRequestStatus;
+use operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot;
 use operit_store::repository::UsageStatisticsStore::{
     UsageRequestCapture, UsageRequestSource, UsageStatisticsStore,
 };
@@ -183,13 +182,13 @@ impl TurnTokenUsage {
         request: &RequestTokenUsage,
         runtime: &dyn ProviderRuntimeSupport,
     ) -> TokenCounts {
-        self.finishRequestWithExtended(request, |providerModel, tokens, extended, reportedUsage| {
-            if let Some(usage) = reportedUsage {
+        self.settleRequest(request, |providerModel, tokens, reportedUsage| {
+            if reportedUsage.is_some() {
                 if let Err(error) = runtime.updateTokensForProviderModel(
                     providerModel,
-                    usage.totalInputTokens.unwrap_or(0),
-                    usage.billed_output_tokens().unwrap_or(0),
-                    usage.cachedInputTokens.unwrap_or(0),
+                    tokens.input,
+                    tokens.output,
+                    tokens.cached_input,
                 ) {
                     AppLogger::w(
                         TAG,
@@ -241,8 +240,8 @@ impl TurnTokenUsage {
                     inputTokens: tokens.input,
                     outputTokens: tokens.output,
                     cachedInputTokens: tokens.cached_input,
-                    cacheWriteTokens: extended.cache_write_input,
-                    reasoningTokens: extended.reasoning,
+                    cacheWriteTokens: reportedUsage.and_then(|u| u.cacheWriteTokens).unwrap_or(0),
+                    reasoningTokens: reportedUsage.and_then(|u| u.reasoningTokens).unwrap_or(0),
                     waitDurationMs,
                     outputDurationMs,
                     totalDurationMs,
@@ -267,48 +266,32 @@ impl TurnTokenUsage {
         request: &RequestTokenUsage,
         record: impl FnOnce(&str, &TokenCounts) -> Result<(), String>,
     ) -> TokenCounts {
-        self.finishRequestWithExtended(request, |providerModel, tokens, _, _| {
-            record(providerModel, tokens)
-        })
-        .await
+        self.settleRequest(request, |providerModel, tokens, _| record(providerModel, tokens)).await
     }
 
-    /// Settles counters once; telemetry write failures never change the request outcome.
-    async fn finishRequestWithExtended(
+    /// Settles a single report once, even if recording the request fails.
+    async fn settleRequest(
         &self,
         request: &RequestTokenUsage,
-        record: impl FnOnce(
-            &str,
-            &TokenCounts,
-            &ExtendedTokenCounts,
-            Option<&operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot>,
-        ) -> Result<(), String>,
+        record: impl FnOnce(&str, &TokenCounts, Option<&ProviderUsageSnapshot>) -> Result<(), String>,
     ) -> TokenCounts {
         let mut result = request.result.lock().await;
         if let Some(result) = result.as_ref() {
             return result.clone();
         }
-        let service = request.service.lock().await;
-        let tokens = TokenCounts {
-            input: service.input_token_count().max(0),
-            output: service.output_token_count().max(0),
-            cached_input: service.cached_input_token_count().max(0),
+        let (providerModel, reportedUsage) = {
+            let service = request.service.lock().await;
+            (service.provider_model(), service.reported_token_usage())
         };
-        let extended = ExtendedTokenCounts {
-            cache_write_input: service.cache_write_input_token_count().max(0),
-            reasoning: service.reasoning_token_count().max(0),
-        };
-        let providerModel = service.provider_model();
-        let reportedUsage = service.reported_token_usage();
-        drop(service);
+        let tokens = TokenCounts::from_reported(reportedUsage.as_ref());
         {
             let mut state = self.0.lock().expect("turn token usage mutex poisoned");
             state.snapshot.inputTokens += tokens.input;
             state.snapshot.outputTokens += tokens.output;
             state.snapshot.cachedInputTokens += tokens.cached_input;
-            state.lastRequestTokens = Some((tokens.input, tokens.output));
+            state.lastRequestTokens = reportedUsage.as_ref().map(|_| (tokens.input, tokens.output));
         }
-        if let Err(error) = record(&providerModel, &tokens, &extended, reportedUsage.as_ref()) {
+        if let Err(error) = record(&providerModel, &tokens, reportedUsage.as_ref()) {
             AppLogger::w(
                 TAG,
                 &format!("Failed to record request usage for {providerModel}: {error}"),
@@ -325,21 +308,26 @@ mod tests {
     use crate::chat::llmprovider::AIService::AIService;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    struct CounterService(Arc<Mutex<TokenCounts>>);
+    struct CounterService(Option<Arc<Mutex<TokenCounts>>>);
 
     impl AIService for CounterService {
-        /// Returns the current request's input count.
+        /// Exposes a local estimate distinct from every server report.
         fn input_token_count(&self) -> i64 {
-            self.0.lock().unwrap().input
+            90_227
         }
-        /// Returns the current request's cache count.
-        fn cached_input_token_count(&self) -> i64 {
-            self.0.lock().unwrap().cached_input
+
+        /// Returns the current request's report independently of the estimate.
+        fn reported_token_usage(&self) -> Option<ProviderUsageSnapshot> {
+            let counts = self.0.as_ref()?.lock().unwrap();
+            Some(ProviderUsageSnapshot {
+                totalInputTokens: Some(counts.input),
+                cachedInputTokens: Some(counts.cached_input),
+                outputTokens: Some(counts.output),
+                reasoningIncludedInOutput: true,
+                ..Default::default()
+            })
         }
-        /// Returns the current request's output count.
-        fn output_token_count(&self) -> i64 {
-            self.0.lock().unwrap().output
-        }
+
         /// Identifies the request's provider for accounting assertions.
         fn provider_model(&self) -> String {
             "TEST:model".into()
@@ -358,9 +346,34 @@ mod tests {
             cached_input: cached,
         }));
         let service: SharedAIServiceHandle = Arc::new(tokio::sync::Mutex::new(Box::new(
-            CounterService(counters.clone()),
+            CounterService(Some(counters.clone())),
         )));
         (service, counters)
+    }
+
+    /// An unreported tool request must not dilute a previous request's cache hit rate.
+    #[tokio::test]
+    async fn unreported_tool_request_keeps_measured_totals() {
+        let usage = TurnTokenUsage::default();
+        let (service, _) = counterService(100, 20, 97);
+        let first = usage.beginRequest(service, FunctionType::CHAT, UsageRequestSource::CHAT_RESPONSE, None);
+        usage.finishRequestWith(&first, |_, _| Ok(())).await;
+
+        let tool = usage.beginRequest(
+            Arc::new(tokio::sync::Mutex::new(Box::new(CounterService(None)))),
+            FunctionType::CHAT,
+            UsageRequestSource::TOOL_RESULT_RESPONSE,
+            None,
+        );
+        usage.settleRequest(&tool, |_, tokens, report| {
+            assert!(report.is_none());
+            assert_eq!((tokens.input, tokens.output, tokens.cached_input), (0, 0, 0));
+            Ok(())
+        }).await;
+        assert_eq!(usage.perRequestTokens(), None);
+        assert_eq!(usage.snapshot(), TurnTokenSnapshot {
+            inputTokens: 100, outputTokens: 20, cachedInputTokens: 97,
+        });
     }
 
     /// Records interrupted first-request usage exactly once when both terminal owners settle it.

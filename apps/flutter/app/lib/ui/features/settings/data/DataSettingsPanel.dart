@@ -5,6 +5,8 @@ import 'dart:convert';
 import 'dart:ui' as ui;
 
 import 'package:file_selector/file_selector.dart';
+import 'package:file_selector_platform_interface/file_selector_platform_interface.dart'
+    show FileSelectorPlatform;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -39,6 +41,15 @@ const XTypeGroup _diagnosticLogFileTypeGroup = XTypeGroup(
   label: 'Diagnostic log',
   extensions: <String>['log', 'txt'],
 );
+
+const XTypeGroup _jsonFileTypeGroup = XTypeGroup(
+  label: 'JSON',
+  extensions: <String>['json'],
+  mimeTypes: <String>['application/json'],
+  uniformTypeIdentifiers: <String>['public.json'],
+);
+
+enum _JsonPreviewAction { save, import }
 
 class DataSettingsPanel extends StatefulWidget {
   const DataSettingsPanel({
@@ -205,6 +216,318 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
     );
   }
 
+  /// Uses the conversation list metadata to select one export.
+  Future<void> _exportChatJson() {
+    final l10n = context.l10n;
+    return _exportJson<ChatHistoryListItem>(
+      title: l10n.settingsDataExportChatJson,
+      emptyMessage: l10n.settingsDataJsonNoChats,
+      fileName: 'operit-chat.json',
+      load: () =>
+          widget.clients.chatRuntimeHolderMain.chatHistoryListItemsFlow().first,
+      icon: Icons.chat_bubble_outline_rounded,
+      label: (chat) => chat.title,
+      detail: (chat) {
+        final date = DateTime.fromMillisecondsSinceEpoch(
+          int.parse(chat.updatedAt),
+        );
+        return [
+          if (chat.workspaceName != null) chat.workspaceName!,
+          MaterialLocalizations.of(context).formatMediumDate(date),
+          '${l10n.onboardingMessages} · ${chat.messageCount}',
+        ].join('   ');
+      },
+      export: (chat) => widget.clients.servicesSnapshotImportManager
+          .exportChatJson(chatId: chat.id),
+    );
+  }
+
+  /// Uses model summaries to select a single model and its provider.
+  Future<void> _exportModelJson() {
+    final l10n = context.l10n;
+    return _exportJson<ProviderModelSummary>(
+      title: l10n.settingsDataExportModelJson,
+      emptyMessage: l10n.settingsModelNoModels,
+      fileName: 'operit-model.json',
+      load: widget.clients.preferencesModelConfigManager.getAllModelSummaries,
+      icon: Icons.smart_toy_outlined,
+      label: (model) => model.modelId,
+      detail: (model) => model.providerName,
+      export: (model) =>
+          widget.clients.servicesSnapshotImportManager.exportModelJson(
+            providerId: model.providerId,
+            modelId: model.modelId,
+          ),
+    );
+  }
+
+  /// Lets the user choose an item before generating its staged export.
+  Future<void> _exportJson<T extends Object>({
+    required String title,
+    required String emptyMessage,
+    required String fileName,
+    required Future<List<T>> Function() load,
+    required String Function(T) label,
+    required IconData icon,
+    required String Function(T) detail,
+    required Future<StagedArchiveFile> Function(T) export,
+  }) {
+    final l10n = context.l10n;
+    return _runTransfer(title, l10n.settingsDataJsonTransferError, () async {
+      final items = await load();
+      if (!mounted) return;
+      if (items.isEmpty) {
+        _showMessage(emptyMessage);
+        return;
+      }
+      var filtered = items;
+      final selected = await _reviewTransfer(
+        () => showDialog<T>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: Text(title),
+            content: SizedBox(
+              width: 440,
+              height: 320,
+              child: StatefulBuilder(
+                builder: (context, update) => Column(
+                  children: [
+                    TextField(
+                      decoration: InputDecoration(
+                        prefixIcon: const Icon(Icons.search_rounded),
+                        hintText: l10n.search,
+                        isDense: true,
+                      ),
+                      onChanged: (value) {
+                        final query = value.trim().toLowerCase();
+                        update(() {
+                          filtered = query.isEmpty
+                              ? items
+                              : items
+                                    .where(
+                                      (item) => label(
+                                        item,
+                                      ).toLowerCase().contains(query),
+                                    )
+                                    .toList(growable: false);
+                        });
+                      },
+                    ),
+                    const SizedBox(height: 10),
+                    Expanded(
+                      child: filtered.isEmpty
+                          ? Center(
+                              child: Text(l10n.messageLocatorResultCount(0)),
+                            )
+                          : ListView.separated(
+                              itemCount: filtered.length,
+                              separatorBuilder: (_, _) =>
+                                  const SizedBox(height: 6),
+                              itemBuilder: (context, index) {
+                                final item = filtered[index];
+                                return SatinActionTile(
+                                  icon: icon,
+                                  title: label(item),
+                                  subtitle: detail(item),
+                                  onTap: () =>
+                                      Navigator.of(dialogContext).pop(item),
+                                );
+                              },
+                            ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: Text(l10n.cancel),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (selected == null) return;
+      StagedArchiveFile? exported;
+      try {
+        await _saveJson(fileName, () async {
+          final file = await export(selected);
+          exported = file;
+          return file;
+        });
+      } finally {
+        final file = exported;
+        if (file != null) await _discardJson(file.archive);
+      }
+    });
+  }
+
+  /// Saves a host-backed JSON file using the platform file selector.
+  Future<void> _saveJson(
+    String name,
+    Future<StagedArchiveFile> Function() generate,
+  ) async {
+    final l10n = context.l10n;
+    final path = await FileSaveService.saveGeneratedFile(
+      name: name,
+      acceptedTypeGroups: const [_jsonFileTypeGroup],
+      generate: () async {
+        final file = await generate();
+        return XFile(
+          file.fileReference,
+          name: name,
+          mimeType: 'application/json',
+          length: file.archive.byteLength,
+        );
+      },
+    );
+    if (path != null && mounted) _showMessage(l10n.savedTo(path));
+  }
+
+  /// Stages the selected JSON in bounded chunks and releases both resources.
+  Future<void> _withJsonUpload(
+    Future<void> Function(StagedArchive archive) action,
+  ) async {
+    final picker = FileSelectorPlatform.instance;
+    final file = await picker.openFileWithProgress(
+      acceptedTypeGroups: const [_jsonFileTypeGroup],
+      onProgress: (_, _) {},
+    );
+    if (file == null) return;
+    SnapshotImportSession? session;
+    try {
+      try {
+        if (!mounted) return;
+        final input = await SelectedFileInput.fromXFile(file);
+        session = await SnapshotImportUploader(widget.clients).stage(input);
+      } finally {
+        await picker.releaseFile(file);
+      }
+      if (mounted) await action(session.archive);
+    } finally {
+      await session?.discard();
+    }
+  }
+
+  /// Reviews an Operit JSON file before importing it as a new item.
+  Future<void> _importJson() {
+    final l10n = context.l10n;
+    return _runTransfer(
+      l10n.settingsDataJsonImport,
+      l10n.settingsDataJsonTransferError,
+      () => _withJsonUpload((archive) => _reviewJson(archive)),
+    );
+  }
+
+  /// Lets the user choose a source format before staging and converting JSON.
+  Future<void> _convertJson() {
+    final l10n = context.l10n;
+    return _runTransfer(
+      l10n.settingsDataJsonConvert,
+      l10n.settingsDataJsonTransferError,
+      () async {
+        final format = await _reviewTransfer(
+          () => showDialog<String>(
+            context: context,
+            builder: (dialogContext) => SimpleDialog(
+              title: Text(l10n.settingsDataJsonSourceFormat),
+              children: [
+                ListTile(
+                  title: Text(l10n.settingsDataJsonMessagesFormat),
+                  subtitle: Text(l10n.settingsDataJsonMessagesHint),
+                  onTap: () => Navigator.of(dialogContext).pop('messages'),
+                ),
+                ListTile(
+                  title: Text(l10n.settingsDataJsonModelFormat),
+                  subtitle: Text(l10n.settingsDataJsonModelHint),
+                  onTap: () => Navigator.of(dialogContext).pop('model'),
+                ),
+                Align(
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: TextButton(
+                    onPressed: () => Navigator.of(dialogContext).pop(),
+                    child: Text(l10n.cancel),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+        if (format == null) return;
+        await _withJsonUpload((archive) async {
+          final converted = await widget.clients.servicesSnapshotImportManager
+              .convertJson(archive: archive, sourceFormat: format);
+          try {
+            if (mounted) {
+              await _reviewJson(converted.archive, converted: converted);
+            }
+          } finally {
+            await _discardJson(converted.archive);
+          }
+        });
+      },
+    );
+  }
+
+  /// Displays only the inspected metadata and waits for an explicit action.
+  Future<void> _reviewJson(
+    StagedArchive archive, {
+    StagedArchiveFile? converted,
+  }) async {
+    final l10n = context.l10n;
+    final manager = widget.clients.servicesSnapshotImportManager;
+    final preview = await manager.inspectJson(archive: archive);
+    if (!mounted) return;
+    final summary = switch (preview.kind) {
+      'chat' => l10n.settingsDataJsonChatPreview(
+        preview.name,
+        preview.messageCount,
+      ),
+      'model' => l10n.settingsDataJsonModelPreview(preview.name),
+      _ => throw StateError('Unexpected JSON transfer kind: ${preview.kind}'),
+    };
+    final action = await _reviewTransfer(
+      () => showDialog<_JsonPreviewAction>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          scrollable: true,
+          title: Text(l10n.settingsDataJsonPreviewTitle),
+          content: Text('$summary\n\n${l10n.settingsDataJsonImportHint}'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: Text(l10n.cancel),
+            ),
+            if (converted != null)
+              OutlinedButton(
+                onPressed: () =>
+                    Navigator.of(dialogContext).pop(_JsonPreviewAction.save),
+                child: Text(l10n.save),
+              ),
+            FilledButton(
+              onPressed: () =>
+                  Navigator.of(dialogContext).pop(_JsonPreviewAction.import),
+              child: Text(l10n.settingsDataImportAction),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (action == _JsonPreviewAction.save && converted != null) {
+      await _saveJson('operit-converted.json', () async => converted);
+    } else if (action == _JsonPreviewAction.import) {
+      await manager.importJson(archive: archive);
+      if (mounted) _showMessage(l10n.settingsDataJsonImported);
+    }
+  }
+
+  /// Releases a generated JSON archive after its last use.
+  Future<void> _discardJson(StagedArchive archive) => widget
+      .clients
+      .servicesArchiveTransferManager
+      .discardArchiveUpload(archiveId: archive.archiveId);
+
   /// Locks data actions for the picker, review, and execution of one transfer.
   Future<void> _runTransfer(
     String title,
@@ -238,16 +561,16 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
     }
   }
 
-  /// Pauses progress while waiting for the user to approve the transfer.
-  Future<bool> _confirmTransfer(Future<bool?> Function() showReview) async {
+  /// Pauses progress while the user makes a choice about the transfer.
+  Future<T?> _reviewTransfer<T>(Future<T?> Function() showReview) async {
     final title = _activeTransfer;
     setState(() {
       _activeTransfer = null;
     });
-    final confirmed = await showReview();
-    if (confirmed != true || !mounted) return false;
+    final choice = await showReview();
+    if (!mounted || choice == null) return null;
     setState(() => _activeTransfer = title);
-    return true;
+    return choice;
   }
 
   /// Reviews a portable archive and restarts the application after replacing runtime data.
@@ -270,14 +593,14 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
         try {
           final manifest = await session.completeRaw();
           if (!mounted) return;
-          final confirmed = await _confirmTransfer(
+          final confirmed = await _reviewTransfer(
             () => _RawSnapshotRestoreDialog.show(
               context: context,
               manifest: manifest,
               byteCount: session.byteLength,
             ),
           );
-          if (!confirmed) return;
+          if (confirmed != true) return;
           await session.commitRaw();
           restored = true;
         } finally {
@@ -813,6 +1136,41 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
     );
   }
 
+  /// Groups single-item JSON actions in the data settings page.
+  Widget _jsonTransfers(AppLocalizations l10n) {
+    return SatinSectionCard(
+      icon: Icons.data_object_rounded,
+      title: l10n.settingsDataJsonSection,
+      margin: const EdgeInsets.only(bottom: 10),
+      children: [
+        _action(
+          icon: Icons.chat_bubble_outline_rounded,
+          title: l10n.settingsDataExportChatJson,
+          onTap: _exportChatJson,
+        ),
+        const SizedBox(height: 8),
+        _action(
+          icon: Icons.smart_toy_outlined,
+          title: l10n.settingsDataExportModelJson,
+          description: l10n.settingsDataJsonModelExportHint,
+          onTap: _exportModelJson,
+        ),
+        const SizedBox(height: 8),
+        _action(
+          icon: Icons.file_open_outlined,
+          title: l10n.settingsDataJsonImport,
+          onTap: _importJson,
+        ),
+        const SizedBox(height: 8),
+        _action(
+          icon: Icons.transform_rounded,
+          title: l10n.settingsDataJsonConvert,
+          onTap: _convertJson,
+        ),
+      ],
+    );
+  }
+
   /// Keeps diagnostics, backups and storage usable while runtime details load.
   @override
   Widget build(BuildContext context) =>
@@ -868,6 +1226,7 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
               onTap: _importOperit1Snapshot,
             ),
             const SizedBox(height: 10),
+            _jsonTransfers(l10n),
             _buildRuntimeCard(l10n, runtime, margin: EdgeInsets.zero),
           ],
         );

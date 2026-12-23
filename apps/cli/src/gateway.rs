@@ -1504,7 +1504,7 @@ fn route_supported(args: &[String]) -> bool {
     match command {
         "model" => args.get(1).map(String::as_str) != Some("codex-login"),
         "chat" => args.get(1).map(String::as_str) != Some("shell"),
-        "version" | "storage" | "stt" | "export" | "import" | "backup" | "market" | "update"
+        "version" | "storage" | "stt" | "export" | "import" | "convert" | "backup" | "market" | "update"
         | "shell" | "web" | "link" | "identity" | "install" | "uninstall" | "rescue" | "host" => {
             false
         }

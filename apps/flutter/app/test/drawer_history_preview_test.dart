@@ -61,6 +61,16 @@ void main() {
           viewportSize: const Size(500, 2400),
         );
         expect(find.text('展开更多 21'), findsNWidgets(desktop ? 2 : 1));
+        if (desktop) {
+          final project = find.byKey(const ValueKey('workspace-chat:A-0'));
+          final recent = find.byKey(const ValueKey('recent-chat:A-0'));
+          final recentLimit = find.byKey(const ValueKey('recent-history-limit'));
+          expect(tester.getTopLeft(project).dx, tester.getTopLeft(recent).dx);
+          expect(
+            tester.getTopLeft(_limitButton('A')).dx,
+            tester.getTopLeft(recentLimit).dx,
+          );
+        }
         for (final count in [14, 24, 25, 4]) {
           await tester.tap(_limitButton('A'));
           await _pumpSidebar(tester);

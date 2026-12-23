@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use operit_model::ModelParameter::ModelParameter;
 use operit_model::OpenAIModels::ModelOption;
 use operit_model::PromptTurn::PromptTurn;
+use operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot;
 use operit_model::ToolPrompt::ToolPrompt;
 pub use operit_model::AiResponseStream::{AiResponseEvent, AiResponseStream, SharedAiResponseStream};
 use operit_model::AiResponseStream::{AiResponseState, ColdAiResponseStream, TerminalFailureState};
@@ -35,6 +36,17 @@ pub struct TokenCounts {
     pub input: i64,
     pub cached_input: i64,
     pub output: i64,
+}
+
+impl TokenCounts {
+    /// Counts only reported usage. Missing fields contribute nothing to message totals.
+    pub(crate) fn from_reported(usage: Option<&ProviderUsageSnapshot>) -> Self {
+        Self {
+            input: usage.and_then(|u| u.totalInputTokens).unwrap_or(0),
+            cached_input: usage.and_then(|u| u.cachedInputTokens).unwrap_or(0),
+            output: usage.and_then(ProviderUsageSnapshot::billed_output_tokens).unwrap_or(0),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -227,7 +239,7 @@ pub fn retry_message(error_text: &str, retry_number: i32) -> String {
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub trait AIService: Send + Sync {
     /// Returns only provider-reported usage for this request, independently of live estimates.
-    fn reported_token_usage(&self) -> Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot> {
+    fn reported_token_usage(&self) -> Option<ProviderUsageSnapshot> {
         None
     }
 

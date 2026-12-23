@@ -1413,6 +1413,11 @@ impl ChatHistoryDelegate {
         sourceMessageTimestamp: Option<i64>,
         input: Option<Value>,
     ) -> Result<String, String> {
+        // Capture the selection before hooks can change it, without making it a content source.
+        let bindingSourceChatId = match &sourceChatId {
+            Some(id) => Some(id.clone()),
+            None => self.currentChatIdFlow.value(),
+        };
         let source = match &sourceChatId {
             Some(id) => Some(
                 self.chatHistoryManager
@@ -1579,7 +1584,7 @@ impl ChatHistoryDelegate {
         };
         let committed = self
             .chatHistoryManager
-            .commitChatDraft(draft, cloneSource)
+            .commitChatDraftWithBinding(draft, cloneSource, bindingSourceChatId.as_deref())
             .map_err(|error| error.to_string())?;
         api.commitDraft(&committed.id).await?;
         self.chatHistoryManager
@@ -2567,7 +2572,8 @@ impl ChatHistoryDelegate {
                 expectedHistory,
             )
             .map_err(|error| error.to_string())?;
-        if persistedSummaryMessage.is_some() {
+        if let Some(summary) = &persistedSummaryMessage {
+            self.dispatchMessagePersisted(&chatId, summary);
             self.refreshChatMessagesFromPersistence(chatId);
         }
         Ok(persistedSummaryMessage)

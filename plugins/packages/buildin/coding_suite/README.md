@@ -14,7 +14,7 @@ Stored role data and requested enable settings are preserved. Disabling Coding
 Suite removes this exclusion; it does not enable previously disabled plugins.
 
 Open **Coding Suite** in the toolbox or plugin sidebar to edit its plain prompt,
-enable/disable background memory, inspect failures, or retry failed summaries.
+enable/disable background memory, inspect failures, or retry failed writes.
 The prompt is independent of character-card fields.
 
 The editable default prompt introduces the Operit agent and guides it to inspect
@@ -48,7 +48,7 @@ The sole human-readable memory file is `.operit/coding-memory.md`, relative to t
 bound workspace. Conversations in the same workspace share it. An unbound
 conversation uses the host's actual persistent conversation output directory,
 including inherited parent/branch output bindings. A workspace switch changes
-the destination for subsequent replies; already queued jobs keep their original
+the destination for subsequent summaries; already queued jobs keep their original
 destination.
 
 When the memory file exists and memory is enabled, the main prompt contains its
@@ -56,22 +56,18 @@ locator and instructions to search it when past context is relevant. A missing
 file contributes no timeline section. Its contents are never automatically recalled or loaded
 into the foreground request. The agent can search it with `rg` or file grep tools.
 
-After an assistant reply is persisted, the plugin enqueues its exact timestamp and
-selected revision. It extracts the current exchange from at most 12 recent
-messages and 24,000 characters, without calling a model on the persistence path.
-The Host's one-minute clock processes one queued job at a time using the configured
-`MEMORY` functional model with token accounting enabled. The summary records
-decisions, changed paths, actual checks, outcomes and remaining work in the user's
-language. This is separate from conversation context compaction.
+When automatic context compaction or a manual summary saves a chat summary,
+the plugin queues its generated body. The chat retains the conversation review
+and continuation instructions. Ordinary replies create no jobs. Coding Suite
+never requests a model or reads back chat history to populate the timeline.
+The host's summary triggers and their normal model usage remain unchanged.
 
-Entries contain the source timestamp, conversation ID and revision. Each write
-appends; existing content is never rewritten or compacted. A completed entry's
-receipt in that same file prevents duplicate appends after interrupted queue
-checkpointing. Generated summaries are saved before file append, so retrying a
-failed append reuses the paid result. A failed job remains visible in settings and
-waits for explicit retry. Pending jobs and settings survive a restart; no separate
-vector database or recall index is created. The queue is plugin-owned operational
-state, not an additional memory corpus.
+The one-minute host clock processes one queued file write at a time. Entries
+contain the source timestamp, conversation ID and revision. Each write appends
+and preserves existing content. A receipt in the file prevents duplicate appends
+after an interrupted queue checkpoint. Failed writes remain visible in settings
+until explicitly retried. On upgrade, the queue keeps already generated summaries
+and retires per-reply jobs that would have required a new model request.
 
 The writer serializes within the executing Core. Concurrent offline writers on
 different devices are governed by the project's existing file sync behavior;

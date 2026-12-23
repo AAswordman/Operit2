@@ -576,6 +576,84 @@ fn chatOrderFixture(name: &str) -> (ChatHistoryManager, Arc<AppDatabase>) {
     (manager, database)
 }
 
+/// Builds archive records that span a summary and a selected alternate revision.
+fn streamedArchiveMessage(index: i32) -> OperitArchivedMessage {
+    let timestamp = i64::MIN + i64::from(index);
+    let sender = if index == 1 { "summary" } else { "ai" };
+    let mut base = ChatMessage::new_with_markdown_timestamp(sender.into(), format!("base-{index}"), timestamp);
+    base.pluginExtensions.insert("fixture.base".into(), serde_json::json!({"index": index}));
+    let variants = if index == CHAT_ARCHIVE_BATCH_SIZE {
+        base.selectedVariantIndex = 1;
+        base.variantCount = 2;
+        let mut revision = ChatMessage::new_with_markdown_timestamp("ai".into(), "alternate".into(), timestamp);
+        revision.pluginExtensions.insert("fixture.variant".into(), serde_json::json!({"selected": true}));
+        let row = MessageVariantEntity::fromChatMessage(String::new(), timestamp, 1, revision.clone(), 0);
+        vec![OperitArchivedMessageVariant::fromEntity(row, revision.parts)]
+    } else {
+        Vec::new()
+    };
+    OperitArchivedMessage { baseMessage: base, variants }
+}
+
+/// Streams a complete history across a page boundary and journals only one batch per operation.
+#[test]
+fn streamed_chat_messages_round_trip_with_bounded_sync() {
+    let _guard = DATABASE_MUTEX.lock().unwrap();
+    let (manager, database) = chatOrderFixture("streamed-chat-round-trip");
+    let chatId = manager.importChatMessages("Streamed chat".into(), |push| {
+        for index in 0..=CHAT_ARCHIVE_BATCH_SIZE {
+            push(streamedArchiveMessage(index))?;
+        }
+        Ok(())
+    }).unwrap();
+    assert!(manager.bindingStore.contains(&chatId).unwrap());
+    let chat = database.chatDao().getChatById(&chatId).unwrap().unwrap();
+    assert_eq!(chat.title, "Streamed chat");
+
+    let mut index = 0;
+    manager.exportChatMessages(&chatId, |message| {
+        assert_eq!(message, streamedArchiveMessage(index));
+        index += 1;
+        Ok(())
+    }).unwrap();
+    assert_eq!(index, CHAT_ARCHIVE_BATCH_SIZE + 1);
+    let batchSizes = database.store().queryRows(
+        "SELECT COUNT(*) FROM sync_sql_message_rows WHERE chatId = ?1 GROUP BY opId ORDER BY COUNT(*)",
+        sqliteParams![chatId],
+    ).unwrap().iter().map(|row| row.get::<_, i32>(0).unwrap()).collect::<Vec<_>>();
+    assert_eq!(batchSizes, [1, CHAT_ARCHIVE_BATCH_SIZE]);
+}
+
+/// Rolls back already journaled batches when either the reader or plugin validation fails.
+#[test]
+fn streamed_chat_messages_roll_back_after_a_flushed_batch() {
+    let _guard = DATABASE_MUTEX.lock().unwrap();
+    let (manager, database) = chatOrderFixture("streamed-chat-rollback");
+    let clock = manager.syncClock().unwrap();
+    for readerFails in [true, false] {
+        let error = manager.importChatMessages("Failed stream".into(), |push| {
+            for index in 0..CHAT_ARCHIVE_BATCH_SIZE {
+                push(streamedArchiveMessage(index))?;
+            }
+            if readerFails {
+                return Err("reader failed".to_string());
+            }
+            let mut message = streamedArchiveMessage(CHAT_ARCHIVE_BATCH_SIZE);
+            message.variants[0].pluginExtensions.insert("fixture.variant".into(), serde_json::Value::Null);
+            push(message)
+        }).unwrap_err();
+        if readerFails {
+            assert_eq!(error, "reader failed");
+        } else {
+            assert!(error.contains("requires a nonempty owner and a JSON object"));
+        }
+        assert_eq!(manager.getTotalChatCount().unwrap(), 3);
+        assert_eq!(manager.getTotalMessageCount().unwrap(), 0);
+        assert_eq!(manager.syncClock().unwrap(), clock);
+        assert_eq!(database.store().queryScalar::<i64>("SELECT COUNT(*) FROM sync_sql_operations", vec![]).unwrap(), 0);
+    }
+}
+
 /// Deletes obsolete drafts with terminal sync facts and commits replacements under fresh identities.
 #[test]
 fn new_chat_replacement_deletes_old_ids_and_preserves_named_empty_histories() {

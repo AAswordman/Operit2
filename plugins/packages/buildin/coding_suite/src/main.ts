@@ -25,10 +25,15 @@ export async function settingsRequest(request: { action: "read" | "save" | "retr
         pending: settings.jobs.length, errors: settings.jobs.filter(job => job.error !== null).map(job => job.error) };
 }
 
-/** Enqueues persisted assistant replies through the single main-runtime storage owner. */
+/** Forwards only the generated summary body, excluding the host's conversation review. */
 export async function onCodingMessage(event: ToolPkg.ChatMessageHookEvent): Promise<void> {
-    if (event.eventName !== "message_persisted") return;
-    await ToolPkg.ipc.call("coding.memory.enqueue", event.eventPayload, { targetRuntime: "main" });
+    const { sender, parts, chatId, timestamp, selectedVariantIndex } = event.eventPayload;
+    if (event.eventName !== "message_persisted" || sender !== "summary" || !Array.isArray(parts)) return;
+    const body = parts[0];
+    if (!body || typeof body !== "object" || Array.isArray(body) || body.partId !== "summary-body"
+        || typeof body.content !== "string" || !body.content.trim()) return;
+    if (!chatId || typeof timestamp !== "number" || typeof selectedVariantIndex !== "number") throw new Error("Missing persisted summary identity");
+    await ToolPkg.ipc.call("coding.memory.enqueue", { chatId, timestamp, variant: selectedVariantIndex, summary: body.content.trim() }, { targetRuntime: "main" });
 }
 
 /** Runs the background worker through the same single owner used by prompt and UI requests. */

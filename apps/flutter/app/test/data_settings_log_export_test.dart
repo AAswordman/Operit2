@@ -85,6 +85,26 @@ void main() {
     expect(visits, 1);
   });
 
+  testWidgets(
+    'single-item JSON actions explain conversion before file selection',
+    (tester) async {
+      final l = await _pumpPanel(tester, _LogBridge(), showLogs: false);
+      final action = find.text(l.settingsDataJsonConvert);
+      await _reveal(tester, action);
+      expect(find.text(l.settingsDataExportChatJson), findsOneWidget);
+      expect(find.text(l.settingsDataExportModelJson), findsOneWidget);
+      expect(find.text(l.settingsDataJsonImport), findsOneWidget);
+      await tester.tap(action);
+      await tester.pumpAndSettle();
+      expect(find.text(l.settingsDataJsonMessagesHint), findsOneWidget);
+      expect(find.text(l.settingsDataJsonModelHint), findsOneWidget);
+      await tester.tap(find.widgetWithText(TextButton, l.cancel));
+      await tester.pumpAndSettle();
+      expect(find.byType(SimpleDialog), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('Operit1 import opens the shared page before choosing a file', (
     tester,
   ) async {

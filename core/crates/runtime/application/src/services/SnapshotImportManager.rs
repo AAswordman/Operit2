@@ -21,6 +21,22 @@ use crate::services::ArchiveTransferManager::{
     ArchiveTransferManager, StagedArchive, StagedArchiveFile,
 };
 
+use crate::data::archive::ArchiveSource::ArchiveSourceReader;
+use crate::data::backup::{ChatJson, ModelJson};
+use crate::data::preferences::ModelConfigManager::ModelConfigManager;
+use operit_store::repository::ChatHistoryManager::ChatHistoryManager;
+use serde::{Deserialize, Serialize};
+use std::io::{BufReader, BufWriter};
+use super::ArchiveTransferManager::ArchiveExportWriter;
+
+/// Describes a validated JSON transfer without moving its payload over the proxy.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct JsonTransferPreview {
+    pub kind: String,
+    pub name: String,
+    pub messageCount: i32,
+}
+
 /// Applies snapshot-specific parsing and restore operations to a staged archive.
 #[derive(Clone)]
 pub struct SnapshotImportManager {
@@ -48,6 +64,124 @@ impl SnapshotImportManager {
                 "RuntimeSqliteHost is not registered for snapshot operations".to_string()
             })?,
         })
+    }
+
+    /// Streams one conversation and all its revisions into an independent JSON file.
+    pub async fn exportChatJson(&self, chatId: String) -> Result<StagedArchiveFile, String> {
+        self.exportJson(move |manager, writer| {
+            ChatJson::exportChat(&manager.chatStore()?, chatId, writer)
+        }).await
+    }
+
+    /// Exports one portable model without the provider's accounts or credentials.
+    pub async fn exportModelJson(
+        &self,
+        providerId: String,
+        modelId: String,
+    ) -> Result<StagedArchiveFile, String> {
+        self.exportJson(move |manager, writer| {
+            let models = ModelConfigManager::withStorage(manager.storageHost.clone());
+            ModelJson::exportModel(&models, &providerId, &modelId, ChatJson::LimitedWriter::new(writer, MODEL_BYTES))
+        }).await
+    }
+
+    /// Converts a selected external schema into a staged, importable Operit JSON file.
+    pub async fn convertJson(
+        &self,
+        archive: StagedArchive,
+        sourceFormat: String,
+    ) -> Result<StagedArchiveFile, String> {
+        self.exportJson(move |manager, writer| {
+            let input = manager.jsonReader(&archive)?;
+            match sourceFormat.as_str() {
+                "messages" => ChatJson::convertMessages(input, writer),
+                "model" => {
+                    checkModelSize(&archive)?;
+                    ModelJson::convertModel(input, ChatJson::LimitedWriter::new(writer, MODEL_BYTES))
+                }
+                _ => Err("Expected JSON source format 'messages' or 'model'".into()),
+            }
+        }).await
+    }
+
+    /// Checks the complete sealed file before presenting its import confirmation.
+    pub async fn inspectJson(&self, archive: StagedArchive) -> Result<JsonTransferPreview, String> {
+        self.jsonTask(move |manager| {
+            match ChatJson::inspect(manager.jsonReader(&archive)?)? {
+                ChatJson::Document::Chat { title, count } => Ok(JsonTransferPreview {
+                    kind: "chat".into(), name: title, messageCount: count,
+                }),
+                ChatJson::Document::Model => {
+                    checkModelSize(&archive)?;
+                    Ok(JsonTransferPreview {
+                        kind: "model".into(),
+                        name: ModelJson::inspectModel(manager.jsonReader(&archive)?)?,
+                        messageCount: 0,
+                    })
+                }
+            }
+        }, |_, _| {}).await
+    }
+
+    /// Imports a sealed document with a fresh identity, independent of the UI preview.
+    pub async fn importJson(&self, archive: StagedArchive) -> Result<String, String> {
+        self.jsonTask(move |manager| {
+            let input = manager.jsonReader(&archive)?;
+            match ChatJson::header(manager.jsonReader(&archive)?)? {
+                ChatJson::Document::Chat { title, .. } => {
+                    manager.chatStore()?.importChatMessages(title, |emit| ChatJson::readChat(input, emit))
+                }
+                ChatJson::Document::Model => {
+                    checkModelSize(&archive)?;
+                    let models = ModelConfigManager::withStorage(manager.storageHost.clone());
+                    ModelJson::importModel(&models, input)
+                }
+            }
+        }, |_, _| {}).await
+    }
+
+    /// Opens the current runtime owner's shared chat store.
+    fn chatStore(&self) -> Result<ChatHistoryManager, String> {
+        ChatHistoryManager::getInstanceWithStorage(
+            self.storageHost.clone(), self.sqliteHost.clone(), RuntimeStorePaths::default(),
+        ).map_err(|error| error.to_string())
+    }
+
+    /// Buffers host range reads before serde requests individual UTF-8 bytes.
+    fn jsonReader(&self, archive: &StagedArchive) -> Result<BufReader<ArchiveSourceReader>, String> {
+        let source = self.archiveTransferManager.openStagedArchive(archive)?;
+        Ok(BufReader::with_capacity(64 * 1024, ArchiveSourceReader::new(source)))
+    }
+
+    /// Releases newly staged output when its caller disconnects during generation.
+    async fn exportJson(
+        &self,
+        generate: impl FnOnce(&Self, &mut BufWriter<ArchiveExportWriter>) -> Result<(), String> + Send + 'static,
+    ) -> Result<StagedArchiveFile, String> {
+        self.jsonTask(
+            move |manager| manager.archiveTransferManager.exportArchive(|writer| generate(manager, writer)),
+            |manager, file| {
+                if let Err(error) = manager.archiveTransferManager.discardArchiveUpload(file.archive.archiveId) {
+                    operit_host_api::logHostError("JsonExport", &error);
+                }
+            },
+        ).await
+    }
+
+    /// Runs synchronous file and database work on the host's dedicated scheduler.
+    async fn jsonTask<T: Send + 'static>(
+        &self,
+        run: impl FnOnce(&Self) -> Result<T, String> + Send + 'static,
+        undelivered: impl FnOnce(&Self, T) + Send + 'static,
+    ) -> Result<T, String> {
+        let manager = self.clone();
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        defaultHostRuntimeTaskSchedulerHost().scheduleHostRuntimeTask("json-transfer", Box::new(move || {
+            if let Err(Ok(value)) = sender.send(run(&manager)) {
+                undelivered(&manager, value);
+            }
+        })).map_err(|error| error.to_string())?;
+        receiver.await.map_err(|error| error.to_string())?
     }
 
     /// Streams a raw snapshot into host storage and returns only its sealed file reference.
@@ -200,4 +334,14 @@ impl SnapshotImportManager {
             self.sqliteHost.clone(),
         )
     }
+}
+
+const MODEL_BYTES: usize = 1024 * 1024;
+
+/// Bounds the single configuration decoded by the typed model reader.
+fn checkModelSize(archive: &StagedArchive) -> Result<(), String> {
+    if archive.byteLength > MODEL_BYTES as i64 {
+        return Err("Model JSON exceeds 1 MiB".into());
+    }
+    Ok(())
 }

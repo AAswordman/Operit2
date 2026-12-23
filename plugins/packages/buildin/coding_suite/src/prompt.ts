@@ -19,7 +19,7 @@ export async function composeContext(request: { binding: Binding }): Promise<str
         if (file.exists) {
             if (file.isDirectory) throw new Error("Project timeline must be a file");
             sections.push("Project timeline: " + path
-                + "\nThe background worker appends dated summaries here."
+                + "\nThe background worker appends existing conversation summaries here when the chat is summarized."
                 + " Search it with grep/rg only when historical context is relevant; read matching sections and verify current facts. Do not load the whole file by default or overwrite past entries.");
         }
     }

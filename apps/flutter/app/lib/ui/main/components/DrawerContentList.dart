@@ -167,6 +167,8 @@ extension _LazyWorkspaceContent on _DrawerContentState {
     bool searching, {
     required bool grouped,
   }) sync* {
+    final groupIndent = widget.conversationsOnly && grouped ? 20.0 : 0.0;
+    final chatIndent = widget.conversationsOnly ? groupIndent : 16.0;
     final tree = ChatHistoryTree(histories);
     final retained = tree.matching(
       (chat) =>
@@ -189,9 +191,7 @@ extension _LazyWorkspaceContent on _DrawerContentState {
         _SidebarRow(
           'chat:${chat.id}',
           () => Padding(
-            padding: EdgeInsetsDirectional.only(
-              start: (widget.conversationsOnly ? 20.0 : 16.0) + depth * 16,
-            ),
+            padding: EdgeInsetsDirectional.only(start: chatIndent + depth * 16),
             child: _historyRow(
               chat,
               childCount: children.length,
@@ -220,9 +220,7 @@ extension _LazyWorkspaceContent on _DrawerContentState {
         _SidebarRow(
           'limit:$directoryKey',
           () => Padding(
-            padding: EdgeInsetsDirectional.only(
-              start: widget.conversationsOnly ? 20 : 0,
-            ),
+            padding: EdgeInsetsDirectional.only(start: groupIndent),
             child: _HistoryLimitButton(
               key: ValueKey('history-limit:$directoryKey'),
               icon: expanded ? Icons.expand_less : Icons.expand_more,
