@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import 'package:operit2/l10n/AppLocalization.dart';
+import '../../../../common/components/M3LoadingIndicator.dart';
 import '../../viewmodel/WorkspaceFileModels.dart';
 import 'WorkspaceFileIcon.dart';
 import 'WorkspaceFileRenameDialog.dart';
@@ -729,10 +730,15 @@ class _WorkspaceFileTreeState extends State<WorkspaceFileTree> {
     final entry = row.entry;
     final selected = entry != null && _selected == row.path;
     final opened = entry != null && _expanded.contains(row.path);
-    final loading = _loading.contains(row.path);
+    final loading = entry == null && _loading.contains(row.path);
     final error = _errors[row.path];
     final label =
-        entry?.name ?? (error != null ? l10n.retry : l10n.emptyFolder);
+        entry?.name ??
+        (loading
+            ? l10n.loading
+            : error != null
+            ? l10n.retry
+            : l10n.emptyFolder);
     return LayoutBuilder(
       builder: (context, constraints) {
         final indent = math.min(
@@ -841,12 +847,7 @@ class _WorkspaceFileTreeState extends State<WorkspaceFileTree> {
                                         size: 16,
                                       )
                               else if (loading)
-                                const SizedBox.square(
-                                  dimension: 14,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 1.5,
-                                  ),
-                                )
+                                const M3LoadingIndicator(size: 16)
                               else
                                 Icon(
                                   error != null
@@ -863,7 +864,7 @@ class _WorkspaceFileTreeState extends State<WorkspaceFileTree> {
                                   key: ValueKey(row.path),
                                   scrollDirection: Axis.horizontal,
                                   child: Text(
-                                    loading && entry == null ? '' : label,
+                                    label,
                                     maxLines: 1,
                                     softWrap: false,
                                     style: Theme.of(context).textTheme.bodySmall
