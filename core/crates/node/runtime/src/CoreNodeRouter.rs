@@ -29,6 +29,8 @@ use crate::RuntimeRemoteLinkService::{
 
 #[path = "peer/sync_dispatch.rs"]
 mod sync_dispatch;
+#[path = "peer/receipt.rs"]
+mod receipt;
 #[path = "route_forwarding.rs"]
 mod route_forwarding;
 #[path = "watch_distribution.rs"]
@@ -66,6 +68,7 @@ struct CoreNodePushState {
 #[derive(Clone)]
 pub struct CoreNodeRouter {
     watches: watch_distribution::WatchDistribution,
+    receipts: Arc<receipt::Channels>,
     deviceToolService: Arc<std::sync::OnceLock<Arc<dyn DeviceToolService>>>,
     peerServices: Arc<std::sync::OnceLock<NodeServices>>,
     localCore: Arc<CoreNodeLocalRuntime>,
@@ -331,6 +334,7 @@ impl CoreNodeRouter {
             .map_err(|error| error.to_string())?;
         let router = Self {
             watches: Default::default(),
+            receipts: Default::default(),
             deviceToolService: Arc::new(std::sync::OnceLock::new()),
             peerServices,
             localCore,
@@ -900,6 +904,16 @@ impl CoreNodeRouter {
             Ok(value) => value,
             Err(error) => return CoreCallResponse::err(requestId, error),
         };
+        if route.payload.target == NODE_SYNC_TARGET {
+            match PeerSyncMethod::named(&route.payload.methodName) {
+                Ok(method @ (PeerSyncMethod::SyncClock | PeerSyncMethod::SyncOperationsSince)) => {
+                    let result = Box::pin(self.sendReceipt(method, route)).await;
+                    return CoreCallResponse { requestId, result };
+                }
+                Err(error) => return CoreCallResponse::err(requestId, error),
+                _ => {}
+            }
+        }
         self.forwardCall(None, route).await
     }
 
@@ -1956,6 +1970,10 @@ impl CoreNodeRouter {
                             .map_err(CoreLinkError::internal)?;
                         Ok(CoreValue::Null)
                     }.await;
+                    return CoreCallResponse { requestId, result };
+                }
+                Ok((true, method @ (PeerSyncMethod::SyncClock | PeerSyncMethod::SyncOperationsSince))) => {
+                    let result = Box::pin(self.receiveReceipt(method, request)).await;
                     return CoreCallResponse { requestId, result };
                 }
                 Ok((true, method)) => return self.dispatchPeerSyncCall(method, request.payload).await,
@@ -4071,6 +4089,7 @@ mod tests {
         ));
         CoreNodeRouter {
             watches: Default::default(),
+            receipts: Default::default(),
             deviceToolService: Arc::new(std::sync::OnceLock::new()),
             peerServices: Arc::new(OnceLock::new()),
             localCore: Arc::new(testLocalRuntime(storage)),
@@ -4193,6 +4212,7 @@ mod tests {
         (
             CoreNodeRouter {
                 watches: Default::default(),
+                receipts: Default::default(),
                 deviceToolService: Arc::new(std::sync::OnceLock::new()),
                 peerServices: Arc::new(OnceLock::new()),
                 localCore: Arc::new(localRuntime),

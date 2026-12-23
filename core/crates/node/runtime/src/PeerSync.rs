@@ -61,17 +61,16 @@ impl PeerSyncMethod {
         )
     }
 
+    /// Resolves a wire name without decoding an outgoing operation batch.
+    pub(crate) fn named(name: &str) -> Result<Self, CoreLinkError> {
+        serde_json::from_value(serde_json::Value::String(name.to_owned())).map_err(|_| {
+            CoreLinkError::new("PEER_SYNC_METHOD_DENIED", "Method is not a peer synchronization operation")
+        })
+    }
+
     /// Validates the exact peer method and its typed operation envelope.
     pub(crate) fn fromRequest(request: &CoreCallRequest) -> Result<Self, CoreLinkError> {
-        let method: Self = serde_json::from_value(serde_json::Value::String(
-            request.methodName.clone(),
-        ))
-        .map_err(|_| {
-            CoreLinkError::new(
-                "PEER_SYNC_METHOD_DENIED",
-                "Method is not a peer synchronization operation",
-            )
-        })?;
+        let method = Self::named(&request.methodName)?;
         if method == Self::SyncApplyOperations {
             let args: ApplyOperations =
                 operit_link::fromCoreValue(request.args.clone()).map_err(|_| {

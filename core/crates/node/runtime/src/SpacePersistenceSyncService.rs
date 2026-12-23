@@ -152,7 +152,7 @@ fn syncLinkError(error: operit_link::CoreLinkError) -> String {
 pub(crate) fn recordSyncTransportError(error: &operit_link::CoreLinkError) {
     let network = matches!(error.code.as_str(), "CORE_NODE_UNREACHABLE" | "PEER_LINK_CLOSED" | "PEER_RESPONSE_CLOSED"
         | "PEER_SEND_FAILED" | "PEER_CONNECTION_CLOSED" | "PEER_CONNECT_TIMEOUT" | "PEER_HEARTBEAT_TIMEOUT"
-        | "PEER_SYNC_NETWORK_FAILED" | "PEER_SECURITY");
+        | "PEER_SYNC_NETWORK_FAILED" | "PEER_SYNC_RECEIPT_INVALID" | "PEER_SECURITY");
     let _ = SYNC_FAILURE.try_with(|failure| {
         let mut failure = failure.borrow_mut();
         failure.network |= network;
