@@ -16,13 +16,11 @@ class _TtsSectionData {
 class _SttSectionData {
   const _SttSectionData({
     required this.sttConfigs,
-    required this.currentSttConfigId,
     required this.sttProviderCatalogEntries,
     required this.modelsByProviderType,
   });
 
   final List<core_proxy.SttConfig> sttConfigs;
-  final String? currentSttConfigId;
   final List<core_proxy.SttProviderCatalogEntry> sttProviderCatalogEntries;
   final Map<String, List<core_proxy.AvailableSttModel>> modelsByProviderType;
 }

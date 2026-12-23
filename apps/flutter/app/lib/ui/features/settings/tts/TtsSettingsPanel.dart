@@ -192,6 +192,7 @@ class SttProviderSection extends StatefulWidget {
 
 class _SttProviderSectionState extends State<SttProviderSection> {
   Future<_SttSectionData>? _future;
+  String? _currentSttConfigId;
 
   @override
   void initState() {
@@ -227,22 +228,20 @@ class _SttProviderSectionState extends State<SttProviderSection> {
       modelsByProviderType[providerType] = await sttManager
           .getAvailableSttModels(providerTypeId: providerType);
     }
+    _currentSttConfigId = currentSttConfigId;
     return _SttSectionData(
       sttConfigs: sttConfigs,
-      currentSttConfigId: currentSttConfigId,
       sttProviderCatalogEntries: sttProviderCatalogEntries,
       modelsByProviderType: modelsByProviderType,
     );
   }
 
-  /// Selects the global STT provider configuration.
+  /// Updates the selection without reloading providers or their models.
   Future<void> _setCurrentSttConfigId(String id) async {
-    await _runSttOperation(() async {
-      await widget.clients.preferencesSttConfigManager.setCurrentSttConfigId(
-        id: id,
-      );
-      _reload();
-    });
+    final currentId = await widget.clients.preferencesSttConfigManager
+        .setCurrentSttConfigId(id: id);
+    if (!mounted) return;
+    setState(() => _currentSttConfigId = currentId);
   }
 
   /// Creates or updates one STT provider configuration.
@@ -266,7 +265,7 @@ class _SttProviderSectionState extends State<SttProviderSection> {
     final result = await _SttProviderWorkspace.open(
       context: context,
       config: config,
-      isCurrent: config != null && config.id == data.currentSttConfigId,
+      isCurrent: config != null && config.id == _currentSttConfigId,
       configuredProviderTypeIds: data.sttConfigs
           .map((item) => item.providerType)
           .toSet(),
@@ -281,17 +280,14 @@ class _SttProviderSectionState extends State<SttProviderSection> {
       case _SttWorkspaceSaved(:final config):
         await _saveSttConfig(config);
       case _SttWorkspaceDeleted(:final config):
-        await _deleteSttProviderConfig(config, data.currentSttConfigId);
+        await _deleteSttProviderConfig(config);
     }
   }
 
   /// Deletes one inactive STT provider configuration confirmed in the workspace.
-  Future<void> _deleteSttProviderConfig(
-    core_proxy.SttConfig config,
-    String? currentConfigId,
-  ) async {
+  Future<void> _deleteSttProviderConfig(core_proxy.SttConfig config) async {
     final l10n = context.l10n;
-    if (config.id == currentConfigId) {
+    if (config.id == _currentSttConfigId) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(l10n.speechSttCurrentCannotDelete)),
       );
@@ -350,7 +346,7 @@ class _SttProviderSectionState extends State<SttProviderSection> {
           children: <Widget>[
             _SttProviderManager(
               configs: data.sttConfigs,
-              currentConfigId: data.currentSttConfigId,
+              currentConfigId: _currentSttConfigId,
               providerCatalogEntries: data.sttProviderCatalogEntries,
               modelsByProviderType: data.modelsByProviderType,
               onOpenProvider: (config) =>
