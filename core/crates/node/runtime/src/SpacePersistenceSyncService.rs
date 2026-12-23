@@ -682,7 +682,7 @@ impl SpacePersistenceSyncService {
         let mut covered = None;
         let businessReplication = if self.storageReplicationAllowed(targetNodeId)? {
             self.validateReachableDeviceSpace(targetNodeId).await?;
-            Box::pin(self.synchronizeDomains(targetNodeId, limit, SPACE_SYNC_DOMAINS, turn, &mut covered)).await?
+            Box::pin(self.synchronizeDomains(targetNodeId, limit, SPACE_SYNC_DOMAINS, force, turn, &mut covered)).await?
         } else { false };
         // Small device-owned preferences are available to every admitted member;
         // their clocks and payloads are separate from business replica clocks.
@@ -982,6 +982,7 @@ impl SpacePersistenceSyncService {
         targetNodeId: &str,
         limit: usize,
         domains: &[&str],
+        force: bool,
         turn: &Turn<'_>,
         covered: &mut Option<u64>,
     ) -> Result<bool, String> {
@@ -992,9 +993,10 @@ impl SpacePersistenceSyncService {
         let mut ticket = 0;
         let mut cleanClocks = false;
         let mut pages = 0;
+        let mut drained = false;
         loop {
             let mut cursor = None;
-            let mut remaining = 0;
+            let mut remaining = None;
             for _ in 0..MAX_SYNC_PAGES_PER_PASS {
                 if !self.storageReplicationAllowed(targetNodeId)? { return Ok(false); }
                 pages += 1;
@@ -1030,7 +1032,7 @@ impl SpacePersistenceSyncService {
                         let backlog = localPage.report["remaining"].as_u64().zip(remotePage.report["remaining"].as_u64())
                             .map(|(a,b)|a.saturating_add(b));
                         self.state.progress.backlog(targetNodeId, backlog, 0);
-                        remaining = backlog.unwrap_or(0);
+                        remaining = backlog;
                     }
                     self.recordPendingWork(targetNodeId, "local export", &localPage.report);
                     self.recordPendingWork(targetNodeId, "remote export", &remotePage.report);
@@ -1048,6 +1050,11 @@ impl SpacePersistenceSyncService {
                     }
                     if empty && !fresh && !coveredPage { return Ok(PageStep::Continue); }
 
+                    // A fresh nonempty export after draining the batch is new work, not
+                    // evidence of drift. Never repair or advance a gate on that boundary.
+                    if drained && fresh && !empty && !turn.urgent() && cleanClocks && failed.is_empty() {
+                        return Ok(PageStep::Pending);
+                    }
                     let sizes = syncOperationWireSizes(&operations)?;
                     let applied = self.applySynchronizedOperationBatch(targetNodeId, &operations, &sizes,
                         &owners, &localExported, &remoteExported, &mut failed).await?;
@@ -1056,9 +1063,12 @@ impl SpacePersistenceSyncService {
                     if empty { return Ok(PageStep::Verify); }
 
                     boundary = None;
-                    remaining = remaining.saturating_sub(operations.len() as u64);
-                    let more = remaining > 0 || localExported.len() >= limit || remoteExported.len() >= limit;
-                    if confirmed && more {
+                    remaining = remaining.map(|count| count.saturating_sub(operations.len() as u64));
+                    // Counts only bound the turn. Completion still requires a fresh empty
+                    // export and matching consistency reports on both endpoints.
+                    drained = confirmed && remaining == Some(0) && !force && !turn.urgent();
+                    let more = remaining.is_some_and(|count| count > 0) || localExported.len() >= limit || remoteExported.len() >= limit;
+                    if confirmed && more && !drained {
                         cursor = Some((pageCursor(&local, &operations)?, pageCursor(&remote, &operations)?));
                     }
                     Ok(PageStep::Continue)
@@ -1066,12 +1076,13 @@ impl SpacePersistenceSyncService {
                 match exchange {
                     Ok(PageStep::Continue) => continue,
                     Ok(PageStep::Verify) => break,
-                    Ok(PageStep::Handoff) => {
-                        // Release only captured tickets. A full pass still owns the scheduling baseline.
+                    Ok(step @ (PageStep::Handoff | PageStep::Pending)) => {
+                        // Only a confirmed handoff releases tickets. Both paths need a new turn.
                         if !self.storageReplicationAllowed(targetNodeId)? { return Ok(false); }
                         self.state.peerGates.lock().map_err(|e| e.to_string())?
                             .entry(targetNodeId.to_owned()).or_default().pendingWork = true;
-                        *covered = Some(ticket);
+                        if matches!(step, PageStep::Handoff) { *covered = Some(ticket); }
+                        if self.state.active.load(Ordering::Acquire) { self.scheduleSynchronization("pending_work")?; }
                         return Ok(true);
                     }
                     Err(error) => {
@@ -1730,6 +1741,7 @@ where
 enum PageStep {
     Continue,
     Verify,
+    Pending,
     Handoff,
 }
 
