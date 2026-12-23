@@ -176,7 +176,8 @@ public final class HostWebVisitManager {
     final JSONObject request;
     final String id;
     final Consumer<Map<String, Object>> completion;
-    final Runnable timeout = () -> fail("visit_web timed out");
+    final Runnable timeout = () -> fail("visit_web timed out; the page never became readable. "
+        + "For static pages retry with download_file, or retry visit_web later.");
     final Runnable poll = this::sample;
     final Runnable scriptTimeout = () -> fail("WebView script evaluation timed out");
     WebView webView;
@@ -315,14 +316,19 @@ public final class HostWebVisitManager {
               url = result.getString("url");
               title = result.getString("title");
               if (!request.getBoolean("includeImageLinks")) result.put("imageLinks", new JSONArray());
-              if (sample.getBoolean("ready") || (extract && sample.getBoolean("hasDocument"))) {
+              if (sample.getBoolean("hasDocument")) {
                 pageLoaded = true;
                 boolean captcha = sample.getBoolean("captcha");
                 status = captcha ? "Captcha verification required" : manual ? "Manual mode" : "Reading page";
                 String next = result.toString();
                 long now = SystemClock.uptimeMillis();
                 if (!next.equals(fingerprint)) { fingerprint = next; stableSince = now; }
-                if (extract || (!manual && !captcha && !result.getString("content").trim().isEmpty() && now - stableSince >= 1000)) {
+                boolean readable = !result.getString("content").trim().isEmpty();
+                long stableFor = now - stableSince;
+                boolean settled = sample.getBoolean("loadComplete") ? stableFor >= 1000 : stableFor >= 5000;
+                if (extract || (!manual && !captcha && readable && settled)) {
+                  // Body settled before load: unreachable subresources must not fail the visit.
+                  if (!sample.getBoolean("loadComplete")) result.put("partial", true);
                   succeed(result);
                   return;
                 }
