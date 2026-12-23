@@ -149,6 +149,14 @@ impl RuntimePeerService for ApprovalMeshPeer {
                 id,
                 CoreLinkError::new("PEER_RESPONSE_CLOSED", "Receiver committed; response lost"),
             ),
+            Some(CallFault::DropReceiptRanges) => {
+                let mut response = response;
+                let Ok(operit_link::CoreValue::Map(fields)) = &mut response.result else {
+                    panic!("expected a clock reply before injecting the fault");
+                };
+                assert!(fields.remove("ranges").is_some());
+                response
+            }
             Some(CallFault::PausedResponse { arrived, release }) => {
                 arrived
                     .send(())
@@ -286,6 +294,7 @@ fn mergedChainFixture(routers: &[&CoreNodeRouter]) {
 enum CallFault {
     BeforeDelivery,
     AfterDelivery,
+    DropReceiptRanges,
     MethodDenied,
     PausedResponse {
         arrived: tokio::sync::oneshot::Sender<()>,

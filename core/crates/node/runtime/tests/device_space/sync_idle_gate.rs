@@ -87,7 +87,8 @@ impl operit_link::CoreLinkSharedClient for GateTestApplicationClient {
                     serde_json::json!(env!("CARGO_PKG_VERSION")),
                 )
                 .map_err(|error| error.to_string()),
-                "syncClock" => operit_link::toCoreValue(
+                // Match the generated application dispatcher on both sides of the routed call.
+                "syncClock" => operit_rslink_runtime::to_core_reply_value(
                     serde_json::json!({"ranges":self.gateClock()?.ranges, "stateSummary":format!("digest:{}",self.gateSummary()?), "pending":0, "pendingBlobs":[], "errors":self.gateErrors()}),
                 )
                 .map_err(|error| error.to_string()),
@@ -380,6 +381,23 @@ async fn the_unified_protocol_admits_receipts_without_secondary_versions() {
         "unified protocol admission must still require content verification"
     );
     assert!(observer.progressFlow().value().is_empty());
+}
+
+/// A malformed reply must stop the exchange before repair without scheduling a network retry.
+#[tokio::test]
+async fn invalid_receipt_stops_exchange_without_network_backoff() {
+    let _guard = routeTestGlobalLock().lock().await;
+    installTestRuntimeScheduler();
+    let (routers, _, peers, _) = gateMesh("sync-invalid-receipt");
+    let observer = idleObserver(&routers[1]);
+    peers[1].faults.lock().unwrap().insert("syncClock".into(), CallFault::DropReceiptRanges);
+    let error = observer.synchronizeOnce().await.unwrap_err();
+    assert!(error.contains("PEER_SYNC_RECEIPT_INVALID"), "{error}");
+    assert_eq!(synchronizedMethodCount(&peers[1], "syncOperationsSince"), 0);
+    assert_eq!(synchronizedMethodCount(&peers[1], "syncConsistency"), 0);
+    let progress = observer.progressFlow().value();
+    assert_eq!(progress.len(), 1);
+    assert_eq!(progress[0].retryAt, None);
 }
 
 /// Verifies a failed pass arms the exponential backoff: the immediate retry is

@@ -98,32 +98,44 @@ struct Bases {
     query: Option<Arc<Base>>,
 }
 
-/// Only ranges are encoded. Message bases, pending work and handoff flags remain fresh.
-fn encode(clock: &mut CoreValue, base: Option<&Base>) -> Result<Arc<Base>> {
-    let ranges = field(clock, "ranges")?;
-    let current = Base::new(SyncReceipt {
-        ranges: fromCoreValue(std::mem::replace(ranges, CoreValue::Null)).map_err(invalid)?,
-    })?;
-    *ranges = toCoreValue(Patch::between(base, &current)).map_err(invalid)?;
-    Ok(current)
+type Fields = BTreeMap<String, CoreValue>;
+
+/// Link decodes snapshots and owned values directly into the same clock shape.
+/// Only ranges change on the wire. All other fields belong to this particular call.
+#[derive(Deserialize)]
+struct Clock<R> {
+    ranges: R,
+    #[serde(flatten)]
+    fields: Fields,
+}
+
+/// Read the full receipt once, without building an intermediate Link tree for snapshot ranges.
+fn encode(value: CoreValue, base: Option<&Base>) -> Result<(Fields, Arc<Base>)> {
+    let Clock { ranges, mut fields } = fromCoreValue(value).map_err(invalid)?;
+    let current = Base::new(SyncReceipt { ranges })?;
+    let patch = Patch::between(base, &current);
+    fields.insert("ranges".into(), toCoreValue(patch).map_err(invalid)?);
+    Ok((fields, current))
 }
 
 /// Restore the ordinary application clock before any local consumer can inspect it.
-fn decode(clock: &mut CoreValue, base: Option<&Base>) -> Result<Arc<Base>> {
-    let ranges = field(clock, "ranges")?;
-    let patch: Patch = fromCoreValue(std::mem::replace(ranges, CoreValue::Null)).map_err(invalid)?;
-    let current = patch.apply(base)?;
-    *ranges = toCoreValue(&current.receipt.ranges).map_err(invalid)?;
-    Ok(current)
+fn decode(value: CoreValue, base: Option<&Base>) -> Result<(Fields, Arc<Base>)> {
+    let Clock { ranges, mut fields }: Clock<Patch> = fromCoreValue(value).map_err(invalid)?;
+    let current = ranges.apply(base)?;
+    fields.insert("ranges".into(), toCoreValue(&current.receipt.ranges).map_err(invalid)?);
+    Ok((fields, current))
 }
 
-/// Resolve a required field without accepting a partial receipt as an empty clock.
-fn field<'a>(value: &'a mut CoreValue, key: &str) -> Result<&'a mut CoreValue> {
-    let CoreValue::Map(map) = value else {
-        return Err(invalid("Expected a synchronization map"));
-    };
-    map.get_mut(key)
-        .ok_or_else(|| invalid(format!("Missing synchronization field: {key}")))
+/// Pass the nested export clock through the same codec used for a syncClock reply.
+fn transformQuery(
+    args: CoreValue,
+    transform: impl FnOnce(CoreValue) -> Result<(Fields, Arc<Base>)>,
+) -> Result<(CoreValue, Arc<Base>)> {
+    let mut args = operit_rslink_runtime::object_args(args).map_err(invalid)?;
+    let clock = args.remove("clock").ok_or_else(|| invalid("Missing synchronization field: clock"))?;
+    let (fields, current) = transform(clock)?;
+    args.insert("clock".into(), CoreValue::Map(fields));
+    Ok((CoreValue::Map(args), current))
 }
 
 impl CoreNodeRouter {
@@ -149,59 +161,57 @@ impl CoreNodeRouter {
     /// The clock round trip negotiates both directions. A successful export acknowledges its cursor.
     pub(super) async fn sendReceipt(&self, method: PeerSyncMethod, mut route: Route) -> Result<CoreValue> {
         let (key, bases) = self.receiptBases(&route).await?;
-        if method == PeerSyncMethod::SyncClock {
+        let query = if method == PeerSyncMethod::SyncClock {
             route.payload.args = toCoreValue(bases.clock.as_ref().map(|b| &b.hash)).map_err(invalid)?;
-            let mut value = self.forwardCall(None, route).await.result?;
-            let clock = decode(&mut value, bases.clock.as_deref())?;
-            let CoreValue::Map(fields) = &mut value else {
-                return Err(invalid("Expected clock"));
-            };
-            let known = fields
-                .remove("queryBase")
-                .ok_or_else(|| invalid("Missing query base"))?;
-            let mut peers = self.receipts.peers.lock().await;
-            let pair = peers.entry(key).or_default();
-            pair.clock = Some(clock);
-            if !matches!(known, CoreValue::String(hash) if pair.query.as_ref().is_some_and(|b| b.hash == hash))
-            {
-                pair.query = None;
-            }
-            Ok(value)
+            None
         } else {
-            let query = encode(field(&mut route.payload.args, "clock")?, bases.query.as_deref())?;
-            let value = self.forwardCall(None, route).await.result?;
+            let (args, query) = transformQuery(route.payload.args, |clock| encode(clock, bases.query.as_deref()))?;
+            route.payload.args = args;
+            Some(query)
+        };
+        let value = self.forwardCall(None, route).await.result?;
+        if let Some(query) = query {
             self.receipts.peers.lock().await.entry(key).or_default().query = Some(query);
-            Ok(value)
+            return Ok(value);
         }
+        let (mut fields, clock) = decode(value, bases.clock.as_deref())?;
+        let known: Option<String> = fromCoreValue(
+            fields.remove("queryBase").ok_or_else(|| invalid("Missing query base"))?,
+        ).map_err(invalid)?;
+        let mut peers = self.receipts.peers.lock().await;
+        let pair = peers.entry(key).or_default();
+        pair.clock = Some(clock);
+        if pair.query.as_ref().map(|b| &b.hash) != known.as_ref() {
+            pair.query = None;
+        }
+        Ok(CoreValue::Map(fields))
     }
 
     /// Only the authorized destination decodes a query or produces a clock patch, never a relay.
     pub(super) async fn receiveReceipt(&self, method: PeerSyncMethod, route: Route) -> Result<CoreValue> {
         let (key, bases) = self.receiptBases(&route).await?;
         let mut request = route.payload;
-        if method == PeerSyncMethod::SyncClock {
-            let known = std::mem::replace(&mut request.args, CoreValue::Null);
-            let base = bases
-                .clock
-                .as_deref()
-                .filter(|b| matches!(&known, CoreValue::String(hash) if *hash == b.hash));
-            let mut value = self.dispatchPeerSyncCall(method, request).await.result?;
-            let clock = encode(&mut value, base)?;
-            let CoreValue::Map(fields) = &mut value else {
-                return Err(invalid("Expected clock"));
-            };
-            fields.insert(
-                "queryBase".into(),
-                toCoreValue(bases.query.as_ref().map(|b| &b.hash)).map_err(invalid)?,
-            );
-            self.receipts.peers.lock().await.entry(key).or_default().clock = Some(clock);
-            Ok(value)
+        let (base, query) = if method == PeerSyncMethod::SyncClock {
+            let known: Option<String> = fromCoreValue(request.args).map_err(invalid)?;
+            request.args = CoreValue::Null;
+            (bases.clock.as_deref().filter(|b| Some(&b.hash) == known.as_ref()), None)
         } else {
-            let query = decode(field(&mut request.args, "clock")?, bases.query.as_deref())?;
-            let value = self.dispatchPeerSyncCall(method, request).await.result?;
+            let (args, query) = transformQuery(request.args, |clock| decode(clock, bases.query.as_deref()))?;
+            request.args = args;
+            (None, Some(query))
+        };
+        let value = self.dispatchPeerSyncCall(method, request).await.result?;
+        if let Some(query) = query {
             self.receipts.peers.lock().await.entry(key).or_default().query = Some(query);
-            Ok(value)
+            return Ok(value);
         }
+        let (mut fields, clock) = encode(value, base)?;
+        fields.insert(
+            "queryBase".into(),
+            toCoreValue(bases.query.as_ref().map(|b| &b.hash)).map_err(invalid)?,
+        );
+        self.receipts.peers.lock().await.entry(key).or_default().clock = Some(clock);
+        Ok(CoreValue::Map(fields))
     }
 }
 
@@ -222,19 +232,19 @@ mod tests {
             if i == 1 {
                 receipt.observe("phone", 9);
             }
-            let mut clock = toCoreValue(serde_json::json!({"ranges":receipt.ranges,"pending":i})).unwrap();
-            let expected = clock.clone();
-            let sent = encode(&mut clock, base.as_deref()).unwrap();
-            let bytes = encodeLink(clock).unwrap();
+            let expected = serde_json::json!({"ranges":receipt.ranges,"pending":i});
+            let reply = operit_rslink_runtime::to_core_reply_value(&expected).unwrap();
+            let (fields, sent) = encode(reply, base.as_deref()).unwrap();
+            let bytes = encodeLink(CoreValue::Map(fields)).unwrap();
             println!("receipt frame {i}: {} bytes", bytes.len());
             if i == 0 {
                 assert!(bytes.len() > 500_000);
             } else {
                 assert!(bytes.len() < 256);
             }
-            let mut wire = decodeLink(&bytes).unwrap();
-            let received = decode(&mut wire, base.as_deref()).unwrap();
-            assert_eq!(wire, expected);
+            let wire = decodeLink(&bytes).unwrap();
+            let (fields, received) = decode(wire, base.as_deref()).unwrap();
+            assert_eq!(fromCoreValue::<serde_json::Value>(CoreValue::Map(fields)).unwrap(), expected);
             assert_eq!(received.receipt, sent.receipt);
             base = Some(received);
         }
