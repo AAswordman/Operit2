@@ -1104,11 +1104,7 @@ class _HostRequirement {
   final String status;
   final String action;
 
-  bool get canRequest =>
-      action == 'OpenSystemSettings' ||
-      (status != 'Satisfied' &&
-          status != 'Unavailable' &&
-          (action == 'RuntimePermission' || action == 'HostManaged'));
+  bool get canRequest => canRequestHostPermission(action, status);
 
   _HostRequirement withStatus(String status) {
     return _HostRequirement(
