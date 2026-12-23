@@ -119,10 +119,11 @@ impl operit_link::CoreLinkSharedClient for GateTestApplicationClient {
                                 &clock, &operation.originDeviceId, operation.sequence,
                             )
                         })
-                        .take(limit)
                         .collect();
+                    let covered = args["clock"]["handoff"] == true && operations.len() <= limit;
+                    let page = operations.into_iter().take(limit).collect::<Vec<_>>();
                     operit_link::toCoreValue(
-                        serde_json::json!({"operations":operations, "errors":self.gateErrors(), "failedDomains":if self.gateErrors().is_empty() { vec![] } else { vec!["plugin_storage"] }}),
+                        serde_json::json!({"operations":page, "inventoryCovered":covered, "errors":self.gateErrors(), "failedDomains":if self.gateErrors().is_empty() { vec![] } else { vec!["plugin_storage"] }}),
                     )
                     .map_err(|error| error.to_string())
                 }
@@ -1034,4 +1035,67 @@ async fn paged_exchange_reuses_receipts_and_verifies_the_final_boundary() {
     let settled = fullPassMarkers(&peers[1]);
     worker.synchronizeOnce().await.unwrap();
     assert_eq!(fullPassMarkers(&peers[1]), settled);
+}
+
+/// A write after export belongs to the next pass, not the waiting route change.
+#[tokio::test]
+async fn handoff_releases_after_apply_and_leaves_verification_to_background() {
+    let _guard = routeTestGlobalLock().lock().await;
+    installTestRuntimeScheduler();
+    let (routers, access, peers, _) = gateMesh("handoff-boundary");
+    let worker = idleObserver(&routers[1]);
+    let peer = routers[0].localNodeId();
+    let calls = |method| synchronizedMethodCount(&peers[1], method);
+    let (clock, resume_clock) = peers[1].pauseResponse("syncClock");
+    let (result, ()) = tokio::join!(worker.synchronizeForHandoff(&peer), async {
+        clock.await.unwrap();
+        access[0].updateDeviceSpacePolicy("required".into(), "v1".into()).unwrap();
+        let (applied, resume_apply) = peers[1].pauseResponse("syncApplyOperations");
+        resume_clock.send(()).unwrap();
+        applied.await.unwrap();
+        access[0].updateDeviceSpacePolicy("later".into(), "v2".into()).unwrap();
+        resume_apply.send(()).unwrap();
+    });
+    result.unwrap();
+    let policies = || routers[1].networkControlStore.currentState().unwrap().policies;
+    assert_eq!(policies()["required"], "v1");
+    assert!(!policies().contains_key("later"));
+    assert_eq!(calls("syncClock"), 1);
+    assert_eq!(calls("syncConsistency"), 0);
+    worker.synchronizeOnce().await.unwrap();
+    assert_eq!(policies()["later"], "v2");
+    assert!(calls("syncConsistency") > 0);
+}
+
+/// A forwarded handoff must deliver every page and cannot acknowledge an application failure.
+#[tokio::test]
+async fn handoff_requires_complete_pages_and_successful_application() {
+    let _guard = routeTestGlobalLock().lock().await;
+    installTestRuntimeScheduler();
+    let (routers, access, peers, failure) = gateMesh("handoff-pages");
+    let worker = idleObserver(&routers[1]);
+    let peer = routers[0].localNodeId();
+    let (clock, resume) = peers[1].pauseResponse("syncClock");
+    let (result, ()) = tokio::join!(worker.synchronizeRequestedPeer(peer.clone(), 1, true), async {
+        clock.await.unwrap();
+        for key in ["first", "second", "third"] {
+            access[0].updateDeviceSpacePolicy(key.into(), "written".into()).unwrap();
+        }
+        resume.send(()).unwrap();
+    });
+    result.unwrap();
+    assert!(synchronizedMethodCount(&peers[1], "syncOperationsSince") >= 3);
+    assert_eq!(synchronizedMethodCount(&peers[1], "syncConsistency"), 0);
+    let policies = routers[1].networkControlStore.currentState().unwrap().policies;
+    for key in ["first", "second", "third"] {
+        assert_eq!(policies[key], "written");
+    }
+
+    let (exported, resume) = peers[1].pauseResponse("syncOperationsSince");
+    let (result, ()) = tokio::join!(worker.synchronizeForHandoff(&peer), async {
+        exported.await.unwrap();
+        failure.store(true, std::sync::atomic::Ordering::SeqCst);
+        resume.send(()).unwrap();
+    });
+    assert!(result.unwrap_err().contains("plugin database is unavailable"));
 }

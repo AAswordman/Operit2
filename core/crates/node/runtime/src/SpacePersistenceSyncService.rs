@@ -990,6 +990,7 @@ impl SpacePersistenceSyncService {
         let mut failed = BTreeMap::<String, BTreeSet<String>>::new();
         let mut pendingBodies = false;
         let mut ticket = 0;
+        let mut cleanClocks = false;
         let mut pages = 0;
         loop {
             let mut cursor = None;
@@ -997,7 +998,7 @@ impl SpacePersistenceSyncService {
             for _ in 0..MAX_SYNC_PAGES_PER_PASS {
                 if !self.storageReplicationAllowed(targetNodeId)? { return Ok(false); }
                 pages += 1;
-                let exchange: Result<bool, String> = async {
+                let exchange: Result<PageStep, String> = async {
                     // Cursors only drive intermediate exports. A new handoff and the final
                     // verification must both observe fresh durable state on both peers.
                     let urgent = turn.urgent();
@@ -1008,14 +1009,17 @@ impl SpacePersistenceSyncService {
                         None => {
                             ticket = turn.boundary();
                             let pair = self.exchangeClocks(targetNodeId).await?;
+                            cleanClocks = pair.0["errors"] == json!([]) && pair.1["errors"] == json!([]);
                             boundary = Some(pair.clone());
                             pendingBodies = self.syncPendingBodies(targetNodeId, &pair.0, &pair.1, turn.urgent()).await?;
                             pair
                         }
                     };
-                    let progress = pages == 1 && !urgent;
-                    let localQuery = exportClock(&local, progress);
-                    let remoteQuery = exportClock(&remote, progress);
+                    // Handoffs need a complete export inventory, not an idle Space.
+                    let handoff = urgent && cleanClocks && failed.is_empty();
+                    let progress = pages == 1 || handoff;
+                    let localQuery = exportClock(&local, progress, handoff);
+                    let remoteQuery = exportClock(&remote, progress, handoff);
                     let (remotePage, localPage) = tokio::join!(
                         callRemote::<SyncOperationPage>(&self.state.nodeRouter, targetNodeId, PeerSyncMethod::SyncOperationsSince,
                             json!({"clock":localQuery,"domains":domains,"limit":limit})),
@@ -1030,6 +1034,7 @@ impl SpacePersistenceSyncService {
                     }
                     self.recordPendingWork(targetNodeId, "local export", &localPage.report);
                     self.recordPendingWork(targetNodeId, "remote export", &remotePage.report);
+                    let coveredPage = handoff && localPage.coversInventory() && remotePage.coversInventory();
                     let mut owners = BTreeMap::<String, String>::new();
                     for report in [&localPage.report, &remotePage.report] {
                         if let Some(routes) = report.get("owners") { owners.extend(serde_json::from_value::<BTreeMap<String,String>>(routes.clone()).map_err(|e|e.to_string())?); }
@@ -1037,26 +1042,38 @@ impl SpacePersistenceSyncService {
                     let localExported = exportedOperationIds(&localPage.operations);
                     let remoteExported = exportedOperationIds(&remotePage.operations);
                     let operations = mergeSyncOperations(localPage.operations, remotePage.operations)?;
-                    let done = operations.is_empty() || !pageAddsNewOperations(&mut seen, &operations);
-                    if done && !fresh { return Ok(false); }
-                    if !done || operations.is_empty() {
-                        let sizes = syncOperationWireSizes(&operations)?;
-                        let applied = self.applySynchronizedOperationBatch(targetNodeId, &operations, &sizes,
-                            &owners, &localExported, &remoteExported, &mut failed).await?;
-                        remaining = remaining.saturating_sub(operations.len() as u64);
-                        let more = remaining > 0 || localExported.len() >= limit || remoteExported.len() >= limit;
-                        if !done && applied && more && failed.is_empty() {
-                            boundary = None;
-                            cursor = Some((pageCursor(&local, &operations)?, pageCursor(&remote, &operations)?));
-                            return Ok(false);
-                        }
+                    let empty = operations.is_empty();
+                    if !empty && !pageAddsNewOperations(&mut seen, &operations) {
+                        return Ok(if fresh { PageStep::Verify } else { PageStep::Continue });
                     }
-                    if !done { boundary = None; }
-                    Ok(done)
+                    if empty && !fresh && !coveredPage { return Ok(PageStep::Continue); }
+
+                    let sizes = syncOperationWireSizes(&operations)?;
+                    let applied = self.applySynchronizedOperationBatch(targetNodeId, &operations, &sizes,
+                        &owners, &localExported, &remoteExported, &mut failed).await?;
+                    let confirmed = applied && failed.is_empty();
+                    if coveredPage && confirmed { return Ok(PageStep::Handoff); }
+                    if empty { return Ok(PageStep::Verify); }
+
+                    boundary = None;
+                    remaining = remaining.saturating_sub(operations.len() as u64);
+                    let more = remaining > 0 || localExported.len() >= limit || remoteExported.len() >= limit;
+                    if confirmed && more {
+                        cursor = Some((pageCursor(&local, &operations)?, pageCursor(&remote, &operations)?));
+                    }
+                    Ok(PageStep::Continue)
                 }.await;
                 match exchange {
-                    Ok(false) => continue,
-                    Ok(true) => break,
+                    Ok(PageStep::Continue) => continue,
+                    Ok(PageStep::Verify) => break,
+                    Ok(PageStep::Handoff) => {
+                        // Release only captured tickets. A full pass still owns the scheduling baseline.
+                        if !self.storageReplicationAllowed(targetNodeId)? { return Ok(false); }
+                        self.state.peerGates.lock().map_err(|e| e.to_string())?
+                            .entry(targetNodeId.to_owned()).or_default().pendingWork = true;
+                        *covered = Some(ticket);
+                        return Ok(true);
+                    }
                     Err(error) => {
                         if SYNC_FAILURE.try_with(|failure| failure.borrow().network).unwrap_or(false) { return Err(error); }
                         self.recordPendingWork(targetNodeId, "incremental exchange", &json!({"errors":[error]}));
@@ -1133,7 +1150,8 @@ impl SpacePersistenceSyncService {
                 let failedIds = match result {
                     Ok(report) => {
                         self.recordPendingWork(targetNodeId, &format!("{side} apply"), &report);
-                        applied &= report["pending"] == 0 && report["applied"] == delivered.len() as u64;
+                        applied &= report["pending"] == 0 && report["applied"] == delivered.len() as u64
+                            && !report["skipped"].as_u64().is_some_and(|count| count > 0);
                         pending.extend(pendingOperationIds(&report));
                         errors.extend(report["errors"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned));
                         report["failedOperationIds"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>()
@@ -1570,9 +1588,9 @@ fn persistenceServices() -> &'static Mutex<BTreeMap<String, Weak<SpacePersistenc
     SPACE_SYNC_SERVICES.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
-/// Exporters only consume receipt ranges, retained message bases and the inventory flag.
-fn exportClock(clock: &Value, progress: bool) -> Value {
-    let mut query = json!({"ranges": clock["ranges"], "includeProgress": progress});
+/// Request exact inventory coverage only for an active handoff.
+fn exportClock(clock: &Value, progress: bool, handoff: bool) -> Value {
+    let mut query = json!({"ranges": clock["ranges"], "includeProgress": progress, "handoff": handoff});
     if let Some(bases) = clock.get("chatMessageBases") { query["chatMessageBases"] = bases.clone(); }
     query
 }
@@ -1708,12 +1726,26 @@ where
     fromCoreValue(value).map_err(|error| error.to_string())
 }
 
+/// A confirmed handoff releases its callers without sealing the background sync gate.
+enum PageStep {
+    Continue,
+    Verify,
+    Handoff,
+}
+
 /// Decode originals directly; only small reporting fields use the generic JSON map.
 #[derive(Deserialize)]
 struct SyncOperationPage {
     operations: Vec<SyncOperation>,
     #[serde(flatten)]
     report: Value,
+}
+
+impl SyncOperationPage {
+    /// Only the exporter can prove coverage across operation and byte limits.
+    fn coversInventory(&self) -> bool {
+        self.report["inventoryCovered"] == true && self.report["errors"] == json!([])
+    }
 }
 
 /// An exporter already durably owns its page; only the opposite side receives it.

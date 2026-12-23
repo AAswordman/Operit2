@@ -1196,6 +1196,7 @@ impl OperitApplication {
         &self, clock: serde_json::Value, domains: Vec<String>, limit: usize,
     ) -> Result<serde_json::Value,String> {
         let include_progress = clock.get("includeProgress").and_then(serde_json::Value::as_bool) == Some(true);
+        let handoff = clock["handoff"] == true;
         let chatBases = self.chatMessageSync.peerBases(&clock);
         let receipt: SyncReceipt = serde_json::from_value(clock).map_err(|e|e.to_string())?;
         receipt.validate()?;
@@ -1211,13 +1212,17 @@ impl OperitApplication {
             };
             files.prepareTransactionForTransport(operation)
         })?;
-        let errors = failures;
-        let (ids,progress_errors) = inventory.unwrap_or_default();
-        let remaining = (include_progress && progress_errors.is_empty() && errors.is_empty()).then_some(ids.len());
+        let (mut ids, progress_errors) = inventory.unwrap_or_default();
+        let remaining = (include_progress && progress_errors.is_empty() && failures.is_empty())
+            .then_some(ids.len());
+        // A page of the right size can still omit an original when writes race the export.
+        // Compare identities here so the inventory never crosses the link.
+        let covered = handoff && remaining.is_some() && ids.len() == operations.len()
+            && operations.iter().all(|op| ids.remove(&op.opId)) && registry.skipped()?.is_empty();
         let operations = operations.into_iter().map(SyncOperation::intoValue)
             .collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
-        let mut report = serde_json::json!({"remaining":remaining,
-            "progressErrors":progress_errors,"errors":errors,"owners":owners});
+        let mut report = serde_json::json!({"remaining":remaining, "inventoryCovered":covered,
+            "progressErrors":progress_errors,"errors":failures,"owners":owners});
         report["operations"] = serde_json::Value::Array(operations);
         Ok(report)
     }
