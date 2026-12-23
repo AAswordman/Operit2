@@ -1,6 +1,6 @@
 use std::io::{Cursor, Read};
 
-use flate2::read::ZlibDecoder;
+use lopdf::Document;
 use regex::Regex;
 use zip::ZipArchive;
 
@@ -19,37 +19,31 @@ impl DocumentConversionUtil {
         }
     }
 
-    /// Extracts literal text operators from a PDF and its Flate-compressed streams.
+    /// Decodes page content in document order using each PDF font's character mapping.
     pub fn extractPdfText(bytes: &[u8]) -> Result<String, String> {
-        if !bytes.starts_with(b"%PDF-") {
-            return Err("Invalid PDF header".to_string());
+        let document = Document::load_mem(bytes).map_err(|error| format!("Invalid PDF: {error}"))?;
+        if document.is_encrypted() {
+            return Err("PDF requires a password".to_string());
         }
 
-        let mut sources = vec![bytes.to_vec()];
-        let mut cursor = 0usize;
-        while let Some(streamStart) = findBytes(bytes, b"stream", cursor) {
-            let dataStart = skipPdfStreamLineBreak(bytes, streamStart + b"stream".len());
-            let Some(streamEnd) = findBytes(bytes, b"endstream", dataStart) else {
-                break;
-            };
-            let compressed = &bytes[dataStart..streamEnd];
-            let mut decoded = Vec::new();
-            let mut decoder = ZlibDecoder::new(compressed);
-            if decoder.read_to_end(&mut decoded).is_ok() && !decoded.is_empty() {
-                sources.push(decoded);
+        let mut pages = Vec::new();
+        let mut has_text = false;
+        for number in document.get_pages().into_keys() {
+            let text = document
+                .extract_text(&[number])
+                .map_err(|error| format!("Cannot extract PDF page {number}: {error}"))?;
+            let text = normalizeExtractedText(&text);
+            if text.is_empty() {
+                pages.push(format!("[Page {number}]\n[No extractable text]"));
+            } else {
+                has_text = true;
+                pages.push(format!("[Page {number}]\n{text}"));
             }
-            cursor = streamEnd + b"endstream".len();
         }
-
-        let mut fragments = Vec::new();
-        for source in sources {
-            fragments.extend(pdfLiteralStrings(&source));
+        if !has_text {
+            return Err("PDF contains no extractable text. Inspect rendered pages or use OCR.".into());
         }
-        let text = normalizeExtractedText(&fragments.join(" "));
-        if text.is_empty() {
-            return Err("PDF contains no extractable text".to_string());
-        }
-        Ok(text)
+        Ok(pages.join("\n\n"))
     }
 
     /// Extracts paragraph text from the WordprocessingML document entry in a DOCX archive.
@@ -133,109 +127,6 @@ impl DocumentConversionUtil {
         }
         Ok(text)
     }
-}
-
-/// Finds a byte sequence in a larger byte slice starting at an offset.
-fn findBytes(bytes: &[u8], needle: &[u8], start: usize) -> Option<usize> {
-    if needle.is_empty() || start >= bytes.len() || needle.len() > bytes.len() - start {
-        return None;
-    }
-    bytes[start..]
-        .windows(needle.len())
-        .position(|window| window == needle)
-        .map(|offset| start + offset)
-}
-
-/// Skips the line ending that separates a PDF stream marker from its payload.
-fn skipPdfStreamLineBreak(bytes: &[u8], mut index: usize) -> usize {
-    if bytes.get(index) == Some(&b'\r') {
-        index += 1;
-        if bytes.get(index) == Some(&b'\n') {
-            index += 1;
-        }
-    } else if bytes.get(index) == Some(&b'\n') {
-        index += 1;
-    }
-    index
-}
-
-/// Extracts and unescapes parenthesized PDF literal strings.
-fn pdfLiteralStrings(bytes: &[u8]) -> Vec<String> {
-    let mut values = Vec::new();
-    let mut index = 0usize;
-    while index < bytes.len() {
-        if bytes[index] != b'(' {
-            index += 1;
-            continue;
-        }
-        let mut depth = 1usize;
-        let mut cursor = index + 1;
-        let mut value = Vec::new();
-        while cursor < bytes.len() && depth > 0 {
-            match bytes[cursor] {
-                b'\\' => {
-                    cursor += 1;
-                    if cursor >= bytes.len() {
-                        break;
-                    }
-                    let escaped = bytes[cursor];
-                    match escaped {
-                        b'n' => value.push(b'\n'),
-                        b'r' => value.push(b'\r'),
-                        b't' => value.push(b'\t'),
-                        b'b' => value.push(0x08),
-                        b'f' => value.push(0x0C),
-                        b'(' | b')' | b'\\' => value.push(escaped),
-                        b'\r' => {
-                            if bytes.get(cursor + 1) == Some(&b'\n') {
-                                cursor += 1;
-                            }
-                        }
-                        b'\n' => {}
-                        b'0'..=b'7' => {
-                            let mut octal = (escaped - b'0') as u8;
-                            let mut count = 1usize;
-                            while count < 3 {
-                                let Some(next) = bytes.get(cursor + 1) else {
-                                    break;
-                                };
-                                if !(b'0'..=b'7').contains(next) {
-                                    break;
-                                }
-                                octal = octal.saturating_mul(8).saturating_add(*next - b'0');
-                                cursor += 1;
-                                count += 1;
-                            }
-                            value.push(octal);
-                        }
-                        _ => value.push(escaped),
-                    }
-                }
-                b'(' => {
-                    depth += 1;
-                    value.push(b'(');
-                }
-                b')' => {
-                    depth -= 1;
-                    if depth > 0 {
-                        value.push(b')');
-                    }
-                }
-                byte => value.push(byte),
-            }
-            cursor += 1;
-        }
-        if depth == 0 {
-            let text = String::from_utf8_lossy(&value).trim().to_string();
-            if !text.is_empty() {
-                values.push(text);
-            }
-            index = cursor;
-        } else {
-            index += 1;
-        }
-    }
-    values
 }
 
 /// Decodes the XML entities commonly present in WordprocessingML text runs.

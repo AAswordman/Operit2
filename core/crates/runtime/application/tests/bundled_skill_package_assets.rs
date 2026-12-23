@@ -107,7 +107,7 @@ fn lightweight_skill_install_and_update_preserve_settings_and_installed_plugins(
     let manager = SkillManager::new(paths, filesystem.clone(), storage);
     assert_eq!(
         support.builtinSkillNames(),
-        &["PackageBuilder", "multi-node-collaboration", "server-connect"]
+        &["PackageBuilder", "multi-node-collaboration", "pdf", "server-connect"]
     );
     assert!(!manager
         .getBundledExternalSkillCandidates(support.as_ref())
@@ -120,6 +120,12 @@ fn lightweight_skill_install_and_update_preserve_settings_and_installed_plugins(
         );
     let (mut skills, errors) = repository.getAvailableSkillPackagesSnapshot();
     assert!(errors.is_empty(), "{errors:?}");
+    let pdf = skills.remove("pdf").unwrap();
+    assert_eq!(repository.readSkillDisplayName(&pdf).unwrap(), "PDF 阅读与解析");
+    assert!(support.isSkillVisibleToAi(&pdf.name));
+    support.setSkillVisibleToAi(&pdf.name, false).unwrap();
+    assert!(manager.ensureBuiltinSkills(support.as_ref()).is_empty());
+    assert!(!support.isSkillVisibleToAi(&pdf.name));
     let setup = skills.remove("server-connect").unwrap();
     assert_eq!(repository.readSkillDisplayName(&setup).unwrap(), "服务器部署与连接");
     assert!(support.isSkillVisibleToAi(&setup.name));
