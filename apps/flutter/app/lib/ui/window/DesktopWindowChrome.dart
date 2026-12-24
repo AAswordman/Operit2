@@ -474,7 +474,7 @@ class _DesktopWindowCaption extends StatelessWidget {
             ),
             (
               method: 'toggleMaximize',
-              icon: maximized ? Icons.filter_none : Icons.maximize,
+              icon: maximized ? Icons.filter_none : Icons.crop_square,
               label: l10n.windowMaximizeRestore,
             ),
             (method: 'close', icon: Icons.close, label: l10n.close),
