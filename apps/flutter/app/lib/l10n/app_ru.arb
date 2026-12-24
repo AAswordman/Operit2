@@ -5894,6 +5894,7 @@
   "workspaceMountExternalFolder": "Подключить внешнюю папку",
   "workspaceMountStorageDirectory": "Подключить каталог хранилища",
   "workspaceCreateInternal": "Создать внутреннюю рабочую область",
+  "workspaceScopeExternalShort": "Внешняя папка",
   "workspaceScopeSharedShort": "Общая",
   "workspaceScopeNonSharedShort": "Необщая",
   "workspaceScopeShared": "Общая рабочая область",

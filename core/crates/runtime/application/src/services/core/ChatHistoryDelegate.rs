@@ -1981,6 +1981,30 @@ impl ChatHistoryDelegate {
         folderPath: String,
         name: Option<String>,
     ) -> Result<operit_model::Workspace::Workspace, String> {
+        let folder = self.resolveWorkspaceFolder(folderPath, name)?;
+        let workspace = match self.chatHistoryManager.getWorkspaceForChat(&chatId)
+            .map_err(|error| error.to_string())?
+        {
+            Some(existing) => self.chatHistoryManager.addWorkspaceFolder(existing.id, folder)
+                .map_err(|error| error.to_string())?,
+            None => {
+                let created = self.chatHistoryManager.createWorkspace(folder.name.clone(), vec![folder])
+                    .map_err(|error| error.to_string())?;
+                self.chatHistoryManager.updateChatWorkspaceId(chatId.clone(), Some(created.id.clone()))
+                    .map_err(|error| error.to_string())?;
+                created
+            }
+        };
+        self.notifyChatWorkspaceChanged(&chatId);
+        Ok(workspace)
+    }
+
+    /// Registers a host selection and resolves its canonical workspace address.
+    pub(crate) fn resolveWorkspaceFolder(
+        &self,
+        folderPath: String,
+        name: Option<String>,
+    ) -> Result<operit_model::Workspace::WorkspaceFolder, String> {
         let selection = folderPath.trim();
         let source = if let Some(json) =
             selection.strip_prefix(operit_vfs::MountRegistry::MOUNT_SOURCE_PREFIX)
@@ -2026,49 +2050,7 @@ impl ChatHistoryDelegate {
             None => operit_model::Workspace::Workspace::folderNameFromPath(&path)?,
         };
         let folderPath = VfsPath::workspaceBindingAddress(&VfsPath::nodePath(&nodeId, &path))?;
-        let workspace = match self
-            .chatHistoryManager
-            .getWorkspaceForChat(&chatId)
-            .map_err(|error| error.to_string())?
-        {
-            Some(existing) => {
-                if existing
-                    .folders
-                    .iter()
-                    .any(|folder| folder.path == folderPath)
-                {
-                    existing
-                } else {
-                    self.chatHistoryManager
-                        .addWorkspaceFolder(
-                            existing.id,
-                            operit_model::Workspace::WorkspaceFolder {
-                                name: folderName,
-                                path: folderPath,
-                            },
-                        )
-                        .map_err(|error| error.to_string())?
-                }
-            }
-            None => {
-                let created = self
-                    .chatHistoryManager
-                    .createWorkspace(
-                        folderName.clone(),
-                        vec![operit_model::Workspace::WorkspaceFolder {
-                            name: folderName,
-                            path: folderPath,
-                        }],
-                    )
-                    .map_err(|error| error.to_string())?;
-                self.chatHistoryManager
-                    .updateChatWorkspaceId(chatId.clone(), Some(created.id.clone()))
-                    .map_err(|error| error.to_string())?;
-                created
-            }
-        };
-        self.notifyChatWorkspaceChanged(&chatId);
-        Ok(workspace)
+        Ok(operit_model::Workspace::WorkspaceFolder { name: folderName, path: folderPath })
     }
 
     /// Resolves the same workspace and summary preferences for every trigger.
@@ -2138,6 +2120,16 @@ impl ChatHistoryDelegate {
             .getWorkspaceForChat(&chatId)
             .map_err(|error| error.to_string())?
             .ok_or_else(|| "Chat has no workspace".to_string())?;
+        self.detachWorkspaceFolder(workspace, folderName, folderPath).map(|_| ())
+    }
+
+    /// Detaches only the exact mount selected before confirmation.
+    pub(crate) fn detachWorkspaceFolder(
+        &mut self,
+        workspace: operit_model::Workspace::Workspace,
+        folderName: String,
+        folderPath: String,
+    ) -> Result<operit_model::Workspace::Workspace, String> {
         let folder = workspace
             .folderByName(&folderName)
             .ok_or_else(|| format!("workspace folder not found: {folderName}"))?;
@@ -2148,13 +2140,19 @@ impl ChatHistoryDelegate {
             .chatHistoryManager
             .removeWorkspaceFolder(workspace.id, folderName)
             .map_err(|error| error.to_string())?;
+        self.notifyWorkspaceFoldersChanged(&workspace.id)?;
+        Ok(workspace)
+    }
+
+    /// Refreshes each conversation sharing the edited workspace.
+    pub(crate) fn notifyWorkspaceFoldersChanged(&self, workspaceId: &str) -> Result<(), String> {
         let chats = self
             .chatHistoryManager
             .loadChatHistories()
             .map_err(|error| error.to_string())?;
         for chat in chats
             .iter()
-            .filter(|chat| chat.workspaceId.as_deref() == Some(workspace.id.as_str()))
+            .filter(|chat| chat.workspaceId.as_deref() == Some(workspaceId))
         {
             self.notifyChatWorkspaceChanged(&chat.id);
         }

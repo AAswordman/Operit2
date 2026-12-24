@@ -5159,6 +5159,7 @@
   "workspaceMountExternalFolder": "Monter un dossier externe",
   "workspaceMountStorageDirectory": "Monter un répertoire de stockage",
   "workspaceCreateInternal": "Créer un espace de travail interne",
+  "workspaceScopeExternalShort": "Dossier externe",
   "workspaceScopeSharedShort": "Partagé",
   "workspaceScopeNonSharedShort": "Non partagé",
   "workspaceScopeShared": "Espace de travail partagé",

@@ -1856,6 +1856,44 @@ impl ChatServiceCore {
             .unmountWorkspaceFolder(chatId, folderName, folderPath)
     }
 
+    /// Looks up the selected workspace without requiring a bound conversation.
+    fn selectedWorkspace(&self, workspaceId: &str) -> Result<operit_model::Workspace::Workspace, String> {
+        self.chatHistoryDelegate.chatHistoryManager.getWorkspace(workspaceId)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("Workspace does not exist: {workspaceId}"))
+    }
+
+    /// Adds a picker selection without replacing a different folder with the same name.
+    pub fn mountWorkspaceFolder(
+        &mut self,
+        workspaceId: String,
+        source: String,
+    ) -> Result<operit_model::Workspace::Workspace, String> {
+        let workspace = self.selectedWorkspace(&workspaceId)?;
+        let folder = self.chatHistoryDelegate.resolveWorkspaceFolder(source, None)?;
+        if workspace.folders.iter().any(|item| item.path == folder.path) {
+            return Ok(workspace);
+        }
+        if workspace.folderByName(&folder.name).is_some() {
+            return Err(format!("Workspace folder name is already mounted: {}", folder.name));
+        }
+        let updated = self.chatHistoryDelegate.chatHistoryManager.addWorkspaceFolder(workspaceId, folder)
+            .map_err(|error| error.to_string())?;
+        self.chatHistoryDelegate.notifyWorkspaceFoldersChanged(&updated.id)?;
+        Ok(updated)
+    }
+
+    /// Removes a workspace mount while retaining the underlying files.
+    pub fn unmountWorkspaceFolder(
+        &mut self,
+        workspaceId: String,
+        folderName: String,
+        folderPath: String,
+    ) -> Result<operit_model::Workspace::Workspace, String> {
+        let workspace = self.selectedWorkspace(&workspaceId)?;
+        self.chatHistoryDelegate.detachWorkspaceFolder(workspace, folderName, folderPath)
+    }
+
     /// Moves a chat to an existing workspace without changing mounted folders.
     #[allow(non_snake_case)]
     pub fn moveChatToWorkspace(

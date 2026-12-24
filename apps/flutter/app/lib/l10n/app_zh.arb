@@ -5053,6 +5053,7 @@
   "workspaceMountExternalFolder": "挂载外部文件夹",
   "workspaceMountStorageDirectory": "挂载存储目录",
   "workspaceCreateInternal": "创建内部工作区",
+  "workspaceScopeExternalShort": "外部挂载",
   "workspaceScopeSharedShort": "共享",
   "workspaceScopeNonSharedShort": "非共享",
   "workspaceScopeShared": "共享工作区",

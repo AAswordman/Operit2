@@ -43,6 +43,16 @@ class WorkspaceSession extends ChangeNotifier {
   bool secondaryPaneFirst = false;
   int tabIdentitySequence = 0;
 
+  /// Checks both panes before disconnecting the folder backing a draft.
+  bool hasUnsavedFolderEdits(String path) =>
+      [...tabs, ...secondaryTabs].any((tab) {
+        final file = tab.filePath;
+        return (file == path || file?.startsWith('$path/') == true) &&
+            (dirtyPluginFiles.contains(tab) ||
+                tab.textDocument?.isDirty == true ||
+                tab.textDocument?.isSaving == true);
+      });
+
   /// Reveals the permanent home tab without closing file editors or drafts.
   void openHome() {
     selectedIndex = tabs.indexWhere((tab) => tab.kind == WorkspaceTabKind.home);

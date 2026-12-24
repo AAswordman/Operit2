@@ -17,7 +17,6 @@ import '../../features/chat/viewmodel/ChatReplyReceipts.dart';
 import '../../features/chat/viewmodel/ChatSelectionTransition.dart';
 import '../../features/chat/viewmodel/ChatMessageLookupRequests.dart';
 import '../../features/chat/components/NewChatIntro.dart';
-import '../../features/chat/components/WorkspaceShell.dart';
 import '../../features/chat/components/workspace/WorkspaceUnbindDialog.dart';
 import '../../features/chat/components/workspace/WorkspaceCreateDialog.dart';
 import '../navigation/AppNavigationModels.dart';
@@ -381,32 +380,6 @@ class _DrawerContentState extends State<DrawerContent> {
     if (!mounted || id == null) return;
     newChatIntroArmed.value = true;
     await _runGroupMutation(() => _activateChat(id));
-  }
-
-  /// Opens the selected workspace's existing folder controls, independent of search.
-  Future<void> _openWorkspaceSettings(String workspaceId) async {
-    final chats = widget.histories.where(
-      (chat) => chat.workspaceId == workspaceId,
-    );
-    final current = widget.currentChatId;
-    final String id;
-    if (current != null && chats.any((chat) => chat.id == current)) {
-      id = current;
-      widget.onConversationActivated();
-    } else {
-      id = chats.isEmpty
-          ? await _chatCoreProxy.createNewChat(
-              setAsCurrentChat: false,
-              sourceChatId: null,
-              parentChatId: null,
-              workspaceId: workspaceId,
-              input: null,
-            )
-          : chats.first.id;
-      if (!mounted) return;
-      await _activateChat(id);
-    }
-    WorkspaceShell.sessions.openHomeForChat(id);
   }
 
   /// Keeps the same split button in desktop and drawer layouts.
@@ -849,6 +822,7 @@ class _DrawerContentState extends State<DrawerContent> {
       final section = _WorkspaceSection(
         key: 'workspace:$workspaceId',
         label: workspace.name,
+        workspace: workspace,
         workspaceId: workspaceId,
         subtitle: workspace.folders.isEmpty
             ? null
@@ -1433,12 +1407,14 @@ class _WorkspaceSection {
     required this.key,
     required this.label,
     this.workspaceId,
+    this.workspace,
     this.subtitle,
     required this.canCreate,
   });
   final String key;
   final String label;
   final String? workspaceId;
+  final core_proxy.Workspace? workspace;
   final String? subtitle;
   final bool canCreate;
   final List<core_proxy.ChatHistoryListItem> histories =

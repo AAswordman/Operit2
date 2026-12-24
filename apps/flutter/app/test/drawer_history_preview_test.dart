@@ -4,6 +4,7 @@ import 'package:flutter/gestures.dart';
 import 'package:operit2/ui/features/chat/components/WorkspaceShell.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:operit_folder_access/operit_folder_access.dart';
 import 'package:operit2/ui/features/chat/viewmodel/ChatMessageLookupRequests.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit_ui/operit_ui.dart' show ThemeGlassSurface, ThemeConversationStatusHandle;
@@ -18,6 +19,8 @@ import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/main/components/CollapsedDrawerContent.dart';
 import 'package:operit2/ui/features/chat/viewmodel/ChatSelectionTransition.dart';
 import 'package:operit2/ui/main/components/DrawerContent.dart';
+import 'package:operit2/ui/main/components/DrawerContentDialogs.dart'
+    show WorkspaceSettingsDialog;
 import 'package:operit2/ui/main/components/DrawerConversationState.dart';
 import 'package:operit2/ui/main/components/ChatHistoryTree.dart';
 import 'package:operit2/ui/main/components/NavigationDrawerAppearance.dart';
@@ -1674,8 +1677,13 @@ void main() {
     expect(bind.args, {'chatId': 'created-chat-1', 'name': 'Project'});
   });
 
-  testWidgets('workspace settings opens the selected project home', (tester) async {
+  testWidgets('workspace settings shows folders without changing chats', (tester) async {
     final bridge = _DrawerBridge();
+    bridge.foldersByWorkspace['B'] = const [
+      core.WorkspaceFolder(name: 'Docs', path: '/operitapp/workspaces/B'),
+      core.WorkspaceFolder(name: 'Code', path: '/operitapp/data/data/local_workspaces/B'),
+      core.WorkspaceFolder(name: 'Assets', path: '/virtual/local/folders/assets'),
+    ];
     await _pumpDrawer(tester, bridge, [
       _history('A', 0),
       _history('B', 0),
@@ -1689,12 +1697,43 @@ void main() {
     await _pumpSidebar(tester);
     await tester.tap(find.text('设置工作区'));
     await _pumpSidebar(tester);
-    final activation = bridge.calls.singleWhere((c) => c.methodName == 'switchChat');
-    expect((activation.args as Map)['chatId'], 'B-0');
+    expect(find.byType(WorkspaceSettingsDialog), findsOneWidget);
+    for (final folder in bridge.foldersByWorkspace['B']!) {
+      expect(find.text(folder.name), findsOneWidget);
+      expect(find.text(folder.path), findsOneWidget);
+    }
+    for (final scope in ['共享', '非共享', '外部挂载']) {
+      expect(find.text(scope), findsOneWidget);
+    }
+    final picker = OperitFolderAccessPlatform.instance;
+    addTearDown(() => OperitFolderAccessPlatform.instance = picker);
+    OperitFolderAccessPlatform.instance = _WorkspaceFolderPicker();
+    await tester.tap(find.byTooltip('添加文件夹'));
+    await _pumpSidebar(tester);
+    expect(find.text('Photos'), findsOneWidget);
+    final mount = bridge.calls.singleWhere((c) => c.methodName == 'mountWorkspaceFolder');
+    expect((mount.args as Map)['workspaceId'], 'B');
+    expect((mount.args as Map)['source'], FolderMountSource.native('/Photos').encode());
+    expect(find.byTooltip('解除挂载'), findsNWidgets(4));
+    await tester.tap(find.byTooltip('解除挂载').last);
+    await _pumpSidebar(tester);
+    expect(find.byType(AlertDialog), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, '解除挂载'));
+    await _pumpSidebar(tester);
+    final detach = bridge.calls.singleWhere((c) => c.methodName == 'unmountWorkspaceFolder');
+    expect(detach.args, {
+      'workspaceId': 'B',
+      'folderName': 'Photos',
+      'folderPath': '/virtual/local/folders/photos',
+    });
+    expect(find.text('Photos'), findsNothing);
+    await tester.tap(find.byTooltip('关闭'));
+    await _pumpSidebar(tester);
+    expect(find.byType(WorkspaceSettingsDialog), findsNothing);
+    expect(bridge.calls.map((call) => call.methodName), isNot(contains('switchChat')));
+    expect(bridge.calls.map((call) => call.methodName), isNot(contains('createNewChat')));
+    expect(sessions.current, same(original));
     expect(original.isOpen, isFalse);
-    final selected = sessions.select(workspacePath: '/B', chatId: 'B-0');
-    expect(selected.isOpen, isTrue);
-    expect(selected.selectedIndex, 0);
     sessions.select(workspacePath: null, chatId: null);
   });
 
@@ -2079,6 +2118,16 @@ core.ChatHistoryListItem _history(
   pinned: pinned,
 );
 
+class _WorkspaceFolderPicker extends OperitFolderAccessPlatform {
+  /// Supplies a platform directory without opening the operating system picker.
+  @override
+  Future<String?> pickDirectory({String? initialDirectory}) async => '/Photos';
+
+  /// Only single folder selection is expected here.
+  @override
+  Future<List<String>> pickDirectories({String? initialDirectory}) => throw UnimplementedError();
+}
+
 class _DrawerBridge extends OperitRuntimeBridge {
   _DrawerBridge({
     this.deleteAllowed = true,
@@ -2100,6 +2149,7 @@ class _DrawerBridge extends OperitRuntimeBridge {
   final Map<String, CoreWatchRequest> _preferenceRequests = {};
   final Map<String, StreamController<CoreEvent>> _preferenceControllers = {};
   List<core.Workspace> _workspaces = <core.Workspace>[];
+  final foldersByWorkspace = <String, List<core.WorkspaceFolder>>{};
   int _createdChatCount = 0;
 
   Map<String, Object?> get directoryPreferences => _preferences[_dockFile]!;
@@ -2113,7 +2163,7 @@ class _DrawerBridge extends OperitRuntimeBridge {
       workspaces[id] = core.Workspace(
         id: id,
         name: name,
-        folders: const <core.WorkspaceFolder>[],
+        folders: foldersByWorkspace[id] ?? const <core.WorkspaceFolder>[],
         createdAt: 0,
         updatedAt: 0,
       );
@@ -2187,6 +2237,15 @@ class _DrawerBridge extends OperitRuntimeBridge {
         }
         _emitPreferences(fileName);
         return encodeCoreLink({'Ok': null});
+      case 'mountWorkspaceFolder' || 'unmountWorkspaceFolder':
+        final workspace = _workspaces.singleWhere((w) => w.id == args['workspaceId']);
+        final folders = [...workspace.folders];
+        if (request.methodName == 'mountWorkspaceFolder') {
+          folders.add(const core.WorkspaceFolder(name: 'Photos', path: '/virtual/local/folders/photos'));
+        } else {
+          folders.removeWhere((folder) => folder.path == args['folderPath']);
+        }
+        return encodeCoreLink({'Ok': {...workspace.toJson(), 'folders': folders.map((f) => f.toJson()).toList()}});
       case 'listWorkspaces':
         return encodeCoreLink({
           'Ok': _workspaces.map((workspace) => workspace.toJson()).toList(),

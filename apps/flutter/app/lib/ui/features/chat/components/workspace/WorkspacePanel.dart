@@ -1966,14 +1966,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
               !identical(_session, session)) {
             throw StateError(l10n.workspaceUnbindChanged);
           }
-          if ([...session.tabs, ...session.secondaryTabs]
-              .where(affected)
-              .any(
-                (tab) =>
-                    session.dirtyPluginFiles.contains(tab) ||
-                    tab.textDocument?.isDirty == true ||
-                    tab.textDocument?.isSaving == true,
-              )) {
+          if (session.hasUnsavedFolderEdits(path)) {
             throw StateError(l10n.workspacePluginUnsavedChanges);
           }
           await widget.chatCore.unmountChatWorkspaceFolder(

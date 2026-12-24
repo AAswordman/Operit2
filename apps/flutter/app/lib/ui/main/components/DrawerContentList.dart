@@ -107,13 +107,15 @@ extension _LazyWorkspaceContent on _DrawerContentState {
                 SidebarDirectory.workspace(section.workspaceId),
               ),
             ),
-            onSettings: section.workspaceId != null && section.canCreate
-                ? () => unawaited(
-                    _runGroupMutation(
-                      () => _openWorkspaceSettings(section.workspaceId!),
+            onSettings: section.workspace == null
+                ? null
+                : () => unawaited(
+                    WorkspaceSettingsDialog.show(
+                      context,
+                      section.workspace!,
+                      _chatCoreProxy,
                     ),
-                  )
-                : null,
+                  ),
             onDelete: section.workspaceId == null
                 ? null
                 : () => unawaited(_deleteWorkspace(section)),

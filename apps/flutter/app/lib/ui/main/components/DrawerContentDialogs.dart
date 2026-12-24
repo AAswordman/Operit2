@@ -1,10 +1,18 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
+import 'package:operit_folder_access/operit_folder_access.dart';
+
+import '../../../core/proxy/generated/CoreProxyClients.g.dart'
+    show GeneratedChatRuntimeHolderMainCoreProxy;
+import '../../features/chat/components/WorkspaceShell.dart';
+import '../../features/chat/components/workspace/WorkspaceUnbindDialog.dart';
 
 import '../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../common/components/OperitDialog.dart';
+import '../../features/settings/components/SettingsSatinControls.dart';
+import '../../features/chat/components/workspace/WorkspaceOverviewModels.dart';
 
 enum ConversationAction {
   searchMessages,
@@ -91,6 +99,230 @@ class DeleteConversationDialog extends StatelessWidget {
             foregroundColor: Theme.of(context).colorScheme.error,
           ),
           child: Text(l10n.delete),
+        ),
+      ],
+    );
+  }
+}
+
+class WorkspaceSettingsDialog extends StatefulWidget {
+  /// Edits the selected workspace independently of the active conversation.
+  const WorkspaceSettingsDialog({
+    super.key,
+    required this.workspace,
+    required this.core,
+  });
+
+  final core_proxy.Workspace workspace;
+  final GeneratedChatRuntimeHolderMainCoreProxy core;
+
+  /// Opens the settings modal without changing the selected conversation.
+  static Future<void> show(
+    BuildContext context,
+    core_proxy.Workspace workspace,
+    GeneratedChatRuntimeHolderMainCoreProxy core,
+  ) => showSatinModalDialog<void>(
+    context: context,
+    builder: (_) => WorkspaceSettingsDialog(workspace: workspace, core: core),
+  );
+
+  /// Keeps the latest committed folder list while the dialog is open.
+  @override
+  State<WorkspaceSettingsDialog> createState() =>
+      _WorkspaceSettingsDialogState();
+}
+
+class _WorkspaceSettingsDialogState extends State<WorkspaceSettingsDialog> {
+  late core_proxy.Workspace workspace = widget.workspace;
+  bool _adding = false;
+  String? _error;
+
+  /// Passes the authorized selection to the core for persistent VFS registration.
+  Future<void> _addFolder() async {
+    setState(() {
+      _adding = true;
+      _error = null;
+    });
+    try {
+      final source = await OperitFolderAccess.pickWorkspaceDirectory();
+      if (!mounted || source == null) return;
+      final updated = await widget.core.mountWorkspaceFolder(
+        workspaceId: workspace.id,
+        source: source.encode(),
+      );
+      if (mounted) setState(() => workspace = updated);
+    } catch (error) {
+      if (mounted) setState(() => _error = error.toString());
+    } finally {
+      if (mounted) setState(() => _adding = false);
+    }
+  }
+
+  /// Confirms detachment and protects unsaved edits in the selected workspace.
+  Future<void> _removeFolder(core_proxy.WorkspaceFolder folder) async {
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => WorkspaceUnbindDialog(
+        folderName: folder.name,
+        onUnbindWorkspace: () async {
+          final session = WorkspaceShell.sessions.forWorkspace(
+            workspace.folders.first.path,
+          );
+          if (session != null && session.hasUnsavedFolderEdits(folder.name)) {
+            throw StateError(context.l10n.workspacePluginUnsavedChanges);
+          }
+          final updated = await widget.core.unmountWorkspaceFolder(
+            workspaceId: workspace.id,
+            folderName: folder.name,
+            folderPath: folder.path,
+          );
+          if (mounted)
+            setState(() {
+              workspace = updated;
+              _error = null;
+            });
+        },
+      ),
+    );
+  }
+
+  /// Keeps the workspace identity and close button above the scrolling folders.
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    final folders = workspace.folders;
+    return SatinModalShell(
+      width: 520,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 16, 14),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.folder_open_rounded,
+                  color: theme.colorScheme.primary,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        l10n.workspaceSetupTitle,
+                        style: theme.textTheme.titleMedium,
+                      ),
+                      Text(
+                        workspace.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                SatinModalIconButton(
+                  icon: Icons.add_rounded,
+                  iconSize: 20,
+                  tooltip: l10n.workspaceAddFolderTitle,
+                  onPressed: _adding ? null : _addFolder,
+                ),
+                const SizedBox(width: 8),
+                SatinModalIconButton(
+                  icon: Icons.close_rounded,
+                  tooltip: l10n.close,
+                  onPressed: () => Navigator.of(context).pop(),
+                ),
+              ],
+            ),
+          ),
+          Flexible(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (_error case final message?)
+                    Text(message, style: TextStyle(color: theme.colorScheme.error)),
+                  if (folders.isEmpty)
+                    Text(l10n.uiWorkspaceHomeContentChildren3),
+                  for (final (index, folder) in folders.indexed) ...[
+                    if (index > 0) const SizedBox(height: 10),
+                    _folderDetails(context, folder),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Pairs each folder with its scope, selectable path and detach control.
+  Widget _folderDetails(
+    BuildContext context,
+    core_proxy.WorkspaceFolder folder,
+  ) {
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final (icon, scope) = switch (WorkspaceMountedFolder.sharedForPath(
+      folder.path,
+    )) {
+      true => (Icons.cloud_sync_outlined, l10n.workspaceScopeSharedShort),
+      false => (Icons.computer_rounded, l10n.workspaceScopeNonSharedShort),
+      null => (Icons.folder_shared_outlined, l10n.workspaceScopeExternalShort),
+    };
+    final last = workspace.folders.length == 1;
+    return SatinSectionCard(
+      key: ValueKey(folder.path),
+      margin: EdgeInsets.zero,
+      icon: icon,
+      title: folder.name,
+      action: Flexible(
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            Flexible(
+              child: Container(
+                decoration: ShapeDecoration(
+                  color: scheme.primary.withValues(alpha: 0.11),
+                  shape: const StadiumBorder(),
+                ),
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                child: Text(
+                  scope,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: scheme.primary,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            SatinModalIconButton(
+              icon: Icons.remove_rounded,
+              iconSize: 18,
+              tooltip: last
+                  ? l10n.workspaceKeepOneFolder
+                  : l10n.workspaceUnmountFolder,
+              onPressed: last || _adding ? null : () => _removeFolder(folder),
+            ),
+          ],
+        ),
+      ),
+      children: [
+        SelectableText(
+          folder.path,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: scheme.onSurfaceVariant,
+          ),
         ),
       ],
     );

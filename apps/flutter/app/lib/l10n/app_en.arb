@@ -7317,6 +7317,7 @@
   "workspaceMountExternalFolder": "Mount external folder",
   "workspaceMountStorageDirectory": "Mount storage directory",
   "workspaceCreateInternal": "Create internal workspace",
+  "workspaceScopeExternalShort": "External mount",
   "workspaceScopeSharedShort": "Shared",
   "workspaceScopeNonSharedShort": "Non-shared",
   "workspaceScopeShared": "Shared workspace",
