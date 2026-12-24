@@ -380,6 +380,7 @@ void main() {
       expect(storage.removed, isEmpty);
       storage.failWrite = false;
       await service.checkAndBackup();
+      expect(storage.files.keys.where((name) => name.endsWith('.sqlite.gz')), hasLength(1));
       expect(storage.files, hasLength(11));
       expect(storage.files, isNot(contains(manual)));
       expect(storage.files, contains(foreign));
@@ -645,7 +646,7 @@ void main() {
       );
       storage.selection = source;
       const name =
-          'operit-chats-previous-install-2026-01-01-1767268800000.sqlite';
+          'operit-chats-previous-install-2026-01-01-1767268800000.sqlite.gz';
       tester.view.physicalSize = const Size(360, 640);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
@@ -1014,7 +1015,7 @@ class _ExternalFolderPicker extends OperitFolderAccessPlatform {
   Future<SelectedFileInput?> pickSnapshotInput({
     required List<XTypeGroup> acceptedTypeGroups,
   }) async {
-    expect(acceptedTypeGroups.single.extensions, ['sqlite']);
+    expect(acceptedTypeGroups.single.extensions, ['sqlite', 'gz']);
     return SelectedFileInput.fromStream(
       name: 'old.sqlite',
       byteLength: selectedFileChunkBytes + 7,

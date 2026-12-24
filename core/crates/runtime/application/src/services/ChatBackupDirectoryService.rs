@@ -11,7 +11,31 @@ use operit_store::SqliteStore::SqliteStoreError;
 use operit_vfs::MountRegistry::MountRegistry;
 use operit_vfs::VisualFileSystem::VisualFileSystem;
 use serde::{Deserialize, Serialize};
+use flate2::write::{GzDecoder, GzEncoder};
+use flate2::Compression;
+use std::io::{self, BufWriter, Write};
 use std::sync::Arc;
+
+const CHUNK: usize = 1024 * 1024;
+
+/// Appends buffered codec output through the mounted filesystem.
+struct BackupWriter<'a> {
+    files: &'a VisualFileSystem,
+    path: &'a str,
+}
+
+impl Write for BackupWriter<'_> {
+    /// Publishes a complete chunk or propagates the host error.
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.files.appendFileBytes(self.path, bytes).map_err(io::Error::other)?;
+        Ok(bytes.len())
+    }
+
+    /// The host completes each append before returning.
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 /// Identifies a database backup by its filename and timestamp.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -75,7 +99,7 @@ impl ChatBackupDirectoryService {
         checked
     }
 
-    /// Closes the database, copies its file directly to the selected folder, and reopens it.
+    /// Freezes a private copy and reopens SQLite before compressing the snapshot.
     pub fn createBackup(
         &self,
         directory: String,
@@ -87,20 +111,64 @@ impl ChatBackupDirectoryService {
         if self.files.fileExists(&destination)?.exists {
             return Err("Backup filename already exists".into());
         }
-        let database = &self.database;
+        let frozen = selectionPath("snapshot.sqlite")?;
         let path = RuntimeStorePaths::default().sqlite_database_path();
-        let result = database.store().withDatabaseFile(|| {
-            self.files
-                .copyFile(&path.to_string_lossy(), &destination, false)
+        let partial = format!("{destination}.{}.part", uuid::Uuid::new_v4().simple());
+        let result = self.database.store().withDatabaseFile(|| {
+            self.files.copyFile(&path.to_string_lossy(), &frozen, false)
                 .map_err(SqliteStoreError::Message)
+        }).map_err(|e| e.to_string()).and_then(|_| {
+            let mut encoder = GzEncoder::new(self.output(&partial)?, Compression::fast());
+            self.streamFile(&frozen, &mut encoder)?;
+            encoder.finish().and_then(|mut writer| writer.flush()).map_err(|e| e.to_string())?;
+            self.files.moveFile(&partial, &destination)
         });
-        if let Err(error) = result {
-            if self.files.fileExists(&destination)?.exists {
-                self.files.deleteFile(&destination, false)?;
-            }
-            return Err(error.to_string());
+        self.removeTemporary(&frozen);
+        if result.is_err() {
+            self.removeTemporary(&partial);
         }
-        Ok(info)
+        result.map(|_| info)
+    }
+
+    /// Creates an empty output and batches filesystem calls for large databases.
+    fn output<'a>(&'a self, path: &'a str) -> Result<BufWriter<BackupWriter<'a>>, String> {
+        self.files.writeFileBytes(path, &[])?;
+        Ok(BufWriter::with_capacity(CHUNK, BackupWriter { files: &self.files, path }))
+    }
+
+    /// Feeds an immutable VFS file to a codec without loading the whole database.
+    fn streamFile(&self, path: &str, writer: &mut impl Write) -> Result<(), String> {
+        let size = self.files.fileExists(path)?.size;
+        if size <= 0 {
+            return Err("Empty backup source".into());
+        }
+        let mut offset = 0u64;
+        while offset < size as u64 {
+            let count = (size as u64 - offset).min(CHUNK as u64) as usize;
+            let bytes = self.files.readFileBytesRange(path, offset, count)?;
+            if bytes.is_empty() || bytes.len() > count {
+                return Err("Invalid backup read length".into());
+            }
+            writer.write_all(&bytes).map_err(|e| e.to_string())?;
+            offset += bytes.len() as u64;
+        }
+        Ok(())
+    }
+
+    /// Replaces only the private selection after validating the gzip trailer.
+    fn unpackSelection(&self, path: &str) -> Result<(), String> {
+        selectionStoragePath(path)?;
+        let temp = selectionPath("unpacked.sqlite")?;
+        let result = (|| {
+            let mut decoder = GzDecoder::new(self.output(&temp)?);
+            self.streamFile(path, &mut decoder)?;
+            decoder.finish().and_then(|mut writer| writer.flush()).map_err(|e| e.to_string())?;
+            self.files.moveFile(&temp, path)
+        })();
+        if result.is_err() {
+            self.removeTemporary(&temp);
+        }
+        result
     }
 
     /// Lists direct files without opening or scanning any database.
@@ -130,8 +198,9 @@ impl ChatBackupDirectoryService {
     fn openBackup(&self, path: &str) -> Result<(AppDatabase, i64), String> {
         let key = selectionStoragePath(path)?;
         let file = self.files.fileExists(path)?;
-        if !file.exists || file.isDirectory || file.size == 0 || !path.to_ascii_lowercase().ends_with(".sqlite") {
-            return Err("Select a non-empty Operit database backup (.sqlite)".into());
+        let lower = path.to_ascii_lowercase();
+        if !file.exists || file.isDirectory || file.size == 0 || !(lower.ends_with(".sqlite") || lower.ends_with(".gz")) {
+            return Err("Select a non-empty Operit database backup (.sqlite or .sqlite.gz)".into());
         }
         let database = AppDatabase::openBackup(self.sqlite.clone(), &key).map_err(|e| e.to_string())?;
         Ok((database, file.size))
@@ -139,6 +208,9 @@ impl ChatBackupDirectoryService {
 
     /// Reads the original counts without scanning or migrating the file on cancellation.
     pub fn inspectBackup(&self, path: String) -> Result<ChatBackupPreview, String> {
+        if path.to_ascii_lowercase().ends_with(".gz") {
+            self.unpackSelection(&path)?;
+        }
         let (database, bytes) = self.openBackup(&path)?;
         let (chats, messages) = database.chatCounts().map_err(|e| e.to_string())?;
         Ok(ChatBackupPreview { chats, messages, bytes })
@@ -246,7 +318,7 @@ impl ChatBackupDirectoryService {
 /// Restricts file operations to direct backup filenames.
 fn validateName(name: &str) -> Result<(), String> {
     if !name.starts_with("operit-chats-")
-        || !name.ends_with(".sqlite")
+        || !(name.ends_with(".sqlite") || name.ends_with(".sqlite.gz"))
         || name.chars().any(|value| matches!(value, '/' | '\\' | '\0'))
     {
         return Err("Invalid chat backup filename".into());
@@ -257,7 +329,7 @@ fn validateName(name: &str) -> Result<(), String> {
 /// Reads the creation timestamp from the backup filename without accessing its contents.
 fn snapshot(name: String) -> Result<ChatBackupSnapshot, String> {
     let createdAt = name
-        .strip_suffix(".sqlite")
+        .strip_suffix(".sqlite.gz")
         .and_then(|stem| stem.rsplit('-').next())
         .ok_or("Backup timestamp is missing")?
         .parse::<i64>()

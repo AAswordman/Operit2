@@ -121,7 +121,7 @@ class ChatBackupService extends ChangeNotifier {
           '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
       final backups = <({String name, String day, int timestamp})>[];
       final pattern = RegExp(
-        '^${RegExp.escape(prefix)}(?:manual-)?(\\d{4}-\\d{2}-\\d{2})-(\\d+)\\.sqlite\$',
+        '^${RegExp.escape(prefix)}(?:manual-)?(\\d{4}-\\d{2}-\\d{2})-(\\d+)\\.sqlite(?:\\.gz)?\$',
       );
       for (final name in await _storage.list(selected)) {
         final match = pattern.firstMatch(name);
@@ -133,7 +133,7 @@ class ChatBackupService extends ChangeNotifier {
         ));
       }
       if (manual || !backups.any((backup) => backup.day == day)) {
-        final name = '$prefix$day-${now.millisecondsSinceEpoch}.sqlite';
+        final name = '$prefix$day-${now.millisecondsSinceEpoch}.sqlite.gz';
         final snapshot = await _storage.create(selected, name);
         backups.add((name: name, day: day, timestamp: snapshot.createdAt));
       }
@@ -212,7 +212,7 @@ class ChatBackupService extends ChangeNotifier {
   ) async {
     await _active;
     final snapshots = <ChatBackupSnapshot>[];
-    final pattern = RegExp(r'^operit-chats-.+-(\d+)\.sqlite$');
+    final pattern = RegExp(r'^operit-chats-.+-(\d+)\.sqlite(?:\.gz)?$');
     for (final name in await _storage.list(source)) {
       final match = pattern.firstMatch(name);
       if (match == null) continue;
