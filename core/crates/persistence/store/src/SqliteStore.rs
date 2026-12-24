@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use operit_host_api::{HostError, RuntimeSqliteConnection, RuntimeSqliteTransaction};
 use thiserror::Error;
+use operit_host_api::anr::{Guard, LockWait};
 
 use crate::RuntimeStorageHost::runtimeStoragePath;
 
@@ -43,7 +44,8 @@ impl ChatMaintenance {
         let (Some(leases), Some(connection)) = (self.leases.upgrade(), self.connection.upgrade()) else { return Ok(()); };
         let Ok(state) = leases.try_lock() else { return Ok(()); };
         if !state.is_idle() { return Ok(()); }
-        let Ok(mut guard) = connection.try_lock() else { return Ok(()); };
+        let Ok(guard) = connection.try_lock() else { return Ok(()); };
+        let mut guard = LockWait::new("sqlite.maintenance", connection.as_ref()).acquired(guard);
         if let Some(db) = guard.as_deref_mut() { crate::SqliteMaintenance::reclaim(db)?; }
         Ok(())
     }
@@ -62,7 +64,7 @@ pub struct SqliteStore {
 }
 
 /// Holds an open connection for the lifetime of a serialized database operation.
-struct LockedConnection<'a>(std::sync::MutexGuard<'a, Option<Box<dyn RuntimeSqliteConnection>>>);
+struct LockedConnection<'a>(Guard<std::sync::MutexGuard<'a, Option<Box<dyn RuntimeSqliteConnection>>>>);
 
 impl std::ops::Deref for LockedConnection<'_> {
     type Target = dyn RuntimeSqliteConnection;
@@ -86,9 +88,18 @@ impl SqliteStore {
         ChatMaintenance { connection: Arc::downgrade(&self.connection), leases: Arc::downgrade(&self.executionLeases) }
     }
 
-    /// Locks the currently open database connection.
-    fn lockedConnection(&self) -> Result<LockedConnection<'_>, SqliteStoreError> {
+    /// Tracks the same resource for queries, transactions, backups and file replacement.
+    #[track_caller]
+    fn acquire(&self, operation: &'static str) -> Result<Guard<std::sync::MutexGuard<'_, Option<Box<dyn RuntimeSqliteConnection>>>>, SqliteStoreError> {
+        let wait = LockWait::new(operation, self.connection.as_ref());
         let guard = self.connection.lock().map_err(|_| SqliteStoreError::MutexPoisoned)?;
+        Ok(wait.acquired(guard))
+    }
+
+    /// Locks the currently open database connection.
+    #[track_caller]
+    fn lockedConnection(&self, operation: &'static str) -> Result<LockedConnection<'_>, SqliteStoreError> {
+        let guard = self.acquire(operation)?;
         if guard.is_none() {
             return Err(SqliteStoreError::Message("SQLite database is closed".into()));
         }
@@ -119,11 +130,12 @@ impl SqliteStore {
     }
 
     /// Build a replacement beside the original, publishing only after both handles close.
+    #[track_caller]
     pub(crate) fn rebuild(&self, build: impl FnOnce(&Self) -> Result<bool, SqliteStoreError>) -> Result<bool, SqliteStoreError> {
         let Some(storage) = &self.storage else { return Ok(false); };
         let Some(mut session) = storage.openWriteSession(&self.storagePath)? else { return Ok(false); };
         let Some(connection) = session.openStagedSqlite()? else { return Ok(false); };
-        let mut guard = self.lockedConnection()?;
+        let mut guard = self.lockedConnection("sqlite.rebuild")?;
         let Some(main) = guard.query("PRAGMA database_list", vec![])?.into_iter().next() else { return Ok(false); };
         let source: String = main.get("file")?;
         if source.is_empty() { return Ok(false); }
@@ -142,8 +154,9 @@ impl SqliteStore {
     }
 
     /// Closes SQLite while copying its file and reopens the same shared connection afterward.
+    #[track_caller]
     pub fn withDatabaseFile<T>(&self, copy: impl FnOnce() -> Result<T, SqliteStoreError>) -> Result<T, SqliteStoreError> {
-        let mut guard = self.connection.lock().map_err(|_| SqliteStoreError::MutexPoisoned)?;
+        let mut guard = self.acquire("sqlite.withDatabaseFile")?;
         if guard.is_none() {
             return Err(SqliteStoreError::Message("SQLite database is closed".into()));
         }
@@ -151,8 +164,9 @@ impl SqliteStore {
     }
 
     /// Restores the saved file even if the rejected replacement could not be opened.
+    #[track_caller]
     pub fn undoFileReplacement(&self, undo: impl FnOnce() -> Result<(), SqliteStoreError>) -> Result<(), SqliteStoreError> {
-        let mut guard = self.connection.lock().map_err(|_| SqliteStoreError::MutexPoisoned)?;
+        let mut guard = self.acquire("sqlite.undoFileReplacement")?;
         self.reopenAfter(&mut guard, undo)
     }
 
@@ -169,29 +183,34 @@ impl SqliteStore {
 
     #[allow(non_snake_case)]
     /// Executes a SQL batch against the store connection.
+    #[track_caller]
     pub fn executeBatch(&self, sql: &str) -> Result<(), SqliteStoreError> {
-        Ok(self.lockedConnection()?.executeBatch(sql)?)
+        Ok(self.lockedConnection("sqlite.executeBatch")?.executeBatch(sql)?)
     }
 
     /// Executes a single SQL statement and returns the affected row count.
+    #[track_caller]
     pub fn execute(&self, sql: &str, params: Vec<SqliteValue>) -> Result<usize, SqliteStoreError> {
-        Ok(self.lockedConnection()?.execute(sql, params)?)
+        Ok(self.lockedConnection("sqlite.execute")?.execute(sql, params)?)
     }
 
+    #[track_caller]
     pub(crate) fn visitRows(&self, sql: &str, params: Vec<SqliteValue>, visitor: &mut dyn FnMut(SqliteRow) -> operit_host_api::HostResult<()>) -> Result<(), SqliteStoreError> {
-        Ok(self.lockedConnection()?.visitRows(sql, params, visitor)?)
+        Ok(self.lockedConnection("sqlite.visitRows")?.visitRows(sql, params, visitor)?)
     }
 
     /// Runs a query and returns all rows.
+    #[track_caller]
     pub fn queryRows(
         &self,
         sql: &str,
         params: Vec<SqliteValue>,
     ) -> Result<Vec<SqliteRow>, SqliteStoreError> {
-        Ok(self.lockedConnection()?.query(sql, params)?)
+        Ok(self.lockedConnection("sqlite.queryRows")?.query(sql, params)?)
     }
 
     /// Runs a query and returns the first row, if one exists.
+    #[track_caller]
     pub fn queryOne(
         &self,
         sql: &str,
@@ -201,6 +220,7 @@ impl SqliteStore {
     }
 
     /// Runs a query and converts the first column of the first row.
+    #[track_caller]
     pub fn queryScalar<T: FromSqliteValue>(
         &self,
         sql: &str,
@@ -263,11 +283,12 @@ impl SqliteStore {
     }
 
     /// Commits successful actions and explicitly rolls back failed actions on every runtime host.
+    #[track_caller]
     pub fn transaction<T, F>(&self, action: F) -> Result<T, SqliteStoreError>
     where
         F: FnOnce(&mut SqliteTransaction<'_>) -> Result<T, SqliteStoreError>,
     {
-        let mut connection = self.lockedConnection()?;
+        let mut connection = self.lockedConnection("sqlite.transaction")?;
         let transaction = connection.beginTransaction()?;
         let mut transaction = SqliteTransaction { inner: transaction };
         match action(&mut transaction) {

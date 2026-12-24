@@ -260,7 +260,7 @@ pub(crate) fn render_core_proxy_dispatch(objects: &[SourceObject]) -> String {
     output.push_str("            operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost().as_ref(),\n");
     output.push_str("            \"core-proxy-command\",\n");
     output.push_str("            Box::new(move || Box::pin(async move {\n");
-    output.push_str("                let mut application = application.lock().await.sharedCoreCommandRuntime();\n");
+    output.push_str("                let mut application = operit_host_api::tracked_lock!(\"application\", application).sharedCoreCommandRuntime();\n");
     output.push_str("                let output = operit_command_core::run_core_command(&mut application, &args).await\n");
     output.push_str("                    .map_err(operit_link::CoreLinkError::command);\n");
     output.push_str("                let _ = commandSender.send(output);\n");
@@ -286,11 +286,11 @@ pub(crate) fn render_core_proxy_dispatch(objects: &[SourceObject]) -> String {
         let owned_pattern = render_owned_call_method_pattern(application);
         if !owned_pattern.is_empty() {
             output.push_str(&format!(
-                "    if request.target == {:?} && matches!(request.methodName.as_str(), {}) {{\n        let pending = {{\n            let mut application = proxy.application.lock().await;\n            generated_dispatch_{}_capture(&mut application, request)?\n        }};\n        return pending.await;\n    }}\n",
+                "    if request.target == {:?} && matches!(request.methodName.as_str(), {}) {{\n        let pending = {{\n            let mut application = operit_host_api::tracked_lock!(\"application\", proxy.application);\n            generated_dispatch_{}_capture(&mut application, request)?\n        }};\n        return pending.await;\n    }}\n",
                 application.object_id, owned_pattern, application.dispatch_name));
         }
         output.push_str(&format!(
-            "    if request.target == {} {{\n        let mut application = proxy.application.lock().await;\n        return {};\n    }}\n",
+            "    if request.target == {} {{\n        let mut application = operit_host_api::tracked_lock!(\"application\", proxy.application);\n        return {};\n    }}\n",
             format!("{:?}", application.object_id),
             render_shared_sync_call_expression(application, "&mut application")
         ));
@@ -308,11 +308,11 @@ pub(crate) fn render_core_proxy_dispatch(objects: &[SourceObject]) -> String {
         let owned_pattern = render_owned_call_method_pattern(object);
         if !owned_pattern.is_empty() {
             output.push_str(&format!(
-                "    if generated_object_id_matches_{}(request.target.as_str()) && matches!(request.methodName.as_str(), {}) {{\n        let pending = {{\n            let mut holder = proxy.{holder_field}.lock().await;\n            let object = {holder_lookup}.ok_or_else(|| operit_link::CoreLinkError::methodNotFound(&request.registryKey()))?;\n            generated_dispatch_{}_capture(object, request)?\n        }};\n        return pending.await;\n    }}\n",
+                "    if generated_object_id_matches_{}(request.target.as_str()) && matches!(request.methodName.as_str(), {}) {{\n        let pending = {{\n            let mut holder = operit_host_api::tracked_lock!(\"{holder_field}\", proxy.{holder_field});\n            let object = {holder_lookup}.ok_or_else(|| operit_link::CoreLinkError::methodNotFound(&request.registryKey()))?;\n            generated_dispatch_{}_capture(object, request)?\n        }};\n        return pending.await;\n    }}\n",
                 object.dispatch_name, owned_pattern, object.dispatch_name));
         }
         output.push_str(&format!(
-            "    if generated_object_id_matches_{}(request.target.as_str()) {{\n        let mut holder = proxy.{holder_field}.lock().await;\n        if let Some(object) = {holder_lookup} {{\n            return {};\n        }}\n    }}\n",
+            "    if generated_object_id_matches_{}(request.target.as_str()) {{\n        let mut holder = operit_host_api::tracked_lock!(\"{holder_field}\", proxy.{holder_field});\n        if let Some(object) = {holder_lookup} {{\n            return {};\n        }}\n    }}\n",
             object.dispatch_name,
             render_shared_sync_call_expression(object, "object")
         ));
@@ -370,7 +370,7 @@ pub(crate) fn render_core_proxy_dispatch(objects: &[SourceObject]) -> String {
             "        ",
         );
         output.push_str(&format!(
-            "    if generated_object_id_matches_{}(request.target.as_str()) {{\n        let propertyName = request.propertyName.clone();\n        let pending = {{\n            let mut holder = proxy.{holder_field}.lock().await;\n            let object = {holder_lookup}.ok_or_else(|| operit_link::CoreLinkError::watchNotFound(&request.registryKey()))?;\n            generated_dispatch_{}_watch_snapshot_capture(object, &request)?\n        }};\n        let value = pending.await?;\n        return Ok(operit_link::CoreEvent {{ requestId: Some(request.requestId), target: request.target.clone(), propertyName, kind: operit_link::CoreEventKind::Snapshot, value }});\n    }}\n",
+            "    if generated_object_id_matches_{}(request.target.as_str()) {{\n        let propertyName = request.propertyName.clone();\n        let pending = {{\n            let mut holder = operit_host_api::tracked_lock!(\"{holder_field}\", proxy.{holder_field});\n            let object = {holder_lookup}.ok_or_else(|| operit_link::CoreLinkError::watchNotFound(&request.registryKey()))?;\n            generated_dispatch_{}_watch_snapshot_capture(object, &request)?\n        }};\n        let value = pending.await?;\n        return Ok(operit_link::CoreEvent {{ requestId: Some(request.requestId), target: request.target.clone(), propertyName, kind: operit_link::CoreEventKind::Snapshot, value }});\n    }}\n",
             object.dispatch_name,
             object.dispatch_name
         ));
@@ -380,7 +380,7 @@ pub(crate) fn render_core_proxy_dispatch(objects: &[SourceObject]) -> String {
         .find(|object| object.access == ObjectAccess::Application)
     {
         output.push_str(&format!(
-            "    if request.target == {} {{\n        let propertyName = request.propertyName.clone();\n        let pending = {{\n            let mut application = proxy.application.lock().await;\n            generated_dispatch_{}_watch_snapshot_capture(&mut application, &request)?\n        }};\n        let value = pending.await?;\n        return Ok(operit_link::CoreEvent {{ requestId: Some(request.requestId), target: request.target.clone(), propertyName, kind: operit_link::CoreEventKind::Snapshot, value }});\n    }}\n",
+            "    if request.target == {} {{\n        let propertyName = request.propertyName.clone();\n        let pending = {{\n            let mut application = operit_host_api::tracked_lock!(\"application\", proxy.application);\n            generated_dispatch_{}_watch_snapshot_capture(&mut application, &request)?\n        }};\n        let value = pending.await?;\n        return Ok(operit_link::CoreEvent {{ requestId: Some(request.requestId), target: request.target.clone(), propertyName, kind: operit_link::CoreEventKind::Snapshot, value }});\n    }}\n",
             format!("{:?}", application.object_id), application.dispatch_name
         ));
     }
@@ -404,7 +404,7 @@ pub(crate) fn render_core_proxy_dispatch(objects: &[SourceObject]) -> String {
             "        ",
         );
         output.push_str(&format!(
-            "    if generated_object_id_matches_{}(request.target.as_str()) {{\n        let pending = {{\n            let mut holder = proxy.{holder_field}.lock().await;\n            let object = {holder_lookup}.ok_or_else(|| operit_link::CoreLinkError::watchNotFound(&request.registryKey()))?;\n            generated_dispatch_{}_watch_capture(object, request, proxy.streamAttachmentAdopter())?\n        }};\n        return pending.await;\n    }}\n",
+            "    if generated_object_id_matches_{}(request.target.as_str()) {{\n        let pending = {{\n            let mut holder = operit_host_api::tracked_lock!(\"{holder_field}\", proxy.{holder_field});\n            let object = {holder_lookup}.ok_or_else(|| operit_link::CoreLinkError::watchNotFound(&request.registryKey()))?;\n            generated_dispatch_{}_watch_capture(object, request, proxy.streamAttachmentAdopter())?\n        }};\n        return pending.await;\n    }}\n",
             object.dispatch_name,
             object.dispatch_name
         ));
@@ -414,7 +414,7 @@ pub(crate) fn render_core_proxy_dispatch(objects: &[SourceObject]) -> String {
         .find(|object| object.access == ObjectAccess::Application)
     {
         output.push_str(&format!(
-            "    if request.target == {} {{\n        let pending = {{\n            let mut application = proxy.application.lock().await;\n            generated_dispatch_{}_watch_capture(&mut application, request, proxy.streamAttachmentAdopter())?\n        }};\n        return pending.await;\n    }}\n",
+            "    if request.target == {} {{\n        let pending = {{\n            let mut application = operit_host_api::tracked_lock!(\"application\", proxy.application);\n            generated_dispatch_{}_watch_capture(&mut application, request, proxy.streamAttachmentAdopter())?\n        }};\n        return pending.await;\n    }}\n",
             format!("{:?}", application.object_id), application.dispatch_name
         ));
     }

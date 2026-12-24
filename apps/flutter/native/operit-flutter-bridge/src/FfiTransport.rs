@@ -346,7 +346,8 @@ impl FfiSession {
                     let request = operit_link::codec::withLinkBuffers(buffers, || {
                         decode_native_request::<operit_link::CoreCallRequest>(bytes)
                     })?;
-                    core.callOutput(request).await
+                    let operation = format!("ffi.call method={} request={}", request.methodName, request.requestId.0);
+                    operit_host_api::anr::observe(&operation, core.callOutput(request)).await
                 }
                 .await;
                 match result {
@@ -360,8 +361,8 @@ impl FfiSession {
                     let request = operit_link::codec::withLinkBuffers(buffers, || {
                         decode_native_request::<operit_link::CoreWatchRequest>(bytes)
                     })?;
-                    CoreLinkSharedClient::watchSnapshotOutput(core.as_ref(), request)
-                        .await
+                    let operation = format!("ffi.snapshot property={} request={}", request.propertyName, request.requestId.0);
+                    operit_host_api::anr::observe(&operation, CoreLinkSharedClient::watchSnapshotOutput(core.as_ref(), request)).await
                 }
                 .await;
                 match result {

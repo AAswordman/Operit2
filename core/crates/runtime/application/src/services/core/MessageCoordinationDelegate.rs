@@ -200,7 +200,9 @@ impl MessageCoordinationDelegate {
         chatProviderIdOverride: Option<String>,
         chatModelIdOverride: Option<String>,
     ) -> Result<(i64, Option<ContextWindowBreakdown>), String> {
-        let history = chatHistoryDelegate.getRuntimeChatHistory(chatId.to_string());
+        let history = operit_host_api::anr::run("context.loadRuntimeHistory", || {
+            chatHistoryDelegate.getRuntimeChatHistory(chatId.to_string())
+        });
         let options = SendMessageOptions {
             chatId: Some(chatId.to_string()),
             executionParticipantId: participantId.clone(),
@@ -211,10 +213,9 @@ impl MessageCoordinationDelegate {
         };
         let request = service.chatConfigurationRequestForOptions(&options)
             .map_err(|error| error.to_string())?;
-        let configurations = ChatConfigurationApi::ready(&service.tool_handler)
-            .await
-            .resolveContextParticipants(request)
-            .await?;
+        let configurations = operit_host_api::anr::observe("context.resolveParticipants", async {
+            ChatConfigurationApi::ready(&service.tool_handler).await.resolveContextParticipants(request).await
+        }).await?;
         Self::calculateStableWindowForHistoryFromDelegates(
             chatHistoryDelegate, service, chatId, participantId, promptFunctionType,
             chatProviderIdOverride, chatModelIdOverride, history, configurations,

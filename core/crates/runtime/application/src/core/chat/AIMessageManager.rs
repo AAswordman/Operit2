@@ -670,7 +670,9 @@ impl AIMessageManager {
         (i64, Option<operit_model::ContextWindowBreakdown::ContextWindowBreakdown>),
         operit_providers::chat::llmprovider::AIService::AiServiceError,
     > {
-        let memory = Self::getMemoryFromMessages(request.chatHistory, &request.runtime.chatConfiguration)?;
+        let memory = operit_host_api::anr::run("context.projectMessages", || {
+            Self::getMemoryFromMessages(request.chatHistory, &request.runtime.chatConfiguration)
+        })?;
         request
             .enhancedAiService
             .estimateRequestWindowFromMemoryWithBreakdown(

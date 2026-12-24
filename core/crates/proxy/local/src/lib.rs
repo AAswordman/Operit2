@@ -396,7 +396,7 @@ impl LocalApplicationBridgeTarget for LocalCoreProxy {
     ) -> Result<CoreEvent, CoreLinkError> {
         let propertyName = request.propertyName.clone();
         let target = request.target.clone();
-        let mut application = self.application.lock().await;
+        let mut application = operit_host_api::tracked_lock!("application", self.application);
         let value = generated_dispatch_application_watch_snapshot(&mut application, &request)?;
         Ok(CoreEvent {
             requestId: Some(request.requestId),
@@ -412,7 +412,7 @@ impl LocalApplicationBridgeTarget for LocalCoreProxy {
         &self,
         request: CoreWatchRequest,
     ) -> Result<CoreEventStream, CoreLinkError> {
-        let mut application = self.application.lock().await;
+        let mut application = operit_host_api::tracked_lock!("application", self.application);
         generated_dispatch_application_watch(
             &mut application,
             request,

@@ -518,8 +518,12 @@ impl ChatHistoryManager {
         sql: &str,
         params: Vec<SqliteValue>,
     ) -> ChatHistoryManagerResult<Vec<ChatMessage>> {
-        let snapshot = self.messageDao.getSnapshot(chatId, sql, params)?;
-        self.hydrateMessages(snapshot.messages, snapshot.variants, snapshot.parts)
+        let snapshot = operit_host_api::anr::run("chat.readMessageSnapshot", || {
+            self.messageDao.getSnapshot(chatId, sql, params)
+        })?;
+        operit_host_api::anr::run("chat.hydrateMessages", || {
+            self.hydrateMessages(snapshot.messages, snapshot.variants, snapshot.parts)
+        })
     }
 
     /// Converts one chat and its messages into an archive entry.

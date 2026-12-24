@@ -398,7 +398,7 @@ impl PreparedChatDeliveryService {
             }
             // Recover a commit whose receipt write was interrupted before considering context invalidation.
             if let Some(prepared) = &entries[index].prepared {
-                let mut runtime = holder.lock().await;
+                let mut runtime = operit_host_api::tracked_lock!("chatRuntimeHolder", holder);
                 if runtime.getCore(ChatRuntimeSlot::MAIN).chatHistoryDelegate.chatHistoryManager.loadChatMessageIndexPosition(&entries[index].request.chatId, prepared.message.timestamp).map_err(|e| e.to_string())?.is_some() {
                     runtime.commitPreparedAssistantMessage(&entries[index].request.chatId, prepared.message.clone())?;
                     entries[index].status = "delivered".into();
@@ -410,11 +410,11 @@ impl PreparedChatDeliveryService {
             if entries[index].prepared.is_some() && (checkFutureContext || entries[index].request.timestamp <= now) {
                 let chatId = entries[index].request.chatId.clone();
                 if !contexts.contains_key(&chatId) {
-                    let busy = holder.lock().await.cores.values().any(|core| core.messageProcessingDelegate.isChatProcessing(&chatId));
+                    let busy = operit_host_api::tracked_lock!("chatRuntimeHolder", holder).cores.values().any(|core| core.messageProcessingDelegate.isChatProcessing(&chatId));
                     if busy { continue; }
                     let current: Result<_, String> = async {
                         let (history, options) = context(holder, &chatId).await?;
-                        let service = holder.lock().await.getCore(ChatRuntimeSlot::MAIN).enhancedAiService.clone()
+                        let service = operit_host_api::tracked_lock!("chatRuntimeHolder", holder).getCore(ChatRuntimeSlot::MAIN).enhancedAiService.clone()
                             .ok_or("Scheduled reply context requires an initialized AI service")?;
                         let configuration = resolveConfiguration(&service, &options).await?;
                         Ok((fingerprint(&history)?, fingerprint(&(&configuration, &configuration.extensionOwner))?))
@@ -480,7 +480,7 @@ impl PreparedChatDeliveryService {
                 continue;
             }
             let result = {
-                let mut runtime = holder.lock().await;
+                let mut runtime = operit_host_api::tracked_lock!("chatRuntimeHolder", holder);
                 if runtime.cores.values().any(|core| {
                     core.messageProcessingDelegate
                         .isChatProcessing(&request.chatId)
@@ -562,7 +562,7 @@ async fn resolveConfiguration(service: &EnhancedAIService, options: &SendMessage
 async fn context(
     holder: &Arc<tokio::sync::Mutex<ChatRuntimeHolder>>, chatId: &str,
 ) -> Result<(Vec<ChatMessage>, SendMessageOptions), String> {
-    let mut runtime = holder.lock().await;
+    let mut runtime = operit_host_api::tracked_lock!("chatRuntimeHolder", holder);
     if runtime.cores.values().any(|core| core.messageProcessingDelegate.isChatProcessing(chatId)) {
         return Err("Target conversation is processing".into());
     }

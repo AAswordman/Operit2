@@ -263,7 +263,9 @@ impl HostRuntimePeerService {
             if subscribed.is_closed() { return; }
             let subscription = if retrySubscription { service.subscribeDiscovery() } else { None };
             if subscribed.send(subscription).is_err() || sender.is_closed() { return; }
-            let _ = sender.send(host.discover("_operit-link._tcp.local.", timeoutMs));
+            let _ = sender.send(operit_host_api::anr::run("peer.discover", || {
+                host.discover("_operit-link._tcp.local.", timeoutMs)
+            }));
         })).map_err(|failure| error(failure.to_string()))?;
         // The async worker owns a retried subscription while the blocking scan runs,
         // so stopping it releases the subscription without waiting for discovery.

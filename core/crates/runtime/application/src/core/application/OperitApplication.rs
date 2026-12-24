@@ -1341,7 +1341,7 @@ impl OperitApplication {
         let holder = self.chatRuntimeHolder.clone();
         async move {
             let backup = backup?;
-            let mut holder = holder.lock().await;
+            let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", holder);
             backup.restoreSelectedFile(path, preview)?;
             for core in holder.cores.values_mut() {
                 core.chatHistoryDelegate.reloadRestoredChats()?;
@@ -1375,7 +1375,7 @@ impl OperitApplication {
         scheduler.scheduleHostRuntimeAsyncTask("operit-chat-sync-refresh", Box::new(move || {
             Box::pin(async move {
                 let cleanups = {
-                    let mut holder = holder.lock().await;
+                    let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", holder);
                     let mut cleanups = Vec::new();
                     for core in holder.cores.values_mut() {
                         let active = core.activeStreamingChatIds();

@@ -78,7 +78,7 @@ async fn list_chats(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let chats = {
-        let mut holder = application.chatRuntimeHolder.lock().await;
+        let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", application.chatRuntimeHolder);
         holder
             .getCore(ChatRuntimeSlot::MAIN)
             .chatHistoriesFlow()
@@ -112,7 +112,7 @@ async fn show_chat(
         .ok_or_else(|| "usage: operit2 chat show <chat-id> [--runtime]".to_string())?
         .clone();
     let (pending, history) = {
-        let mut holder = application.chatRuntimeHolder.lock().await;
+        let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", application.chatRuntimeHolder);
         let core = holder.getCore(ChatRuntimeSlot::MAIN);
         let pending = core.switchChat(chatId.clone());
         (pending, core.chatHistoryDelegate.clone_for_core())
@@ -147,7 +147,7 @@ async fn delete_chat(
         .ok_or_else(|| "usage: operit2 chat delete <chat-id>".to_string())?
         .clone();
     let pending = {
-        let mut holder = application.chatRuntimeHolder.lock().await;
+        let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", application.chatRuntimeHolder);
         holder
             .getCore(ChatRuntimeSlot::MAIN)
             .deleteChatHistory(chatId.clone())
@@ -173,7 +173,7 @@ async fn delete_chat_message(
         .parse::<i64>()
         .map_err(|error| error.to_string())?;
     let (chatId, pending) = {
-        let mut holder = application.chatRuntimeHolder.lock().await;
+        let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", application.chatRuntimeHolder);
         let core = holder.getCore(ChatRuntimeSlot::MAIN);
         let chatId = core
             .chatHistoryDelegate
@@ -216,7 +216,7 @@ async fn rollback_chat(
         .parse::<i64>()
         .map_err(|error| error.to_string())?;
     let (chatId, pending) = {
-        let mut holder = application.chatRuntimeHolder.lock().await;
+        let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", application.chatRuntimeHolder);
         let core = holder.getCore(ChatRuntimeSlot::MAIN);
         let chatId = core
             .chatHistoryDelegate
@@ -256,7 +256,7 @@ async fn create_chat_branch(
         application.providerRuntimeContext.clone(),
     );
     let pending = {
-        let mut holder = application.chatRuntimeHolder.lock().await;
+        let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", application.chatRuntimeHolder);
         let core = holder.getCore(ChatRuntimeSlot::MAIN);
         core.enhancedAiService = Some(service);
         core.createBranch(upToMessageTimestamp)
@@ -362,7 +362,7 @@ async fn switch_chat_command(
         .ok_or_else(|| "usage: operit2 chat switch <chat-id>".to_string())?
         .clone();
     let pending = {
-        let mut holder = application.chatRuntimeHolder.lock().await;
+        let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", application.chatRuntimeHolder);
         holder
             .getCore(ChatRuntimeSlot::MAIN)
             .switchChat(chatId.clone())
@@ -429,7 +429,7 @@ async fn create_chat(
         application.providerRuntimeContext.clone(),
     );
     let pending = {
-        let mut holder = application.chatRuntimeHolder.lock().await;
+        let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", application.chatRuntimeHolder);
         let core = holder.getCore(ChatRuntimeSlot::MAIN);
         core.enhancedAiService = Some(service);
         core.createNewChat(
@@ -722,7 +722,7 @@ async fn send_chat_message_with_application(
         application.providerRuntimeContext.clone(),
     );
     let chatId = {
-        let mut holder = application.chatRuntimeHolder.lock().await;
+        let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", application.chatRuntimeHolder);
         let core = holder.getCore(ChatRuntimeSlot::MAIN);
         if core.enhancedAiService.is_none() {
             core.enhancedAiService = Some(service);
