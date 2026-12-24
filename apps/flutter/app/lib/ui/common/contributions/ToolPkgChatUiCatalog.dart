@@ -33,11 +33,16 @@ class ToolPkgChatUiCatalog {
         }
         targets.add((
           id: '$owner/$id',
-          send: (phrase) async => _object(await _invoke(owner, api, {
-            'chatId': chatId,
-            'id': id,
-            'phrase': phrase,
-          }), api)['accepted'] == true,
+          send: (phrase) async =>
+              _object(
+                await _invoke(owner, api, {
+                  'chatId': chatId,
+                  'id': id,
+                  'phrase': phrase,
+                }),
+                api,
+              )['accepted'] ==
+              true,
         ));
       }
       yield targets.length == 1 ? targets.single : null;

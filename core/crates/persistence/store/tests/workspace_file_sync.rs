@@ -1702,3 +1702,66 @@ fn opening_chat_does_not_publish_a_seeded_policy_over_the_remote_policy() {
     assert_eq!(target.host.readBytes("workspaces/project/.operit/sync.json").unwrap(), custom);
     assert_eq!(target.workspace().deferredBlobs().unwrap()[0].size, 6);
 }
+
+/// A suspended walk must neither lock out a writer nor commit its stale snapshot.
+#[test]
+fn batched_scan_preserves_concurrent_writes_and_nested_ignores() {
+    let node = Node::new();
+    let store = node.workspace();
+    for i in 0..32 {
+        node.host.writeBytes(&format!("workspaces/project/d{i}/file.txt"), b"old").unwrap();
+    }
+    let mut pending = None;
+    assert_eq!(store.scanBatch(&mut pending).unwrap(), None);
+    let path = "workspaces/project/d0/file.txt";
+    RuntimeFileSyncStore::new(node.host.clone(), SYNC).writeBytes(path, b"new").unwrap();
+    while store.scanBatch(&mut pending).unwrap().is_none() {}
+    assert!(node.ops().is_empty());
+    node.host.writeBytes("workspaces/project/d1/.gitignore", b"file.txt\n").unwrap();
+    while store.scanBatch(&mut pending).unwrap().is_none() {}
+    assert!(node.ops().iter().any(|op| op.entityId == path));
+    assert!(!node.ops().iter().any(|op| op.entityId == "workspaces/project/d1/file.txt"));
+    assert_eq!(store.scan().unwrap(), 0);
+}
+
+/// A chat receipt must not walk, delete or acknowledge pending edits in another workspace.
+#[test]
+fn scoped_discovery_preserves_other_roots_and_pending_writes() {
+    let node = CountedNode::new();
+    let store = node.workspace();
+    let other = "workspaces/other/nested/file.txt";
+    node.host.writeBytes(other, b"old").unwrap();
+    node.host.writeBytes("workspaces/chat/a.txt", b"old").unwrap();
+    store.scan().unwrap();
+    store.trackPaths(&[other], || node.host.delete(other, false).map_err(|e| e.to_string())).unwrap();
+    node.host.directoryListings.lock().unwrap().clear();
+    store.fileReceipt(&["workspaces/chat".into()]).unwrap();
+    assert!(!node.host.directoryListings.lock().unwrap().iter().any(|path| path.starts_with("workspaces/other")));
+    assert!(node.host.exists("runtime/sync/workspace_dirty.json").unwrap());
+    assert!(!node._node.ops().iter().any(|op| op.entityId == other && op.operation == "delete"));
+    let mut pending = None;
+    while store.scanDueBatch(&mut pending).unwrap().is_none() {}
+    assert!(node._node.ops().iter().any(|op| op.entityId == other && op.operation == "delete"));
+    assert!(!node.host.exists("runtime/sync/workspace_dirty.json").unwrap());
+}
+
+/// Opening a chat prioritizes its roots without authorizing downloads or walking every idle tree.
+#[test]
+fn background_discovery_prioritizes_opened_and_rotates_idle_roots() {
+    let node = CountedNode::new();
+    let store = node.workspace();
+    for root in ["a", "b", "cold", "opened"] {
+        node.host.writeBytes(&format!("workspaces/{root}/.operit/sync.json"), b"{}").unwrap();
+    }
+    store.subscribe(&["workspaces/a".into(), "workspaces/b".into()]).unwrap();
+    store.prepareDownload(&["workspaces/opened".into()]).unwrap();
+    for expected in [["opened", "a", "cold"].as_slice(), &["opened", "b"]] {
+        node.host.directoryListings.lock().unwrap().clear();
+        let mut pending = None;
+        while store.scanDueBatch(&mut pending).unwrap().is_none() {}
+        let listed = node.host.directoryListings.lock().unwrap();
+        let roots = listed.iter().filter_map(|s| s.strip_prefix("workspaces/")).filter(|s| !s.contains('/')).collect::<Vec<_>>();
+        assert_eq!(roots, expected);
+    }
+    assert!(!store.subscribedRoots().unwrap().contains("workspaces/opened"));
+}

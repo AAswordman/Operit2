@@ -159,6 +159,14 @@ pub(crate) fn recordSyncTransportError(error: &operit_link::CoreLinkError) {
     });
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WorkspaceDiscovery { Due, Full }
+
+struct WorkspaceScanFlight {
+    scope: WorkspaceDiscovery,
+    result: tokio::sync::OnceCell<Result<usize, String>>,
+}
+
 /// Stores the runtime state owned by one CoreNode persistence worker.
 struct SpacePersistenceSyncState {
     localRuntime: Arc<CoreNodeLocalRuntime>,
@@ -171,6 +179,7 @@ struct SpacePersistenceSyncState {
     synchronizationRequested: AtomicBool,
     synchronizationReasons: Mutex<BTreeSet<&'static str>>,
     workspaceScanStop: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    workspaceScan: tokio::sync::Mutex<Weak<WorkspaceScanFlight>>,
     peerGates: Mutex<BTreeMap<String, PeerSyncGate>>,
     progress: SyncProgressTracker,
 }
@@ -204,6 +213,7 @@ impl SpacePersistenceSyncService {
             synchronizationRequested: AtomicBool::new(false),
             synchronizationReasons: Mutex::new(BTreeSet::new()),
             workspaceScanStop: Mutex::new(None),
+            workspaceScan: tokio::sync::Mutex::new(Weak::new()),
             peerGates: Mutex::new(BTreeMap::new()),
             progress: SyncProgressTracker::default(),
         });
@@ -336,11 +346,14 @@ impl SpacePersistenceSyncService {
                     let Some(state) = weakState.upgrade() else { break; };
                     if !state.active.load(Ordering::Acquire) { break; }
                     let service = SpacePersistenceSyncService { state };
-                    let mut changes = 0;
-                    if let Err(error) = crate::fault_isolation::run("workspace file scanner", || service.workspaceFiles().scan().map(|scanned| changes = scanned)) {
-                        operit_util::AppLogger::AppLogger::w("SpacePersistenceSyncService",
-                            &format!("Workspace scan failed; no missing-file deletions published: {error}"));
-                    }
+                    let changes = match service.scanWorkspace(WorkspaceDiscovery::Due).await {
+                        Ok(changes) => changes,
+                        Err(error) => {
+                            operit_util::AppLogger::AppLogger::w("SpacePersistenceSyncService",
+                                &format!("Workspace scan failed; no missing-file deletions published: {error}"));
+                            0
+                        }
+                    };
                     // A quiet or offline Space may never exchange clocks. Use the same local
                     // preparation and retention boundary without scheduling a peer exchange.
                     let now = currentTimeMillis();
@@ -371,6 +384,51 @@ impl SpacePersistenceSyncService {
         Ok(())
     }
 
+    /// Share compatible scans. A forced request must not accept a partial inventory.
+    async fn scanWorkspace(&self, scope: WorkspaceDiscovery) -> Result<usize, String> {
+        loop {
+            let flight = {
+                let mut active = self.state.workspaceScan.lock().await;
+                active.upgrade().unwrap_or_else(|| {
+                    let next = Arc::new(WorkspaceScanFlight { scope, result: tokio::sync::OnceCell::new() });
+                    *active = Arc::downgrade(&next);
+                    next
+                })
+            };
+            let result = flight.result.get_or_init(|| self.runWorkspaceScan(flight.scope)).await;
+            if scope == WorkspaceDiscovery::Due || flight.scope == WorkspaceDiscovery::Full {
+                return result.clone();
+            }
+            let mut active = self.state.workspaceScan.lock().await;
+            if active.ptr_eq(&Arc::downgrade(&flight)) { *active = Weak::new(); }
+        }
+    }
+
+    /// Move the cursor between finite Host file jobs. No executor poll waits for file IO.
+    async fn runWorkspaceScan(&self, scope: WorkspaceDiscovery) -> Result<usize, String> {
+        let mut store = self.workspaceFiles();
+        let mut pending = None;
+        loop {
+            let (sender, receiver) = tokio::sync::oneshot::channel();
+            defaultHostRuntimeTaskSchedulerHost().scheduleHostRuntimeTask(
+                "core-node-workspace-file-batch",
+                Box::new(move || {
+                    let result = crate::fault_isolation::run("workspace file batch", || match scope {
+                        WorkspaceDiscovery::Due => store.scanDueBatch(&mut pending),
+                        WorkspaceDiscovery::Full => store.scanBatch(&mut pending),
+                    });
+                    let _ = sender.send((store, pending, result));
+                }),
+            ).map_err(|error| error.to_string())?;
+            let (nextStore, nextPending, result) = receiver.await.map_err(|error| error.to_string())?;
+            if let Some(changes) = result? { return Ok(changes); }
+            store = nextStore;
+            pending = nextPending;
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// Open the inventory belonging to this runtime.
     fn workspaceFiles(&self) -> WorkspaceFileSyncStore {
         WorkspaceFileSyncStore::new(self.state.localRuntime.runtimeStorageHost(), RUNTIME_SYNC_DIR_PATH)
     }
@@ -409,10 +467,11 @@ impl SpacePersistenceSyncService {
 
     /// Exchanges Space projections through direct pairings, then synchronizes every reachable member.
     pub async fn synchronizeOnce(&self) -> Result<(), String> {
-        self.synchronizeCycle(true).await
+        self.synchronizeCycle(Some(WorkspaceDiscovery::Full)).await
     }
 
-    async fn synchronizeCycle(&self, scanWorkspace: bool) -> Result<(), String> {
+    /// Discover local changes before exchange only when the trigger requests it.
+    async fn synchronizeCycle(&self, scanWorkspace: Option<WorkspaceDiscovery>) -> Result<(), String> {
         let space = self.state.spaceStore.initialize()?;
         self.state.progress.retain(&space.spaceId, &space.members);
         // A shared removal takes effect before any exchange: when the replayed
@@ -429,8 +488,8 @@ impl SpacePersistenceSyncService {
             }
         }
         let mut errors = Vec::new();
-        if scanWorkspace {
-            if let Err(error) = crate::fault_isolation::run("scan workspace files", || self.workspaceFiles().scan().map(|_| ())) {
+        if let Some(scope) = scanWorkspace {
+            if let Err(error) = self.scanWorkspace(scope).await {
                 errors.push(error);
             }
         }
@@ -1590,9 +1649,13 @@ impl SpacePersistenceSyncService {
                     service.state.synchronizationRequested.store(false, Ordering::Release);
                     let reasons = std::mem::take(&mut *service.state.synchronizationReasons.lock()
                         .unwrap_or_else(|error| error.into_inner()));
-                    // A workspace tick has already scanned (and reported any failure).
-                    // Other wakeups keep the immediate scan before exchanging with peers.
-                    let scanWorkspace = !reasons.contains(WORKSPACE_CHANGED) && !reasons.contains(WORKSPACE_RETRY_POLL);
+                    // Discovery runs on its own timer. Network changes and journal notifications
+                    // exchange committed operations without repeating a filesystem walk.
+                    let scanWorkspace = if reasons.contains("space_joined") {
+                        Some(WorkspaceDiscovery::Full)
+                    } else if reasons.contains("service_start") {
+                        Some(WorkspaceDiscovery::Due)
+                    } else { None };
                     let reasons = reasons.into_iter().collect::<Vec<_>>().join(",");
                     let synchronizedRevision = syncMutationRevision();
                     let syncStartedAt = currentTimeMillis();

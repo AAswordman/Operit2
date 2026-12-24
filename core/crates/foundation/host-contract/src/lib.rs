@@ -2299,6 +2299,14 @@ pub trait RuntimeStorageHost: Send + Sync {
     /// Lists committed logical entries under a virtual runtime storage prefix.
     /// Host-owned write staging files are private and must not be exposed.
     fn list(&self, prefix: &str) -> HostResult<Vec<RuntimeStorageEntry>>;
+
+    /// Lists file stamps in the same units as modifiedAt, keeping errors local to each file.
+    fn listForScan(&self, prefix: &str) -> HostResult<Vec<(RuntimeStorageEntry, HostResult<i64>)>> {
+        Ok(self.list(prefix)?.into_iter().map(|entry| {
+            let stamp = if entry.isDirectory { Ok(0) } else { self.modifiedAt(&entry.path) };
+            (entry, stamp)
+        }).collect())
+    }
 }
 
 /// Implements the shared native storage boundary for a platform wrapper.
@@ -2377,6 +2385,10 @@ macro_rules! delegate_runtime_storage {
             }
             fn list(&self, prefix: &str) -> $crate::HostResult<Vec<$crate::RuntimeStorageEntry>> {
                 $crate::RuntimeStorageHost::list(&self.$field, prefix)
+            }
+            /// Preserve the storage backend's single-pass metadata enumeration.
+            fn listForScan(&self, prefix: &str) -> $crate::HostResult<Vec<($crate::RuntimeStorageEntry, $crate::HostResult<i64>)>> {
+                $crate::RuntimeStorageHost::listForScan(&self.$field, prefix)
             }
         }
         impl $crate::RuntimeSqliteHost for $host {

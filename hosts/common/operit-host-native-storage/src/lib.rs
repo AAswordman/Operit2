@@ -731,10 +731,7 @@ impl RuntimeStorageHost for NativeRuntimeStorageHost {
     /// Reads native file metadata without opening or hashing file contents.
     fn modifiedAt(&self, path: &str) -> HostResult<i64> {
         let resolved = self.resolveFile(path)?;
-        let time = fs::metadata(&resolved).and_then(|metadata| metadata.modified())
-            .map_err(|error| storageIoError("Read storage metadata", &resolved, error))?;
-        let elapsed = time.duration_since(std::time::UNIX_EPOCH).map_err(|e| HostError::new(e.to_string()))?;
-        i64::try_from(elapsed.as_micros()).map_err(|e| HostError::new(e.to_string()))
+        modificationMicros(&resolved, fs::metadata(&resolved))
     }
 
     /// Preserves the source modification time on every native platform.
@@ -828,6 +825,31 @@ impl RuntimeStorageHost for NativeRuntimeStorageHost {
 
     /// Lists children in the requested namespace, including overlapping physical roots.
     fn list(&self, prefix: &str) -> HostResult<Vec<RuntimeStorageEntry>> {
+        self.listEntries(prefix, |entry, _| entry)
+    }
+
+    /// Reuse the timestamp already returned by directory enumeration on Windows.
+    fn listForScan(&self, prefix: &str) -> HostResult<Vec<(RuntimeStorageEntry, HostResult<i64>)>> {
+        self.listEntries(prefix, |entry, metadata| {
+            let stamp = if entry.isDirectory { Ok(0) } else { modificationMicros(Path::new(&entry.path), Ok(metadata)) };
+            (entry, stamp)
+        })
+    }
+}
+
+/// Keep enumeration and post-read verification at identical precision.
+#[allow(non_snake_case)]
+fn modificationMicros(path: &Path, metadata: std::io::Result<fs::Metadata>) -> HostResult<i64> {
+    let time = metadata.and_then(|metadata| metadata.modified())
+        .map_err(|error| storageIoError("Read storage metadata", path, error))?;
+    let elapsed = time.duration_since(std::time::UNIX_EPOCH).map_err(|e| HostError::new(e.to_string()))?;
+    i64::try_from(elapsed.as_micros()).map_err(|e| HostError::new(e.to_string()))
+}
+
+#[allow(non_snake_case)]
+impl NativeRuntimeStorageHost {
+    /// Map each safe entry before dropping its enumeration metadata.
+    fn listEntries<T>(&self, prefix: &str, map: impl Fn(RuntimeStorageEntry, fs::Metadata) -> T) -> HostResult<Vec<T>> {
         let storagePrefix = normalizeStoragePath(prefix)?.join("/");
         let directory = self.resolve(prefix)?;
         let mut entries = Vec::new();
@@ -875,11 +897,11 @@ impl RuntimeStorageHost for NativeRuntimeStorageHost {
             if isStorageLink(&metadata) || (managedWorkspace && !metadata.is_dir() && !metadata.is_file()) {
                 continue;
             }
-            entries.push(RuntimeStorageEntry {
+            entries.push(map(RuntimeStorageEntry {
                 path: prefixedPath(&storagePrefix, Path::new(&name)),
                 isDirectory: metadata.is_dir(),
                 size: metadata.len() as i64,
-            });
+            }, metadata));
         }
         Ok(entries)
     }
