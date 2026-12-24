@@ -4204,6 +4204,12 @@ exec /bin/sh ${session.launch.command === null ? "-i" : "-c " + quote(session.la
       appendBytes(path: string, content: Uint8Array): void {
         storageAppend(runtimePrefix, path, content);
       },
+      /** Publishes a staged runtime record by moving its index entry. */
+      publishFile(source: string, target: string): void {
+        const storage = runtimeGlobal.__operitRuntimeWorkerStorage;
+        if (!storage) throw new Error("runtime worker OPFS storage is not installed");
+        storage.move(runtimePrefix, source, runtimePrefix, target);
+      },
       /** Flushes existing OPFS bytes through the runtime worker storage host. */
       flushFile(path: string): void {
         const storage = runtimeGlobal.__operitRuntimeWorkerStorage;

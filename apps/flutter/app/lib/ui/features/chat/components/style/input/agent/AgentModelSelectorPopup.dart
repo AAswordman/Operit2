@@ -19,6 +19,7 @@ import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../../../common/ThinkingLevelText.dart';
 import '../../../../../../common/ModelDisplayName.dart';
 import '../../../../../../common/contributions/ChatModelSelection.dart';
+import '../../../../../../common/contributions/ChatWaitTrace.dart';
 import '../../../../../../common/contributions/ToolPkgChatUiCatalog.dart';
 import '../../../../viewmodel/ChatViewModel.dart';
 import '../../../../../settings/model/ProviderLogo.dart';
@@ -2236,7 +2237,7 @@ Future<_AgentModelSelectorData> _fetchAndCacheAgentModelSelectorData(
   final catalog = ToolPkgChatUiCatalog(clients: clients);
   final binding = selection ?? catalog.loadModelSelection(chatId: chatId);
   late final Future<_AgentModelSelectorData> future;
-  future = _loadAgentModelSelectorData(clients, binding)
+  future = _loadAgentModelSelectorData(clients, binding, chatId)
       .then((data) {
         if (identical(cache.inFlight[chatId], future)) {
           cache.entries[chatId] = data;
@@ -2255,11 +2256,18 @@ Future<_AgentModelSelectorData> _fetchAndCacheAgentModelSelectorData(
 Future<_AgentModelSelectorData> _loadAgentModelSelectorData(
   GeneratedCoreProxyClients clients,
   Future<ChatModelSelection> pending,
+  String? chatId,
 ) async {
   final results = await Future.wait<Object?>(<Future<Object?>>[
     pending,
-    clients.preferencesModelConfigManager.getProviderProfiles(),
-    clients.preferencesModelConfigManager.getAllModelSummaries(),
+    clients.preferencesModelConfigManager.getProviderProfiles().traceChatWait(
+      'model.getProviderProfiles',
+      chatId,
+    ),
+    clients.preferencesModelConfigManager.getAllModelSummaries().traceChatWait(
+      'model.getAllModelSummaries',
+      chatId,
+    ),
   ]);
   final selection = results[0]! as ChatModelSelection;
   final providers = results[1]! as List<core_proxy.ProviderProfile>;
@@ -2271,10 +2279,12 @@ Future<_AgentModelSelectorData> _loadAgentModelSelectorData(
         provider.models.any((model) => model.id == binding?.modelId),
   );
   final thinkingSettings = binding != null && currentModelExists
-      ? await clients.preferencesModelConfigManager.getThinkingSettingsForModel(
-          providerId: binding.providerId,
-          modelId: binding.modelId,
-        )
+      ? await clients.preferencesModelConfigManager
+            .getThinkingSettingsForModel(
+              providerId: binding.providerId,
+              modelId: binding.modelId,
+            )
+            .traceChatWait('model.getThinkingSettingsForModel', chatId)
       : null;
   return _AgentModelSelectorData(
     providers: providers,

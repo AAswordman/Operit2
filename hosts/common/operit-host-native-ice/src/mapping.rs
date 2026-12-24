@@ -63,16 +63,12 @@ impl Binding {
     /// Reuse the exact same ephemeral port for gateway mapping, STUN and WebRTC.
     pub(super) async fn gather(urls: &[String], settings: &mut SettingEngine) -> Option<Self> {
         let targets = timeout(Duration::from_secs(2), targets(urls)).await.ok()?;
-        let first = targets.first()?;
-        let route = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await.ok()?;
-        route.connect(first).await.ok()?;
-        let SocketAddr::V4(local) = route.local_addr().ok()? else {
+        let (socket, mut mapped) = select_route(targets).await?;
+        let SocketAddr::V4(local) = socket.local_addr().ok()? else {
             return None;
         };
         let ip = *local.ip();
-        let socket = UdpSocket::bind((ip, 0)).await.ok()?;
-        let port = NonZeroU16::new(socket.local_addr().ok()?.port())?;
-        let (mut mapped, lease) = tokio::join!(observe(&socket, &targets), gateway(ip, port));
+        let lease = gateway(ip, NonZeroU16::new(local.port())?).await;
         if let Some((_, addr)) = &lease {
             if !mapped.contains(addr) {
                 mapped.push(*addr);
@@ -135,57 +131,96 @@ async fn targets(urls: &[String]) -> Vec<SocketAddrV4> {
     servers
 }
 
-/// Compare mappings from one port. A single response cannot establish NAT behavior.
-async fn observe(socket: &UdpSocket, servers: &[SocketAddrV4]) -> Vec<SocketAddrV4> {
-    let mut mapped = Vec::new();
-    let mut responses = 0;
+/// Group STUN destinations by the OS-selected source address. A mux owns one socket,
+/// so never advertise mappings observed on another interface or port.
+async fn select_route(servers: Vec<SocketAddrV4>) -> Option<(UdpSocket, Vec<SocketAddrV4>)> {
+    let mut routes = std::collections::BTreeMap::<Ipv4Addr, Vec<SocketAddrV4>>::new();
     for server in servers {
-        if let Ok(Some(addr)) = timeout(Duration::from_millis(550), binding(socket, *server)).await
-        {
-            responses += 1;
-            if !mapped.contains(&addr) {
-                mapped.push(addr);
+        let route = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await.ok()?;
+        if route.connect(server).await.is_err() {
+            continue;
+        }
+        if let Ok(SocketAddr::V4(local)) = route.local_addr() {
+            routes.entry(*local.ip()).or_default().push(server);
+        }
+    }
+    let mut checks = tokio::task::JoinSet::new();
+    for (ip, targets) in routes {
+        checks.spawn(async move {
+            let socket = UdpSocket::bind((ip, 0)).await.ok()?;
+            let mapped = observe(&socket, &targets).await;
+            Some((socket, mapped))
+        });
+    }
+    let mut selected = None;
+    while let Some(result) = checks.join_next().await {
+        if let Ok(Some((socket, mapped))) = result {
+            let verified = !mapped.is_empty();
+            selected = Some((socket, mapped));
+            if verified {
+                break;
             }
+        }
+    }
+    selected
+}
+
+/// Send every binding before reading replies so a silent target cannot stall its peers.
+async fn observe(socket: &UdpSocket, servers: &[SocketAddrV4]) -> Vec<SocketAddrV4> {
+    let mut pending = Vec::new();
+    for server in servers {
+        let mut request = Message::new();
+        if request
+            .build(&[Box::new(BINDING_REQUEST), Box::new(TransactionId::new())])
+            .is_ok()
+            && socket.send_to(&request.raw, server).await.is_ok()
+        {
+            pending.push((SocketAddr::V4(*server), request.transaction_id));
+        }
+    }
+    let sent = pending.len();
+    let mut mapped = Vec::new();
+    let mut buf = [0; 1280];
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(550);
+    while !pending.is_empty() {
+        let Ok(Ok((n, source))) =
+            tokio::time::timeout_at(deadline, socket.recv_from(&mut buf)).await
+        else {
+            break;
+        };
+        let mut response = Message::new();
+        if response.unmarshal_binary(&buf[..n]).is_err() || response.typ != BINDING_SUCCESS {
+            continue;
+        }
+        let Some(index) = pending
+            .iter()
+            .position(|(addr, id)| *addr == source && *id == response.transaction_id)
+        else {
+            continue;
+        };
+        let mut address = XorMappedAddress::default();
+        if address.get_from(&response).is_err() || address.port == 0 {
+            continue;
+        }
+        let std::net::IpAddr::V4(ip) = address.ip else {
+            continue;
+        };
+        pending.swap_remove(index);
+        let addr = SocketAddrV4::new(ip, address.port);
+        if !mapped.contains(&addr) {
+            mapped.push(addr);
         }
     }
     operit_host_api::tryLogHostConsole(
         3,
         "PeerPath",
         &format!(
-            "ICE shared port: STUN replies={responses} distinct mappings={}",
+            "ICE shared port: STUN replies={} distinct mappings={}",
+            sent - pending.len(),
             mapped.len()
         ),
     );
     mapped
-}
-
-/// Match both responder and transaction so late replies cannot be attributed to another target.
-async fn binding(socket: &UdpSocket, server: SocketAddrV4) -> Option<SocketAddrV4> {
-    let mut request = Message::new();
-    request
-        .build(&[Box::new(BINDING_REQUEST), Box::new(TransactionId::new())])
-        .ok()?;
-    socket.send_to(&request.raw, server).await.ok()?;
-    let mut buf = [0; 1280];
-    loop {
-        let (n, source) = socket.recv_from(&mut buf).await.ok()?;
-        if source != SocketAddr::V4(server) {
-            continue;
-        }
-        let mut response = Message::new();
-        if response.unmarshal_binary(&buf[..n]).is_err()
-            || response.transaction_id != request.transaction_id
-            || response.typ != BINDING_SUCCESS
-        {
-            continue;
-        }
-        let mut mapped = XorMappedAddress::default();
-        mapped.get_from(&response).ok()?;
-        let std::net::IpAddr::V4(ip) = mapped.ip else {
-            return None;
-        };
-        return Some(SocketAddrV4::new(ip, NonZeroU16::new(mapped.port)?.get()));
-    }
 }
 
 /// Request a renewable UDP lease only on a private route with a responding gateway.

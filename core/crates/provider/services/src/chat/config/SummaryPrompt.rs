@@ -49,74 +49,46 @@ impl SummaryPromptConfig {
         format!("{continuation}\n\n{}", self.template(english))
     }
 
-    /// Derives all heading references from the enabled sections in this draft.
+    /// Keeps section instructions separate from the exact output layout shown last.
     pub fn template(&self, english: bool) -> String {
-        let mut prompt = String::from(if english { EN_PREFIX } else { ZH_PREFIX });
-        let mut paragraphs = Vec::new();
-        let mut list = None;
-        let mut enabled = self.sections.iter().filter(|section| section.enabled).peekable();
-        let first = enabled.peek().expect("A summary must have an enabled section").title.trim();
-        for section in enabled {
+        let mut prompt = String::from(if english { EN_CONTENT } else { ZH_CONTENT });
+        let mut layout = String::from(if english { EN_FORMAT } else { ZH_FORMAT });
+        for section in self.sections.iter().filter(|section| section.enabled) {
             let title = section.title.trim();
-            if section.id == LIST_ID {
-                list = Some(title);
+            prompt.push_str(&format!("\n\n{title}\n{}", section.instruction.trim()));
+            let body = match (english, section.id == LIST_ID) {
+                (false, false) => "{正文段落}",
+                (false, true) => "- {每条关键信息单独一行}",
+                (true, false) => "{Paragraphs}",
+                (true, true) => "- {One key fact per line}",
+            };
+            if english {
+                layout.push_str(&format!("\n\n[{title}]\n{body}"));
             } else {
-                paragraphs.push(format!("\"{title}\""));
+                layout.push_str(&format!("\n\n【{title}】\n{body}"));
             }
-            let header = if english { format!("[{title}]") } else { format!("【{title}】") };
-            prompt.push_str(&format!("{header}\n{}\n\n", section.instruction.trim()));
         }
-        if english {
-            prompt.push_str(EN_FORMAT);
-            prompt.push_str(&format!("3. Each section must use bracket headers like [{first}] and start on a new line.\n"));
-        } else {
-            prompt.push_str(ZH_FORMAT);
-        }
-        let mut index = 4;
-        if !paragraphs.is_empty() {
-            let titles = paragraphs.join(if english { ", " } else { "、" });
-            prompt.push_str(&if english {
-                format!("{index}. {titles} must be paragraph-style. Brackets in examples are placeholders; do not keep them in actual output.\n")
-            } else {
-                format!("{index}. {titles}使用段落形式；方括号只为示例，实际输出不需保留.\n")
-            });
-            index += 1;
-        }
-        if let Some(title) = list {
-            prompt.push_str(&if english {
-                format!("{index}. \"{title}\" must be a list, each item starting with \"- \".\n")
-            } else {
-                format!("{index}. \"{title}\"使用列表格式，每个信息点以\"- \"开头.\n")
-            });
-            index += 1;
-        }
-        let content = if english { EN_CONTENT } else { ZH_CONTENT };
-        prompt.push_str(&format!("{index}. {content}"));
         if !self.globalRules.trim().is_empty() {
             prompt.push_str("\n\n");
             prompt.push_str(self.globalRules.trim());
         }
+        prompt.push_str(&layout);
+        prompt.push_str(if english {
+            "\n\n======================================="
+        } else {
+            "\n\n============================"
+        });
         prompt
     }
 }
 
-const ZH_PREFIX: &str = r#"你是负责生成对话摘要的AI助手。你的任务是根据"上一次的摘要"（如果提供）和"最近的对话内容"，生成一份全新的、独立的、全面的摘要。这份新摘要将完全取代之前的摘要，成为后续对话的唯一历史参考。
+const ZH_FORMAT: &str = r#"
 
-**必须严格遵循以下固定格式输出，不得更改格式结构：**
+只输出下方模板中的摘要。将花括号及其中的提示替换为实际内容，原样保留首尾分隔线、各节标题和列表标记。每个标题按顺序单独占一行，只出现一次。没有相关信息的部分写“无相关信息”。不要添加前言、外层代码块或结束语。
 
-==========对话摘要==========
+==========对话摘要=========="#;
 
-"#;
-
-const ZH_FORMAT: &str = r#"============================
-
-**格式要求：**
-1. 必须使用上述固定格式，包括分隔线、标题标识符【】、列表符号等，不得更改。
-2. 标题"对话摘要"必须放在第一行，前后用等号分隔。
-3. 每个部分必须使用【】标识符作为标题，标题后换行。
-"#;
-
-const ZH_CONTENT: &str = r#"结尾使用等号分隔线.
+const ZH_CONTENT: &str = r#"根据上一次的摘要（如有）和最近的对话生成完整、独立的新摘要。它将取代旧摘要，作为后续对话的唯一历史参考。
 
 **内容要求：**
 1. 语言风格：专业、清晰、客观.
@@ -143,22 +115,13 @@ const ZH_SECTIONS: &[(&str, &str, &str)] = &[
 - [信息点5+：补充接续任务所需的其他事实，覆盖现实与虚构信息；仅记录对话已提出的后续计划。]"#),
 ];
 
-const EN_PREFIX: &str = r#"You are an AI assistant responsible for generating a conversation summary. Your task is to generate a brand-new, self-contained, comprehensive summary based on the "Previous Summary" (if provided) and the "Recent Conversation". This new summary will completely replace the previous summary and will become the only historical reference for subsequent conversations.
+const EN_FORMAT: &str = r#"
 
-**You MUST follow the fixed output format below strictly. Do NOT change the structure.**
+Output only the summary in the layout below. Replace each placeholder, including its curly braces, with actual content. Copy the opening and closing lines, section headings and list markers exactly. Keep each heading on its own line, once, in order. Write “No relevant information” for an empty section. Omit any preface, enclosing code fence or closing remarks.
 
-==========Conversation Summary==========
+==========Conversation Summary=========="#;
 
-"#;
-
-const EN_FORMAT: &str = r#"=======================================
-
-**Formatting requirements:**
-1. You must use the fixed format above, including separators, headers, list markers, etc. Do not change them.
-2. The title "Conversation Summary" must be on the first line, surrounded by '='.
-"#;
-
-const EN_CONTENT: &str = r#"End with the separator line.
+const EN_CONTENT: &str = r#"Use the previous summary (if any) and recent conversation to write a complete, self-contained summary. It will replace the previous summary as the only historical reference for future turns.
 
 **Content requirements:**
 1. Style: professional, clear, objective.
@@ -188,14 +151,34 @@ const EN_SECTIONS: &[(&str, &str, &str)] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sha2::{Digest, Sha256};
 
-    /// Pins the entire pre-customization directives, including whitespace and punctuation.
+    /// Checks the literal layout seen by the model after all content instructions.
     #[test]
-    fn summary_defaults_match_both_original_directives() {
-        for (english, expected) in [(false, "4201d9994713a2c6c21787893311e61affff3777aa59ff0f7152b804bb845774"), (true, "b3f18943f981f03347d8d87435d54eb55a977e3c707d57e26094c93cac8cfe5f")] {
-            let directive = SummaryPromptConfig::defaults(english).instruction(english);
-            assert_eq!(format!("{:x}", Sha256::digest(directive.as_bytes())), expected);
+    fn summary_defaults_end_with_the_output_layout() {
+        for (english, layout) in [
+            (false, concat!(
+                "==========对话摘要==========\n\n",
+                "【核心任务状态】\n{正文段落}\n\n",
+                "【互动情节与设定】\n{正文段落}\n\n",
+                "【对话历程与概要】\n{正文段落}\n\n",
+                "【关键信息与上下文】\n- {每条关键信息单独一行}\n\n",
+                "============================",
+            )),
+            (true, concat!(
+                "==========Conversation Summary==========\n\n",
+                "[Core Task Status]\n{Paragraphs}\n\n",
+                "[Interaction & Scenario]\n{Paragraphs}\n\n",
+                "[Conversation Progress & Overview]\n{Paragraphs}\n\n",
+                "[Key Information & Context]\n- {One key fact per line}\n\n",
+                "=======================================",
+            )),
+        ] {
+            let config = SummaryPromptConfig::defaults(english);
+            let directive = config.instruction(english);
+            let instructions = directive.strip_suffix(layout).unwrap();
+            for section in config.sections {
+                assert!(instructions.contains(&section.instruction));
+            }
         }
     }
 
@@ -215,12 +198,12 @@ mod tests {
                 assert!(!prompt.contains(&originals[index].title));
                 assert!(!prompt.contains(&originals[index].instruction));
             }
-            assert!(prompt.contains("Scene"));
-            assert!(prompt.contains("\"Scene\""));
-            assert!(prompt.contains("Preserve character names."));
-            assert!(prompt.contains(&originals[2].instruction));
-            assert!(prompt.ends_with("\n\nStay concise."));
-            assert!(prompt.contains(if english { "5. End with" } else { "5. 结尾" }));
+            let (instructions, layout) = prompt.split_once("\n\nStay concise.\n\n").unwrap();
+            assert!(instructions.contains("Scene\nPreserve character names."));
+            assert!(instructions.contains(&originals[2].instruction));
+            let heading = if english { "[Scene]" } else { "【Scene】" };
+            assert_eq!(layout.lines().filter(|line| *line == heading).count(), 1);
+            assert!(!layout.lines().any(|line| line.starts_with("- ")));
         }
     }
 }

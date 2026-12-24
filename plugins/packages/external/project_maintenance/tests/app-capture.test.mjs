@@ -5,11 +5,16 @@ import { objectStorage } from '../../../external/qqbot/tests/storage.mjs';
 const require = createRequire(import.meta.url);
 const storage = objectStorage();
 let handler, hook;
-const workspacePaths = new Map([['feedback','/game'],['panel-chat','/game-panel'],['resume-chat','/game-resume'],['status-summary','/status-game']]);
+const chats = [['feedback','/game'],['panel-chat','/game-panel'],['resume-chat','/game-resume'],['status-summary','/status-game']]
+ .map(([id,path])=>({id,title:id,workspaceId:'ws-'+id,workspacePrimaryPath:path}));
 globalThis.Tools = {Storage:{objects:storage}, SoftwareSettings:{async exec(args){
  if(args[1]==='plugin'&&args[2]==='list')return '[]';
- if(args[1]==='chat'&&args[2]==='list')return JSON.stringify([...workspacePaths].map(([id,path])=>({id,title:id,workspaceId:'ws-'+id,workspacePrimaryPath:path})));
- if(args[1]==='workspace'&&args[2]==='exec')return JSON.stringify({exitCode:0,stdout:args[3]+'\n\n'});
+ if(args[1]==='chat'&&args[2]==='list')return JSON.stringify(chats);
+ if(args[1]==='workspace'&&args[2]==='exec'){
+  const chat=chats.find(row=>row.workspaceId===args[3]);
+  assert.ok(chat,'workspace exec requires a bound workspace ID');
+  return JSON.stringify({exitCode:0,stdout:chat.workspacePrimaryPath+'\n\n'});
+ }
  throw Error('Unexpected command '+JSON.stringify(args));
 }}};
 let nextRandom = 0;

@@ -1495,6 +1495,17 @@ fn memory_settings_xml_retains_declared_preferences() {
     assert_eq!(search.vectorWeight, 3.5);
 }
 
+/// Identifies a malformed settings entry without logging the setting values.
+#[test]
+fn memory_settings_xml_encoding_error_identifies_the_entry() {
+    let entry = "payload/shared_prefs/memory_search_settings_default.xml";
+    let fixture = snapshotWithDamagedEntry(entry, b"<map>\xff</map>");
+    let parsed = ParsedOperit1Snapshot::fromSource(fixture).unwrap();
+    let profiles = buildOperit1MemorySpaces(&parsed).unwrap();
+    let error = readOperit1MemorySettings(&parsed, &profiles["default"]).unwrap_err();
+    assert!(error.starts_with(entry), "{error}");
+}
+
 /// Distinguishes real forward relations from link indexes and preserves every native ID width.
 #[test]
 fn objectbox_keys_decode_relations_without_adopting_indexes() {
@@ -1527,6 +1538,29 @@ fn objectbox_keys_decode_relations_without_adopting_indexes() {
     ] {
         assert!(decodeOperit1ObjectBoxKey(&key).is_err());
     }
+}
+
+/// Exercises the Java ObjectBox 5.3 string layout and preserves the original byte offset on errors.
+#[test]
+fn objectbox_strings_decode_jni_text_and_reject_damaged_fields() {
+    // MemoryTag id 2 with a name written by ObjectBox Java as f0001 followed by an emoji and '!'.
+    let mut bytes = vec![
+        12, 0, 0, 0, 8, 0, 16, 0, 4, 0, 12, 0, 8, 0, 0, 0,
+        2, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 12, 0, 0, 0,
+    ];
+    let name = b"f0001\xed\xa0\xbd\xed\xb8\x80!";
+    assert_eq!(std::str::from_utf8(name.as_slice()).unwrap_err().valid_up_to(), 5);
+    bytes.extend_from_slice(name);
+    bytes.push(0);
+    let table = FlatObjectBoxTable::new(&bytes).unwrap();
+    assert_eq!(table.requiredString(1, "MemoryTag.name").unwrap(), "f0001😀!");
+    assert_eq!(decodeOperit1ObjectBoxString(b"\xc0\x80\xf0\x9f\x98\x80").unwrap(), "\0😀");
+    assert_eq!(decodeOperit1ObjectBoxString("记忆".as_bytes()).unwrap(), "记忆");
+    assert_eq!(decodeOperit1ObjectBoxString(b"\xc0\x80\xff"), Err(2));
+
+    bytes[40] = b'!'; // Break the pair after its high surrogate.
+    let error = FlatObjectBoxTable::new(&bytes).unwrap().requiredString(1, "MemoryTag.name").unwrap_err();
+    assert_eq!(error, "Operit1 ObjectBox MemoryTag.name（ID 2）在字节偏移 5 处编码无效");
 }
 
 /// Tests the real binary table reader's int64 fields, encoded scalar zeros and corrupt offsets.

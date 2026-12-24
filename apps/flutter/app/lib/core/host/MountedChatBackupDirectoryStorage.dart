@@ -59,7 +59,7 @@ class MountedChatBackupDirectoryStorage implements PersistentDirectoryStorage {
   Future<String?> pickBackup() async {
     final input = await SelectedFileInput.pickSnapshot(
       acceptedTypeGroups: const [
-        XTypeGroup(label: 'Operit SQLite', extensions: ['sqlite']),
+        XTypeGroup(label: 'Operit SQLite', extensions: ['sqlite', 'gz']),
       ],
     );
     if (input == null) return null;

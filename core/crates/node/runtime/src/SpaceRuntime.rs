@@ -59,28 +59,24 @@ impl SpaceRuntime {
                 ),
             );
         };
-        let (result, attachments) = operit_link::withCoreStreamCapture({
+        let operation = format!("space.call method={} request={}", request.methodName, request.requestId.0);
+        let (result, attachments) = operit_link::withCoreStreamCapture(operit_host_api::anr::observe(&operation, {
             let holder = self.chatRuntimeHolder.clone();
             async move {
                 if matches!(request.methodName.as_str(), "callToolPkgRoute" | "watchToolPkgRoute" | "pushToolPkgRoute") {
                     let handler = {
-                        let mut holder = holder.lock().await;
+                        let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", holder);
                         holder.getCore(ChatRuntimeSlot::MAIN).toolPkgRouteHost()
                     };
                     return operit_tools::tools::packTool::ToolPkgRouteRuntime::dispatch(handler, &request.methodName, request.args).await;
                 }
-                if crate::generated_space_call_is_owned(&request.methodName) {
-                    let pending = {
-                        let mut holder = holder.lock().await;
-                        crate::generated_space_capture_call(holder.getCore(ChatRuntimeSlot::MAIN), request)
-                    };
-                    return pending.await;
-                }
-                let mut holder = holder.lock().await;
-                let core = holder.getCore(ChatRuntimeSlot::MAIN);
-                crate::generated_space_call_on_chat_core(core, request).await
+                let pending = {
+                    let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", holder);
+                    crate::generated_space_capture_call(holder.getCore(ChatRuntimeSlot::MAIN), request)
+                };
+                pending.await
             }
-        })
+        }))
         .await;
         self.adoptAttachments(attachments);
         match result {
@@ -106,9 +102,12 @@ impl SpaceRuntime {
         let (result, attachments) = operit_link::withCoreStreamCapture({
             let holder = self.chatRuntimeHolder.clone();
             async move {
-                let mut holder = holder.lock().await;
-                let core = holder.getCore(ChatRuntimeSlot::MAIN);
-                crate::generated_space_watch_snapshot_on_chat_core(core, &request).await
+                let pending = {
+                    let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", holder);
+                    let core = holder.getCore(ChatRuntimeSlot::MAIN);
+                    crate::generated_space_watch_snapshot_on_chat_core(core, &request)
+                };
+                pending.await
             }
         })
         .await;
@@ -133,10 +132,12 @@ impl SpaceRuntime {
                 "Space watch route is not registered",
             ));
         };
-        let mut holder = self.chatRuntimeHolder.lock().await;
-        let core = holder.getCore(ChatRuntimeSlot::MAIN);
-        crate::generated_space_watch_on_chat_core(core, request, self.streamAttachmentAdopter())
-            .await
+        let pending = {
+            let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", self.chatRuntimeHolder);
+            let core = holder.getCore(ChatRuntimeSlot::MAIN);
+            crate::generated_space_watch_on_chat_core(core, request, self.streamAttachmentAdopter())
+        };
+        pending.await
     }
 
     /// Adopts captured stream sources into the Space-owned pool.
@@ -225,7 +226,7 @@ impl operit_link::CoreLinkSharedClient for SpaceRuntime {
         }
         let args = operit_tools::tools::packTool::ToolPkgRouteRuntime::decode(request.args)?;
         let handler = {
-            let mut holder = self.chatRuntimeHolder.lock().await;
+            let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", self.chatRuntimeHolder);
             holder.getCore(ChatRuntimeSlot::MAIN).toolPkgRouteHost()
         };
         operit_tools::tools::packTool::ToolPkgRouteRuntime::requireSpacePackage(&handler, &args.package_name).map_err(CoreLinkError::internal)?;

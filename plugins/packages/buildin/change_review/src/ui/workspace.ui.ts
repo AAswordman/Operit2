@@ -12,8 +12,10 @@ const svgVsCode = "\r\n<svg role=\"img\" viewBox=\"0 0 24 24\" fill=\"#007ACC\" 
 const svgTerminal = "\r\n<svg role=\"img\" viewBox=\"0 0 24 24\" fill=\"#5391FE\" xmlns=\"http://www.w3.org/2000/svg\">\r\n<path d=\"M24 18.064c0 1.34-1.077 2.42-2.408 2.42H2.408C1.077 20.484 0 19.404 0 18.064V5.936C0 4.596 1.077 3.516 2.408 3.516h19.184C22.923 3.516 24 4.596 24 5.936v12.128zm-11.455-6.07l-6.86-5.474a.81.81 0 0 0-1.12.115.815.815 0 0 0 .114 1.127l5.966 4.76-5.966 4.761a.813.813 0 0 0-.114 1.127.81.81 0 0 0 1.12.115l6.86-5.474a.816.816 0 0 0 0-1.057zm7.42 4.417h-6.286a.81.81 0 1 0 0 1.621h6.286a.81.81 0 1 0 0-1.621z\"/>\r\n</svg>\r\n";
 const svgTreeHierarchy = "\r\n<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" xmlns=\"http://www.w3.org/2000/svg\">\r\n<rect x=\"9\" y=\"3\" width=\"6\" height=\"5\" rx=\"1\"/>\r\n<rect x=\"3\" y=\"15\" width=\"6\" height=\"5\" rx=\"1\"/>\r\n<rect x=\"15\" y=\"15\" width=\"6\" height=\"5\" rx=\"1\"/>\r\n<path d=\"M12 8v4M6 15v-3h12v3\"/>\r\n</svg>\r\n";
 
+const dockWidth = 600;
+
 type Source = 'git' | 'branch' | 'lastTurn';
-type Pane = 'changes' | 'tree' | 'closed';
+type Pane = 'changes' | 'tree';
 interface Input { files?: ReviewFile[]; messages?: ReviewMessage[]; chatId?: string }
 interface TreeEntry extends FileEntry { path: string; depth: number }
 
@@ -47,9 +49,10 @@ export default function Workspace(ctx: ComposeDslContext): ComposeNode {
   }, [input, messages]);
   const [source, setSource] = ctx.useState<Source>('source', lastTurn.length > 0 ? 'lastTurn' : 'git');
   const [pane, setPane] = ctx.useState<Pane>('pane', 'changes');
-  const previousPane = ctx.useRef<Pane>('previous-pane', 'changes');
+  const [sidebarOpen, setSidebarOpen] = ctx.useState('sidebar-open', true);
+  const [drawerOpen, setDrawerOpen] = ctx.useState('drawer-open', false);
   const [split, setSplit] = ctx.useState('split', false);
-  const [wrap, setWrap] = ctx.useState('wrap', false);
+  const [wrapChoice, setWrap] = ctx.useState<boolean | null>('wrap', null);
   const [full, setFull] = ctx.useState('full', false);
   const [query, setQuery] = ctx.useState('query', '');
   const [base] = ctx.useState<string | null>('branch-base', null);
@@ -91,10 +94,15 @@ export default function Workspace(ctx: ComposeDslContext): ComposeNode {
   const current = rows[currentIndex] ?? null;
   const effective = current;
   const totals = all.reduce((sum, file) => ({ additions: sum.additions + file.additions, deletions: sum.deletions + file.deletions }), { additions: 0, deletions: 0 });
-  const availableListWidth = Math.max(0, Math.min(500, size.width - 161));
-  const minimumListWidth = Math.min(120, availableListWidth);
-  const sidebarWidth = Math.min(Math.max(minimumListWidth, listWidth), availableListWidth);
-  const mainWidth = Math.max(1, size.width - (pane === 'closed' ? 0 : sidebarWidth + 1));
+  const compact = size.width < dockWidth;
+  const wrap = wrapChoice ?? compact;
+  const docked = !compact && sidebarOpen;
+  const visible = compact ? drawerOpen : sidebarOpen;
+  const minimumListWidth = 120;
+  const availableListWidth = Math.min(500, size.width - 301);
+  const sidebarWidth = compact ? Math.min(420, size.width * 0.85)
+    : Math.min(Math.max(minimumListWidth, listWidth), availableListWidth);
+  const mainWidth = Math.max(1, size.width - (docked ? sidebarWidth + 1 : 0));
   const changeTree = ctx.useMemo('change-tree', () => buildChangeTree(rows), [rows]);
   const visibleChanges = changeTreeRows(changeTree, new Set(query.trim() === '' ? collapsedChanges : []));
 
@@ -213,6 +221,7 @@ export default function Workspace(ctx: ComposeDslContext): ComposeNode {
 
   /** Switches file selection while preserving the selected comparison source. */
   function select(path: string): void {
+    if (compact) setDrawerOpen(false);
     ++previewRequest.current; setSelectedPath(path); setPreview(null);
     const row = changeTreeRows(changeTree, new Set()).find(entry => entry.node.id === path);
     if (row !== undefined) setCollapsedChanges(collapsedChanges.filter(id => !row.parents.includes(id)));
@@ -252,6 +261,7 @@ export default function Workspace(ctx: ComposeDslContext): ComposeNode {
         } catch (failure) { if (treeRequest.current === generation) setTreeError(String(failure)); }
       }
     } else {
+      if (compact) setDrawerOpen(false);
       const generation = ++previewRequest.current;
       setPreview({ path: entry.path, content: '' }); setPreviewLoading(true); setPreviewError('');
       try {
@@ -310,7 +320,10 @@ export default function Workspace(ctx: ComposeDslContext): ComposeNode {
     const layout = UI.Box({ modifier: M.height(22).background(c.surface.copy({ alpha: 0.6 }), { cornerRadius: 4 }).border(1, c.outlineVariant.copy({ alpha: 0.25 }), { cornerRadius: 4 }).padding(2.5), contentAlignment: 'center' }, UI.Row({ verticalAlignment: 'center' }, [false, true].map(value => UI.Tooltip({ message: value ? t('splitView') : t('unifiedView') }, UI.InkWell({ onClick: () => setSplit(value) }, UI.Box({ modifier: M.background(split === value ? c.primary.copy({ alpha: 0.15 }) : 'transparent', { cornerRadius: 3 }).padding(5, 0), contentAlignment: 'center' }, UI.Icon({ name: value ? 'vertical_split_outlined' : 'table_rows_outlined', size: 14, tint: split === value ? c.primary : c.outline })))))));
     return UI.Box({ height: 30, modifier: M.background(c.surfaceContainerHighest.copy({ alpha: 0.25 })).padding(6, 0) },
       UI.ScrollArea({ axis: 'horizontal' }, UI.Row({ height: 30, width: Math.max(410, mainWidth - 12), verticalAlignment: 'center', horizontalArrangement: 'spaceBetween' }, [UI.Row({ verticalAlignment: 'center' }, [
-        navigation('view_sidebar_outlined', pane === 'closed' ? t('showFilePane') : t('hideFilePane'), () => { if (pane === 'closed') setPane(previousPane.current); else { previousPane.current = pane; setPane('closed'); } }, true, pane === 'closed' ? c.primary : c.onSurfaceVariant),
+        navigation('view_sidebar_outlined', visible ? t('hideFilePane') : t('showFilePane'), () => {
+          if (compact) setDrawerOpen(!drawerOpen);
+          else setSidebarOpen(!sidebarOpen);
+        }, true, visible ? c.onSurfaceVariant : c.primary),
         UI.VerticalDivider({ width: 8, height: 14 }),
         navigation('arrow_back', t('previousChange'), () => select(key(rows[Math.max(0, currentIndex - 1)])), rows.length > 0),
         navigation('arrow_forward', t('nextChange'), () => select(key(rows[Math.min(rows.length - 1, currentIndex + 1)])), rows.length > 0),
@@ -438,8 +451,7 @@ export default function Workspace(ctx: ComposeDslContext): ComposeNode {
       width: visibleChanges.reduce((width, { node, depth }) => Math.max(width, 70 + depth * 14 + node.name.length * 12 + (node.kind === 'file' ? 24 + String(node.file.additions).length * 7 + String(node.file.deletions).length * 7 : 0)), sidebarWidth),
       height: Math.max(1, size.height - 80), contentPadding: { vertical: 2 },
     }, visibleChanges.map(changeRow)));
-  return UI.Box({ modifier: M.fillMaxSize().onSizeChanged(next => { if (next.width !== size.width || next.height !== size.height) setSize(next); }), contentAlignment: 'topStart' }, [UI.Row({ fillMaxSize: true }, [
-    ...(pane === 'closed' ? [] : [UI.Column({ width: sidebarWidth, fillMaxHeight: true, modifier: M.background(c.surfaceContainerHighest.copy({ alpha: dark ? 0.12 : 0.04 })) }, [
+  const filePane = UI.Column({ width: sidebarWidth, fillMaxHeight: true, modifier: M.background(compact ? c.surface : c.surfaceContainerHighest.copy({ alpha: dark ? 0.12 : 0.04 })) }, [
       sidebarHeader(), line(),
       UI.Box({ modifier: M.padding(8, 6) }, UI.Box({ modifier: M.height(27).background(c.surfaceContainerHighest.copy({ alpha: 0.35 }), { cornerRadius: 4 }).border(1, c.outlineVariant.copy({ alpha: 0.28 }), { cornerRadius: 4 }).padding(1) }, UI.Row({ verticalAlignment: 'center' }, [
         UI.Box({ modifier: M.padding(7, 0, 5, 0) }, UI.Icon({ name: 'search', size: 13, tint: c.outline.copy({ alpha: 0.7 }) })),
@@ -450,11 +462,21 @@ export default function Workspace(ctx: ComposeDslContext): ComposeNode {
         text({ text: catalogError, style: 'bodySmall', color: c.error, modifier: M.padding(8) }),
       ] : []),
       UI.Box({ weight: 1, fillMaxWidth: true }, sidebar),
-    ]), UI.Box({ width: 1, fillMaxHeight: true, modifier: M.background(divider) })]),
+    ]);
+  return UI.Box({ modifier: M.fillMaxSize().onSizeChanged(next => {
+    if (next.width >= dockWidth && drawerOpen) setDrawerOpen(false);
+    if (next.width !== size.width || next.height !== size.height) setSize(next);
+  }), contentAlignment: 'topStart' }, [UI.Row({ fillMaxSize: true }, [
+    ...(docked ? [filePane, UI.Box({ width: 1, fillMaxHeight: true, modifier: M.background(divider) })] : []),
     UI.Column({ weight: 1, fillMaxHeight: true }, [toolbar(), line(), ...(effective === null || preview !== null ? [] : [ribbon(effective), line(c.outlineVariant.copy({ alpha: 0.25 }))]), UI.Box({ weight: 1, fillMaxWidth: true }, body)]),
-  ]), ...(pane === 'closed' ? [] : [UI.Box({ key: 'sidebar-splitter', width: 12, fillMaxHeight: true, modifier: M.offset(sidebarWidth - 5.5, 0).cursor('resizeColumn').dragGestures({
+  ]), ...(docked ? [UI.Box({ key: 'sidebar-splitter', width: 12, fillMaxHeight: true, modifier: M.offset(sidebarWidth - 5.5, 0).cursor('resizeColumn').dragGestures({
     onDragStart: () => { listDrag.current = sidebarWidth; }, onDrag: event => dragSidebar(event.deltaX),
-  }) })]),
+  }) })] : []),
+  ...(compact && drawerOpen ? [UI.Row({ fillMaxSize: true }, [
+    filePane,
+    UI.InkWell({ key: 'drawer-scrim', weight: 1, onClick: () => setDrawerOpen(false) },
+      UI.Box({ fillMaxSize: true, modifier: M.background('#66000000') })),
+  ])] : []),
   undo.dialog,
   ]);
 }

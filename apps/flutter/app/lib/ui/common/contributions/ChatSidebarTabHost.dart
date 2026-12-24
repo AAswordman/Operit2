@@ -19,6 +19,7 @@ import '../components/M3LoadingIndicator.dart';
 import '../components/RetainedPage.dart';
 import '../../main/navigation/ToolPkgCatalogChangeBus.dart';
 import '../../theme/OperitTheme.dart';
+import 'ChatWaitTrace.dart';
 
 /// Produces an unambiguous package-and-entry namespace without decoding plugin input.
 String chatSidebarTabIdentity(String packageName, String entryId) =>
@@ -242,14 +243,18 @@ class _ChatSidebarTabHostState extends State<ChatSidebarTabHost> {
   }
 
   /// Resolves every enabled registration against an exact package-owned route.
-  Future<List<_SidebarTab>> _readCatalog() async {
+  Future<List<_SidebarTab>> _readCatalog({String? chatId}) async {
     final manager = widget.clients.application.packageManager();
     final results = await Future.wait<Object>(<Future<Object>>[
-      manager.getToolPkgNavigationEntries(useEnglish: _language == 'en'),
-      manager.getToolPkgUiRoutes(
-        runtime: 'compose_dsl',
-        useEnglish: _language == 'en',
-      ),
+      manager
+          .getToolPkgNavigationEntries(useEnglish: _language == 'en')
+          .traceChatWait('sidebar.getToolPkgNavigationEntries', chatId),
+      manager
+          .getToolPkgUiRoutes(
+            runtime: 'compose_dsl',
+            useEnglish: _language == 'en',
+          )
+          .traceChatWait('sidebar.getToolPkgUiRoutes', chatId),
     ]);
     final entries = results[0] as List<core_proxy.ToolPkgNavigationEntry>;
     final routes = results[1] as List<core_proxy.ToolPkgUiRoute>;
@@ -400,7 +405,7 @@ class _ChatSidebarTabHostState extends State<ChatSidebarTabHost> {
       acquiredActivation = true;
       final List<_SidebarTab> catalog;
       try {
-        catalog = await _readCatalog();
+        catalog = await _readCatalog(chatId: chatId);
       } catch (_) {
         _reloadCatalog();
         rethrow;
@@ -414,7 +419,8 @@ class _ChatSidebarTabHostState extends State<ChatSidebarTabHost> {
       }
       final chats = await widget.clients.chatRuntimeHolderMain
           .chatHistoryListItemsFlow()
-          .first;
+          .first
+          .traceChatWait('sidebar.chatHistoryListItemsFlow.first', chatId);
       if (!chats.any((chat) => chat.id == chatId)) {
         throw StateError('The requested conversation does not exist: $chatId');
       }
@@ -428,9 +434,13 @@ class _ChatSidebarTabHostState extends State<ChatSidebarTabHost> {
         if (openInWindow == null) {
           throw UnsupportedError('Detached chat windows are not available.');
         }
-        await openInWindow(chats.firstWhere((chat) => chat.id == chatId));
+        await openInWindow(
+          chats.firstWhere((chat) => chat.id == chatId),
+        ).traceChatWait('sidebar.openInWindow', chatId);
       } else {
-        await widget.onActivateChat(chatId);
+        await widget
+            .onActivateChat(chatId)
+            .traceChatWait('sidebar.onActivateChat', chatId);
         if (lookup != null) {
           ChatMessageLookupRequests.open(
             chatId,

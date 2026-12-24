@@ -11,6 +11,7 @@ import 'package:operit_ui/operit_ui.dart';
 import '../../../../../../../core/logging/ClientLogger.dart';
 import '../../../../../../../core/application/PluginHotReload.dart';
 import '../../../../../../common/contributions/ToolPkgChatUiCatalog.dart';
+import '../../../../../../common/device/DeviceSpaceState.dart';
 import '../../../../../../common/ModelDisplayName.dart';
 import '../../../../../../main/navigation/ToolPkgCatalogChangeBus.dart';
 import '../../../../../../../core/proxy/generated/CoreProxyModels.g.dart'
@@ -162,6 +163,9 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
   StreamSubscription<List<core_proxy.ProviderProfile>>?
   _modelProfilesSubscription;
   StreamSubscription<void>? _modelCatalogSubscription;
+  late DeviceSpaceState _modelSpace;
+  late StreamSubscription<void> _modelSyncSubscription;
+  bool _modelResolved = false;
   int _modelLabelGeneration = 0;
   int _modelRefreshContext = 0;
   bool _modelRefreshRunning = false;
@@ -191,6 +195,7 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
         oldWidget.viewModel != widget.viewModel) {
       // A new conversation must not queue behind the previous conversation's lookup.
       _modelRefreshContext++;
+      _modelResolved = false;
       _modelRefreshRunning = false;
       _modelLabel = context.l10n.uiAgentChatInputSectionMessage;
       _modelProviderTypeId = '';
@@ -204,6 +209,8 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
         _chatModelSubscription?.cancel();
         _modelProfilesSubscription?.cancel();
         _modelCatalogSubscription?.cancel();
+        _modelSyncSubscription.cancel();
+        _modelSpace.detach();
         _watchCurrentModelLabel();
       }
       _requestModelRefresh();
@@ -405,7 +412,6 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
         currentChatId: chatId,
         onDismiss: _dismissInputMenuPopup,
         isChatContextCurrent: isChatContextCurrent,
-        showNativeStatistics: false,
         transitionAnimation: animation,
       ),
     );
@@ -454,8 +460,15 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
     });
   }
 
+  /// Refreshes unresolved bindings when newly created chats reach their host.
   void _watchCurrentModelLabel() {
     final clients = widget.viewModel.clients;
+    _modelSpace = DeviceSpaceState.of(clients)..attach();
+    _modelSyncSubscription = _modelSpace.syncCompletions.listen((_) {
+      if (widget.currentChatId != null && !_modelResolved) {
+        _requestModelRefresh();
+      }
+    });
     try {
       _modelBindingSubscription = clients.preferencesFunctionalConfigManager
           .functionModelBindingFlow()
@@ -551,6 +564,7 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
         }
       }
       setState(() {
+        _modelResolved = true;
         _modelLabel = selection.labelUsing(
           (modelId) => modelDisplayName(
             modelId,
@@ -567,6 +581,7 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
     } catch (error, stackTrace) {
       if (!mounted || generation != _modelLabelGeneration) return;
       setState(() {
+        _modelResolved = false;
         _modelLabel =
             context.l10n.uiAgentChatInputSectionRefreshCurrentModelLabel;
         _modelProviderTypeId = '';
@@ -709,6 +724,8 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
     _chatModelSubscription?.cancel();
     _modelProfilesSubscription?.cancel();
     _modelCatalogSubscription?.cancel();
+    _modelSyncSubscription.cancel();
+    _modelSpace.detach();
     PluginHotReload.revision.removeListener(_requestModelRefresh);
     _modelLabelGeneration++;
     _removePopupImmediately(_modelPopup, rebuild: false);

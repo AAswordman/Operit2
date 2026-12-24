@@ -31,9 +31,11 @@ pub(crate) enum PeerSyncMethod {
     SyncReadSnapshot,
     SyncReadCoverage,
     SyncRepairSnapshot,
+    SyncStageInitialization,
     SyncOperationsSince,
     SyncApplyOperations,
     SyncBlobExists,
+    SyncBlobOffsets,
     SyncReadBlobChunk,
     SyncSendBlobs,
     SyncApplyImmediateBindingOperation,
@@ -46,32 +48,31 @@ impl PeerSyncMethod {
     /// calls, not an invitation to replicate persistent business data.
     pub(crate) fn requiresStorageProvider(self) -> bool {
         matches!(self, Self::SyncClock | Self::SyncClockDigest | Self::SyncOperationsSince
-            | Self::SyncApplyOperations | Self::SyncBlobExists | Self::SyncReadBlobChunk | Self::SyncSendBlobs
-            | Self::SyncConsistency | Self::SyncReadSnapshot | Self::SyncReadCoverage | Self::SyncRepairSnapshot | Self::SyncRequest | Self::SyncProgress | Self::SyncPrepareChatFiles | Self::SyncChatFileBoundary)
+            | Self::SyncApplyOperations | Self::SyncBlobExists | Self::SyncBlobOffsets | Self::SyncReadBlobChunk | Self::SyncSendBlobs
+            | Self::SyncConsistency | Self::SyncReadSnapshot | Self::SyncReadCoverage | Self::SyncRepairSnapshot | Self::SyncStageInitialization | Self::SyncRequest | Self::SyncProgress | Self::SyncPrepareChatFiles | Self::SyncChatFileBoundary)
     }
 
+    /// Use one wire name for local application calls and routed requests.
+    pub(crate) fn name(self) -> String {
+        let serde_json::Value::String(name) = serde_json::json!(self) else { unreachable!() };
+        name
+    }
+
+    /// Address a typed peer method on the dedicated synchronization target.
     pub(crate) fn request(self, requestId: String, args: CoreValue) -> CoreCallRequest {
-        // This unit enum always serializes to a string under its wire naming convention.
-        let name = serde_json::to_value(self).expect("peer sync method must serialize");
-        CoreCallRequest::new(
-            requestId,
-            NODE_SYNC_TARGET,
-            name.as_str().expect("peer sync method must be a string"),
-            args,
-        )
+        CoreCallRequest::new(requestId, NODE_SYNC_TARGET, self.name(), args)
+    }
+
+    /// Resolves a wire name without decoding an outgoing operation batch.
+    pub(crate) fn named(name: &str) -> Result<Self, CoreLinkError> {
+        serde_json::from_value(serde_json::Value::String(name.to_owned())).map_err(|_| {
+            CoreLinkError::new("PEER_SYNC_METHOD_DENIED", "Method is not a peer synchronization operation")
+        })
     }
 
     /// Validates the exact peer method and its typed operation envelope.
     pub(crate) fn fromRequest(request: &CoreCallRequest) -> Result<Self, CoreLinkError> {
-        let method: Self = serde_json::from_value(serde_json::Value::String(
-            request.methodName.clone(),
-        ))
-        .map_err(|_| {
-            CoreLinkError::new(
-                "PEER_SYNC_METHOD_DENIED",
-                "Method is not a peer synchronization operation",
-            )
-        })?;
+        let method = Self::named(&request.methodName)?;
         if method == Self::SyncApplyOperations {
             let args: ApplyOperations =
                 operit_link::fromCoreValue(request.args.clone()).map_err(|_| {
@@ -83,7 +84,7 @@ impl PeerSyncMethod {
             let _operations = args.operations;
         }
         match method {
-            Self::SyncSendBlobs => {
+            Self::SyncSendBlobs | Self::SyncBlobOffsets => {
                 let args: SendBlobs = operit_link::fromCoreValue(request.args.clone())
                     .map_err(|e| CoreLinkError::new("PEER_SYNC_INVALID_BLOBS", e.to_string()))?;
                 if args.references.len() > 512 {
@@ -91,7 +92,21 @@ impl PeerSyncMethod {
                 }
             },
             Self::SyncPrepareChatFiles | Self::SyncChatFileBoundary => { let _: PrepareChatFiles = operit_link::fromCoreValue(request.args.clone()).map_err(|e| CoreLinkError::new("PEER_SYNC_INVALID_CHAT", e.to_string()))?; },
-            Self::SyncReadSnapshot | Self::SyncReadCoverage => { let _: ReadSnapshot = operit_link::fromCoreValue(request.args.clone()).map_err(|e| CoreLinkError::new("PEER_SYNC_INVALID_SNAPSHOT", e.to_string()))?; },
+            Self::SyncReadSnapshot | Self::SyncReadCoverage => {
+                let args: ReadSnapshot = operit_link::fromCoreValue(request.args.clone())
+                    .map_err(|e| CoreLinkError::new("PEER_SYNC_INVALID_SNAPSHOT", e.to_string()))?;
+                if let operit_store::RuntimeFileSyncStore::SnapshotSource::Initialization { operation } = &args.source {
+                    validateInitializer(operation)?;
+                }
+                if method == Self::SyncReadCoverage && args.superseded.is_some() {
+                    return Err(CoreLinkError::new("PEER_SYNC_INVALID_SNAPSHOT", "Coverage has no base"));
+                }
+            },
+            Self::SyncStageInitialization => {
+                let args: StageInitialization = operit_link::fromCoreValue(request.args.clone())
+                    .map_err(|e| CoreLinkError::new("PEER_SYNC_INVALID_SNAPSHOT", e.to_string()))?;
+                validateInitializer(&args.operation)?;
+            }
             Self::SyncRepairSnapshot => { let _: RepairSnapshot = operit_link::fromCoreValue(request.args.clone()).map_err(|e| CoreLinkError::new("PEER_SYNC_INVALID_SNAPSHOT", e.to_string()))?; },
             _ => {},
         }
@@ -107,7 +122,28 @@ struct PrepareChatFiles { chatId: String }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 #[allow(dead_code)]
-struct ReadSnapshot { owner: operit_store::Transaction::Owner, token: String }
+struct ReadSnapshot {
+    source: operit_store::RuntimeFileSyncStore::SnapshotSource,
+    superseded: Option<operit_store::RuntimeFileSyncStore::RuntimeFileSyncReference>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct StageInitialization {
+    operation: operit_store::SyncOperationStore::SyncOperation,
+    coverage: operit_store::RuntimeFileSyncStore::RuntimeFileSyncReference,
+    delta: operit_store::RuntimeFileSyncStore::RuntimeFileSyncReference,
+}
+
+/// Restrict partition transfers to a typed, content-addressed SQL initializer.
+fn validateInitializer(operation: &operit_store::SyncOperationStore::SyncOperation) -> Result<(), CoreLinkError> {
+    if operation.isSqlInitialization()
+        && matches!(operit_store::RuntimeFileSyncStore::RuntimeFileSyncStore::requiredBlob(operation), Ok(Some(_))) {
+        return Ok(());
+    }
+    Err(CoreLinkError::new("PEER_SYNC_INVALID_SNAPSHOT", "Expected SQL initialization blob"))
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -190,9 +226,9 @@ mod tests {
         let owner = json!({"backend":"DataStore","path":"runtime/config/test.preferences.json","format":1,"layout":1});
         for method in [PeerSyncMethod::SyncReadSnapshot, PeerSyncMethod::SyncReadCoverage] {
             assert!(method.requiresStorageProvider());
-            let request = method.request("test".into(), toCoreValue(json!({"owner":owner,"token":"captured"})).unwrap());
+            let request = method.request("test".into(), toCoreValue(json!({"source":{"current":{"owner":owner,"token":"captured"}}})).unwrap());
             assert_eq!(PeerSyncMethod::fromRequest(&request).unwrap(), method);
-            for args in [json!({"owner":owner}), json!({"owner":owner,"token":"captured","values":{}})] {
+            for args in [json!({"source":{"current":{"owner":owner}}}), json!({"source":{"current":{"owner":owner,"token":"captured","values":{}}}})] {
                 let request = method.request("test".into(), toCoreValue(args).unwrap());
                 assert!(PeerSyncMethod::fromRequest(&request).is_err());
             }

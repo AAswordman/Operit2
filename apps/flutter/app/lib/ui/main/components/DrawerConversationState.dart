@@ -6,11 +6,14 @@ import 'package:flutter/foundation.dart';
 
 import '../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 
+enum DrawerAttention { approval, failed }
+
 class DrawerConversationState {
   /// Carries only authoritative generic conversation state for sidebar surfaces.
   const DrawerConversationState({
     this.histories = const <core_proxy.ChatHistoryListItem>[],
     this.activeStreamingChatIds = const <String>{},
+    this.attention = const {},
     this.currentChatId,
     this.errorMessage,
     this.loading = true,
@@ -18,6 +21,7 @@ class DrawerConversationState {
 
   final List<core_proxy.ChatHistoryListItem> histories;
   final Set<String> activeStreamingChatIds;
+  final Map<String, DrawerAttention> attention;
   final String? currentChatId;
   final String? errorMessage;
   final bool loading;
@@ -27,15 +31,15 @@ class DrawerConversationState {
 class DrawerChatActivity {
   DrawerChatActivity(this.watchPeer, this.onChanged);
 
-  final Stream<List<String>> Function(String) watchPeer;
-  final ValueChanged<Set<String>> onChanged;
-  final _subscriptions = <String, StreamSubscription<List<String>>>{};
-  final _peerIds = <String, List<String>>{};
-  List<String> _localIds = const [];
+  final Stream<Map<String, String>> Function(String) watchPeer;
+  final void Function(Set<String>, Map<String, DrawerAttention>) onChanged;
+  final _subscriptions = <String, StreamSubscription<Map<String, String>>>{};
+  final _peers = <String, Map<String, String>>{};
+  Map<String, String> _local = const {};
 
   /// Replaces the local snapshot without disturbing remote watches.
-  void updateLocal(List<String> ids) {
-    _localIds = ids;
+  void updateLocal(Map<String, String> ids) {
+    _local = ids;
     _publish();
   }
 
@@ -44,36 +48,49 @@ class DrawerChatActivity {
     var changed = false;
     for (final id in _subscriptions.keys.toSet().difference(online)) {
       unawaited(_subscriptions.remove(id)!.cancel());
-      if (_peerIds.remove(id) != null) changed = true;
+      if (_peers.remove(id) != null) changed = true;
     }
     if (changed) _publish();
     for (final id in online) {
       if (_subscriptions.containsKey(id)) continue;
       _subscriptions[id] = watchPeer(id).listen(
         (ids) {
-          _peerIds[id] = ids;
+          _peers[id] = ids;
           _publish();
         },
         onError: (Object error) {
           debugPrint('Drawer activity watch failed for $id: $error');
-          if (_peerIds.remove(id) != null) _publish();
+          if (_peers.remove(id) != null) _publish();
         },
         onDone: () {
           _subscriptions.remove(id);
-          if (_peerIds.remove(id) != null) _publish();
+          if (_peers.remove(id) != null) _publish();
         },
       );
     }
   }
 
-  /// Publishes the union consumed by native and plugin sidebars.
+  /// Pending decisions stop the spinner; a live retry supersedes a peer's old error.
   void _publish() {
-    onChanged(
-      Set.unmodifiable({
-        ..._localIds,
-        for (final ids in _peerIds.values) ...ids,
-      }),
-    );
+    final active = <String>{};
+    final attention = <String, DrawerAttention>{};
+    for (final snapshot in [_local, ..._peers.values]) {
+      for (final MapEntry(key: id, value: status) in snapshot.entries) {
+        switch (status) {
+          case 'approval':
+            active.add(id);
+            attention[id] = DrawerAttention.approval;
+          case 'running':
+            active.add(id);
+            if (attention[id] == DrawerAttention.failed) attention.remove(id);
+          case 'failed':
+            if (!active.contains(id)) attention[id] = DrawerAttention.failed;
+          default:
+            throw StateError('Unknown chat activity: $status');
+        }
+      }
+    }
+    onChanged(Set.unmodifiable(active), Map.unmodifiable(attention));
   }
 
   /// Releases all peer watches when the drawer owner goes away.

@@ -10,7 +10,7 @@ async function configuration(): Promise<{ settings: Settings }> {
   return PluginConfig.use("task-status-pet", { settings: { ...DEFAULTS } });
 }
 
-/** Reads real processing status at activation without inferring it from message text. */
+/** Reads the current processing state and response round for each chat. */
 async function snapshot(): Promise<Task[]> {
   const chats = (await Tools.Chat.listAll()).chats;
   const tasks: Task[] = [];
@@ -49,6 +49,8 @@ function owner(): PetService {
     windows() { return ToolPkg.ui.floatingWindows.list(); },
     /** Delegates window ownership, drag coordinates and platform differences to the host. */
     set(id, content) { return ToolPkg.ui.floatingWindows.set(id, content); },
+    /** Keep the calling details session alive until its IPC request returns. */
+    hideDetails() { return ToolPkg.ui.floatingWindows.hide("details"); },
     /** Submits the exact selected approval; stale requests are rejected by the broker. */
     respond(chatId, requestId, decision) { return ToolPkg.toolPermissions.respond(chatId, requestId, decision); },
     /** Selects the user's requested conversation without sending a message. */

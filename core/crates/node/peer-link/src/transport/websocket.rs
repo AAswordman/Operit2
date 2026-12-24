@@ -1,6 +1,6 @@
 //! WebSocket transport: 客户端与 upgrade socket 都由 Host 拥有。
 use super::{
-    inbox::{hostTask, Inbox},
+    inbox::Inbox,
     stream::{ByteConnection, FramedPeerConnection},
 };
 use crate::{PeerConnection, PeerEndpoint, PeerListener, PeerTransport};
@@ -25,10 +25,15 @@ impl Drop for Client {
 }
 #[async_trait]
 impl ByteConnection for Client {
+    /// Apply the same write deadline as the server while the Host waits for queue space.
     async fn write(&self, bytes: &[u8]) -> Result<(), String> {
         self.inbox.status()?;
-        let (host, id, bytes) = (self.host.clone(), self.id.clone(), bytes.to_vec());
-        hostTask(&self.scheduler, move || host.sendWebSocketMessage(&id, bytes)).await
+        tokio::select! {
+            biased;
+            result = self.host.sendWebSocketMessageAsync(&self.id, bytes.to_vec()) =>
+                result.map_err(|error| error.to_string()),
+            _ = self.scheduler.waitForHostRuntimeDelay(30000) => Err("WebSocket write timed out".into()),
+        }
     }
     async fn read(&self) -> Result<Option<Vec<u8>>, String> {
         self.inbox.read().await

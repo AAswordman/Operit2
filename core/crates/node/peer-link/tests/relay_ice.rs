@@ -346,6 +346,30 @@ async fn reverse_round_upgrades_a_live_relay() {
     .unwrap();
 }
 
+/// With no signaled answer candidates the caller must learn the source from an ICE check.
+#[tokio::test]
+async fn peer_reflexive_path_opens_inside_the_direct_window() {
+    let caller = NativeIceHost.createSession(vec![], None).await.unwrap();
+    let offer = caller.localDescription().await.unwrap();
+    let receiver = NativeIceHost
+        .createSession(vec![], Some(offer))
+        .await
+        .unwrap();
+    let answer = receiver.localDescription().await.unwrap();
+    let answer: String = answer
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with("a=candidate:"))
+        .collect();
+    tokio::time::timeout(Duration::from_millis(750), async {
+        caller.setRemoteDescription(answer).await.unwrap();
+        caller.waitOpen().await.unwrap();
+    })
+    .await
+    .expect("peer-reflexive nomination missed the direct window");
+    caller.close().await;
+    receiver.close().await;
+}
+
 /// Ensure the second binding actually yields distinct socket candidates.
 #[tokio::test]
 async fn parallel_bindings_have_distinct_mapped_ports() {
@@ -384,12 +408,13 @@ impl IceHost for RecoveringIce {
         }
     }
 
-    /// Both native endpoints use the shared-port strategy after the initial failure.
+    /// The first mixed round pairs a mapped caller with an ordinary dual-stack receiver.
     async fn createMappedSession(
         &self,
         urls: Vec<String>,
         offer: Option<String>,
     ) -> HostResult<Arc<dyn IceSession>> {
+        assert!(offer.is_none());
         assert!(self.0.load(std::sync::atomic::Ordering::Relaxed) >= 2);
         NativeIceHost.createMappedSession(urls, offer).await
     }
@@ -403,7 +428,7 @@ async fn live_relay_upgrades_without_reconnecting() {
         let (a, b, listener) = pair(
             &server,
             host(Some(Arc::new(RecoveringIce(Default::default())))),
-            host(Some(Arc::new(NativeIceHost))),
+            host(Some(Arc::new(RecoveringIce(Default::default())))),
         )
         .await;
         assert!(a.usesRelay() && b.usesRelay());
@@ -437,12 +462,16 @@ async fn live_relay_upgrades_without_reconnecting() {
 async fn mapped_ice_preserves_the_observed_port_across_targets() {
     let mut servers = Vec::new();
     let mut responders = Vec::new();
+    // Neither responder replies until both requests have arrived.
+    let received = Arc::new(tokio::sync::Barrier::new(2));
     for _ in 0..2 {
         let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         servers.push(format!("stun:{}", udp.local_addr().unwrap()));
+        let received = received.clone();
         responders.push(tokio::spawn(async move {
             let mut buf = [0; 1200];
             let (n, peer) = udp.recv_from(&mut buf).await.unwrap();
+            received.wait().await;
             let reply = operit_relay::stun::binding_response(&buf[..n], peer).unwrap();
             udp.send_to(&reply, peer).await.unwrap();
             peer.port()

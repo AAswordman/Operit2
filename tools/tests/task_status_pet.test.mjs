@@ -43,6 +43,12 @@ function fixture(settings = {}) {
       } else windows.delete(id);
       return content ? 'shown' : 'closed';
     },
+    /** Hides the details surface without releasing the caller's UI session. */
+    async hideDetails() {
+      const window = windows.get('details');
+      window.visible = false;
+      return window;
+    },
     async respond(chatId, requestId, decision) {
       const request = pending.find(item => item.requestId === requestId && item.chatId === chatId);
       if (!request) throw Error('Stale approval');
@@ -261,6 +267,66 @@ test('activation uses real active tasks, not previous completed history', async 
   assert.equal(f.latest().state.view.count, 1);
 });
 
+test('a pending details hide or release cannot hold the notification queue or overwrite a reopened view', { timeout: 2000 }, async () => {
+  const f = fixture({ backgroundOnly: false });
+  await f.service.lifecycle('application_on_background');
+  await f.service.request({ kind: 'details' });
+  const hidden = Promise.withResolvers(), hideReply = Promise.withResolvers(), closeReply = Promise.withResolvers();
+  const hide = f.port.hideDetails, set = f.port.set;
+  f.port.hideDetails = async () => {
+    const window = await hide();
+    hidden.resolve();
+    await hideReply.promise;
+    return window;
+  };
+  f.port.set = async (id, content) => {
+    const result = await set(id, content);
+    if (id === 'details' && !content) await closeReply.promise;
+    return result;
+  };
+  const collapse = f.service.request({ kind: 'closeDetails' });
+  await hidden.promise;
+  assert.equal(f.windows.get('details').visible, false);
+  await f.service.permissions([]);
+  await f.service.lifecycle('application_on_foreground');
+  assert.equal(f.windows.has('details'), false);
+  await f.service.runtime(runtime('a', 'executing_tool', ['a']));
+  assert.equal(f.latest().state.view.mood, 'working');
+  await f.service.request({ kind: 'details' });
+  assert.equal(f.calls.filter(call => call.id === 'details' && !call.content).length, 1);
+  hideReply.resolve(); closeReply.resolve();
+  await collapse;
+  await f.service.runtime(runtime('a', 'processing', ['a']));
+  assert.equal(f.calls.filter(call => call.id === 'details').at(-1).content.state.view.mood, 'thinking');
+});
+
+test('refresh, show and entering background discover missed activity and keep live tool details', async () => {
+  const f = fixture({ backgroundOnly: false });
+  await f.service.request({ kind: 'status' });
+  const active = { chatId: 'a', state: 'processing', active: true, message: '', round: 2 };
+  f.snapshot([active]);
+  assert.equal((await f.service.request({ kind: 'status' })).view.count, 1);
+  await f.service.runtime({ ...runtime('a', 'executing_tool', ['a']), currentRound: 2, toolName: 'file_write' });
+  assert.equal((await f.service.request({ kind: 'status' })).view.tasks[0].toolName, 'file_write');
+  f.snapshot([]);
+  assert.equal((await f.service.request({ kind: 'status' })).view.mood, 'idle');
+  f.snapshot([active]);
+  await f.service.lifecycle('application_on_background');
+  assert.equal(f.latest().state.view.mood, 'thinking');
+  await f.service.runtime(runtime('a', 'idle'));
+  assert.equal((await f.service.request({ kind: 'show' })).view.count, 1);
+});
+
+test('another chat ending cannot erase active work missing from its loading list', async () => {
+  const f = fixture({ backgroundOnly: false });
+  await f.service.runtime({ ...runtime('a', 'summarizing'), isActive: true });
+  await f.service.runtime(runtime('b', 'idle'));
+  assert.equal(f.latest().state.view.chatId, 'a');
+  assert.equal(f.latest().state.view.count, 1);
+  await f.service.runtime(runtime('a', 'idle'));
+  assert.equal(f.latest().state.view.mood, 'idle');
+});
+
 test('approval takes precedence and removal restores active work without changing animation on unrelated updates', async () => {
   const f = fixture({ backgroundOnly: false });
   await f.service.runtime(runtime('a', 'receiving', ['a', 'b']));
@@ -368,6 +434,7 @@ test('closing a surface invalidates its exit callback even after reopening', asy
     await owner.service.lifecycle('application_on_background');
     owner.advance(EXITS.idle.start);
     await owner.service.runtime(runtime('a', 'receiving', ['a']));
+    owner.snapshot([{ chatId: 'a', state: 'processing', active: true, message: '' }]);
     const wake = owner.timers[0];
     if (reason === 'hide') await owner.service.request({ kind: 'hide' });
     else if (reason === 'disable') await owner.service.request({ kind: 'save', settings: { ...DEFAULTS, enabled: false } });

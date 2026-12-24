@@ -28,6 +28,10 @@ pub(super) async fn run(
                 state.roles.len(),
                 service.deviceSpaceTopology()?.devices.len(),
             ));
+            output.push_stdout_line(format!(
+                "Transaction retention: {} days",
+                state.transactionRetentionDays(),
+            ));
             Ok(())
         }
         Some("bootstrap") if args.len() == 1 => {
@@ -164,13 +168,14 @@ async fn device(
     }
 }
 
-/// Updates one explicitly named policy value.
+/// Lists effective policy values and updates one explicitly named policy.
 fn policy(
     service: &RuntimeRemoteLinkService,
     args: &[String],
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
-    const USAGE: &str = "usage: operit2 cli link control policy <list|set <policy-name> <value>>";
+    const USAGE: &str = "usage: operit2 cli link control policy <list|set <policy-name> <value>>\n\
+        sync.transactionRetentionDays expects a positive integer in days.";
     match args {
         [command] if command == "list" => {
             let policies = service.deviceSpaceControl()?.policies;

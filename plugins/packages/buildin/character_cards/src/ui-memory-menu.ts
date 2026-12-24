@@ -1,8 +1,10 @@
 import { callMainDomain } from "./ui-contributions";
 import type { ComposeDslContext, ComposeNode } from "../../../../types/v201/compose-dsl";
-import type { GlobalMemoryPreferences, MemoryAutoSaveStatus, MemoryRecallSettings, Request, RequestOutput } from "./model";
+import type { Card, GlobalMemoryPreferences, MemoryAutoSaveStatus, MemoryRecallSettings, Request, RequestOutput } from "./model";
+import { memorySlider } from "./ui-memory-controls";
 import { MEMORY_RECALL_LIMIT_RANGE } from "./storage/state";
 import { chatIdentity } from "./ui-contributions";
+import { memoryQueueDescription } from "./ui-memory-status";
 import { definition } from "./definition";
 import { parseChatSelection } from "./chat-bindings";
 import { text, format } from "./lang.js";
@@ -12,20 +14,7 @@ function request<R extends Request>(input: R): Promise<RequestOutput<R>> {
   return ToolPkg.ipc.call<R, RequestOutput<R>>("character-memory.request", input, { targetRuntime: "main" });
 }
 
-/** Preserves the main branch's four exact summaries. */
-export function memorySummary(preferences: GlobalMemoryPreferences): string {
-  if (preferences.userDescriptionEnabled) return preferences.autoUpdateEnabled ? (text("userProfileMemoryUpdates")) : (text("userProfile"));
-  return preferences.autoUpdateEnabled ? (text("memoryUpdates")) : (text("off"));
-}
-
-/** Preserves the main branch's queue text, including its threshold and error suffix. */
-export function memoryQueueDescription(queue: MemoryAutoSaveStatus | null): string {
-  if (queue === null) return text("noQueueStatusYetAutomaticExtractionChecksTheCurrentMemoryStorePe");
-  return (format("pendingChatsProcessingFailedNextCheckInAboutMinutesAutomaticChec", queue.pendingCandidates, queue.pendingChats, queue.processingCandidates, queue.failedCandidates, queue.minutesUntilNextRun))
-    + (queue.lastError === "" ? "" : "\n\n" + queue.lastError);
-}
-
-/** Reproduces the original memory group while keeping all state, rendering and operations in the plugin. */
+/** Shows character shortcuts and global preferences as separate views. */
 export function renderMemoryMenu(ctx: ComposeDslContext): ComposeNode {
   const [chatId] = ctx.useState<string | null>("chatId", null);
   if (chatId !== null) chatIdentity(chatId, "memory menu chatId");
@@ -33,9 +22,10 @@ export function renderMemoryMenu(ctx: ComposeDslContext): ComposeNode {
   const [available, setAvailable] = ctx.useState<boolean | null>("memory-menu-available", null);
   const [preferences, setPreferences] = ctx.useState<GlobalMemoryPreferences | null>("memory-menu-preferences", null);
   const [recall, setRecall] = ctx.useState<MemoryRecallSettings | null>("memory-menu-recall", null);
+  const [character, setCharacter] = ctx.useState<Card | null>("memory-menu-character", null);
   const [limitInput, setLimitInput] = ctx.useState("memory-recall-limit-input", "3");
   const [queue, setQueue] = ctx.useState<MemoryAutoSaveStatus | null>("memory-menu-queue", null);
-  const [expanded, setExpanded] = ctx.useState("memory-menu-expanded", false);
+  const [view, setView] = ctx.useState<"summary" | "shortcuts" | "settings">("memory-menu-view", "summary");
   const [busy, setBusy] = ctx.useState("memory-menu-busy", false);
   const liveBusy = ctx.useRef("memory-menu-busy-live", false);
   const started = ctx.useRef("memory-menu-started", false);
@@ -53,14 +43,18 @@ export function renderMemoryMenu(ctx: ComposeDslContext): ComposeNode {
     const value = await request({ action: "readChatMemoryAutoSaveStatus", chatId });
     assertOwner(); setQueue(value);
   }
-  /** Loads memory controls only for conversations with an explicitly selected character. */
+  /** Loads memory controls only for conversations whose bound character record still exists. */
   async function load(): Promise<void> {
     assertOwner(); if (started.current) return; started.current = true;
     if (chatId !== null) {
       const binding = await callMainDomain("chat.configuration.binding.find", { chatId }); assertOwner();
-      const hasCharacter = binding !== null && parseChatSelection(binding.selection).kind === "card";
-      setAvailable(hasCharacter);
-      if (!hasCharacter) return;
+      const selection = binding === null ? null : parseChatSelection(binding.selection);
+      if (selection === null || selection.kind !== "card") { setAvailable(false); return; }
+      /** A dangling binding keeps the whole section hidden instead of failing on every render. */
+      let card: Card;
+      try { card = await request({ action: "getCharacter", id: selection.id }); }
+      catch { setAvailable(false); return; }
+      assertOwner(); setCharacter(card); setAvailable(true);
     }
     const value = await request({ action: "readGlobalMemoryPreferences" }); assertOwner(); setPreferences(value);
     const recallValue = await request({ action: "readMemoryRecallSettings" }); assertOwner(); setRecall(recallValue); setLimitInput(String(recallValue.limit));
@@ -70,7 +64,10 @@ export function renderMemoryMenu(ctx: ComposeDslContext): ComposeNode {
   async function showInfo(): Promise<ToolPkg.JsonValue> {
     await refreshQueue(); assertOwner();
     const [current] = ctx.useState<MemoryAutoSaveStatus | null>("memory-menu-queue", null);
-    return { type: "toolpkg.ui.present", routeId: `toolpkg:${definition.id}:ui:memory-status`, input: { description: memoryQueueDescription(current) } };
+    const [prefs] = ctx.useState<GlobalMemoryPreferences | null>("memory-menu-preferences", null);
+    if (prefs === null) throw new Error("Memory preferences are not loaded");
+    return { type: "toolpkg.ui.present", routeId: `toolpkg:${definition.id}:ui:memory-status`,
+      input: { description: memoryQueueDescription(current, prefs.autoUpdateEnabled) } };
   }
   /** Writes the same global preference consumed by prompt composition or the automatic job scheduler. */
   async function toggle(key: keyof GlobalMemoryPreferences): Promise<void> {
@@ -98,20 +95,21 @@ export function renderMemoryMenu(ctx: ComposeDslContext): ComposeNode {
     if (current === null) throw new Error("Memory recall settings are not loaded");
     await writeRecall({ ...current, allowRepeated: !current.allowRepeated });
   }
+  /** Commits this chat's character master switch through the same validated character update channel. */
+  async function toggleCharacterRecall(): Promise<void> {
+    assertOwner();
+    const [current] = ctx.useState<Card | null>("memory-menu-character", null);
+    if (current === null) throw new Error("The chat character is not loaded");
+    await callMainDomain("character.update", { id: current.id, changes: { memoryRecallEnabled: !current.memoryRecallEnabled } });
+    const card = await request({ action: "getCharacter", id: current.id });
+    assertOwner(); setCharacter(card);
+  }
   /** Commits the per-turn injection count inside the shared validated range. */
   async function changeRecallLimit(limit: number): Promise<void> {
     const [current] = ctx.useState<MemoryRecallSettings | null>("memory-menu-recall", null);
     if (current === null) throw new Error("Memory recall settings are not loaded");
     if (limit === current.limit) return;
     await writeRecall({ ...current, limit });
-  }
-  /** Commits every typed count that forms a valid value; invalid text stays local until corrected. */
-  function changeRecallLimitInput(value: string): Promise<void> | void {
-    setLimitInput(value);
-    const limit = Number(value);
-    if (!Number.isInteger(limit) || limit < MEMORY_RECALL_LIMIT_RANGE.min || limit > MEMORY_RECALL_LIMIT_RANGE.max) return;
-    if (recall !== null && limit === recall.limit) return;
-    return changeRecallLimit(limit);
   }
   /** Runs real extraction once and sends the original completion or failure text to the generic snackbar host. */
   async function manual(): Promise<ToolPkg.JsonValue> {
@@ -146,77 +144,64 @@ export function renderMemoryMenu(ctx: ComposeDslContext): ComposeNode {
       assertOwner(); return { type: "toolpkg.ui.message", message: (text("failedToClearRecords")) + String(error) };
     } finally { liveBusy.current = false; assertOwner(); setBusy(false); }
   }
-  /** Creates the compact icon shared by memory menu rows. */
-  function icon(name: string, color = colors.onSurfaceVariant): ComposeNode { return ctx.UI.Icon({ name, size: 16, tint: color }); }
-  /** Reproduces the 32-pixel rows and 40-by-28 compact switches without a separate card. */
-  function switchRow(key: string, name: string, title: string, checked: boolean, toggleRow: () => Promise<void>): ComposeNode {
-    return ctx.UI.Row({ key: "memory-" + key, fillMaxWidth: true, paddingHorizontal: 12, verticalAlignment: "center",
-      modifier: ctx.Modifier.heightIn({ minHeight: 32 }), onClick: () => toggleRow() }, [
-      icon(name, checked ? colors.primary : colors.onSurfaceVariant), ctx.UI.Spacer({ width: 12 }),
-      ctx.UI.Text({ text: title, style: "bodySmall", color: colors.onSurface, maxLines: 1, overflow: "ellipsis", weight: 1 }),
-      ctx.UI.Text({ text: checked ? (text("on")) : (text("off")), style: "bodySmall", color: colors.primary, fontWeight: "600" }),
-      ctx.UI.Spacer({ width: 8 }), ctx.UI.Switch({ checked, width: 40, height: 28, onCheckedChange: () => toggleRow() }),
+  /** The host already supplies the section background and outline. */
+  function row(key: string, icon: string, title: string, action?: () => void | Promise<void> | Promise<ToolPkg.JsonValue>,
+      trailing?: ComposeNode, compactAction = false): ComposeNode {
+    const muted = !action && !trailing;
+    const tint = muted ? colors.onSurfaceVariant.copy({ alpha: 0.45 }) : colors.onSurfaceVariant;
+    return ctx.UI.Row({ key: "memory-" + key, ...(compactAction ? { weight: 1 } : { fillMaxWidth: true }),
+      paddingHorizontal: 10, verticalAlignment: "center", spacing: 8, modifier: ctx.Modifier.heightIn({ minHeight: 34 }),
+      ...(action ? { onClick: action } : {}) }, [
+      ctx.UI.Icon({ name: icon, size: 15, tint }),
+      ctx.UI.Text({ text: title, weight: 1, fontSize: 11.5, color: muted ? tint : colors.onSurface,
+        fontWeight: key === "summary" || key === "collapse" || key === "back" ? "600" : "400" }),
+      ...(trailing ? [trailing] : []),
     ]);
   }
-  /** Reproduces the injection-count row whose numeric input commits every valid typed value. */
-  function limitInputRow(title: string): ComposeNode {
-    return ctx.UI.Row({ key: "memory-recallLimit", fillMaxWidth: true, paddingHorizontal: 12, verticalAlignment: "center",
-      modifier: ctx.Modifier.heightIn({ minHeight: 32 }) }, [
-      icon("Tune"), ctx.UI.Spacer({ width: 12 }),
-      ctx.UI.Text({ text: title, style: "bodySmall", color: colors.onSurface, maxLines: 1, overflow: "ellipsis", weight: 1 }),
-      ctx.UI.Spacer({ width: 8 }),
-      ctx.UI.TextField({ key: "memory-recall-limit-input", value: limitInput, singleLine: true,
-        placeholder: "1-" + MEMORY_RECALL_LIMIT_RANGE.max, onValueChange: changeRecallLimitInput,
-        style: { fontSize: 13 },
-        decoration: { isDense: true, contentPadding: { vertical: 8 } },
-        modifier: ctx.Modifier.width(72) }),
-    ]);
+  /** The whole row and its switch share one write action. */
+  function switchRow(key: string, icon: string, title: string, checked: boolean, change: () => Promise<void>): ComposeNode {
+    return row(key, icon, title, change, ctx.UI.Switch({ checked, width: 34, height: 24, onCheckedChange: change }));
+  }
+  /** Keeps secondary navigation within this chat's popup. */
+  function changeView(next: typeof view): void {
+    assertOwner(); setView(next);
   }
   if (available === false) return ctx.UI.Box({ key: "memory-menu-unavailable" });
-  if (preferences === null) return ctx.UI.Box({ key: "memory-menu-loading", onLoad: load });
-  const children: ComposeNode[] = [ctx.UI.Row({ key: "memory-section-header", fillMaxWidth: true, paddingHorizontal: 12, verticalAlignment: "center",
-    modifier: ctx.Modifier.heightIn({ minHeight: 36 }), onClick: () => { assertOwner(); setExpanded(!expanded); } }, [
-    icon("DataObjectOutlined", colors.onSurfaceVariant.copy({ alpha: 0.7 })), ctx.UI.Spacer({ width: 12 }),
-    ctx.UI.Text({ text: text("memory"), style: "bodySmall" }), ctx.UI.Spacer({ width: 8 }),
-    ctx.UI.Text({ text: memorySummary(preferences), style: "bodySmall", color: colors.primary, fontWeight: "600", textAlign: "end", maxLines: 1, overflow: "ellipsis", weight: 1 }),
-    ctx.UI.IconButton({ key: "memory-info", tooltip: text("aboutMemoryStatus"), width: 24, height: 28, contentPadding: { horizontal: 0, vertical: 0 },
-      onClick: showInfo,
-      content: ctx.UI.Icon({ name: "InfoOutline", size: 16, tint: colors.onSurfaceVariant.copy({ alpha: 0.7 }) }) }),
-    ctx.UI.Spacer({ width: 6 }), ctx.UI.Icon({ name: expanded ? "KeyboardArrowUp" : "KeyboardArrowDown", size: 20, tint: colors.onSurfaceVariant }),
-  ])];
-  if (expanded) {
-    const sectionChildren: ComposeNode[] = [
-      switchRow("userDescriptionEnabled", "AssignmentIndOutlined", text("provideUserProfile"), preferences.userDescriptionEnabled, () => toggle("userDescriptionEnabled")),
-      switchRow("autoUpdateEnabled", preferences.autoUpdateEnabled ? "Save" : "SaveOutlined", text("autoUpdateMemoryStore"), preferences.autoUpdateEnabled, () => toggle("autoUpdateEnabled")),
-      switchRow("memoryRecall", "AutoAwesome", text("autoRecallAndInjectMemories"), recall !== null && recall.enabled, toggleRecall),
-      limitInputRow(text("memoriesInjected")),
-      switchRow("memoryRecallRepeat", "Repeat", text("allowRepeatedHits"), recall !== null && recall.allowRepeated, toggleRecallRepeat),
-      ctx.UI.Row({ key: "memory-manual", fillMaxWidth: true, paddingHorizontal: 12, verticalAlignment: "center",
-        modifier: ctx.Modifier.heightIn({ minHeight: 32 }), ...(!busy && chatId !== null ? { onClick: manual } : {}) }, [
-        icon("SaveOutlined"), ctx.UI.Spacer({ width: 12 }),
-        ctx.UI.Text({ text: busy ? (text("updatingMemory")) : (text("updateMemoryManually")), style: "bodySmall", maxLines: 2, overflow: "ellipsis", weight: 1,
-          color: !busy && chatId !== null ? colors.onSurface : colors.onSurfaceVariant.copy({ alpha: 0.45 }) }),
-      ]),
-    ];
-    /** Exposes recovery only while real failed records remain in the owner queue. */
-    if (queue !== null && queue.failedCandidates > 0) {
-      const enabled = !busy && chatId !== null;
-      sectionChildren.push(
-        ctx.UI.Row({ key: "memory-retry-failed", fillMaxWidth: true, paddingHorizontal: 12, verticalAlignment: "center",
-          modifier: ctx.Modifier.heightIn({ minHeight: 32 }), ...(enabled ? { onClick: retryFailed } : {}) }, [
-          icon("Refresh"), ctx.UI.Spacer({ width: 12 }),
-          ctx.UI.Text({ text: format("retryFailedCandidates", queue.failedCandidates), style: "bodySmall", maxLines: 1, overflow: "ellipsis", weight: 1,
-            color: enabled ? colors.onSurface : colors.onSurfaceVariant.copy({ alpha: 0.45 }) }),
-        ]),
-        ctx.UI.Row({ key: "memory-clear-failed", fillMaxWidth: true, paddingHorizontal: 12, verticalAlignment: "center",
-          modifier: ctx.Modifier.heightIn({ minHeight: 32 }), ...(enabled ? { onClick: clearFailed } : {}) }, [
-          icon("DeleteOutline"), ctx.UI.Spacer({ width: 12 }),
-          ctx.UI.Text({ text: format("clearFailedRecords", queue.failedCandidates), style: "bodySmall", maxLines: 1, overflow: "ellipsis", weight: 1,
-            color: enabled ? colors.onSurface : colors.onSurfaceVariant.copy({ alpha: 0.45 }) }),
-        ]),
-      );
+  if (preferences === null || recall === null) return ctx.UI.Box({ key: "memory-menu-loading", onLoad: load });
+  const rows: ComposeNode[] = [];
+  const enabled = !busy && chatId !== null;
+  const arrow = ctx.UI.Icon({ name: "ChevronRight", size: 18, tint: colors.onSurfaceVariant });
+  if (view !== "settings") {
+    const expanded = view === "shortcuts";
+    const status = !recall.enabled ? text("globalRecallOff") : expanded || character === null ? null
+      : text(character.memoryRecallEnabled ? "recallOn" : "recallOff");
+    const header = row(expanded ? "collapse" : "summary", "AutoAwesome", text("memory"),
+      () => changeView(expanded ? "summary" : "shortcuts"), ctx.UI.Row({ verticalAlignment: "center", spacing: 4 }, [
+        ...(status ? [ctx.UI.Text({ text: status, fontSize: 11, color: colors.onSurfaceVariant })] : []),
+        ctx.UI.Icon({ name: expanded ? "KeyboardArrowUp" : "KeyboardArrowDown", size: 17, tint: colors.onSurfaceVariant }),
+      ]));
+    if (!expanded) return header;
+    rows.push(header);
+    if (character !== null && recall.enabled) {
+      rows.push(switchRow("characterRecall", "Person", text("chatRecall"), character.memoryRecallEnabled, toggleCharacterRecall));
     }
-    children.push(ctx.UI.Column({ key: "memory-section-children", modifier: ctx.Modifier.padding(12, 0, 8, 4) }, sectionChildren));
+    rows.push(ctx.UI.Row({ fillMaxWidth: true, verticalAlignment: "center" }, [
+      row("manual", "SaveOutlined", text(busy ? "updatingMemory" : "organizeChat"), enabled ? manual : undefined, undefined, true),
+      row("settings", "Tune", text("memorySettings"), () => changeView("settings"), arrow, true),
+    ]));
+  } else {
+    rows.push(row("back", "ArrowBack", text("globalMemorySettings"), () => changeView("shortcuts")),
+      switchRow("userDescriptionEnabled", "AssignmentIndOutlined", text("provideUserProfile"), preferences.userDescriptionEnabled, () => toggle("userDescriptionEnabled")),
+      switchRow("autoUpdateEnabled", "SaveOutlined", text("autoOrganize"), preferences.autoUpdateEnabled, () => toggle("autoUpdateEnabled")),
+      switchRow("memoryRecall", "AutoAwesome", text("globalRecall"), recall.enabled, toggleRecall),
+      memorySlider(ctx, "memory-recall-limit", text("recallCount"), "Tune", limitInput, setLimitInput,
+        { ...MEMORY_RECALL_LIMIT_RANGE, enabled: !busy, finish: changeRecallLimit }),
+      switchRow("memoryRecallRepeat", "Repeat", text("repeatMemories"), recall.allowRepeated, toggleRecallRepeat),
+      row("info", "InfoOutline", text("memoryStatus"), showInfo, arrow));
+    if (queue !== null && queue.failedCandidates > 0) {
+      rows.push(row("retry-failed", "Refresh", format("retryFailedCandidates", queue.failedCandidates), enabled ? retryFailed : undefined),
+        row("clear-failed", "DeleteOutline", format("clearFailedRecords", queue.failedCandidates), enabled ? clearFailed : undefined));
+    }
   }
-  return ctx.UI.Column({ key: "memory-section", fillMaxWidth: true }, children);
+  return ctx.UI.Column({ key: "memory-section", fillMaxWidth: true }, rows);
 }

@@ -11,6 +11,7 @@ import '../../../core/logging/ClientLogger.dart';
 import '../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../features/packages/screens/ComposeDslImageSource.dart';
 import '../../features/chat/components/workspace/file_preview/WorkspaceMediaSource.dart';
+import '../../main/components/SidebarMoreMenu.dart';
 import 'MarkdownFileScope.dart';
 
 /// Keeps public media URLs intact and streams message-owned files through VFS.
@@ -173,23 +174,23 @@ Future<void> showMarkdownFileMenu(
   MarkdownFileScope scope,
   String path,
 ) async {
-  final overlay =
-      Navigator.of(context).overlay!.context.findRenderObject()! as RenderBox;
   final l10n = context.l10n;
-  final action = await showMenu<_FileAction>(
-    context: context,
-    position: RelativeRect.fromSize(
-      overlay.globalToLocal(position) & Size.zero,
-      overlay.size,
-    ),
-    items: [
-      PopupMenuItem(
+  final action = await showSidebarContextMenu<_FileAction>(
+    context,
+    position: position,
+    constraints: const BoxConstraints(minWidth: 118, maxWidth: 260),
+    actions: [
+      SidebarMenuAction(
         value: _FileAction.reveal,
-        child: Text(l10n.workspaceRevealFile),
+        icon: Icons.folder_open_outlined,
+        label: l10n.workspaceRevealFile,
+        tooltip: l10n.workspaceRevealFile,
       ),
-      PopupMenuItem(
+      SidebarMenuAction(
         value: _FileAction.open,
-        child: Text(l10n.workspaceOpenDefault),
+        icon: Icons.open_in_new,
+        label: l10n.workspaceOpenDefault,
+        tooltip: l10n.workspaceOpenDefault,
       ),
     ],
   );

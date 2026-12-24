@@ -2829,11 +2829,10 @@ class _PermissionTile extends StatelessWidget {
       hostDescription: requirement.description,
     );
     final granted = requirement.status == 'Satisfied';
-    final canRequest =
-        requirement.status != 'Unavailable' &&
-        (requirement.action == 'RuntimePermission' ||
-            requirement.action == 'OpenSystemSettings' ||
-            requirement.action == 'HostManaged');
+    final canRequest = canRequestHostPermission(
+      requirement.action,
+      requirement.status,
+    );
     return Card(
       elevation: 0,
       color: granted
@@ -2861,12 +2860,7 @@ class _PermissionTile extends StatelessWidget {
         ),
         subtitle: Text(copy.description),
         trailing: TextButton(
-          onPressed:
-              requesting ||
-                  !canRequest ||
-                  (granted && requirement.action != 'OpenSystemSettings')
-              ? null
-              : onTap,
+          onPressed: canRequest && !requesting ? onTap : null,
           child: Text(_requirementButtonLabel(requirement, l10n)),
         ),
       ),

@@ -109,6 +109,12 @@ impl RuntimeStorageHost for WebRuntimeStorageHost {
         self.writeBytes(path, content)
     }
 
+    /// Transfers the existing OPFS extent into the published namespace.
+    fn publishFile(&self, source: &str, target: &str) -> HostResult<()> {
+        call_storage("publishFile", &[source.into(), target.into()])?;
+        Ok(())
+    }
+
     /// Appends bytes to worker-owned OPFS runtime storage.
     fn appendBytes(&self, path: &str, content: &[u8]) -> HostResult<()> {
         call_storage(

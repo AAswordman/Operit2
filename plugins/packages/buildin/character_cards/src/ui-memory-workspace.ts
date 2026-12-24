@@ -1,6 +1,7 @@
 import type { ComposeDslContext, ComposeNode } from "../../../../types/v201/compose-dsl";
 import type { Memory, MemoryGraphPage, MemoryLink, MemorySearchDebug } from "./model";
-import { nativeUi, readUiImport, uiNumber, uiRequest, uiState } from "./ui-controls";
+import { memoryUi } from "./ui-memory-controls";
+import { readUiImport, uiNumber, uiRequest, uiState } from "./ui-controls";
 import { renderMemoryGraph } from "./ui-memory-graph";
 import { renderMemorySettings } from "./ui-memory-settings";
 import { text, format } from "./lang.js";
@@ -8,7 +9,7 @@ import { text, format } from "./lang.js";
 export interface MemoryTarget { ownerKey: string; name: string; initial?: "browse" | "profile" | "settings" }
 interface MemoryDraft { originalTitle: string | null; title: string; content: string; contentType: string; source: string; credibility: string; importance: string; folderPath: string; tags: string }
 interface LinkDraft { id: string | null; sourceTitle: string; targetTitle: string; linkType: string; weight: string; description: string }
-type MemoryPanel = { type: "memory"; draft: MemoryDraft } | { type: "link"; draft: LinkDraft }
+type MemoryPanel = { type: "memory"; advanced: boolean; draft: MemoryDraft } | { type: "link"; draft: LinkDraft }
   | { type: "profile"; content: string; loaded: boolean }
   | { type: "import"; strategy: "SKIP" | "UPDATE" | "CREATE_NEW"; content: string }
   | { type: "export"; content: string; name: string }
@@ -22,7 +23,7 @@ export const MEMORY_GRAPH_EDGE_LIMIT = 1000;
 export function renderMemoryWorkspace(ctx: ComposeDslContext, target: MemoryTarget, close: () => void, instance: string): ComposeNode {
   const key = instance + ":" + target.ownerKey;
   const { state, live, update } = uiState<WorkspaceState>(ctx, key, { data: null, panel: target.initial === "settings" ? { type: "settings" } : target.initial === "profile" ? { type: "profile", content: "", loaded: false } : null, busy: false, error: "", notice: "", query: "", appliedQuery: "", folders: [], folder: "*", page: 0, searchResult: null, selected: null, selectedEdge: null, linkSource: null, linking: false, panelSequence: 0 });
-  const ui = nativeUi(ctx, !state.busy), ownerKey = target.ownerKey;
+  const ui = memoryUi(ctx, !state.busy), ownerKey = target.ownerKey;
   const alive = ctx.useRef(key + ":alive", true);
   ctx.useEffect(key + ":lifetime", () => { alive.current = true; return () => { alive.current = false; }; }, []);
   /** Serializes operations and ignores completion after this owner has left the composition. */
@@ -53,7 +54,7 @@ export function renderMemoryWorkspace(ctx: ComposeDslContext, target: MemoryTarg
   async function load(): Promise<void> { if (target.initial === "profile") { await profile(); return; } if (target.initial === "settings" || live.current.data !== null) return; await act(() => refresh(0)); }
   /** Builds a memory draft without changing the original record until explicit save. */
   function editMemory(item: Memory | null): void {
-    open({ type: "memory", draft: item === null ? { originalTitle: null, title: "", content: "", contentType: "text/plain", source: "manual", credibility: "0.5", importance: "0.5", folderPath: live.current.folder === "*" ? "" : live.current.folder, tags: "" } : { originalTitle: item.title, title: item.title, content: item.content, contentType: item.contentType, source: item.source, credibility: String(item.credibility), importance: String(item.importance), folderPath: item.folderPath ?? "", tags: item.tags.map(tag => tag.name).join(",") } });
+    open({ type: "memory", advanced: false, draft: item === null ? { originalTitle: null, title: "", content: "", contentType: "text/plain", source: "manual", credibility: "0.5", importance: "0.5", folderPath: live.current.folder === "*" ? "" : live.current.folder, tags: "" } : { originalTitle: item.title, title: item.title, content: item.content, contentType: item.contentType, source: item.source, credibility: String(item.credibility), importance: String(item.importance), folderPath: item.folderPath ?? "", tags: item.tags.map(tag => tag.name).join(",") } });
   }
   /** Stages a new relationship between explicitly selected memories. */
   function newLink(sourceTitle = "", targetTitle = ""): void { open({ type: "link", draft: { id: null, sourceTitle, targetTitle, linkType: "related", weight: "1", description: "" } }); }
@@ -103,12 +104,31 @@ export function renderMemoryWorkspace(ctx: ComposeDslContext, target: MemoryTarg
     switch (panel.type) {
       case "memory": {
         const draft = panel.draft;
-        return [ui.text(draft.originalTitle === null ? (text("newMemory")) : (text("editMemory")), true), ui.field("memory-title", text("title"), draft.title, title => memoryChange({ title })), ui.field("memory-content", text("content"), draft.content, content => memoryChange({ content }), 8),
-          ui.field("memory-content-type", text("contentType"), draft.contentType, contentType => memoryChange({ contentType })), ui.field("memory-source", text("source"), draft.source, source => memoryChange({ source })), ui.score("memory-credibility", text("credibility"), draft.credibility, credibility => memoryChange({ credibility })), ui.score("memory-importance", text("importance"), draft.importance, importance => memoryChange({ importance })), ui.field("memory-folder", text("folder"), draft.folderPath, folderPath => memoryChange({ folderPath })), ui.field("memory-tags", text("tagsCommaSeparated"), draft.tags, tags => memoryChange({ tags })), ui.primary("memory-save", text("save"), saveMemory)];
+        return [
+          ui.text(text(draft.originalTitle === null ? "newMemory" : "editMemory"), true),
+          ui.field("memory-title", text("title"), draft.title, title => memoryChange({ title })),
+          ui.field("memory-content", text("content"), draft.content, content => memoryChange({ content }), 5),
+          ui.field("memory-tags", text("tagsCommaSeparated"), draft.tags, tags => memoryChange({ tags })),
+          ui.actionTile("memory-advanced", ctx.UI.Icon({ name: "Tune", size: 15 }), text("advancedMemoryOptions"), undefined,
+            [ctx.UI.Icon({ name: panel.advanced ? "KeyboardArrowUp" : "KeyboardArrowDown", size: 18 })], () => {
+              const current = live.current.panel;
+              if (current?.type === "memory") update({ panel: { ...current, advanced: !current.advanced } });
+            }),
+          ...(panel.advanced ? [
+            ui.field("memory-folder", text("folder"), draft.folderPath, folderPath => memoryChange({ folderPath })),
+            ctx.UI.Row({ key: "memory-metadata", fillMaxWidth: true, spacing: 12 }, [
+              ctx.UI.Box({ weight: 1 }, ui.field("memory-content-type", text("contentType"), draft.contentType, contentType => memoryChange({ contentType }))),
+              ctx.UI.Box({ weight: 1 }, ui.field("memory-source", text("source"), draft.source, source => memoryChange({ source }))),
+            ]),
+            ui.score("memory-credibility", text("credibility"), draft.credibility, credibility => memoryChange({ credibility })),
+            ui.score("memory-importance", text("importance"), draft.importance, importance => memoryChange({ importance })),
+          ] : []),
+          ui.primary("memory-save", text("save"), saveMemory),
+        ];
       }
       case "link": {
         const draft = panel.draft, options = (state.data?.items ?? []).map(item => ({ id: item.title, label: item.title }));
-        return [ui.text(draft.id === null ? (text("newMemoryLink")) : (text("editMemoryLink")), true), ...(draft.id === null ? [ui.choose("link-source", text("sourceMemory"), draft.sourceTitle, options, sourceTitle => linkChange({ sourceTitle })), ui.choose("link-target", text("targetMemory"), draft.targetTitle, options, targetTitle => linkChange({ targetTitle }))] : [ui.text(draft.sourceTitle + " → " + draft.targetTitle)]), ui.field("link-type", text("linkType"), draft.linkType, linkType => linkChange({ linkType })), ui.field("link-weight", text("strength01"), draft.weight, weight => linkChange({ weight })), ui.field("link-description", text("description"), draft.description, description => linkChange({ description }), 3), ui.primary("link-save", text("save"), saveLink)];
+        return [ui.text(draft.id === null ? (text("newMemoryLink")) : (text("editMemoryLink")), true), ...(draft.id === null ? [ui.choose("link-source", text("sourceMemory"), draft.sourceTitle, options, sourceTitle => linkChange({ sourceTitle })), ui.choose("link-target", text("targetMemory"), draft.targetTitle, options, targetTitle => linkChange({ targetTitle }))] : [ui.text(draft.sourceTitle + " → " + draft.targetTitle)]), ui.field("link-type", text("linkType"), draft.linkType, linkType => linkChange({ linkType })), ui.score("link-weight", text("strength01"), draft.weight, weight => linkChange({ weight })), ui.field("link-description", text("description"), draft.description, description => linkChange({ description }), 3), ui.primary("link-save", text("save"), saveLink)];
       }
       case "profile": return [ui.text(text("userProfileUserMd"), true), ...(panel.loaded ? [ui.primary("memory-profile-save", text("save"), () => act(async () => { const current = live.current.panel; if (current?.type !== "profile" || !current.loaded) throw new Error("用户资料尚未读取成功"); await uiRequest({ action: "writeUser", ownerKey, content: current.content }); if (alive.current) { if (live.current.data === null) close(); else update({ panel: null, notice: text("userProfileSaved") }); } }))] : [ui.text(state.busy ? (text("loadingUserProfile")) : (text("failedToLoadUserProfile"))), ui.button("memory-profile-retry", text("retry"), profile)])];
       case "import": return [ui.text(text("importMemoryJson"), true), ui.choose("memory-import-strategy", text("duplicateUuidHandling"), panel.strategy, [{ id: "SKIP", label: text("skip") }, { id: "UPDATE", label: text("update") }, { id: "CREATE_NEW", label: text("createNewMemory") }], strategy => update({ panel: { ...panel, strategy: strategy as "SKIP" | "UPDATE" | "CREATE_NEW" } })), ui.text(text("chooseAJsonBackupExportedFromAMemoryStoreMemoriesLinksDocumentCh")), ui.primary("memory-import-submit", text("chooseJsonFileAndImport"), () => act(async () => { const current = live.current.panel; if (current?.type !== "import") return; const imported = await readUiImport(ctx); if (imported === null) return; const result = await uiRequest({ action: "importMemory", ownerKey, content: imported.content, strategy: current.strategy }); await refresh(); if (alive.current) update({ panel: null, notice: format("addedUpdatedSkippedLinks", result.result.newMemories, result.result.updatedMemories, result.result.skippedMemories, result.result.newLinks) }); }))];
@@ -157,7 +177,7 @@ export function renderMemoryWorkspace(ctx: ComposeDslContext, target: MemoryTarg
       const scores = new Map(state.searchResult?.candidates.map(hit => [hit.memory.uuid, hit]) ?? []);
       const items = projection.items.map((item, index) => {
         const hit = scores.get(item.uuid);
-        return ctx.UI.Row({ key: "memory-select:" + item.uuid, fillMaxWidth: true, verticalAlignment: "center", spacing: 10, padding: 10, onClick: () => select("memory", item.uuid) }, [ctx.UI.Icon({ name: selected?.uuid === item.uuid ? "Check" : "PsychologyOutlined", size: 22 }), ctx.UI.Column({ weight: 1 }, [ctx.UI.Text({ text: (hit ? `${index + 1}. ` : "") + item.title, fontSize: 13, fontWeight: "500" }), ctx.UI.Text({ text: item.content.slice(0, 160), fontSize: 12, color: ctx.MaterialTheme.colorScheme.onSurfaceVariant, maxLines: 2, overflow: "ellipsis" }), ...(hit ? [ctx.UI.Text({ text: format("relevanceKeywordTagSemanticLink", hit.score.toFixed(4), hit.keywordScore.toFixed(4), hit.tagScore.toFixed(4), hit.vectorScore.toFixed(4), hit.edgeScore.toFixed(4)), fontSize: 11, color: ctx.MaterialTheme.colorScheme.onSurfaceVariant })] : [])])]);
+        return ctx.UI.Row({ key: "memory-select:" + item.uuid, fillMaxWidth: true, verticalAlignment: "center", spacing: 10, padding: 10, backgroundShape: { cornerRadius: 10 }, background: selected?.uuid === item.uuid ? ctx.MaterialTheme.colorScheme.primary.copy({ alpha: 0.10 }) : ctx.MaterialTheme.colorScheme.surface, onClick: () => select("memory", item.uuid) }, [ctx.UI.Icon({ name: selected?.uuid === item.uuid ? "Check" : "PsychologyOutlined", size: 22 }), ctx.UI.Column({ weight: 1 }, [ctx.UI.Text({ text: (hit ? `${index + 1}. ` : "") + item.title, fontSize: 13, fontWeight: "500" }), ctx.UI.Text({ text: item.content.slice(0, 160), fontSize: 12, color: ctx.MaterialTheme.colorScheme.onSurfaceVariant, maxLines: 2, overflow: "ellipsis" }), ...(hit ? [ctx.UI.Text({ text: format("relevanceKeywordTagSemanticLink", hit.score.toFixed(4), hit.keywordScore.toFixed(4), hit.tagScore.toFixed(4), hit.vectorScore.toFixed(4), hit.edgeScore.toFixed(4)), fontSize: 11, color: ctx.MaterialTheme.colorScheme.onSurfaceVariant })] : [])])]);
       });
       const total = data.total, pages = Math.max(1, Math.ceil(total / MEMORY_GRAPH_PAGE_SIZE));
       async function changePage(next: number): Promise<void> { await act(() => refresh(next)); }
@@ -189,12 +209,13 @@ export function renderMemoryWorkspace(ctx: ComposeDslContext, target: MemoryTarg
       ? ctx.UI.Column({ key: "memory-profile-body", fillMaxSize: true, paddingHorizontal: 18, paddingBottom: 8, spacing: 8 }, [
         ...messages,
         ctx.UI.TextField({ key: "memory-profile", label: text("userProfile"), value: panel.content, readOnly: state.busy, singleLine: false, fillMaxSize: true, weight: 1,
-          decoration: { filled: false, contentPadding: { horizontal: 12, vertical: 14 }, borderColor: ctx.MaterialTheme.colorScheme.outline, cornerRadius: 8 },
+          decoration: ui.decoration,
           onValueChange: content => { const current = live.current.panel; if (!live.current.busy && current?.type === "profile") update({ panel: { ...current, content } }); },
         }),
       ])
       : ui.list("memory-native-form", [...messages, ...(confirmation && titleNode ? [titleNode] : []), ...fields]);
-    layers.push(ui.dialog("memory-form-dialog", title, formBody, [ui.button("memory-form-cancel", text("cancel"), back), submit], back, panel.type === "memory" || panel.type === "profile" || panel.type === "export" ? "large" : confirmation || panel.type === "import" ? "compact" : "normal", undefined, undefined, panel.type === "import" ? 360 : undefined));
+    layers.push(ui.dialog("memory-form-dialog", title, formBody, [ui.button("memory-form-cancel", text("cancel"), back), submit], back, panel.type === "memory" || panel.type === "profile" || panel.type === "export" ? "large" : confirmation || panel.type === "import" ? "compact" : "normal", undefined, panel.type === "import" ? 360 : panel.type === "memory" ? (panel.advanced ? 770 : 440) : undefined,
+      confirmation ? "DeleteOutline" : panel.type === "profile" ? "AccountBoxOutlined" : panel.type === "link" ? "Link" : "EditOutlined"));
   }
   return ctx.UI.Box({ key: "memory-workspace-root", fillMaxSize: true, modifier: ui.measure, onLoad: load }, layers);
 }

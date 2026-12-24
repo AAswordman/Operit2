@@ -220,6 +220,13 @@ async fn blocked_call_and_slow_stream_leave_eight_streams_and_replies_live() {
         slow.send(0).unwrap();
         phase.set("waiting for blocked Watch poll");
         slow_started.await.unwrap();
+        // Exercise the same process-wide observer without replacing its publisher in a unit test.
+        let mutex = Arc::new(tokio::sync::Mutex::new(()));
+        let owner = operit_host_api::tracked_lock!("fixture.lock", mutex);
+        let mut waiting = Box::pin(operit_host_api::anr::observe("fixture.wait", async {
+            let _guard = operit_host_api::tracked_lock!("fixture.lock", mutex);
+        }));
+        assert!(futures_util::poll!(waiting.as_mut()).is_pending());
         phase.set("opening subscriptions during both blocks");
         for tag in 5..=8 {
             open(&session, &mut received, tag).await;
@@ -296,8 +303,24 @@ async fn blocked_call_and_slow_stream_leave_eight_streams_and_replies_live() {
             scheduler.waitForHostRuntimeDelay(20).await.unwrap();
         }
         let before_release = logs.lock().unwrap().clone();
+        let mut waiters = before_release.iter().filter(|line| {
+            line.starts_with("HostOperationANR: operation=fixture.lock ") && line.contains("phase=waiting")
+        });
+        let waiter = waiters.next().expect("lock wait reported before release");
+        assert!(waiters.next().is_none());
+        assert!(waiter.contains("ownerId=") && waiter.contains("phase=holding"));
+        assert!(waiter.contains("ownerStack=") && waiter.contains("entryStack="));
+        assert!(waiter.contains("fixture.wait#") && waiter.contains("tests.rs:"));
+        assert!(before_release.iter().any(|line| line.starts_with("HostOperationANR: operation=fixture.wait ")
+            && line.contains("phase=pending")));
+        drop(waiting);
+        drop(owner);
+        assert!(mutex.try_lock().is_ok());
+        assert!(before_release.iter().any(|line| line.starts_with("HostOperationANR: operation=ffi.call method=block request=blocked-call")
+            && line.contains("phase=executing") && line.contains("FfiTransport.rs:") && line.contains("entryStack=")));
         assert!(before_release.iter().any(|line| line
             .starts_with("HostRuntimeANR: ANR task=operit-connection-call ")
+            && line.contains("active=[operation=ffi.call method=block request=blocked-call")
             && line.ends_with("phase=polling")));
         assert!(before_release.iter().any(|line| line
             .starts_with("HostRuntimeANR: ANR task=operit-bridge-watch id=stream-50 ")

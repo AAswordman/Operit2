@@ -1435,6 +1435,13 @@ pub fn receipt(
 fn withSyncDataset<R>(host: Arc<dyn RuntimeSqliteHost>, path: &str, node: &str,
     action: impl FnOnce(crate::Transaction::SqlDataset<'_>) -> Result<R, String>) -> Result<R, String> {
     let database = openSyncedDatabase(host, path).map_err(|e| e.to_string())?;
+    withOpenDataset(database, path, node, action)
+}
+
+/// Use one opened definition for the catalog manifest, table inventory and the retained baseline.
+#[allow(non_snake_case)]
+fn withOpenDataset<R>(database: Database, path: &str, node: &str,
+    action: impl FnOnce(crate::Transaction::SqlDataset<'_>) -> Result<R, String>) -> Result<R, String> {
     let store = database.store;
     let mut tables = vec!["_operit_versions".to_owned(), "_operit_merge_map".into(), "_operit_merge_names".into(), "_operit_tables".into()];
     tables.extend(if database.kind == StorageKind::Objects {
@@ -1588,6 +1595,17 @@ pub fn snapshotContentSummary(snapshot: &crate::Transaction::Snapshot) -> Result
     crate::Transaction::sql_state::snapshot(snapshot, true).map(|summary| (summary.hash, summary.bytes))
 }
 
+/// Preserve the declared database shape and all live edits while expiring applied SQL payloads.
+#[allow(non_snake_case)]
+pub fn sealExpiredTransactions(host: Arc<dyn RuntimeSqliteHost>, path: &str, node: &str, cutoff: i64) -> Result<bool, String> {
+    let database = openSyncedDatabase(host, path).map_err(|e| e.to_string())?;
+    let manifest = database.manifest();
+    withOpenDataset(database, path, node, |dataset| dataset.seal_expired(cutoff,
+        "SELECT origin || ':' || sequence,origin,sequence,created_at FROM _operit_log WHERE created_at<=?1",
+        "DELETE FROM _operit_log WHERE created_at<=?1",
+        |tx| Ok(Some(serde_json::json!({"manifest":manifest,"tables":snapshotTables(tx)?})))))
+}
+
 /// Restores the source declaration and data as one authoritative baseline.
 pub fn repairSyncedSnapshot(host: Arc<dyn RuntimeSqliteHost>, expected: &str, source: &crate::Transaction::Snapshot, node: &str, definition: &Value) -> Result<bool, String> {
     withSyncDataset(host, &source.data.owner.path, node, |dataset| dataset.repair_with(expected, source, Some(definition.clone()), |tx,snapshot| {
@@ -1690,7 +1708,7 @@ pub fn planOperationsSince<K: SyncOperationKnowledge>(
             crate::Transaction::compaction::prepare(&store)?;
             let mut entries = Vec::new();
             if let Some((_,origin,sequence)) = crate::Transaction::compaction::initialization_for_peer(&store, clock, Some(&path))? {
-                entries.push((0,origin,sequence,stores.len()));
+                entries.push((None,origin,sequence,stores.len()));
             }
             for row in store.queryRows(
                 "SELECT DISTINCT origin FROM _operit_log WHERE outgoing=1",
@@ -1716,7 +1734,7 @@ pub fn planOperationsSince<K: SyncOperationKnowledge>(
                             continue;
                         }
                         entries.push((
-                            row.get::<_, i64>(1)?,
+                            Some(row.get::<_, i64>(1)?),
                             origin.clone(),
                             cursor,
                             stores.len(),
@@ -1742,25 +1760,25 @@ pub fn planOperationsSince<K: SyncOperationKnowledge>(
     let mut operations = Vec::new();
     for (createdAt, origin, sequence, storeIndex) in planned.into_iter().take(limit) {
         let (path, store) = &stores[storeIndex];
-        if origin.starts_with("~init:") {
+        let Some(createdAt) = createdAt else {
             match readInitialization(store).and_then(|operation| operation.ok_or_else(||failure("Missing initialization"))) {
                 Ok(operation) => operations.push(crate::SyncOperationStore::PlannedSyncOperation::ready(operation)),
                 Err(error) => errors.push(format!("export path={path} origin={origin} sequence={sequence}: {error}")),
             }
-        } else {
-            let store = store.clone();
-            operations.push(crate::SyncOperationStore::PlannedSyncOperation {
-                id: format!("{origin}:{sequence}"), revision: crate::Transaction::Revision {
-                    createdAt, originDeviceId: origin.clone(), sequence,
-                }, read: Box::new(move || {
-                    let row = store.queryOne("SELECT payload FROM _operit_log WHERE origin=?1 AND sequence=?2",
-                        vec![SqliteValue::Text(origin.clone()),SqliteValue::Integer(sequence)]).map_err(|error|error.to_string())?
-                        .ok_or("Missing synchronization payload")?;
-                    let payload: String = row.get(0).map_err(|error|error.to_string())?;
-                    Ok(storageOperation(&origin, sequence, createdAt, serde_json::from_str(&payload).map_err(|error|error.to_string())?))
-                }),
-            });
-        }
+            continue;
+        };
+        let store = store.clone();
+        operations.push(crate::SyncOperationStore::PlannedSyncOperation {
+            sqlInitialization: false, id: format!("{origin}:{sequence}"), revision: crate::Transaction::Revision {
+                createdAt, originDeviceId: origin.clone(), sequence,
+            }, read: Box::new(move |_| {
+                let row = store.queryOne("SELECT payload FROM _operit_log WHERE origin=?1 AND sequence=?2",
+                    vec![SqliteValue::Text(origin.clone()),SqliteValue::Integer(sequence)]).map_err(|error|error.to_string())?
+                    .ok_or("Missing synchronization payload")?;
+                let payload: String = row.get(0).map_err(|error|error.to_string())?;
+                Ok(storageOperation(&origin, sequence, createdAt, serde_json::from_str(&payload).map_err(|error|error.to_string())?))
+            }),
+        });
     }
     Ok((operations, errors))
 }
@@ -2962,7 +2980,7 @@ fn applyInitialization(
     operation: &SyncOperation, preferences: &BTreeMap<String, String>,
 ) -> Result<(), SqliteStoreError> {
             let initialization=if crate::RuntimeFileSyncStore::RuntimeFileSyncStore::requiredBlob(operation).map_err(failure)?.is_some() {
-                crate::RuntimeFileSyncStore::RuntimeFileSyncStore::new(storage.clone(),"runtime/sync").readSqlInitialization(operation).map_err(failure)?
+                crate::RuntimeFileSyncStore::RuntimeFileSyncStore::new(storage.clone(),"runtime/sync").sqlInitializationForInstall(operation).map_err(failure)?
             } else { crate::Transaction::compaction::Initialization::decode(operation).map_err(failure)?.ok_or_else(||failure("Missing initialization"))? };
             let path = initialization.data.owner.path.clone();
             let definition = initialization.definition.clone().ok_or_else(||failure("Missing database definition for initialization"))?;

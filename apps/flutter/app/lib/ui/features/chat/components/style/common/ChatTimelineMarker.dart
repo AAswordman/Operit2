@@ -73,43 +73,37 @@ class SwitchMessageMarker extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return Center(
-      heightFactor: 1,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 420),
-        child: ExpandableTimelineMessage(
-          name: 'switch',
-          enabled: details != null,
-          title: (_) => Tooltip(
-            message: message.displayText,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (final part in message.parts)
-                  if (part.partId == 'direction')
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 6),
-                      child: Icon(
-                        Icons.arrow_forward_rounded,
-                        size: 15,
-                        color: colors.primary,
-                      ),
-                    )
-                  else
-                    Flexible(
-                      child: Text(
-                        part.content,
-                        style: part.partId == 'to'
-                            ? TextStyle(color: colors.primary)
-                            : null,
-                      ),
-                    ),
-              ],
-            ),
-          ),
-          child: details ?? const SizedBox.shrink(),
+    return ExpandableTimelineMessage(
+      name: 'switch',
+      enabled: details != null,
+      title: (_) => Tooltip(
+        message: message.displayText,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final part in message.parts)
+              if (part.partId == 'direction')
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  child: Icon(
+                    Icons.arrow_forward_rounded,
+                    size: 15,
+                    color: colors.primary,
+                  ),
+                )
+              else
+                Flexible(
+                  child: Text(
+                    part.content,
+                    style: part.partId == 'to'
+                        ? TextStyle(color: colors.primary)
+                        : null,
+                  ),
+                ),
+          ],
         ),
       ),
+      child: details ?? const SizedBox.shrink(),
     );
   }
 }

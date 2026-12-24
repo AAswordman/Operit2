@@ -52,6 +52,8 @@ fn endpointProjectionPreferencePath(path: &str) -> bool {
 pub const NETWORK_CONTROL_SYNC_DOMAIN: &str = "network_control";
 const NETWORK_CONTROL_ENTITY_TYPE: &str = "command";
 const NETWORK_CONTROL_OPERATION: &str = "apply";
+const TRANSACTION_RETENTION_DAYS_POLICY_ID: &str = "sync.transactionRetentionDays";
+const DEFAULT_TRANSACTION_RETENTION_DAYS: u32 = 7;
 
 static NETWORK_CONTROL_MUTATION_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
@@ -227,6 +229,15 @@ pub struct NetworkControlState {
 }
 
 impl NetworkControlState {
+    /// Returns the Space transaction retention in days, defaulting to one week.
+    #[allow(non_snake_case)]
+    pub fn transactionRetentionDays(&self) -> u32 {
+        self.policies
+            .get(TRANSACTION_RETENTION_DAYS_POLICY_ID)
+            .and_then(|value| parse_transaction_retention_days(value))
+            .unwrap_or(DEFAULT_TRANSACTION_RETENTION_DAYS)
+    }
+
     /// Applies the same capability rule to callers sharing one policy snapshot.
     pub fn nodeHasCapability(&self, nodeId: &str, capability: &str, targetNodeId: Option<&str>) -> Result<bool, String> {
         validateNodeId(nodeId)?;
@@ -358,6 +369,22 @@ impl NetworkControlStore {
     #[allow(non_snake_case)]
     pub fn currentState(&self) -> Result<NetworkControlState, String> {
         self.withCurrentState(Clone::clone)
+    }
+
+    /// Reads one accepted Space policy. Only its bootstrap replica may rotate SQL baselines:
+    /// other replicas must retain unexchanged SQL edits for replay on the next initialization.
+    pub fn transaction_retention(&self, now: i64) -> Result<Option<(i64, bool)>, String> {
+        let space = self.spaceStore.initializeSpaceId()?;
+        let model = self.syncOperationStore.networkControlReadModel(self.nodeLocalOnly).map_err(|e| e.to_string())?;
+        let model = lockControlReadModel(&model).map_err(|e| e.to_string())?;
+        let state = model.state(&space)?;
+        if !state.initialized || !state.memberNodeIds.contains(&self.localNodeId)
+            || state.disconnectedNodeIds.contains(&self.localNodeId)
+            || !state.nodeHasCapability(&self.localNodeId, "storage.provide", None)? {
+            return Ok(None);
+        }
+        let window = i64::from(state.transactionRetentionDays()) * 86_400_000;
+        Ok(Some((now.saturating_sub(window), model.bootstrap_node(&space)?.as_ref() == Some(&self.localNodeId))))
     }
 
     /// Reads the accepted projection without copying its collections or loading command history.
@@ -1167,6 +1194,7 @@ impl NetworkControlStore {
     }
 }
 
+/// Creates the baseline state used before any Space control commands are applied.
 pub(crate) fn emptyControlState(spaceId: &str) -> NetworkControlState {
     NetworkControlState {
         spaceId: spaceId.to_string(),
@@ -1175,7 +1203,10 @@ pub(crate) fn emptyControlState(spaceId: &str) -> NetworkControlState {
         roles: builtinRoles(),
         deviceIdentityIds: BTreeMap::new(),
         disconnectedNodeIds: BTreeSet::new(),
-        policies: BTreeMap::new(),
+        policies: BTreeMap::from([(
+            TRANSACTION_RETENTION_DAYS_POLICY_ID.to_string(),
+            DEFAULT_TRANSACTION_RETENTION_DAYS.to_string(),
+        )]),
     }
 }
 
@@ -1687,6 +1718,14 @@ fn authorizeAndApplyCommand(
         }
         NetworkControlCommand::PolicyUpdate { policyId, value } => {
             requireGlobalCapability(state, &record.issuerNodeId, "network.policy.update")?;
+            if policyId == TRANSACTION_RETENTION_DAYS_POLICY_ID
+                && parse_transaction_retention_days(value).is_none()
+            {
+                return Err(format!(
+                    "{TRANSACTION_RETENTION_DAYS_POLICY_ID} must be a positive integer (1 to {})",
+                    u32::MAX
+                ));
+            }
             state.policies.insert(policyId.clone(), value.clone());
             Ok(())
         }
@@ -1815,6 +1854,14 @@ fn validateNodeId(nodeId: &str) -> Result<(), String> {
 #[allow(non_snake_case)]
 fn validateCapability(capability: &str) -> Result<(), String> {
     validateIdentifier("capability", capability, 160)
+}
+
+/// Parses a positive decimal day count that fits in a u32.
+fn parse_transaction_retention_days(value: &str) -> Option<u32> {
+    if !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    value.parse::<u32>().ok().filter(|days| *days > 0)
 }
 
 /// Validates a nonempty bounded text identifier used by the control policy.

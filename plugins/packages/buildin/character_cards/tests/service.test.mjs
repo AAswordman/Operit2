@@ -214,3 +214,16 @@ test("canonical memory merge resolves duplicate titles and redirects external li
   assert.deepEqual(plain(saved.links.map(link => ({ id: link.id, sourceMemoryId: link.sourceMemoryId, targetMemoryId: link.targetMemoryId, description: link.description }))),
     [{ id: "external", sourceMemoryId: merged.id, targetMemoryId: "three", description: "keep" }]);
 });
+
+/** Both interchange formats preserve an explicitly enabled or disabled recall switch. */
+test("character export import preserves the per-character memory recall switch", () => {
+  const data = fixture();
+  for (const enabled of [false, true]) {
+    const card = { ...data.snapshot.cards[0], memoryRecallEnabled: enabled };
+    for (const format of ["operit", "tavern"]) {
+      const encoded = serialization.encodeCharacterExport(card, format, data.snapshot.tags);
+      const restored = serialization.decodeCharacterImport(encoded, format, data.snapshot.tags);
+      assert.equal(restored.card.memoryRecallEnabled, enabled, `${format}: ${enabled}`);
+    }
+  }
+});

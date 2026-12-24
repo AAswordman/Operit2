@@ -15,7 +15,7 @@ pub fn sync<T>(context: &str, operation: impl FnOnce() -> Result<T, CoreLinkErro
 /// Poll inside the boundary so panics after an await are isolated as well.
 /// Cancellation still drops the original future without a detached worker.
 pub async fn future<T>(context: &str, operation: impl Future<Output = Result<T, CoreLinkError>>) -> Result<T, CoreLinkError> {
-    let mut operation = std::pin::pin!(operation);
+    let mut operation = std::pin::pin!(operit_host_api::anr::observe(context, operation));
     poll_fn(|cx| match catch_unwind(AssertUnwindSafe(|| operation.as_mut().poll(cx))) {
         Ok(result) => result,
         Err(payload) => Poll::Ready(Err(panicError(context, payload))),

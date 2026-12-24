@@ -5,7 +5,7 @@ import { loadModule } from '../../plugins/packages/buildin/character_cards/tests
 /** Runs production TypeScript in a retained realm, with only Host boundaries replaced. */
 function fixture(persisted = null) {
   const files = new Map(), reads = [], writes = [], calls = [], hooks = [], channels = new Map();
-  const state = { settings: persisted, messages: [], failAppend: false, summaryError: false, toasts: [] };
+  const state = { settings: persisted, failAppend: false, toasts: [] };
   const main = loadModule('../coding_suite/src/main.ts', {
     console,
     PluginConfig: {
@@ -30,12 +30,8 @@ function fixture(persisted = null) {
         },
       },
       Chat: {
-        async getMessages() { return { messages: structuredClone(state.messages) }; },
-        async call(options) {
-          calls.push(options);
-          if (state.summaryError) throw new Error('model unavailable');
-          return { text: '- Changed cancel.py; verified six tests. Follow up on cancellation.' };
-        },
+        async getMessages() { assert.fail('Coding memory must not read back chat history'); },
+        async call(options) { calls.push(options); assert.fail('Coding memory must not request a model'); },
       },
       System: { async toast(text) { state.toasts.push(text); } },
     },
@@ -73,15 +69,15 @@ function event(chatId = 'chat-a', workspace = '/operitapp/workspaces/project') {
     systemPrompt: 'Host prompt' } };
 }
 
-/** Enqueues one exact persisted revision through the production message hook. */
-async function reply(f, timestamp = 200, variant = 0) {
-  f.state.messages = [
-    { sender: 'ai', content: 'Old exchange should not be summarized again.', timestamp: 50, variantIndex: 0 },
-    { sender: 'user', content: 'Fix cancellation', timestamp: 100, variantIndex: 0 },
-    { sender: 'ai', content: 'Changed cancel.py. Six checks passed.', timestamp, variantIndex: variant },
-  ];
+/** Delivers a stored summary with the host's separate conversation review. */
+async function summary(f, timestamp = 200, variant = 0) {
+  const body = 'Changed cancel.py. Six checks passed.';
+  const review = '\n\n【对话回顾】\n- user: Fix cancellation';
   await f.main.onCodingMessage({ eventName: 'message_persisted', eventPayload: {
-    chatId: 'chat-a', sender: 'ai', timestamp, selectedVariantIndex: variant, content: 'Changed cancel.py. Six checks passed.' } });
+    chatId: 'chat-a', sender: 'summary', timestamp, selectedVariantIndex: variant, content: body + review,
+    parts: [{ partId: 'summary-body', kind: 'markdown', content: body },
+      { partId: 'summary-review', kind: 'markdown', content: review }],
+  } });
 }
 
 test('fresh AGENTS.md and plain prompt edits appear without reading the timeline', async () => {
@@ -157,7 +153,7 @@ test('unbound chats use the actual inherited output directory; switching project
   result = await f.main.onCodingPrompt(input);
   assert.doesNotMatch(result.systemPrompt, /Project timeline:/);
   await f.send(event('chat-a', '/operitapp/workspaces/second'));
-  await reply(f);
+  await summary(f);
   assert.equal(f.state.settings.jobs[0].path, '/operitapp/workspaces/second/.operit/coding-memory.md');
 });
 
@@ -167,30 +163,34 @@ test('missing output identity is an explicit error instead of inventing a folder
   await assert.rejects(f.main.onCodingPrompt(input), /host conversation output path/);
 });
 
-test('reply persistence queues work without making a model call; Host clock appends one dated entry', async () => {
+test('ordinary replies never queue memory, and persisted summaries append only their body without a model call', async () => {
   const f = fixture();
   await f.send();
-  await reply(f);
-  assert.equal(f.calls.length, 0);
-  assert.equal(f.state.settings.jobs.length, 1);
-  assert.equal(f.state.settings.jobs[0].turns.length, 2);
+  for (const sender of ['user', 'ai', 'assistant']) {
+    await f.main.onCodingMessage({ eventName: 'message_persisted', eventPayload: {
+      chatId: 'chat-a', sender, timestamp: 150, selectedVariantIndex: 0, content: 'Hello',
+    } });
+  }
   await f.main.onCodingClock();
-  assert.equal(f.calls.length, 1);
-  assert.equal(f.calls[0].functionType, 'MEMORY');
-  assert.equal(f.calls[0].recordTokenUsage, true);
+  assert.equal(f.state.settings.jobs.length, 0);
+  assert.equal(f.writes.length, 0);
+  await summary(f); await summary(f);
+  assert.equal(f.state.settings.jobs.length, 1);
+  await f.main.onCodingClock();
   assert.equal(f.writes[0].append, true);
   assert.match(f.writes[0].content, /1970-01-01T00:00:00.200Z[\s\S]*cancel.py/);
+  assert.doesNotMatch(f.writes[0].content, /Fix cancellation/);
   assert.equal(f.state.settings.jobs.length, 0);
-  await reply(f);
-  await f.main.onCodingClock();
+  await summary(f); await f.main.onCodingClock();
   assert.equal(f.writes.length, 1);
+  assert.equal(f.calls.length, 0);
 });
 
 test('append preserves existing history, and projects share one file across conversations', async () => {
   const f = fixture();
   const file = '/operitapp/workspaces/project/.operit/coding-memory.md';
   f.files.set(file, '# Historical entry\n');
-  await f.send(); await reply(f); await f.main.onCodingClock();
+  await f.send(); await summary(f); await f.main.onCodingClock();
   assert.ok(f.files.get(file).startsWith('# Historical entry\n'));
   await f.send(event('other-chat'));
   assert.equal(f.state.settings.bindings['other-chat'].base, f.state.settings.bindings['chat-a'].base);
@@ -198,13 +198,13 @@ test('append preserves existing history, and projects share one file across conv
 
 test('restart resumes a saved summary without another model call; complete append receipts prevent duplicates', async () => {
   const f = fixture();
-  await f.send(); await reply(f);
+  await f.send(); await summary(f);
   f.state.failAppend = true;
   await f.main.onCodingClock();
-  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls.length, 0);
   assert.match(f.state.settings.jobs[0].error, /disk unavailable/);
   await f.main.onCodingClock();
-  assert.equal(f.calls.length, 1, 'failed jobs wait for explicit retry');
+  assert.equal(f.writes.length, 1, 'failed writes wait for explicit retry');
   const restarted = fixture(structuredClone(f.state.settings));
   await restarted.main.settingsRequest({ action: 'retry' });
   await restarted.main.onCodingClock();
@@ -219,24 +219,16 @@ test('restart resumes a saved summary without another model call; complete appen
   assert.equal(lostCheckpoint.writes.length, 0);
 });
 
-test('memory model failure retains a retryable job and does not reject reply or clock hooks', async () => {
-  const f = fixture();
-  await f.send();
-  f.state.summaryError = true;
-  await reply(f);
-  assert.equal(f.calls.length, 0, 'the persisted reply does not wait for the memory model');
+test('upgrading retires per-reply model requests and keeps previously generated summaries', async () => {
+  const job = { chatId: 'chat-a', path: '/project/.operit/coding-memory.md', variant: 0, error: null };
+  const f = fixture({ prompt: '', memoryEnabled: true, bindings: {}, jobs: [
+    { ...job, id: 'chat-a:100:0', timestamp: 100, turns: [{ kind: 'user', content: 'Pending' }], summary: null },
+    { ...job, id: 'chat-a:200:0', timestamp: 200, turns: [], summary: 'Already generated' },
+  ] });
   await f.main.onCodingClock();
-  assert.equal(f.calls.length, 1);
-  assert.equal(f.writes.length, 0);
-  assert.match(f.state.settings.jobs[0].error, /model unavailable/);
-  assert.equal(f.state.settings.jobs[0].turns.length, 2);
-  assert.match(f.state.toasts[0], /model unavailable/);
-  await f.main.onCodingClock();
-  assert.equal(f.calls.length, 1, 'failed jobs require explicit retry');
-  f.state.summaryError = false;
-  await f.main.settingsRequest({ action: 'retry' });
-  await f.main.onCodingClock();
+  assert.equal(f.calls.length, 0);
   assert.equal(f.writes.length, 1);
+  assert.match(f.writes[0].content, /Already generated/);
   assert.equal(f.state.settings.jobs.length, 0);
 });
 
@@ -248,17 +240,17 @@ test('clearing coding context preserves the host system prompt and queues no mem
   const result = await f.send(input);
   assert.equal(result, null);
   assert.equal(input.eventPayload.systemPrompt, 'Host prompt');
-  await reply(f); await f.main.onCodingClock();
+  await summary(f); await f.main.onCodingClock();
   assert.equal(f.calls.length, 0);
   assert.equal(f.state.settings.jobs.length, 0);
 });
 
 test('Host clock overlap is serialized and message revisions have separate append identities', async () => {
   const f = fixture();
-  await f.send(); await reply(f);
+  await f.send(); await summary(f);
   await Promise.all([f.main.onCodingClock(), f.main.onCodingClock()]);
   assert.equal(f.writes.length, 1);
-  await reply(f, 200, 1); await f.main.onCodingClock();
+  await summary(f, 200, 1); await f.main.onCodingClock();
   assert.equal(f.writes.length, 2);
   assert.match(f.writes[1].content, /revision 1/);
 });

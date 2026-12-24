@@ -626,26 +626,21 @@ impl AIMessageManager {
             return Ok(None);
         }
 
-        let mut summaryWithQuotes = summary.trim().to_string();
-        // Keep the review in the same language as the summary prompt.
-        appendConversationReview(&mut summaryWithQuotes, &conversationReviewEntries, false);
-
-        let finalSummary = if autoContinue {
-            format!(
-                "{}\n\n如果任务尚未完成，请基于以上摘要继续。",
-                summaryWithQuotes.trim_end()
-            )
-        } else {
-            summaryWithQuotes.trim_end().to_string()
-        };
+        // Keep the generated body addressable without parsing localized review headings.
+        let mut parts = vec![MessagePart::markdown("summary-body".into(), 0, summary.trim().to_owned())];
+        let mut review = String::new();
+        appendConversationReview(&mut review, &conversationReviewEntries, false);
+        review.truncate(review.trim_end().len());
+        if autoContinue {
+            review.push_str("\n\n如果任务尚未完成，请基于以上摘要继续。");
+        }
+        if !review.is_empty() {
+            parts.push(MessagePart::markdown("summary-review".into(), 1, review));
+        }
 
         Ok(Some(ChatMessage {
             sender: "summary".to_string(),
-            parts: vec![operit_model::MessagePart::MessagePart::markdown(
-                "part-0".to_string(),
-                0,
-                finalSummary,
-            )],
+            parts,
             timestamp: ChatMessageTimestampAllocator::next(),
             roleName: "system".to_string(),
             inputTokens: usage.input,
@@ -675,7 +670,9 @@ impl AIMessageManager {
         (i64, Option<operit_model::ContextWindowBreakdown::ContextWindowBreakdown>),
         operit_providers::chat::llmprovider::AIService::AiServiceError,
     > {
-        let memory = Self::getMemoryFromMessages(request.chatHistory, &request.runtime.chatConfiguration)?;
+        let memory = operit_host_api::anr::run("context.projectMessages", || {
+            Self::getMemoryFromMessages(request.chatHistory, &request.runtime.chatConfiguration)
+        })?;
         request
             .enhancedAiService
             .estimateRequestWindowFromMemoryWithBreakdown(

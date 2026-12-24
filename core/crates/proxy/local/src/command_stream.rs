@@ -18,7 +18,7 @@ impl LocalCoreProxy {
             "core-proxy-command-stream",
             Box::new(move || {
                 Box::pin(async move {
-                    let mut application = application.lock().await.sharedCoreCommandRuntime();
+                    let mut application = operit_host_api::tracked_lock!("application", application).sharedCoreCommandRuntime();
                     let (progress, receiver) = command_progress_channel();
                     forward_command_stream(
                         request,

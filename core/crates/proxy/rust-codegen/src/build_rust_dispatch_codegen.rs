@@ -199,7 +199,7 @@ fn render_routed_watch_dispatch(objects: &[SourceObject], snapshot: bool) -> Str
     for object in objects {
         for method in &object.methods {
             let Some(watch) = method.watch_protocol() else { continue; };
-            if !method.is_async || !matches!(watch.stream, WatchStreamProtocol::JsonState { fallible: false }) {
+            if !matches!(watch.stream, WatchStreamProtocol::JsonState { fallible: false }) {
                 continue;
             }
             let value_type = watch.snapshot_type.as_ref().expect("StateFlow must have a snapshot type");
@@ -227,6 +227,11 @@ fn render_routed_watch_dispatch(objects: &[SourceObject], snapshot: bool) -> Str
 
 /// Renders proxy dispatch and translates routed requests into the annotation namespace.
 pub(crate) fn render_core_proxy_dispatch(objects: &[SourceObject]) -> String {
+    for object in objects {
+        if matches!(object.access, ObjectAccess::Application | ObjectAccess::ResolvedHolder { .. }) {
+            assert_owned_shared_methods(object);
+        }
+    }
     let mut output = String::new();
     output.push_str("#[allow(unused_mut, unused_variables)]\n");
     output.push_str("async fn generated_dispatch_core_proxy_call(proxy: &LocalCoreProxy, request: operit_link::CoreCallRequest) -> Result<operit_link::CoreValue, operit_link::CoreLinkError> {\n");
@@ -255,7 +260,7 @@ pub(crate) fn render_core_proxy_dispatch(objects: &[SourceObject]) -> String {
     output.push_str("            operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost().as_ref(),\n");
     output.push_str("            \"core-proxy-command\",\n");
     output.push_str("            Box::new(move || Box::pin(async move {\n");
-    output.push_str("                let mut application = application.lock().await.sharedCoreCommandRuntime();\n");
+    output.push_str("                let mut application = operit_host_api::tracked_lock!(\"application\", application).sharedCoreCommandRuntime();\n");
     output.push_str("                let output = operit_command_core::run_core_command(&mut application, &args).await\n");
     output.push_str("                    .map_err(operit_link::CoreLinkError::command);\n");
     output.push_str("                let _ = commandSender.send(output);\n");
@@ -271,16 +276,23 @@ pub(crate) fn render_core_proxy_dispatch(objects: &[SourceObject]) -> String {
         .iter()
         .find(|object| object.access == ObjectAccess::Application && object.has_call_dispatch())
     {
+        // Blob probes only use the shared storage host. Keep the ordinary generated
+        // argument and reply codecs without queuing these reads behind page application.
+        output.push_str(&format!(
+            "    if request.target == {:?} && matches!(request.methodName.as_str(), \"syncBlobExists\" | \"syncBlobOffsets\") {{\n        let mut storage = proxy.applicationServices.sharedCoreCommandRuntime();\n        return {};\n    }}\n",
+            application.object_id,
+            render_shared_sync_call_expression(application, "&mut storage")
+        ));
         let owned_pattern = render_owned_call_method_pattern(application);
         if !owned_pattern.is_empty() {
             output.push_str(&format!(
-                "    if request.target == {:?} && matches!(request.methodName.as_str(), {}) {{\n        let pending = {{\n            let mut application = proxy.application.lock().await;\n            generated_dispatch_{}_capture(&mut application, request)?\n        }};\n        return pending.await;\n    }}\n",
+                "    if request.target == {:?} && matches!(request.methodName.as_str(), {}) {{\n        let pending = {{\n            let mut application = operit_host_api::tracked_lock!(\"application\", proxy.application);\n            generated_dispatch_{}_capture(&mut application, request)?\n        }};\n        return pending.await;\n    }}\n",
                 application.object_id, owned_pattern, application.dispatch_name));
         }
         output.push_str(&format!(
-            "    if request.target == {} {{\n        let mut application = proxy.application.lock().await;\n        return {};\n    }}\n",
+            "    if request.target == {} {{\n        let mut application = operit_host_api::tracked_lock!(\"application\", proxy.application);\n        return {};\n    }}\n",
             format!("{:?}", application.object_id),
-            render_direct_call_dispatch_expression(application, "&mut application", "request", "        ")
+            render_shared_sync_call_expression(application, "&mut application")
         ));
     }
     for object in objects.iter().filter(|object| object.has_call_dispatch()) {
@@ -296,13 +308,13 @@ pub(crate) fn render_core_proxy_dispatch(objects: &[SourceObject]) -> String {
         let owned_pattern = render_owned_call_method_pattern(object);
         if !owned_pattern.is_empty() {
             output.push_str(&format!(
-                "    if generated_object_id_matches_{}(request.target.as_str()) && matches!(request.methodName.as_str(), {}) {{\n        let pending = {{\n            let mut holder = proxy.{holder_field}.lock().await;\n            let object = {holder_lookup}.ok_or_else(|| operit_link::CoreLinkError::methodNotFound(&request.registryKey()))?;\n            generated_dispatch_{}_capture(object, request)?\n        }};\n        return pending.await;\n    }}\n",
+                "    if generated_object_id_matches_{}(request.target.as_str()) && matches!(request.methodName.as_str(), {}) {{\n        let pending = {{\n            let mut holder = operit_host_api::tracked_lock!(\"{holder_field}\", proxy.{holder_field});\n            let object = {holder_lookup}.ok_or_else(|| operit_link::CoreLinkError::methodNotFound(&request.registryKey()))?;\n            generated_dispatch_{}_capture(object, request)?\n        }};\n        return pending.await;\n    }}\n",
                 object.dispatch_name, owned_pattern, object.dispatch_name));
         }
         output.push_str(&format!(
-            "    if generated_object_id_matches_{}(request.target.as_str()) {{\n        let mut holder = proxy.{holder_field}.lock().await;\n        if let Some(object) = {holder_lookup} {{\n            return {};\n        }}\n    }}\n",
+            "    if generated_object_id_matches_{}(request.target.as_str()) {{\n        let mut holder = operit_host_api::tracked_lock!(\"{holder_field}\", proxy.{holder_field});\n        if let Some(object) = {holder_lookup} {{\n            return {};\n        }}\n    }}\n",
             object.dispatch_name,
-            render_direct_call_dispatch_expression(object, "object", "request", "            ")
+            render_shared_sync_call_expression(object, "object")
         ));
     }
     output.push_str("    match request.target.as_str() {\n");
@@ -358,7 +370,7 @@ pub(crate) fn render_core_proxy_dispatch(objects: &[SourceObject]) -> String {
             "        ",
         );
         output.push_str(&format!(
-            "    if generated_object_id_matches_{}(request.target.as_str()) {{\n        let propertyName = request.propertyName.clone();\n        let mut holder = proxy.{holder_field}.lock().await;\n        if let Some(object) = {holder_lookup} {{\n            let value = generated_dispatch_{}_watch_snapshot_async(object, &request).await?;\n            return Ok(operit_link::CoreEvent {{ requestId: Some(request.requestId), target: request.target.clone(), propertyName, kind: operit_link::CoreEventKind::Snapshot, value }});\n        }}\n    }}\n",
+            "    if generated_object_id_matches_{}(request.target.as_str()) {{\n        let propertyName = request.propertyName.clone();\n        let pending = {{\n            let mut holder = operit_host_api::tracked_lock!(\"{holder_field}\", proxy.{holder_field});\n            let object = {holder_lookup}.ok_or_else(|| operit_link::CoreLinkError::watchNotFound(&request.registryKey()))?;\n            generated_dispatch_{}_watch_snapshot_capture(object, &request)?\n        }};\n        let value = pending.await?;\n        return Ok(operit_link::CoreEvent {{ requestId: Some(request.requestId), target: request.target.clone(), propertyName, kind: operit_link::CoreEventKind::Snapshot, value }});\n    }}\n",
             object.dispatch_name,
             object.dispatch_name
         ));
@@ -368,7 +380,7 @@ pub(crate) fn render_core_proxy_dispatch(objects: &[SourceObject]) -> String {
         .find(|object| object.access == ObjectAccess::Application)
     {
         output.push_str(&format!(
-            "    if request.target == {} {{\n        let propertyName = request.propertyName.clone();\n        let mut application = proxy.application.lock().await;\n        let value = generated_dispatch_{}_watch_snapshot_async(&mut application, &request).await?;\n        return Ok(operit_link::CoreEvent {{ requestId: Some(request.requestId), target: request.target.clone(), propertyName, kind: operit_link::CoreEventKind::Snapshot, value }});\n    }}\n",
+            "    if request.target == {} {{\n        let propertyName = request.propertyName.clone();\n        let pending = {{\n            let mut application = operit_host_api::tracked_lock!(\"application\", proxy.application);\n            generated_dispatch_{}_watch_snapshot_capture(&mut application, &request)?\n        }};\n        let value = pending.await?;\n        return Ok(operit_link::CoreEvent {{ requestId: Some(request.requestId), target: request.target.clone(), propertyName, kind: operit_link::CoreEventKind::Snapshot, value }});\n    }}\n",
             format!("{:?}", application.object_id), application.dispatch_name
         ));
     }
@@ -392,7 +404,7 @@ pub(crate) fn render_core_proxy_dispatch(objects: &[SourceObject]) -> String {
             "        ",
         );
         output.push_str(&format!(
-            "    if generated_object_id_matches_{}(request.target.as_str()) {{\n        let mut holder = proxy.{holder_field}.lock().await;\n        if let Some(object) = {holder_lookup} {{\n            return generated_dispatch_{}_watch_async(object, request, proxy.streamAttachmentAdopter()).await;\n        }}\n    }}\n",
+            "    if generated_object_id_matches_{}(request.target.as_str()) {{\n        let pending = {{\n            let mut holder = operit_host_api::tracked_lock!(\"{holder_field}\", proxy.{holder_field});\n            let object = {holder_lookup}.ok_or_else(|| operit_link::CoreLinkError::watchNotFound(&request.registryKey()))?;\n            generated_dispatch_{}_watch_capture(object, request, proxy.streamAttachmentAdopter())?\n        }};\n        return pending.await;\n    }}\n",
             object.dispatch_name,
             object.dispatch_name
         ));
@@ -402,7 +414,7 @@ pub(crate) fn render_core_proxy_dispatch(objects: &[SourceObject]) -> String {
         .find(|object| object.access == ObjectAccess::Application)
     {
         output.push_str(&format!(
-            "    if request.target == {} {{\n        let mut application = proxy.application.lock().await;\n        return generated_dispatch_{}_watch_async(&mut application, request, proxy.streamAttachmentAdopter()).await;\n    }}\n",
+            "    if request.target == {} {{\n        let pending = {{\n            let mut application = operit_host_api::tracked_lock!(\"application\", proxy.application);\n            generated_dispatch_{}_watch_capture(&mut application, request, proxy.streamAttachmentAdopter())?\n        }};\n        return pending.await;\n    }}\n",
             format!("{:?}", application.object_id), application.dispatch_name
         ));
     }
@@ -546,19 +558,31 @@ enum DispatchMode {
     Watch,
 }
 
+/// Rejects operations whose futures would retain a shared receiver guard.
+fn assert_owned_shared_methods(object: &SourceObject) {
+    for method in object.methods.iter().filter(|method| method.is_async && matches!(
+        method.protocol, MethodProtocol::Call(_) | MethodProtocol::Watch(_) | MethodProtocol::ReverseStream(_)
+    )) {
+        assert!(method.returns_owned_future,
+            "{}.{} must return impl Future<Output = T> + 'static; proxy dispatch cannot await a shared receiver borrow",
+            object.full_type, method.name);
+    }
+}
+
+/// Executes only synchronous methods while a shared receiver guard is held.
+fn render_shared_sync_call_expression(object: &SourceObject, receiver: &str) -> String {
+    if object.has_sync_call_dispatch() {
+        format!("generated_dispatch_{}_call_sync({receiver}, request)", object.dispatch_name)
+    } else {
+        "Err(operit_link::CoreLinkError::methodNotFound(&request.registryKey()))".to_string()
+    }
+}
+
 /// Renders dispatch from a freshly constructed generated object.
 /// Captures owned operations under the object lock and polls them only after unlocking.
 fn render_constructed_dispatch(object: &SourceObject, mode: DispatchMode) -> String {
     if object_uses_arc_mutex_instance(&object.access) {
-        for method in object
-            .methods
-            .iter()
-            .filter(|method| method.is_async && method.call_protocol().is_some())
-        {
-            assert!(method.returns_owned_future,
-                "{}.{} must return impl Future<Output = T> + 'static; proxy dispatch cannot clone a locked object or await its borrow",
-                object.full_type, method.name);
-        }
+        assert_owned_shared_methods(object);
         let lock = "            let mut object = object.lock().expect(\"core proxy object mutex poisoned\");\n";
         return match mode {
             DispatchMode::Call if object.has_async_call_dispatch() => {
@@ -1153,125 +1177,70 @@ fn error_details_converter(
     error_details_fn_name(&definition.full_type)
 }
 
+/// Renders a snapshot arm using the same conversion as owned watch capture.
 fn render_watch_snapshot_arm(method: &SourceMethod, async_dispatch: bool) -> String {
-    let Some(watch) = method.watch_protocol() else {
-        return String::new();
-    };
-    let args = render_arg_decoders(method);
-    let call_args = render_arg_call_list(method);
-    let method_await = watch_await_suffix(method, async_dispatch);
-    let value_expr = match watch.stream {
-        WatchStreamProtocol::JsonFlow { fallible: true } => format!(
-            "object.{}({}){}.map_err(|error| operit_link::CoreLinkError::internal(error.to_string()))?.first().map_err(|error| operit_link::CoreLinkError::internal(error.to_string()))?",
-            method.name, call_args, method_await
-        ),
-        WatchStreamProtocol::JsonFlow { fallible: false } => format!(
-            "object.{}({}){}.first().map_err(|error| operit_link::CoreLinkError::internal(error.to_string()))?",
-            method.name, call_args, method_await
-        ),
-        WatchStreamProtocol::JsonState { fallible: true } => format!(
-            "operit_rslink_runtime::core_state_snapshot(&object.{}({}){}.map_err(|error| operit_link::CoreLinkError::internal(error.to_string()))?)",
-            method.name, call_args, method_await
-        ),
-        WatchStreamProtocol::JsonState { fallible: false } => {
-            format!("operit_rslink_runtime::core_state_snapshot(&object.{}({}){})", method.name, call_args, method_await)
-        }
-        WatchStreamProtocol::JsonStream => return String::new(),
-        WatchStreamProtocol::StringStream => return String::new(),
-    };
-    format!(
-        "        {:?} => {{\n{}            {}\n        }}\n",
-        method.name,
-        args,
-        if matches!(watch.stream, WatchStreamProtocol::JsonState { .. }) { value_expr } else {
-            render_core_value_result(watch.snapshot_type.as_deref().expect("watch snapshot type"), &value_expr)
-        }
-    )
-    .prepend_with(render_cfg_attrs(method))
+    render_watch_arm(method, async_dispatch, true)
 }
 
+/// Renders a subscription arm using the same conversion as owned watch capture.
 fn render_watch_stream_arm(method: &SourceMethod, async_dispatch: bool) -> String {
-    let Some(watch) = method.watch_protocol() else {
-        return String::new();
+    render_watch_arm(method, async_dispatch, false)
+}
+
+/// Decodes arguments and converts a directly invoked watch source.
+fn render_watch_arm(method: &SourceMethod, async_dispatch: bool, snapshot: bool) -> String {
+    let Some(watch) = method.watch_protocol() else { return String::new(); };
+    let invocation = format!("object.{}({}){}", method.name,
+        render_arg_call_list(method), watch_await_suffix(method, async_dispatch));
+    let value = render_watch_value(watch, &invocation, snapshot);
+    if value.is_empty() { return String::new(); }
+    format!("        {:?} => {{\n{}            {}\n        }}\n",
+        method.name, render_arg_decoders(method), value)
+        .prepend_with(render_cfg_attrs(method))
+}
+
+/// Converts an owned watch source without retaining the originating receiver.
+fn render_watch_value(watch: &WatchProtocol, invocation: &str, snapshot: bool) -> String {
+    let source = match watch.stream {
+        WatchStreamProtocol::JsonFlow { fallible: true } | WatchStreamProtocol::JsonState { fallible: true } =>
+            format!("({invocation}).map_err(|error| operit_link::CoreLinkError::internal(error.to_string()))?"),
+        _ => invocation.to_string(),
     };
+    if snapshot {
+        return match watch.stream {
+            WatchStreamProtocol::JsonFlow { .. } => render_core_value_result(
+                watch.snapshot_type.as_deref().expect("watch snapshot type"),
+                &format!("({source}).first().map_err(|error| operit_link::CoreLinkError::internal(error.to_string()))?")),
+            WatchStreamProtocol::JsonState { .. } => format!("operit_rslink_runtime::core_state_snapshot(&({source}))"),
+            WatchStreamProtocol::JsonStream | WatchStreamProtocol::StringStream => String::new(),
+        };
+    }
     match watch.stream {
-        WatchStreamProtocol::JsonFlow { fallible } => {
-            render_json_flow_watch_stream_arm(method, fallible, async_dispatch)
-        }
-        WatchStreamProtocol::JsonState { fallible } => {
-            render_json_state_watch_stream_arm(method, fallible, async_dispatch)
-        }
-        WatchStreamProtocol::JsonStream => render_json_watch_stream_arm(method, async_dispatch),
-        WatchStreamProtocol::StringStream => render_string_watch_stream_arm(method, async_dispatch),
+        WatchStreamProtocol::JsonFlow { .. } => format!("operit_rslink_runtime::core_flow_event_stream({source}, request, attachmentAdopter.clone())"),
+        WatchStreamProtocol::JsonState { .. } => format!("operit_rslink_runtime::core_state_flow_event_stream({source}, request, attachmentAdopter.clone())"),
+        WatchStreamProtocol::JsonStream => format!("Ok(operit_rslink_runtime::core_json_event_stream({source}, request))"),
+        WatchStreamProtocol::StringStream => format!("Ok(operit_rslink_runtime::core_string_event_stream({source}, request))"),
     }
 }
 
-fn render_json_flow_watch_stream_arm(
-    method: &SourceMethod,
-    fallible: bool,
-    async_dispatch: bool,
-) -> String {
-    let args = render_arg_decoders(method);
-    let call_args = render_arg_call_list(method);
-    let method_await = watch_await_suffix(method, async_dispatch);
-    let flow_expr = if fallible {
-        format!(
-            "object.{}({}){}.map_err(|error| operit_link::CoreLinkError::internal(error.to_string()))?",
-            method.name, call_args, method_await
-        )
-    } else {
-        format!("object.{}({}){}", method.name, call_args, method_await)
-    };
-    format!(
-        "        {:?} => {{\n{}            let flow = {};\n            operit_rslink_runtime::core_flow_event_stream(flow, request, attachmentAdopter.clone())\n        }}\n",
-        method.name, args, flow_expr
-    )
-    .prepend_with(render_cfg_attrs(method))
-}
-
-fn render_json_state_watch_stream_arm(
-    method: &SourceMethod,
-    fallible: bool,
-    async_dispatch: bool,
-) -> String {
-    let args = render_arg_decoders(method);
-    let call_args = render_arg_call_list(method);
-    let method_await = watch_await_suffix(method, async_dispatch);
-    let state_expr = if fallible {
-        format!(
-            "object.{}({}){}.map_err(|error| operit_link::CoreLinkError::internal(error.to_string()))?",
-            method.name, call_args, method_await
-        )
-    } else {
-        format!("object.{}({}){}", method.name, call_args, method_await)
-    };
-    format!(
-        "        {:?} => {{\n{}            let stateFlow = {};\n            operit_rslink_runtime::core_state_flow_event_stream(stateFlow, request, attachmentAdopter.clone())\n        }}\n",
-        method.name, args, state_expr
-    )
-    .prepend_with(render_cfg_attrs(method))
-}
-
-fn render_string_watch_stream_arm(method: &SourceMethod, async_dispatch: bool) -> String {
-    let args = render_arg_decoders(method);
-    let call_args = render_arg_call_list(method);
-    let method_await = watch_await_suffix(method, async_dispatch);
-    format!(
-        "        {:?} => {{\n{}            let stream = object.{}({}){};\n            Ok(operit_rslink_runtime::core_string_event_stream(stream, request))\n        }}\n",
-        method.name, args, method.name, call_args, method_await
-    )
-    .prepend_with(render_cfg_attrs(method))
-}
-
-fn render_json_watch_stream_arm(method: &SourceMethod, async_dispatch: bool) -> String {
-    let args = render_arg_decoders(method);
-    let call_args = render_arg_call_list(method);
-    let method_await = watch_await_suffix(method, async_dispatch);
-    format!(
-        "        {:?} => {{\n{}            let stream = object.{}({}){};\n            Ok(operit_rslink_runtime::core_json_event_stream(stream, request))\n        }}\n",
-        method.name, args, method.name, call_args, method_await
-    )
-    .prepend_with(render_cfg_attrs(method))
+/// Captures watch setup synchronously and enforces an owned response future.
+pub(crate) fn render_owned_watch_dispatch(object: &SourceObject, snapshot: bool) -> String {
+    let suffix = if snapshot { "watch_snapshot" } else { "watch" };
+    let result_type = if snapshot { "CoreValue" } else { "CoreEventStream" };
+    let request_type = if snapshot { "&operit_link::CoreWatchRequest" } else { "operit_link::CoreWatchRequest" };
+    let adopter = if snapshot { "" } else { ", attachmentAdopter: std::sync::Arc<dyn Fn(Vec<operit_link::CoreStreamAttachment>) + Send + Sync>" };
+    let mut output = format!("/// Captures watch setup without retaining a shared receiver.\n#[allow(unused_mut, unused_variables)]\nfn generated_dispatch_{}_{suffix}_capture(object: &mut {}, request: {request_type}{adopter}) -> Result<std::pin::Pin<Box<dyn std::future::Future<Output = Result<operit_link::{result_type}, operit_link::CoreLinkError>> + 'static>>, operit_link::CoreLinkError> {{\n    let registryKey = request.registryKey();\n    let mut __core_args = operit_rslink_runtime::object_args(request.args.clone())?;\n    match request.propertyName.as_str() {{\n", object.dispatch_name, object.full_type);
+    for method in &object.methods {
+        let Some(watch) = method.watch_protocol() else { continue; };
+        if method.is_async && !method.returns_owned_future { continue; }
+        let value = render_watch_value(watch, if method.is_async { "pending.await" } else { "pending" }, snapshot);
+        if value.is_empty() { continue; }
+        output.push_str(&render_cfg_attrs(method));
+        output.push_str(&format!("        {:?} => {{\n{}            let pending = object.{}({});\n            Ok(Box::pin(async move {{ {value} }}))\n        }}\n",
+            method.name, render_arg_decoders(method), method.name, render_arg_call_list(method)));
+    }
+    output.push_str("        _ => Err(operit_link::CoreLinkError::watchNotFound(&registryKey)),\n    }\n}\n");
+    output
 }
 
 /// Returns the await suffix required by one generated async watch dispatcher.
@@ -1344,12 +1313,7 @@ fn render_arg_decode_type(arg: &SourceArg) -> String {
     } else if arg.ty == "&std::path::Path" {
         "String".to_string()
     } else if let Some(inner) = borrowed_slice_inner(&arg.ty) {
-        match inner {
-            "std::path::PathBuf" => "Vec<std::path::PathBuf>".to_string(),
-            "i64" => "Vec<i64>".to_string(),
-            "String" => "Vec<String>".to_string(),
-            _ => arg.ty.clone(),
-        }
+        format!("Vec<{inner}>")
     } else if let Some(inner) = arg.ty.strip_prefix('&') {
         inner.to_string()
     } else {

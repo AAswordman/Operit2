@@ -18,6 +18,7 @@ import '../navigation/AppNavigationModels.dart';
 import '../layout/SidebarDockController.dart';
 import '../screens/ScreenRouteRegistry.dart';
 import '../../common/components/SwipeActions.dart';
+import 'DrawerConversationState.dart';
 import 'NavigationDrawerAppearance.dart';
 import 'SidebarMoreMenu.dart';
 import 'SidebarChatCreation.dart';
@@ -419,6 +420,7 @@ class ConversationDrawerItem extends StatefulWidget {
     required this.selected,
     required this.isRunning,
     this.unread = false,
+    this.attention,
     required this.appearance,
     required this.onClick,
     required this.onRename,
@@ -444,6 +446,7 @@ class ConversationDrawerItem extends StatefulWidget {
   final bool selected;
   final bool isRunning;
   final bool unread;
+  final DrawerAttention? attention;
   final NavigationDrawerAppearance appearance;
   final VoidCallback onClick;
   final VoidCallback? onSearchMessages;
@@ -596,6 +599,7 @@ class _ConversationDrawerItemState extends State<ConversationDrawerItem>
                       child: _ConversationStatusHandle(
                         isRunning: widget.isRunning,
                         unread: widget.unread,
+                        attention: widget.attention,
                         animation: _marqueeController,
                         selected: selected,
                         hovered: active,
@@ -615,7 +619,7 @@ class _ConversationDrawerItemState extends State<ConversationDrawerItem>
                     alignment: AlignmentDirectional.centerStart,
                     child: AnimatedOpacity(
                       duration: const Duration(milliseconds: 140),
-                      opacity: widget.isRunning || widget.unread
+                      opacity: widget.isRunning || widget.unread || widget.attention != null
                           ? 1.0
                           : active
                           ? 0.72
@@ -625,6 +629,7 @@ class _ConversationDrawerItemState extends State<ConversationDrawerItem>
                       child: _ConversationStatusHandle(
                         isRunning: widget.isRunning,
                         unread: widget.unread,
+                        attention: widget.attention,
                         animation: _marqueeController,
                         selected: selected,
                         hovered: active,
@@ -995,6 +1000,7 @@ class _ConversationStatusHandle extends StatelessWidget {
   const _ConversationStatusHandle({
     required this.isRunning,
     this.unread = false,
+    this.attention,
     required this.selected,
     required this.hovered,
     required this.appearance,
@@ -1004,6 +1010,7 @@ class _ConversationStatusHandle extends StatelessWidget {
 
   final bool isRunning;
   final bool unread;
+  final DrawerAttention? attention;
   final bool selected;
   final bool hovered;
   final NavigationDrawerAppearance appearance;
@@ -1014,12 +1021,19 @@ class _ConversationStatusHandle extends StatelessWidget {
   Widget build(BuildContext context) {
     return ThemeConversationStatusHandle(
       isRunning: isRunning,
-      unread: unread,
-      tooltip: isRunning
-          ? context.l10n.uiTopBarCapsuleModelsExecutionActivityLabel5
-          : unread
-          ? context.l10n.drawerUnreadReply
-          : context.l10n.drawerDragConversation,
+      unread: unread && attention == null,
+      attentionColor: switch (attention) {
+        DrawerAttention.failed => Theme.of(context).colorScheme.error,
+        DrawerAttention.approval => Colors.orange.shade700,
+        null => null,
+      },
+      tooltip: switch (attention) {
+        DrawerAttention.failed => context.l10n.failed,
+        DrawerAttention.approval => context.l10n.toolApprovalTitle,
+        null when isRunning => context.l10n.uiTopBarCapsuleModelsExecutionActivityLabel5,
+        null when unread => context.l10n.drawerUnreadReply,
+        null => context.l10n.drawerDragConversation,
+      },
       selected: selected,
       hovered: hovered,
       appearance: appearance,

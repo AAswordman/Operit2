@@ -36,12 +36,21 @@ export function buildChangeTree(files: ReviewFile[]): ChangeNode[] {
     parent.children.push({ kind: 'file', id: fileKey(file), name: segments[segments.length - 1], path: file.path, file });
   }
   /** Places folders before files while retaining deterministic sibling order. */
-  function sort(nodes: ChangeNode[]): ChangeNode[] {
+  function sort(nodes: ChangeNode[], repositoryLevel = false): ChangeNode[] {
     nodes.sort((a, b) => Number(b.kind === 'directory') - Number(a.kind === 'directory') || a.name.localeCompare(b.name));
-    for (const node of nodes) if (node.kind === 'directory') sort(node.children);
+    for (const node of nodes) {
+      if (node.kind !== 'directory') continue;
+      while (!repositoryLevel && node.children.length === 1 && node.children[0].kind === 'directory') {
+        const child = node.children[0];
+        node.name += '/' + child.name;
+        node.path = child.path;
+        node.children = child.children;
+      }
+      sort(node.children);
+    }
     return nodes;
   }
-  return sort(roots.size === 1 ? [...roots.values()][0].children : [...roots.values()]);
+  return sort(roots.size === 1 ? [...roots.values()][0].children : [...roots.values()], roots.size > 1);
 }
 
 /** Materializes expanded rows and their ancestor identities for selection reveal. */

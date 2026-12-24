@@ -94,7 +94,7 @@ pub(crate) fn declare(store: &PreferencesDataStore, schema: StoragePreferencesSc
     let store = configure(store.clone(),schema.clone())?;
     let value = serde_json::to_value(&schema)?;
     if store.syncOperationStore.is_some() {
-        crate::PreferenceMerge::applyDeclaredOperations(&store, &Default::default(), &[], &Default::default(), |_, _| true, false)?;
+        crate::PreferenceMerge::applyDeclaredOperations(&store, &Default::default(), &[], &Default::default(), |_, _| true, false, Default::default())?;
         crate::Transaction::preference::declare_format(&store,KEY,value)
     } else {
         store.edit(|preferences| preferences.set(&stringPreferencesKey(KEY),value.clone()))?;
@@ -105,12 +105,13 @@ pub(crate) fn declare(store: &PreferencesDataStore, schema: StoragePreferencesSc
 /// A peer can prepare an unopened plugin owner from the contract carried with its originals.
 pub(crate) fn contract<'a>(operations: impl IntoIterator<Item = &'a SyncOperation>)
     -> Result<Option<StoragePreferencesSchema>,Error> {
-    contract_with_initializations(operations, |_, _| {})
+    contract_with_initializations(operations, Default::default(), |_, _| {})
 }
 
 /// Resolves schema declarations and passes validated initializations to the caller for replay.
 pub(crate) fn contract_with_initializations<'a>(
     operations: impl IntoIterator<Item = &'a SyncOperation>,
+    mut checkpoints: std::collections::BTreeMap<String, Initialization>,
     mut on_initialization: impl FnMut(&'a SyncOperation, Initialization),
 ) -> Result<Option<StoragePreferencesSchema>, Error> {
     use crate::PreferencesDataStore::PreferencesSyncedEntry;
@@ -118,7 +119,18 @@ pub(crate) fn contract_with_initializations<'a>(
     for operation in operations {
         if operation.domain != "preferences" { continue; }
         let mut found = None;
-        if let Some(initialization) = Initialization::decode(operation).map_err(failure)? {
+        let initialization = match checkpoints.remove(&operation.opId) {
+            // The registry can outlive one delivery. Bind reuse to the exact canonical envelope,
+            // not just a caller-supplied ID. Archived originals still require full decoding.
+            Some(decoded) => {
+                if !Initialization::validate_identity(operation).map_err(failure)? {
+                    return Err(failure("Invalid initialization transaction identity"));
+                }
+                Some(decoded)
+            }
+            None => Initialization::decode(operation).map_err(failure)?,
+        };
+        if let Some(initialization) = initialization {
             found = initialization.data.values.get(KEY).cloned();
             on_initialization(operation, initialization);
         } else {

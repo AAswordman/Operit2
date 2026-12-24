@@ -1,8 +1,9 @@
 use crate::sqliteParams;
 use crate::CoreNodeIdentityStore::CoreNodeIdentityStore;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use operit_host_api::{RuntimeStorageHost, RuntimeSqliteHost};
-use crate::SqliteStore::{SqliteRow, SqliteRowGet, SqliteStoreError};
+use crate::SqliteStore::{SqliteRow, SqliteRowGet, SqliteStoreError, SqliteTransaction};
 use crate::SyncOperationStore::{
     NewSyncOperation, SyncOperation, SyncOperationSemantics, SyncOperationStore,
 };
@@ -528,69 +529,79 @@ fn insertOrReplaceRequestRecord(
     record: &UsageRequestRecord,
     includeLedger: bool,
 ) -> Result<(), String> {
-    database.store().transaction(|transaction| {
-        let watermark = transaction.queryOne("SELECT beforeMs FROM usage_reset_watermark WHERE id = 1", sqliteParams![])?;
-        if let Some(row) = watermark {
-            if record.createdAtMs <= row.get::<_, i64>("beforeMs")? { return Ok(()); }
-        }
-        transaction.execute(
-            r#"
-            INSERT OR REPLACE INTO usage_request_records (
-                id, createdAtMs, providerModel, provider, modelName,
-                functionType, source, chatId, inputTokens, outputTokens,
-                cachedInputTokens, cacheWriteTokens, reasoningTokens,
-                waitDurationMs, outputDurationMs, totalDurationMs, status,
-                originNodeId, providerId, keyId, keyFingerprint,
-                estimatedCost, currency, stream, reportedUsage
-            )
-            VALUES (
-                ?1, ?2, ?3, ?4, ?5,
-                ?6, ?7, ?8, ?9, ?10,
-                ?11, ?12, ?13,
-                ?14, ?15, ?16, ?17,
-                ?18, ?19, ?20, ?21,
-                ?22, ?23, ?24, ?25
-            )
-            "#,
-            sqliteParams![
-                record.id.clone(),
-                record.createdAtMs,
-                record.providerModel.clone(),
-                record.provider.clone(),
-                record.modelName.clone(),
-                functionTypeName(&record.functionType),
-                usageRequestSourceName(&record.source),
-                record.chatId.clone(),
-                record.inputTokens,
-                record.outputTokens,
-                record.cachedInputTokens,
-                record.cacheWriteTokens,
-                record.reasoningTokens,
-                record.waitDurationMs,
-                record.outputDurationMs,
-                record.totalDurationMs,
-                usageRequestStatusName(&record.status),
-                record.originNodeId.clone(),
-                record.providerId.clone(),
-                record.keyId.clone(),
-                record.keyFingerprint.clone(),
-                record.estimatedCost,
-                record.currency.clone(),
-                if record.stream { 1i64 } else { 0i64 },
-                record.reportedUsage.as_ref().map(serde_json::to_string).transpose()
-                    .map_err(|error| SqliteStoreError::Message(error.to_string()))?,
-            ],
-        )?;
-        if let Some(usage) = record.reportedUsage.as_ref().filter(|usage| includeLedger && usage.has_known_fields()) {
-            transaction.execute(
-                "INSERT INTO token_usage_records (occurredAtMs, configId, provider, model, requestCount, uncachedInputTokens, cachedInputTokens, cacheWriteTokens, totalInputTokens, outputTokens) VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?8, ?9)",
-                sqliteParams![record.createdAtMs, record.providerId.clone(), record.provider.clone(), record.modelName.clone(),
-                    usage.uncachedInputTokens, usage.cachedInputTokens,
-                    usage.billed_cache_write_tokens(), usage.totalInputTokens, usage.billed_output_tokens()],
-            )?;
-        }
-        Ok(())
+    database.store().transaction(|tx| {
+        let watermark = usageWatermark(tx)?;
+        writeRequestRecord(tx, record, includeLedger, watermark)
     }).map_err(|error| error.to_string())
+}
+
+/// Read the reset boundary in the same transaction as the records it governs.
+fn usageWatermark(tx: &mut SqliteTransaction<'_>) -> Result<Option<i64>, SqliteStoreError> {
+    tx.queryOne("SELECT beforeMs FROM usage_reset_watermark WHERE id = 1", vec![])?
+        .map(|row| row.get("beforeMs")).transpose()
+}
+
+/// Only a local request creates a token ledger entry, even when a whole peer page is imported.
+fn writeRequestRecord(transaction: &mut SqliteTransaction<'_>, record: &UsageRequestRecord,
+    includeLedger: bool, watermark: Option<i64>) -> Result<(), SqliteStoreError> {
+    if watermark.is_some_and(|before| record.createdAtMs <= before) { return Ok(()); }
+    transaction.execute(
+        r#"
+        INSERT OR REPLACE INTO usage_request_records (
+            id, createdAtMs, providerModel, provider, modelName,
+            functionType, source, chatId, inputTokens, outputTokens,
+            cachedInputTokens, cacheWriteTokens, reasoningTokens,
+            waitDurationMs, outputDurationMs, totalDurationMs, status,
+            originNodeId, providerId, keyId, keyFingerprint,
+            estimatedCost, currency, stream, reportedUsage
+        )
+        VALUES (
+            ?1, ?2, ?3, ?4, ?5,
+            ?6, ?7, ?8, ?9, ?10,
+            ?11, ?12, ?13,
+            ?14, ?15, ?16, ?17,
+            ?18, ?19, ?20, ?21,
+            ?22, ?23, ?24, ?25
+        )
+        "#,
+        sqliteParams![
+            record.id.clone(),
+            record.createdAtMs,
+            record.providerModel.clone(),
+            record.provider.clone(),
+            record.modelName.clone(),
+            functionTypeName(&record.functionType),
+            usageRequestSourceName(&record.source),
+            record.chatId.clone(),
+            record.inputTokens,
+            record.outputTokens,
+            record.cachedInputTokens,
+            record.cacheWriteTokens,
+            record.reasoningTokens,
+            record.waitDurationMs,
+            record.outputDurationMs,
+            record.totalDurationMs,
+            usageRequestStatusName(&record.status),
+            record.originNodeId.clone(),
+            record.providerId.clone(),
+            record.keyId.clone(),
+            record.keyFingerprint.clone(),
+            record.estimatedCost,
+            record.currency.clone(),
+            if record.stream { 1i64 } else { 0i64 },
+            record.reportedUsage.as_ref().map(serde_json::to_string).transpose()
+                .map_err(|error| SqliteStoreError::Message(error.to_string()))?,
+        ],
+    )?;
+    if let Some(usage) = record.reportedUsage.as_ref().filter(|usage| includeLedger && usage.has_known_fields()) {
+        transaction.execute(
+            "INSERT INTO token_usage_records (occurredAtMs, configId, provider, model, requestCount, uncachedInputTokens, cachedInputTokens, cacheWriteTokens, totalInputTokens, outputTokens) VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?8, ?9)",
+            sqliteParams![record.createdAtMs, record.providerId.clone(), record.provider.clone(), record.modelName.clone(),
+                usage.uncachedInputTokens, usage.cachedInputTokens,
+                usage.billed_cache_write_tokens(), usage.totalInputTokens, usage.billed_output_tokens()],
+        )?;
+    }
+    Ok(())
 }
 
 #[allow(non_snake_case)]
@@ -652,37 +663,55 @@ fn applyUsageReset(database: &AppDatabase, beforeMs: i64) -> Result<(), String> 
     }).map_err(|error| error.to_string())
 }
 
-/// Applies one synchronized Space operation in the `usage` domain.
-#[allow(non_snake_case)]
-pub fn applySyncedUsageOperation(database: &AppDatabase, operation: &SyncOperation) -> Result<(), String> {
-    if operation.domain != USAGE_SYNC_DOMAIN {
-        return Err(format!("not a usage sync operation: {}", operation.domain));
-    }
+/// Request rows have independent version keys but share one database and reset watermark.
+pub fn isUsageRequest(op: &SyncOperation) -> bool {
+    op.domain == USAGE_SYNC_DOMAIN && op.entityType == USAGE_SYNC_ENTITY_TYPE
+}
+
+/// Apply a page of requests in one transaction. Malformed records block only their own entity.
+/// A failed database commit leaves the entire batch unacknowledged for idempotent replay.
+pub fn applySyncedUsageRequests(database: &AppDatabase, journal: &SyncOperationStore,
+    requests: Vec<SyncOperation>) -> Result<BTreeMap<String, Result<(), String>>, String> {
+    if !requests.iter().all(isUsageRequest) { return Err("Expected usage request records".into()); }
+    let requests = crate::SyncOperationStore::orderForDelivery(requests)?;
+    let decisions = journal.shouldApplyOperations(&requests).map_err(|e| e.to_string())?;
+    let mut results = BTreeMap::new();
+    let mut committed = Vec::new();
+    database.store().transaction(|tx| {
+        // Keep the request indexes resident while applying the page after schema changes.
+        tx.execute("PRAGMA main.cache_size=-32768", vec![])?;
+        let watermark = usageWatermark(tx)?;
+        for (op, apply) in requests.into_iter().zip(decisions) {
+            let outcome = results.entry(op.entityId.clone()).or_insert(Ok(()));
+            if !apply || outcome.is_err() { continue; }
+            match op.operation.as_str() {
+                "upsert" => match UsageRequestRecord::deserialize(&op.payload) {
+                    Ok(record) if record.id == op.entityId => writeRequestRecord(tx, &record, false, watermark)?,
+                    Ok(_) => { *outcome = Err("Usage request identity differs".into()); continue; }
+                    Err(error) => { *outcome = Err(error.to_string()); continue; }
+                },
+                "delete" => { tx.execute("DELETE FROM usage_request_records WHERE id = ?1", sqliteParams![op.entityId.clone()])?; }
+                name => { *outcome = Err(format!("unsupported usage request operation: {name}")); continue; }
+            }
+            committed.push(op);
+        }
+        Ok(())
+    }).map_err(|e| e.to_string())?;
+    journal.recordAppliedOperations(&committed).map_err(|e| e.to_string())?;
+    Ok(results)
+}
+
+/// Apply a synchronized reset separately from the independent request records.
+pub fn applySyncedUsageReset(database: &AppDatabase, operation: &SyncOperation) -> Result<(), String> {
+    if operation.domain != USAGE_SYNC_DOMAIN { return Err("Expected usage reset".into()); }
     match (operation.entityType.as_str(), operation.operation.as_str()) {
-        (USAGE_SYNC_ENTITY_TYPE, "upsert") => {
-            let record: UsageRequestRecord = serde_json::from_value(operation.payload.clone())
-                .map_err(|error| error.to_string())?;
-            insertOrReplaceRequestRecord(&database, &record, false)?;
-            Ok(())
-        }
-        (USAGE_SYNC_ENTITY_TYPE, "delete") => {
-            database
-                .store()
-                .execute(
-                    "DELETE FROM usage_request_records WHERE id = ?1",
-                    sqliteParams![operation.entityId.clone()],
-                )
-                .map_err(|error| error.to_string())?;
-            Ok(())
-        }
         (USAGE_RESET_ENTITY_TYPE, "delete_before") => {
             let beforeMs = operation
                 .payload
                 .get("beforeMs")
                 .and_then(serde_json::Value::as_i64)
                 .ok_or_else(|| "usage reset_watermark missing beforeMs".to_string())?;
-            applyUsageReset(&database, beforeMs)?;
-            Ok(())
+            applyUsageReset(database, beforeMs)
         }
         (entityType, opName) => Err(format!(
             "unsupported usage sync operation: {entityType}/{opName}"
@@ -1086,7 +1115,7 @@ mod tests {
         let page = journal.planOperationsSinceWithInventory(
             &crate::SyncOperationStore::SyncReceipt::default(), &domains, 100, None,
         ).unwrap();
-        assert!(page.into_iter().map(|op| (op.read)().unwrap()).any(|op|
+        assert!(page.into_iter().map(|op| (op.read)(std::slice::from_ref(&op.id)).unwrap()).any(|op|
             op.domain == USAGE_SYNC_DOMAIN && op.entityId == recorded.id && op.operation == "upsert"
         ));
 
@@ -1097,8 +1126,9 @@ mod tests {
             originNodeId: "node-beta".to_string(),
             ..recorded.clone()
         };
-        applySyncedUsageOperation(&AppDatabase::getDatabaseWithStorage(crate::RuntimeStorageHost::defaultRuntimeSqliteHost(), crate::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap(), &SyncOperation {
-            opId: "op-upsert".to_string(),
+        let db = AppDatabase::getDatabaseWithStorage(crate::RuntimeStorageHost::defaultRuntimeSqliteHost(), crate::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap();
+        let upsert = SyncOperation {
+            opId: "node-beta:1".to_string(),
             originDeviceId: "node-beta".to_string(),
             sequence: 1,
             createdAt: peerRecord.createdAtMs,
@@ -1109,12 +1139,19 @@ mod tests {
             semantics: SyncOperationSemantics::EntityState,
             payload: serde_json::to_value(&peerRecord).unwrap(),
             schemaVersion: 1,
-        })
-        .unwrap();
+        };
+        let mut broken = upsert.clone();
+        broken.opId = "node-beta:2".into();
+        broken.sequence = 2;
+        broken.entityId = "bad-record".into();
+        broken.payload = serde_json::Value::Null;
+        let results = applySyncedUsageRequests(&db, &journal, vec![broken.clone(), upsert.clone()]).unwrap();
+        assert!(results[&peerRecord.id].is_ok() && results[&broken.entityId].is_err());
+        assert_eq!(journal.shouldApplyOperations(&[upsert.clone(), broken]).unwrap(), [false, true]);
         assert_eq!(store.getAllRequestRecords().unwrap().len(), 2);
         assert_eq!(store.getAllTokenUsageRecords().unwrap(), ledger);
 
-        applySyncedUsageOperation(&AppDatabase::getDatabaseWithStorage(crate::RuntimeStorageHost::defaultRuntimeSqliteHost(), crate::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap(), &SyncOperation {
+        applySyncedUsageReset(&db, &SyncOperation {
             opId: "op-reset".to_string(),
             originDeviceId: "node-beta".to_string(),
             sequence: 2,

@@ -1413,6 +1413,11 @@ impl ChatHistoryDelegate {
         sourceMessageTimestamp: Option<i64>,
         input: Option<Value>,
     ) -> Result<String, String> {
+        // Capture the selection before hooks can change it, without making it a content source.
+        let bindingSourceChatId = match &sourceChatId {
+            Some(id) => Some(id.clone()),
+            None => self.currentChatIdFlow.value(),
+        };
         let source = match &sourceChatId {
             Some(id) => Some(
                 self.chatHistoryManager
@@ -1579,7 +1584,7 @@ impl ChatHistoryDelegate {
         };
         let committed = self
             .chatHistoryManager
-            .commitChatDraft(draft, cloneSource)
+            .commitChatDraftWithBinding(draft, cloneSource, bindingSourceChatId.as_deref())
             .map_err(|error| error.to_string())?;
         api.commitDraft(&committed.id).await?;
         self.chatHistoryManager
@@ -1627,27 +1632,49 @@ impl ChatHistoryDelegate {
         Ok(())
     }
 
-    /// Initializes a true source branch through the same hook and draft transaction as a new conversation.
-    pub async fn createBranch(
+    /// Captures the selected source before returning an owned branch-creation future.
+    pub fn createBranch(
         &mut self,
         service: &EnhancedAIService,
         upToMessageTimestamp: Option<i64>,
-    ) -> Result<String, String> {
-        let sourceChatId = self
-            .currentChatIdFlow
-            .value()
-            .ok_or_else(|| "Branch creation requires a selected chat".to_string())?;
-        self.createChatDraft(
-            service,
-            ToolPkgChatCreationKind::Branch,
-            true,
-            Some(sourceChatId.clone()),
-            Some(sourceChatId),
-            None,
-            upToMessageTimestamp,
-            None,
-        )
-        .await
+    ) -> impl std::future::Future<Output = Result<String, String>> + 'static {
+        let sourceChatId = self.currentChatIdFlow.value()
+            .ok_or_else(|| "Branch creation requires a selected chat".to_string());
+        let service = service.clone();
+        let mut history = self.clone_for_core();
+        async move {
+            let sourceChatId = sourceChatId?;
+            history.createChatDraft(
+                &service,
+                ToolPkgChatCreationKind::Branch,
+                true,
+                Some(sourceChatId.clone()),
+                Some(sourceChatId),
+                None,
+                upToMessageTimestamp,
+                None,
+            ).await
+        }
+    }
+
+    /// Restores the live selection's token flows without discarding a computed context window.
+    pub(crate) fn syncTokenStatisticsForCurrentChat(
+        &self,
+        statistics: &mut crate::services::core::TokenStatisticsDelegate::TokenStatisticsDelegate,
+    ) {
+        let chatId = self.currentChatIdFlow.value();
+        statistics.setActiveChatId(chatId.clone());
+        if let Some(chatId) = chatId {
+            if let Some(chat) = self.chatHistoriesFlow().value().into_iter()
+                .find(|chat| chat.id == chatId)
+            {
+                let (windowSize, breakdown) = statistics.windowFlow(chat.id.clone()).value().1
+                    .unwrap_or((chat.currentWindowSize, None));
+                statistics.setTokenCountsWithBreakdown(
+                    Some(chat.id), chat.inputTokens, chat.outputTokens, windowSize, breakdown,
+                );
+            }
+        }
     }
 
     #[allow(non_snake_case)]
@@ -1954,6 +1981,30 @@ impl ChatHistoryDelegate {
         folderPath: String,
         name: Option<String>,
     ) -> Result<operit_model::Workspace::Workspace, String> {
+        let folder = self.resolveWorkspaceFolder(folderPath, name)?;
+        let workspace = match self.chatHistoryManager.getWorkspaceForChat(&chatId)
+            .map_err(|error| error.to_string())?
+        {
+            Some(existing) => self.chatHistoryManager.addWorkspaceFolder(existing.id, folder)
+                .map_err(|error| error.to_string())?,
+            None => {
+                let created = self.chatHistoryManager.createWorkspace(folder.name.clone(), vec![folder])
+                    .map_err(|error| error.to_string())?;
+                self.chatHistoryManager.updateChatWorkspaceId(chatId.clone(), Some(created.id.clone()))
+                    .map_err(|error| error.to_string())?;
+                created
+            }
+        };
+        self.notifyChatWorkspaceChanged(&chatId);
+        Ok(workspace)
+    }
+
+    /// Registers a host selection and resolves its canonical workspace address.
+    pub(crate) fn resolveWorkspaceFolder(
+        &self,
+        folderPath: String,
+        name: Option<String>,
+    ) -> Result<operit_model::Workspace::WorkspaceFolder, String> {
         let selection = folderPath.trim();
         let source = if let Some(json) =
             selection.strip_prefix(operit_vfs::MountRegistry::MOUNT_SOURCE_PREFIX)
@@ -1999,49 +2050,7 @@ impl ChatHistoryDelegate {
             None => operit_model::Workspace::Workspace::folderNameFromPath(&path)?,
         };
         let folderPath = VfsPath::workspaceBindingAddress(&VfsPath::nodePath(&nodeId, &path))?;
-        let workspace = match self
-            .chatHistoryManager
-            .getWorkspaceForChat(&chatId)
-            .map_err(|error| error.to_string())?
-        {
-            Some(existing) => {
-                if existing
-                    .folders
-                    .iter()
-                    .any(|folder| folder.path == folderPath)
-                {
-                    existing
-                } else {
-                    self.chatHistoryManager
-                        .addWorkspaceFolder(
-                            existing.id,
-                            operit_model::Workspace::WorkspaceFolder {
-                                name: folderName,
-                                path: folderPath,
-                            },
-                        )
-                        .map_err(|error| error.to_string())?
-                }
-            }
-            None => {
-                let created = self
-                    .chatHistoryManager
-                    .createWorkspace(
-                        folderName.clone(),
-                        vec![operit_model::Workspace::WorkspaceFolder {
-                            name: folderName,
-                            path: folderPath,
-                        }],
-                    )
-                    .map_err(|error| error.to_string())?;
-                self.chatHistoryManager
-                    .updateChatWorkspaceId(chatId.clone(), Some(created.id.clone()))
-                    .map_err(|error| error.to_string())?;
-                created
-            }
-        };
-        self.notifyChatWorkspaceChanged(&chatId);
-        Ok(workspace)
+        Ok(operit_model::Workspace::WorkspaceFolder { name: folderName, path: folderPath })
     }
 
     /// Resolves the same workspace and summary preferences for every trigger.
@@ -2111,6 +2120,16 @@ impl ChatHistoryDelegate {
             .getWorkspaceForChat(&chatId)
             .map_err(|error| error.to_string())?
             .ok_or_else(|| "Chat has no workspace".to_string())?;
+        self.detachWorkspaceFolder(workspace, folderName, folderPath).map(|_| ())
+    }
+
+    /// Detaches only the exact mount selected before confirmation.
+    pub(crate) fn detachWorkspaceFolder(
+        &mut self,
+        workspace: operit_model::Workspace::Workspace,
+        folderName: String,
+        folderPath: String,
+    ) -> Result<operit_model::Workspace::Workspace, String> {
         let folder = workspace
             .folderByName(&folderName)
             .ok_or_else(|| format!("workspace folder not found: {folderName}"))?;
@@ -2121,13 +2140,19 @@ impl ChatHistoryDelegate {
             .chatHistoryManager
             .removeWorkspaceFolder(workspace.id, folderName)
             .map_err(|error| error.to_string())?;
+        self.notifyWorkspaceFoldersChanged(&workspace.id)?;
+        Ok(workspace)
+    }
+
+    /// Refreshes each conversation sharing the edited workspace.
+    pub(crate) fn notifyWorkspaceFoldersChanged(&self, workspaceId: &str) -> Result<(), String> {
         let chats = self
             .chatHistoryManager
             .loadChatHistories()
             .map_err(|error| error.to_string())?;
         for chat in chats
             .iter()
-            .filter(|chat| chat.workspaceId.as_deref() == Some(workspace.id.as_str()))
+            .filter(|chat| chat.workspaceId.as_deref() == Some(workspaceId))
         {
             self.notifyChatWorkspaceChanged(&chat.id);
         }
@@ -2545,8 +2570,9 @@ impl ChatHistoryDelegate {
                 expectedHistory,
             )
             .map_err(|error| error.to_string())?;
-        if persistedSummaryMessage.is_some() && self.currentChatIdFlow.value().as_ref() == Some(&chatId) {
-            self.reloadCurrentChatDisplayHistory(chatId);
+        if let Some(summary) = &persistedSummaryMessage {
+            self.dispatchMessagePersisted(&chatId, summary);
+            self.refreshChatMessagesFromPersistence(chatId);
         }
         Ok(persistedSummaryMessage)
     }

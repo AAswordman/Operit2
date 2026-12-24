@@ -7,18 +7,11 @@ use operit_store::PluginStorage::PLUGIN_STORAGE_SYNC_DOMAIN;
 use operit_store::SyncOperationStore::SyncOperation;
 use std::collections::BTreeMap;
 use operit_store::PreferenceMerge::{self, PreferenceMergeSchema};
-use operit_store::Transaction::{Owner, Snapshot, kernel::{ApplyError, Registry, Participant, Source}};
-use operit_store::RuntimeFileSyncStore::{FileCorrectionReference, FileCoverage};
+use operit_store::Transaction::{Owner, Snapshot, kernel::{ApplyError, CorrectionFile, Registry, Participant, Source}};
+use operit_store::RuntimeFileSyncStore::{FileCorrectionReference, FileCoverage, RuntimeFileSyncReference, SnapshotSource};
 use operit_store::PluginStorage;
+use operit_store::repository::UsageStatisticsStore::{isUsageRequest, applySyncedUsageRequests};
 use serde_json::{json, Value};
-
-/// File contents and their durable replay boundary travel together.
-#[derive(serde::Serialize, serde::Deserialize)]
-struct CorrectionFile {
-    snapshot: Snapshot,
-    content: Option<String>,
-    definition: Option<Value>,
-}
 
 impl OperitApplication {
     /// Opens export sources after preference preparation, independently of owner materialization.
@@ -86,7 +79,16 @@ impl OperitApplication {
             }).into_values().collect::<Vec<_>>();
         let ordinary_batch = std::rc::Rc::new(std::cell::RefCell::new((Some(ordinary_files), BTreeMap::new())));
         let skipped = self.runtimeSyncOperationStore()?.skippedOperations().map_err(|e|e.to_string())?;
-        let operations = operations.iter().chain(&skipped).collect::<Vec<_>>();
+        // Keep the same per-entity outcomes as unbatched replay. Building a registry for a read never writes.
+        let parked = skipped.iter().filter(|op| isUsageRequest(op)).map(|op| op.entityId.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        let requests = operations.iter().filter(|op| isUsageRequest(op) && !parked.contains(op.entityId.as_str()))
+            .cloned().collect::<Vec<_>>();
+        let usage = std::rc::Rc::new(std::cell::LazyCell::new(move || {
+            applySyncedUsageRequests(self.runtimeDatabase()?.as_ref(), &self.runtimeSyncOperationStore()?, requests)
+        }));
+        let pending = operations;
+        let operations = pending.iter().chain(&skipped).collect::<Vec<_>>();
         let mut registry = PreferenceMerge::registryForPath(storage.clone(), schema, operations.iter().copied(), |_,_|true, target)?;
         self.registerTransactionSources(&mut registry);
         let chat = self.runtimeChatSyncStore();
@@ -135,6 +137,26 @@ impl OperitApplication {
             })?;
         }
         if target.is_some() { return Ok(registry); }
+        let mut binding_groups = BTreeMap::<String, Vec<SyncOperation>>::new();
+        if pending.iter().any(|op| op.domain == BINDING_SYNC_DOMAIN) {
+            let parked = skipped.iter().filter(|op| op.domain == BINDING_SYNC_DOMAIN)
+                .map(|op| registry.target(op)).collect::<Result<std::collections::BTreeSet<_>, _>>()?;
+            // Match the kernel's delivery order before taking each Binding owner's valid prefix.
+            let ordered = operit_store::Transaction::ordered(
+                pending.iter().filter(|op| registry.domains.contains(&op.domain)),
+                |op| op.opId.as_str(),
+                |op| operit_store::Transaction::Revision::fromOperation(op),
+            )?;
+            for operation in ordered.into_iter().filter(|op| op.domain == BINDING_SYNC_DOMAIN) {
+                let path = registry.target(operation)?;
+                if !registry.is_retired(&path) && !parked.contains(&path) && !registry.owners.contains_key(&path) {
+                    binding_groups.entry(path).or_default().push(operation.clone());
+                }
+            }
+        }
+        let bindings = std::rc::Rc::new(std::cell::LazyCell::new(move || {
+            self.runtimeBindingStore()?.applyReceivedOperations(binding_groups)
+        }));
         for operation in operations.iter().filter(|op|!matches!(op.domain.as_str(),"preferences"|CHAT_SYNC_DOMAIN|PLUGIN_STORAGE_SYNC_DOMAIN)) {
             if operation.domain == operit_store::RuntimeFileSyncStore::RUNTIME_FILE_SYNC_DOMAIN
                 && (operit_util::RuntimeStorageLayout::runtimeStorageOwnership(&operation.entityId) != Ok(operit_util::RuntimeStorageLayout::RuntimeStorageOwnership::Space)
@@ -146,8 +168,16 @@ impl OperitApplication {
             if registry.owners.contains_key(&path) { continue; }
             let file_batch = file_batch.clone();
             let ordinary_batch = ordinary_batch.clone();
+            let usage = usage.clone();
+            let bindings = bindings.clone();
+            let binding_path = path.clone();
             registry.register(Participant { validate: None, path, prepare: Box::new(||Ok(())), project: None, snapshot: None, manifest: None, definition: None, coverage: Box::new(||Ok(Default::default())), content_summary: operit_store::Transaction::Snapshot::content_summary, repair: None,
                 apply: Box::new(move |operations,_| (|| {
+                    if isUsageRequest(&operations[0]) {
+                        let results = std::cell::LazyCell::force(&usage).as_ref().map_err(Clone::clone)?;
+                        results.get(&operations[0].entityId).ok_or("Usage batch lost its request")?.clone()?;
+                        return Ok(BTreeMap::new());
+                    }
                     if operations.iter().all(|op| op.domain == NETWORK_CONTROL_SYNC_DOMAIN) {
                         self.runtimeNetworkControlStore()?.applySyncedOperations(operations)?;
                         return Ok(BTreeMap::new());
@@ -157,7 +187,11 @@ impl OperitApplication {
                     let complete = operations.iter().all(operit_store::RuntimeFileSyncStore::RuntimeFileSyncStore::isCompleteState);
                     for operation in operations.iter().filter(|op| !complete || Some(*op) == winner) {
                         match operation.domain.as_str() {
-                            BINDING_SYNC_DOMAIN => self.runtimeBindingStore()?.applySyncedOperation(operation)?,
+                            BINDING_SYNC_DOMAIN => {
+                                let outcomes = std::cell::LazyCell::force(&bindings).as_ref().map_err(Clone::clone)?;
+                                outcomes.get(&binding_path).ok_or("Binding batch lost its owner")?.clone()?;
+                                return Ok(BTreeMap::new());
+                            }
                             _ => {
                                 if complete && operit_store::WorkspaceFileSyncStore::WorkspaceFileSyncStore::owns(operation) {
                                     let mut batch = file_batch.borrow_mut();
@@ -200,6 +234,38 @@ impl OperitApplication {
         Ok(registry)
     }
 
+    /// Seal before advertising a receipt, never while a transfer page is being applied.
+    pub(super) fn sealExpiredTransactions(&self, now: i64) -> Result<(), String> {
+        let Some((cutoff, sql_writer)) = self.runtimeNetworkControlStore()?.transaction_retention(now)? else {
+            return Ok(());
+        };
+        let journal = self.runtimeSyncOperationStore()?;
+        let _application = journal.lockApplication().map_err(|e| e.to_string())?;
+        let sources = self.transactionSourceRegistry()?;
+        let mut blocked = std::collections::BTreeSet::new();
+        for operation in journal.pendingOperations().map_err(|e| e.to_string())?.into_iter()
+            .chain(journal.skippedOperations().map_err(|e| e.to_string())?) {
+            // Unroutable work must remain recoverable, not be acknowledged by an unrelated capture.
+            let Ok(path) = sources.target(&operation) else { return Ok(()); };
+            blocked.insert(path);
+        }
+        let storage = self.hostManager.runtimeStorageHost.clone().ok_or("Runtime storage is unavailable")?;
+        PreferenceMerge::seal_expired_transactions(storage, &PreferenceSpaceMerge::schema(), cutoff, &blocked)?;
+        if sql_writer {
+            if !blocked.contains(operit_util::RuntimeStorageLayout::SQLITE_DATABASE_PATH) {
+                self.runtimeChatSyncStore()?.sealExpiredTransactions(cutoff)?;
+            }
+            let host = self.pluginSqliteHost()?;
+            let node = journal.localDeviceId().map_err(|e| e.to_string())?;
+            for path in PluginStorage::syncDatasetPaths(host.clone()).map_err(|e| e.to_string())? {
+                if !blocked.contains(&path) {
+                    PluginStorage::sealExpiredTransactions(host.clone(), &path, &node, cutoff)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn consistencyManifest(&self) -> Result<Value,String> {
         let journal = self.runtimeSyncOperationStore()?;
         let pending = journal.pendingOperations().map_err(|e|e.to_string())?;
@@ -226,40 +292,88 @@ impl OperitApplication {
         let result = json!({"manifests":manifests,"pendingOwners":pending,"skipped":skipped,"errors":errors,"boundary":operit_store::Transaction::digest(&receipt)?});
         Ok(result)
     }
-    /// Captures one CAS-bound file or its coverage through the same owner path.
-    pub(super) fn exportConsistencySnapshot(&self, owner: Owner, token: &str, coverage_only: bool) -> Result<Value,String> {
+    /// Read either a live CAS-bound snapshot or a sealed initializer through one partition exchange.
+    pub(super) fn exportConsistencySnapshot(&self, source: SnapshotSource, coverage_only: bool,
+        superseded: Option<RuntimeFileSyncReference>) -> Result<Value,String> {
+        let files = self.runtimeFileSyncStore()?;
+        let (owner, token) = match source {
+            SnapshotSource::Current { owner, token } => (owner, token),
+            SnapshotSource::Initialization { operation } => {
+                if !operation.isSqlInitialization() { return Err("Expected SQL initialization".into()); }
+                let path = self.transactionSourceRegistry()?.target(&operation)?;
+                if path != operation.entityId { return Err("Initialization owner differs".into()); }
+                if !coverage_only {
+                    let reference = match superseded {
+                        Some(coverage) => files.exportInitialization(&operation, &coverage)?,
+                        None => operit_store::RuntimeFileSyncStore::RuntimeFileSyncStore::requiredBlob(&operation)?
+                            .ok_or("Missing initialization blob")?,
+                    };
+                    return serde_json::to_value(reference).map_err(|e|e.to_string());
+                }
+                let schema = PreferenceSpaceMerge::schema();
+                let registry = self.transactionRegistryForPath(&schema, &[], Some(&path))?;
+                let Some(capture) = registry.owners.get(&path).and_then(|owner| owner.snapshot.as_ref()) else {
+                    return Ok(Value::Null);
+                };
+                return serde_json::to_value(files.snapshotCoverage(capture()?, true)?).map_err(|e|e.to_string());
+            }
+        };
         let pending = self.runtimeSyncOperationStore()?.pendingOperations().map_err(|e|e.to_string())?;
         let schema = PreferenceSpaceMerge::schema();
         let registry = self.transactionRegistryForPath(&schema,&pending,Some(&owner.path))?;
+        let pending_ids = pending.iter().filter(|op| registry.target(op).as_ref() == Ok(&owner.path))
+            .map(|op| op.opId.clone());
+        if owner.path == operit_util::RuntimeStorageLayout::SQLITE_DATABASE_PATH {
+            let chat = self.runtimeChatSyncStore()?;
+            if coverage_only {
+                let (mut current, partitions, _) = chat.chatPartitions(&token, None)?;
+                if current.data.owner != owner { return Err("Chat coverage owner differs".into()); }
+                current.covered.extend(pending_ids);
+                let coverage = FileCoverage { owner, covered: current.covered, frozen: None,
+                    partitions: current.damage.is_none().then_some(partitions) };
+                return serde_json::to_value(files.storeJsonBlob(&coverage)?).map_err(|e| e.to_string());
+            }
+            if let Some(reference) = &superseded {
+                let base: FileCoverage = files.readJsonBlob(reference)?;
+                if base.owner != owner || base.frozen.is_some() { return Err("Chat coverage owner differs".into()); }
+                if let Some(parts) = &base.partitions {
+                    let (mut snapshot, _, reuse) = chat.chatPartitions(&token, Some(parts))?;
+                    if snapshot.data.owner != owner { return Err("Chat snapshot owner differs".into()); }
+                    snapshot.covered.extend(pending_ids);
+                    snapshot.covered.retain(|id| !base.covered.contains(id));
+                    let file = CorrectionFile { snapshot, reuse, base: Some(reference.contentHash.clone()),
+                        content: None, definition: None, initialization_encrypted: None };
+                    return serde_json::to_value(files.storeJsonBlob(&file)?).map_err(|e| e.to_string());
+                }
+            }
+        }
         let mut snapshot = registry.snapshot(&owner)?;
         if snapshot.token()? != token { return Err("Snapshot changed; synchronize again".into()); }
-        snapshot.covered.extend(pending.iter().filter(|op|registry.target(op).as_ref()==Ok(&owner.path)).map(|op|op.opId.clone()));
+        snapshot.covered.extend(pending_ids);
         if coverage_only {
-            return serde_json::to_value(self.runtimeFileSyncStore()?.storeJsonBlob(&FileCoverage { owner, covered: snapshot.covered })?).map_err(|e|e.to_string());
+            return serde_json::to_value(files.snapshotCoverage(snapshot, false)?).map_err(|e|e.to_string());
         }
         let content = if owner.backend == operit_store::Transaction::Backend::DataStore {
             let storage = self.hostManager.runtimeStorageHost.clone().ok_or("Runtime storage is unavailable")?;
             let declaration = schema.owner(&owner.path)?.ok_or("Unknown preference file")?;
-            Some(operit_store::Transaction::preference::file_snapshot(&(declaration.open)(storage,&owner.path),token).map_err(|e|e.to_string())?)
+            Some(operit_store::Transaction::preference::file_snapshot(&(declaration.open)(storage,&owner.path), &token).map_err(|e|e.to_string())?)
         } else { None };
         let definition = registry.snapshot_definition(&owner)?;
-        serde_json::to_value(self.runtimeFileSyncStore()?.storeJsonBlob(&CorrectionFile { snapshot, content, definition })?).map_err(|e|e.to_string())
+        let correction = CorrectionFile { snapshot, content, definition, base: None, reuse: None, initialization_encrypted: None };
+        serde_json::to_value(files.exportSnapshot(correction, superseded.as_ref())?).map_err(|e|e.to_string())
     }
     /// Applies a correction against the advertised owner version under the application lock.
     pub(super) fn repairConsistencySnapshot(&self, owner: Owner, expected: &str, reference: FileCorrectionReference) -> Result<bool,String> {
         let journal = self.runtimeSyncOperationStore()?;
         let _application = journal.lockApplication().map_err(|e|e.to_string())?;
         let files = self.runtimeFileSyncStore()?;
-        let mut source: CorrectionFile = if owner.backend==operit_store::Transaction::Backend::Sql {
-            let (mut source,sql)=files.readStagedJson::<CorrectionFile>(&reference.source,&["snapshot"])?;
-            source.snapshot.data.sql=Some(sql);
-            source
-        } else { files.readJsonBlob(&reference.source)? };
-        if source.snapshot.data.owner != owner { return Err("Correction file owner differs".into()); }
+        let mut source = files.readSnapshot(&reference.source, owner.backend == operit_store::Transaction::Backend::Sql,
+            reference.superseded.as_ref())?;
+        if source.initialization_encrypted.is_some() || source.snapshot.data.owner != owner { return Err("Correction file owner differs".into()); }
         source.snapshot.covered.extend(reference.skipped);
         if let Some(reference) = reference.superseded {
             let superseded: FileCoverage = files.readJsonBlob(&reference)?;
-            if superseded.owner != owner { return Err("Superseded file owner differs".into()); }
+            if superseded.owner != owner || superseded.frozen.is_some() { return Err("Superseded file owner differs".into()); }
             source.snapshot.covered.extend(superseded.covered);
         }
         let pending = journal.pendingOperations().map_err(|e|e.to_string())?;
@@ -268,7 +382,10 @@ impl OperitApplication {
         let missing = registry.owners.get(&owner.path).is_none_or(|owner|owner.snapshot.is_none());
         if expected.is_empty() != missing { return Ok(false); }
         if !missing {
-            return registry.repair_file(&owner,expected,&source.snapshot,source.content.as_deref(),source.definition.as_ref());
+            if owner.path == operit_util::RuntimeStorageLayout::SQLITE_DATABASE_PATH && source.reuse.is_some() {
+                return registry.repair_chat(&owner, expected, source, &self.runtimeChatSyncStore()?);
+            }
+            return registry.repair_correction(&owner, expected, source);
         }
         drop(registry);
         // A missing inventory entry is provisioned by the complete file, then committed as a baseline.
@@ -284,6 +401,6 @@ impl OperitApplication {
             },
         }
         let registry = self.transactionRegistryForPath(&schema,&pending,Some(&owner.path))?;
-        registry.repair_file(&owner,expected,&source.snapshot,source.content.as_deref(),source.definition.as_ref())
+        registry.repair_correction(&owner, expected, source)
     }
 }

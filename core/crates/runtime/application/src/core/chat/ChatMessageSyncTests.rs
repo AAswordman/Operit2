@@ -111,3 +111,110 @@ fn live_chat_revisions_round_trip_through_sql_and_blob_transport() {
     assert_eq!(peer.messageDao().getMessageByTimestamp("chat", 42).unwrap().unwrap().completedAt, 123);
     assert!(source.operationsSince(&target.receipt().unwrap(), &[], 10).unwrap().is_empty());
 }
+
+/// Builds synthetic streaming rows without reading an existing chat or host root.
+fn streamingRevision(entity: &str, sequence: i64, count: usize, part_bytes: usize) -> SyncOperation {
+    let mut op = SyncOperation {
+        opId: format!("author:{sequence}"),
+        originDeviceId: "author".into(),
+        sequence,
+        domain: "chat".into(),
+        entityType: "message".into(),
+        entityId: entity.into(),
+        operation: "upsert".into(),
+        semantics: SyncOperationSemantics::EntityState,
+        payload: json!({
+            "messageRows": [{"sender": "ai", "completedAt": 0}],
+            "partRows": (0..count).map(|index| json!({
+                "id": format!("{entity}:{index}"),
+                "partIndex": index,
+                "content": "x".repeat(part_bytes),
+            })).collect::<Vec<_>>(),
+        }),
+        createdAt: sequence,
+        schemaVersion: 1,
+    };
+    op.payload.sort_all_objects();
+    op
+}
+
+/// Reuses unchanged parts even when two full 170-part revisions would exceed the budget.
+#[test]
+fn large_streaming_revisions_share_parts_and_advance_acknowledged_bases() {
+    let (sender, receiver) = (ChatMessageSync::default(), ChatMessageSync::default());
+    let mut receipt = SyncReceipt::default();
+    let mut original = streamingRevision("large", 1, 170, 26 * 1024);
+    let mut clock = json!({});
+    for sequence in 1..=3 {
+        original.sequence = sequence;
+        original.opId = format!("author:{sequence}");
+        let Value::String(text) = &mut original.payload["partRows"][169]["content"] else { panic!() };
+        text.push_str("tail");
+        let exported = sender.export(original.clone(), &receipt, &sender.peerBases(&clock)).unwrap();
+        if sequence > 1 {
+            assert_eq!(exported.payload["partDelta"]["base"], clock["chatMessageBases"][0]);
+            assert!(exported.payload["partRows"][0].is_null());
+            assert_eq!(exported.payload["partRows"][169], "tail");
+            assert!(serde_json::to_vec(&exported).unwrap().len() < 4096);
+        }
+        let restored = receiver.restore(exported).unwrap();
+        assert_eq!(restored, original);
+        receiver.committed(std::iter::once(&restored));
+        receipt.observe(&restored.originDeviceId, restored.sequence);
+        receiver.advertise(&receipt, &mut clock);
+        assert_eq!(clock["chatMessageBases"], json!([digest(&original).unwrap()]));
+        for sync in [&sender, &receiver] {
+            let recent = sync.recent.load();
+            assert!(retainedPartBytes(&recent) <= MAX_CACHED_PART_BYTES);
+            if sequence > 1 { assert!(Arc::ptr_eq(&recent[0].parts[0], &recent[1].parts[0])); }
+        }
+    }
+}
+
+/// Rejects an unfit replacement rather than immediately evicting the acknowledged base.
+#[test]
+fn cache_budget_keeps_large_in_use_base_when_replacement_cannot_fit() {
+    let (sender, receiver) = (ChatMessageSync::default(), ChatMessageSync::default());
+    let first = streamingRevision("single", 1, 1, 5 * 1024 * 1024);
+    let full = sender.export(first.clone(), &SyncReceipt::default(), &[]).unwrap();
+    let restored = receiver.restore(full).unwrap();
+    receiver.committed(std::iter::once(&restored));
+    let mut receipt = SyncReceipt::default();
+    receipt.observe("author", 1);
+    let mut clock = json!({});
+    receiver.advertise(&receipt, &mut clock);
+    let mut replacement = first.clone();
+    replacement.sequence = 2;
+    replacement.opId = "author:2".into();
+    replacement.payload["partRows"][0]["content"] = json!("z".repeat(5 * 1024 * 1024));
+    let full = sender.export(replacement.clone(), &receipt, &sender.peerBases(&clock)).unwrap();
+    assert!(full.payload.get("partDelta").is_none());
+    assert_eq!(receiver.restore(full).unwrap(), replacement);
+    receiver.committed(std::iter::once(&replacement));
+    receipt.observe("author", 2);
+    let mut retained_clock = json!({});
+    receiver.advertise(&receipt, &mut retained_clock);
+    assert_eq!(retained_clock, clock);
+    assert_eq!(sender.peerBases(&clock).len(), 1);
+
+    let mut appended = first.clone();
+    appended.sequence = 3;
+    appended.opId = "author:3".into();
+    let Value::String(text) = &mut appended.payload["partRows"][0]["content"] else { panic!() };
+    text.push_str("tail");
+    let delta = sender.export(appended.clone(), &receipt, &sender.peerBases(&clock)).unwrap();
+    assert_eq!(delta.payload["partRows"][0], json!("tail"));
+    let restored = receiver.restore(delta).unwrap();
+    assert_eq!(restored, appended);
+    receiver.committed(std::iter::once(&restored));
+
+    let oversized = streamingRevision("oversized", 4, 1, MAX_CACHED_PART_BYTES + 1);
+    sender.export(oversized.clone(), &receipt, &[]).unwrap();
+    receiver.committed(std::iter::once(&oversized));
+    for sync in [&sender, &receiver] {
+        let recent = sync.recent.load();
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].hash, digest(&first).unwrap());
+        assert!(retainedPartBytes(&recent) <= MAX_CACHED_PART_BYTES);
+    }
+}

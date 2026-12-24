@@ -155,13 +155,13 @@ void main() {
       Icon captionIcon() => tester.widget<Icon>(
         find.descendant(of: button, matching: find.byType(Icon)),
       );
-      expect(captionIcon().icon, Icons.maximize);
+      expect(captionIcon().icon, Icons.crop_square);
 
       await _nativeMaximized(tester, true);
       expect(captionIcon().icon, Icons.filter_none);
 
       await _nativeMaximized(tester, false);
-      expect(captionIcon().icon, Icons.maximize);
+      expect(captionIcon().icon, Icons.crop_square);
       await _finish(tester);
     },
   );

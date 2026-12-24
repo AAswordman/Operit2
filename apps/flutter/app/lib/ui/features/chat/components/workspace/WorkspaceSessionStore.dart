@@ -14,6 +14,9 @@ class WorkspaceSessionStore {
   WorkspaceSession get current =>
       _current ??= select(workspacePath: null, chatId: null);
 
+  /// Looks up mounted editors without activating or creating a session.
+  WorkspaceSession? forWorkspace(String path) => _sessions[(path.trim(), null)];
+
   /// Shares bound workspaces across chats and isolates unbound chats by identity.
   WorkspaceSession select({
     required String? workspacePath,
@@ -21,6 +24,8 @@ class WorkspaceSessionStore {
   }) {
     final path = workspacePath?.trim();
     final key = path == null || path.isEmpty ? (null, chatId) : (path, null);
-    return _current = _sessions.putIfAbsent(key, WorkspaceSession.new);
+    final session = _sessions.putIfAbsent(key, WorkspaceSession.new);
+    _current = session;
+    return session;
   }
 }

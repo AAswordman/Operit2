@@ -5,7 +5,7 @@ use super::ApiKeyProvider::KeyGetter;
 use super::ProviderHttp::KeyAuthentication;
 use async_trait::async_trait;
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
-use http::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
+use http::header::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex};
@@ -229,15 +229,15 @@ impl OpenAIResponsesProvider {
 
     /// Encodes a Responses payload with the same provider serializer used for transmission.
     pub fn create_request_body(&self, request: &SendMessageRequest) -> Result<Value, AiServiceError> {
-        self.createRequestBodyWithParent(request, &self.parentProvider())
+        self.prepare_request(request).map(|(_, body)| body)
     }
 
-    /// Retains preflight token counters on the parent that will send this request.
-    fn createRequestBodyWithParent(
+    /// Pairs the final Responses body with its request-scoped transport for both send modes.
+    fn prepare_request(
         &self,
         request: &SendMessageRequest,
-        parent: &OpenAIProvider,
-    ) -> Result<Value, AiServiceError> {
+    ) -> Result<(OpenAIProvider, Value), AiServiceError> {
+        let mut parent = self.parentProvider();
         let request_history = super::ProviderResponse::history_for_thinking(&request.chat_history, request.thinking.is_on());
         let mut requestObject = OpenAIResponsesPayloadAdapter::to_responses_request(
             parent.create_request_body_without_thinking_for_history(request, &request_history)?,
@@ -261,7 +261,10 @@ impl OpenAIResponsesProvider {
         if self.responsesProviderType == "OPENAI_CODEX" {
             normalize_codex_responses_body(&mut requestObject);
         }
-        Ok(requestObject)
+        if self.should_attach_prompt_cache_key() {
+            attach_responses_session_header(&mut parent.custom_headers, &requestObject);
+        }
+        Ok((parent, requestObject))
     }
 
     /// Loads a fresh Codex access token before a Codex Responses request.
@@ -360,23 +363,6 @@ impl OpenAIResponsesProvider {
             .collect::<String>();
         Some(format!("operit_resp_{}", &hex[..48]))
     }
-
-    fn headers(&self) -> Result<HeaderMap, AiServiceError> {
-        let mut headers = HeaderMap::new();
-        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-        if self.responsesProviderType == "OPENAI_CODEX" {
-            apply_codex_headers(&mut headers, &self.customHeaders)?;
-        }
-        for (name, value) in &self.customHeaders {
-            headers.insert(
-                HeaderName::from_bytes(name.as_bytes())
-                    .map_err(|error| AiServiceError::RequestFailed(error.to_string()))?,
-                HeaderValue::from_str(value)
-                    .map_err(|error| AiServiceError::RequestFailed(error.to_string()))?,
-            );
-        }
-        Ok(headers)
-    }
 }
 
 /// Adds the ChatGPT account header required by the Codex responses endpoint.
@@ -410,8 +396,8 @@ pub(crate) fn apply_codex_headers(
     Ok(())
 }
 
-/// Copies the derived prompt cache key into the Codex `session-id` header for cache affinity.
-fn attach_codex_session_header(custom_headers: &mut Vec<(String, String)>, request_body: &Value) {
+/// Mirrors the final prompt cache key unless the caller supplied a session header.
+fn attach_responses_session_header(custom_headers: &mut Vec<(String, String)>, request_body: &Value) {
     let Some(session_id) = request_body
         .get("prompt_cache_key")
         .and_then(Value::as_str)
@@ -1056,11 +1042,7 @@ impl AIService for OpenAIResponsesProvider {
         if self.responsesProviderType == "OPENAI_CODEX" {
             request.stream = true;
         }
-        let mut parent = self.parentProvider();
-        let requestBody = self.createRequestBodyWithParent(&request, &parent)?;
-        if self.responsesProviderType == "OPENAI_CODEX" {
-            attach_codex_session_header(&mut parent.custom_headers, &requestBody);
-        }
+        let (mut parent, requestBody) = self.prepare_request(&request)?;
         if request.stream {
             let mut parent_stream = parent.send_prepared_request(request, requestBody).await?;
             let terminalFailure = TerminalFailureState::new();
@@ -1104,7 +1086,7 @@ impl AIService for OpenAIResponsesProvider {
         let response = super::ProviderHttp::post(&self.responsesApiEndpoint)
             .gateway_binding(self.gatewayBinding.clone())
             .key_getter(self.key_getter.clone(), KeyAuthentication::Bearer)
-            .headers(self.headers()?)
+            .headers(parent.headers()?)
             .json(&requestBody)
             .send()
             .await?;

@@ -113,6 +113,10 @@ impl NativeIceHost {
     ) -> HostResult<Arc<dyn IceSession>> {
         let mut settings = SettingEngine::default();
         settings.set_include_loopback_candidate(true);
+        // A verified reflexive pair must be eligible inside the 750 ms direct window.
+        // Host pairs still have priority; do not wait another 500/1000 ms for nomination.
+        settings.set_srflx_acceptance_min_wait(Some(std::time::Duration::ZERO));
+        settings.set_prflx_acceptance_min_wait(Some(std::time::Duration::ZERO));
         if let Some(window) = visualWindow {
             settings.set_ice_timeouts(None, Some(window), None);
         }

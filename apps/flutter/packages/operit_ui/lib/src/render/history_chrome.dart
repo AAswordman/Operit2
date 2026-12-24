@@ -62,6 +62,7 @@ class ThemeConversationStatusHandle extends StatelessWidget {
     super.key,
     required this.isRunning,
     this.unread = false,
+    this.attentionColor,
     required this.tooltip,
     required this.selected,
     required this.hovered,
@@ -72,6 +73,7 @@ class ThemeConversationStatusHandle extends StatelessWidget {
 
   final bool isRunning;
   final bool unread;
+  final Color? attentionColor;
   final String tooltip;
   final bool selected;
   final bool hovered;
@@ -107,7 +109,7 @@ class ThemeConversationStatusHandle extends StatelessWidget {
                     dimColor: restingColor.withValues(alpha: 0.18),
                   )
                 : _ThemeStaticDotsPainter(
-                    color: unread ? activeColor : restingColor,
+                    color: attentionColor ?? (unread ? activeColor : restingColor),
                   ),
           ),
         ),

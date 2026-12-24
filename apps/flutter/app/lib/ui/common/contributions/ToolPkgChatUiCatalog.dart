@@ -5,6 +5,7 @@ import '../../../core/logging/ClientLogger.dart';
 import '../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../features/chat/components/workspace/WorkspaceOverviewModels.dart';
 import 'ChatModelSelection.dart';
+import 'ChatWaitTrace.dart';
 
 /// Reads registered display contracts without retaining plugin business records.
 class ToolPkgChatUiCatalog {
@@ -32,11 +33,16 @@ class ToolPkgChatUiCatalog {
         }
         targets.add((
           id: '$owner/$id',
-          send: (phrase) async => _object(await _invoke(owner, api, {
-            'chatId': chatId,
-            'id': id,
-            'phrase': phrase,
-          }), api)['accepted'] == true,
+          send: (phrase) async =>
+              _object(
+                await _invoke(owner, api, {
+                  'chatId': chatId,
+                  'id': id,
+                  'phrase': phrase,
+                }),
+                api,
+              )['accepted'] ==
+              true,
         ));
       }
       yield targets.length == 1 ? targets.single : null;
@@ -60,12 +66,15 @@ class ToolPkgChatUiCatalog {
                 .getModelBindingForFunction(
                   functionType: core_proxy.FunctionType.chat,
                 )
-          : await clients.chatRuntimeHolderMain.chatModelBinding(
-              chatId: chatId,
-            );
+                .traceChatWait('model.getModelBindingForFunction', chatId)
+          : await clients.chatRuntimeHolderMain
+                .chatModelBinding(chatId: chatId)
+                .traceChatWait('model.chatModelBinding', chatId);
       bindingMs = timer.elapsedMilliseconds;
       stage = 'owners';
-      final owners = await _owners('chat.configuration.resolve');
+      final owners = await _owners(
+        'chat.configuration.resolve',
+      ).traceChatWait('model.owners', chatId);
       ownersMs = timer.elapsedMilliseconds - bindingMs;
       if (owners.isEmpty) {
         return ChatModelSelection(
@@ -81,7 +90,8 @@ class ToolPkgChatUiCatalog {
       stage = 'declarations';
       final apis = await clients.application
           .packageManager()
-          .getToolPkgPublicApis(packageName: owner);
+          .getToolPkgPublicApis(packageName: owner)
+          .traceChatWait('model.getToolPkgPublicApis', chatId);
       declarationsMs = timer.elapsedMilliseconds - bindingMs - ownersMs;
       if (!apis.contains(api)) {
         throw StateError('Chat configuration owner does not publish $api.');
@@ -94,7 +104,7 @@ class ToolPkgChatUiCatalog {
             'providerId': global.providerId,
             'modelId': global.modelId,
           },
-        }),
+        }).traceChatWait('model.chat.model.selection', chatId),
         'chat model selection',
       );
       invocationMs =

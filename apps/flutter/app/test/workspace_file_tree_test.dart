@@ -10,6 +10,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
+import 'package:operit2/ui/common/components/M3LoadingIndicator.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 import 'package:operit2/ui/features/chat/components/workspace/WorkspaceFileBrowserContent.dart';
 import 'package:operit2/ui/features/chat/components/workspace/WorkspaceFileIcon.dart';
@@ -588,10 +589,13 @@ void main() {
       );
       await tester.tap(find.text('src'));
       await tester.pump();
-      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      expect(find.byType(M3LoadingIndicator), findsOneWidget);
+      expect(find.text('加载中'), findsOneWidget);
       await tester.tap(find.byTooltip('刷新'));
       await tester.pumpAndSettle();
       expect(find.text('new.dart'), findsOneWidget);
+      expect(find.byType(M3LoadingIndicator), findsNothing);
+      expect(find.text('加载中'), findsNothing);
       old.complete([_entry('src/stale.dart')]);
       await tester.pumpAndSettle();
       expect(find.text('stale.dart'), findsNothing);
@@ -656,6 +660,34 @@ void main() {
       expect(find.text('main.dart'), findsOneWidget);
     },
   );
+
+  testWidgets('a long filename scrolls to its extension without opening', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(240, 480));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    const name =
+        'release-android-arm64-v8a-production-with-debug-symbols-2026-12-23-signed.apk';
+    await mount(
+      tester,
+      list: (_) async => [_entry(name)],
+      open: (_) async => fail('unexpected open'),
+    );
+    final label = find.text(name);
+    final viewport = find
+        .ancestor(of: label, matching: find.byType(SingleChildScrollView))
+        .first;
+    expect(
+      tester.getTopRight(label).dx,
+      greaterThan(tester.getTopRight(viewport).dx),
+    );
+    await tester.drag(viewport, const Offset(-750, 0));
+    await tester.pumpAndSettle();
+    expect(
+      tester.getTopRight(label).dx,
+      closeTo(tester.getTopRight(viewport).dx, 0.1),
+    );
+  });
 
   testWidgets('narrow panels support deep paths at large text scales', (
     tester,

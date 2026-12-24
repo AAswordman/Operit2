@@ -10,10 +10,133 @@ import 'package:operit2/ui/common/markdown/StreamMarkdownRenderer.dart';
 import 'package:operit2/ui/common/markdown/StreamMarkdownRendererState.dart';
 import 'package:operit2/ui/features/chat/components/part/StructuredMessagePartRenderer.dart';
 
+import 'package:operit2/ui/features/chat/components/part/ThinkToolsXmlNodeGrouper.dart';
+import 'package:operit2/ui/features/chat/components/part/ToolDisplayComponents.dart';
 import 'support/markdown_event_fixture.dart';
 
-/// Verifies malformed and incomplete package calls stay compact beside the reply.
+/// Checks package presentation for both stored parts and live receipts.
 void main() {
+  testWidgets('attaches repeated and implicit waits to their own proxy', (
+    tester,
+  ) async {
+    final first = _receipt(2, 'call-1', 'a', 'running');
+    final second = _receipt(3, 'call-2', 'b', 'running');
+    final progress = _receipt(5, 'wait-4', 'b', 'running');
+    final failed = _receipt(7, 'wait-6', 'a', 'failed');
+    final done = _receipt(9, 'wait-8', 'b', 'completed');
+    await tester.pumpWidget(
+      _messageApp([
+        _proxyCall(),
+        _proxyCall(sequence: 1, callId: 'call-2'),
+        first,
+        second,
+        _wait(4, 'b'),
+        progress,
+        _wait(6),
+        failed,
+        _wait(8, 'b'),
+        done,
+        _wait(10, 'other'),
+        _receipt(11, 'wait-10', 'other', 'completed'),
+      ]),
+    );
+    await tester.pumpAndSettle();
+    final rows = tester
+        .widgetList<ToolCallRow>(find.byType(ToolCallRow))
+        .toList();
+    expect(rows, hasLength(3));
+    expect(
+      rows[0].presentation.result,
+      '${first.content}\n\n${failed.content}',
+    );
+    expect(rows[0].presentation.isSuccess, isFalse);
+    expect(
+      rows[1].presentation.result,
+      '${second.content}\n\n${progress.content}\n\n${done.content}',
+    );
+    expect(rows[1].presentation.isSuccess, isTrue);
+    expect(rows[2].presentation.toolName, 'package_wait');
+  });
+
+  testWidgets('a folded group stays timed until its last wait finishes', (
+    tester,
+  ) async {
+    final source = StreamController<Object>();
+    addTearDown(source.close);
+    await tester.pumpWidget(
+      _messageApp(
+        const [],
+        contentStream: source.stream,
+        grouper: const ThinkToolsXmlNodeGrouper(showThinkingProcess: true),
+      ),
+    );
+    final start = DateTime.now().millisecondsSinceEpoch - 12000;
+
+    /// Uses the stream clock for the same part boundaries as the core.
+    void emit(MessagePart part, int seconds) {
+      source.add(_partEvent(part));
+      source.add(
+        MarkdownStreamEvent.fromJson({
+          'chatId': 'test',
+          'type': 'messageEvent',
+          'value': jsonEncode(
+            AiResponseEvent.timing(
+              partId: part.partId,
+              atMs: start + seconds * 1000,
+              completed: false,
+            ).toJson(),
+          ),
+        }),
+      );
+    }
+
+    emit(_proxyCall(), 0);
+    emit(_receipt(1, 'call-1', 'a', 'running'), 1);
+    await tester.pump();
+    await tester.pump(markdownStreamRenderInterval);
+    expect(find.byType(ToolCallRow), findsNothing);
+    expect(find.textContaining('super_admin:terminal'), findsOneWidget);
+    emit(
+      const MessagePart(
+        partId: 'text',
+        sequence: 2,
+        kind: MessagePartKind.markdown,
+        content: 'Progress',
+        toolCallId: null,
+        toolName: null,
+        attributes: {},
+      ),
+      2,
+    );
+    emit(_wait(3, 'a'), 3);
+    emit(_receipt(4, 'wait-3', 'a', 'running'), 4);
+    emit(_wait(5, 'a'), 5);
+    await tester.pump();
+    await tester.pump(markdownStreamRenderInterval);
+    await tester.pump(const Duration(milliseconds: 300));
+    final header = find.textContaining('正在执行 (');
+    expect(header, findsOneWidget);
+    expect(
+      tester.widget<Text>(header).style!.color,
+      Theme.of(tester.element(header)).colorScheme.primary,
+    );
+    expect(find.textContaining('1 次调用 · super_admin:terminal'), findsOneWidget);
+    expect(find.byType(ToolCallRow), findsNothing);
+    emit(_receipt(6, 'wait-5', 'a', 'completed'), 12);
+    await tester.pump();
+    await tester.pump(markdownStreamRenderInterval);
+    expect(header, findsNothing);
+    expect(find.text('已完成 (12s) · 1 次调用'), findsOneWidget);
+    expect(find.textContaining('super_admin:terminal'), findsNothing);
+    await tester.tap(find.textContaining('已完成'));
+    await tester.pump();
+    expect(
+      tester.widget<ToolCallRow>(find.byType(ToolCallRow)).isStreaming,
+      isFalse,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets(
     'keeps the reply visible when a completed proxy payload is invalid',
     (tester) async {
@@ -83,37 +206,42 @@ void main() {
 }
 
 /// Builds the localized structured-message surface used by these rendering cases.
-Widget _messageApp(List<MessagePart> parts, {Stream<Object>? contentStream}) =>
-    MaterialApp(
-      locale: const Locale('zh'),
-      localizationsDelegates: AppLocalizations.localizationsDelegates,
-      supportedLocales: AppLocalizations.supportedLocales,
-      home: Scaffold(
-        body: StreamingStructuredMessageRenderer(
-          parts: parts,
-          contentStream: contentStream,
-          isComplete: contentStream == null,
-          textColor: Colors.black,
-          backgroundColor: Colors.white,
-          showThinkingProcess: true,
-          nodeGrouper: const NoopMarkdownNodeGrouper(),
-          streamState: StreamMarkdownRendererState(),
-          splitMarkdownContent: splitMarkdownEventFixture,
-        ),
-      ),
-    );
+Widget _messageApp(
+  List<MessagePart> parts, {
+  Stream<Object>? contentStream,
+  MarkdownNodeGrouper grouper = const NoopMarkdownNodeGrouper(),
+}) => MaterialApp(
+  locale: const Locale('zh'),
+  localizationsDelegates: AppLocalizations.localizationsDelegates,
+  supportedLocales: AppLocalizations.supportedLocales,
+  home: Scaffold(
+    body: StreamingStructuredMessageRenderer(
+      parts: parts,
+      contentStream: contentStream,
+      isComplete: contentStream == null,
+      textColor: Colors.black,
+      backgroundColor: Colors.white,
+      showThinkingProcess: true,
+      nodeGrouper: grouper,
+      streamState: StreamMarkdownRendererState(),
+      splitMarkdownContent: splitMarkdownEventFixture,
+    ),
+  ),
+);
 
 /// Creates a package call with either canonical or deliberately malformed arguments.
 MessagePart _proxyCall({
+  int sequence = 0,
+  String callId = 'call-1',
   ToolArgumentValue? params,
   bool includeParams = true,
   bool incomplete = false,
 }) => MessagePart(
-  partId: 'package-call',
-  sequence: 0,
+  partId: 'package-$callId',
+  sequence: sequence,
   kind: MessagePartKind.toolCall,
   content: '',
-  toolCallId: 'call-1',
+  toolCallId: callId,
   toolName: 'package_proxy',
   attributes: const {},
   arguments: ToolCallArguments(
@@ -129,6 +257,41 @@ MessagePart _proxyCall({
   ),
   incomplete: incomplete,
 );
+
+/// Builds an explicit or server-selected wait request.
+MessagePart _wait(int sequence, [String? id]) => MessagePart(
+  partId: 'wait-$sequence',
+  sequence: sequence,
+  kind: MessagePartKind.toolCall,
+  content: '',
+  toolName: 'package_wait',
+  toolCallId: 'wait-$sequence',
+  attributes: const {},
+  arguments: ToolCallArguments(
+    values: {
+      if (id != null) 'execution_id': ToolArgumentValue.string(text: id),
+    },
+  ),
+);
+
+/// Wait transport succeeds even when the underlying package execution fails.
+MessagePart _receipt(int sequence, String callId, String id, String status) =>
+    MessagePart(
+      partId: 'result-$callId',
+      sequence: sequence,
+      kind: MessagePartKind.toolResult,
+      content: jsonEncode({
+        'execution_id': id,
+        'tool_name': 'super_admin:terminal',
+        'status': status,
+        'output': [sequence],
+      }),
+      toolName: callId.startsWith('wait-')
+          ? 'package_wait'
+          : 'super_admin:terminal',
+      toolCallId: callId,
+      attributes: const {'status': 'success'},
+    );
 
 /// Wraps one structured message part in the production semantic event envelope.
 MarkdownStreamEvent _partEvent(MessagePart part) =>

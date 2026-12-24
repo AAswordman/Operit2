@@ -303,6 +303,7 @@ impl RuntimeTaskQueue {
     }
 
     /// Reserves both phases together; suspended movable futures retain their original reservation.
+    #[track_caller]
     pub(crate) fn schedulePooled(
         &self,
         name: &str,

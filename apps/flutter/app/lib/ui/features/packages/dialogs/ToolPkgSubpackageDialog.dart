@@ -8,6 +8,7 @@ import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../components/StoreVisuals.dart';
 import '../utils/PackageDisplayUtils.dart';
+import 'PackageEnvironmentVariablesDialog.dart';
 
 /// Shows one ToolPkg subpackage's full metadata and executable tools.
 class ToolPkgSubpackageDialog extends StatefulWidget {
@@ -31,9 +32,9 @@ class _ToolPkgSubpackageDialogState extends State<ToolPkgSubpackageDialog> {
   @override
   void initState() {
     super.initState();
-    _package = widget.clients.application
-        .packageManager()
-        .getPackageTools(packageName: widget.subpackage.packageName);
+    _package = widget.clients.application.packageManager().getPackageTools(
+      packageName: widget.subpackage.packageName,
+    );
   }
 
   @override
@@ -96,21 +97,36 @@ class _ToolPkgSubpackageDialogState extends State<ToolPkgSubpackageDialog> {
                       ),
                     );
                   }
-                  final tools =
-                      snapshot.data?.tools ?? const <core_proxy.PackageTool>[];
-                  if (tools.isEmpty) {
+                  final package = snapshot.data;
+                  if (package == null) {
                     return const SizedBox.shrink();
                   }
+                  final tools = package.tools;
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
-                      const SizedBox(height: 16),
-                      Text(
-                        '${context.l10n.toolApprovalToolLabel} · ${tools.length}',
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          fontWeight: OperitFontWeight.bold,
+                      if (package.env.isNotEmpty)
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.key_outlined),
+                          label: Text(
+                            context.l10n.packageConfigureEnvironmentVariables,
+                          ),
+                          onPressed: () =>
+                              PackageEnvironmentVariablesDialog.show(
+                                context: context,
+                                clients: widget.clients,
+                                package: package,
+                              ),
                         ),
-                      ),
+                      if (tools.isNotEmpty) ...[
+                        const SizedBox(height: 16),
+                        Text(
+                          '${context.l10n.toolApprovalToolLabel} · ${tools.length}',
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: OperitFontWeight.bold,
+                          ),
+                        ),
+                      ],
                       for (final tool in tools)
                         Padding(
                           padding: const EdgeInsets.only(top: 10),

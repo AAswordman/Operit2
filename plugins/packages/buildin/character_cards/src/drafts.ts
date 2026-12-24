@@ -12,6 +12,7 @@ export function createCharacterDraft(): Card {
     otherContentChat: "", otherContentVoice: "", avatarUri: null, attachedTagIds: [],
     advancedCustomPrompt: "", marks: "", chatModelBindingMode: "FOLLOW_GLOBAL", chatModelId: null, chatProviderId: null,
     ttsConfigId: null, themeConfigId: null, memoryBindingMode: "CHARACTER", sharedMemoryId: null, sharedMemoryMounts: [],
+    memoryRecallEnabled: true,
     toolAccessConfig: { enabled: false, allowedBuiltinTools: [], allowedPackages: [], allowedSkills: [], allowedMcpServers: [] },
     sortOrder: 0, createdAt: 0, updatedAt: 0,
   };

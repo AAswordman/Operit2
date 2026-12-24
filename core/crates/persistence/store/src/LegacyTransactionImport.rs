@@ -41,7 +41,7 @@ impl Read for JournalReader<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let length = buffer
             .len()
-            .min(JOURNAL_READ_BYTES)
+            .min(1024 * 1024)
             .min(self.remaining.min(usize::MAX as u64) as usize);
         if length == 0 {
             return Ok(0);

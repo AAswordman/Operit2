@@ -127,3 +127,26 @@ test("avatar storage: migration rejects a concurrently changed avatar without ov
   await assert.rejects(env.migrate, /avatar changed during migration/);
   assert.equal(env.disk.readState().cards[0].avatarUri, "https://fixture.invalid/new-avatar.png");
 });
+
+/** Maps the imported VFS file to the fixture while keeping shared writes on disk. */
+test("avatar storage: Operit1 avatars use shared binary writes once the source is available", async testContext => {
+  const env = await environment(testContext);
+  const uri = "/operitapp/data/imported/operit1/files/avatar_role_1.png";
+  const files = env.disk.files, { exists, readBinary } = files;
+  let available = false;
+  files.exists = path => path === uri && !available ? Promise.resolve({ exists: false }) : exists(path === uri ? env.source : path);
+  files.readBinary = path => readBinary(path === uri ? env.source : path);
+  await env.storage.configuration.cards.edit(preferences => {
+    const card = preferences.get("record_avatar-role");
+    preferences.set("record_avatar-role", { ...card, avatarUri: uri });
+  });
+  await env.reopen();
+  assert.equal(env.disk.readState().cards[0].avatarUri, uri);
+  available = true;
+  const repository = await env.reopen();
+  const saved = await repository.getCharacter("avatar-role");
+  assert.ok(saved.avatarUri.startsWith(env.disk.globals.ToolPkg.getSpaceDataDir() + "/avatars/"));
+  assert.deepEqual(await readFile(saved.avatarUri), image);
+  await env.reopen();
+  assert.equal(env.disk.calls.filter(call => call.method === "writeBinary").length, 1);
+});

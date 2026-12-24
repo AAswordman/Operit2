@@ -117,6 +117,18 @@ void main() {
     }
 
     await rightClick('my%20file.zip');
+    for (final label in ['Show in file manager', 'Open with default app']) {
+      final text = find.text(label);
+      final item = find.ancestor(
+        of: text,
+        matching: find.byWidgetPredicate((widget) => widget is PopupMenuItem),
+      );
+      expect(tester.getSize(item).height, 32);
+      expect(tester.getSize(item).width, lessThanOrEqualTo(260));
+      expect(tester.widget<Text>(text).style?.fontSize, 12.5);
+    }
+    expect(find.byIcon(Icons.folder_open_outlined), findsOneWidget);
+    expect(find.byIcon(Icons.open_in_new), findsOneWidget);
     await tester.tap(find.text('Show in file manager'));
     await tester.pumpAndSettle();
     expect(bridge.command, [

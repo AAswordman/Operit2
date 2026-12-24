@@ -16,13 +16,11 @@ class _TtsSectionData {
 class _SttSectionData {
   const _SttSectionData({
     required this.sttConfigs,
-    required this.currentSttConfigId,
     required this.sttProviderCatalogEntries,
     required this.modelsByProviderType,
   });
 
   final List<core_proxy.SttConfig> sttConfigs;
-  final String? currentSttConfigId;
   final List<core_proxy.SttProviderCatalogEntry> sttProviderCatalogEntries;
   final Map<String, List<core_proxy.AvailableSttModel>> modelsByProviderType;
 }
@@ -283,11 +281,11 @@ String _ttsConfigModelVoiceText(
 /// Protects the independent current configuration without reverse actor-usage lookup.
 String? _ttsConfigDeleteBlockedReason(
   core_proxy.CoreOperitModelTtsConfigTtsConfig config,
-  String currentConfigId,
+  String? currentConfigId,
   AppLocalizations l10n,
 ) {
   final id = config.id.trim();
-  if (id == currentConfigId.trim()) {
+  if (id == currentConfigId?.trim()) {
     return l10n.settingsTtsCurrentConfigCannotDelete;
   }
   return null;
@@ -295,11 +293,11 @@ String? _ttsConfigDeleteBlockedReason(
 
 /// Returns why an entire TTS provider group cannot be deleted.
 String? _ttsProviderGroupDeleteBlockedReason(
-  _TtsProviderGroup group,
-  String currentConfigId,
+  List<core_proxy.CoreOperitModelTtsConfigTtsConfig> configs,
+  String? currentConfigId,
   AppLocalizations l10n,
 ) {
-  for (final config in group.configs) {
+  for (final config in configs) {
     final reason = _ttsConfigDeleteBlockedReason(config, currentConfigId, l10n);
     if (reason != null) {
       return reason;

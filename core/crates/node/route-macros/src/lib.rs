@@ -140,6 +140,8 @@ fn expand_owned_core_route(arguments: CoreRouteArguments, mut function: ImplItem
     let local = format_ident!("__operit_core_local_{}", original);
     let call = format_ident!("__operit_core_route_call_{}", original);
     let push = format_ident!("__operit_core_route_push_{}", original);
+    let watch_snapshot = format_ident!("__operit_core_route_watch_snapshot_{}", original);
+    let watch = format_ident!("__operit_core_route_watch_{}", original);
     let binding = format_ident!("__operit_core_binding_{}", original);
     let permission = format_ident!("__operit_core_permission_{}", original);
     let binding_name = arguments.binding.to_string();
@@ -162,6 +164,7 @@ fn expand_owned_core_route(arguments: CoreRouteArguments, mut function: ImplItem
     });
     let route_args = quote! { operit_rslink_runtime::core_route_args(vec![#(#entries),*]) };
     let logical_output: ReturnType = syn::parse_quote!(-> #output);
+    let is_state_flow = return_type_is_state_flow(&logical_output);
     let decode_response = route_call_decode(&logical_output);
     let remote = if let Some((input, _)) = reverse.first() {
         quote! { operit_rslink_runtime::core_route_reverse_stream(
@@ -171,6 +174,46 @@ fn expand_owned_core_route(arguments: CoreRouteArguments, mut function: ImplItem
             runtime.as_ref(), stringify!(#original), args).await;
         #decode_response
     } };
+    let route_dispatch = if is_state_flow {
+        quote! {
+            if let Some(runtime) = operit_link::coreRouteRuntime() {
+                let args = #route_args;
+                if runtime.shouldRouteWatch(stringify!(#original), &args)
+                    .expect("annotated route resolution failed") {
+                    return Box::pin(async move {
+                        match operit_rslink_runtime::core_route_state_flow(
+                            runtime.clone(), stringify!(#original), args,
+                        ).await {
+                            Ok(flow) => flow,
+                            Err(error) => panic!("annotated route watch failed: {:?}", error),
+                        }
+                    }) as std::pin::Pin<Box<dyn std::future::Future<Output = #output> + 'static>>;
+                }
+                if runtime.shouldUseLocalWatchSource(stringify!(#original), &args)
+                    .expect("annotated route local source resolution failed") {
+                    let pending = self.#local(#(#names),*);
+                    return Box::pin(async move {
+                        match operit_rslink_runtime::core_route_state_flow_with_local_source(
+                            runtime.clone(), stringify!(#original), args, pending.await,
+                        ).await {
+                            Ok(flow) => flow,
+                            Err(error) => panic!("annotated route watch with local source failed: {:?}", error),
+                        }
+                    }) as std::pin::Pin<Box<dyn std::future::Future<Output = #output> + 'static>>;
+                }
+            }
+        }
+    } else {
+        quote! {
+            if let Some(runtime) = operit_link::coreRouteRuntime() {
+                let args = #route_args;
+                if runtime.shouldRoute(stringify!(#original), &args).expect("annotated route resolution failed") {
+                    return Box::pin(async move { #remote })
+                        as std::pin::Pin<Box<dyn std::future::Future<Output = #output> + 'static>>;
+                }
+            }
+        }
+    };
     let signature = function.sig.clone();
     let attrs = function.attrs.clone();
     let vis = function.vis.clone();
@@ -195,6 +238,40 @@ fn expand_owned_core_route(arguments: CoreRouteArguments, mut function: ImplItem
             })();
             async move { pending?.await.map_err(|error| operit_link::CoreLinkError::internal(error.to_string())) }
         }
+    } } else if is_state_flow { quote! {
+        /// Captures the local watch source before releasing the service borrow.
+        #[doc(hidden)]
+        #vis fn #watch_snapshot(&mut self, request: &operit_link::CoreWatchRequest)
+            -> impl std::future::Future<Output = Result<operit_link::CoreValue, operit_link::CoreLinkError>> + 'static {
+            let pending = (|| -> Result<_, operit_link::CoreLinkError> {
+                let mut args = operit_rslink_runtime::object_args(request.args.clone())?;
+                #(#decode)*
+                Ok(self.#local(#(#names),*))
+            })();
+            async move {
+                let state_flow = pending?.await;
+                operit_rslink_runtime::to_core_value(state_flow.value())
+            }
+        }
+
+        /// Captures the local watch source and opens its stream without borrowing the service.
+        #[doc(hidden)]
+        #vis fn #watch(
+            &mut self, request: operit_link::CoreWatchRequest,
+            attachmentAdopter: std::sync::Arc<
+                dyn Fn(Vec<operit_link::CoreStreamAttachment>) + Send + Sync,
+            >,
+        ) -> impl std::future::Future<Output = Result<operit_link::CoreEventStream, operit_link::CoreLinkError>> + 'static {
+            let pending = (|| -> Result<_, operit_link::CoreLinkError> {
+                let mut args = operit_rslink_runtime::object_args(request.args.clone())?;
+                #(#decode)*
+                Ok(self.#local(#(#names),*))
+            })();
+            async move {
+                let state_flow = pending?.await;
+                operit_rslink_runtime::core_state_flow_event_stream(state_flow, request, attachmentAdopter)
+            }
+        }
     } } else { quote! {
         /// Captures a value operation before releasing the chat runtime lock.
         #[doc(hidden)]
@@ -212,13 +289,7 @@ fn expand_owned_core_route(arguments: CoreRouteArguments, mut function: ImplItem
     Ok(quote! {
         #(#attrs)*
         #vis #signature {
-            if let Some(runtime) = operit_link::coreRouteRuntime() {
-                let args = #route_args;
-                if runtime.shouldRoute(stringify!(#original), &args).expect("annotated route resolution failed") {
-                    return Box::pin(async move { #remote })
-                        as std::pin::Pin<Box<dyn std::future::Future<Output = #output> + 'static>>;
-                }
-            }
+            #route_dispatch
             Box::pin(self.#local(#(#names),*))
                 as std::pin::Pin<Box<dyn std::future::Future<Output = #output> + 'static>>
         }
@@ -537,92 +608,124 @@ fn render_route_helpers(
     } else {
         quote! { self.#local_name(#(#call_arguments),*) }
     };
+    let asynchronous = function.sig.asyncness.is_some();
     if event_stream {
-        return quote! {
-            /// Rejects snapshots for an ordered event source without a current value.
-            #[doc(hidden)]
-            pub async fn #watch_snapshot_helper_name(
-                &mut self, _request: &operit_link::CoreWatchRequest,
-            ) -> Result<operit_link::CoreValue, operit_link::CoreLinkError> {
+        let snapshot = render_route_helper(
+            asynchronous,
+            watch_snapshot_helper_name,
+            quote! { _request: &operit_link::CoreWatchRequest },
+            quote! { operit_link::CoreValue },
+            quote! {
                 Err(operit_link::CoreLinkError::new("EVENT_STREAM_HAS_NO_SNAPSHOT", "Event streams require a watch"))
-            }
-
-            /// Opens the annotated local event source through the shared Link stream adapter.
-            #[doc(hidden)]
-            pub async fn #watch_helper_name(
-                &mut self, request: operit_link::CoreWatchRequest,
-                _attachmentAdopter: std::sync::Arc<dyn Fn(Vec<operit_link::CoreStreamAttachment>) + Send + Sync>,
-            ) -> Result<operit_link::CoreEventStream, operit_link::CoreLinkError> {
+            },
+        );
+        let watch = render_route_helper(
+            asynchronous,
+            watch_helper_name,
+            quote! {
+                request: operit_link::CoreWatchRequest,
+                _attachmentAdopter: std::sync::Arc<dyn Fn(Vec<operit_link::CoreStreamAttachment>) + Send + Sync>
+            },
+            quote! { operit_link::CoreEventStream },
+            quote! {
                 let mut __core_args = operit_rslink_runtime::object_args(request.args.clone())?;
                 #(#decode_statements)*
                 Ok(operit_rslink_runtime::core_json_event_stream(#call_expression, request))
-            }
+            },
+        );
+        return quote! {
+            /// Rejects snapshots for an ordered event source without a current value.
+            #snapshot
+
+            /// Opens the annotated local event source through the shared Link stream adapter.
+            #watch
         };
     }
     let return_encoding = render_return_encoding(&function.sig.output);
     let is_state_flow = return_type_is_state_flow(&function.sig.output);
-    let call_helper_body = quote! {
-        #[doc(hidden)]
-        pub async fn #call_helper_name(
-            &mut self,
-            request: operit_link::CoreCallRequest,
-        ) -> Result<operit_link::CoreValue, operit_link::CoreLinkError> {
-            let mut __core_args = operit_rslink_runtime::object_args(request.args)?;
-            #(#decode_statements)*
-            let __core_result = #call_expression;
-            #return_encoding
-        }
-    };
-
-    let call_helper = if is_state_flow {
-        quote! {}
-    } else {
-        call_helper_body
-    };
     if !is_state_flow {
-        return quote! { #call_helper };
+        let call = render_route_helper(
+            asynchronous,
+            call_helper_name,
+            quote! { request: operit_link::CoreCallRequest },
+            quote! { operit_link::CoreValue },
+            quote! {
+                let mut __core_args = operit_rslink_runtime::object_args(request.args)?;
+                #(#decode_statements)*
+                let __core_result = #call_expression;
+                #return_encoding
+            },
+        );
+        return quote! {
+            /// Encodes one local value operation for the Link call protocol.
+            #call
+        };
     }
-    let snapshot_expression = if function.sig.asyncness.is_some() {
-        quote! { self.#local_name(#(#call_arguments),*).await.value() }
-    } else {
-        quote! { self.#local_name(#(#call_arguments),*).value() }
-    };
-    let watch_expression = if function.sig.asyncness.is_some() {
-        quote! { self.#local_name(#(#call_arguments),*).await }
-    } else {
-        quote! { self.#local_name(#(#call_arguments),*) }
-    };
-    let watch_snapshot_helper = quote! {
-        #[doc(hidden)]
-        pub async fn #watch_snapshot_helper_name(
-            &mut self,
-            request: &operit_link::CoreWatchRequest,
-        ) -> Result<operit_link::CoreValue, operit_link::CoreLinkError> {
+    let snapshot = render_route_helper(
+        asynchronous,
+        watch_snapshot_helper_name,
+        quote! { request: &operit_link::CoreWatchRequest },
+        quote! { operit_link::CoreValue },
+        quote! {
             let mut __core_args = operit_rslink_runtime::object_args(request.args.clone())?;
             #(#decode_statements)*
-            operit_rslink_runtime::to_core_value(#snapshot_expression)
-        }
-    };
-    let watch_helper = quote! {
-        #[doc(hidden)]
-        pub async fn #watch_helper_name(
-            &mut self,
+            operit_rslink_runtime::to_core_value((#call_expression).value())
+        },
+    );
+    let watch = render_route_helper(
+        asynchronous,
+        watch_helper_name,
+        quote! {
             request: operit_link::CoreWatchRequest,
             attachmentAdopter: std::sync::Arc<
                 dyn Fn(Vec<operit_link::CoreStreamAttachment>) + Send + Sync,
-            >,
-        ) -> Result<operit_link::CoreEventStream, operit_link::CoreLinkError> {
+            >
+        },
+        quote! { operit_link::CoreEventStream },
+        quote! {
             let mut __core_args = operit_rslink_runtime::object_args(request.args.clone())?;
             #(#decode_statements)*
-            let state_flow = #watch_expression;
+            let state_flow = #call_expression;
             operit_rslink_runtime::core_state_flow_event_stream(
                 state_flow,
                 request,
                 attachmentAdopter,
             )
+        },
+    );
+    quote! {
+        /// Reads the current local StateFlow value for a Link snapshot.
+        #snapshot
+
+        /// Opens the local StateFlow through the shared Link stream adapter.
+        #watch
+    }
+}
+
+/// Keeps async sources lazy and completes synchronous operations before returning an owned ready future.
+fn render_route_helper(
+    asynchronous: bool,
+    name: &Ident,
+    parameters: proc_macro2::TokenStream,
+    output: proc_macro2::TokenStream,
+    body: proc_macro2::TokenStream,
+) -> proc_macro2::TokenStream {
+    let result = quote! { Result<#output, operit_link::CoreLinkError> };
+    if asynchronous {
+        quote! {
+            #[doc(hidden)]
+            pub async fn #name(&mut self, #parameters) -> #result {
+                #body
+            }
         }
-    };
-    quote! { #call_helper #watch_snapshot_helper #watch_helper }
+    } else {
+        quote! {
+            #[doc(hidden)]
+            pub fn #name(&mut self, #parameters) -> std::future::Ready<#result> {
+                std::future::ready((|| -> #result { #body })())
+            }
+        }
+    }
 }
 
 /// Returns an owned type suitable for decoding one wire argument.
@@ -793,4 +896,140 @@ pub fn before_change_route(_attribute: TokenStream, item: TokenStream) -> TokenS
 #[proc_macro_attribute]
 pub fn after_change_route(_attribute: TokenStream, item: TokenStream) -> TokenStream {
     item
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use quote::ToTokens;
+
+    /// Expands a sample route into methods without requiring the node runtime dependencies.
+    fn expanded_methods(function: ImplItemFn, stream: bool) -> Vec<ImplItemFn> {
+        let arguments = CoreRouteArguments {
+            binding: syn::parse_quote!(chat_id),
+            permission: syn::parse_quote!(""),
+            sdk: false,
+            stream,
+        };
+        let expanded = expand_core_route(arguments, function).expect("route expansion");
+        let implementation: syn::ItemImpl = syn::parse2(quote! { impl Service { #expanded } })
+            .expect("generated methods must parse");
+        implementation.items.into_iter().filter_map(|item| match item {
+            syn::ImplItem::Fn(method) => Some(method),
+            _ => None,
+        }).collect()
+    }
+
+    /// Selects the protocol helpers generated for one sample route.
+    fn protocol_helpers(methods: &[ImplItemFn]) -> Vec<&ImplItemFn> {
+        methods.iter().filter(|method| {
+            method.sig.ident.to_string().starts_with("__operit_core_route_")
+        }).collect()
+    }
+
+    /// Checks that synchronous call, StateFlow, and event helpers complete before returning Ready.
+    #[test]
+    fn synchronous_helpers_return_owned_ready_results() {
+        let cases: [(ImplItemFn, bool, usize); 3] = [
+            (syn::parse_quote! {
+                pub fn sample(&mut self, chat_id: String) -> Result<(), String> { Ok(()) }
+            }, false, 1),
+            (syn::parse_quote! {
+                pub fn sample(&mut self, chat_id: String) -> StateFlow<String> { unimplemented!() }
+            }, false, 2),
+            (syn::parse_quote! {
+                pub fn sample(&mut self, chat_id: String) -> Events { unimplemented!() }
+            }, true, 2),
+        ];
+        for (source, stream, count) in cases {
+            let methods = expanded_methods(source, stream);
+            let helpers = protocol_helpers(&methods);
+            assert_eq!(helpers.len(), count);
+            for helper in helpers {
+                assert!(helper.sig.asyncness.is_none());
+                let ReturnType::Type(_, output) = &helper.sig.output else { panic!("missing output") };
+                let Type::Path(output) = output.as_ref() else { panic!("expected concrete Ready") };
+                assert_eq!(output.path.segments.last().unwrap().ident, "Ready");
+                let [syn::Stmt::Expr(syn::Expr::Call(ready), None)] = helper.block.stmts.as_slice()
+                    else { panic!("expected immediate ready result") };
+                assert_eq!(ready.func.to_token_stream().to_string(), "std :: future :: ready");
+                let syn::Expr::Call(operation) = &ready.args[0] else { panic!("operation must run immediately") };
+                let syn::Expr::Paren(operation) = operation.func.as_ref() else { panic!("expected closure") };
+                let syn::Expr::Closure(operation) = operation.expr.as_ref() else { panic!("expected closure") };
+                assert!(operation.asyncness.is_none());
+            }
+        }
+    }
+
+    /// Checks that genuinely async sources retain their existing async protocol helpers.
+    #[test]
+    fn asynchronous_helpers_remain_async() {
+        let cases: [(ImplItemFn, bool, usize); 3] = [
+            (syn::parse_quote! {
+                pub async fn sample(&mut self, chat_id: String) -> String { chat_id }
+            }, false, 1),
+            (syn::parse_quote! {
+                pub async fn sample(&mut self, chat_id: String) -> StateFlow<String> { unimplemented!() }
+            }, false, 2),
+            (syn::parse_quote! {
+                pub async fn sample(&mut self, chat_id: String) -> Events { unimplemented!() }
+            }, true, 2),
+        ];
+        for (source, stream, count) in cases {
+            let methods = expanded_methods(source, stream);
+            let helpers = protocol_helpers(&methods);
+            assert_eq!(helpers.len(), count);
+            assert!(helpers.iter().all(|helper| helper.sig.asyncness.is_some()));
+        }
+    }
+
+    /// Collects exact generated identifiers for checking watch versus call protocol selection.
+    fn identifiers(tokens: proc_macro2::TokenStream) -> std::collections::BTreeSet<String> {
+        let mut names = std::collections::BTreeSet::new();
+        for token in tokens {
+            match token {
+                proc_macro2::TokenTree::Ident(name) => { names.insert(name.to_string()); }
+                proc_macro2::TokenTree::Group(group) => names.extend(identifiers(group.stream())),
+                _ => {}
+            }
+        }
+        names
+    }
+
+    /// Checks owned StateFlow capture, static helper futures, and watch-specific remote dispatch.
+    #[test]
+    fn owned_state_flow_uses_static_watch_helpers_and_watch_routing() {
+        let methods = expanded_methods(syn::parse_quote! {
+            pub fn sample(&mut self, chat_id: String)
+                -> impl std::future::Future<Output = StateFlow<String>> + 'static {
+                unimplemented!()
+            }
+        }, false);
+        let helpers = protocol_helpers(&methods);
+        assert_eq!(helpers.len(), 2);
+        for helper in helpers {
+            assert!(helper.sig.asyncness.is_none());
+            assert!(owned_future_output(&helper.sig.output).is_some());
+            let [syn::Stmt::Local(capture), syn::Stmt::Expr(syn::Expr::Async(poll), None)] = helper.block.stmts.as_slice()
+                else { panic!("capture must precede the returned async block") };
+            let expected: syn::Stmt = syn::parse_quote! {
+                let pending = (|| -> Result<_, operit_link::CoreLinkError> {
+                    let mut args = operit_rslink_runtime::object_args(request.args.clone())?;
+                    let chat_id: String = operit_rslink_runtime::decode_core_arg(&mut args, stringify!(chat_id))?;
+                    Ok(self.__operit_core_local_sample(chat_id))
+                })();
+            };
+            assert_eq!(capture.to_token_stream().to_string(), expected.to_token_stream().to_string());
+            let names = identifiers(poll.to_token_stream());
+            assert!(!names.contains("self"));
+            assert!(names.contains("pending"));
+            assert!(names.contains("await"));
+        }
+        let wrapper = methods.iter().find(|method| method.sig.ident == "sample").unwrap();
+        let names = identifiers(wrapper.block.to_token_stream());
+        for name in ["shouldRouteWatch", "shouldUseLocalWatchSource", "core_route_state_flow", "core_route_state_flow_with_local_source"] {
+            assert!(names.contains(name), "missing watch dispatch: {name}");
+        }
+        assert!(!names.contains("core_route_call_response"));
+    }
 }

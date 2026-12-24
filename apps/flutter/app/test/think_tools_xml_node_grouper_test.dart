@@ -395,6 +395,8 @@ void main() {
         ..add(_markdownBlockStart(3, nodeType: 'HtmlBreak'));
       await tester.pump(const Duration(milliseconds: 250));
 
+      await tester.tap(find.textContaining('Executing'));
+      await tester.pump();
       expect(find.text('read_file'), findsOneWidget);
       expect(find.byType(StreamingCursor), findsOneWidget);
       expect(
@@ -459,7 +461,7 @@ void main() {
         );
       await tester.pump(const Duration(milliseconds: 250));
 
-      expect(find.text('read_file'), findsOneWidget);
+      expect(find.textContaining('read_file'), findsOneWidget);
 
       await controller.close();
     });
@@ -506,7 +508,7 @@ void main() {
             '<tool name="read_file"><param name="path">README.md</param></tool>',
       );
       await tester.pump(const Duration(milliseconds: 250));
-      expect(find.text('read_file'), findsOneWidget);
+      expect(find.textContaining('read_file'), findsOneWidget);
 
       _emitRsXmlBlock(
         controller,
@@ -514,7 +516,7 @@ void main() {
         xml: '<tool_result name="read_file">ok</tool_result>',
       );
       await tester.pump(const Duration(milliseconds: 250));
-      expect(find.text('read_file'), findsOneWidget);
+      expect(find.textContaining('read_file'), findsOneWidget);
 
       _emitRsXmlBlock(
         controller,
@@ -522,7 +524,7 @@ void main() {
         xml: '<tool name="grep_code"><param name="pattern">TODO</param></tool>',
       );
       await tester.pump(const Duration(milliseconds: 250));
-      expect(find.text('grep_code'), findsOneWidget);
+      expect(find.textContaining('grep_code'), findsOneWidget);
 
       _emitRsXmlBlock(
         controller,
@@ -530,7 +532,7 @@ void main() {
         xml: '<tool_result name="grep_code">none</tool_result>',
       );
       await tester.pump(const Duration(milliseconds: 250));
-      expect(find.text('grep_code'), findsOneWidget);
+      expect(find.textContaining('grep_code'), findsOneWidget);
 
       await controller.close();
     });
@@ -577,14 +579,8 @@ void main() {
         );
         await tester.pump(const Duration(milliseconds: 250));
         expect(find.textContaining('正在执行 · 1 次思考 · 1 次调用'), findsOneWidget);
-        expect(
-          find.descendant(
-            of: find.byType(ToolCallRow),
-            matching: find.byType(StreamingCursor),
-          ),
-          findsOneWidget,
-        );
-        expect(find.text('read_file'), findsOneWidget);
+        expect(find.byType(StreamingCursor), findsNothing);
+        expect(find.textContaining('read_file'), findsOneWidget);
 
         _emitRsXmlBlock(
           controller,
@@ -619,7 +615,7 @@ void main() {
         expect(firstGroupHeader, findsOneWidget);
         expect(find.text('已完成 · 1 次思考 · 1 次调用'), findsOneWidget);
         expect(find.textContaining('正在执行'), findsNothing);
-        // Finished phases fold away automatically once body text arrives.
+        // The header preview does not mount the tool row.
         expect(find.text('read_file'), findsNothing);
 
         await tester.tap(firstGroupHeader);
@@ -645,14 +641,8 @@ void main() {
         expect(markdownA, findsOneWidget);
         expect(firstGroupHeader, findsNWidgets(2));
         expect(find.text('已完成 · 1 次思考 · 1 次调用'), findsOneWidget);
-        expect(
-          find.descendant(
-            of: find.byType(ToolCallRow),
-            matching: find.byType(StreamingCursor),
-          ),
-          findsOneWidget,
-        );
-        expect(find.text('grep_code'), findsOneWidget);
+        expect(find.byType(StreamingCursor), findsNothing);
+        expect(find.textContaining('grep_code'), findsOneWidget);
         expect(find.textContaining('2 次思考 · 2 次调用'), findsNothing);
         expect(tester.getTopLeft(markdownA), originalMarkdownOffset);
 
@@ -678,7 +668,7 @@ void main() {
         );
         expect(firstGroupHeader, findsNWidgets(2));
         expect(find.textContaining('正在执行'), findsNothing);
-        // The second phase auto-collapses on completion; the manually opened
+        // The second phase stays folded on completion; the manually opened
         // first phase stays expanded.
         expect(find.text('grep_code'), findsNothing);
         expect(find.text('read_file'), findsOneWidget);

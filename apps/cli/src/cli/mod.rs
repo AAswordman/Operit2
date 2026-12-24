@@ -1651,8 +1651,8 @@ const CLI_COMMANDS: &[(&str, &str)] = &[
     ("sync", "Reset local synchronization transaction history (recovery)"),
     ("log", "Show, package, or clear logs"),
     ("backup", "Create, restore, or inspect backups"),
-    ("export", "Export memory, chat, or a snapshot"),
-    ("import", "Import memory, chat, snapshot, or operit1 config"),
+    ("export", "Export memories, chats, models, or snapshots"),
+    ("import", "Import memories, chats, Operit JSON files, or snapshots"),
     ("usage", "Show token usage summary and records"),
     ("update", "Check or run self-update"),
     ("link", "Pair peers and manage link sessions and spaces"),
@@ -1750,6 +1750,14 @@ async fn print_cli_help(command: Option<&str>) -> Result<(), String> {
             } else {
                 println!("operit2 cli web open");
             }
+            Ok(())
+        }
+        "export" => {
+            transfer::print_export_usage();
+            Ok(())
+        }
+        "import" => {
+            transfer::print_import_usage();
             Ok(())
         }
         family if CLI_COMMANDS.iter().any(|(name, _)| *name == family) => {

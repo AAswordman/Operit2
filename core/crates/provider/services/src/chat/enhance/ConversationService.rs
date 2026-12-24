@@ -331,24 +331,10 @@ impl ConversationService {
         .await?;
         let completedAtMs = currentTimeMillis();
         let mut summaryContent = content.trim().to_string();
-        let (usage, cacheWriteTokens, reasoningTokens, reportedUsage) = {
-            let service = summaryService.lock().await;
-            (
-                TokenCounts {
-                    input: service.input_token_count(),
-                    cached_input: service.cached_input_token_count(),
-                    output: service.output_token_count(),
-                },
-                service.cache_write_input_token_count(),
-                service.reasoning_token_count(),
-                service.reported_token_usage(),
-            )
-        };
+        let reportedUsage = summaryService.lock().await.reported_token_usage();
+        let usage = TokenCounts::from_reported(reportedUsage.as_ref());
         operit_util::AppLogger::AppLogger::i("ConversationService", &format!(
-            "chat.summary.usage providerModel={} sameConversationModel={} inputTokens={} cachedInputTokens={} outputTokens={} reportedInput={:?} reportedOutput={:?}",
-            providerModel, sameModel, usage.input, usage.cached_input, usage.output,
-            reportedUsage.as_ref().and_then(|counts| counts.totalInputTokens),
-            reportedUsage.as_ref().and_then(|counts| counts.outputTokens),
+            "chat.summary.usage providerModel={providerModel} sameConversationModel={sameModel} reported={reportedUsage:?}",
         ));
 
         let afterGenerateContext =
@@ -385,12 +371,12 @@ impl ConversationService {
         );
         summaryContent = ChatMarkupRegex::remove_meta_tags(&summaryContent);
         validateSummaryContent(&summaryContent, &providerModel)?;
-        if let Some(reported) = &reportedUsage {
+        if reportedUsage.is_some() {
             self.runtime_context.support().updateTokensForProviderModel(
                 &providerModel,
-                reported.totalInputTokens.unwrap_or(0),
-                reported.billed_output_tokens().unwrap_or(0),
-                reported.cachedInputTokens.unwrap_or(0),
+                usage.input,
+                usage.output,
+                usage.cached_input,
             ).map_err(AiServiceError::RequestFailed)?;
         }
         let effectivePricing = operit_model::ProviderQuota::resolve_effective_model_pricing_now(
@@ -404,7 +390,6 @@ impl ConversationService {
             None => (0.0, String::new()),
         };
         self.runtime_context.support().recordProviderModelRequest(UsageRequestCapture {
-                reportedUsage,
                 providerModel,
                 functionType: FunctionType::SUMMARY,
                 source: UsageRequestSource::SUMMARY_GENERATION,
@@ -412,8 +397,9 @@ impl ConversationService {
                 inputTokens: usage.input,
                 outputTokens: usage.output,
                 cachedInputTokens: usage.cached_input,
-                cacheWriteTokens,
-                reasoningTokens,
+                cacheWriteTokens: reportedUsage.as_ref().and_then(|u| u.cacheWriteTokens).unwrap_or(0),
+                reasoningTokens: reportedUsage.as_ref().and_then(|u| u.reasoningTokens).unwrap_or(0),
+                reportedUsage,
                 waitDurationMs: firstOutputAtMs
                     .map(|first| (first - startedAtMs).max(0))
                     .unwrap_or_else(|| (completedAtMs - startedAtMs).max(0)),

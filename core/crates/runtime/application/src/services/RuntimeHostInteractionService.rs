@@ -1676,6 +1676,13 @@ pub fn pendingToolPermissions(scope: &str) -> Vec<RuntimeHostInteractionToolPerm
     requests
 }
 
+/// Projects only chat identities, never approval details, for space sidebars.
+pub(crate) fn pendingApprovalChatIdsFlow(scope: &str) -> StateFlow<std::collections::HashSet<String>> {
+    chatToolPermissionBroker(scope).requests.asStateFlow().map(|requests| {
+        requests.into_iter().map(|request| request.chatId).collect()
+    })
+}
+
 /// Returns the permission requests currently pending for one chat.
 pub fn chatToolPermissionRequestsFlow(
     scope: &str,

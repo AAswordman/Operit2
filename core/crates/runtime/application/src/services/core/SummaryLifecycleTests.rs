@@ -192,9 +192,15 @@ fn generated_summary_follows_source_chat_and_rejects_edited_history() {
                     let committed = display.value();
                     assert_eq!(committed.len(), live.len());
                     assert_eq!(committed.last().unwrap().timestamp, preview.timestamp);
-                    assert_eq!(committed.last().unwrap().sender, "summary");
+                    let summary = committed.last().unwrap();
+                    assert_eq!(summary.sender, "summary");
+                    assert_eq!(summary.parts[0].partId, "summary-body");
+                    assert_eq!(summary.parts[0].content, "The user asked a question and the assistant answered it.");
+                    assert!(summary.displayText().starts_with(&format!("{}\n\n【对话回顾】\n", summary.parts[0].content)));
                 }
                 let expected = usize::from(matches!(scenario, "save" | "navigation" | "append"));
+                let displayed = display.value().iter().filter(|message| message.sender == "summary").count();
+                assert_eq!(displayed, expected, "{scenario}: committed summary must remain visible after preview removal");
                 if count != expected { failures.push(format!("{scenario}: saved={count}, expected={expected}")); }
                 assert!(manager.loadChatMessagesRange(other.clone(), "asc".into(), 0, 100).unwrap().is_empty());
                 if scenario == "navigation" { assert_eq!(selection.value(), Some(other)); }

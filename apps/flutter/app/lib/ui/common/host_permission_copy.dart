@@ -1,5 +1,12 @@
 import 'package:operit2/l10n/AppLocalization.dart';
 
+/// Keep settings accessible even when the service must be started there.
+bool canRequestHostPermission(String action, String status) =>
+    action == 'OpenSystemSettings' ||
+    (status != 'Satisfied' &&
+        status != 'Unavailable' &&
+        (action == 'RuntimePermission' || action == 'HostManaged'));
+
 /// Localizes built-in authorization cards by their stable host requirement ID.
 /// Hosts without a recognized requirement keep their supplied display text.
 ({String title, String description}) hostPermissionCopy(

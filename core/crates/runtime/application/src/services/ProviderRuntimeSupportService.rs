@@ -643,8 +643,11 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
         Box<dyn std::future::Future<Output = Result<ChatConfigurationResult, String>> + Send + '_>,
     > {
         let tool_handler = self.tool_handler.clone();
+        let Some(scheduler) = tool_handler.getContext().hostRuntimeTaskSchedulerHost else {
+            return Box::pin(std::future::ready(Err("Chat configuration requires a runtime scheduler".to_string())));
+        };
         let (sender, receiver) = tokio::sync::oneshot::channel();
-        let scheduled = operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost()
+        let scheduled = scheduler
             .scheduleHostRuntimeAsyncTask(
                 "resolve-chat-configuration",
                 Box::new(move || {

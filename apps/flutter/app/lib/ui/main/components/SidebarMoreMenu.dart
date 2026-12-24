@@ -36,6 +36,7 @@ class SidebarMoreMenuButton<T> extends StatelessWidget {
     this.tooltip,
     this.onMenuOpenChanged,
     this.compact = false,
+    this.position,
     this.child,
   });
 
@@ -45,6 +46,7 @@ class SidebarMoreMenuButton<T> extends StatelessWidget {
   final String? tooltip;
   final ValueChanged<bool>? onMenuOpenChanged;
   final bool compact;
+  final PopupMenuPosition? position;
   final Widget? child;
 
   @override
@@ -54,6 +56,7 @@ class SidebarMoreMenuButton<T> extends StatelessWidget {
     return SizedBox.square(
       dimension: side,
       child: PopupMenuButton<T>(
+        position: position,
         tooltip: (tooltip ?? context.l10n.localModelsMoreActions),
         padding: EdgeInsets.zero,
         borderRadius: BorderRadius.circular(6),

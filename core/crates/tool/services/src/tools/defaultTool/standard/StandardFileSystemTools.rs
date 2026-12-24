@@ -1,3 +1,6 @@
+// Serialize offset checks and local writes, keeping peer reads concurrent.
+static WORKSPACE_PART_WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 use std::io::{BufRead, BufReader, Cursor, Read};
 
 use std::path::Path;
@@ -650,15 +653,73 @@ impl StandardFileSystemTools {
     pub async fn localWorkspaceFile(&self, tool: &AITool) -> Result<String, String> {
         let (node, path) = self.workspaceFileTarget(tool)?;
         let Some(node) = node else { return Ok(path) };
+        let destination = Self::workspaceDestination(&path)?;
+        self.fsPullFromRemote(&node, &path, &destination).await?;
+        Ok(destination)
+    }
+
+    /// Gives each completed copy its own directory and original basename.
+    fn workspaceDestination(path: &str) -> Result<String, String> {
         let name = path.rsplit('/').next().ok_or("Missing file name")?;
         if matches!(name, "" | "." | "..") || name.contains(['\\', ':', '\0']) {
             return Err("Invalid download file name".into());
         }
-        let destination = VfsPath::runtimeDataPath(&format!(
+        VfsPath::runtimeDataPath(&format!(
             "{RUNTIME_CLEAN_ON_EXIT_DIR_PATH}/workspace_downloads/{}/{name}", uuid::Uuid::new_v4(),
-        ))?;
-        self.fsPullFromRemote(&node, &path, &destination).await?;
-        Ok(destination)
+        ))
+    }
+
+    /// Limits staging and deletion to a single private cache file.
+    fn workspacePart(key: &str) -> Result<String, String> {
+        if key.len() != 64 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err("Invalid workspace download key".into());
+        }
+        VfsPath::runtimeDataPath(&format!("{RUNTIME_CLEAN_ON_EXIT_DIR_PATH}/workspace_downloads/{key}.part"))
+    }
+
+    /// Reads the actual local offset, including after reopening the preview.
+    pub fn workspacePartSize(&self, key: &str) -> Result<i64, String> {
+        let info = self.vfs().fileExists(&Self::workspacePart(key)?)?;
+        Ok(if info.exists { info.size } else { 0 })
+    }
+
+    /// Removes the incomplete file locally even when the peer is offline.
+    pub async fn discardWorkspacePart(&self, key: &str) -> Result<(), String> {
+        let path = Self::workspacePart(key)?;
+        let files = self.vfs();
+        let _guard = WORKSPACE_PART_WRITES.lock().await;
+        if files.fileExists(&path)?.exists { files.deleteFile(&path, false)?; }
+        Ok(())
+    }
+
+    /// Commits one peer range and publishes a path only after the final move.
+    pub async fn pullWorkspaceChunk(&self, tool: &AITool, key: &str, offset: i64, size: i64)
+        -> Result<(i64, Option<String>), String> {
+        use crate::tools::transfer::FileTransferTools::TRANSFER_CHUNK_BYTES;
+        let (node, source) = self.workspaceFileTarget(tool)?;
+        let node = node.ok_or("Workspace download requires a remote file")?;
+        let part = Self::workspacePart(key)?;
+        let files = self.vfs();
+        if offset < 0 || offset > size { return Err("Invalid workspace download offset".into()); }
+        let (total, bytes) = self.readRemoteChunk(&node, &source, offset, TRANSFER_CHUNK_BYTES as i64).await?;
+        if total != size { return Err("Source file size changed during transfer".into()); }
+        let _guard = WORKSPACE_PART_WRITES.lock().await;
+        let _staging = files.stageCacheFile(&part)?;
+        if self.workspacePartSize(key)? != offset {
+            return Err("Workspace download offset changed".into());
+        }
+        if offset == 0 {
+            files.makeDirectory(part.rsplit_once('/').unwrap().0, true)?;
+            files.writeFileBytes(&part, &bytes)?;
+        } else if !bytes.is_empty() {
+            files.appendFileBytes(&part, &bytes)?;
+        }
+        let received = offset + bytes.len() as i64;
+        if received < size { return Ok((received, None)); }
+        let destination = Self::workspaceDestination(&source)?;
+        files.makeDirectory(destination.rsplit_once('/').unwrap().0, true)?;
+        files.moveFile(&part, &destination)?;
+        Ok((received, Some(destination)))
     }
 
     /// Resolves the ordinary binary-read address but dispatches only a bounded chunk.

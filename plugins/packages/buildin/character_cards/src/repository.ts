@@ -41,7 +41,13 @@ export class RepositorySession extends DatabaseMemoryRepository implements Chara
     if (key !== "userDescriptionEnabled" && key !== "autoUpdateEnabled") throw new Error("Unknown global memory preference");
     assertBoolean(value, key); this.state.memoryPreferences[key] = value; return this.readGlobalMemoryPreferences();
   }
-  async readMemoryRecallSettings(): Promise<import("./model").MemoryRecallSettings> { return copy(this.state.memoryRecall); }
+  /** Reads recall settings, composing the named character's master switch; missing characters fall back to the global gate. */
+  async readMemoryRecallSettings(characterId?: string): Promise<import("./model").MemoryRecallSettings> {
+    const settings = copy(this.state.memoryRecall);
+    if (characterId === undefined) return settings;
+    const card = this.state.cards.find(candidate => candidate.id === characterId);
+    return card === undefined ? settings : { ...settings, enabled: settings.enabled && card.memoryRecallEnabled !== false };
+  }
   async writeMemoryRecallSettings(settings: import("./model").MemoryRecallSettings): Promise<import("./model").MemoryRecallSettings> {
     this.state.memoryRecall = normalizeMemoryRecallSettings(settings); return this.readMemoryRecallSettings();
   }

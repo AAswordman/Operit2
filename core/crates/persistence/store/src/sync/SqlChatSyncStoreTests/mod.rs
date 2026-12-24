@@ -34,6 +34,29 @@ pub(crate) fn openTestStore(name: &str) -> (RuntimeStorePaths, Arc<AppDatabase>,
     (paths, database, syncStore)
 }
 
+/// Expired chat payloads become an initialization; unsent edits from an offline peer survive it.
+#[test]
+fn transaction_retention_chat_initialization_keeps_offline_edits() {
+    let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let (_, db, source) = openTestStore("retention-source");
+    insertChatMessage(&db, "online", 100, "old");
+    source.recordChatSnapshot("online").unwrap();
+    let before = source.operationsSince(&SyncClock::empty(), &[], 100).unwrap();
+    let time = before.iter().map(|op| op.createdAt).min().unwrap();
+    assert!(!source.sealExpiredTransactions(time-1).unwrap());
+    assert!(source.sealExpiredTransactions(time).unwrap());
+    assert!(!source.sealExpiredTransactions(time).unwrap());
+    let page = source.operationsSince(&SyncClock::empty(), &[], 100).unwrap();
+    assert!(page.iter().any(SyncOperation::isSqlInitialization));
+    let (_, peer_db, peer) = openTestStore("retention-peer");
+    insertChatMessage(&peer_db, "offline", 200, "unsent");
+    peer.recordChatSnapshot("offline").unwrap();
+    peer.applyOperations(&page).unwrap();
+    for id in ["online", "offline"] {
+        assert!(peer.store.queryOne("SELECT 1 FROM chats WHERE id=?1", sqliteParams![id]).unwrap().is_some());
+    }
+}
+
 fn chat(chatId: &str) -> ChatEntity {
     ChatEntity::new(chatId.to_string(), "New Chat".to_string(), 1_000)
 }
@@ -122,6 +145,50 @@ fn insertChatMessage(database: &AppDatabase, chatId: &str, timestamp: i64, conte
         )
         .unwrap();
     messageId
+}
+
+/// A correction must not delete matching rows or cascade through an updated parent.
+#[test]
+fn chat_partition_repair_keeps_shared_rows_and_checks_the_root() {
+    let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let (paths, db, chat) = openTestStore("partition-repair");
+    insertChatMessage(&db, "shared", 100, &"x".repeat(128 * 1024));
+    insertChatMessage(&db, "shared", 200, "missing");
+    let authority = chat.syncManifest().unwrap();
+    let original = chat.syncSnapshot().unwrap();
+    db.store().executeBatch("DELETE FROM message_parts WHERE messageTimestamp=200;
+        UPDATE chats SET title='a';
+        CREATE TRIGGER protect_shared BEFORE DELETE ON message_parts WHEN OLD.messageTimestamp=100
+        BEGIN SELECT RAISE(ABORT,'shared row was deleted'); END;").unwrap();
+    let before = chat.syncManifest().unwrap();
+    let (_, partitions, _) = chat.chatPartitions(&before.token, None).unwrap();
+    let mut delta = original.clone();
+    delta.covered.insert("previous:1".into());
+    let plan = delta.retain_changed_partitions(&partitions).unwrap();
+    assert!(serde_json::to_vec(&delta).unwrap().len() < 16384);
+    assert!(!chat.repairChatPartitions(&authority.token, &delta, &plan).unwrap());
+    let mut invalid = serde_json::to_value(&plan).unwrap();
+    invalid["root"] = serde_json::json!("invalid");
+    assert!(chat.repairChatPartitions(&before.token, &delta, &serde_json::from_value(invalid).unwrap()).is_err());
+    assert_eq!(chat.syncManifest().unwrap().token, before.token);
+    assert!(chat.repairChatPartitions(&before.token, &delta, &plan).unwrap());
+    assert_eq!(chat.syncManifest().unwrap().digest, authority.digest);
+    assert!(crate::Transaction::compaction::initialization_identity(db.store()).unwrap().is_none());
+    let mut peer = SyncReceipt::default();
+    peer.observe("previous", 1);
+    assert!(chat.operationIdsSince(&peer, &[]).unwrap().is_empty());
+    assert!(crate::Transaction::compaction::initialization_identity(db.store()).unwrap().is_none());
+    db.store().executeBatch("UPDATE chats SET title='later'; UPDATE chats SET title='latest';
+        DELETE FROM message_parts WHERE messageTimestamp=200").unwrap();
+    insertChatMessage(&db, "new", 300, "not part of the correction");
+    drop(chat);
+    drop(db);
+    AppDatabase::closeDatabase();
+    let db = AppDatabase::getDatabaseWithStorage(crate::RuntimeStorageHost::defaultRuntimeSqliteHost(), paths.clone()).unwrap();
+    let chat = SqlChatSyncStore::newWithStorage(crate::RuntimeStorageHost::defaultRuntimeStorageHost(), paths, &db).unwrap();
+    let sealed = chat.operationsSince(&SyncClock::empty(), &[], 1).unwrap().remove(0);
+    assert!(db.store().queryOne("SELECT 1 FROM sqlite_master WHERE name GLOB '_operit_frozen_*'", vec![]).unwrap().is_none());
+    assert_eq!(chat.files.readSqlInitialization(&sealed).unwrap().data, original.data);
 }
 
 /// Canonical in-memory payloads must match the historical SQL outbox fingerprint exactly.
@@ -262,7 +329,7 @@ fn incident_sized_chat_stream_and_replay() {
     eprintln!("committed");
     for _ in 0..50 { store.applyOperation(&incoming).unwrap(); }
     let planned = store.planOperationsSince(&SyncClock::empty(), &[], 10).unwrap().remove(0);
-    assert_eq!((planned.read)().unwrap(), incoming);
+    assert_eq!((planned.read)(std::slice::from_ref(&planned.id)).unwrap(), incoming);
     assert_eq!(sqlOperationCount(&database), 1);
     assert_eq!(database.store().queryScalar::<i64>("SELECT COUNT(*) FROM message_parts", vec![]).unwrap(), 78361);
     assert_eq!(database.store().queryScalar::<i64>("SELECT COUNT(*) FROM messages", vec![]).unwrap(), 1273);
@@ -307,7 +374,7 @@ fn memory_regression_chat_blob_is_bounded_and_atomic() {
     store.applyOperation(&incoming).unwrap();
     assert_eq!(store.operationsSince(&SyncClock::empty(), &[], 10).unwrap(), vec![original]);
     let planned = store.planOperationsSince(&SyncClock::empty(), &[], 10).unwrap().remove(0);
-    assert_eq!((planned.read)().unwrap(), incoming);
+    assert_eq!((planned.read)(std::slice::from_ref(&planned.id)).unwrap(), incoming);
     assert_eq!(database.store().queryScalar::<i64>("SELECT COUNT(*) FROM message_parts", vec![]).unwrap(), 193);
     assert!(store.applyOperation(&forged).is_err());
     let mut large = upsertOperation(2, &"x".repeat(9 * 1024 * 1024));
@@ -1851,6 +1918,20 @@ fn restored_database_baseline_overrides_peers_and_rejects_old_history() {
     assert_eq!(SqlChatSyncStore::snapshotContentSummary(&restored.syncSnapshot().unwrap()).unwrap(),
         SqlChatSyncStore::snapshotContentSummary(&peer.syncSnapshot().unwrap()).unwrap());
 
+    // A restored edit can predate the timestamp of the sealed business state.
+    let mut early = edits[0].clone();
+    early.createdAt = initializers[0].createdAt - 1;
+    let init = initializers[0].clone();
+    let planned = [early.clone(), init.clone()].map(crate::SyncOperationStore::PlannedSyncOperation::ready);
+    let (page, errors) = crate::SyncOperationStore::readPlannedSyncOperations(planned.into(), 1, usize::MAX, Ok).unwrap();
+    assert!(errors.is_empty());
+    assert_eq!(page, initializers);
+    let incoming = crate::SyncOperationStore::orderForDelivery([early, init]).unwrap();
+    assert_eq!(incoming[0], initializers[0]);
+    let (_, empty_db, empty) = openTestStore("restore-empty");
+    empty.applyOperations(&incoming).unwrap();
+    assert_eq!(empty_db.messagePartDao().getPartsForMessage("chat-remote", 4000, 0).unwrap()[0].content, "edit after receiving restored baseline");
+
     let previous = restored.restoration().unwrap();
     restored_db.store().withDatabaseFile(|| Ok(())).unwrap();
     assert_eq!(restored.restoration().unwrap(), previous);
@@ -1933,5 +2014,135 @@ fn scope_clocks_and_message_ids_are_excluded_from_business_content() {
     let missing = desktop.syncSnapshot().unwrap();
     assert_ne!(SqlChatSyncStore::snapshotContentSummary(&phone_snapshot).unwrap(),
         SqlChatSyncStore::snapshotContentSummary(&missing).unwrap());
+    AppDatabase::closeDatabase();
+}
+
+
+/// Checks live indexed, disk-staged and in-memory content against the same immutable raw snapshot.
+fn checkedScopeContent(store: &SqlChatSyncStore) -> (String, u64) {
+    let snapshot = store.syncSnapshot().unwrap();
+    let token = snapshot.token().unwrap();
+    let staged = SqlChatSyncStore::snapshotContentSummary(&snapshot).unwrap();
+    let mut memory = snapshot.clone();
+    memory.data = serde_json::from_slice(&serde_json::to_vec(&snapshot.data).unwrap()).unwrap();
+    assert_eq!(staged, SqlChatSyncStore::snapshotContentSummary(&memory).unwrap());
+    let manifest = store.syncManifest().unwrap();
+    assert_eq!(manifest, snapshot.manifest_with_content(staged.clone()).unwrap());
+    assert_eq!(manifest.token, token, "projection must preserve full raw CAS");
+    staged
+}
+
+/// Terminal chat deletion dominates the old message keys even if the peer never saw the chat.
+#[test]
+fn terminal_chat_deletion_converges_without_retired_message_clocks() {
+    let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let (_, database, source) = openTestStore("terminal-scope-source");
+    insertChatMessage(&database, "deleted-chat", 100, "retired");
+    source.recordChatSnapshot("deleted-chat").unwrap();
+    checkedScopeContent(&source);
+    assert!(source.deleteChat("deleted-chat").unwrap());
+    let operations = source.operationsSince(&SyncClock::empty(), &[], 100).unwrap();
+    assert_eq!(operations.len(), 1);
+    let expected = checkedScopeContent(&source);
+    let (_, _database, target) = openTestStore("terminal-scope-offline");
+    target.applyOperations(&operations).unwrap();
+    assert!(target.chatIsDeleted("deleted-chat").unwrap());
+    assert_eq!(expected, checkedScopeContent(&target));
+    AppDatabase::closeDatabase();
+}
+
+/// An offline peer receives only the range tombstone after two message writes have been retired.
+#[test]
+fn range_deleted_write_clocks_do_not_diverge_after_offline_compaction() {
+    let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let (_, source_db, source) = openTestStore("range-content-source");
+    let mut seed = upsertOperation(1, "");
+    seed.createdAt = 100;
+    seed.entityType = "chat".into();
+    seed.entityId = "chat-remote".into();
+    seed.payload = serde_json::to_value(ChatSyncPayload { chatRows: vec![chat("chat-remote")], ..Default::default() }).unwrap();
+    source.applyOperation(&seed).unwrap();
+    for (sequence, time) in [(2, 2000), (3, 3000)] {
+        let mut write = upsertOperation(sequence, "retired content");
+        write.createdAt = 100 - sequence;
+        write.entityId = format!("chat-remote:{time}");
+        write.payload = serde_json::to_value(ChatSyncPayload {
+            messageRows: vec![message("chat-remote", time, "retired content")],
+            partRows: vec![messagePart("chat-remote", time, "retired content")], ..Default::default()
+        }).unwrap();
+        source.applyOperation(&write).unwrap();
+    }
+    checkedScopeContent(&source); // Install the live index before the tombstone arrives.
+    let mut deletion = upsertOperation(4, "");
+    deletion.createdAt = 10; // Same-author sequence must win even after a clock rollback.
+    deletion.entityType = "messages".into();
+    deletion.entityId = "chat-remote".into();
+    deletion.operation = "delete".into();
+    deletion.semantics = SyncOperationSemantics::Transaction;
+    deletion.payload = serde_json::to_value(ChatSyncPayload {
+        deletions: [DELETE_MESSAGES_FROM, DELETE_VARIANTS_FROM].map(|kind| ChatSyncDeletion {
+            tableName: kind.into(), chatId: "chat-remote".into(), messageTimestamp: Some(2000), variantIndex: None,
+        }).into(), ..Default::default()
+    }).unwrap();
+    source.applyOperation(&deletion).unwrap();
+    let delivery = source.operationsSince(&SyncClock::empty(), &[], 100).unwrap();
+    assert!(delivery.iter().any(|operation| operation.opId == deletion.opId));
+    assert!(delivery.iter().all(|operation| exportedPayload(operation).messageRows.is_empty()), "deleted originals must already be retired");
+    assert_eq!(source_db.store().queryScalar::<i64>("SELECT count(*) FROM sync_sql_versions WHERE kind='messages'", vec![]).unwrap(), 2);
+    let expected = checkedScopeContent(&source);
+    let source_token = source.syncSnapshot().unwrap().token().unwrap();
+
+    let (_, target_db, target) = openTestStore("range-content-offline");
+    target.applyOperations(&delivery).unwrap();
+    assert_eq!(target_db.store().queryScalar::<i64>("SELECT count(*) FROM sync_sql_versions WHERE kind='messages'", vec![]).unwrap(), 0);
+    assert_eq!(expected, checkedScopeContent(&target), "two obsolete write keys must not add content bytes or change the digest");
+    assert_ne!(source_token, target.syncSnapshot().unwrap().token().unwrap());
+    // Removing a real tombstone remains business drift, unlike removing its dominated writes.
+    target_db.store().execute("DELETE FROM sync_sql_versions WHERE kind='delete:messages_from'", vec![]).unwrap();
+    assert_ne!(expected, checkedScopeContent(&target));
+    AppDatabase::closeDatabase();
+}
+
+/// Tombstone changes reproject only covered clocks, and old indices upgrade without rebuilding body tables.
+#[test]
+fn scope_content_index_tracks_deletion_changes_and_upgrades_existing_data() {
+    let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let (_, database, store) = openTestStore("scope-content-index");
+    store.applyOperation(&upsertOperation(1, "unchanged body")).unwrap();
+    database.store().executeBatch("INSERT INTO sync_sql_versions VALUES
+        ('messages','chat-remote',3000,-1,100,'remote-sql',2),
+        ('messages','chat-remote',4000,-1,1,'remote-sql',20),
+        ('messages','other-chat',3000,-1,1,'remote-sql',2),
+        ('message_variants','chat-remote',3000,1,100,'remote-sql',2);").unwrap();
+    let before = checkedScopeContent(&store);
+    database.store().executeBatch("INSERT INTO sync_sql_versions VALUES('delete:messages_from','chat-remote',3000,-1,10,'remote-sql',10)").unwrap();
+    let dirty = database.store().queryRows("SELECT key FROM _operit_state_dirty WHERE name='sync_sql_versions' ORDER BY key", vec![]).unwrap();
+    assert_eq!(dirty.len(), 4, "only the tombstone and its three covered write keys become dirty");
+    let deleted = checkedScopeContent(&store);
+    assert_ne!(before, deleted);
+    assert_eq!(database.store().queryScalar::<i64>("SELECT count(*) FROM _operit_state_rows WHERE name='sync_sql_versions' AND content IS NULL", vec![]).unwrap(), 2,
+        "same-author later writes survive an older range deletion, regardless of wall clock");
+
+    // Emulate the historical index definition, with stale content for the dominated clocks.
+    database.store().executeBatch("CREATE TABLE observed_scope_rebuilds(name TEXT);
+        CREATE TRIGGER observe_scope_rebuild AFTER DELETE ON _operit_state_rows WHEN OLD.name!='sync_sql_versions'
+            BEGIN INSERT INTO observed_scope_rebuilds VALUES(OLD.name); END;
+        UPDATE _operit_state_rows SET content=raw,content_bytes=raw_bytes WHERE name='sync_sql_versions' AND content IS NULL;
+        UPDATE _operit_state_tables SET definition='old-scope-projection' WHERE name='sync_sql_versions';
+        UPDATE _operit_state_layout SET schema_version=-1;").unwrap();
+    let raw = store.syncSnapshot().unwrap().token().unwrap();
+    assert_eq!(deleted, checkedScopeContent(&store));
+    assert_eq!(raw, store.syncSnapshot().unwrap().token().unwrap());
+    assert_eq!(database.store().queryScalar::<i64>("SELECT count(*) FROM observed_scope_rebuilds", vec![]).unwrap(), 0);
+
+    // Moving and then removing a deletion must restore the keys in its old scope as well.
+    database.store().execute("UPDATE sync_sql_versions SET timestamp=5000 WHERE kind='delete:messages_from'", vec![]).unwrap();
+    checkedScopeContent(&store);
+    assert_eq!(database.store().queryScalar::<i64>("SELECT count(*) FROM _operit_state_rows WHERE name='sync_sql_versions' AND content IS NULL", vec![]).unwrap(), 0);
+    database.store().execute("DELETE FROM sync_sql_versions WHERE kind='delete:messages_from'", vec![]).unwrap();
+    assert_eq!(before, checkedScopeContent(&store));
+    // A non-dominated key remains meaningful even if it has no current message body.
+    database.store().execute("DELETE FROM sync_sql_versions WHERE kind='messages' AND chatId='other-chat'", vec![]).unwrap();
+    assert_ne!(before, checkedScopeContent(&store));
     AppDatabase::closeDatabase();
 }

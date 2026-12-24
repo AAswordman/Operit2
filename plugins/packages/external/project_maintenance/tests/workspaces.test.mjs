@@ -5,17 +5,17 @@ const require=createRequire(import.meta.url);
 const {workspaceChats,chatWorkspace}=require('../dist/workspaces.js');
 
 test('workspace identity and VFS directory come from the host chat binding',async()=>{
- let path='/mnt/local/folders/game', native='/Users/demo/game', prefix='', bound=true;
+ let workspaceId='workspace-id', path='/mnt/local/folders/game', native='/Users/demo/game', prefix='', bound=true;
  const calls=[];
  globalThis.Tools={SoftwareSettings:{async exec(args){
   calls.push(args);
-  if(args[1]==='chat')return JSON.stringify([{id:'chat',title:'Game',workspaceId:bound?'workspace-id':null,workspacePrimaryPath:bound?path:null}]);
-  assert.deepEqual(args,['--json','workspace','exec',path,'git','rev-parse','--show-toplevel','--show-prefix']);
+  if(args[1]==='chat')return JSON.stringify([{id:'chat',title:'Game',workspaceId:bound?workspaceId:null,workspacePrimaryPath:bound?path:null}]);
+  assert.deepEqual(args,['--json','workspace','exec',workspaceId,'git','rev-parse','--show-toplevel','--show-prefix']);
   return JSON.stringify({exitCode:0,stdout:native+'\n'+prefix+'\n'});
  }}};
  assert.deepEqual(await workspaceChats(),[{id:'chat',title:'Game',workspaceId:'workspace-id',workspacePath:path}]);
  assert.equal(await chatWorkspace('chat'),native);
- path='/mnt/local/folders/other';native='/Users/demo/other';
+ workspaceId='other-id';path='/mnt/local/folders/other';native='/Users/demo/other';
  assert.equal(await chatWorkspace('chat'),native,'a later call follows the actual host rebind');
  prefix='subdirectory/';await assert.rejects(chatWorkspace('chat'),/根目录/);
  bound=false;await assert.rejects(chatWorkspace('chat'),/尚未绑定工作区/);

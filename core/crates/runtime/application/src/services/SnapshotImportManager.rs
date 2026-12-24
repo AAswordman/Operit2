@@ -21,6 +21,38 @@ use crate::services::ArchiveTransferManager::{
     ArchiveTransferManager, StagedArchive, StagedArchiveFile,
 };
 
+use super::ArchiveTransferManager::ArchiveExportWriter;
+use crate::data::archive::ArchiveSource::ArchiveSourceReader;
+use crate::data::backup::JsonBatch::MODEL_BYTES;
+use crate::data::backup::{ChatJson, JsonBatch, ModelJson};
+use crate::data::preferences::ModelConfigManager::ModelConfigManager;
+use operit_store::repository::ChatHistoryManager::ChatHistoryManager;
+use serde::{Deserialize, Serialize};
+use std::io::{BufReader, BufWriter};
+
+/// Describes a validated JSON transfer without moving its payload over the proxy.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct JsonTransferPreview {
+    pub kind: String,
+    pub name: String,
+    pub messageCount: i32,
+    pub itemCount: i32,
+}
+
+/// Identifies one saved model within its owning provider.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
+pub struct JsonModelSelection {
+    pub providerId: String,
+    pub modelId: String,
+}
+
+/// Describes a selectable model without sending the provider endpoint or profile to the UI.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct JsonModelOption {
+    pub providerName: String,
+    pub selection: JsonModelSelection,
+}
+
 /// Applies snapshot-specific parsing and restore operations to a staged archive.
 #[derive(Clone)]
 pub struct SnapshotImportManager {
@@ -48,6 +80,204 @@ impl SnapshotImportManager {
                 "RuntimeSqliteHost is not registered for snapshot operations".to_string()
             })?,
         })
+    }
+
+    /// Streams one conversation and all its revisions into an independent JSON file.
+    pub async fn exportChatJson(&self, chatId: String) -> Result<StagedArchiveFile, String> {
+        self.exportJson(move |manager, writer| {
+            ChatJson::exportChat(&manager.chatStore()?, chatId, writer)
+        })
+        .await
+    }
+
+    /// Lists only models whose provider settings can be transferred independently.
+    pub async fn listJsonModels(&self) -> Result<Vec<JsonModelOption>, String> {
+        self.jsonTask(
+            |manager| {
+                let store = ModelConfigManager::withStorage(manager.storageHost.clone());
+                let mut options = Vec::new();
+                for id in store.getProviderIds().map_err(|e| e.to_string())? {
+                    let provider = store.getProviderProfile(&id).map_err(|e| e.to_string())?;
+                    if !ModelJson::canExportProvider(&provider) {
+                        continue;
+                    }
+                    for model in provider.models {
+                        options.push(JsonModelOption {
+                            providerName: provider.name.clone(),
+                            selection: JsonModelSelection {
+                                providerId: id.clone(),
+                                modelId: model.id,
+                            },
+                        });
+                    }
+                }
+                Ok(options)
+            },
+            |_, _| {},
+        )
+        .await
+    }
+
+    /// Exports one portable model without the provider's accounts or credentials.
+    pub async fn exportModelJson(
+        &self,
+        providerId: String,
+        modelId: String,
+    ) -> Result<StagedArchiveFile, String> {
+        self.exportJson(move |manager, writer| {
+            let models = ModelConfigManager::withStorage(manager.storageHost.clone());
+            ModelJson::exportModel(
+                &models,
+                &providerId,
+                &modelId,
+                ChatJson::LimitedWriter::new(writer, MODEL_BYTES),
+            )
+        })
+        .await
+    }
+
+    /// Writes a homogeneous array of portable conversations in selection order.
+    pub async fn exportChatsJson(&self, chatIds: Vec<String>) -> Result<StagedArchiveFile, String> {
+        self.exportJson(move |manager, writer| {
+            let store = manager.chatStore()?;
+            JsonBatch::write(writer, chatIds, |out, id| {
+                ChatJson::exportChat(&store, id, out)
+            })
+        })
+        .await
+    }
+
+    /// Writes each selected model without exporting credentials or unrelated provider models.
+    pub async fn exportModelsJson(
+        &self,
+        models: Vec<JsonModelSelection>,
+    ) -> Result<StagedArchiveFile, String> {
+        self.exportJson(move |manager, writer| {
+            let store = ModelConfigManager::withStorage(manager.storageHost.clone());
+            let mut provider: Option<operit_model::ModelConfigData::ProviderProfile> = None;
+            JsonBatch::write(writer, models, |out, item| {
+                if provider.as_ref().map(|p| &p.id) != Some(&item.providerId) {
+                    provider = Some(
+                        store
+                            .getProviderProfile(&item.providerId)
+                            .map_err(|e| e.to_string())?,
+                    );
+                }
+                ModelJson::writeModel(
+                    provider.as_ref().expect("provider loaded above"),
+                    &item.modelId,
+                    ChatJson::LimitedWriter::new(out, MODEL_BYTES),
+                )
+            })
+        })
+        .await
+    }
+
+    /// Validates the complete sealed file before presenting its import confirmation.
+    pub async fn inspectJson(&self, archive: StagedArchive) -> Result<JsonTransferPreview, String> {
+        self.jsonTask(
+            move |manager| JsonBatch::inspect(&mut manager.jsonReader(&archive)?),
+            |_, _| {},
+        )
+        .await
+    }
+
+    /// Validates every entry before creating fresh identities in the local store.
+    pub async fn importJson(&self, archive: StagedArchive) -> Result<Vec<String>, String> {
+        self.jsonTask(
+            move |manager| {
+                let mut reader = manager.jsonReader(&archive)?;
+                let preview = JsonBatch::inspect(&mut reader)?;
+                match preview.kind.as_str() {
+                    "chat" | "chats" => {
+                        let store = manager.chatStore()?;
+                        JsonBatch::import(&mut reader, |entry, input| {
+                            let ChatJson::Document::Chat { title, .. } = entry else {
+                                return Err("Expected a conversation".into());
+                            };
+                            store.importChatMessages(title, |emit| ChatJson::readChat(input, emit))
+                        })
+                    }
+                    "model" | "models" => {
+                        let store = ModelConfigManager::withStorage(manager.storageHost.clone());
+                        JsonBatch::import(&mut reader, |_, input| {
+                            ModelJson::importModel(&store, input)
+                        })
+                    }
+                    _ => Err("Unsupported JSON archive".into()),
+                }
+            },
+            |_, _| {},
+        )
+        .await
+    }
+
+    /// Opens the current runtime owner's shared chat store.
+    fn chatStore(&self) -> Result<ChatHistoryManager, String> {
+        ChatHistoryManager::getInstanceWithStorage(
+            self.storageHost.clone(),
+            self.sqliteHost.clone(),
+            RuntimeStorePaths::default(),
+        )
+        .map_err(|error| error.to_string())
+    }
+
+    /// Buffers host range reads before serde requests individual UTF-8 bytes.
+    fn jsonReader(
+        &self,
+        archive: &StagedArchive,
+    ) -> Result<BufReader<ArchiveSourceReader>, String> {
+        let source = self.archiveTransferManager.openStagedArchive(archive)?;
+        Ok(BufReader::with_capacity(
+            64 * 1024,
+            ArchiveSourceReader::new(source),
+        ))
+    }
+
+    /// Releases newly staged output when its caller disconnects during generation.
+    async fn exportJson(
+        &self,
+        generate: impl FnOnce(&Self, &mut BufWriter<ArchiveExportWriter>) -> Result<(), String>
+            + Send
+            + 'static,
+    ) -> Result<StagedArchiveFile, String> {
+        self.jsonTask(
+            move |manager| {
+                manager
+                    .archiveTransferManager
+                    .exportArchive(|writer| generate(manager, writer))
+            },
+            |manager, file| {
+                if let Err(error) = manager
+                    .archiveTransferManager
+                    .discardArchiveUpload(file.archive.archiveId)
+                {
+                    operit_host_api::logHostError("JsonExport", &error);
+                }
+            },
+        )
+        .await
+    }
+
+    /// Runs synchronous file and database work on the host's dedicated scheduler.
+    async fn jsonTask<T: Send + 'static>(
+        &self,
+        run: impl FnOnce(&Self) -> Result<T, String> + Send + 'static,
+        undelivered: impl FnOnce(&Self, T) + Send + 'static,
+    ) -> Result<T, String> {
+        let manager = self.clone();
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        defaultHostRuntimeTaskSchedulerHost()
+            .scheduleHostRuntimeTask(
+                "json-transfer",
+                Box::new(move || {
+                    if let Err(Ok(value)) = sender.send(run(&manager)) {
+                        undelivered(&manager, value);
+                    }
+                }),
+            )
+            .map_err(|error| error.to_string())?;
+        receiver.await.map_err(|error| error.to_string())?
     }
 
     /// Streams a raw snapshot into host storage and returns only its sealed file reference.
@@ -173,7 +403,22 @@ impl SnapshotImportManager {
                             progress: 0.04,
                             active: true,
                         });
-                        let _ = resultSender.send(importer.importSnapshotSource(source, sections.unwrap_or_else(|| ["model_config", "speech", "preferences", "files", "characters", "chats", "statistics"].map(str::to_string).to_vec())));
+                        let _ = resultSender.send(importer.importSnapshotSource(
+                            source,
+                            sections.unwrap_or_else(|| {
+                                [
+                                    "model_config",
+                                    "speech",
+                                    "preferences",
+                                    "files",
+                                    "characters",
+                                    "chats",
+                                    "statistics",
+                                ]
+                                .map(str::to_string)
+                                .to_vec()
+                            }),
+                        ));
                     })
                 }),
             )

@@ -1582,6 +1582,16 @@
   "settingsRuntimeRenameDevice": "Rename this device",
   "settingsRuntimeDeviceName": "Device name",
   "settingsRuntimeRenameSpace": "Rename device space",
+  "settingsRuntimeTransactionRetention": "Transaction retention",
+  "settingsRuntimeTransactionRetentionDays": "{days, plural, one{{days} day} other{{days} days}}",
+  "@settingsRuntimeTransactionRetentionDays": {
+    "placeholders": {
+      "days": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsRuntimeTransactionRetentionInvalid": "Enter a whole number from 1 to 4,294,967,295.",
   "settingsRuntimeResetTransactions": "Reset transaction baseline",
   "settingsRuntimeReplaceNodeIdentity": "Change node ID identity",
   "settingsRuntimeReplaceNodeIdentityDescription": "After restarting, this device will receive a new node ID and its device name will be refreshed. Local pairing and device space records will be cleared. Chats, model settings and other app data are kept. Pair devices again afterwards.",
@@ -2245,8 +2255,7 @@
   "settingsDataRecoverySection": "Restore data",
   "settingsDataRestoreDatabaseDescription": "Choose a date. Restored data syncs to other devices.",
   "settingsDataRestoreArchiveDescription": "Replace current runtime data with an Operit2 full snapshot and restart the app.",
-  "settingsDataImportSection": "Import data",
-  "settingsDataImportOperit1Description": "Preview an Operit1 snapshot before migrating chats, model settings, and files.",
+  "settingsDataImportOperit1Description": "Choose what to migrate from an Operit 1 snapshot, including chats, model settings and files.",
   "settingsDataImportChatJson": "Import chat JSON",
   "settingsDataImportChatJsonDescription": "Add chats and update existing chats with matching IDs.",
   "settingsDataImportModelJson": "Import model settings JSON",
@@ -2266,8 +2275,71 @@
     }
   },
   "settingsDataExportSection": "Export files",
-  "settingsDataExportChatJson": "Export chat JSON",
-  "settingsDataExportModelJson": "Export model settings JSON",
+  "settingsDataMaintenance": "Storage and diagnostics",
+  "settingsDataJsonScope": "Chats and models",
+  "settingsDataJsonChatExportHint": "Includes messages and their edit history.",
+  "settingsDataJsonFileHint": "Preview and add chats or model settings without overwriting existing data.",
+  "settingsDataJsonSelectAll": "Select all results",
+  "settingsDataJsonClear": "Clear selection",
+  "settingsDataJsonNothingFound": "No matches",
+  "settingsDataJsonExportSelected": "Export ({count})",
+  "@settingsDataJsonExportSelected": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "settingsDataJsonChatsPreview": "{count, plural, one{1 chat} other{{count} chats}} · {messageCount, plural, one{1 message} other{{messageCount} messages}}",
+  "@settingsDataJsonChatsPreview": {
+    "placeholders": {
+      "count": {"type": "int"},
+      "messageCount": {"type": "int"}
+    }
+  },
+  "settingsDataJsonModelsPreview": "{count, plural, one{1 model} other{{count} models}}",
+  "@settingsDataJsonModelsPreview": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "settingsDataJsonImportCount": "{count, plural, one{Imported 1 item.} other{Imported {count} items.}}",
+  "@settingsDataJsonImportCount": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "settingsDataExportChatJson": "Export chats",
+  "settingsDataExportModelJson": "Export model settings",
+  "settingsDataJsonModelExportHint": "Excludes API keys and authentication headers.",
+  "settingsDataJsonImport": "Import from Operit JSON",
+  "settingsDataJsonNoModels": "No model settings are available for export.",
+  "settingsDataJsonMessageCount": "{count, plural, one{1 message} other{{count} messages}}",
+  "@settingsDataJsonMessageCount": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "settingsDataJsonNoChats": "No chats to export.",
+  "settingsDataJsonPreviewTitle": "Operit JSON preview",
+  "settingsDataJsonChatPreview": "Chat • {name}\n{count, plural, one{1 message} other{{count} messages}}",
+  "@settingsDataJsonChatPreview": {
+    "placeholders": {
+      "name": {"type": "String"},
+      "count": {"type": "int"}
+    }
+  },
+  "settingsDataJsonModelPreview": "Model • {name}",
+  "@settingsDataJsonModelPreview": {
+    "placeholders": {
+      "name": {"type": "String"}
+    }
+  },
+  "settingsDataJsonImportHint": "Imported items are added as new entries. Existing data stays unchanged.",
+  "settingsDataJsonTransferError": "JSON transfer failed: {error}",
+  "@settingsDataJsonTransferError": {
+    "placeholders": {
+      "error": {"type": "String"}
+    }
+  },
   "settingsDataSnapshotBytes": "Snapshot size: {bytes} bytes",
   "@settingsDataSnapshotBytes": {
     "placeholders": {
@@ -2349,8 +2421,8 @@
     }
   },
   "settingsDataOperit1SnapshotImportAction": "Import",
-  "settingsDataAdvancedBackupOptions": "Advanced options",
-  "settingsDataAdvancedBackupOptionsDescription": "Single-item JSON export and restore",
+  "settingsDataAdvancedBackupOptions": "Advanced import and export",
+  "settingsDataAdvancedBackupOptionsDescription": "Select one or more chats or model settings to save in a single Operit JSON file.",
   "settingsRuntimeNetworkControl": "Network control",
   "settingsRuntimeNetworkControlDescription": "Manage device identities and permissions, and review activity",
   "settingsRuntimeIdentitiesAndPermissions": "Identities & permissions",
@@ -3342,14 +3414,14 @@
   "chatBackupTitle": "Daily chat backup",
   "chatBackupDescription": "Daily backups keep the latest 10 copies of chats, message variants, favorites and usage statistics. Model settings, attachment files, workspaces and separate plugin data are excluded.",
   "chatRestoreTitle": "Restore from a database backup",
-  "chatRestoreDescription": "Choose a .sqlite database backup or browse a backup folder by date.",
+  "chatRestoreDescription": "Choose a .sqlite.gz or .sqlite database backup or browse a backup folder by date.",
   "chatRestoreChooseFolder": "Choose folder",
-  "chatRestoreChooseFile": "Choose .sqlite file",
+  "chatRestoreChooseFile": "Choose .sqlite.gz or .sqlite file",
   "chatRestoreSummary": "{chats} chats · {messages} messages · {size} MB",
   "@chatRestoreSummary": {"placeholders": {"chats": {"type": "int"}, "messages": {"type": "int"}, "size": {"type": "String"}}},
   "chatRestoreNoChats": "This backup has no chats. Restoring it will erase your current chats.",
   "chatRestoreReplaceEmpty": "Replace anyway",
-  "dataRescueZipOnly": "Only ZIP files exported by Data Rescue are accepted here. Open .sqlite files in Restore from a database backup in the app.",
+  "dataRescueZipOnly": "Only ZIP files exported by Data Rescue are accepted here. Open .sqlite.gz or .sqlite files in Restore from a database backup in the app.",
   "chatRestoreRefresh": "Refresh list",
   "chatRestoreSelected": "Restore selected backup",
   "chatRestoreAction": "Restore",
@@ -7252,6 +7324,7 @@
   "workspaceMountExternalFolder": "Mount external folder",
   "workspaceMountStorageDirectory": "Mount storage directory",
   "workspaceCreateInternal": "Create internal workspace",
+  "workspaceScopeExternalShort": "External mount",
   "workspaceScopeSharedShort": "Shared",
   "workspaceScopeNonSharedShort": "Non-shared",
   "workspaceScopeShared": "Shared workspace",

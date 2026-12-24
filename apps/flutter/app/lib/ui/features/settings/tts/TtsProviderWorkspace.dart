@@ -15,7 +15,7 @@ class _TtsProviderWorkspace extends StatefulWidget {
 
   final GeneratedCoreProxyClients clients;
   final _TtsProviderGroup initialGroup;
-  final String initialCurrentConfigId;
+  final String? initialCurrentConfigId;
   final List<core_proxy.TtsProviderCatalogEntry> providerCatalogEntries;
   final VoidCallback onChanged;
   final ValueChanged<String> onCurrentChanged;
@@ -24,7 +24,7 @@ class _TtsProviderWorkspace extends StatefulWidget {
     required BuildContext context,
     required GeneratedCoreProxyClients clients,
     required _TtsProviderGroup initialGroup,
-    required String initialCurrentConfigId,
+    required String? initialCurrentConfigId,
     required List<core_proxy.TtsProviderCatalogEntry> providerCatalogEntries,
     required VoidCallback onChanged,
     required ValueChanged<String> onCurrentChanged,
@@ -51,7 +51,7 @@ class _TtsProviderWorkspaceState extends State<_TtsProviderWorkspace> {
   final _customVoiceFormKey = GlobalKey<FormState>();
 
   late List<core_proxy.CoreOperitModelTtsConfigTtsConfig> _configs;
-  late String _currentConfigId;
+  String? _currentConfigId;
   String? _testingConfigId;
   String? _expandedVoiceId;
 
@@ -120,15 +120,12 @@ class _TtsProviderWorkspaceState extends State<_TtsProviderWorkspace> {
 
   String get _providerGroupKey => _ttsProviderGroupKey(_configs.first);
 
-  String? get _deleteProviderBlockedReason {
-    final l10n = context.l10n;
-    for (final config in _configs) {
-      if (config.id.trim() == _currentConfigId.trim()) {
-        return l10n.settingsTtsCurrentConfigCannotDelete;
-      }
-    }
-    return null;
-  }
+  /// Applies the same protection to group and individual voice deletion.
+  String? get _deleteProviderBlockedReason => _ttsProviderGroupDeleteBlockedReason(
+    _configs,
+    _currentConfigId,
+    context.l10n,
+  );
 
   void _setStatus(String? message, {bool isError = false}) {
     if (!mounted) return;
@@ -141,7 +138,7 @@ class _TtsProviderWorkspaceState extends State<_TtsProviderWorkspace> {
   Future<void> _reloadGroupConfigs() async {
     final manager = widget.clients.preferencesTtsConfigManager;
     final allConfigs = await manager.getAllTtsConfigs();
-    final currentId = await manager.getCurrentTtsConfigId();
+    final currentId = await _readTtsSelection(manager);
     final updated =
         allConfigs
             .where(
@@ -731,7 +728,7 @@ class _TtsProviderWorkspaceState extends State<_TtsProviderWorkspace> {
               child: ListView.separated(
                 shrinkWrap: true,
                 itemCount: _availableVoices.length,
-                separatorBuilder: (_, __) => const SizedBox(height: 6),
+                separatorBuilder: (_, _) => const SizedBox(height: 6),
                 itemBuilder: (context, index) {
                   final voice = _availableVoices[index];
                   return Material(

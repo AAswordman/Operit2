@@ -47,6 +47,27 @@ extension _LazyWorkspaceContent on _DrawerContentState {
     );
   }
 
+  /// Keeps collapsed and empty workspaces available as drop destinations.
+  Widget _workspaceDropTarget(_WorkspaceSection section, Widget header) {
+    final id = section.workspaceId;
+    if (id == null || !section.canCreate) return header;
+    return DragTarget<core_proxy.ChatHistoryListItem>(
+      onWillAcceptWithDetails: (details) =>
+          !_groupMutationPending && _workspaceKey(details.data) != section.key,
+      onAcceptWithDetails: (details) =>
+          unawaited(_moveConversationToWorkspace(details.data, id)),
+      builder: (context, candidates, rejected) => DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(8),
+          color: candidates.isEmpty
+              ? null
+              : widget.appearance.statusAvailableColor.withValues(alpha: 0.15),
+        ),
+        child: header,
+      ),
+    );
+  }
+
   /// Lists workspace chats directly and keeps groups under unbound conversations.
   Iterable<_SidebarRow> _workspaceSectionRows(
     _WorkspaceSection section,
@@ -60,32 +81,45 @@ extension _LazyWorkspaceContent on _DrawerContentState {
       'header:${section.key}',
       () => Padding(
         padding: EdgeInsets.only(top: topPadding),
-        child: _WorkspaceHeader(
-          key: ValueKey('workspace-header:${section.key}'),
-          label: section.label,
-          subtitle: section.subtitle,
-          unbound: section.workspaceId == null,
-          flat: widget.conversationsOnly,
-          expanded: expanded,
-          pinned: _pinnedDirectories.contains(
-            SidebarDirectory.workspace(section.workspaceId),
-          ),
-          appearance: widget.appearance,
-          canCreate: section.canCreate,
-          onToggleExpanded: () => _toggleWorkspace(section.key),
-          onCreateConversation: () =>
-              unawaited(_createConversation(workspaceId: section.workspaceId)),
-          onCreateGroup: section.workspaceId == null
-              ? () => unawaited(_createWorkspaceGroup(section))
-              : null,
-          onTogglePinned: () => unawaited(
-            _toggleDirectoryPinned(
+        child: _workspaceDropTarget(
+          section,
+          _WorkspaceHeader(
+            key: ValueKey('workspace-header:${section.key}'),
+            label: section.label,
+            subtitle: section.subtitle,
+            unbound: section.workspaceId == null,
+            flat: widget.conversationsOnly,
+            expanded: expanded,
+            pinned: _pinnedDirectories.contains(
               SidebarDirectory.workspace(section.workspaceId),
             ),
+            appearance: widget.appearance,
+            canCreate: section.canCreate,
+            onToggleExpanded: () => _toggleWorkspace(section.key),
+            onCreateConversation: () => unawaited(
+              _createConversation(workspaceId: section.workspaceId),
+            ),
+            onCreateGroup: section.workspaceId == null
+                ? () => unawaited(_createWorkspaceGroup(section))
+                : null,
+            onTogglePinned: () => unawaited(
+              _toggleDirectoryPinned(
+                SidebarDirectory.workspace(section.workspaceId),
+              ),
+            ),
+            onSettings: section.workspace == null
+                ? null
+                : () => unawaited(
+                    WorkspaceSettingsDialog.show(
+                      context,
+                      section.workspace!,
+                      _chatCoreProxy,
+                    ),
+                  ),
+            onDelete: section.workspaceId == null
+                ? null
+                : () => unawaited(_deleteWorkspace(section)),
           ),
-          onDelete: section.workspaceId == null
-              ? null
-              : () => unawaited(_deleteWorkspace(section)),
         ),
       ),
     );
@@ -167,16 +201,18 @@ extension _LazyWorkspaceContent on _DrawerContentState {
     bool searching, {
     required bool grouped,
   }) sync* {
+    final groupIndent = widget.conversationsOnly && grouped ? 20.0 : 0.0;
+    final chatIndent = widget.conversationsOnly ? groupIndent : 16.0;
     final tree = ChatHistoryTree(histories);
     final retained = tree.matching(
       (chat) =>
           chat.pinned ||
           chat.id == widget.currentChatId ||
+          widget.attention.containsKey(chat.id) ||
           _unreadChatIds.contains(chat.id) ||
           widget.activeStreamingChatIds.contains(chat.id),
     );
     const initialLimit = _DrawerContentState._previewLimit;
-    const pageSize = _DrawerContentState._previewStep;
     final extra = _previewExtras[directoryKey] ?? 0;
     var optional = 0;
     final rows = <_SidebarRow>[];
@@ -189,9 +225,7 @@ extension _LazyWorkspaceContent on _DrawerContentState {
         _SidebarRow(
           'chat:${chat.id}',
           () => Padding(
-            padding: EdgeInsetsDirectional.only(
-              start: (widget.conversationsOnly ? 20.0 : 16.0) + depth * 16,
-            ),
+            padding: EdgeInsetsDirectional.only(start: chatIndent + depth * 16),
             child: _historyRow(
               chat,
               childCount: children.length,
@@ -220,16 +254,14 @@ extension _LazyWorkspaceContent on _DrawerContentState {
         _SidebarRow(
           'limit:$directoryKey',
           () => Padding(
-            padding: EdgeInsetsDirectional.only(
-              start: widget.conversationsOnly ? 20 : 0,
-            ),
+            padding: EdgeInsetsDirectional.only(start: groupIndent),
             child: _HistoryLimitButton(
               key: ValueKey('history-limit:$directoryKey'),
               icon: expanded ? Icons.expand_less : Icons.expand_more,
               label: expanded
                   ? AppLocalizationContext.current.noticeCollapse
                   : AppLocalizationContext.current.uiDrawerContentListLabel(
-                      (optional - extra).clamp(0, pageSize).toString(),
+                      (optional - extra).toString(),
                     ),
               workspaceStyle: true,
               flat: widget.conversationsOnly,
@@ -265,7 +297,6 @@ extension _LazyWorkspaceContent on _DrawerContentState {
     yield _SidebarRow('recent:header', _desktopRecentHeader);
     if (!searching && _recentHistoryCollapsed) return;
     const initialLimit = _DrawerContentState._previewLimit;
-    const pageSize = _DrawerContentState._previewStep;
     final limit = initialLimit + (_previewExtras[null] ?? 0);
     for (final chat in searching ? histories : histories.take(limit)) {
       yield _SidebarRow(
@@ -283,7 +314,7 @@ extension _LazyWorkspaceContent on _DrawerContentState {
           label: expanded
               ? AppLocalizationContext.current.noticeCollapse
               : AppLocalizationContext.current.uiDrawerContentListLabel2(
-                  (histories.length - limit).clamp(0, pageSize).toString(),
+                  (histories.length - limit).toString(),
                 ),
           workspaceStyle: true,
           flat: true,

@@ -92,7 +92,67 @@ Widget _renderGroup(
   );
 }
 
+/// Opens a live group before exercising body layout and scrolling.
+Future<void> _openGroup(WidgetTester tester) async {
+  await tester.tap(find.textContaining('Executing'));
+  await tester.pumpAndSettle();
+}
+
 void main() {
+  testWidgets('a final receipt does not stop the live tail clock', (
+    tester,
+  ) async {
+    final start = DateTime.now().millisecondsSinceEpoch - 12000;
+    final settled = MarkdownNodeStable(
+      type: MarkdownNodeType.xmlBlock,
+      content: _tool.content,
+      xmlTagName: 'tool',
+      xmlIsClosed: true,
+      isStreaming: false,
+      activityStartedAtMs: start,
+      backgroundExecution: (running: false, completedAtMs: start + 5000),
+    );
+    await tester.pumpWidget(_renderGroup([settled]));
+    expect(
+      find.textContaining(RegExp(r'Executing \(1[2-9]s\)')),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(_renderGroup([settled, _tool]));
+    expect(
+      find.textContaining(RegExp(r'Executing \(1[2-9]s\)')),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+    'a narrow live header scrolls without moving the disclosure arrow',
+    (tester) async {
+      await tester.pumpWidget(
+        _renderGroup([
+          _tool,
+        ], wrap: (child) => SizedBox(width: 160, child: child)),
+      );
+      final title = find.textContaining('custom:run');
+      final viewport = find.byType(SingleChildScrollView);
+      final arrow = find.byIcon(Icons.keyboard_arrow_right);
+      final origin = tester.getTopLeft(title);
+      final arrowPosition = tester.getCenter(arrow);
+      await tester.drag(viewport, const Offset(-120, 0));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(title).dx, lessThan(origin.dx));
+      expect(tester.getCenter(arrow), arrowPosition);
+      expect(find.text('Tool body'), findsNothing);
+      await tester.drag(viewport, const Offset(500, 0));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(title), origin);
+      await tester.tap(viewport);
+      await tester.pumpAndSettle();
+      expect(find.text('Tool body'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   for (final platform in TargetPlatform.values) {
     testWidgets('activity has one scrollbar on $platform', (tester) async {
       await tester.pumpWidget(
@@ -104,6 +164,7 @@ void main() {
         ),
       );
       await tester.pump();
+      await _openGroup(tester);
       expect(
         find.byWidgetPredicate((widget) => widget is RawScrollbar),
         findsOneWidget,
@@ -144,6 +205,7 @@ void main() {
     var merges = 0;
     await tester.pumpWidget(_renderGroup([_tool], onMerge: () => merges++));
     await tester.pump();
+    await _openGroup(tester);
     final before = merges;
     for (var tick = 0; tick < 3; tick++) {
       await tester.pump(const Duration(seconds: 1));
@@ -178,6 +240,7 @@ void main() {
 
     await tester.pumpWidget(activity(120));
     await tester.pump();
+    await _openGroup(tester);
     await tester.pump(const Duration(milliseconds: 900));
     final position = tester
         .state<ScrollableState>(find.byType(Scrollable))
@@ -251,6 +314,7 @@ void main() {
       rows.clear();
       for (final count in counts) {
         await tester.pumpWidget(activity(count));
+        if (count == counts.first) await _openGroup(tester);
         await tester.pump();
       }
       await tester.pump(const Duration(milliseconds: 900));
@@ -285,6 +349,7 @@ void main() {
       _renderGroup([_tool], body: const [SizedBox(height: 1600)]),
     );
     await tester.pump();
+    await _openGroup(tester);
     final position = tester
         .state<ScrollableState>(find.byType(Scrollable))
         .position;
@@ -342,6 +407,7 @@ void main() {
             ),
           );
           await tester.pump();
+          await _openGroup(tester);
           final middle = tester
               .state<ScrollableState>(find.byType(Scrollable).at(1))
               .position;
@@ -499,6 +565,7 @@ void main() {
     );
     await tester.pumpWidget(group(1300));
     await tester.pump();
+    await _openGroup(tester);
     await tester.pump(const Duration(seconds: 1));
     await tester.pump();
     final position = tester
@@ -528,14 +595,12 @@ void main() {
     ('whitespace', [_whitespace]),
     ('mixed separators', [_lineBreak, _whitespace]),
   ]) {
-    testWidgets('keeps a live group expanded with $description', (
-      tester,
-    ) async {
+    testWidgets('keeps a live group folded with $description', (tester) async {
       await tester.pumpWidget(_renderGroup([_tool, ...trailing]));
       expect(find.textContaining('Executing'), findsOneWidget);
       expect(find.textContaining('Completed'), findsNothing);
       expect(find.byType(CircularProgressIndicator), findsNothing);
-      expect(find.text('Tool body'), findsOneWidget);
+      expect(find.text('Tool body'), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
@@ -547,7 +612,7 @@ void main() {
     await tester.pumpWidget(_renderGroup([_tool, _lineBreak, _whitespace]));
     await tester.pump(const Duration(milliseconds: 250));
     expect(find.textContaining('Executing'), findsOneWidget);
-    expect(find.text('Tool body'), findsOneWidget);
+    expect(find.text('Tool body'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -561,13 +626,13 @@ void main() {
     expect(find.textContaining('1 thinking'), findsOneWidget);
     expect(find.textContaining('2 calls'), findsOneWidget);
     expect(find.textContaining('Completed'), findsNothing);
-    expect(find.text('Tool body'), findsOneWidget);
+    expect(find.text('Tool body'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('folds a group when its stream finishes', (tester) async {
+  testWidgets('keeps a group folded when its stream finishes', (tester) async {
     await tester.pumpWidget(_renderGroup([_tool, _lineBreak]));
-    expect(find.text('Tool body'), findsOneWidget);
+    expect(find.text('Tool body'), findsNothing);
     await tester.pumpWidget(_renderGroup([_tool, _lineBreak], live: false));
     await tester.pump(const Duration(milliseconds: 250));
     expect(find.textContaining('Completed'), findsOneWidget);
@@ -579,7 +644,7 @@ void main() {
     ('answer text', [_answer]),
     ('a later thinking and tool group after text', [_answer, _think, _tool]),
   ]) {
-    testWidgets('folds an earlier group when $description arrives', (
+    testWidgets('keeps an earlier group folded when $description arrives', (
       tester,
     ) async {
       await tester.pumpWidget(_renderGroup([_tool]));
