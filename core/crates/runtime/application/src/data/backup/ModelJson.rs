@@ -73,14 +73,6 @@ struct ArchiveParameter {
     isEnabled: bool,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ExternalModel {
-    name: String,
-    model: String,
-    baseURL: String,
-}
-
 impl ArchiveModel {
     /// Projects a saved profile onto the model fields that can be exchanged.
     fn fromProfile(profile: ModelProfile) -> Result<Self, String> {
@@ -292,7 +284,7 @@ fn validateArchive(archive: &ModelArchive) -> Result<(), String> {
     validateEndpoint(&archive.provider.endpoint)
 }
 
-/// Writes the same validated archive format for saved models and external configurations.
+/// Writes a validated portable model.
 fn writeArchive(
     provider: ArchiveProvider,
     model: ModelProfile,
@@ -318,58 +310,48 @@ pub(crate) fn exportModel(
     let provider = manager
         .getProviderProfile(providerId)
         .map_err(|error| error.to_string())?;
+    writeModel(&provider, modelId, writer)
+}
+
+/// Requires a built-in protocol that works without a local binding or shared login.
+fn validateSourceProvider(provider: &ProviderProfile) -> Result<(), String> {
     if provider.providerTypeId != provider.providerType.name() {
         return Err("Provider protocol is not supported by the model archive".to_string());
     }
-    validateProviderType(&provider.providerType)?;
+    validateProviderType(&provider.providerType)
+}
+
+/// Excludes non-portable providers from bulk selection before the user chooses a file.
+pub(crate) fn canExportProvider(provider: &ProviderProfile) -> bool {
+    validateSourceProvider(provider).is_ok()
+        && validateText(&provider.name).is_ok()
+        && validateEndpoint(&provider.endpoint).is_ok()
+}
+
+/// Exports only the selected model from a loaded provider profile.
+pub(crate) fn writeModel(
+    provider: &ProviderProfile,
+    modelId: &str,
+    writer: impl Write,
+) -> Result<(), String> {
+    validateSourceProvider(provider)?;
     let mut model = provider
         .models
-        .into_iter()
+        .iter()
         .find(|model| model.id == modelId)
+        .cloned()
         .ok_or_else(|| "Model not found in provider".to_string())?;
     if provider.anthropicPromptCachePolicy != AnthropicPromptCachePolicy::default() {
         model
             .requestOverride
             .anthropicPromptCachePolicy
-            .get_or_insert(provider.anthropicPromptCachePolicy);
+            .get_or_insert(provider.anthropicPromptCachePolicy.clone());
     }
     writeArchive(
         ArchiveProvider {
-            name: provider.name,
-            providerTypeId: provider.providerType,
-            endpoint: provider.endpoint,
-        },
-        model,
-        writer,
-    )
-}
-
-/// Converts an external OpenAI-compatible configuration into the model archive format.
-pub(crate) fn convertModel(mut reader: impl Read, writer: impl Write) -> Result<(), String> {
-    let mut input = reader.by_ref().bytes();
-    let first = input
-        .find(|byte| !matches!(byte, Ok(b' ' | b'\r' | b'\n' | b'\t')))
-        .transpose()
-        .map_err(|e| e.to_string())?;
-    if first != Some(b'{') {
-        return Err("Expected a model configuration object".into());
-    }
-    let mut decoder = serde_json::Deserializer::from_reader(b"{".as_slice().chain(reader));
-    let external = ExternalModel::deserialize(&mut decoder).map_err(|_| {
-        "Expected name, model and baseURL in OpenAI-compatible model JSON".to_string()
-    })?;
-    decoder.end().map_err(|error| error.to_string())?;
-    let mut model = ModelProfile::new(external.model);
-    model.custom = true;
-    model.listed = Some(ModelListedSpec {
-        name: Some(external.name.clone()),
-        ..ModelListedSpec::default()
-    });
-    writeArchive(
-        ArchiveProvider {
-            name: external.name,
-            providerTypeId: ApiProviderType::OPENAI_GENERIC,
-            endpoint: external.baseURL,
+            name: provider.name.clone(),
+            providerTypeId: provider.providerType.clone(),
+            endpoint: provider.endpoint.clone(),
         },
         model,
         writer,
@@ -409,14 +391,21 @@ mod tests {
     use operit_host_native_storage::NativeRuntimeStorageHost;
     use std::sync::Arc;
 
-    /// Converts the external shape and rejects invalid archive metadata and private input fields.
+    /// Rejects invalid archive metadata and private input fields.
     #[test]
-    fn model_json_conversion_and_validation() {
-        let external =
-            br#"{"name":"Example","model":"example-chat","baseURL":"https://example.test/v1"}"#;
+    fn model_json_validation() {
         let mut bytes = Vec::new();
-        convertModel(external.as_slice(), &mut bytes).unwrap();
-        assert_eq!(inspectModel(bytes.as_slice()).unwrap(), "Example");
+        writeArchive(
+            ArchiveProvider {
+                name: "Example".into(),
+                providerTypeId: ApiProviderType::OPENAI_GENERIC,
+                endpoint: "https://example.test/v1".into(),
+            },
+            ModelProfile::new("example-chat".into()),
+            &mut bytes,
+        )
+        .unwrap();
+        assert_eq!(inspectModel(bytes.as_slice()).unwrap(), "example-chat");
         let archive: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(archive["archiveType"], ARCHIVE_TYPE);
         assert_eq!(archive["formatVersion"], FORMAT_VERSION);
@@ -451,13 +440,37 @@ mod tests {
             object[field] = value;
             assert!(inspectModel(serde_json::to_vec(&invalid).unwrap().as_slice()).is_err());
         }
-        for invalid in [
-            r#"["Example","example-chat","https://example.test/v1"]"#,
-            r#"{"name":"Example","name":"Duplicate","model":"example-chat","baseURL":"https://example.test/v1"}"#,
-            r#"{"name":"Example","model":"example-chat","baseURL":"https://example.test/v1","headers":{}}"#,
-        ] {
-            assert!(convertModel(invalid.as_bytes(), Vec::new()).is_err());
-        }
+    }
+
+    /// Exercises the selection boundary and verifies that two portable models share one file.
+    #[test]
+    fn model_json_batch_selection() {
+        use crate::data::backup::JsonBatch;
+        use std::io::Cursor;
+
+        let mut provider = ProviderProfile::new(
+            "source".into(),
+            "Example".into(),
+            ApiProviderType::OPENAI_GENERIC,
+            "https://example.test/v1".into(),
+        );
+        provider.apiKey = "private-key".into();
+        provider.models = vec![ModelProfile::new("a".into()), ModelProfile::new("b".into())];
+        assert!(canExportProvider(&provider));
+        let mut bytes = Vec::new();
+        JsonBatch::write(&mut bytes, vec!["b", "a"], |out, id| {
+            writeModel(&provider, id, out)
+        })
+        .unwrap();
+        assert!(!std::str::from_utf8(&bytes).unwrap().contains("private-key"));
+        let mut file = Cursor::new(bytes);
+        let summary = JsonBatch::inspect(&mut file).unwrap();
+        assert_eq!((summary.kind.as_str(), summary.itemCount), ("models", 2));
+        let models = JsonBatch::import(&mut file, |_, input| inspectModel(input)).unwrap();
+        assert_eq!(models, ["b", "a"]);
+        provider.providerType = ApiProviderType::LOCAL_GATEWAY;
+        provider.providerTypeId = provider.providerType.name().into();
+        assert!(!canExportProvider(&provider));
     }
 
     /// Checks that imports are independent and carry model settings without provider credentials.

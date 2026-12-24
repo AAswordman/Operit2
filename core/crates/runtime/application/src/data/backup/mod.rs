@@ -23,3 +23,4 @@ pub use RawSnapshotBackupManager::*;
 
 pub(crate) mod ChatJson;
 pub(crate) mod ModelJson;
+pub(crate) mod JsonBatch;

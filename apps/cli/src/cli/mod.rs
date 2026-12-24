@@ -61,7 +61,7 @@ use host_ops::{schedule_cli_uninstall, schedule_cli_update};
 use host_ops::extract_cli_binary_from_zip;
 use operit_vfs::VisualFileSystem::VisualFileSystem;
 use link::run_link_command;
-use transfer::{run_backup_command, run_convert_command, run_export_command, run_import_command};
+use transfer::{run_backup_command, run_export_command, run_import_command};
 use web::run_web_command;
 
 static CLI_JSON_MODE: AtomicBool = AtomicBool::new(false);
@@ -188,7 +188,6 @@ async fn run_cli_local_command(args: &[String]) -> Result<(), String> {
         "tts" => run_core_command_and_print(&mut core, &args).await,
         "export" => run_export_command(&mut core, &args[1..]).await,
         "import" => run_import_command(&mut core, &args[1..]).await,
-        "convert" => run_convert_command(&mut core, &args[1..]).await,
         "backup" => run_backup_command(&mut core, &args[1..]).await,
         "chat" => run_core_command_and_print(&mut core, &args).await,
         "workspace" => run_core_command_and_print(&mut core, &args).await,
@@ -1653,8 +1652,7 @@ const CLI_COMMANDS: &[(&str, &str)] = &[
     ("log", "Show, package, or clear logs"),
     ("backup", "Create, restore, or inspect backups"),
     ("export", "Export memories, chats, models, or snapshots"),
-    ("import", "Import memories, chats, JSON files, or snapshots"),
-    ("convert", "Convert OpenAI message or model JSON to Operit JSON"),
+    ("import", "Import memories, chats, Operit JSON files, or snapshots"),
     ("usage", "Show token usage summary and records"),
     ("update", "Check or run self-update"),
     ("link", "Pair peers and manage link sessions and spaces"),
@@ -1760,10 +1758,6 @@ async fn print_cli_help(command: Option<&str>) -> Result<(), String> {
         }
         "import" => {
             transfer::print_import_usage();
-            Ok(())
-        }
-        "convert" => {
-            transfer::print_convert_usage();
             Ok(())
         }
         family if CLI_COMMANDS.iter().any(|(name, _)| *name == family) => {

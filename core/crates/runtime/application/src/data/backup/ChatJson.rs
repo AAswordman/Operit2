@@ -3,11 +3,12 @@ use std::cell::Cell;
 use std::fmt;
 use std::io::{self, Read, Write};
 
+#[cfg(test)]
 use operit_model::ChatMessage::ChatMessage;
 use operit_model::OperitChatArchive::OperitArchivedMessage;
 use operit_store::repository::ChatHistoryManager::ChatHistoryManager;
 use serde::de::{DeserializeSeed, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
-use serde::{Deserialize, Deserializer};
+use serde::Deserializer;
 
 const RECORD_BYTES: usize = 8 * 1024 * 1024;
 const TITLE_BYTES: usize = 16 * 1024;
@@ -35,15 +36,7 @@ pub(crate) fn exportChat(
     })
 }
 
-/// Converts either a text message array or a titled OpenAI-style messages object.
-pub(crate) fn convertMessages(input: impl Read, writer: impl Write) -> Result<(), String> {
-    writeChat(writer, |emit| match parse(input, Mode::External, emit)? {
-        Document::Chat { title, .. } => Ok(title),
-        Document::Model => Err("Expected a conversation".into()),
-    })
-}
-
-/// Places the title after the array so conversion never needs to buffer messages waiting for it.
+/// Writes messages in order without retaining the entire conversation.
 fn writeChat(
     mut writer: impl Write,
     produce: impl FnOnce(&mut Sink<'_>) -> Result<String, String>,
@@ -103,14 +96,14 @@ impl<W: Write> Write for LimitedWriter<W> {
     }
 }
 
-/// Validates the selected document and counts messages without opening the database.
-pub(crate) fn inspect(input: impl Read) -> Result<Document, String> {
-    parse(input, Mode::Native, &mut |_| Ok(()))
-}
-
-/// Finds the title regardless of field order, skipping message bodies before the transaction.
-pub(crate) fn header(input: impl Read) -> Result<Document, String> {
-    parse(input, Mode::Header, &mut |_| Ok(()))
+/// Decodes one object, leaving its container delimiter for the batch reader.
+pub(crate) fn readOne(input: impl Read, headersOnly: bool) -> Result<Document, String> {
+    let mode = if headersOnly {
+        Mode::Header
+    } else {
+        Mode::Native
+    };
+    parse(input, mode, &mut |_| Ok(()))
 }
 
 /// Decodes the immutable file inside the import transaction, including its closing delimiter.
@@ -125,7 +118,6 @@ pub(crate) fn readChat(input: impl Read, emit: &mut Sink<'_>) -> Result<(), Stri
 enum Mode {
     Header,
     Native,
-    External,
 }
 
 /// Bounds individual strings and nested records even for malformed or truncated documents.
@@ -151,7 +143,7 @@ impl<R: Read> Read for RecordReader<'_, R> {
     }
 }
 
-/// Parses one complete JSON value and rejects trailing data.
+/// Decodes one Operit object with a separate memory allowance for each message.
 fn parse(input: impl Read, mode: Mode, emit: &mut Sink<'_>) -> Result<Document, String> {
     let remaining = Cell::new(RECORD_BYTES);
     let mut decoder = serde_json::Deserializer::from_reader(RecordReader {
@@ -159,13 +151,12 @@ fn parse(input: impl Read, mode: Mode, emit: &mut Sink<'_>) -> Result<Document, 
         remaining: &remaining,
     });
     let document = (&mut decoder)
-        .deserialize_any(Envelope(Messages {
+        .deserialize_map(Envelope(Messages {
             mode,
             remaining: &remaining,
             emit,
         }))
         .map_err(|e| e.to_string())?;
-    decoder.end().map_err(|e| e.to_string())?;
     Ok(document)
 }
 
@@ -185,20 +176,8 @@ impl<'de> Visitor<'de> for Envelope<'_> {
         formatter.write_str("a JSON document with a messages array or an Operit model")
     }
 
-    /// Accepts a bare array only in the explicitly selected external converter.
-    fn visit_seq<A: SeqAccess<'de>>(mut self, seq: A) -> Result<Document, A::Error> {
-        if self.0.mode != Mode::External {
-            return Err(A::Error::custom("Expected an Operit JSON object"));
-        }
-        self.0.visit_seq(seq).map(|count| Document::Chat {
-            title: "Imported chat".into(),
-            count,
-        })
-    }
-
     /// Handles both field orders and rejects duplicate discriminators or payloads.
     fn visit_map<A: MapAccess<'de>>(mut self, mut map: A) -> Result<Document, A::Error> {
-        let external = self.0.mode == Mode::External;
         let (mut kind, mut version, mut title, mut count) = (None, None, None, None);
         while let Some(key) = map.next_key::<String>()? {
             match key.as_str() {
@@ -219,15 +198,6 @@ impl<'de> Visitor<'de> for Envelope<'_> {
                     map.next_value::<IgnoredAny>()?;
                 }
             }
-        }
-        if external {
-            if kind.is_some() {
-                return Err(A::Error::custom("Expected external messages"));
-            }
-            return Ok(Document::Chat {
-                title: title.unwrap_or_else(|| "Imported chat".into()),
-                count: count.ok_or_else(|| A::Error::missing_field("messages"))?,
-            });
         }
         match (kind.as_deref(), version) {
             (Some("operit.chat"), Some(1)) => Ok(Document::Chat {
@@ -251,12 +221,6 @@ impl<'de> DeserializeSeed<'de> for &mut Messages<'_> {
     }
 }
 
-#[derive(Deserialize)]
-struct ExternalMessage {
-    role: String,
-    content: String,
-}
-
 impl<'de> Visitor<'de> for &mut Messages<'_> {
     type Value = i32;
 
@@ -277,26 +241,6 @@ impl<'de> Visitor<'de> for &mut Messages<'_> {
                         break;
                     }
                     continue;
-                }
-                Mode::External => {
-                    let Some(message) = seq.next_element::<ExternalMessage>()? else {
-                        break;
-                    };
-                    let sender = match message.role.as_str() {
-                        "assistant" => "ai",
-                        "user" => "user",
-                        "system" => "system",
-                        _ => {
-                            return Err(A::Error::custom(format!(
-                                "Unsupported role in message {}",
-                                count + 1
-                            )))
-                        }
-                    };
-                    OperitArchivedMessage {
-                        baseMessage: ChatMessage::new_with_markdown(sender.into(), message.content),
-                        variants: Vec::new(),
-                    }
                 }
                 Mode::Native => {
                     let Some(message) = seq.next_element::<OperitArchivedMessage>()? else {
@@ -327,9 +271,6 @@ impl<'de> Visitor<'de> for &mut Messages<'_> {
                 .ok_or_else(|| A::Error::custom("Too many messages"))?;
             (self.emit)(item).map_err(A::Error::custom)?;
         }
-        if self.mode == Mode::External && count == 0 {
-            return Err(A::Error::custom("External messages array is empty"));
-        }
         Ok(count)
     }
 }
@@ -338,14 +279,22 @@ impl<'de> Visitor<'de> for &mut Messages<'_> {
 mod tests {
     use super::*;
 
-    /// Verifies conversion, field ordering, text fidelity and incremental consumption.
+    /// Verifies text fidelity and incremental consumption of an Operit conversation.
     #[test]
-    fn chat_json_conversion_round_trip() {
-        let input = r#"{"messages":[{"role":"user","content":"你\n好"},{"role":"assistant","content":"yes"}],"title":"往来"}"#;
+    fn chat_json_round_trip() {
         let mut output = Vec::new();
-        convertMessages(input.as_bytes(), &mut output).unwrap();
+        writeChat(&mut output, |emit| {
+            for (sender, text) in [("user", "你\n好"), ("ai", "yes")] {
+                emit(OperitArchivedMessage {
+                    baseMessage: ChatMessage::new_with_markdown(sender.into(), text.into()),
+                    variants: Vec::new(),
+                })?;
+            }
+            Ok("往来".into())
+        })
+        .unwrap();
         assert_eq!(
-            inspect(output.as_slice()).unwrap(),
+            readOne(output.as_slice(), false).unwrap(),
             Document::Chat {
                 title: "往来".into(),
                 count: 2
@@ -371,28 +320,15 @@ mod tests {
         assert!(truncated.len() > 100);
     }
 
-    /// Rejects a bad message or incomplete archive without emitting a successful result.
+    /// Rejects foreign, truncated and unsupported input.
     #[test]
     fn chat_json_invalid_documents() {
-        assert!(
-            convertMessages(br#"[{"role":"tool","content":"x"}]"#.as_slice(), io::sink()).is_err()
-        );
-        let mut output = Vec::new();
-        convertMessages(
-            br#"[{"role":"system","content":"x"}]"#.as_slice(),
-            &mut output,
-        )
-        .unwrap();
-        assert!(matches!(
-            header(output.as_slice()).unwrap(),
-            Document::Chat { .. }
-        ));
-        output.pop();
-        assert!(inspect(output.as_slice()).is_err());
-        assert!(inspect(
-            br#"{"archiveType":"operit.chat","formatVersion":2,"title":"x","messages":[]}"#
-                .as_slice()
-        )
-        .is_err());
+        for invalid in [
+            r#"{"messages":[],"title":"x"}"#,
+            r#"{"archiveType":"operit.chat","formatVersion":1,"messages":[]"#,
+            r#"{"archiveType":"operit.chat","formatVersion":2,"title":"x","messages":[]}"#,
+        ] {
+            assert!(readOne(invalid.as_bytes(), false).is_err());
+        }
     }
 }

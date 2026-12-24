@@ -2,6 +2,7 @@ use std::fs;
 use std::path::Path;
 
 use operit_runtime::services::ArchiveTransferManager::{StagedArchive, StagedArchiveFile};
+use operit_runtime::services::SnapshotImportManager::JsonModelSelection;
 use operit_util::stream::ReverseStream::ReverseStream;
 use tokio::io::AsyncReadExt;
 
@@ -9,6 +10,9 @@ use super::*;
 use crate::core_proxy::CliCore;
 
 const SNAPSHOT_IMPORT_CHUNK_BYTES: usize = 64 * 1024;
+const EXPORT_CHATS_USAGE: &str = "operit2 cli export chats <path> <chat-id>...";
+const EXPORT_MODELS_USAGE: &str =
+    "operit2 cli export models <path> <provider-id> <model-id> [<provider-id> <model-id>]...";
 
 /// Runs export commands for memories, chats, models, and snapshots.
 pub(super) async fn run_export_command(core: &mut CliCore, args: &[String]) -> Result<(), String> {
@@ -60,6 +64,17 @@ pub(super) async fn run_export_command(core: &mut CliCore, args: &[String]) -> R
             }
             Ok(())
         }
+        "chats" => {
+            let [_, path, _, ..] = args else {
+                return Err(format!("usage: {EXPORT_CHATS_USAGE}"));
+            };
+            let file = core
+                .services_snapshot_import_manager()
+                .exportChatsJson(args[2..].to_vec())
+                .await
+                .map_err(|error| error.to_string())?;
+            export_staged_archive(core, path, file, "chats").await
+        }
         "model" => {
             let [_, path, provider_id, model_id] = args else {
                 return Err("usage: operit2 cli export model <path> <provider-id> <model-id>".to_string());
@@ -70,6 +85,27 @@ pub(super) async fn run_export_command(core: &mut CliCore, args: &[String]) -> R
                 .await
                 .map_err(|error| error.to_string())?;
             export_staged_archive(core, path, file, "model").await
+        }
+        "models" => {
+            let (path, selections) = match args {
+                [_, path, selections @ ..] if !selections.is_empty() && selections.len() % 2 == 0 => {
+                    (path, selections)
+                }
+                _ => return Err(format!("usage: {EXPORT_MODELS_USAGE}")),
+            };
+            let models = selections
+                .chunks_exact(2)
+                .map(|pair| JsonModelSelection {
+                    providerId: pair[0].clone(),
+                    modelId: pair[1].clone(),
+                })
+                .collect();
+            let file = core
+                .services_snapshot_import_manager()
+                .exportModelsJson(models)
+                .await
+                .map_err(|error| error.to_string())?;
+            export_staged_archive(core, path, file, "models").await
         }
         "snapshot" => export_snapshot(core, args.get(1)).await,
         _ => {
@@ -136,40 +172,6 @@ pub(super) async fn run_import_command(core: &mut CliCore, args: &[String]) -> R
             Ok(())
         }
     }
-}
-
-/// Converts a local JSON file through Core and saves the staged result.
-pub(super) async fn run_convert_command(core: &mut CliCore, args: &[String]) -> Result<(), String> {
-    if args.is_empty() {
-        print_convert_usage();
-        return Ok(());
-    }
-    let [source_format, input, output] = args else {
-        return Err(format!("usage: {CONVERT_USAGE}"));
-    };
-    if !matches!(source_format.as_str(), "messages" | "model") {
-        return Err(format!("usage: {CONVERT_USAGE}"));
-    }
-
-    let archive = stageArchiveUpload(core, input).await?;
-    let result = async {
-        let file = core
-            .services_snapshot_import_manager()
-            .convertJson(archive.clone(), source_format.clone())
-            .await
-            .map_err(|error| error.to_string())?;
-        save_staged_archive(core, output, file).await
-    }
-    .await;
-    let bytes = finishStagedArchive(core, &archive, result).await?;
-    if cli_json_mode() {
-        emit_cli_json(serde_json::json!({
-            "path": Path::new(output), "bytes": bytes, "sourceFormat": source_format,
-        }));
-    } else {
-        println!("Converted {source_format} to {} ({bytes} bytes)", Path::new(output).display());
-    }
-    Ok(())
 }
 
 /// Runs backup creation, restoration, and inspection commands.
@@ -299,7 +301,7 @@ async fn save_staged_archive(
     finishStagedArchive(core, &file.archive, result).await
 }
 
-/// Inspects and imports a staged chat or model JSON file and reports its new ID.
+/// Inspects and imports a staged Operit JSON file and reports the imported IDs.
 async fn import_json(core: &mut CliCore, path: &str) -> Result<(), String> {
     let archive = stageArchiveUpload(core, path).await?;
     let result = async {
@@ -308,28 +310,57 @@ async fn import_json(core: &mut CliCore, path: &str) -> Result<(), String> {
             .inspectJson(archive.clone())
             .await
             .map_err(|error| error.to_string())?;
-        let id = core
+        let ids = core
             .services_snapshot_import_manager()
             .importJson(archive.clone())
             .await
             .map_err(|error| error.to_string())?;
-        Ok((preview, id))
+        Ok((preview, ids))
     }
     .await;
-    let (preview, id) = finishStagedArchive(core, &archive, result).await?;
-    if cli_json_mode() {
-        emit_cli_json(serde_json::json!({
-            "path": Path::new(path),
-            "id": id,
-            "kind": preview.kind,
-            "name": preview.name,
-            "messageCount": preview.messageCount,
-        }));
-    } else {
-        println!("Imported {} {} ({id})", preview.kind, preview.name);
-        if preview.kind == "chat" {
-            println!("Messages: {}", preview.messageCount);
+    let (preview, ids) = finishStagedArchive(core, &archive, result).await?;
+    let kind = preview.kind.as_str();
+    let json = cli_json_mode();
+    match kind {
+        "chat" | "model" => {
+            let [id] = ids.as_slice() else {
+                return Err(format!("Expected one ID for {kind} JSON, got {}", ids.len()));
+            };
+            if json {
+                emit_cli_json(serde_json::json!({
+                    "path": Path::new(path),
+                    "id": id,
+                    "kind": kind,
+                    "name": preview.name,
+                    "messageCount": preview.messageCount,
+                }));
+            } else {
+                println!("Imported {kind} {} ({id})", preview.name);
+            }
         }
+        "chats" | "models" => {
+            if json {
+                emit_cli_json(serde_json::json!({
+                    "path": Path::new(path),
+                    "ids": ids,
+                    "kind": kind,
+                    "name": preview.name,
+                    "itemCount": preview.itemCount,
+                    "messageCount": preview.messageCount,
+                }));
+            } else {
+                println!("Imported {} {kind}", preview.itemCount);
+                println!("First item: {}", preview.name);
+                println!("IDs:");
+                for id in ids {
+                    println!("  {id}");
+                }
+            }
+        }
+        _ => return Err(format!("Unsupported Operit JSON kind: {kind}")),
+    }
+    if !json && matches!(kind, "chat" | "chats") {
+        println!("Messages: {}", preview.messageCount);
     }
     Ok(())
 }
@@ -517,13 +548,15 @@ fn write_text(path: &str, content: &str) -> Result<(), String> {
 /// Prints export command usage in the selected output format.
 pub(super) fn print_export_usage() {
     if cli_json_mode() {
-        emit_cli_json(serde_json::json!({ "usage": "operit2 cli export <memory|chat|model|snapshot>" }));
+        emit_cli_json(serde_json::json!({ "usage": "operit2 cli export <memory|chat|chats|model|models|snapshot>" }));
         return;
     }
     println!("operit2 cli export memory <path> <owner-key>");
     println!("operit2 cli export chat <path>");
     println!("operit2 cli export chat <path> <chat-id>");
+    println!("{EXPORT_CHATS_USAGE}");
     println!("operit2 cli export model <path> <provider-id> <model-id>");
+    println!("{EXPORT_MODELS_USAGE}");
     println!("operit2 cli export snapshot <path>");
 }
 
@@ -540,25 +573,6 @@ pub(super) fn print_import_usage() {
     println!("operit2 cli import json <path>");
     println!("operit2 cli import snapshot <path>");
     println!("operit2 cli import operit1-snapshot <snapshot-zip-path>");
-}
-
-const CONVERT_USAGE: &str = "operit2 cli convert <messages|model> <input> <output>";
-
-/// Prints conversion usage and the supported input formats.
-pub(super) fn print_convert_usage() {
-    const MESSAGES: &str = "OpenAI message array or an object with messages and an optional title. Each message has a user, assistant, or system role and string content.";
-    const MODEL: &str = "OpenAI-compatible model object with string name, model, and baseURL fields.";
-    if cli_json_mode() {
-        emit_cli_json(serde_json::json!({
-            "usage": CONVERT_USAGE,
-            "messages": MESSAGES,
-            "model": MODEL,
-        }));
-    } else {
-        println!("{CONVERT_USAGE}");
-        println!("  messages  {MESSAGES}");
-        println!("  model     {MODEL}");
-    }
 }
 
 /// Prints backup command usage in the selected output format.
