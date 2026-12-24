@@ -155,13 +155,13 @@ fn buildOperit1PluginMemoryRecords(
             (6, 4) if !bytes.is_empty() => {
                 let table = FlatObjectBoxTable::new(bytes)?;
                 let id = table.requiredI64(0, "Memory.id")?;
-                let document = plan.rewriteMemoryAttachmentPath(table.optionalString(12)?.as_deref())?;
+                let document = plan.rewriteMemoryAttachmentPath(table.optionalString(12, "Memory.documentPath")?.as_deref())?;
                 // Operit1 excludes generated HNSW files from raw snapshots; retire their references.
                 let value = serde_json::json!({"id":id,"uuid":table.requiredString(1,"Memory.uuid")?,
                     "title":table.requiredString(2,"Memory.title")?,"content":table.requiredString(3,"Memory.content")?,
                     "contentType":table.requiredString(4,"Memory.contentType")?,"source":table.requiredString(5,"Memory.source")?,
                     "credibility":table.scalarF32(6,"Memory.credibility")?,"importance":table.scalarF32(7,"Memory.importance")?,
-                    "folderPath":table.optionalString(17)?,"createdAt":table.requiredI64(8,"Memory.createdAt")?,
+                    "folderPath":table.optionalString(17, "Memory.folderPath")?,"createdAt":table.requiredI64(8,"Memory.createdAt")?,
                     "updatedAt":table.requiredI64(9,"Memory.updatedAt")?,"lastAccessedAt":table.requiredI64(10,"Memory.lastAccessedAt")?,
                     "documentPath":document,"isDocumentNode":table.scalarBool(13)?,"chunkIndexFilePath":null,"tags":[],"properties":[]});
                 if memories.insert(id, value).is_some() {
@@ -292,6 +292,35 @@ fn buildOperit1PluginMemoryRecords(
     Ok((records, memory_count, link_count))
 }
 
+/// Reads ObjectBox JNI strings, including Java's encoded NUL and paired UTF-16 surrogates.
+/// Android also emits standard four-byte UTF-8. Report all other invalid bytes at the source offset.
+fn decodeOperit1ObjectBoxString(bytes: &[u8]) -> Result<String, usize> {
+    let mut text = String::with_capacity(bytes.len());
+    let mut offset = 0;
+    while let Some(chunk) = bytes[offset..].utf8_chunks().next() {
+        text.push_str(chunk.valid());
+        offset += chunk.valid().len();
+        if chunk.invalid().is_empty() {
+            break;
+        }
+        match &bytes[offset..] {
+            [0xc0, 0x80, ..] => {
+                text.push('\0');
+                offset += 2;
+            }
+            [0xed, a @ 0xa0..=0xaf, b @ 0x80..=0xbf, 0xed, c @ 0xb0..=0xbf, d @ 0x80..=0xbf, ..] => {
+                // Each surrogate carries ten payload bits in its last two bytes.
+                let high = (u32::from(a & 0x0f) << 6) | u32::from(b & 0x3f);
+                let low = (u32::from(c & 0x0f) << 6) | u32::from(d & 0x3f);
+                text.push(char::from_u32(0x10000 + (high << 10) + low).ok_or(offset)?);
+                offset += 6;
+            }
+            _ => return Err(offset),
+        }
+    }
+    Ok(text)
+}
+
 struct FlatObjectBoxTable<'a> {
     bytes: &'a [u8],
     tableStart: usize,
@@ -397,13 +426,13 @@ impl<'a> FlatObjectBoxTable<'a> {
     /// Reads the declared source layout for requiredString.
     #[allow(non_snake_case)]
     fn requiredString(&self, index: usize, label: &str) -> Result<String, String> {
-        self.optionalString(index)?
+        self.optionalString(index, label)?
             .ok_or_else(|| format!("Operit1 ObjectBox 字段缺失：{label}"))
     }
 
-    /// Reads the declared source layout for optionalString.
+    /// Reads a length-prefixed ObjectBox string and identifies invalid text without exposing its content.
     #[allow(non_snake_case)]
-    fn optionalString(&self, index: usize) -> Result<Option<String>, String> {
+    fn optionalString(&self, index: usize, label: &str) -> Result<Option<String>, String> {
         let Some(abs) = self.fieldAbs(index)? else {
             return Ok(None);
         };
@@ -428,9 +457,13 @@ impl<'a> FlatObjectBoxTable<'a> {
         if end > self.bytes.len() {
             return Err("Operit1 ObjectBox 字符串内容越界".to_string());
         }
-        String::from_utf8(self.bytes[start..end].to_vec())
-            .map(Some)
-            .map_err(|error| error.to_string())
+        match decodeOperit1ObjectBoxString(&self.bytes[start..end]) {
+            Ok(text) => Ok(Some(text)),
+            Err(offset) => {
+                let id = self.requiredI64(0, "id")?;
+                Err(format!("Operit1 ObjectBox {label}（ID {id}）在字节偏移 {offset} 处编码无效"))
+            }
+        }
     }
 
     /// Reads the declared source layout for scalarBool.
